@@ -26,6 +26,7 @@ import uuid
 from pathlib import Path
 
 from ... import config
+from ...store.money_ledger import append_spend_deadletter_event, locked_spend_deadletter_path
 from .process_group_reaper import (observed_process_group_id, owned_process_group_alive,
                                    reap_process_group_bounded)
 
@@ -76,6 +77,8 @@ DELEGATE_JOB_DEFAULT_MAINTENANCE_BATCH_SIZE = 100
 DELEGATE_JOB_DEFAULT_VACUUM_MIN_FREED_BYTES = 64 * 1024 * 1024
 DELEGATE_JOB_DEFAULT_PAYLOAD_INLINE_MAX_BYTES = 64 * 1024
 DELEGATE_JOB_ARCHIVE_DIRECTORY_NAME = "delegate-job-payloads"
+CODEX_LEASE_JOURNAL_FILENAME = "codex-session-lease-retry.jsonl"
+CODEX_LEASE_REPLAY_BATCH_SIZE = 100
 DELEGATE_JOB_ARCHIVE_POINTER_KIND = "spendguard-delegate-payload-archive-v1"
 DELEGATE_JOB_RECLAIM_REASON = "local-worker-provably-dead-after-stale-grace"
 DELEGATE_JOB_ORPHAN_REASON = "orphan: running with no durable execution record, aged past orphan grace"
@@ -150,6 +153,8 @@ def _ensure_delegate_jobs_schema(connection):
     connection.execute("""CREATE TABLE IF NOT EXISTS delegate_codex_session_reap_claims(
         thread_id TEXT PRIMARY KEY, owner_pid INTEGER NOT NULL, owner_birth REAL NOT NULL,
         owner_psutil_version TEXT)""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS delegate_codex_lease_journal_cursor(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), position INTEGER NOT NULL)""")
     lease_columns = {row[1] for row in connection.execute("PRAGMA table_info(delegate_codex_session_leases)")}
     if "worker_psutil_version" not in lease_columns:
         connection.execute("ALTER TABLE delegate_codex_session_leases ADD COLUMN worker_psutil_version TEXT")
@@ -1037,36 +1042,66 @@ def record_delegate_codex_thread(thread_id, execution_id):
 
 
 def register_codex_session_lease(thread_id, worker_pid):
-    """Hold a thread while its identity-verified pool worker executes or retains it.
-
-    Registration and deletion use the same SQLite writer exclusion. A worker's
-    previous idle session stops being held when it starts its next session;
-    concurrent active sessions remain protected.
-    """
-    import psutil
-    birth = psutil.Process(worker_pid).create_time()
-    with _open_delegate_jobs_connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        if connection.execute("SELECT 1 FROM delegate_codex_session_reap_claims WHERE thread_id=?",
-                              (thread_id,)).fetchone():
-            raise RuntimeError(f"codex session is reaping: {thread_id}")
-        connection.execute("DELETE FROM delegate_codex_session_leases "
-                           "WHERE worker_pid=? AND worker_birth=? AND active=0 AND thread_id!=?",
-                           (worker_pid, birth, thread_id))
-        connection.execute("INSERT OR REPLACE INTO delegate_codex_session_leases "
-                           "(thread_id,worker_pid,worker_birth,active,worker_psutil_version) VALUES(?,?,?,1,?)",
-                           (thread_id, worker_pid, birth, psutil.__version__))
+    """Durably enqueue a lease without waiting for the database writer."""
+    try:
+        import psutil
+        event = {"action": "hold", "thread_id": thread_id, "worker_pid": worker_pid,
+                 "worker_birth": psutil.Process(worker_pid).create_time(), "worker_version": psutil.__version__}
+        append_spend_deadletter_event(config.HOME / CODEX_LEASE_JOURNAL_FILENAME, event)
+    except Exception as error:
+        config.warn_once(f"[spendguard] codex lease journal gap: {error}")
 
 
 def settle_codex_session_lease(thread_id, worker_pid, *, release=False):
-    """Retain the worker's idle thread, or release a completed cold invocation."""
+    """Append settlement behind all earlier lease intents."""
+    try:
+        append_spend_deadletter_event(config.HOME / CODEX_LEASE_JOURNAL_FILENAME,
+                                      {"action": "release" if release else "settle",
+                                       "thread_id": thread_id, "worker_pid": worker_pid})
+    except Exception as error:
+        config.warn_once(f"[spendguard] codex lease journal gap: {error}")
+
+
+def replay_codex_session_lease_journal():
+    """Apply an ordered batch with its cursor in the same SQLite transaction."""
+    path = config.HOME / CODEX_LEASE_JOURNAL_FILENAME
+    if not path.exists():
+        return
     with _open_delegate_jobs_connection() as connection:
-        if release:
-            connection.execute("DELETE FROM delegate_codex_session_leases WHERE thread_id=? AND worker_pid=?",
-                               (thread_id, worker_pid))
-        else:
-            connection.execute("UPDATE delegate_codex_session_leases SET active=0 "
-                               "WHERE thread_id=? AND worker_pid=?", (thread_id, worker_pid))
+        connection.execute("BEGIN IMMEDIATE")
+        with locked_spend_deadletter_path(path):
+            row = connection.execute("SELECT position FROM delegate_codex_lease_journal_cursor WHERE singleton=1").fetchone()
+            position = row[0] if row else 0
+            with open(path, "rb") as spool:
+                spool.seek(position)
+                for _ in range(CODEX_LEASE_REPLAY_BATCH_SIZE):
+                    line = spool.readline()
+                    if not line or not line.endswith(b"\n"):
+                        break
+                    event = json.loads(line)
+                    thread_id, worker_pid = event["thread_id"], event["worker_pid"]
+                    if connection.execute("SELECT 1 FROM delegate_codex_session_reap_claims WHERE thread_id=?",
+                                          (thread_id,)).fetchone():
+                        break
+                    if event["action"] == "hold":
+                        reaped = connection.execute("SELECT 1 FROM delegate_jobs WHERE codex_thread_id=? "
+                                                    "AND codex_session_reaped_at IS NOT NULL LIMIT 1", (thread_id,)).fetchone()
+                        if not reaped:
+                            birth = event["worker_birth"]
+                            connection.execute("DELETE FROM delegate_codex_session_leases WHERE worker_pid=? "
+                                               "AND worker_birth=? AND active=0 AND thread_id!=?", (worker_pid, birth, thread_id))
+                            connection.execute("INSERT OR REPLACE INTO delegate_codex_session_leases "
+                                               "(thread_id,worker_pid,worker_birth,active,worker_psutil_version) VALUES(?,?,?,1,?)",
+                                               (thread_id, worker_pid, birth, event["worker_version"]))
+                    elif event["action"] == "release":
+                        connection.execute("DELETE FROM delegate_codex_session_leases WHERE thread_id=? AND worker_pid=?", (thread_id, worker_pid))
+                    elif event["action"] == "settle":
+                        connection.execute("UPDATE delegate_codex_session_leases SET active=0 WHERE thread_id=? AND worker_pid=?", (thread_id, worker_pid))
+                    else:
+                        raise ValueError("unknown codex lease journal action")
+                    position = spool.tell()
+            connection.execute("INSERT OR REPLACE INTO delegate_codex_lease_journal_cursor VALUES(1,?)", (position,))
+            connection.commit()
 
 
 def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_state=None, dead_identity=None):
@@ -1077,6 +1112,7 @@ def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_st
     """
     report = {"reaped": [], "skipped": [], "errors": []}
     try:
+        replay_codex_session_lease_journal()
         settings = config.codex_session_reap_settings()
         if not settings["enabled"] or not delegate_jobs_database_path().exists():
             return report
@@ -1124,32 +1160,40 @@ def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_st
             handled_threads.add(thread_id)
             with _open_delegate_jobs_connection() as connection:
                 connection.execute("BEGIN IMMEDIATE")
-                if connection.execute("SELECT 1 FROM delegate_codex_session_reap_claims WHERE thread_id=?",
-                                      (thread_id,)).fetchone():
-                    report["skipped"].append(job_id)
-                    continue
-                shared = connection.execute(
-                    "SELECT job_id,state,updated_ts,codex_session_reaped_at FROM delegate_jobs "
-                    "WHERE codex_thread_id=?", (thread_id,)).fetchall()
-                eligible = []
-                safe = True
-                for shared_id, state, terminal_at, reaped_at in shared:
-                    cutoff = success_cutoff if state == DELEGATE_JOB_DONE_STATE else failure_cutoff
-                    if (state not in DELEGATE_JOB_TERMINAL_STATES
-                            or datetime.datetime.fromisoformat(terminal_at) >= datetime.datetime.fromisoformat(cutoff)):
-                        safe = False
-                    if reaped_at is None:
-                        eligible.append(shared_id)
-                leases = connection.execute("SELECT worker_pid,worker_birth,worker_psutil_version FROM delegate_codex_session_leases "
-                                            "WHERE thread_id=?", (thread_id,)).fetchall()
-                if (not safe or not eligible or any(
-                        owner_identity_state(pid, birth, version) != dead_identity
-                        for pid, birth, version in leases)):
-                    report["skipped"].append(job_id)
-                    continue
-                connection.execute(
-                    "INSERT INTO delegate_codex_session_reap_claims VALUES(?,?,?,?)",
-                    (thread_id, reaper_pid, reaper_birth, reaper_version))
+                journal_path = config.HOME / CODEX_LEASE_JOURNAL_FILENAME
+                with locked_spend_deadletter_path(journal_path):
+                    cursor = connection.execute("SELECT position FROM delegate_codex_lease_journal_cursor WHERE singleton=1").fetchone()
+                    position = cursor[0] if cursor else 0
+                    if journal_path.exists() and journal_path.stat().st_size > position:
+                        report["skipped"].append(job_id)
+                        continue
+                    if connection.execute("SELECT 1 FROM delegate_codex_session_reap_claims WHERE thread_id=?",
+                                          (thread_id,)).fetchone():
+                        report["skipped"].append(job_id)
+                        continue
+                    shared = connection.execute(
+                        "SELECT job_id,state,updated_ts,codex_session_reaped_at FROM delegate_jobs "
+                        "WHERE codex_thread_id=?", (thread_id,)).fetchall()
+                    eligible = []
+                    safe = True
+                    for shared_id, state, terminal_at, reaped_at in shared:
+                        cutoff = success_cutoff if state == DELEGATE_JOB_DONE_STATE else failure_cutoff
+                        if (state not in DELEGATE_JOB_TERMINAL_STATES
+                                or datetime.datetime.fromisoformat(terminal_at) >= datetime.datetime.fromisoformat(cutoff)):
+                            safe = False
+                        if reaped_at is None:
+                            eligible.append(shared_id)
+                    leases = connection.execute("SELECT worker_pid,worker_birth,worker_psutil_version FROM delegate_codex_session_leases "
+                                                "WHERE thread_id=?", (thread_id,)).fetchall()
+                    if (not safe or not eligible or any(
+                            owner_identity_state(pid, birth, version) != dead_identity
+                            for pid, birth, version in leases)):
+                        report["skipped"].append(job_id)
+                        continue
+                    connection.execute(
+                        "INSERT INTO delegate_codex_session_reap_claims VALUES(?,?,?,?)",
+                        (thread_id, reaper_pid, reaper_birth, reaper_version))
+                    connection.commit()
             attempts += 1
             failure_reason = None
             try:

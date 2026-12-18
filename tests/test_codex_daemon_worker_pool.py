@@ -46,6 +46,8 @@ DEAD_OWNER_PID = 99999999
 IMMEDIATE_STALE_AGE_S = 0.0
 POOL_RESOURCE_BACKOFF_S = 0.001
 POOL_RESOURCE_RESTART_THRESHOLD = 2
+POOL_HANDSHAKE_SLOT_COUNT = 50
+POOL_HANDSHAKE_ATTEMPTS_PER_SLOT = 3
 
 
 def _pool_guard_fake_child(turn_handler=None):
@@ -135,6 +137,60 @@ def test_pool_failed_spawns_back_off_without_restarting_owner():
     assert not pool.pool_restart_requested()
     assert snapshots[0]["degraded_count"] == 1
     assert snapshots[0]["workers"][0]["state"] == "degraded"
+
+
+def test_pool_handshake_timeouts_back_off_and_reach_lane_health():
+    """Fifty silent initializers get at most three attempts each in the simulated retry window."""
+    from spendguard import lanes
+    from spendguard import dispatch
+    from spendguard.dispatch import DispatchTimeout
+
+    settings = {**config.codex_daemon_pool_settings(), "isolate_homes": False,
+                "respawn_backoff_s": POOL_RESOURCE_BACKOFF_S,
+                "resource_exhaustion_backoff_s": POOL_RESOURCE_BACKOFF_S,
+                "health_interval_s": POOL_RESOURCE_BACKOFF_S * 4}
+    sizing = {"effective_size": POOL_HANDSHAKE_SLOT_COUNT,
+              "binding_limit": {"setting": "fixture", "value": POOL_HANDSHAKE_SLOT_COUNT}}
+    with patch.object(config, "codex_daemon_pool_settings", return_value=settings), \
+            patch.object(dispatch, "codex_pool_sizing_snapshot", return_value=sizing):
+        pool = codex_daemon._CodexDaemonPool(codex_daemon._CodexDaemon, size=POOL_HANDSHAKE_SLOT_COUNT)
+        assert pool._size == POOL_HANDSHAKE_SLOT_COUNT
+        attempts = []
+        for worker in pool._workers:
+            delays = []
+
+            def silent_initialize_spawn(worker=worker):
+                attempts.append(1)
+                assert not worker._handshake(object())
+                return None
+
+            def virtual_retry_wait(delay, delays=delays):
+                delays.append(delay)
+                return len(delays) == POOL_HANDSHAKE_ATTEMPTS_PER_SLOT
+
+            with patch.object(worker, "_spawn", side_effect=silent_initialize_spawn), \
+                    patch.object(worker, "_write_rpc") as initialize_write, \
+                    patch.object(worker, "STARTUP_TIMEOUT_S", 0), \
+                    patch.object(pool._pool_stopping, "wait", side_effect=virtual_retry_wait):
+                pool._pool_recover_worker(worker)
+            assert initialize_write.call_count == POOL_HANDSHAKE_ATTEMPTS_PER_SLOT
+            assert all(call.args[1]["method"] == "initialize" for call in initialize_write.call_args_list)
+            assert delays == [POOL_RESOURCE_BACKOFF_S, POOL_RESOURCE_BACKOFF_S * 2,
+                              POOL_RESOURCE_BACKOFF_S * 4]
+        assert len(attempts) == POOL_HANDSHAKE_SLOT_COUNT * POOL_HANDSHAKE_ATTEMPTS_PER_SLOT
+        assert pool.pool_lifecycle_status()["degraded_count"] == POOL_HANDSHAKE_SLOT_COUNT
+        with patch.object(pool._pool_stopping, "wait", side_effect=[False, True]), \
+                patch.object(config, "save_state") as save, \
+                patch.object(codex_daemon, "_reap_codex_orphans"), \
+                patch.object(codex_daemon._execution_accessors, "resolve_reap_execution_codex_sessions",
+                             return_value={"errors": []}), \
+                patch.object(pool, "_slots", SimpleNamespace(acquire=Mock(side_effect=DispatchTimeout))):
+            pool._pool_maintain_warmth()
+        health = save.call_args.args[1]
+        with patch.object(lanes.config, "load_state", return_value=health):
+            row = lanes._merge_codex_pool_health_snapshot([{"lane": "codex"}])[0]
+        assert row["pool_degraded_count"] == POOL_HANDSHAKE_SLOT_COUNT
+        assert row["pool_effective_size"] == POOL_HANDSHAKE_SLOT_COUNT
 
 
 def test_pool_monitor_publishes_bounded_degraded_health():
@@ -661,6 +717,7 @@ if __name__ == "__main__":
     for pool_guard_test in (
             test_pool_recovery_snapshot_contains_only_started_threads,
             test_pool_failed_spawns_back_off_without_restarting_owner,
+            test_pool_handshake_timeouts_back_off_and_reach_lane_health,
             test_pool_monitor_publishes_bounded_degraded_health,
             test_pool_shutdown_removes_isolated_worker_home,
             test_worker_home_reaper_preserves_live_owner_and_removes_dead_owner,

@@ -148,6 +148,20 @@ No additional owner decision is recorded for this guarantee.
   - Then: Refuse with the saturated rate-window deadline; an earlier inherited ledger deadline remains a ledger reservation deadline, and cancellation remains distinct.
   - Proving test: `tests/test_rate_window_store_error_is_not_a_deadline.py` (`busy_store_past_deadline_still_reports_deadline`)
 
+- **DELIVERY-002-AS-codex-lease-retry** (owner 2026-12-15 12:45, 13:02, 15:06; UNPROVEN)
+  - Given: A Codex turn has a session lease to record and the ledger write fails or times out.
+  - When: The turn completes and the existing background owner retries bookkeeping.
+  - Then: The caller receives the turn result; lease intent is durable in tool state, replayed in order and idempotent across restart. Replay and the session reaper share the reaper's exclusion: a pending lease prevents reaping, and replay cannot revive a session already ended by the reaper. No whole-ledger read, file-tree scan, or WAL maintenance runs on the request path.
+  - Proving test: pending verification of the complete recovery path.
+  - Owner 12:45: retain compact past records and drop unfinished work older than 24 hours while keeping its record; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+- **DELIVERY-002-AS-codex-handshake-backoff** (owner 2026-12-15 13:02, 15:06)
+  - Given: Fifty effective pool slots have workers whose initialize handshake never completes.
+  - When: Each slot encounters three simulated failed recovery attempts.
+  - Then: The retry waits increase according to the configured backoff, at most 150 spawn attempts occur in that simulated window, and lane health reports all 50 degraded slots.
+  - Proving test: `tests/test_codex_daemon_worker_pool.py` (`test_pool_handshake_timeouts_back_off_and_reach_lane_health`); this is a deterministic simulation of existing retry behavior, not a real-process load test.
+  - Owner 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 ## Known Gaps
 
 Pool resilience (owner 2026-12-15 12:45, 13:02, 15:06): broker pool workers serve one-shot turns without MCP servers; interactive delegates retain their MCP policy. Failed pool spawns recover with bounded per-slot backoff rather than restarting the owner. Attach and owner-start budgets are independent, and a held owner lock prevents a redundant start. The pool monitor publishes degradation for lane health without a synchronous broker call. Serving must not wait for ledger bookkeeping; durable retry must preserve active-session exclusion against the reaper. That bookkeeping guarantee remains open until the complete recovery path is implemented and proved.
