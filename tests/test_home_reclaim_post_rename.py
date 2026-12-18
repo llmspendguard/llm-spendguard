@@ -69,7 +69,7 @@ def proof_reclaim_post_rename(mode):
         reclaim_post_rename_wait_for_tick(home, leaf, other / 'payload')
         held = []
         calls = []
-        def listing(_executable):
+        def listing(_executable, **kwargs):
             calls.append(True)
             if len(calls) == 1:
                 return {home}
@@ -113,7 +113,7 @@ def proof_reclaim_restore_failure_preserves_intent():
             if target == candidate:
                 raise PermissionError('restore denied')
             return original_rename(path, target)
-        def unavailable_after_detach(_executable):
+        def unavailable_after_detach(_executable, **kwargs):
             calls.append(True)
             return {home} if len(calls) == 1 else ReclaimReferenceUnknown('listing unavailable')
         with patch.object(ownership, 'capture_reclaim_open_paths', side_effect=unavailable_after_detach), \

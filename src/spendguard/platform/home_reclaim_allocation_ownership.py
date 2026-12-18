@@ -122,23 +122,32 @@ def reclaim_refusal_detail(error):
     return str(error)
 
 
-def capture_reclaim_open_paths(executable, *, deadline_at=None):
+def capture_reclaim_open_paths(executable, *, deadline_at=None, roots=None, metrics=None):
     """Capture this user's open paths once; a failed listing makes every check unknown."""
     import subprocess
     from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
+    from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
     try:
         timeout = {} if deadline_at is None else {"timeout": max(0.0, deadline_at - time.monotonic())}
         if deadline_at is not None and not timeout["timeout"]:
-            return ReclaimReferenceUnknown("open-file listing deferred: tick deadline")
-        completed = subprocess.run(
-            [executable, "-n", "-P", "-F0ntDi", "-u", str(os.getuid())],
-            capture_output=True, check=False, **timeout,
-        )
+            raise ReclaimTickDeferred("open-files snapshot exceeded its allowance")
+        listing_started = time.monotonic()
+        try:
+            completed = subprocess.run(
+                [executable, "-n", "-P", "-F0ntDi", "-u", str(os.getuid())],
+                capture_output=True, check=False, **timeout,
+            )
+        finally:
+            if metrics is not None:
+                metrics["lsof_duration_seconds"] = (metrics.get("lsof_duration_seconds", 0.0)
+                                                    + time.monotonic() - listing_started)
         if completed.returncode or completed.stderr or not completed.stdout:
             return ReclaimReferenceUnknown(f"open-file listing failed or unreadable: exit {completed.returncode}; "
                                            f"{os.fsdecode(completed.stderr)}")
-        return parse_reclaim_lsof_fields(completed.stdout)
-    except (OSError, UnicodeError, TypeError, AttributeError, ValueError, subprocess.TimeoutExpired) as error:
+        return parse_reclaim_lsof_fields(completed.stdout, roots=roots)
+    except subprocess.TimeoutExpired as error:
+        raise ReclaimTickDeferred("open-files snapshot exceeded its allowance") from error
+    except (OSError, UnicodeError, TypeError, AttributeError, ValueError) as error:
         return ReclaimReferenceUnknown(f"open-file listing unavailable: {error}")
 
 
@@ -153,11 +162,15 @@ def capture_reclaim_budgeted_open_paths(executable, policy):
     if deadline is not None and deadline - started < reserve:
         raise ReclaimTickDeferred("open-file listing reserve")
     try:
-        if deadline is None:
-            return capture_reclaim_open_paths(executable)
-        return capture_reclaim_open_paths(executable, deadline_at=deadline)
+        options = {"metrics": policy}
+        if deadline is not None:
+            options["deadline_at"] = deadline
+        if policy.get("_reclaim_open_roots") is not None:
+            options["roots"] = policy["_reclaim_open_roots"]
+        return capture_reclaim_open_paths(executable, **options)
     finally:
-        _reclaim_lsof_peak_seconds = max(_reclaim_lsof_peak_seconds, time.monotonic() - started)
+        duration = time.monotonic() - started
+        _reclaim_lsof_peak_seconds = max(_reclaim_lsof_peak_seconds, duration)
 
 
 def capture_reclaim_journal_open_paths(executable, journal):
@@ -167,11 +180,13 @@ def capture_reclaim_journal_open_paths(executable, journal):
 
 
 
-def parse_reclaim_lsof_fields(output):
+def parse_reclaim_lsof_fields(output, *, roots=None):
     """Parse complete lsof fields including device and inode identities."""
     from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
     fields = output.split(b"\0")
     paths = set()
+    root_names = None if roots is None else tuple(os.path.normpath(os.fspath(root)) for root in roots)
+    readable = False
     device = inode = file_type = None
     for field in fields:
         field = field.lstrip(b"\n")
@@ -186,12 +201,16 @@ def parse_reclaim_lsof_fields(output):
         elif field.startswith(b"n"):
             name = os.fsdecode(field[1:])
             if os.path.isabs(name):
+                readable = True
                 if file_type in (b"REG", b"DIR") and (device is None or inode is None):
                     return ReclaimReferenceUnknown("open-file listing lacks file identity")
-                paths.add(Path(os.path.normpath(name)))
+                normalized = os.path.normpath(name)
+                if root_names is None or any(normalized == root or normalized.startswith(root.rstrip(os.sep) + os.sep)
+                                             for root in root_names):
+                    paths.add(Path(normalized))
                 if device is not None and inode is not None:
                     paths.add((device, inode))
-    if not paths:
+    if not readable:
         return ReclaimReferenceUnknown("open-file listing has no readable absolute paths")
     return paths
 
@@ -300,7 +319,7 @@ def reclaim_verify_detached_open_paths(pending, journal, executable):
     from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
     try:
         check_reclaim_open_paths(pending, capture_reclaim_journal_open_paths(executable, journal))
-    except (ReclaimReferenceRefusal, ReclaimReferenceUnknown, OSError) as error:
+    except (ReclaimReferenceRefusal, ReclaimReferenceUnknown, ReclaimTickDeferred, OSError) as error:
         unknown = not isinstance(error, ReclaimReferenceRefusal)
         reason = "open-file evidence unavailable" if unknown else "in use"
         original = journal.original_path(pending)

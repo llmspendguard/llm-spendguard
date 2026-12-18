@@ -12,7 +12,6 @@ from spendguard.platform import home_reclaim_allocation_ownership as ownership
 from spendguard.platform import home_reclaim_capture_gate as capture_gate
 from spendguard.platform import home_reclaim_confirmation as confirmation
 from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
-from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
 
 TICK_START = 10.0
 TICK_DEADLINE = 12.0
@@ -24,8 +23,12 @@ def test_reclaim_open_listing_uses_remaining_deadline():
     timeout = subprocess.TimeoutExpired(EXECUTABLE, TICK_DEADLINE - TICK_START)
     with patch.object(ownership, "time", SimpleNamespace(monotonic=lambda: TICK_START), create=True), \
             patch("subprocess.run", side_effect=timeout) as run:
-        result = ownership.capture_reclaim_open_paths(EXECUTABLE, deadline_at=TICK_DEADLINE)
-    assert isinstance(result, ReclaimReferenceUnknown)
+        try:
+            ownership.capture_reclaim_open_paths(EXECUTABLE, deadline_at=TICK_DEADLINE)
+        except ReclaimTickDeferred as error:
+            assert str(error) == "open-files snapshot exceeded its allowance"
+        else:
+            raise AssertionError("listing timeout must defer")
     assert run.call_args.kwargs["timeout"] == TICK_DEADLINE - TICK_START
 
 
@@ -42,10 +45,10 @@ def test_reclaim_timeout_restores_detached_candidate():
             patch("spendguard.platform.home_reclaim_exclusive_rename.reclaim_rename_without_replacement") as restore:
         try:
             ownership.reclaim_verify_detached_open_paths(pending, journal, EXECUTABLE)
-        except ReclaimReferenceUnknown:
-            pass
+        except ReclaimTickDeferred as error:
+            assert str(error) == "open-files snapshot exceeded its allowance"
         else:
-            raise AssertionError("timed out listing must refuse removal")
+            raise AssertionError("timed out listing must defer removal")
     assert run.call_args.kwargs["timeout"] == TICK_DEADLINE - TICK_START
     restore.assert_called_once_with(pending, original)
     journal.persist.assert_called_once()

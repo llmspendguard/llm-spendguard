@@ -20,6 +20,10 @@ LSOF_TEST_SHORT_REMAINING_SECONDS = 0.2
 def test_reclaim_defers_before_slow_lsof_when_reserve_exceeds_remaining():
     with tempfile.TemporaryDirectory() as scratch:
         home = Path(scratch)
+        candidate = home / "distribution-checkouts" / "candidate"
+        candidate.mkdir(parents=True)
+        (home / "claudecode_state.20260101T000000Z.test-state.json").touch()
+        (home / "claudecode_state.20260102T000000Z.test-state.json").touch()
         original_setting = home_reclaim._reclaim_setting
 
         def reserve_setting(key, default, configured_home):
@@ -43,6 +47,10 @@ def test_reclaim_defers_before_slow_lsof_when_reserve_exceeds_remaining():
 def test_reclaim_reserve_adapts_to_observed_lsof_duration():
     with tempfile.TemporaryDirectory() as scratch:
         home = Path(scratch)
+        candidate = home / "distribution-checkouts" / "candidate"
+        candidate.mkdir(parents=True)
+        (home / "claudecode_state.20260101T000000Z.test-state.json").touch()
+        (home / "claudecode_state.20260102T000000Z.test-state.json").touch()
         original_setting = home_reclaim._reclaim_setting
 
         def reserve_setting(key, default, configured_home):

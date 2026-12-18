@@ -285,22 +285,27 @@ def reclaim_home_artifacts(
         protected, restore_failures, restored = reclaim_restore_blocked_entries(policy["_reclaim_journal"])
         pending_registrations = [entry for entry in policy["_reclaim_journal"].entries
                                  if entry.get("state") == RECLAIM_REGISTRATION_PENDING]
-        try:
-            policy["_reclaim_open_paths"] = capture_reclaim_budgeted_open_paths(policy["lsof_executable"], policy)
-        except ReclaimTickDeferred:
-            return {"status": "deferred", "reason": "open-file listing reserve", "audit_rows_moved": audit_rows_moved}
         from spendguard.platform.home_reclaim_confirmation import recover_unconfirmed_reclaim_entries
         try:
             recovered_protected, recovered_refusals, recovered_failures = recover_unconfirmed_reclaim_entries(
                 policy["_reclaim_journal"], policy["_reclaim_journal"].capture_gate_context, apply, policy.get("_reclaim_privacy_error"))
-        except ReclaimTickDeferred:
-            return {"status": "deferred", "reason": "open-file listing reserve", "audit_rows_moved": audit_rows_moved}
+        except ReclaimTickDeferred as error:
+            return {"status": "deferred", "reason": str(error), "audit_rows_moved": audit_rows_moved,
+                    "lsof_duration_seconds": policy.get("lsof_duration_seconds", 0.0)}
         protected.update(recovered_protected)
         selected = select_reclaim_run_candidates(
             reclaim_home, policy, now.astimezone(timezone.utc), _scheduled,
             select_scheduled_state_generations, _selected_reclaim_units)
         selected = {category: [path for path in paths if path not in protected]
                     for category, paths in selected.items()}
+        policy["_reclaim_open_paths"] = set()
+        if any(selected.values()):
+            policy["_reclaim_open_roots"] = tuple({path.parent for paths in selected.values() for path in paths})
+            try:
+                policy["_reclaim_open_paths"] = capture_reclaim_budgeted_open_paths(policy["lsof_executable"], policy)
+            except ReclaimTickDeferred as error:
+                return {"status": "deferred", "reason": str(error), "audit_rows_moved": audit_rows_moved,
+                        "lsof_duration_seconds": policy.get("lsof_duration_seconds", 0.0)}
         try:
             completed_manifests, manifest_refusals, manifest_failures = [], [], []
             if apply and _scheduled and _deadline_at is not None:
@@ -309,8 +314,11 @@ def reclaim_home_artifacts(
                     reclaim_home, policy, selected)
             report = process_reclaim_selection(reclaim_home, policy, now, selected, apply,
                                                _contained_tree_size, _check_reclaim_candidate, HomeReclaimRefusal)
-        except ReclaimTickDeferred:
-            return {"status": "deferred", "reason": "tick deadline", "audit_rows_moved": audit_rows_moved}
+        except ReclaimTickDeferred as error:
+            reason = str(error) if str(error) == "open-files snapshot exceeded its allowance" else "tick deadline"
+            return {"status": "deferred", "reason": reason, "audit_rows_moved": audit_rows_moved,
+                    "lsof_duration_seconds": policy.get("lsof_duration_seconds", 0.0)}
+        report["lsof_duration_seconds"] = policy.get("lsof_duration_seconds", 0.0)
         if _scheduled:
             for category, credited in (*missing_completions, *completed_manifests):
                 report['categories'][category]['deleted'] += 1
@@ -350,6 +358,7 @@ def run_scheduled_home_reclaim(*, home=None, deadline_at=None):
         raise HomeReclaimRefusal(f"scheduled reclaim incomplete: {report}")
     return {"audit_rows_moved": report["audit_rows_moved"],
             "audit_rows_per_second": report["audit_rows_per_second"],
+            "lsof_duration_seconds": report["lsof_duration_seconds"],
             "state_generations_removed": report["categories"].get("state_snapshots", {}).get("deleted", 0)}
 
 

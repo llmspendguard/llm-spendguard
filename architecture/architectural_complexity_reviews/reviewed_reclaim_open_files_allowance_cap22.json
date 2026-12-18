@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bound and skip open-files snapshots",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim.py": {
+      "old": {
+        "max_cc": 32,
+        "mi": 24.28027449592326
+      },
+      "new": {
+        "max_cc": 36,
+        "mi": 26.277537143431648
+      }
+    },
+    "src/spendguard/platform/home_reclaim_allocation_ownership.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 22.696625419261384
+      },
+      "new": {
+        "max_cc": 20,
+        "mi": 20.018501529064473
+      }
+    }
+  }
+}

@@ -78,10 +78,8 @@ def reclaim_expired_state_snapshots(home, policy, refusal_type, pending=None, sn
     grammar = re.compile(str(policy["pattern"]))
     by_module: dict[str, list[tuple[datetime, Path]]] = defaultdict(list)
     for path in home.iterdir():
-        if not path.is_file():
-            continue
         match = grammar.fullmatch(snapshot_name if path == pending else path.name)
-        if match is None:
+        if match is None or not path.is_file():
             continue
         stamp = datetime.strptime(match.group("stamp"), str(policy["timestamp_format"])).replace(tzinfo=timezone.utc)
         by_module[match.group("module")].append((stamp, path))
