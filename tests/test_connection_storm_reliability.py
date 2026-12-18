@@ -33,6 +33,7 @@ import pathlib
 import gc
 import ast
 import inspect
+import sqlite3
 import types
 from unittest.mock import patch
 
@@ -61,6 +62,8 @@ RUNS = int(os.environ.get("STORM_RUNS", str(STORM_VARIETY_RUN_COUNT)))
 STORM_DEADLINE_BASE_SECONDS = 5.0
 STORM_DEADLINE_PER_TASK_SECONDS = 0.25
 STORM_DEADLINE_OVERRIDE_SECONDS = os.environ.get("STORM_DEADLINE")
+RETENTION_BLOCKED_CALL_DEADLINE_SECONDS = 5.0
+RETENTION_BLOCKED_HARNESS_WATCHDOG_SECONDS = 10.0
 
 
 class _ConnLimitedProvider:
@@ -139,6 +142,66 @@ def verify_connection_storm_duration_avoids_wall_clock():
     assert not wall_clock_calls, "adapter retry deadline must not use the wall clock"
 
 
+def verify_blocked_retention_does_not_block_storm_clients():
+    """A stalled retention writer cannot occupy the bulk admission slot or stall its clients."""
+    from spendguard import content_retention
+    from spendguard.store.money_ledger import ledger_writer
+
+    entered_retention = threading.Event()
+    storm_finished = threading.Event()
+    result = []
+    provider = _ConnLimitedProvider(ceiling=1)
+    lock_directory = tempfile.TemporaryDirectory(prefix="sg-retention-lock-")
+    lock_path = pathlib.Path(lock_directory.name) / "content.db"
+    locked = sqlite3.connect(lock_path)
+    locked.execute("CREATE TABLE content_lock_probe (value TEXT)")
+    locked.commit()
+    locked.execute("BEGIN IMMEDIATE")
+    original_reference = content_retention._content_body_reference
+
+    def block_retention_writer(connection, value):
+        entered_retention.set()
+        timeout = connection.execute("PRAGMA busy_timeout").fetchone()[0] / 1000
+        probe = sqlite3.connect(lock_path, timeout=timeout)
+        try:
+            probe.execute("INSERT INTO content_lock_probe VALUES (?)", (value,))
+        finally:
+            probe.close()
+        return original_reference(connection, value)
+
+    def invoke_retention_blocked_storm():
+        try:
+            result.extend(lane_balance.bulk_delegate(
+                ["first", "second"], "storm:blocked-retention",
+                model_for=lambda task: "anthropic:" + MODEL, metered_only=True,
+                max_workers=2, deadline_s=RETENTION_BLOCKED_CALL_DEADLINE_SECONDS, force=True))
+        except BaseException as exc:
+            result.append(exc)
+        finally:
+            storm_finished.set()
+
+    with (patch.object(content_retention, "_content_body_reference", side_effect=block_retention_writer),
+          patch.object(adapters, "_call_once", provider),
+          patch.object(adapters, "_lane_for", return_value=None),
+          patch.dict(os.environ, {"SPENDGUARD_DISPATCH_VENDOR_CONCURRENCY": "1"})):
+        dispatch.reset_connection_window(VENDOR)
+        worker = threading.Thread(target=invoke_retention_blocked_storm, daemon=True)
+        worker.start()
+        try:
+            assert entered_retention.wait(RETENTION_BLOCKED_HARNESS_WATCHDOG_SECONDS), "retention was not reached"
+            finished_while_retention_blocked = storm_finished.wait(RETENTION_BLOCKED_CALL_DEADLINE_SECONDS)
+        finally:
+            locked.rollback()
+            worker.join(RETENTION_BLOCKED_HARNESS_WATCHDOG_SECONDS)
+            ledger_writer.close_ledger_writers()
+            locked.close()
+            lock_directory.cleanup()
+        assert not worker.is_alive(), "storm worker did not finish after retention was released"
+        assert finished_while_retention_blocked, "retention blocked the governed clients past their deadline"
+        assert len(result) == 2 and all(isinstance(row, dict) and row.get("text") for row in result), result
+        assert provider.calls >= 2, "the second client never reached its provider"
+
+
 def _run_explicitly_collected_storm_matrix():
     fails = 0
     from spendguard.ledger_writer import run_ledger_write
@@ -178,6 +241,7 @@ def _run_explicitly_collected_storm_matrix():
 
 def main():
     verify_connection_storm_duration_avoids_wall_clock()
+    verify_blocked_retention_does_not_block_storm_clients()
     # Fault dimension: do not let incidental automatic collection hide stale
     # handles between cold starts. The baseline assertion catches retained
     # handles even when cap-time collection happens to prevent exhaustion.

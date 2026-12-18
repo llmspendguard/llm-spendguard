@@ -968,7 +968,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             _call_corpus_accessors._local.ctx = _ctx_before            # returning early — restore the caller's context exactly
             _routed_result["call_id"] = _routed_result.get("call_id") or _retained_call_id
             from ... import content_retention as _routed_content_retention
-            _routed_content_retention.record_governed_call_content(
+            _routed_content_retention.enqueue_governed_call_content(
                 _routed_result.get("call_id"), prompt, system, dict(_routed_result))
             # A SUCCESS routes home. A coalescer ERROR ({text:None}/error set — e.g. a NO-REPLY) must NOT be returned as
             # a COMPLETED call: the coalescer already spent (its realtime leg and/or the batch divert BILLED), so
@@ -1209,7 +1209,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                 pass
         if not _no_guard and not _probe:
             from ... import content_retention as _content_retention
-            _content_retention.record_governed_call_content(
+            _content_retention.enqueue_governed_call_content(
                 r.get("call_id"), prompt, system, dict(r))
     if (not _no_guard and intent and isinstance(r, dict) and r.get("lane_recovery")
             and (r.get("error") or not (r.get("text") or "").strip())):

@@ -9,6 +9,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 from unittest import mock
 
 
@@ -25,6 +26,8 @@ failures = []
 TEST_MODEL = "openai:gpt-5.5"
 CONTENT_RETENTION_THROTTLE_TEST_OPENS = 20
 CONTENT_RETENTION_TEST_MONOTONIC_START = 0.0
+CONTENT_RETENTION_ASYNC_WAIT_SECONDS = 15
+CONTENT_RETENTION_ASYNC_POLL_SECONDS = 0.01
 
 
 
@@ -52,6 +55,11 @@ finally:
     adapters._call_guarded = original_guarded
 
 connection = content_retention._content_retention_db()
+retention_deadline = time.monotonic() + CONTENT_RETENTION_ASYNC_WAIT_SECONDS
+while content_retention.read_retained_call_content(connection, result["call_id"]) is None:
+    if time.monotonic() >= retention_deadline:
+        raise AssertionError("governed-call content was not retained before the deadline")
+    time.sleep(CONTENT_RETENTION_ASYNC_POLL_SECONDS)
 with mock.patch.object(content_retention, "_content_retention_last_purge_time", None), \
         mock.patch.object(content_retention.time, "monotonic", return_value=CONTENT_RETENTION_TEST_MONOTONIC_START) as retention_clock, \
         mock.patch.object(content_retention, "_purge_expired_content_rows", wraps=content_retention._purge_expired_content_rows) as retention_purge:
