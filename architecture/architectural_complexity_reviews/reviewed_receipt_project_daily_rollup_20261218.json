@@ -1,0 +1,60 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; per-project receipt daily rollups",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py": {
+      "old": {
+        "max_cc": 36,
+        "mi": 29.940584921734875
+      },
+      "new": {
+        "max_cc": 36,
+        "mi": 29.932278882533584
+      }
+    },
+    "src/spendguard/analyze/spend_reporting/receipt_tally.py": {
+      "old": {
+        "max_cc": 47,
+        "mi": 7.122382475667075
+      },
+      "new": {
+        "max_cc": 37,
+        "mi": 6.913527370976859
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 30,
+        "mi": 6.429440361954505
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 3.788648411789785
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_project_spend_rollup.py": {
+      "old": null,
+      "new": {
+        "max_cc": 18,
+        "mi": 39.07499986140576
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_push_rollup.py": {
+      "old": {
+        "max_cc": 13,
+        "mi": 28.759726850875246
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 26.433346074599616
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_receipt_settlement_rollup.py": {
+      "old": null,
+      "new": {
+        "max_cc": 14,
+        "mi": 34.74438018663953
+      }
+    }
+  }
+}

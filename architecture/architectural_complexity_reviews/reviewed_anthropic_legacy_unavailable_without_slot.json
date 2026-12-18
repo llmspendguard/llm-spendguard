@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; mark ended Anthropic batches without results before allocating repair slots",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/reconciliation/reconcile_anthropic.py": {
+      "old": {
+        "max_cc": 16,
+        "mi": 44.01111020328758
+      },
+      "new": {
+        "max_cc": 21,
+        "mi": 42.77172984134678
+      }
+    }
+  }
+}

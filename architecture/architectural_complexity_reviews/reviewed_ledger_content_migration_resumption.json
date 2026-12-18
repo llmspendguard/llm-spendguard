@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bounded resumable content migration including reused rowids",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/call_corpus/content_retention.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 39.76451494367748
+      },
+      "new": {
+        "max_cc": 13,
+        "mi": 37.21694429681199
+      }
+    }
+  }
+}

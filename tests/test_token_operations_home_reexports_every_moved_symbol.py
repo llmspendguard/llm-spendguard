@@ -1,5 +1,9 @@
 """Token-operations seam keeps moved symbols reachable and its lazy wiring dependency-free."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-token-operations-home-reexports-every-moved-symbol-")
+
 import ast
 import importlib
 import inspect

@@ -53,6 +53,20 @@ BULK_TASK_DEADLINE_PHASE_COUNT = 2
 BULK_COORDINATOR_SCHEDULING_MARGIN = 1.25
 
 
+def _bulk_sized_lane_deadline(lane, model, prompt, intent, base_s):
+    """Size a lane deadline from its configured throughput and measured latency."""
+    rates = config._cfg_get("advisor", "bulk_lane_tokens_per_second", {}) or {}
+    rate = float(rates.get(lane, config._cfg_get("advisor", "bulk_default_tokens_per_second",
+                                                 config.BULK_LANE_DEFAULT_TOKENS_PER_SECOND)))
+    ceiling = float(config._cfg_get("advisor", "bulk_deadline_ceiling_s", config.BULK_LANE_DEADLINE_CEILING_S))
+    if rate <= 0 or ceiling <= 0:
+        raise ValueError("bulk lane throughput and deadline ceiling must be positive")
+    tokens = _execution_accessors.resolve__count_tokens(prompt, model)
+    measured, _basis = _execution_accessors.resolve_deadline_for(
+        model, intent=intent, in_chars=len(prompt), default_s=base_s)
+    return min(ceiling, max(float(measured or base_s), float(base_s) + tokens / rate))
+
+
 def _bulk_task_coordinator_bound_s(deadline_s):
     """Finite acquire-plus-call bound used by bulk coordinators, including for a falsy caller deadline."""
     try:
@@ -1039,7 +1053,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             except _STOP_TYPES:
                 raise                                       # a genuine SPEND REFUSAL halts the fan (refusal-containment)
             except Exception as e:
-                return i, {**_b, "reason": "dispatch", "error": f"dispatch: {str(e)[:60]}"}   # a NON-deliberate governor error
+                return i, {**_b, "reason": "dispatch", "error": f"dispatch: {type(e).__name__}: {e}"}   # a NON-deliberate governor error
             if _waited is None:                             # queue-slot TIMEOUT within the remaining budget → THIS task's MISS
                 return i, {**_b, "reason": "dispatch_saturated", "error": f"queue full: no slot within {_remaining:.0f}s"}
             _raised = None
@@ -1110,23 +1124,32 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             return lane, use_name
         return _least_loaded_arm(arms, i, dispatch.lane_free, _execution_accessors.resolve__lane_cooling)
 
+    def _bulk_task_lane_deadline(task, lane, use_name):
+        if deadline_s != BULK_DELEGATE_DEFAULT_DEADLINE_S:
+            return deadline_s
+        prompt = prompt_for(task) if callable(prompt_for) else task
+        prompt = (system or "") + str(prompt or "")
+        model = f"{_reference_data_accessors.resolve_lane_provider(lane)}:{use_name}"
+        return _bulk_sized_lane_deadline(lane, model, prompt, intent, deadline_s)
+
     def _attempt_on_lane(i, task, lane, use_name, no_fallback):
         # ONE attempt on ONE named lane — the body shared by the plain path AND each side of a hedge race. `no_fallback`
         # is the caller's refuse_billed for the PRIMARY, but ALWAYS True for a HEDGE (a hedge can never bill — at worst
         # a free lane miss). Returns (i, row); a DELIBERATE stop RAISES (halts the fan), never a textless row.
         prov = _reference_data_accessors.resolve_lane_provider(lane)
         model = f"{prov}:{use_name}"
+        _lane_deadline_s = _bulk_task_lane_deadline(task, lane, use_name)
         try:
-            _waited = dispatch.acquire_or_none(prov, use_name, deadline_s, sla_class=sla_class)     # governor: bounds per-lane in-flight (fills, never swarms; sla_class="batch" respects the realtime reserve)
+            _waited = dispatch.acquire_or_none(prov, use_name, _lane_deadline_s, sla_class=sla_class)     # governor: bounds per-lane in-flight (fills, never swarms; sla_class="batch" respects the realtime reserve)
         except _STOP_TYPES:
             raise                                            # a genuine SPEND REFUSAL halts the fan (refusal-containment)
         except Exception as e:
             # reason='dispatch' — a NON-deliberate governor error, structurally separable from a shape/empty/quota miss.
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
-                       "reason": "dispatch", "error": f"dispatch: {str(e)[:60]}"}
+                       "reason": "dispatch", "error": f"dispatch: {type(e).__name__}: {e}"}
         if _waited is None:                                  # queue-slot TIMEOUT → THIS task's MISS (batched/queued/retried),
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
-                       "reason": "dispatch_saturated", "error": f"queue full: no lane slot within {deadline_s:.0f}s"}
+                       "reason": "dispatch_saturated", "error": f"queue full: no lane slot within {_lane_deadline_s:.0f}s"}
         try:
             _call_corpus_accessors.resolve_calls_set_context(intent=intent, who=_bulk_who)   # tag this worker thread's calls: intent + ORIGINATING caller
             # COST-AWARE: an EXPENSIVE arm's lane miss does not bill its pricey metered model unless the caller opted
@@ -1137,7 +1160,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             # this the lane path sent the KEY as the prompt (a job id like "rev-2" -> the model asked "clarify rev-2").
             _p = prompt_for(task) if callable(prompt_for) else task
             r = _execution_accessors.resolve_call(model, _p, system=system, reasoning=reasoning,   # sig=intent → the OUTPUT budget is this
-                              sig=intent, intent=intent, timeout_s=deadline_s,   # call-class's measured p99; no_fallback
+                              sig=intent, intent=intent, timeout_s=_lane_deadline_s,   # call-class's measured p99; no_fallback
                               no_metered_fallback=_eff_no_fallback,              # → a lane miss errors, never a paid retry
                               schema=schema,                                     # STRUCTURED output: adapters folds the shape
                               #                                                    into the lane's prompt + validates locally,
@@ -1241,7 +1264,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         # The hedge may start only after its configured window, then legitimately consume the full acquire+call
         # bound. Use one wall-clock deadline so repeated wait calls cannot each restart that allowance.
         _hedge_coordinator_deadline = (
-            _hedge_started_at + _hedge_window_s + _bulk_task_coordinator_bound_s(deadline_s)
+            _hedge_started_at + _hedge_window_s + _bulk_task_coordinator_bound_s(
+                max(_bulk_task_lane_deadline(task, ln, model) for ln, model in arms))
         )
 
         def _hedge_timeout_result():
@@ -1329,7 +1353,11 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         chunk = todo[c0:c0 + max(1, int(chunk_size))]
         with _gate.resolve_governed_bulk()():                              # fan already governed (D)
             _fan_worker_count = max(1, n)
-            _fan_ceiling_s = _bulk_fan_coordinator_bound_s(deadline_s, len(chunk), _fan_worker_count)
+            _chunk_deadline_s = deadline_s
+            if not (_vision or _pinned) and deadline_s == BULK_DELEGATE_DEFAULT_DEADLINE_S:
+                _chunk_deadline_s = max(_bulk_task_lane_deadline(tasks[i], ln, model)
+                                        for i in chunk for ln, model in arms)
+            _fan_ceiling_s = _bulk_fan_coordinator_bound_s(_chunk_deadline_s, len(chunk), _fan_worker_count)
             ex = _cf.ThreadPoolExecutor(max_workers=_fan_worker_count)
             _fan_timed_out = False
             _fan_deliberate_stop = None
@@ -1369,6 +1397,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                            "error": "fan coordinator exceeded derived %.3fs ceiling" % ceiling_s}
                     results[i] = res
                     _checkpoint(i, res)
+                    if settled_result_callback is not None:
+                        settled_result_callback(i, res)
 
             try:
                 for fut in _cf.as_completed(_fut_idx, timeout=_fan_ceiling_s):
@@ -1396,6 +1426,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                           "reason": "budget_exhausted",
                           "error": "budget cap $%.2f reached (spent $%.2f) — task unissued" % (_budget, _spent)}
             _checkpoint(i, results[i])
+            if settled_result_callback is not None:
+                settled_result_callback(i, results[i])
 
     # on_miss="batch": the lanes ran with NO realtime fallback; take the MISS SET (rows with no text) as ONE group
     # and degrade it toward BATCH, not per-task realtime. With batch_submit, submit the whole remainder ONCE and

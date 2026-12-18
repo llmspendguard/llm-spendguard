@@ -1,0 +1,126 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; compressed text read-through and indexed filters",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/cost_estimation/provider_tokens.py": {
+      "old": {
+        "max_cc": 23,
+        "mi": 35.4136318496542
+      },
+      "new": {
+        "max_cc": 23,
+        "mi": 34.760252479635994
+      }
+    },
+    "src/spendguard/analyze/learning/brief.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 54.67631828897556
+      },
+      "new": {
+        "max_cc": 19,
+        "mi": 53.947634425859654
+      }
+    },
+    "src/spendguard/analyze/measurement/bakeoff.py": {
+      "old": {
+        "max_cc": 70,
+        "mi": 36.34087958438073
+      },
+      "new": {
+        "max_cc": 70,
+        "mi": 34.179417698520844
+      }
+    },
+    "src/spendguard/analyze/measurement/cacheaudit.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 50.310511523073124
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 48.563110334960776
+      }
+    },
+    "src/spendguard/analyze/measurement/cachetest.py": {
+      "old": {
+        "max_cc": 33,
+        "mi": 51.39788798944255
+      },
+      "new": {
+        "max_cc": 33,
+        "mi": 50.0988553209733
+      }
+    },
+    "src/spendguard/analyze/measurement/experiment.py": {
+      "old": {
+        "max_cc": 32,
+        "mi": 35.049285852535014
+      },
+      "new": {
+        "max_cc": 32,
+        "mi": 32.95636480873987
+      }
+    },
+    "src/spendguard/analyze/measurement/measurement.py": {
+      "old": {
+        "max_cc": 19,
+        "mi": 36.15367900937047
+      },
+      "new": {
+        "max_cc": 19,
+        "mi": 34.34300799260412
+      }
+    },
+    "src/spendguard/analyze/measurement/review.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 49.0267487779889
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 48.89497434389408
+      }
+    },
+    "src/spendguard/analyze/measurement/usage_bank.py": {
+      "old": {
+        "max_cc": 21,
+        "mi": 22.79046839083974
+      },
+      "new": {
+        "max_cc": 21,
+        "mi": 22.435133316617392
+      }
+    },
+    "src/spendguard/store/call_corpus/callio.py": {
+      "old": {
+        "max_cc": 42,
+        "mi": 6.834202915344901
+      },
+      "new": {
+        "max_cc": 44,
+        "mi": 2.7950161261360376
+      }
+    },
+    "src/spendguard/store/call_corpus/content_compression.py": {
+      "old": {
+        "max_cc": 5,
+        "mi": 56.53456645354608
+      },
+      "new": {
+        "max_cc": 6,
+        "mi": 66.82056482130655
+      }
+    },
+    "src/spendguard/store/call_corpus/content_compression_backfill.py": {
+      "old": {
+        "max_cc": 6,
+        "mi": 50.23900143419558
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 42.50514507006696
+      }
+    }
+  }
+}

@@ -131,6 +131,7 @@ def reachability_probe(save=True):
             r = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
         rows.append({"lane": ln, "model": model, "tiers": sorted(tiers),
                      "served": bool(r.get("text")) and not r.get("error"), "error": (r.get("error") or "")[:140]})
+    # This snapshot stamp is persisted.
     snap = {"asof": time.time(), "rows": rows}
     if save:
         config.save_state(_REACH_SNAPSHOT, snap, loud=False)
@@ -145,6 +146,7 @@ def cached_reachability():
     rows = snap.get("rows")
     if not rows:
         return None, None
+    # This measures the age of a stamp persisted by another process.
     return rows, max(0.0, time.time() - float(snap.get("asof") or 0))
 
 

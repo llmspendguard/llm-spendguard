@@ -1,10 +1,15 @@
 """Default-on, complete, local-only governed-call content retention. Offline and hermetic."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-local-content-retention-")
 import datetime
 import json
 import os
 import sqlite3
 import sys
 import tempfile
+import time
 from unittest import mock
 
 
@@ -21,6 +26,8 @@ failures = []
 TEST_MODEL = "openai:gpt-5.5"
 CONTENT_RETENTION_THROTTLE_TEST_OPENS = 20
 CONTENT_RETENTION_TEST_MONOTONIC_START = 0.0
+CONTENT_RETENTION_ASYNC_WAIT_SECONDS = 15
+CONTENT_RETENTION_ASYNC_POLL_SECONDS = 0.01
 
 
 
@@ -48,6 +55,11 @@ finally:
     adapters._call_guarded = original_guarded
 
 connection = content_retention._content_retention_db()
+retention_deadline = time.monotonic() + CONTENT_RETENTION_ASYNC_WAIT_SECONDS
+while content_retention.read_retained_call_content(connection, result["call_id"]) is None:
+    if time.monotonic() >= retention_deadline:
+        raise AssertionError("governed-call content was not retained before the deadline")
+    time.sleep(CONTENT_RETENTION_ASYNC_POLL_SECONDS)
 with mock.patch.object(content_retention, "_content_retention_last_purge_time", None), \
         mock.patch.object(content_retention.time, "monotonic", return_value=CONTENT_RETENTION_TEST_MONOTONIC_START) as retention_clock, \
         mock.patch.object(content_retention, "_purge_expired_content_rows", wraps=content_retention._purge_expired_content_rows) as retention_purge:
@@ -66,9 +78,10 @@ with mock.patch.object(content_retention, "_content_retention_last_purge_time", 
     record_script_check(failures, "failed purge attempts are throttled and non-fatal",
                         retention_purge.call_count == 3)
 
-row = connection.execute(
-    f"SELECT call_id,prompt_json,system_json,response_json FROM {content_retention.CONTENT_RETENTION_TABLE}"
+row_id = connection.execute(
+    f"SELECT call_id FROM {content_retention.CONTENT_RETENTION_TABLE}"
 ).fetchone()
+row = (row_id[0], *content_retention.read_retained_call_content(connection, row_id[0])) if row_id else None
 record_script_check(failures, "default-on governed call writes one content row", row is not None)
 record_script_check(failures, "content row joins the existing calls metadata row", row and row[0] == result["call_id"] and
       calls._calls_db().execute("SELECT 1 FROM calls WHERE id=?", (row[0],)).fetchone() == (1,))

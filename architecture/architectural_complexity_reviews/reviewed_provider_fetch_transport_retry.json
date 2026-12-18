@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bounded provider transport retry and reuse reconciliation snapshot",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/reconciliation/ledger_sync.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 4.673505783092187
+      },
+      "new": {
+        "max_cc": 37,
+        "mi": 4.15301247852079
+      }
+    },
+    "src/spendguard/generate/spend_capture/backfill.py": {
+      "old": {
+        "max_cc": 11,
+        "mi": 61.485959069972054
+      },
+      "new": {
+        "max_cc": 11,
+        "mi": 61.014955525591446
+      }
+    },
+    "src/spendguard/store/configuration/config_store.py": {
+      "old": {
+        "max_cc": 26,
+        "mi": 8.119220660928649
+      },
+      "new": {
+        "max_cc": 26,
+        "mi": 3.5882751381515474
+      }
+    }
+  }
+}

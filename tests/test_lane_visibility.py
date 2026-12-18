@@ -7,6 +7,10 @@
 
 Offline: isolated SPENDGUARD_HOME, calls-logging forced on, pricing stubbed deterministic, no LLM, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-visibility-")
 import os
 import sys
 import json
@@ -105,6 +109,10 @@ line = receipt.render_line(t)
 fails += ck("one-line Stop-hook widget names a lane and marks it $0", "lanes:" in line and "gemini" in line and "$0" in line)
 foot = receipt.render_tally(t)
 fails += ck("footer names the lanes serving the work", "lanes serving your work" in foot and "gemini" in foot)
+from spendguard.analyze.spend_reporting import refresh_receipt_render_snapshot
+snapshot = refresh_receipt_render_snapshot()
+fails += ck("global receipt publishes even when a project rollup is unavailable",
+            "status" not in snapshot and bool(snapshot.get("tally", {}).get("lanes")))
 tree = receipt.render_tree()
 fails += ck("full receipt splits plan value BY LANE (the per-lane est split)", "by lane" in tree)
 fails += ck("full receipt names which lanes served the work", "lanes serving spendguard's work" in tree and "zai-coding" in tree)

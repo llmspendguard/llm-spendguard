@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from ... import config
+from spendguard.store.configuration import sync_published_directory
 from .ledger_deadletter_outcomes import (
     LEDGER_DEADLETTER_OUTCOME_SUFFIX as LEDGER_DEADLETTER_OUTCOME_SUFFIX,
     SPEND_DEADLETTER_LEGACY_CHARGE_FIELDS,
@@ -249,11 +250,7 @@ def append_promoted_spend_deadletter_lines(path, lines):
         spool.flush()
         os.fsync(spool.fileno())
     if created:
-        directory_fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        sync_published_directory(path.parent)
 
 
 def promote_retained_spend_deadletters(source, retained, targets):
@@ -294,11 +291,7 @@ def replace_spend_deadletter_spool(retry_path, retained):
             spool.flush()
             os.fsync(spool.fileno())
         os.replace(replacement, retry_path)
-        directory_fd = os.open(retry_path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        sync_published_directory(retry_path.parent)
     finally:
         if os.path.exists(replacement):
             os.unlink(replacement)

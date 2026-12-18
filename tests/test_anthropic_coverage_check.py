@@ -3,17 +3,9 @@ import os
 import tempfile
 import unittest
 
-_previous_home = os.environ.get("SPENDGUARD_HOME")
-_test_home = tempfile.TemporaryDirectory(prefix="anthropic-coverage-")
-os.environ["SPENDGUARD_HOME"] = _test_home.name
+from _pytest_fixture_bridge import align_test_startup_home
 
-
-def tearDownModule():
-    if _previous_home is None:
-        os.environ.pop("SPENDGUARD_HOME", None)
-    else:
-        os.environ["SPENDGUARD_HOME"] = _previous_home
-    _test_home.cleanup()
+align_test_startup_home(prefix="sg-test-anthropic-coverage-check-")
 
 
 class AnthropicCoveragePins(unittest.TestCase):
@@ -55,7 +47,22 @@ class AnthropicCoveragePins(unittest.TestCase):
             cache = {}
             reconcile_anthropic.refresh_cache("key", cache)
         self.assertEqual(cache["unpriced"]["unpriced_results"], 2)
+        self.assertEqual(cache["unpriced"]["coverage_priced_results"], 0)
         self.assertIn("2", self.classify([batch], cache)["unaccounted"]["unpriced"])
+        self.assertIn("unknown-model", self.classify([batch], cache)["unaccounted"]["unpriced"])
+
+    def test_anthropic_unpriced_provider_total_is_unknown(self):
+        from unittest.mock import patch
+        from spendguard.analyze.reconciliation import ledger_sync, reconcile_anthropic
+        from spendguard.analyze.spend_reporting import spend_reporting_accessors
+
+        def unpriced_anthropic(**kwargs):
+            reconcile_anthropic._price_tokens("synthetic-unpriced-model", 1, 0, 0, 0)
+            return {}, {}
+
+        with patch.object(spend_reporting_accessors, "resolve_openai_by_day", return_value=({}, [])), \
+             patch.object(reconcile_anthropic, "cost_by_day", side_effect=unpriced_anthropic):
+            self.assertIsNone(ledger_sync._provider_total("2026-12-11"))
 
     def test_retains_provider_period_and_findings(self):
         from pathlib import Path

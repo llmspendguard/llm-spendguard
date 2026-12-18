@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; record missing retention writer connection as a gap",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/call_corpus/content_retention.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 33.54176439742931
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 33.16886356632186
+      }
+    }
+  }
+}

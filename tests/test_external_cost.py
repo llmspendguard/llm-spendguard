@@ -9,6 +9,10 @@ flat subscription fee, and NEVER summed into the est-value axis. Guards the full
   4. the FOCUS export files it under ServiceCategory "Other" (a tool/API is not an AI/ML service), BilledCost set.
 
 Offline, isolated home, zero LLM spend, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-external-cost-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

@@ -11,6 +11,10 @@ dollar estimate exists). It is whether the advisor is on the HOT PATH: adapters.
 
 Offline, isolated SPENDGUARD_HOME. Every other doctor bind source is stubbed benign so only the advisor cap varies.
 Mirrors tests/test_doctor_binds_stale_editable_install.py."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-doctor-binds-advisor-unpriced-cap-")
 import os
 import sys
 import io

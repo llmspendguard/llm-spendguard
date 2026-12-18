@@ -3,6 +3,10 @@ at ONE shared rate db; the AGGREGATE egress over any sliding 1s window must stay
 request must eventually admit (conservation). An in-process test cannot prove this — the whole point is that two
 coalescer/governor instances in different processes must share ONE budget. This is the un-fakeable cross-process check.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-xp-rate-window-multiprocess-")
 import json
 import os
 import subprocess
@@ -52,8 +56,8 @@ min_expected_s = (P * M) / float(CAP) * 0.6
 
 if total != P * M:
     fails.append("conservation: %d/%d admitted (some lost)" % (total, P * M))
-if peak > CAP + 2:                                       # +2 boundary slack for the few-ms stamp-vs-admit skew
-    fails.append("AGGREGATE per-second peak %d exceeds cap %d (+2) — cross-process budget NOT shared" % (peak, CAP))
+if peak > CAP:
+    fails.append("AGGREGATE per-second peak %d exceeds cap %d — cross-process budget NOT shared" % (peak, CAP))
 if elapsed < min_expected_s:
     fails.append("finished in %.2fs < ~%.2fs floor — not actually paced across processes" % (elapsed, min_expected_s))
 

@@ -27,6 +27,12 @@ LEAK_REFRESH_FAILURE_LOG_MAX_BYTES = 5 * 1024 * 1024
 LEAK_REFRESH_FAILURE_LOG_BACKUPS = 1
 
 
+def reconciliation_anthropic_legacy_refresh_scope():
+    """Bound legacy cache repair to the sync owner's reconciliation phase."""
+    from .reconcile_anthropic import anthropic_legacy_refresh_scope
+    return anthropic_legacy_refresh_scope()
+
+
 def render_batch_completeness_status(verdict):
     from .batch_verdict_storage import render_stored_period_batch_verdict
     return render_stored_period_batch_verdict(verdict)
@@ -72,7 +78,7 @@ def _provider_batch_by_day(since, batches=None):
     return prov, pending
 
 
-def _compute(since=None):
+def _compute(since=None, read_budget=None):
     """Local-vs-provider batch reconciliation WITHOUT printing. Answers TWO questions that must NOT be conflated:
       • LEAK = provider batch truth that is NOT in the ledger AT ALL (neither gate-recorded NOR already reconciled/
         backfilled). This is the alarm — genuinely ungoverned spend — so it is measured vs local INCLUDING the
@@ -86,9 +92,10 @@ def _compute(since=None):
     import spendguard.manage.admission.admission_accessors as budget
     since = since or config.month_start_utc()
     prov, pending = _provider_batch_by_day(since)
-    accounted = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=False)    # gate-recorded + backfill = what the ledger accounts for
-    gate_only = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=True)     # what the gate captured LIVE (capture-rate signal)
-    cutoff = budget.resolve_ledger_start("batch") or budget.resolve_ledger_start() or since
+    read_options = {"deadline_s": read_budget} if read_budget is not None else {}
+    accounted = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=False, **read_options)    # gate-recorded + backfill = what the ledger accounts for
+    gate_only = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=True, **read_options)     # what the gate captured LIVE (capture-rate signal)
+    cutoff = budget.resolve_ledger_start("batch", **read_options) or budget.resolve_ledger_start(**read_options) or since
     post_p = sum(v for d, v in prov.items() if d >= cutoff)
     post_a = sum(v for d, v in accounted.items() if d >= cutoff)
     post_g = sum(v for d, v in gate_only.items() if d >= cutoff)
@@ -105,7 +112,7 @@ def _compute(since=None):
     # that were never real. We report the size and name the action; what survives a reconcile is cause (b).
     overhang = max(0.0, round(post_a - post_p, 2))
     return dict(since=since, cutoff=cutoff, prov=prov, local_batch=accounted, gate_batch=gate_only, pre_ledger=pre_ledger,
-                local_rt=budget.resolve_by_day(kind="realtime", since=since), meta=budget.resolve_by_day(kind="meta", since=since),
+                local_rt=budget.resolve_by_day(kind="realtime", since=since, **read_options), meta=budget.resolve_by_day(kind="meta", since=since, **read_options),
                 pending=pending, post_p=post_p, post_l=post_a, post_g=post_g, leak=leak, overhang=overhang,
                 coverage=(post_a / post_p * 100) if post_p else 100.0,
                 capture_rate=(post_g / post_p * 100) if post_p else 100.0)
@@ -304,7 +311,9 @@ def true_down(since=None, billed_rows=None):
             by_model[f"{prov_name}:{jmodel}"] = round(delta, 2)
         # All reads/calculations finish before the snapshot and destructive clear.
         staged.commit()
-        from ...ledger import SpendLedger, ledger_posting_metadata
+        from ...ledger import SpendLedger, ledger_posting_metadata, live_dedup_key
+        from ...manage.admission import (capture_true_down_rows, persist_true_down_point,
+                                       planned_true_down_audit_ids, scoped_true_down_dedup_key)
         from .reconcile_maintenance_owner import owned_reconcile_maintenance_connection
         true_down_posting = ledger_posting_metadata()
         # Snapshot before SQLite's writer transaction; backup must never wait on our own uncommitted writes.
@@ -313,14 +322,30 @@ def true_down(since=None, billed_rows=None):
             correction_ledger = SpendLedger(owned_connection=correction_connection)
             with correction_ledger.bulk(commit_callback=correction_connection.commit_reconcile_maintenance_corrections):
                 correction_connection.execute("BEGIN IMMEDIATE")
+                providers = [p for p in billed_rows if p not in read_gaps]
+                corrections = [(proj, provider, model, day, share, live_dedup_key(day + "T00:00:00+00:00:td"))
+                               for proj, provider, model, day, share in staged.execute("SELECT * FROM corrections")]
+                point = {"version": 1, "since": since, "providers": providers,
+                         "columns": [r[1] for r in correction_connection.execute("PRAGMA table_info(spend_events)")],
+                         "before": capture_true_down_rows(correction_ledger, since, providers),
+                         "inserted_ids": [SpendLedger._evidence_id({"dedup_key": row[5]}) for row in corrections]}
+                point["inserted_audit_ids"] = planned_true_down_audit_ids(
+                    correction_ledger, len(point["before"]) + len(corrections))
+                point_path = persist_true_down_point(point)
                 budget.resolve_clear_readable_true_down(
-                    since, providers=[p for p in billed_rows if p not in read_gaps],
+                    since, providers=providers,
                     maintenance_ledger=correction_ledger)
-                for proj, prov_name, model, day, share in staged.execute("SELECT * FROM corrections"):
-                    budget.resolve_record_true_down(day, prov_name, model, share, project=proj,
-                                            maintenance_ledger=correction_ledger,
-                                            posting_metadata=true_down_posting)
+                for proj, prov_name, model, day, share, key in corrections:
+                    with scoped_true_down_dedup_key(key):
+                        budget.resolve_record_true_down(day, prov_name, model, share, project=proj,
+                                                maintenance_ledger=correction_ledger,
+                                                posting_metadata=true_down_posting)
+                point["after"] = capture_true_down_rows(correction_ledger, since, providers)
+                persist_true_down_point(point, point_path)
+        import logging
+        logging.getLogger(__name__).info("true-down restore point: %s", point_path)
     return dict(since=since, trued_down=round(trued, 2), by_model=by_model, skipped=skipped_providers,
+                restore_point=str(point_path),
                 read_gaps=read_gaps,
                 estimate_unpriced_incomplete=sorted("%s:%s" % k for k in estimate_incomplete),
                 unpriced_incomplete=sorted("%s:%s" % k for k in billed_incomplete))   # UNKNOWN billed, not $0 — never trued down
@@ -384,7 +409,11 @@ def reconcile_into_ledger(since=None):
     # `errors` — a partial fetch must be visible, never silently treated as $0 billed.
     from ... import backfill, conv
     _billed_rows = {}
-    for _prov_name, _fetch in (("openai", lambda: backfill._openai_rows(batches=batches) if batches is not None else None), ("anthropic", backfill._anthropic_rows)):
+    if "anthropic" not in errors and "cache" not in anthropic_evidence:
+        errors["anthropic"] = "Anthropic reconciliation cache snapshot unavailable"
+    for _prov_name, _fetch in (("openai", lambda: backfill._openai_rows(batches=batches) if batches is not None else None),
+                               ("anthropic", lambda: backfill._anthropic_rows(cache=anthropic_evidence["cache"])
+                                if "anthropic" not in errors else None)):
         try:
             _billed_rows[_prov_name] = _fetch()
         except Exception as e:
@@ -396,6 +425,8 @@ def reconcile_into_ledger(since=None):
                                    "anthropic_failures": anthropic_evidence.get("failures"),
                                    "anthropic_cache": anthropic_evidence.get("cache")}
                                   if "batches" in anthropic_evidence else {}))
+    if "legacy_in_period_remaining" in anthropic_evidence:
+        audit["anthropic"]["legacy_in_period_remaining"] = anthropic_evidence["legacy_in_period_remaining"]
     td = true_down(since=since, billed_rows=_billed_rows)       # estimates → billed actuals FIRST, so every
     if td.get("unpriced_incomplete"):
         return _mask_incomplete_reconciliation_totals(dict(since=since, period={"since": since, "until": None},
@@ -511,6 +542,7 @@ def realtime_reconstruction_estimate(since=None):
         proj = (r.get("project") or "").strip() or _RT_RECON_UNATTRIBUTED_PROJECT
         by_proj[proj] = by_proj.get(proj, 0.0) + usd
         total += usd
+    # This measures age from a file modification time.
     age_days = round(max(0.0, (time.time() - os.path.getmtime(cache)) / 86400.0), 1)
     return {"total": round(total, 2),
             "by_project": [{"project": p, "cost": round(v, 2)} for p, v in sorted(by_proj.items())],
@@ -638,6 +670,7 @@ def cached_leak_line():
     import time
     try:
         d = json.loads(_leak_cache_path().read_text())
+        # This measures the age of a stamp persisted by another process.
         return d.get("line"), max(0.0, time.time() - float(d["ts"]))
     except Exception:
         return None
@@ -732,7 +765,7 @@ def _render_leak_line(c):
     return f"ledger batch: ✓ {c['coverage']:.0f}% dollar coverage of priced batches since {c['cutoff']}, no material leak — {cap_s}{pre_s}."
 
 
-def leak_line(since=None, strict_provider_fetch=False):
+def leak_line(since=None, strict_provider_fetch=False, read_budget=None):
     """One-line batch status for the report (or None if nothing to compare). Distinguishes:
       • a real LEAK — provider truth NOT in the ledger at all (alarm, ungoverned spend);
       • a capture-rate gap — gate didn't record it live, but reconcile backfilled it (accounted, just not captured
@@ -743,7 +776,7 @@ def leak_line(since=None, strict_provider_fetch=False):
     Every SUCCESSFUL computation (including a 'nothing to compare' None — that too is knowledge) persists to
     leak_line.json for cached_leak_line() readers; a failed compute is NOT cached (failure isn't knowledge)."""
     try:
-        c = _compute(since)
+        c = _compute(since, read_budget=read_budget) if read_budget is not None else _compute(since)
     except Exception as e:
         if strict_provider_fetch:
             raise
@@ -756,6 +789,7 @@ def leak_line(since=None, strict_provider_fetch=False):
         return line
     try:
         import time
+        # This cache stamp is persisted.
         config.update_json(_leak_cache_path(), lambda _d: {"line": line, "ts": time.time()})
     except Exception:
         if strict_provider_fetch:
@@ -895,7 +929,10 @@ def _provider_total(since):
         err = True
     try:
         from . import reconcile_anthropic as anth
+        _unpriced_before = sum(pricing.UNPRICED_SEEN.values())
         an, _ = anth.cost_by_day(since=since)
+        if sum(pricing.UNPRICED_SEEN.values()) > _unpriced_before:
+            err = True
         total += sum(v for d, v in an.items() if d >= since)
     except Exception as e:
         if _g.resolve_is_deliberate_stop(e):
@@ -1021,7 +1058,7 @@ def run_periodic_leak_cache_refresh():
     import logging
     from logging.handlers import RotatingFileHandler
     try:
-        leak_line(strict_provider_fetch=True)
+        leak_line(strict_provider_fetch=True, read_budget=config.LEAK_CACHE_REFRESH_READ_TIME_BUDGET_S)
     except Exception as error:
         config.HOME.mkdir(parents=True, exist_ok=True)
         handler = RotatingFileHandler(config.HOME / LEAK_REFRESH_FAILURE_LOG_BASENAME,

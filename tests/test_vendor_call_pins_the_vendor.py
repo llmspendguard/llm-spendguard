@@ -3,6 +3,10 @@ lane-bandit substitution that answers as a different vendor breaks it, and silen
 cross-vendor panel or a 2-judge adjudication (honestreview's review panels, warden-style consensus). So vendor_call
 passes no_substitution=True to adapters.call on BOTH its paths (the attempt + the reachability probe). This locks
 that in: a call named for a vendor can never be swapped for another. Offline, isolated, no network, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-vendor-call-pins-the-vendor-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

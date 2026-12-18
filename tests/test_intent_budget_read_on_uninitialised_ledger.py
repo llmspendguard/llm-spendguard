@@ -1,4 +1,8 @@
 """A new intent can be budgeted before the calls ledger has been initialized."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-intent-budget-read-on-uninitialised-ledger-")
 import os
 import sqlite3
 import subprocess

@@ -14,6 +14,10 @@ lane drops the tier and runs agy's default. This pins BOTH conversions so neithe
 Offline: the OpenAI SDK and the agy lane module are stubbed to capture exactly what each was asked to send. No
 network, no real key, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gemini-reasoning-namespace-")
 import os
 import sys
 import types

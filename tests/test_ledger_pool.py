@@ -10,6 +10,10 @@ Pins the contract that consolidating 8 bespoke singletons onto ONE layer must ne
   · fresh_ledger_conn is a FRESH connection (never the pooled one), so closing it can't corrupt the pool;
   · the after-fork handler clears the whole pool (a forked child must reopen, never reuse the parent's fds).
 Hermetic: pure sqlite through the pool; no lanes, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-pool-")
 import os
 import sys
 import contextlib

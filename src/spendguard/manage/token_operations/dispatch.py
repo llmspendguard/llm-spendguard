@@ -245,6 +245,7 @@ class _LearnedLimits:
                 cur["rpm"] = int(rpm)
             if conn and int(conn) > 0:
                 cur["conn"] = int(conn)     # learned CONCURRENT-CONNECTION cap — a connection-429 has no tpm/rpm header
+            # This learned-limit stamp is persisted.
             cur["source"], cur["ts"] = source, time.time()
             data[v] = cur
             return data
@@ -1143,12 +1144,13 @@ LANE_QUEUE_SHARE = 0.5
 
 class _Admission:
     """The outcome of admit(): `.ok` (proceed) · `.shed` (run the call metered_only — a saturated $0 lane shed to
-    its metered twin) · `.held` (a governor slot is held; release() frees it) · `.error` (the deadline reason when
+    its metered twin) · `.held` (a governor slot is held; release() frees it) · `.error` (the refusal reason when
     not .ok). .release() is idempotent and a no-op when nothing is held (governor OFF / unavailable)."""
-    __slots__ = ("ok", "shed", "held", "error", "_vendor", "_model", "_skip_lane", "_released")
+    __slots__ = ("ok", "shed", "held", "error", "refusal_kind", "_vendor", "_model", "_skip_lane", "_released")
 
-    def __init__(self, ok, shed, held, vendor, model, skip_lane, error=None):
+    def __init__(self, ok, shed, held, vendor, model, skip_lane, error=None, refusal_kind=None):
         self.ok, self.shed, self.held, self.error = ok, shed, held, error
+        self.refusal_kind = None if ok else (refusal_kind or _execution_accessors.DEADLINE_EXCEEDED)
         self._vendor, self._model, self._skip_lane, self._released = vendor, model, skip_lane, False
 
     def release(self):
@@ -1184,23 +1186,27 @@ def admit(vendor, model, deadline_s, no_metered_fallback=False, est_tokens=0, sh
     t0 = time.monotonic()
     lane_deadline = (float(deadline_s) * LANE_QUEUE_SHARE) if (rode_lane and shed) else float(deadline_s)
     try:
-        acquire(vendor, model, lane_deadline, skip_lane=skip_lane, est_tokens=est_tokens)
-        return _Admission(True, False, True, vendor, model, skip_lane=skip_lane)
-    except DispatchTimeout as dt:
-        left = float(deadline_s) - (time.monotonic() - t0)
-        if shed and rode_lane and not no_metered_fallback and left > 0:
-            try:
-                acquire(vendor, model, left, skip_lane=True, est_tokens=est_tokens)   # gate on the metered vendor cap, not the saturated lane
-                return _Admission(True, True, True, vendor, model, skip_lane=True)
-            except DispatchTimeout as dt2:
-                return _Admission(False, False, False, vendor, model, False, error=str(dt2))
-        return _Admission(False, False, False, vendor, model, False, error=str(dt))
+        try:
+            acquire(vendor, model, lane_deadline, skip_lane=skip_lane, est_tokens=est_tokens)
+            return _Admission(True, False, True, vendor, model, skip_lane=skip_lane)
+        except DispatchTimeout as dt:
+            left = float(deadline_s) - (time.monotonic() - t0)
+            if shed and rode_lane and not no_metered_fallback and left > 0:
+                try:
+                    acquire(vendor, model, left, skip_lane=True, est_tokens=est_tokens)   # gate on the metered vendor cap, not the saturated lane
+                    return _Admission(True, True, True, vendor, model, skip_lane=True)
+                except DispatchTimeout as dt2:
+                    return _Admission(False, False, False, vendor, model, False, error=str(dt2),
+                                      refusal_kind=_execution_accessors.DEADLINE_EXCEEDED)
+            return _Admission(False, False, False, vendor, model, False, error=str(dt),
+                              refusal_kind=_execution_accessors.DEADLINE_EXCEEDED)
     except Exception as _ge:
         # An unavailable governor cannot prove admission. Reuse the normal refusal result and retain the
         # complete infrastructure reason; a warning followed by ok=True would silently remove governance.
         return _Admission(False, False, False, vendor, model, False,
                           error=f"dispatch.admit: governor unavailable for {vendor}/{model} "
-                                f"({type(_ge).__name__}: {_ge})")
+                                f"({type(_ge).__name__}: {_ge})",
+                          refusal_kind=_execution_accessors.GOVERNOR_UNAVAILABLE)
 
 
 def is_saturated(vendor=None, model=None):
@@ -1362,6 +1368,7 @@ def _admission_fallback_error(pool, exc, event=None):
 def _admission_record(pool, event, payload):
     """Append exactly one compact, bounded record; telemetry never controls admission."""
     try:
+        # This admission event instant is read by other processes.
         now = time.time()
         directory = _admission_event_directory() / pool.encode().hex()
         directory.mkdir(parents=True, exist_ok=True)
@@ -1385,6 +1392,7 @@ def _admission_record(pool, event, payload):
 def _admission_events():
     """Read every retained event in the window and delete only fully expired buckets."""
     root = _admission_event_directory()
+    # This window cutoff is compared with other processes' event instants.
     now = time.time()
     cutoff = now - ADMISSION_WINDOW_S
     events = []
@@ -1438,6 +1446,7 @@ def _admission_holders(pool):
                     try:
                         holder = json.load(stream)
                         os.kill(holder["pid"], 0)
+                        # This measures the age of a slot stamped by another process.
                         holder["age_s"] = max(0.0, time.time() - holder["started_at"])
                     except (ValueError, UnicodeError, KeyError, OSError):
                         holder = {"pid": None, "age_s": None, "error": "holder metadata unavailable"}
@@ -1581,6 +1590,7 @@ def _try_admit_measured(pool, limit, wait_s):
             slot = None
         if slot is not None:
             try:
+                # This slot-holder start instant is read by other processes.
                 holder = dict(caller, started_at=time.time())
                 encoded = json.dumps(holder).encode()
                 os.ftruncate(slot.fd, 0)

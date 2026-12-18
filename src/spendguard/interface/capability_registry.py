@@ -249,3 +249,13 @@ def load_capability_registry() -> tuple[Capability, ...]:
 
 
 CAPABILITIES = load_capability_registry()
+# The queue option's help is projected from the capability description after the
+# declarations load. This keeps the CLI, API and generated MCP contracts on the
+# same wording while preserving every other manually declared option attribute.
+# The queue counters remain numeric; their retention and lower-bound semantics
+# belong in the description rather than in the values returned to callers.
+CLI_MANUAL_OPTION_PROJECTIONS = {
+    **CLI_MANUAL_OPTION_PROJECTIONS,
+    "lanes/--queue": {**CLI_MANUAL_OPTION_PROJECTIONS["lanes/--queue"],
+                      "help": next(cap.description for cap in CAPABILITIES if cap.semantic_id == "lanes__23")},
+}

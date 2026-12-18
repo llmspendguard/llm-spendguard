@@ -13,6 +13,10 @@ Covers the spec's seven cases:
      ~100x overstatement in the ledger (the $-truth is then reconciled to provider billing);
   7. max_out is not silently dropped — a passed max_out is pointed at expected_out_tokens (how to declare).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-batch-estimate-basis-")
 import io
 import os
 import sys

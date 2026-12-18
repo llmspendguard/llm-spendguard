@@ -1,4 +1,8 @@
 """The lane-routing seams make $0-only literal and prefer free capacity before priced models."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-pin-metered-leak-refuses-or-rides-lane-")
 import spendguard
 
 spendguard.require()

@@ -1,6 +1,10 @@
 """claude.ai chat VALUE math — the financially load-bearing logic (token accounting across all content, the
 caching-aware per-turn model, image vision tokens, per-day attribution, allocation split). Pure functions, no
 network. Isolated SPENDGUARD_HOME."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-chat-value-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

@@ -8,6 +8,10 @@ judge (eval_job → a real LLM) is exercised separately by the staged-validation
   • an eval with an EMPTY bar is REFUSED (no empty rubber-stamp) — both record_eval and eval_job;
   • require_eval=false falls back to the estimate+test-only gate (a repo can adopt evals gradually).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lifecycle-eval-gate-")
 import os
 import sys
 import tempfile

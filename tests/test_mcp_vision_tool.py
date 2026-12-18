@@ -6,6 +6,10 @@ spend (strict mode empties it to {}), and a durable content-keyed cache so an id
 admission_accessors.resolve_require / adapters.vision / pricing stubbed — no gate, no network, no LLM. Assertions are STRUCTURAL
 (did it spend? via a captured-call list and a control), never substring-matching on error text.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-vision-tool-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,9 @@
 """Owned corruption rebuild, legacy metadata migration, and atomic fault guards."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconcile-gap-ownership-")
+from _script_checks import capture_fake_anthropic_cache
 import os
 import sys
 import tempfile
@@ -15,6 +20,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 from spendguard import budget, ledger_sync, pricing, config
 from spendguard.reconcile_gap_ownership import (
     migrate_reconcile_gap_provider_ownership, RECONCILE_GAP_UNKNOWN_REASON, RECONCILE_GAP_STALE_PLAN,
+    collect_reconcile_gap_ownership_changes,
 )
 from _script_checks import seed_test_spend_event
 
@@ -35,6 +41,40 @@ GAP_OWNER_FAULT_MESSAGE = "injected ownership audit failure"
 GAP_OWNER_UNCHANGED_SNAPSHOT_MESSAGE = "unchanged ownership must not snapshot"
 GAP_OWNER_INVOICE_PERIOD = "2026-06"
 GAP_OWNER_EXCLUDED_DAY = "2026-05-31"
+
+
+def verify_gap_owner_planning_checks_chunks():
+    """An expired planning read cannot finish by iterating the cursor directly."""
+    class PlanningDeadlineExpired(Exception):
+        pass
+
+    class PlanningCursor:
+        def __init__(self):
+            self.connection = self
+            self.checks = 0
+
+        def execute(self, _sql, _parameters):
+            return self
+
+        def _ledger_bulk_chunk_live(self):
+            self.checks += 1
+            if self.checks > 2:
+                raise PlanningDeadlineExpired()
+
+        def fetchmany(self, _size):
+            return ({"provider": GAP_OWNER_PROVIDER},)
+
+        def __iter__(self):
+            return iter(())
+
+    try:
+        collect_reconcile_gap_ownership_changes(PlanningCursor(), None, "1", (), {"unowned": 0, "gaps": {}})
+    except PlanningDeadlineExpired:
+        return
+    raise AssertionError("ownership planning skipped the chunk deadline")
+
+
+verify_gap_owner_planning_checks_chunks()
 
 for gap_owner_day in GAP_OWNER_DAYS:
     budget.record_reconciled(gap_owner_day, GAP_OWNER_PROVIDER, GAP_OWNER_LEGACY_AMOUNT,
@@ -146,10 +186,10 @@ gap_owner_connection.commit()
 from spendguard import report, reconcile_anthropic, backfill, conv, saas
 
 report.openai_by_day = lambda batches=None: ({}, 0)
-reconcile_anthropic.cost_by_day = lambda since=None: ({}, {})
+reconcile_anthropic.cost_by_day = lambda since=None, strict_fetch=False, until=None: capture_fake_anthropic_cache(({}, {}))
 backfill._openai_rows = lambda batches=None: [(GAP_OWNER_PROVIDER, GAP_OWNER_MODEL, GAP_OWNER_BILLED_AMOUNT,
     0, 0, GAP_OWNER_DAYS[0], GAP_OWNER_MODEL)]
-backfill._anthropic_rows = lambda: [(GAP_OWNER_OTHER_PROVIDER, GAP_OWNER_OTHER_MODEL, GAP_OWNER_LEGACY_AMOUNT,
+backfill._anthropic_rows = lambda cache=None: [(GAP_OWNER_OTHER_PROVIDER, GAP_OWNER_OTHER_MODEL, GAP_OWNER_LEGACY_AMOUNT,
     0, 0, GAP_OWNER_DAYS[0], GAP_OWNER_OTHER_MODEL)]
 conv.batch_project_map = lambda: {}
 saas.saas_connection = lambda: {"owns_account": True, "project": GAP_OWNER_PROJECT}
@@ -191,7 +231,7 @@ gap_owner_connection.commit()
 gap_owner_original_billed_fetch = backfill._anthropic_rows
 
 
-def raise_gap_ownership_billed_fetch_fault():
+def raise_gap_ownership_billed_fetch_fault(cache=None):
     raise RuntimeError(GAP_OWNER_FAULT_MESSAGE)
 
 

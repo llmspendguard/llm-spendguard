@@ -1,4 +1,8 @@
 """Offline host proof through the real distribute CLI, with a gate mutation kill."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-host-gate-attestation-")
 import contextlib
 from datetime import datetime, timezone
 import inspect

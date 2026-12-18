@@ -1,52 +1,30 @@
-"""Standalone Stop hook renderer; deliberately usable with Python's -S -I flags."""
-import fcntl
+"""Standalone Stop hook renderer; usable with Python's -S -I flags."""
 import json
 import os
 from pathlib import Path
-import subprocess
+import runpy
 import sys
-import time
 
-STOP_RECEIPT_CACHE = "stop_receipt_cache.json"
+RECEIPT_CACHE_NAME = "receipt_cache.json"
+RECEIPT_READER_NAME = "receipt_snapshot_reader.py"
+# Retained for consumers that clean up or wait for refreshes from older installations.
 STOP_RECEIPT_LOCK = "stop_receipt_refresh.lock"
-STOP_RECEIPT_FRESHNESS_SECONDS = 120
 
 
 def render_stop_receipt_cached():
+    """Read the background receipt snapshot without starting a refresh."""
     home = Path(os.environ.get("SPENDGUARD_HOME") or Path.home() / ".spendguard")
+    reader = runpy.run_path(str(Path(__file__).with_name(RECEIPT_READER_NAME)))
+    snapshot = reader["read_receipt_render_snapshot"](home / RECEIPT_CACHE_NAME)
     try:
-        payload = sys.stdin.read()
-        info = json.loads(payload or "{}")
-    except (ValueError, OSError):
-        payload, info = "{}", {}
-    sid = info.get("session_id") or info.get("sessionId") or ""
-    try:
-        cache = json.loads((home / STOP_RECEIPT_CACHE).read_text())
-        entry = cache["sessions"][sid]
-        output = entry["output"]
-        age = max(0, int(time.time() - entry["updated_at"]))
-        if age > STOP_RECEIPT_FRESHNESS_SECONDS:
-            output["systemMessage"] += f"\nReceipt cached {age}s ago (stale; refreshing)."
-    except (OSError, ValueError, KeyError, TypeError):
-        output = {"systemMessage": "Receipt warming up; refresh requested."}
+        info = json.loads(sys.stdin.read() or "{}") if not sys.stdin.isatty() else {}
+        if not isinstance(info, dict):
+            raise ValueError("expected an object")
+        error = None
+    except (ValueError, OSError) as exc:
+        info, error = {}, type(exc).__name__
+    output = reader["receipt_stop_snapshot_output"](snapshot, info, error, os.getenv("SPENDGUARD_HOOK_HOST"))
     print(json.dumps(output), flush=True)
-    try:
-        home.mkdir(parents=True, exist_ok=True)
-        lock = open(home / STOP_RECEIPT_LOCK, "a+")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            lock.close()
-            return
-        env = dict(os.environ, SPENDGUARD_STOP_REFRESH="1", SPENDGUARD_NO_AUTOINSTALL="1")
-        child = subprocess.Popen([sys.argv[1], "receipt", "--stop-hook"], stdin=subprocess.PIPE,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True, pass_fds=(lock.fileno(),), env=env)
-        child.stdin.write(payload.encode())
-        child.stdin.close()
-        lock.close()
-    except (OSError, ValueError) as exc:
-        print(f"Receipt refresh could not start: {exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":

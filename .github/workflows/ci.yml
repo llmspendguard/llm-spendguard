@@ -3,9 +3,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   CI_TEST_VENV: .venv
@@ -15,6 +19,7 @@ env:
   CI_TEST_EXTRAS: ".[openai,anthropic,otel,chat,dev]"
   CI_PYDANTIC_FLOOR: "pydantic>=2"
   CI_GATE_TIMINGS: .test_durations.json
+  SPENDGUARD_GATE_DURATION_DIRECTORY: gate-duration-records
   CI_GATE_REPORT_PREFIX: gate-report
   CI_GATE_ARTIFACT_PREFIX: coverage
   CI_GATE_ARTIFACT_ROOT: coverage-artifacts
@@ -32,13 +37,31 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
+      full: ${{ steps.plan.outputs.full }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
       - id: plan
-        run: echo "shards=$(python tests/_gate_shard_plan.py matrix --timings "$CI_GATE_TIMINGS")" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_EVENT: ${{ github.event_name }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/selection-plan"
+          git fetch origin main:refs/remotes/origin/main || true
+          force=()
+          if [ "$CI_EVENT" != pull_request ]; then force+=(--force-full); fi
+          python -m scripts.test.test_selection_plan --output "$RUNNER_TEMP/selection-plan/selection.json" --timings "$CI_GATE_TIMINGS" --timings-output "$RUNNER_TEMP/selection-plan/timings.json" "${force[@]}"
+          echo "shards=$(python tests/_gate_shard_plan.py matrix --timings "$RUNNER_TEMP/selection-plan/timings.json")" >> "$GITHUB_OUTPUT"
+          echo "full=$(python -c 'import json,sys; print(str(json.load(open(sys.argv[1]))["full"]).lower())' "$RUNNER_TEMP/selection-plan/selection.json")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: selection-plan
+          path: ${{ runner.temp }}/selection-plan
+          if-no-files-found: error
   test:
     needs: gate-plan
     runs-on: ubuntu-latest
@@ -76,6 +99,8 @@ jobs:
           # deterministic — a backtracking resolve once pulled pydantic 1.x and broke `import anthropic` (httpx2.Timeout).
           # Refresh the editable install even on a cache hit, so checkout metadata always matches the current tree.
           uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"
+      - name: Prepare the tiktoken cache for the offline suite
+        run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache
       - name: Provision the declared build backend for offline consumers
         run: |
           # The install-hook regression creates a consumer with --system-site-packages. A venv created by this
@@ -86,8 +111,6 @@ jobs:
           mapfile -t declared_build_requirements < <(python -c \
             "import pathlib, tomllib; print(*tomllib.loads(pathlib.Path('pyproject.toml').read_text())['build-system']['requires'], sep='\n')")
           uv pip install --python "${{ steps.python.outputs.python-path }}" "${declared_build_requirements[@]}"
-      - name: Warm the tiktoken o200k cache (the offline suite can't download it)
-        run: python -c "import tiktoken; tiktoken.get_encoding('o200k_base'); print('o200k cached')"
       - name: Lint (ruff — pyflakes + bugbear correctness rules)
         run: ruff check src tests
       - name: Pricing self-check
@@ -96,11 +119,16 @@ jobs:
         run: spendguard check-prices || true
       - name: Allocate a shared catalogue for this runner job
         run: echo "SPENDGUARD_CAPABILITY_CATALOG_DIR=$(mktemp -d "${RUNNER_TEMP}/spendguard-ci-catalog-XXXXXXXX")" >> "$GITHUB_ENV"
+      - name: Download the shared test plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: selection-plan
+          path: ${{ runner.temp }}/selection-plan
       - name: Test suite + coverage (offline — ENFORCED by the runner's dead proxy + stripped keys)
         run: |
           # -n auto: every test file is an isolated subprocess with its own temp home, so they are
           # embarrassingly parallel (one live-billing hog once made the serial suite read as 24 min).
-          SPENDGUARD_GATE_TIMINGS="$CI_GATE_TIMINGS" SPENDGUARD_COVERAGE=1 pytest -n auto --junitxml="${CI_GATE_REPORT_PREFIX}-${{ matrix.shard-index }}.xml"
+          SPENDGUARD_TEST_SELECTION_FILE="$RUNNER_TEMP/selection-plan/selection.json" SPENDGUARD_GATE_TIMINGS="$RUNNER_TEMP/selection-plan/timings.json" SPENDGUARD_COVERAGE=1 pytest -n auto --junitxml="${CI_GATE_REPORT_PREFIX}-${{ matrix.shard-index }}.xml"
       - name: Snapshot every coverage input before transport
         run: python tests/_gate_shard_plan.py snapshot-coverage --directory "$GITHUB_WORKSPACE" --inventory-name "$CI_GATE_COVERAGE_INVENTORY"
       - name: Upload complete shard coverage and case report
@@ -113,10 +141,11 @@ jobs:
             .coverage.*
             ${{ env.CI_GATE_COVERAGE_INVENTORY }}
             ${{ env.CI_GATE_REPORT_PREFIX }}-${{ matrix.shard-index }}.xml
+            ${{ env.SPENDGUARD_GATE_DURATION_DIRECTORY }}/*.json
       - name: Price-literal audit (FAILS the build on a mispriced literal)
         run: SPENDGUARD_AUDIT_DIR=src/spendguard spendguard audit --ci
   coverage:
-    needs: test
+    needs: [gate-plan, test]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -152,16 +181,60 @@ jobs:
           pattern: ${{ env.CI_GATE_ARTIFACT_PREFIX }}-${{ matrix.python-version }}-*
           path: ${{ env.CI_GATE_ARTIFACT_ROOT }}
           merge-multiple: false
+      - name: Download the shared test plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: selection-plan
+          path: ${{ runner.temp }}/selection-plan
       - name: Verify complete evidence, combine all shards, enforce both floors
+        env:
+          CI_GATE_FULL_SELECTION: ${{ needs.gate-plan.outputs.full }}
         run: |
-          python tests/_gate_shard_plan.py verify-reports --timings "$CI_GATE_TIMINGS" --reports "$CI_GATE_ARTIFACT_ROOT" --artifact-prefix "${CI_GATE_ARTIFACT_PREFIX}-${{ matrix.python-version }}-" --inventory-name "$CI_GATE_COVERAGE_INVENTORY"
+          python tests/_gate_shard_plan.py verify-reports --timings "$RUNNER_TEMP/selection-plan/timings.json" --reports "$CI_GATE_ARTIFACT_ROOT" --artifact-prefix "${CI_GATE_ARTIFACT_PREFIX}-${{ matrix.python-version }}-" --inventory-name "$CI_GATE_COVERAGE_INVENTORY" --selection "$RUNNER_TEMP/selection-plan/selection.json"
           coverage combine --keep "$CI_GATE_ARTIFACT_ROOT"/*
           # Two floors: a whole-package regression floor, and a HIGH bar on the money-critical core (the gate,
           # ledger, reconcile, pricing, attribution). The package number is dragged by I/O-adapter modules
           # (chat→claude.ai, saas push, transcript parsers, paid-call tools) that are integration- not unit-tested
           # by design; the core is where correctness must be proven. Measured locally: package ~70%, core ~81%.
-          coverage report --fail-under=40
-          coverage report --fail-under=78 --include="*/gate.py,*/guard.py,*/budget.py,*/reconcile.py,*/ledger_sync.py,*/pricing.py,*/attribution.py,*/adapters.py,*/tag.py,*/backfill.py,*/deid.py,*/litellm_adapter.py,*/bedrock_adapter.py"
+          if [ "$CI_GATE_FULL_SELECTION" = true ]; then
+            coverage report --fail-under=40
+            coverage report --fail-under=78 --include="*/gate.py,*/guard.py,*/budget.py,*/reconcile.py,*/ledger_sync.py,*/pricing.py,*/attribution.py,*/adapters.py,*/tag.py,*/backfill.py,*/deid.py,*/litellm_adapter.py,*/bedrock_adapter.py"
+          else
+            coverage report
+          fi
+  dependency-map:
+    if: github.event_name == 'push' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install test environment
+        run: |
+          uv venv "$CI_TEST_VENV"
+          echo "${PWD}/${CI_TEST_VENV}/bin" >> "$GITHUB_PATH"
+          uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"
+          mapfile -t declared_build_requirements < <(python -c \
+            "import pathlib, tomllib; print(*tomllib.loads(pathlib.Path('pyproject.toml').read_text())['build-system']['requires'], sep='\n')")
+          uv pip install --python "$(python -c 'import sys; print(sys.base_prefix + "/bin/python")')" "${declared_build_requirements[@]}"
+      - name: Warm tokenizer cache
+        run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache
+      - name: Record the complete isolated suite
+        run: |
+          unset SPENDGUARD_TEST_SELECTION_FILE
+          export HTTP_PROXY="$CI_OFFLINE_PROXY" HTTPS_PROXY="$CI_OFFLINE_PROXY" ALL_PROXY="$CI_OFFLINE_PROXY"
+          export http_proxy="$CI_OFFLINE_PROXY" https_proxy="$CI_OFFLINE_PROXY" all_proxy="$CI_OFFLINE_PROXY"
+          export NO_PROXY= no_proxy= PIP_NO_INDEX=1
+          SPENDGUARD_TEST_DEPENDENCY_MAP="$RUNNER_TEMP/dependency-map.json" PYTHONPATH="$PWD/src" python scripts/test/chunked_suite.py
+          python -m scripts.test.test_selection_plan --verify-map "$RUNNER_TEMP/dependency-map.json"
+      - name: Publish exact-commit dependency map
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-dependencies-${{ github.sha }}
+          path: ${{ runner.temp }}/dependency-map.json
+          if-no-files-found: error
   readiness-evidence:
     needs: gate-plan
     runs-on: ubuntu-latest
@@ -183,8 +256,8 @@ jobs:
           uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"
           "${CI_TEST_VENV}/bin/python" -c 'import json, os, pathlib, sys; pathlib.Path(os.environ["CI_READINESS_INSTALL_REPORT"]).write_text(json.dumps({"interpreter": sys.executable, "clean": True, "installation_exit_code": 0}))'
           "${CI_TEST_VENV}/bin/spendguard" install-hook --venv "$CI_TEST_VENV"
-      - name: Warm the tiktoken o200k cache before offline evidence collection
-        run: python -c "import tiktoken; tiktoken.get_encoding('o200k_base'); print('o200k cached')"
+      - name: Prepare the tiktoken cache for offline evidence collection
+        run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache
       - name: Verify the clean interpreter enforces spend governance
         run: spendguard doctor
       - name: Record complete clean-environment readiness evidence (offline)
@@ -226,8 +299,8 @@ jobs:
           echo "${PWD}/${CI_TEST_VENV}/bin" >> "$GITHUB_PATH"
           uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"
           "${CI_TEST_VENV}/bin/spendguard" install-hook --venv "$CI_TEST_VENV"
-      - name: Warm the tiktoken o200k cache (the offline suite can't download it)
-        run: python -c "import tiktoken; tiktoken.get_encoding('o200k_base'); print('o200k cached')"
+      - name: Prepare the tiktoken cache for offline readiness gates
+        run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache
       - name: Download every Python environment and complete evidence
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:

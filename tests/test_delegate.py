@@ -3,6 +3,10 @@ codex EXCLUDED (its CLI is agent-slow), EMPTY output falls through, and a metere
 Claude Code session can push heavy work onto idle gemini/zai plans and spend only coordination. Offline: adapters.call
 + utilisation + config are stubbed; no LLM, no lane CLI.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-")
 import os
 import sys
 import tempfile

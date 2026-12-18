@@ -3,6 +3,7 @@ import json
 import subprocess
 import tempfile
 import os
+import tarfile
 from pathlib import Path
 
 import psutil
@@ -65,10 +66,7 @@ def sweep_stale_lane_group_records(rows):
 def read_lane_process_provenance(pid):
     """Read the inherited marker and working directory; inaccessible fields remain unknown."""
     process = psutil.Process(pid)
-    try:
-        marker = process.environ().get(LANE_OWNER_MARKER_ENV)
-    except (psutil.Error, OSError):
-        marker = None
+    marker = process.environ().get(LANE_OWNER_MARKER_ENV)
     try:
         cwd = process.cwd()
     except (psutil.Error, OSError):
@@ -92,10 +90,14 @@ def read_lane_group_journal_ownership(record):
     if not journal:
         return LANE_JOURNAL_NOT_OWNED
     try:
-        state = json.loads(Path(journal["state_path"]).read_text())
+        from .delegate_execution_record_store import read_delegate_record_text
+        state_path = Path(journal["state_path"])
+        if not state_path.parent.is_dir():
+            return LANE_JOURNAL_NOT_OWNED
+        state = json.loads(read_delegate_record_text(state_path.parent, state_path.name))
     except FileNotFoundError:
         return LANE_JOURNAL_NOT_OWNED
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, EOFError, tarfile.TarError):
         return LANE_JOURNAL_UNKNOWN
     owned = (state.get("state") not in journal["terminal_states"]
              and state.get("owner_pid") == record["root_pid"]
@@ -103,7 +105,40 @@ def read_lane_group_journal_ownership(record):
     return LANE_JOURNAL_OWNED if owned else LANE_JOURNAL_NOT_OWNED
 
 
-def classify_lane_group_owner_liveness(owner_pid, created, version, record):
+def read_lane_group_journal_store_ownership(record, journal_store):
+    """Ownership of a group whose record predates owning-journal recording, searched across the journal store.
+
+    `journal_store` names the store `root`, each execution's `state_filename`, and the `terminal_states`. The
+    group is owned when any execution's state passes the same check as a recorded owning journal; otherwise an
+    unreadable state or store leaves it unknown, and only a fully read store says it is not owned.
+    """
+    try:
+        from .delegate_execution_record_store import list_delegate_record_directories
+        state_paths = [directory / journal_store["state_filename"]
+                       for directory in list_delegate_record_directories(journal_store["root"])
+                       if directory.is_dir() and (directory / journal_store["state_filename"]).exists()]
+    except (OSError, ValueError, KeyError, EOFError, tarfile.TarError):
+        return LANE_JOURNAL_UNKNOWN
+    verdicts = set()
+    for state_path in state_paths:
+        candidate = {"state_path": os.fspath(state_path), "terminal_states": list(journal_store["terminal_states"])}
+        verdicts.add(read_lane_group_journal_ownership({**record, "owning_journal": candidate}))
+        if LANE_JOURNAL_OWNED in verdicts:
+            return LANE_JOURNAL_OWNED
+    return LANE_JOURNAL_UNKNOWN if LANE_JOURNAL_UNKNOWN in verdicts else LANE_JOURNAL_NOT_OWNED
+
+
+def read_lane_group_owner_journal_ownership(record, journal_store):
+    """Ownership by the recorded owning journal, or by the store when the record predates the field.
+
+    A record carrying the key, even as null, is authoritative; only one without it is matched against the store.
+    """
+    if journal_store is not None and "owning_journal" not in record:
+        return read_lane_group_journal_store_ownership(record, journal_store)
+    return read_lane_group_journal_ownership(record)
+
+
+def classify_lane_group_owner_liveness(owner_pid, created, version, record, journal_store=None):
     """The recorded owner's liveness, where a still-running owning journal counts as a live owner.
 
     A detached worker outlives the launcher that recorded it by design, so a dead launcher is not a dead owner
@@ -112,10 +147,11 @@ def classify_lane_group_owner_liveness(owner_pid, created, version, record):
     status = classify_recorded_owner_liveness(owner_pid, created, version)
     if status != "dead" or not record:
         return status
-    return LANE_JOURNAL_OWNER_LIVENESS.get(read_lane_group_journal_ownership(record), status)
+    return LANE_JOURNAL_OWNER_LIVENESS.get(read_lane_group_owner_journal_ownership(record, journal_store), status)
 
 
-def classify_lane_orphan_provenance(pid, rows, members, provenance_reader=read_lane_process_provenance):
+def classify_lane_orphan_provenance(pid, rows, members, provenance_reader=read_lane_process_provenance,
+                                    journal_store=None):
     """Return a lane verdict, or None when no spendguard provenance is established."""
     try:
         record = read_recorded_lane_group(pid)
@@ -127,8 +163,14 @@ def classify_lane_orphan_provenance(pid, rows, members, provenance_reader=read_l
     else:
         try:
             marker, _ = provenance_reader(pid)
-        except (psutil.Error, OSError):
+        except psutil.NoSuchProcess:
             return None
+        except (psutil.Error, OSError, SystemError) as exc:
+            if isinstance(exc.__cause__, psutil.NoSuchProcess):
+                return None
+            if isinstance(exc, SystemError) and not isinstance(exc.__cause__, (psutil.Error, OSError)):
+                raise
+            return "UNDETERMINED", None, None, f"lane environment unreadable: {type(exc).__name__}: {exc}"
     if not marker:
         return None
     try:
@@ -138,7 +180,7 @@ def classify_lane_orphan_provenance(pid, rows, members, provenance_reader=read_l
         version = owner["psutil_version"]
     except (ValueError, TypeError, KeyError, json.JSONDecodeError):
         return None
-    owner_status = classify_lane_group_owner_liveness(owner_pid, created, version, record)
+    owner_status = classify_lane_group_owner_liveness(owner_pid, created, version, record, journal_store)
     provenance = "recorded lane group" if record else "inherited lane owner marker"
     root = rows[pid]
     session_alive = bool(({root["sid"], root["pgid"]} - members - {LANE_INIT_PID, 0}) & rows.keys())

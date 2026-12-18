@@ -22,6 +22,10 @@ NUMBERS are labelled as modelled; the NO-LOSS, class-aware, and throughput prope
 Isolation: SPENDGUARD_HOME → tempfile.mkdtemp BEFORE importing spendguard (chunked_suite runs each test in its own
 fresh subprocess).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-scale-reliability-")
 import json
 import os
 import random
@@ -215,7 +219,8 @@ def _prove_scale_progress_guard(checks, settles, completed_depth):
         checks.ck("stalled drain: progress guard fails", not _scale_drain_complete(lq.queue_depth(), VOLUME + 1))
     leased_probe = lq.lease(LEASE_BATCH)
     assert any(row["id"] == probe_id for row in leased_probe)
-    lq.settle(probe_id, {"text": "ok", "lane": "test"})
+    probe_lease = next(row for row in leased_probe if row["id"] == probe_id)
+    lq.settle(probe_lease["id"], {"text": "ok", "lane": "test"})
 
 def _attempts(rid):
     with lq._queue_op() as conn:

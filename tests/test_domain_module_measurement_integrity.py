@@ -4,6 +4,10 @@ Owner decision, 2026-12-12: removing a source file, its assignment, and its
 measurement together is deliberate and passes; partial deletion must fail.
 """
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-domain-module-measurement-integrity-")
+
 import ast
 import json
 from pathlib import Path

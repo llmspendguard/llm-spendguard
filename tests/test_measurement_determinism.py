@@ -7,6 +7,10 @@ model, anthropic and the compat vendors, and a knob a vendor cannot take is RECO
 never silently ignored). Refused on a production call. This is what lets a priced A/B be a single deterministic pair
 instead of n replicates to separate the effect from run noise (measured: a 24-pt nondeterminism band vs a 5.6-pt
 signal). Offline — the SDK create/stream is stubbed, no network, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-measurement-determinism-")
 import os
 import sys
 import tempfile

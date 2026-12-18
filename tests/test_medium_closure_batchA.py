@@ -7,6 +7,10 @@
 
 Offline, isolated home; network refresh + state save are stubbed.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-medium-closure-batchA-")
 import atexit
 import os
 import shutil
@@ -46,7 +50,7 @@ def ck(label, cond, extra=""):
 
 
 os.makedirs(os.path.dirname(ra.CACHE_PATH), exist_ok=True)
-ra.refresh_cache = lambda k, c: 0          # don't fetch; price only what's seeded
+ra.refresh_cache = lambda k, c, strict_fetch=False, since=None, until=None: 0          # don't fetch; price only what's seeded
 ra._anthropic_key = lambda: "x"
 M = "claude-opus-4-8"
 

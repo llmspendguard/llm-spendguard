@@ -16,6 +16,10 @@ Ground truth after the fix, all probed and none hardcoded:
     kimi-k3     none,minimal,low,medium,high,auto
     glm-5.2     none,minimal,low,medium,high        (auto REJECTED)
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-discovery-sees-dropped-params-")
 from _script_checks import require_script_core_sdk_packages
 
 TEST_CAPABILITY_DISCOVERY_SEES_DROPPED_PARAMS_CORE_SDK_PACKAGES = ('openai',)

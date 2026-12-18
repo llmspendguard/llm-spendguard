@@ -14,6 +14,10 @@ spendguard servers were active). Isolation makes the diff see ONLY dirs this tes
 guard measures _run_one, not global machine state — while STILL failing on a real leak (proven below, so the
 isolation can never quietly turn into "always passes").
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-chunked-suite-scratch-home-cleanup-")
 import glob
 import importlib.util
 import os

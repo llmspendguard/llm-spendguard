@@ -15,6 +15,10 @@ Locked here:
   • PROBES — _probe=True keeps the caller's deliberate tiny cap (one bounded shot), never the ceiling.
 Offline: raw dispatch (_call_once), served-substitute, input-fit, output-ceiling stubbed — no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reasoning-budget-heal-")
 import os
 import sys
 import tempfile

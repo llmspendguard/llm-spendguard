@@ -1,7 +1,12 @@
 """Cross-process proofs for the host-wide test subprocess budget."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-host-test-subprocess-slots-')
 import fcntl
 import json
 import os
+import shutil
 from pathlib import Path
 import pwd
 import subprocess
@@ -96,7 +101,7 @@ class HostTestSubprocessSlotPins(unittest.TestCase):
         self.gate_scratch = tempfile.TemporaryDirectory(dir=short_root)
         self.root = Path(self.scratch.name)
         self.cache = self.root / "cache"
-        self.cache.mkdir()
+        shutil.copytree(os.environ["TIKTOKEN_CACHE_DIR"], self.cache, ignore=shutil.ignore_patterns("*.lock"))
         self.child = self.root / "pin_child.py"
         self.child.write_text(PIN_CHILD_SOURCE)
         self.workers = []

@@ -1,4 +1,8 @@
 """Phase-2C lane-usage status snapshot: bounded, scrubbed, and offline. Script-style."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-push-lane-usage-")
 import os
 import sys
 import tempfile

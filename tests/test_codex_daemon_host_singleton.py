@@ -1,4 +1,8 @@
 """F3 guard: two processes share one warm app-server through the host broker, without signalling its live pid."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-daemon-host-singleton-")
 import multiprocessing
 import os
 from unittest.mock import patch
@@ -22,6 +26,12 @@ if os.environ.get(TEST_ISOLATION_ENVIRONMENT_KEY) != "1":
     os.execve(sys.executable, [sys.executable, __file__], isolated_environment)
 
 from spendguard import config  # noqa: E402
+from _runner_budget_calibration import effective_runner_budget_scale  # noqa: E402
+
+SINGLETON_PROCESS_BUDGET_S = 60
+SINGLETON_OWNER_WAIT_MULTIPLIER = 3
+SINGLETON_REPORT_BUDGET_S = 10
+SINGLETON_SIMULATED_CONTENDER_COMPLETION_S = 11
 
 os.environ["SPENDGUARD_CODEX_DAEMON_POOL_SIZE"] = "1"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
@@ -104,7 +114,7 @@ def _install_socketpair_transport(owner):
     socket.socket = unix_socket
 
 
-def _owner(ready, stop, reports, use_socketpair):
+def _owner(ready, stop, reports, use_socketpair, shutdown_started=None):
     _simulate_platform_without_launchd_owner()
     from spendguard import codex_daemon
     from spendguard import warm_stdio_daemon
@@ -121,12 +131,17 @@ def _owner(ready, stop, reports, use_socketpair):
     result = codex_daemon.run_warm("owner")
     reports.put(("owner_result", result))
     ready.set()
-    stop.wait(10)
-    codex_daemon.shutdown()
+    try:
+        assert stop.wait(SINGLETON_PROCESS_BUDGET_S * SINGLETON_OWNER_WAIT_MULTIPLIER
+                         * effective_runner_budget_scale()), "owner timed out waiting for contender completion"
+    finally:
+        if shutdown_started is not None:
+            shutdown_started.set()
+        codex_daemon.shutdown()
 
 
 def _client(ready, reports, use_socketpair):
-    ready.wait(10)
+    assert ready.wait(SINGLETON_PROCESS_BUDGET_S * effective_runner_budget_scale()), "client timed out waiting for owner readiness"
     _simulate_platform_without_launchd_owner()
     from spendguard import codex_daemon
     from spendguard import warm_stdio_daemon
@@ -171,20 +186,35 @@ def test_two_host_attempts_share_one_warm_daemon_without_signals():
         _SOCKETPAIR_OWNER, _SOCKETPAIR_CLIENT = socket.socketpair()
     ready = context.Event()
     stop = context.Event()
+    shutdown_started = context.Event()
     reports = context.Queue()
-    owner = context.Process(target=_owner, args=(ready, stop, reports, use_socketpair))
+    owner = context.Process(target=_owner, args=(ready, stop, reports, use_socketpair, shutdown_started))
     client = context.Process(target=_client, args=(ready, reports, use_socketpair))
-    owner.start()
-    client.start()
-    client.join(15)
-    stop.set()
-    owner.join(15)
-    if use_socketpair:
-        _SOCKETPAIR_OWNER.close()
-        _SOCKETPAIR_CLIENT.close()
-    assert owner.exitcode == 0, owner.exitcode
-    assert client.exitcode == 0, client.exitcode
-    messages = [reports.get(timeout=2) for _ in range(4)]
+    budget = SINGLETON_PROCESS_BUDGET_S * effective_runner_budget_scale()
+    try:
+        owner.start()
+        client.start()
+        client.join(budget)
+        assert client.exitcode == 0, f"client still running or failed: exitcode={client.exitcode}"
+        stop.set()
+        owner.join(budget)
+        owner_phase = "shutting down" if shutdown_started.is_set() else "waiting for contender completion"
+        assert owner.exitcode == 0, f"owner {owner_phase}: exitcode={owner.exitcode}"
+        messages = [reports.get(timeout=SINGLETON_REPORT_BUDGET_S * effective_runner_budget_scale()) for _ in range(4)]
+    finally:
+        stop.set()
+        if owner.pid is not None:
+            owner.join(budget)
+        for process in (client, owner):
+            if process.pid is not None:
+                if process.is_alive():
+                    process.terminate()
+                process.join()
+        if use_socketpair:
+            _SOCKETPAIR_OWNER.close()
+            _SOCKETPAIR_CLIENT.close()
+        reports.close()
+        reports.join_thread()
     spawns = [message for message in messages if message[0] == "spawn"]
     owner_result = next(message[1] for message in messages if message[0] == "owner_result")
     client_result = next(message[1] for message in messages if message[0] == "client_result")
@@ -195,6 +225,50 @@ def test_two_host_attempts_share_one_warm_daemon_without_signals():
     assert attempts == {"popen": 0, "os_kill": 0, "terminate": 0, "kill": 0}, attempts
 
 
+def test_owner_reports_contender_completion_timeout():
+    from unittest.mock import Mock
+    from spendguard import codex_daemon, codex_broker_owner, warm_stdio_daemon
+
+    ready, stop, reports = Mock(), Mock(), Mock()
+    stop.wait.return_value = False
+    with patch.object(codex_broker_owner, "launchd_codex_broker_owner_supported"), \
+            patch.object(warm_stdio_daemon.subprocess, "Popen"), \
+            patch.object(codex_daemon, "run_warm"), patch.object(codex_daemon, "shutdown") as shutdown:
+        try:
+            _owner(ready, stop, reports, False)
+        except AssertionError as error:
+            assert str(error) == "owner timed out waiting for contender completion"
+        else:
+            raise AssertionError("owner ignored the contender completion timeout")
+        shutdown.assert_called_once()
+
+
+def test_owner_waits_for_slow_contender_before_shutdown():
+    from unittest.mock import Mock
+    from spendguard import codex_daemon, codex_broker_owner, warm_stdio_daemon
+
+    class ContenderCompletionEvent:
+        released = False
+
+        def wait(self, timeout):
+            self.released = timeout >= SINGLETON_SIMULATED_CONTENDER_COMPLETION_S
+            return self.released
+
+    stop = ContenderCompletionEvent()
+
+    def check_contender_released_before_shutdown():
+        assert stop.released, "owner shut down before contender completed"
+
+    with patch.object(codex_broker_owner, "launchd_codex_broker_owner_supported"), \
+            patch.object(warm_stdio_daemon.subprocess, "Popen"), \
+            patch.object(codex_daemon, "run_warm"), \
+            patch.object(codex_daemon, "shutdown", side_effect=check_contender_released_before_shutdown) as shutdown:
+        _owner(Mock(), stop, Mock(), False)
+        shutdown.assert_called_once()
+
+
 if __name__ == "__main__":
     test_two_host_attempts_share_one_warm_daemon_without_signals()
+    test_owner_reports_contender_completion_timeout()
+    test_owner_waits_for_slow_contender_before_shutdown()
     print("PASS test_two_host_attempts_share_one_warm_daemon_without_signals")

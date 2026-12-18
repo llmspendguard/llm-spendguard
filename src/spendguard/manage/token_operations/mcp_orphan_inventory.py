@@ -40,9 +40,17 @@ def read_mcp_process_snapshot():
         try:
             argv = psutil.Process(pid).cmdline()
             argv_error = None if argv else "empty argv (process may be a zombie)"
-        except (psutil.Error, OSError) as exc:
+        except psutil.NoSuchProcess:
+            continue
+        except (psutil.Error, OSError, SystemError) as exc:
+            if isinstance(exc.__cause__, psutil.NoSuchProcess):
+                continue
+            if isinstance(exc, SystemError) and not isinstance(exc.__cause__, (psutil.Error, OSError)):
+                raise
             argv = []
             argv_error = f"{type(exc).__name__}: {exc}"
+            if exc.__cause__ is not None:
+                argv_error += f" (cause: {type(exc.__cause__).__name__}: {exc.__cause__})"
         rows[pid] = {"pid": pid, "ppid": ppid, "pgid": pgid, "sid": 0, "rss": rss,
                      "argv": argv, "argv_error": argv_error}
     return rows
@@ -230,6 +238,7 @@ def recheck_and_reap_mcp_candidate(candidate, row, ancestry, is_lane, snapshot_r
                             else classify_mcp_owner_tree(pid, latest, recheck_peer_probe))
     fresh_verdict = fresh_classification[0] if fresh_classification else "UNDETERMINED"
     if (fresh_verdict == "LEAKED" and group_members and group_members <= latest_members
+            and all(not latest[member].get("argv_error") for member in group_members)
             and not (group_members & (ancestry | latest_protected))
             and (candidate_guard is None or all(candidate_guard(member) for member in group_members))):
         candidate["killed"] = reap_process_group_bounded(
@@ -240,10 +249,23 @@ def recheck_and_reap_mcp_candidate(candidate, row, ancestry, is_lane, snapshot_r
         candidate["evidence"] += "; recheck or group containment failed"
 
 
+def classify_lane_orphan_provenance_against_execution_journals(pid, rows, members):
+    """The lane verdict, where a record written before owning-journal recording is matched to its journal.
+
+    The classifier cannot import the journal without an import cycle, so the sweep describes the store to it.
+    """
+    from . import execution_journal
+    journal_store = {"root": execution_journal.durable_execution_store_root(),
+                     "state_filename": execution_journal.EXECUTION_STATE_FILENAME,
+                     "terminal_states": list(execution_journal.EXECUTION_TERMINAL_STATES)}
+    return classify_lane_orphan_provenance(pid, rows, members, journal_store=journal_store)
+
+
 def scan_configured_mcp_orphans(*, execute=False, snapshot_reader=read_mcp_process_snapshot,
                                 protected_reader=read_mcp_launchd_job_pids,
                                 peer_probe=probe_mcp_stdin_peer, command_reader=read_configured_mcp_commands,
-                                candidate_guard=None, lane_classifier=classify_lane_orphan_provenance,
+                                candidate_guard=None,
+                                lane_classifier=classify_lane_orphan_provenance_against_execution_journals,
                                 sections=None):
     """Inventory every configured MCP tree, and safely reap only independently proven leaks."""
     from ...manage.token_operations.mcp_launcher_identity import configured_mcp_argv_matches
@@ -285,7 +307,10 @@ def scan_configured_mcp_orphans(*, execute=False, snapshot_reader=read_mcp_proce
                 sections.append({"name": section_name, "status": "unavailable", "error": str(exc)})
         else:
             if sections is not None:
-                sections.append({"name": section_name, "status": "ok", **({"unattributed_ppid1_count": 0} if section_name == "lane_orphans" else {})})
+                sections.append({"name": section_name, "status": "ok",
+                                 "argv_skips": {pid: row["argv_error"] for pid, row in rows.items()
+                                                if row.get("argv_error")},
+                                 **({"unattributed_ppid1_count": 0} if section_name == "lane_orphans" else {})})
     if peer_probe is probe_mcp_stdin_peer:
         peer_probe = make_mcp_stdin_peer_probe()
         recheck_peer_probe = probe_mcp_stdin_peer
@@ -298,8 +323,10 @@ def scan_configured_mcp_orphans(*, execute=False, snapshot_reader=read_mcp_proce
                 or (candidate_guard is not None and not candidate_guard(pid))):
             continue
         members = mcp_tree_members(pid, rows)
-        classification = (("UNDETERMINED", None, None, f"argv unreadable: {row['argv_error']}")
-                          if row.get("argv_error") and not is_lane else
+        unreadable = {member: rows[member]["argv_error"] for member in members
+                      if rows[member].get("argv_error")}
+        classification = (("UNDETERMINED", None, None, f"argv unreadable: {unreadable}")
+                          if unreadable else
                           lane_classifier(pid, rows, members) if is_lane
                           else classify_mcp_owner_tree(pid, rows, peer_probe))
         if classification is None:

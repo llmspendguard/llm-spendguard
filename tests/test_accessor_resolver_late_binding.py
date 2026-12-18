@@ -1,5 +1,9 @@
 """Every resolver seam retains live dispatch through canonical module attributes."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-accessor-resolver-late-binding-")
+
 import functools
 import importlib
 import inspect
@@ -171,6 +175,27 @@ def assert_explicit_setters(accessor_name, accessor_module, mutation_name):
     return tested_symbols
 
 
+def assert_accessor_mutation_contract_failure(result, seam_name):
+    expected_module = f".{seam_name}.{seam_name}_accessors.resolve_"
+    final_line = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else ""
+    assert (result.returncode != 0 and final_line.startswith("AssertionError: ")
+            and expected_module in final_line and final_line.endswith(" raw-captured True")), (
+        f"mutation {seam_name} did not reach its raw-capture assertion: {result.stderr}"
+    )
+
+
+def assert_accessor_mutation_crash_rejected():
+    for crash_type in (TypeError, AttributeError, NameError):
+        crash = subprocess.CompletedProcess([], 1, "", f"{crash_type.__name__}: {EXPLICIT_SEAM_MUTATIONS[0]}")
+        try:
+            assert_accessor_mutation_contract_failure(crash, EXPLICIT_SEAM_MUTATIONS[0])
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(f"accessor mutation crash accepted: {crash_type.__name__}")
+
+
+assert_accessor_mutation_crash_rejected()
 accessor_modules = {}
 for discovered_accessor_name in accessor_module_names():
     import_accessor_homes(discovered_accessor_name)
@@ -222,8 +247,6 @@ for explicit_seam_name in EXPLICIT_SEAM_MUTATIONS:
         text=True,
         check=False,
     )
-    mutation_output = mutation_result.stdout + mutation_result.stderr
-    assert mutation_result.returncode != 0, f"raw-capture mutation stayed green: {explicit_seam_name}"
-    assert explicit_seam_name in mutation_output, f"mutation failure did not name {explicit_seam_name}"
+    assert_accessor_mutation_contract_failure(mutation_result, explicit_seam_name)
 
 sys.exit(0)

@@ -1,4 +1,8 @@
 """Offline adversarial probes for delegated transport evidence."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-adversarial-archive-evidence-", enabled=__name__ == "__main__")
 import socket
 import threading
 import tempfile

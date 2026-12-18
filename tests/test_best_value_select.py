@@ -8,6 +8,10 @@ ranker (advisor.recommend_models) — no hand-picked threshold in best_value its
   · a deliberate stop from the advisor (spend refusal) PROPAGATES, never swallowed to a silent no-pick
   · in adapters.call the sentinel is CONSUMED, model swapped to the pick, effort applied, call PINNED
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-best-value-select-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

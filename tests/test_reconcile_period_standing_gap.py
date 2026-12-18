@@ -1,9 +1,14 @@
 """Offline period-completeness regression: provider batches are stubbed, never fetched."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-reconcile-period-standing-gap-')
 import datetime
 import os
 import sys
 import tempfile
 from unittest.mock import patch
+from _script_checks import capture_fake_anthropic_cache
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -159,7 +164,8 @@ def pin_reconcile_does_not_sum_gap():
     with (patch.object(backfill, "_openai_rows", return_value=billed),
           patch.object(backfill, "_anthropic_rows", return_value=[]),
           patch.object(spend_reporting_accessors, "resolve_openai_by_day", return_value=({}, 0)),
-          patch.object(reconcile_anthropic, "cost_by_day", return_value=({}, {})),
+          patch.object(reconcile_anthropic, "cost_by_day",
+                       side_effect=lambda **kwargs: capture_fake_anthropic_cache(({}, {}))),
           patch.object(reconcile_gap_ownership, "migrate_reconcile_gap_provider_ownership",
                        return_value={"unowned": []}),
           patch.object(saas_accessors, "resolve_saas_connection", return_value={}),

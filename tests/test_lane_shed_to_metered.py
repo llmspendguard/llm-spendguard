@@ -16,6 +16,10 @@ the SAME destination a lane error reaches. Pins four properties that must never 
      very lane bucket it just timed out of).
 
 Hermetic: in-process governor only (XP_OFF), adapters._lane_for + adapters.call stubbed — no network, no LLM."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-shed-to-metered-")
 import os
 import sys
 import tempfile

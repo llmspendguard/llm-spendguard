@@ -1,4 +1,8 @@
 """Offline pins for the stored batch verdict on fast health surfaces."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-batch-verdict-fast-readers-')
 import datetime
 import json
 import os

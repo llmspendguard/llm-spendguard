@@ -12,6 +12,10 @@ This guards:
   • the recursion guard (_resolve_guard.on) makes the resolver's own advisor call skip resolution.
 Offline: served_check / catalog / the agentic call / model-facts are stubbed; no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-agentic-model-resolution-")
 import os
 import sys
 import tempfile

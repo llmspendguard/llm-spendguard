@@ -14,6 +14,10 @@ urlopen()/build_opener().open() funnels through) — and every safety property i
 
 Recorder + logger are stubbed, so nothing touches a real ledger (zero spend). The server is a localhost stub.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-http-capture-urllib-")
 import os
 import sys
 import tempfile

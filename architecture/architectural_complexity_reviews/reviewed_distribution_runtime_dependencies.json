@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; verify private interpreter runtime dependencies and records",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/distribution_user_site.py": {
+      "old": {
+        "max_cc": 23,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 0.0
+      }
+    }
+  }
+}

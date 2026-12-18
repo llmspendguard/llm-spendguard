@@ -1,4 +1,8 @@
 """Offline reconstruction attribution/truth guard, including publication failure."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconstruction-project-truth-guard-")
 import importlib.util
 import json
 from pathlib import Path

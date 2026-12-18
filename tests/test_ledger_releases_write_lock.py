@@ -14,6 +14,10 @@ The check is a SECOND connection to the same on-disk file: if it can `BEGIN IMME
 one is holding the write lock. Cross-connection locking is invisible to an in-memory db, so this uses a real
 file in an isolated home.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-releases-write-lock-")
 import os, sys, tempfile, sqlite3, io, contextlib
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

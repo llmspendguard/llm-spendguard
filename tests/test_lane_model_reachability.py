@@ -13,6 +13,10 @@ tier_config_report (declaration ✓, serving ✗). Two fixes locked here:
 
 Offline + hermetic: no live CLI, no network, no spend — adapters.call and the lane registry are stubbed.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-model-reachability-")
 import os
 import sys
 import tempfile

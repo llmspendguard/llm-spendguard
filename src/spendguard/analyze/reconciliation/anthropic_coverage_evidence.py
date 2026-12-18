@@ -60,6 +60,10 @@ def _anthropic_coverage_category(batch, record, failure, present):
         return "coverage_unverified", "no usable succeeded count"
     if failure is not None and count > 0:
         return "unaccounted", str(failure)
+    if unpriced:
+        models = [model for model, usage in record.get("by_model", {}).items() if usage.get("unpriced_results")]
+        if models:
+            return "unaccounted", f"{unpriced} results had no usable price: {', '.join(models)}"
     return _anthropic_count_coverage(count, priced, unpriced)
 
 
@@ -98,6 +102,11 @@ def classify_anthropic_batch_coverage(batches, cache, failures, since=None, unti
                    for bid, record in cache.items() if bid not in listed)
     for batch, present in records:
         bid = batch["id"]
+        record = cache.get(bid) or {}
+        if record.get("legacy_results_unavailable"):
+            result["standing_gap"]["batch_ids"].append(bid)
+            result["standing_gap"]["reasons"][bid] = record["legacy_results_unavailable"]
+            continue
         try:
             placement = _anthropic_coverage_placement(batch)
         except ValueError as exc:

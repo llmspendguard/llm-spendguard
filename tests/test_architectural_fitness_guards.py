@@ -1,5 +1,9 @@
 """Every architectural detector must reject its own complete scratch violation."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-architectural-fitness-guards-")
+
 import ast
 import json
 from pathlib import Path
@@ -912,7 +916,33 @@ def test_undeclared_architectural_minor_is_unreviewed():
             regenerate_architectural_complexity_baseline(repository)
 
 
+def test_architectural_dead_review_identity_survives_line_shift_and_rejects_changes(tmp_path):
+    """Reviewed identities survive edits; new and stale findings stay red."""
+    repository = Path(__file__).resolve().parents[1]
+    settings = load_architectural_fitness_baseline(repository)
+    package = tmp_path / settings["source_root"]
+    package.mkdir(parents=True)
+    source = package / (ARCHITECTURAL_FIXTURE_CORE + ".py")
+    relative = source.relative_to(tmp_path).as_posix()
+    original = "def fixture_reviewed_function(fixture_unused_argument):\n    return None\n"
+    source.write_text(original)
+    settings["dead_allowlist"] = [{"path": relative, "qualified_name": "fixture_reviewed_function.fixture_unused_argument",
+                                    "kind": "unused variable", "reason": ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION}]
+    baseline = package / "architectural_fitness_baseline.json"
+    baseline.write_text(json.dumps(settings))
+    context = {"repo_root": tmp_path}
+    assert run_architectural_fitness_gate(context=context, invariant="dead").status == "PASS"
+    source.write_text("\n\n" + original)
+    assert run_architectural_fitness_gate(context=context, invariant="dead").status == "PASS"
+    source.write_text(original + "\ndef fixture_unreviewed_function(fixture_new_argument):\n    return None\n")
+    assert run_architectural_fitness_gate(context=context, invariant="dead").status == "FAIL"
+    source.write_text("def fixture_reviewed_function(fixture_unused_argument):\n    return fixture_unused_argument\n")
+    assert run_architectural_fitness_gate(context=context, invariant="dead").status == "FAIL"
+
+
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as dead_identity_directory:
+        test_architectural_dead_review_identity_survives_line_shift_and_rejects_changes(Path(dead_identity_directory))
     test_boundary_measurement_is_move_neutral_under_declared_shim_rename()
     test_moved_module_cross_context_out_edge_is_not_exempted_by_legacy_shim()
     with tempfile.TemporaryDirectory() as architectural_flat_module_directory:

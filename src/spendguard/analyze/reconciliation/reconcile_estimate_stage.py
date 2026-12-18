@@ -12,12 +12,13 @@ from ... import config
 from ...ledger import _DecSum, SpendLedger
 from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError, LEDGER_READ_DECIMAL_ARITY
 from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection as _ledger_read_connection
+from spendguard.store.spend_search.ledger_read_accessors import observe_reconcile_read
 
 RECONCILE_STAGE_PREFIX = "spendguard-reconcile-stage-"
 RECONCILE_STAGE_DATABASE = "estimates.db"
 RECONCILE_ESTIMATE_BATCH_KIND = "batch"
 RECONCILE_ESTIMATE_STREAM_SQL = """SELECT id,project_primary,provider,model,day,batch_usd,cost_basis
-FROM spend_events WHERE day>=? AND reconciled=0
+FROM spend_events WHERE day>=? AND +reconciled=0
 AND COALESCE(status,'') NOT IN ('void','reversed') AND COALESCE(conv_id,'')!=?
 AND (batch_usd IS NOT NULL OR cost_type=? OR (cost_type IS NULL AND NOT (realtime_usd IS NOT NULL AND batch_usd IS NULL AND batch_id IS NULL)))"""
 RECONCILE_STAGE_LOGGER = logging.getLogger(__name__)
@@ -42,10 +43,11 @@ def stage_reconcile_estimate_cells(since, correction_marker, normalize_model, pa
             staged.execute("CREATE TABLE corrections(project,provider,model,day,amount)")
             gaps = {}
             try:
-                with _ledger_read_connection(ledger_path, time_budget, bulk_chunked=True) as source:
+                with observe_reconcile_read(ledger_path, "reconcile-estimate") as observation, \
+                     _ledger_read_connection(ledger_path, time_budget, bulk_chunked=True) as source:
                     with closing(sqlite3.Connection.cursor(source, sqlite3.Cursor)) as source_cursor:
                         _populate_reconcile_estimate_stage(source_cursor, staged, gaps, since,
-                                                           correction_marker, normalize_model)
+                                                           correction_marker, normalize_model, observation)
             except LedgerReadError:
                 raise
             except Exception as exc:
@@ -56,7 +58,7 @@ def stage_reconcile_estimate_cells(since, correction_marker, normalize_model, pa
             yield staged, gaps
 
 
-def _populate_reconcile_estimate_stage(source_cursor, staged, gaps, since, correction_marker, normalize_model):
+def _populate_reconcile_estimate_stage(source_cursor, staged, gaps, since, correction_marker, normalize_model, observation):
     """Stream an offline owner's native cursor without per-row request dispatch."""
     # A different typed money axis has an absent batch column, not an
     # unknown batch price. Keep explicit batch and legacy untyped rows
@@ -64,6 +66,7 @@ def _populate_reconcile_estimate_stage(source_cursor, staged, gaps, since, corre
     cursor = source_cursor.execute(RECONCILE_ESTIMATE_STREAM_SQL,
         (since, correction_marker, RECONCILE_ESTIMATE_BATCH_KIND))
     for row_id, project, provider, model, day, amount, basis in _iter_reconcile_bulk_chunk_rows(cursor):
+        observation["rows"] += 1
         # Keep unknown prices as NULL, including writer zero placeholders.
         if amount is None or basis == "unpriced":
             staged.execute("INSERT INTO cells VALUES(?,?,?,?,?,?)",
@@ -102,7 +105,8 @@ def iter_reconcile_gate_project_days(since, path=None, providers=None, include_p
     """Stream the exact countable project/day batch projection for gap arithmetic."""
     ledger_path = Path(path if path is not None else config.db_path()).expanduser().resolve()
     try:
-        with _ledger_read_connection(ledger_path, time_budget, bulk_chunked=True) as source:
+        with observe_reconcile_read(ledger_path, "reconcile-project-days") as observation, \
+             _ledger_read_connection(ledger_path, time_budget, bulk_chunked=True) as source:
             with closing(sqlite3.Connection.cursor(source, sqlite3.Cursor)) as source_cursor:
                 provider_scope = tuple(providers) if providers is not None else None
                 if provider_scope == ():
@@ -118,6 +122,7 @@ def iter_reconcile_gate_project_days(since, path=None, providers=None, include_p
                         + SpendLedger._NOT_VOID + " AND " + SpendLedger._COUNTABLE + scope_sql
                         + " GROUP BY " + grouping, parameters)
                 for provider, project, day, amount in _iter_reconcile_bulk_chunk_rows(source_cursor):
+                    observation["rows"] += 1
                     value = float(amount)
                     if value:
                         key = (provider, project or "unattributed", day) if include_provider else (project or "unattributed", day)

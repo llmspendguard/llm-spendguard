@@ -9,6 +9,10 @@ guards the two halves of the resolution:
      a panel asserts diversity FROM THE RESULTS (never assumes it) without grepping the run log for 'in place of'.
 
 Offline: _call_once and route_decision are monkeypatched; no network, no lanes, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-vendor-pin-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

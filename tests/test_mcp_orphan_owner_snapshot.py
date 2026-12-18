@@ -1,4 +1,8 @@
 """Owner-side process snapshots must keep live and unverifiable MCP trees."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-orphan-owner-snapshot-")
 from unittest.mock import patch
 
 from spendguard.manage.token_operations.mcp_orphan_inventory import (
@@ -103,6 +107,45 @@ def test_lane_recheck_missing_process_tool_never_signals():
     assert "process tool missing" in result[0]["evidence"] and not signal.called
 
 
+def test_mcp_snapshot_gone_and_unknown_processes_are_safe():
+    from types import SimpleNamespace
+    import psutil
+
+    output = SimpleNamespace(stdout=f"{TEST_ROOT} {TEST_INIT} {TEST_ROOT} 1\n")
+    chained = SystemError("psutil extension failed")
+    chained.__cause__ = PermissionError("argv denied")
+    for error in (psutil.NoSuchProcess(TEST_ROOT), psutil.AccessDenied(TEST_ROOT),
+                  PermissionError("argv denied"), chained):
+        with patch("spendguard.manage.token_operations.mcp_orphan_inventory.subprocess.run", return_value=output), \
+             patch("spendguard.manage.token_operations.mcp_orphan_inventory.psutil.Process", side_effect=error):
+            rows = read_mcp_process_snapshot()
+        if isinstance(error, psutil.NoSuchProcess):
+            assert TEST_ROOT not in rows
+            continue
+        assert rows[TEST_ROOT]["argv_error"]
+        sections = []
+        with patch("spendguard.manage.token_operations.mcp_orphan_inventory.reap_process_group_bounded") as signal:
+            candidates = scan_configured_mcp_orphans(execute=True, snapshot_reader=lambda rows=rows: rows,
+                protected_reader=set, command_reader=dict, sections=sections,
+                lane_classifier=lambda *_: ("LEAKED", False, False, "owner gone"))
+        assert any(item["root_pid"] == TEST_ROOT and item["verdict"] == "UNDETERMINED"
+                   and "argv unreadable" in item["evidence"] for item in candidates)
+        assert not signal.called
+
+
+def test_mcp_unreadable_group_member_prevents_signal():
+    root = _owner_snapshot_row(TEST_ROOT, TEST_INIT, TEST_ROOT, TEST_ROOT)
+    child = _owner_snapshot_row(TEST_CHILD, TEST_ROOT, TEST_ROOT, TEST_ROOT)
+    child["argv_error"] = "AccessDenied"
+    rows = {TEST_ROOT: root, TEST_CHILD: child}
+    with patch("spendguard.manage.token_operations.mcp_orphan_inventory.reap_process_group_bounded") as signal:
+        candidates = scan_configured_mcp_orphans(execute=True, snapshot_reader=lambda: rows,
+            protected_reader=set, command_reader=dict,
+            lane_classifier=lambda *_: ("LEAKED", False, False, "owner gone"))
+    assert not signal.called
+    assert any("argv unreadable" in item["evidence"] for item in candidates)
+
+
 if __name__ == "__main__":
     test_mcp_live_owner_is_never_a_leak()
     test_mcp_reparented_tree_requires_decisive_peer_proof()
@@ -111,4 +154,6 @@ if __name__ == "__main__":
     test_mcp_snapshot_preserves_kernel_argv_and_reports_unreadable()
     test_lane_recheck_ignores_rss_changes_but_rejects_identity_changes()
     test_lane_recheck_missing_process_tool_never_signals()
+    test_mcp_snapshot_gone_and_unknown_processes_are_safe()
+    test_mcp_unreadable_group_member_prevents_signal()
     print("OK test_mcp_orphan_owner_snapshot")

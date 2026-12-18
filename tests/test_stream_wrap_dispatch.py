@@ -10,6 +10,10 @@ Two kinds of SDK streaming helper, and the distinction is load-bearing:
 
 This pins that dispatch. The metering itself (OpenAI via create; Anthropic via the manager) is covered by
 test_stream_capture + the ground-truth probe. Offline, no SDK import, no network, no ledger I/O."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-stream-wrap-dispatch-")
 import os
 import sys
 import tempfile

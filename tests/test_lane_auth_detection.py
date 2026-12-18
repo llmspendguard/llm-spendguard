@@ -4,6 +4,10 @@ empty-but-no-error reply was never surfaced at all). Now each lane's OWN status 
 loggedIn bool / process exit code, never a regex on error prose); a CONFIRMED logout is classed reason 'auth', an
 unhedged actionable line is printed with the exact re-login command, and a PERSISTENT alert rides every receipt's
 banner until the lane's next successful call clears it. Offline (stubbed subprocess), zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-auth-detection-")
 import os
 from unittest.mock import patch
 import sys

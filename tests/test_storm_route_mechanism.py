@@ -6,6 +6,10 @@ so it exercises routing + pacing WITHOUT the batch path (the pace+batch COMBO un
 test_storm_route_both_doors, and the explicit-fan opt-out in test_storm_route_explicit_fan_optout). Offline ($0):
 realtime rides the governed path to the FakeProvider wall.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-storm-route-mechanism-")
 import concurrent.futures as cf
 import os
 import sys
