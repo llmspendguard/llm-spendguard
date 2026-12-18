@@ -15,6 +15,7 @@ from spendguard.store.money_ledger import ledger_receipt_settlement_rollup as se
 from spendguard.store.money_ledger import ledger_writer_accessors
 from spendguard.store.money_ledger import require_ready_receipt_rollups
 from spendguard.store.spend_search.ledger_read import _read_incomplete_settlement_totals
+from spendguard.store.spend_search.call_time_disclosure import get_call_time_disclosure
 
 SETTLEMENT_TEST_BOUNDARY = "2026-10-04"
 SETTLEMENT_TEST_DAYS = ("2026-10-01", "2026-10-02", "2026-10-03")
@@ -59,6 +60,16 @@ def test_settlement_projection_resumes_and_repairs_calls_only_days():
             via_receipt = _read_incomplete_settlement_totals(connection, SETTLEMENT_TEST_DAYS[0], SETTLEMENT_TEST_PROJECT)
         connection.set_trace_callback(None)
         assert via_receipt == result
+        midnight = SETTLEMENT_TEST_BOUNDARY + "T00:00:00+00:00"
+        connection.execute("INSERT INTO calls VALUES (?, ?, 0, ?)",
+                           (SETTLEMENT_TEST_BOUNDARY, SETTLEMENT_TEST_PROJECT, 1))
+        with patch("spendguard.store.money_ledger.reporting_rollup_open_day", return_value=SETTLEMENT_TEST_BOUNDARY):
+            direct = _read_incomplete_settlement_totals(connection, midnight, SETTLEMENT_TEST_PROJECT)
+            with require_ready_receipt_rollups():
+                projected = _read_incomplete_settlement_totals(connection, midnight, SETTLEMENT_TEST_PROJECT)
+        assert projected == direct == {"n": 1, "input_cost_floor": 1 / NANO_USD_PER_USD}
+        assert get_call_time_disclosure(projected) == get_call_time_disclosure(direct)
+        connection.execute("DELETE FROM calls WHERE ts=?", (SETTLEMENT_TEST_BOUNDARY,))
         call_reads = [sql for sql in statements if "FROM calls" in sql and "COUNT(*)" in sql]
         assert len(call_reads) == 1 and "ts>=" in call_reads[0] and SETTLEMENT_TEST_BOUNDARY <= call_reads[0].split("ts>=", 1)[1].strip(" '")[:10]
         # A disposable projection may be pruned independently of its state.
@@ -167,6 +178,7 @@ def test_settlement_receipt_uses_owner_reporting_timezone():
 
     clock = SimpleNamespace(datetime=FrozenSettlementDateTime, timezone=timezone)
     connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE calls (ts TEXT)")
     with patch.object(ledger_daily_rollup, "datetime", clock), \
             patch.object(config, "spend_daily_rollup_reporting_timezone", return_value="America/Los_Angeles"), \
             patch.object(money_ledger, "read_receipt_settlement_rollup", return_value={}) as read:

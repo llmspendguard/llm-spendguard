@@ -37,6 +37,12 @@ def synthetic_probe_snapshot(root, seed):
                                     "FROM spend_events ORDER BY id").fetchall()
         calls = connection.execute("SELECT id, substr(ts, 1, 10), project, intent, cost_nano "
                                    "FROM calls ORDER BY id").fetchall()
+        recorded = connection.execute(
+            "SELECT COUNT(*) FROM calls JOIN decisions ON decisions.call_id=calls.id "
+            "WHERE calls.pid IS NOT NULL AND calls.python_executable IS NOT NULL "
+            "AND calls.served_model=calls.model AND decisions.project=calls.project "
+            "AND decisions.intent=calls.intent").fetchone()[0]
+        assert recorded == PROBE_CALL_COUNT
     return events, calls
 
 

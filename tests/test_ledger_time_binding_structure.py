@@ -22,7 +22,7 @@ from spendguard.store.call_corpus import call_corpus_accessors
 
 TIME_BINDING_INVENTORY = {
     "read_intent_day_token_costs": 0, "read_represented_call_cell": 1,
-    "_read_incomplete_settlement_totals": 0, "read_intent_routing_calls": 0,
+    "_read_incomplete_settlement_totals": 1, "read_intent_routing_calls": 0,
     "read_intent_day_model_billed_split": 0, "read_filtered_ledger_count": 0,
     "stream_decision_aggregate_records": 1, "read_recent_calls": 1,
     "read_spend_aggregates": 1, "read_advisor_evidence": 1,
@@ -67,10 +67,10 @@ TIME_COMPARISON_INVENTORY = {
     "_receipt_est_day_aggregate": 1, "_receipt_activity_day_aggregate": 1,
     "receipt_est_rollup_day_mismatch": 2, "_rebuild_receipt_est_rollup_day": 3,
     "read_receipt_est_rollup": 9, "read_receipt_activity_rollup": 7,
-    "daily_projection_is_ready": 2, "_push_rollup_day_aggregate": 1,
+    "daily_projection_is_ready": 1, "_push_rollup_day_aggregate": 1,
     "_receipt_scope_has_no_closed_days": 1, "receipt_closed_days_ready": 1,
     "push_rollup_day_mismatch": 1, "_push_rollup_rebuild_day": 2,
-    "maintain_daily_projection": 2, "read_push_rollup": 4,
+    "maintain_daily_projection": 1, "read_push_rollup": 4,
     "recompute_rollup_day": 1, "_apply_spend_daily_memo": 3,
     "_retry_stale_daily_memo": 4,
     "read_daily_rollup_category": 6, "_read_verified_daily_category": 4,
@@ -100,7 +100,7 @@ DYNAMIC_SQL_INVENTORY = {
 }
 SQL_PARAMETER_ARGUMENTS = {
     "_consumer_read_rows": 2, "LedgerReadRequest": 3, "LedgerSQLReadRequest": 1,
-    "_read_complete_grouped_report": 1, "execute": 1,
+    "_read_complete_grouped_report": 1, "execute": 1, "read_receipt_settlement_rollup": 1,
 }
 SPENDGUARD_SOURCE_ROOT = Path(ledger_read.__file__).parents[2]
 TIME_BINDING_MODULES = (Path(ledger_read.__file__), Path(call_corpus_accessors.__file__),

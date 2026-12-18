@@ -3,6 +3,7 @@ from datetime import date, timedelta
 import sqlite3
 
 from spendguard.store.reference_data import NANO_USD_PER_USD
+from spendguard.store.spend_search import ledger_nullable_call_time_predicate, normalize_ledger_time_bound
 from .ledger_push_rollup import initialize_daily_projection_state, maintain_daily_projection
 from .ledger_receipt_est_rollup import ReceiptRollupNotReady
 from .ledger_rollup_capture import advance_closed_day_change_counter
@@ -105,9 +106,11 @@ def read_receipt_settlement_rollup(connection, since, project, boundary):
     closed = connection.execute(f"SELECT SUM(n),SUM(floor) FROM {RECEIPT_SETTLEMENT_TABLE} "
                                 "WHERE day>=? AND day<? AND project=?", (since, boundary, project)).fetchone()
     expression = f"COALESCE({floor},0)" if floor == RECEIPT_SETTLEMENT_NANO_FLOOR else floor
+    predicate, parameters = ledger_nullable_call_time_predicate(
+        "ts", normalize_ledger_time_bound(since, "since"))
     live = connection.execute(f"SELECT COUNT(*),SUM({expression}) FROM calls "
-                              "WHERE ts>=? AND ts>=? AND project=? AND settlement_complete=0",
-                              (boundary, since, project)).fetchone()
+                              f"WHERE ts>=? AND {predicate} AND project=? AND settlement_complete=0",
+                              (boundary, *parameters, project)).fetchone()
     count = (closed[0] or 0) + live[0]
     values = [value for value in (closed[1], live[1]) if value is not None]
     total = sum(values) if values else None

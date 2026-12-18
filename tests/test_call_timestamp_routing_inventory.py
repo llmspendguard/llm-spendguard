@@ -97,6 +97,8 @@ CALL_TIMESTAMP_REVIEW = {
     "call_time_boundary.ledger_table_time_predicate": ("NO_DISCLOSURE", "Pure predicate builder."),
     "call_time_boundary.ledger_optional_call_time_predicate": ("NO_DISCLOSURE", "Pure predicate builder."),
     "call_time_boundary.ledger_nullable_call_time_predicate": ("NO_DISCLOSURE", "Pure predicate builder."),
+    "ledger_receipt_settlement_rollup._rebuild_receipt_settlement_day": ("INTERNAL", "maintain_receipt_settlement_rollup"),
+    "ledger_receipt_settlement_rollup.read_receipt_settlement_rollup": ("INTERNAL", "ledger_read._read_incomplete_settlement_totals"),
 }
 
 
@@ -321,6 +323,14 @@ def inspect_call_timestamp_inventory(trees, review, facts_cache=None):
                 references = {node.id for node in call_timestamp_owned_nodes(function) if isinstance(node, ast.Name)}
                 valid = (valid and isinstance(detail, str) and
                          ("calls" in call_timestamp_sql_tables(strings) or "LEDGER_CALLS_TABLE" in references))
+            if kind == "INTERNAL":
+                owner = detail if "." in detail else name.rsplit(".", 1)[0] + "." + detail
+                target = scopes.get(owner)
+                target_name = name.rsplit(".", 1)[-1]
+                valid = bool(target and any(isinstance(node, ast.Name) and node.id == target_name
+                                            for node in call_timestamp_owned_nodes(target[0])))
+                if owner.startswith("ledger_read."):
+                    valid = valid and bool(call_timestamp_calls(target[0]) & disclosure)
             if valid:
                 if kind != "DAY_GRANULAR":
                     counts[kind] += 1
@@ -331,7 +341,7 @@ def inspect_call_timestamp_inventory(trees, review, facts_cache=None):
             counts["routed"] += 1
             if calls & disclosure:
                 counts["disclosed"] += 1
-            elif kind == "NO_DISCLOSURE" and detail:
+            elif kind in {"NO_DISCLOSURE", "INTERNAL"} and detail:
                 counts["NO_DISCLOSURE"] += 1
                 matched.add(name)
             else:

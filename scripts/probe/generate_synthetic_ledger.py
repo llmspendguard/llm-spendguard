@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import random
+from types import SimpleNamespace
 from unittest.mock import patch
 
 # Amounts are integer nanodollars, matching the ledger's exact money representation.
@@ -18,6 +19,7 @@ SYNTHETIC_NANODOLLARS_PER_DOLLAR = 1_000_000_000
 SYNTHETIC_SOURCE = "synthetic-ledger-probe"
 SYNTHETIC_PROVIDER = "synthetic"
 SYNTHETIC_MODEL = "synthetic"
+SYNTHETIC_CALL_BATCH_SIZE = 500
 
 
 def populate_synthetic_ledger(home, event_count, call_count, project_count, intent_count,
@@ -30,7 +32,8 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
         raise ValueError("SPENDGUARD_HOME must equal the requested scratch home before Python starts")
     home.mkdir(parents=True, exist_ok=True)
     from spendguard import config, ledger
-    from spendguard.store.call_corpus.calls import _ensure_call_observation_schema
+    from spendguard.store.call_corpus import calls, routing_audit
+    from spendguard.store.money_ledger.ledger_writer import close_ledger_writers, ledger_writer_bulk_transaction
 
     path = Path(config.db_path())
     if path.exists():
@@ -38,7 +41,6 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
     writer = ledger.SpendLedger(path, owned_connection=config.open_ledger_connection(path))
     connection = writer._conn
     try:
-        _ensure_call_observation_schema(connection)
         days = tuple((end_day - datetime.timedelta(days=offset)).isoformat()
                      for offset in range(day_count))
         projects = tuple(f"project-{index}" for index in range(project_count))
@@ -63,10 +65,7 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
             for index in range(call_count):
                 day, project, intent = synthetic_ledger_dimensions()
                 nanos = rng.randrange(1, SYNTHETIC_AMOUNT_NANO_LIMIT + 1)
-                yield (f"call-{index}", day + "T00:00:00+00:00", project, intent,
-                       SYNTHETIC_PROVIDER, SYNTHETIC_MODEL, "realtime", SYNTHETIC_SOURCE,
-                       "workload", 0, 0, nanos / SYNTHETIC_NANODOLLARS_PER_DOLLAR,
-                       nanos, 1, 1, None, None)
+                yield (f"call-{index}", day, project, intent, nanos)
 
         # The production audit writer reads the clock itself; freeze only that
         # source in this synthetic fixture so its hash chain is reproducible.
@@ -74,14 +73,29 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
         with patch.object(ledger, "_now_utc", return_value=audit_time), writer.bulk():
             for event in synthetic_ledger_events():
                 writer.record_event(event)
-        connection.executemany(
-            "INSERT INTO calls(id,ts,project,intent,provider,model,kind,caller,call_class,in_tok,out_tok,cost,cost_nano,"
-            "settlement_complete,token_usage_complete,input_cost_floor,input_cost_floor_nano) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", synthetic_ledger_calls())
-        connection.commit()
+        class SyntheticProbeClock:
+            current = None
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.current
+
+        clock = SimpleNamespace(datetime=SyntheticProbeClock, timezone=datetime.timezone)
+        call_rows = iter(synthetic_ledger_calls())
+        from itertools import islice
+        with patch.object(calls, "datetime", clock), patch.object(routing_audit, "datetime", clock):
+            while batch := tuple(islice(call_rows, SYNTHETIC_CALL_BATCH_SIZE)):
+                with ledger_writer_bulk_transaction(path):
+                    for call_id, day, project, intent, nanos in batch:
+                        SyntheticProbeClock.current = datetime.datetime.fromisoformat(day + "T00:00:00+00:00")
+                        calls.record_call(SYNTHETIC_PROVIDER, SYNTHETIC_MODEL, "realtime",
+                                          nanos / SYNTHETIC_NANODOLLARS_PER_DOLLAR,
+                                          intent=intent, project=project, who=SYNTHETIC_SOURCE,
+                                          call_id=call_id)
         return {"ledger": str(path), "events": event_count, "calls": call_count,
                 "projects": project_count, "intents": intent_count, "days": day_count, "seed": seed}
     finally:
+        close_ledger_writers()
         connection.close()
 
 

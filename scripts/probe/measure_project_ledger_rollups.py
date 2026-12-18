@@ -84,7 +84,9 @@ def measure_project_receipt_render(connection, expected_projects, expected_days,
         raise RuntimeError(f'incomplete render: {len(values)} timed projects, errors: {errors}')
     return {'projects': len(values), 'additional_projects': len(durations.keys() - projects),
             'attempts': attempts, 'median_ms': statistics.median(values) * MILLISECONDS_PER_SECOND,
-            'max_ms': max(values) * MILLISECONDS_PER_SECOND, 'render_seconds': elapsed}
+            'max_ms': max(values) * MILLISECONDS_PER_SECOND,
+            'cell_total_ms': sum(values) * MILLISECONDS_PER_SECOND,
+            'slowest_project': max(projects, key=durations.__getitem__), 'render_seconds': elapsed}
 
 
 def compare_project_rollup_ledger(connection, writer, expected_projects, expected_days):
