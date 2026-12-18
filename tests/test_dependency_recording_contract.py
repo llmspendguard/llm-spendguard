@@ -944,10 +944,23 @@ def snapshot_recording_interpreter_installation():
     import site
     import sysconfig
     roots = {Path(path) for path in (*site.getsitepackages(), sysconfig.get_path('scripts')) if path}
-    return {str(root): {str(path.relative_to(root)): (path.lstat().st_mode, path.lstat().st_size,
-                                                      path.lstat().st_mtime_ns)
-                        for path in root.rglob('*')}
-            for root in roots if root.is_dir()}
+    snapshots = {}
+    for root in roots:
+        if not root.is_dir():
+            continue
+        entries = {}
+        for directory, directories, files in os.walk(root):
+            directories[:] = [name for name in directories if name != '__pycache__']
+            for name in (*directories, *files):
+                path = Path(directory) / name
+                if name in files and path.suffix == '.pyc':
+                    continue
+                stat = path.lstat()
+                # Child cache creation changes directory timestamps, not installation state.
+                entries[str(path.relative_to(root))] = ((stat.st_mode,) if path.is_dir() and not path.is_symlink()
+                                                       else (stat.st_mode, stat.st_size, stat.st_mtime_ns))
+        snapshots[str(root)] = entries
+    return snapshots
 
 
 def assert_recording_installation_unchanged(before):
@@ -956,6 +969,35 @@ def assert_recording_installation_unchanged(before):
                    for name in before.get(root, {}).keys() | after.get(root, {}).keys()
                    if before.get(root, {}).get(name) != after.get(root, {}).get(name)]
     assert not differences, f"interpreter installation changed: {sorted(differences)}"
+
+
+def check_installation_snapshot_excludes_bytecode_only():
+    import site
+    import sysconfig
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        package = root / 'package'
+        package.mkdir()
+        with (patch.object(site, 'getsitepackages', return_value=[str(root)]),
+              patch.object(sysconfig, 'get_path', return_value=str(root))):
+            before = snapshot_recording_interpreter_installation()
+            cache = package / '__pycache__'
+            cache.mkdir()
+            (cache / 'x.pyc').write_bytes(b'cache')
+            (root / 'standalone.pyc').write_bytes(b'cache')
+            assert_recording_installation_unchanged(before)
+            source = package / 'new.py'
+            metadata = root / 'new.dist-info'
+            source.write_text('VALUE = 1\n')
+            metadata.write_text('metadata')
+            try:
+                assert_recording_installation_unchanged(before)
+            except AssertionError as error:
+                assert str(source) in str(error) and str(metadata) in str(error), error
+            else:
+                raise AssertionError('installation files were not detected')
 
 
 def check_recorded_runner_preserves_interpreter_installation():
@@ -999,6 +1041,7 @@ def check_missing_or_broken_coverage_hook_refused():
 RECORDING_CONTRACT_CHECKS = (
     check_recording_aggregation_reuses_source_scopes,
     check_recording_aggregation_full_suite_scale,
+    check_installation_snapshot_excludes_bytecode_only,
     check_recorded_runner_preserves_interpreter_installation,
     check_missing_or_broken_coverage_hook_refused,
     check_recording_scope_retains_surviving_process,

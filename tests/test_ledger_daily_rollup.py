@@ -61,6 +61,7 @@ DAILY_GUARD_HOT_READ_BOUND_SECONDS = (
 DAILY_GUARD_BUSY_MESSAGES = ("connection busy", "expiry deferred")
 DAILY_GUARD_REPORTING_ZONES = ("UTC", "Pacific/Honolulu")
 DAILY_GUARD_AUDIT_TICK_SECONDS = 1.0
+DAILY_GUARD_AUDIT_START_DELAY_SECONDS = DAILY_GUARD_AUDIT_TICK_SECONDS / 4
 
 
 @contextlib.contextmanager
@@ -1035,16 +1036,23 @@ def check_daily_rollup_audit_cursor_resumes_after_interruption():
 
 def check_daily_rollup_audit_elapsed_budget_and_snapshot_lifetimes():
     """Each elapsed tick advances one day using a separately closed snapshot."""
-    from spendguard import ledger_daily_rollup
+    from spendguard.store.money_ledger import ledger_daily_rollup
 
     with daily_guard_fixture() as (writer, days):
         daily_guard_verified_cache(writer, days[-1])
         key = str(pathlib.Path(writer.db_path).resolve())
         context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[key]
         original_snapshot = context._daily_rollup_snapshot_connection
+        original_state_write = ledger_daily_rollup._run_rollup_audit_state_write
         clock = [time.monotonic()]
         snapshots = []
         active = []
+
+        def daily_guard_delayed_audit_start(path, callback, deadline_at):
+            result = original_state_write(path, callback, deadline_at)
+            if callback is ledger_daily_rollup._start_rollup_audit_state:
+                clock[0] += DAILY_GUARD_AUDIT_START_DELAY_SECONDS
+            return result
 
         @contextlib.contextmanager
         def daily_guard_timed_snapshot(path, time_budget):
@@ -1060,6 +1068,7 @@ def check_daily_rollup_audit_elapsed_budget_and_snapshot_lifetimes():
 
         with patch.object(context, "_daily_rollup_snapshot_connection", daily_guard_timed_snapshot), \
                 patch.object(ledger_daily_rollup, "time", Mock(monotonic=lambda: clock[0])), \
+                patch.object(ledger_daily_rollup, "_run_rollup_audit_state_write", daily_guard_delayed_audit_start), \
                 patch.object(ledger_daily_rollup, "ROLLUP_AUDIT_TICK_SECONDS", DAILY_GUARD_AUDIT_TICK_SECONDS):
             for day in sorted(days[1:]):
                 before = len(snapshots)
@@ -1072,7 +1081,8 @@ def check_daily_rollup_audit_elapsed_budget_and_snapshot_lifetimes():
             assert tuple(writer._conn.execute(
                 f"SELECT day,status FROM {ledger_daily_rollup.ROLLUP_AUDIT_CURSOR_TABLE}").fetchone()) == (None, "complete")
         assert len(snapshots) == len(days)
-        assert all(budget == DAILY_GUARD_AUDIT_TICK_SECONDS for budget in snapshots)
+        assert all(budget == DAILY_GUARD_AUDIT_TICK_SECONDS - DAILY_GUARD_AUDIT_START_DELAY_SECONDS
+                   for budget in snapshots), (snapshots, clock[0])
 
 
 RECEIPT_ROLLUP_TEST_DAYS = 20
