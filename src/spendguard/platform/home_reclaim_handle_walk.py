@@ -4,6 +4,7 @@ import stat
 import time
 
 from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
+from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
 
 
 RECLAIM_HANDLE_OPERATIONS_AVAILABLE = (
@@ -15,6 +16,10 @@ RECLAIM_FOREIGN_FILESYSTEM = "contains another filesystem"
 RECLAIM_HANDLE_UNAVAILABLE = "could not evaluate: safe removal unavailable on this platform"
 
 
+class ReclaimTickDeferred(TimeoutError):
+    """The current reclaim tick ran out of time."""
+
+
 def reclaim_check_handle_identity(info, expected):
     if expected is not None and (info.st_dev, info.st_ino, getattr(info, 'st_birthtime', None)) != expected:
         raise OSError('registration identity changed')
@@ -23,7 +28,7 @@ def reclaim_check_handle_identity(info, expected):
 def reclaim_handle_entry(parent_fd, name, device, remove, credit, block_bytes, expected=None, *, deadline_at=None):
     """Inspect and optionally remove an entry through its open parent."""
     if deadline_at is not None and time.monotonic() >= deadline_at:
-        raise TimeoutError('reclaim deferred: tick deadline')
+        raise ReclaimTickDeferred('reclaim deferred: tick deadline')
     info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     reclaim_check_handle_identity(info, expected)
     if info.st_dev != device:
@@ -34,18 +39,22 @@ def reclaim_handle_entry(parent_fd, name, device, remove, credit, block_bytes, e
             opened = os.fstat(child_fd)
             if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                 raise OSError("could not evaluate: directory changed during removal")
-            for child in os.listdir(child_fd):
+            for child in reclaim_walk_entries(child_fd, directory_handle=True):
                 reclaim_handle_entry(child_fd, child, device, remove, credit, block_bytes, deadline_at=deadline_at)
         finally:
             os.close(child_fd)
         if remove:
             if deadline_at is not None and time.monotonic() >= deadline_at:
-                raise TimeoutError('reclaim deferred: tick deadline')
+                raise ReclaimTickDeferred('reclaim deferred: tick deadline')
             current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
             if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
                 raise OSError("could not evaluate: directory changed during removal")
+            if deadline_at is not None and time.monotonic() >= deadline_at:
+                raise ReclaimTickDeferred('reclaim deferred: tick deadline')
             os.rmdir(name, dir_fd=parent_fd)
     elif remove:
+        if deadline_at is not None and time.monotonic() >= deadline_at:
+            raise ReclaimTickDeferred('reclaim deferred: tick deadline')
         os.unlink(name, dir_fd=parent_fd)
         if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
             credit[0] += info.st_blocks * block_bytes
@@ -69,4 +78,3 @@ def reclaim_handle_tree(pending, remove, block_bytes, journal=None, *, deadline_
     finally:
         os.close(parent_fd)
     return credit[0], None
-
