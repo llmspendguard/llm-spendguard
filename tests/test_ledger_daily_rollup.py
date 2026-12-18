@@ -60,6 +60,8 @@ DAILY_GUARD_HOT_READ_BOUND_SECONDS = (
     DAILY_GUARD_HOT_READ_BASE_SECONDS * DAILY_GUARD_HOT_READ_SCHEDULING_FACTOR)
 DAILY_GUARD_BUSY_MESSAGES = ("connection busy", "expiry deferred")
 DAILY_GUARD_REPORTING_ZONES = ("UTC", "Pacific/Honolulu")
+DAILY_GUARD_FAKE_CLOCK_ORIGIN = 2 ** 40
+DAILY_GUARD_REAL_CLOCK_BOUNDARY_SEED = 125.183499863
 DAILY_GUARD_AUDIT_TICK_SECONDS = 1.0
 DAILY_GUARD_AUDIT_START_DELAY_SECONDS = DAILY_GUARD_AUDIT_TICK_SECONDS / 4
 
@@ -1044,7 +1046,7 @@ def check_daily_rollup_audit_elapsed_budget_and_snapshot_lifetimes():
         context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[key]
         original_snapshot = context._daily_rollup_snapshot_connection
         original_state_write = ledger_daily_rollup._run_rollup_audit_state_write
-        clock = [time.monotonic()]
+        clock = [DAILY_GUARD_FAKE_CLOCK_ORIGIN]
         snapshots = []
         active = []
 
@@ -1083,6 +1085,12 @@ def check_daily_rollup_audit_elapsed_budget_and_snapshot_lifetimes():
         assert len(snapshots) == len(days)
         assert all(budget == DAILY_GUARD_AUDIT_TICK_SECONDS - DAILY_GUARD_AUDIT_START_DELAY_SECONDS
                    for budget in snapshots), (snapshots, clock[0])
+
+
+def test_daily_rollup_fake_clock_ignores_real_clock_boundary():
+    """Real monotonic values across a float exponent boundary must not alter budgets."""
+    with patch.object(time, "monotonic", return_value=DAILY_GUARD_REAL_CLOCK_BOUNDARY_SEED):
+        check_daily_rollup_audit_elapsed_budget_and_snapshot_lifetimes()
 
 
 RECEIPT_ROLLUP_TEST_DAYS = 20
@@ -1472,6 +1480,7 @@ def check_daily_rollup_project_cells_match_full_ledger_at_scale():
 def run_daily_rollup_guards():
     spendguard.require()
     failures = []
+    test_daily_rollup_fake_clock_ignores_real_clock_boundary()
     for name, operation in tuple(globals().items()):
         if name.startswith("check_daily_rollup_"):
             try:
