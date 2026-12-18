@@ -49,6 +49,7 @@ def test_confirmed_removal_resumes_without_repeated_tree_scans():
         unit_times = []
         phase_times = {}
         atomic_times = {}
+        tick_phases = {}
         unlink = os.unlink
         list_directory = ReclaimWalkManifest.list_next_directory
 
@@ -77,32 +78,48 @@ def test_confirmed_removal_resumes_without_repeated_tree_scans():
             try:
                 return function(*args, **kwargs)
             finally:
-                phase_times[label] = max(phase_times.get(label, 0), time.monotonic() - started)
+                elapsed = time.monotonic() - started
+                phase_times[label] = max(phase_times.get(label, 0), elapsed)
+                tick_phases[label] = tick_phases.get(label, 0) + elapsed
 
         with ExitStack() as stack:
             from spendguard.platform import home_reclaim_mount_snapshot
+            from spendguard.platform import home_reclaim_manifest_removal
             from spendguard.platform.home_reclaim_processing import select_reclaim_run_candidates
             targets = ((home_reclaim, "apply_reclaim_audit_maintenance"),
                        (home_reclaim_mount_snapshot, "capture_reclaim_mount_points"),
                        (home_reclaim_allocation_ownership, "verify_reclaim_private_roots"),
                        (ReclaimIntentJournal, "__init__"),
                        (ReclaimIntentJournal, "persist"),
+                       (ReclaimIntentJournal, "verify_pending"),
+                       (home_reclaim_mount_snapshot, "reclaim_check_mount_boundaries"),
+                       (home_reclaim_manifest_removal, "reclaim_manifest_check_open_paths"),
+                       (home_reclaim_manifest_removal, "reclaim_manifest_remove_unit"),
+                       (ReclaimWalkManifest, "list_next_directory"),
+                       (ReclaimWalkManifest, "record_removal_intents"),
+                       (ReclaimWalkManifest, "commit_removal_rows"),
                        (ReclaimWalkManifest, "remaining_identities"),
                        (ReclaimWalkManifest, "deletion_units"))
             for owner, name in targets:
                 function = getattr(owner, name)
                 stack.enter_context(patch.object(owner, name,
                     lambda *a, _n=name, _f=function, **k: record_phase(_n, _f, *a, **k)))
+            remove_unit = home_reclaim_manifest_removal.reclaim_manifest_remove_unit
+            stack.enter_context(patch.object(home_reclaim_manifest_removal, "reclaim_manifest_remove_unit",
+                                             lambda *a, **k: time_unit(remove_unit, *a, **k)))
             del select_reclaim_run_candidates
             for name in ("record_removal_intents", "commit_removal_rows", "remaining_identities"):
                 function = getattr(ReclaimWalkManifest, name)
                 stack.enter_context(patch.object(ReclaimWalkManifest, name,
                     lambda *a, _f=function, **k: time_unit(_f, *a, **k)))
-            stack.enter_context(patch.object(home_reclaim_allocation_ownership, "capture_reclaim_open_paths", return_value=set()))
+            stack.enter_context(patch.object(home_reclaim_allocation_ownership, "capture_reclaim_open_paths",
+                                            side_effect=lambda *a, **k: record_phase("lsof_mock", set)))
             stack.enter_context(patch.object(os, "unlink", side_effect=count_unlink))
-            stack.enter_context(patch.object(ReclaimWalkManifest, "list_next_directory", lambda *a: time_unit(list_directory, *a)))
+            stack.enter_context(patch.object(ReclaimWalkManifest, "list_next_directory",
+                                             lambda *a: record_phase("list_next_directory", time_unit, list_directory, *a)))
             stack.enter_context(patch.object(home_reclaim_processing, "reclaim_scan_category", side_effect=reject_repeat_scan))
             for _ in range(MAX_TICKS):
+                tick_phases.clear()
                 started = time.monotonic()
                 before = removed[0]
                 first_unit = len(unit_times)
@@ -110,6 +127,7 @@ def test_confirmed_removal_resumes_without_repeated_tree_scans():
                 elapsed = time.monotonic() - started
                 longest_unit = max(unit_times[first_unit:], default=0)
                 ticks.append((elapsed, removed[0] - before, longest_unit))
+                print(f"tick phases: elapsed={elapsed:.6f} removed={removed[0] - before} {dict(tick_phases)}", flush=True)
                 if not pending.exists():
                     break
             else:

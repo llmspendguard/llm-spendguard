@@ -7,8 +7,65 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import uuid
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 from spendguard.platform.home_reclaim_walk_manifest import ReclaimWalkManifest
+from spendguard.platform.home_reclaim_manifest_removal import reclaim_manifest_check_open_paths
+from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
+from spendguard.platform.home_reclaim_references import RECLAIM_REMOVING
+
+
+def test_empty_open_snapshot_does_not_read_manifest_identities():
+    class IdentityReadForbidden:
+        def remaining_identities(self):
+            raise AssertionError("empty snapshot must not read manifest identities")
+
+    reclaim_manifest_check_open_paths(Path("candidate"), set(), IdentityReadForbidden())
+
+
+def test_expired_discovery_or_identity_defers_before_accounting():
+    from spendguard.platform import home_reclaim_manifest_removal as removal
+    from spendguard.platform import home_reclaim_mount_snapshot as mounts
+
+    def check_expired_removal_phase(expired_phase):
+        pending = Path("candidate")
+        entry = {"pending": str(pending), "category": "cache", "confirmed": True,
+                 "state": RECLAIM_REMOVING, "walk_cycle": "cycle"}
+        journal = SimpleNamespace(entries=[entry], verify_pending=lambda path: None)
+        policy = {"_reclaim_journal": journal, "_reclaim_deadline_at": 1,
+                  "_reclaim_mount_points": [], "_reclaim_open_paths": set()}
+        manifest = MagicMock()
+        manifest.prepare_removal_accounting.side_effect = AssertionError("accounting began after deadline")
+        expired = [False]
+
+        def check_deadline(deadline):
+            if expired[0]:
+                raise ReclaimTickDeferred("deadline")
+
+        def complete_discovery():
+            expired[0] = expired_phase == "discovery"
+            return True
+
+        def check_open(*args):
+            expired[0] = expired_phase == "identity"
+
+        manifest.discovery_complete.side_effect = complete_discovery
+        with patch.object(removal.ReclaimWalkManifest, "resume", return_value=manifest), \
+             patch.object(mounts, "reclaim_check_mount_boundaries"), \
+             patch.object(removal, "reclaim_manifest_check_deadline", side_effect=check_deadline), \
+             patch.object(removal, "reclaim_manifest_check_open_paths", side_effect=check_open):
+            try:
+                removal.reclaim_resume_confirmed_manifests(Path("home"), policy, {"cache": [pending]})
+            except ReclaimTickDeferred:
+                pass
+            else:
+                raise AssertionError("expired phase must defer")
+        manifest.prepare_removal_accounting.assert_not_called()
+        manifest.close_reclaim_walk_manifest.assert_called_once()
+
+    for phase in ("discovery", "identity"):
+        check_expired_removal_phase(phase)
 
 
 def test_manifest_reroot_and_directory_deletion_progress():
@@ -106,6 +163,8 @@ def test_legacy_manifest_cannot_authorize_removal():
 
 
 if __name__ == "__main__":
+    test_empty_open_snapshot_does_not_read_manifest_identities()
+    test_expired_discovery_or_identity_defers_before_accounting()
     test_manifest_reroot_and_directory_deletion_progress()
     test_manifest_rejects_replaced_reroot_and_discards_journal()
     test_legacy_manifest_cannot_authorize_removal()

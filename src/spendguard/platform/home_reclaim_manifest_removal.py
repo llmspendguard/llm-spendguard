@@ -22,13 +22,16 @@ def reclaim_manifest_check_deadline(deadline):
 def reclaim_manifest_check_open_paths(pending, snapshot, manifest):
     if isinstance(snapshot, ReclaimReferenceUnknown):
         raise snapshot
-    identities = manifest.remaining_identities()
+    identities = None
     for opened in snapshot:
         if isinstance(opened, Path):
             if opened == pending or opened.is_relative_to(pending):
                 raise ReclaimReferenceRefusal(f"open file within candidate: {opened}")
-        elif opened in identities:
-            raise ReclaimReferenceRefusal("open file identity within candidate")
+        else:
+            if identities is None:
+                identities = manifest.remaining_identities()
+            if opened in identities:
+                raise ReclaimReferenceRefusal("open file identity within candidate")
 
 
 def reclaim_open_manifest_root_parent(home, root):
@@ -142,7 +145,9 @@ def reclaim_resume_confirmed_manifests(home, policy, selected):
                 while not manifest.discovery_complete():
                     reclaim_manifest_check_deadline(deadline)
                     manifest.list_next_directory()
+                reclaim_manifest_check_deadline(deadline)
                 reclaim_manifest_check_open_paths(pending, policy["_reclaim_open_paths"], manifest)
+                reclaim_manifest_check_deadline(deadline)
                 manifest.prepare_removal_accounting()
                 while True:
                     reclaim_manifest_check_deadline(deadline)
