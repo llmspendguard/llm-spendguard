@@ -1,37 +1,12 @@
-"""Dependency-free inbound seam for execution-domain symbols."""
+"""Provider-independent inbound seam for execution-domain symbols."""
 import os
 import threading
+
 import time
 
-import functools
-import sys
-import types
 
 
-def _late_bind_execution_module_function(resolver):
-    """Preserve module-attribute dispatch while retaining safe callable fallback."""
-    resolver_module_name = getattr(resolver, "__module__", None)
-    resolver_function_name = getattr(resolver, "__name__", None)
-    resolver_qualified_name = getattr(resolver, "__qualname__", None)
-    is_top_level_function = (
-        isinstance(resolver, types.FunctionType)
-        and isinstance(resolver_module_name, str)
-        and isinstance(resolver_function_name, str)
-        and resolver_function_name != "<lambda>"
-        and resolver_qualified_name == resolver_function_name
-    )
-    if not is_top_level_function:
-        return resolver
 
-    @functools.wraps(resolver)
-    def call_current_execution_module_function(*args, **kwargs):
-        resolver_module = sys.modules.get(resolver_module_name)
-        current_resolver = getattr(resolver_module, resolver_function_name, None)
-        if not callable(current_resolver):
-            current_resolver = resolver
-        return current_resolver(*args, **kwargs)
-
-    return call_current_execution_module_function
 
 
 def _invoke_execution_resolver(resolver, error_message, args, kwargs):
@@ -77,6 +52,12 @@ PREFLIGHT_UNMET = "preflight_unmet"
 KINDS = (OK, TRUNCATED, EMPTY, REFUSED, TRANSPORT_ERROR, DEADLINE_EXCEEDED, GOVERNOR_UNAVAILABLE, SCHEMA_VIOLATION, UNFUNDED, OVERLOADED, PAYLOAD_REJECTED, PREFLIGHT_UNMET, GATE_REFUSED)
 FAILURES = tuple(kind for kind in KINDS if kind != OK)
 RETRYABLE = (TRANSPORT_ERROR, OVERLOADED, DEADLINE_EXCEEDED)
+
+def _bind_execution_accessor(resolver):
+    from spendguard.platform import bind_accessor_module_function
+
+    return bind_accessor_module_function(resolver)
+
 
 _execution_result_run_id = None
 _execution_result_run_id_lock = threading.RLock()
@@ -157,7 +138,7 @@ __LANES_resolver = None
 def set__LANES_resolver(resolver):
     global __LANES_resolver
     with _execution_accessor_lock:
-        __LANES_resolver = _late_bind_execution_module_function(resolver)
+        __LANES_resolver = _bind_execution_accessor(resolver)
 
 def resolve__LANES():
     resolver = __LANES_resolver
@@ -170,7 +151,7 @@ __compose_gemini_reasoning_resolver = None
 def set__compose_gemini_reasoning_resolver(resolver):
     global __compose_gemini_reasoning_resolver
     with _execution_accessor_lock:
-        __compose_gemini_reasoning_resolver = _late_bind_execution_module_function(resolver)
+        __compose_gemini_reasoning_resolver = _bind_execution_accessor(resolver)
 
 def resolve__compose_gemini_reasoning(*args, **kwargs):
     return _invoke_execution_resolver(__compose_gemini_reasoning_resolver, "execution_accessors._compose_gemini_reasoning resolver not wired", args, kwargs)
@@ -180,7 +161,7 @@ __est_call_tokens_resolver = None
 def set__est_call_tokens_resolver(resolver):
     global __est_call_tokens_resolver
     with _execution_accessor_lock:
-        __est_call_tokens_resolver = _late_bind_execution_module_function(resolver)
+        __est_call_tokens_resolver = _bind_execution_accessor(resolver)
 
 def resolve__est_call_tokens(*args, **kwargs):
     return _invoke_execution_resolver(__est_call_tokens_resolver, "execution_accessors._est_call_tokens resolver not wired", args, kwargs)
@@ -190,7 +171,7 @@ __exception_failure_kind_resolver = None
 def set__exception_failure_kind_resolver(resolver):
     global __exception_failure_kind_resolver
     with _execution_accessor_lock:
-        __exception_failure_kind_resolver = _late_bind_execution_module_function(resolver)
+        __exception_failure_kind_resolver = _bind_execution_accessor(resolver)
 
 def resolve__exception_failure_kind(*args, **kwargs):
     return _invoke_execution_resolver(__exception_failure_kind_resolver, "execution_accessors._exception_failure_kind resolver not wired", args, kwargs)
@@ -200,7 +181,7 @@ __executor_resolver = None
 def set__executor_resolver(resolver):
     global __executor_resolver
     with _execution_accessor_lock:
-        __executor_resolver = _late_bind_execution_module_function(resolver)
+        __executor_resolver = _bind_execution_accessor(resolver)
 
 def resolve__executor(*args, **kwargs):
     return _invoke_execution_resolver(__executor_resolver, "execution_accessors._executor resolver not wired", args, kwargs)
@@ -210,7 +191,7 @@ __image_input_tokens_resolver = None
 def set__image_input_tokens_resolver(resolver):
     global __image_input_tokens_resolver
     with _execution_accessor_lock:
-        __image_input_tokens_resolver = _late_bind_execution_module_function(resolver)
+        __image_input_tokens_resolver = _bind_execution_accessor(resolver)
 
 def resolve__image_input_tokens(*args, **kwargs):
     return _invoke_execution_resolver(__image_input_tokens_resolver, "execution_accessors._image_input_tokens resolver not wired", args, kwargs)
@@ -220,7 +201,7 @@ __lane_cooling_resolver = None
 def set__lane_cooling_resolver(resolver):
     global __lane_cooling_resolver
     with _execution_accessor_lock:
-        __lane_cooling_resolver = _late_bind_execution_module_function(resolver)
+        __lane_cooling_resolver = _bind_execution_accessor(resolver)
 
 def resolve__lane_cooling(*args, **kwargs):
     return _invoke_execution_resolver(__lane_cooling_resolver, "execution_accessors._lane_cooling resolver not wired", args, kwargs)
@@ -230,7 +211,7 @@ __lane_for_resolver = None
 def set__lane_for_resolver(resolver):
     global __lane_for_resolver
     with _execution_accessor_lock:
-        __lane_for_resolver = _late_bind_execution_module_function(resolver)
+        __lane_for_resolver = _bind_execution_accessor(resolver)
 
 def resolve__lane_for(*args, **kwargs):
     return _invoke_execution_resolver(__lane_for_resolver, "execution_accessors._lane_for resolver not wired", args, kwargs)
@@ -240,7 +221,7 @@ __output_budget_resolver = None
 def set_output_budget_resolver(resolver):
     global __output_budget_resolver
     with _execution_accessor_lock:
-        __output_budget_resolver = _late_bind_execution_module_function(resolver)
+        __output_budget_resolver = _bind_execution_accessor(resolver)
 
 def resolve_output_budget(*args, **kwargs):
     return _invoke_execution_resolver(__output_budget_resolver, "execution_accessors.output_budget resolver not wired", args, kwargs)
@@ -250,7 +231,7 @@ _json_schema_request_resolver = None
 def set_json_schema_request_resolver(resolver):
     global _json_schema_request_resolver
     with _execution_accessor_lock:
-        _json_schema_request_resolver = _late_bind_execution_module_function(resolver)
+        _json_schema_request_resolver = _bind_execution_accessor(resolver)
 
 def resolve_json_schema_request(*args, **kwargs):
     return _invoke_execution_resolver(_json_schema_request_resolver, "execution_accessors.json_schema_request resolver not wired", args, kwargs)
@@ -260,7 +241,7 @@ __warn_once_caller_maxtokens_resolver = None
 def set__warn_once_caller_maxtokens_resolver(resolver):
     global __warn_once_caller_maxtokens_resolver
     with _execution_accessor_lock:
-        __warn_once_caller_maxtokens_resolver = _late_bind_execution_module_function(resolver)
+        __warn_once_caller_maxtokens_resolver = _bind_execution_accessor(resolver)
 
 def resolve__warn_once_caller_maxtokens(*args, **kwargs):
     return _invoke_execution_resolver(__warn_once_caller_maxtokens_resolver, "execution_accessors._warn_once_caller_maxtokens resolver not wired", args, kwargs)
@@ -270,7 +251,7 @@ __heal_guard_resolver = None
 def set__heal_guard_resolver(resolver):
     global __heal_guard_resolver
     with _execution_accessor_lock:
-        __heal_guard_resolver = _late_bind_execution_module_function(resolver)
+        __heal_guard_resolver = _bind_execution_accessor(resolver)
 
 def resolve__heal_guard():
     resolver = __heal_guard_resolver
@@ -283,7 +264,7 @@ __resolve_guard_resolver = None
 def set__resolve_guard_resolver(resolver):
     global __resolve_guard_resolver
     with _execution_accessor_lock:
-        __resolve_guard_resolver = _late_bind_execution_module_function(resolver)
+        __resolve_guard_resolver = _bind_execution_accessor(resolver)
 
 def resolve__resolve_guard():
     resolver = __resolve_guard_resolver
@@ -296,7 +277,7 @@ __lane_model_cooling_resolver = None
 def set__lane_model_cooling_resolver(resolver):
     global __lane_model_cooling_resolver
     with _execution_accessor_lock:
-        __lane_model_cooling_resolver = _late_bind_execution_module_function(resolver)
+        __lane_model_cooling_resolver = _bind_execution_accessor(resolver)
 
 def resolve__lane_model_cooling(*args, **kwargs):
     return _invoke_execution_resolver(__lane_model_cooling_resolver, "execution_accessors._lane_model_cooling resolver not wired", args, kwargs)
@@ -306,7 +287,7 @@ __load_image_resolver = None
 def set__load_image_resolver(resolver):
     global __load_image_resolver
     with _execution_accessor_lock:
-        __load_image_resolver = _late_bind_execution_module_function(resolver)
+        __load_image_resolver = _bind_execution_accessor(resolver)
 
 def resolve__load_image(*args, **kwargs):
     return _invoke_execution_resolver(__load_image_resolver, "execution_accessors._load_image resolver not wired", args, kwargs)
@@ -316,7 +297,7 @@ _call_resolver = None
 def set_call_resolver(resolver):
     global _call_resolver
     with _execution_accessor_lock:
-        _call_resolver = _late_bind_execution_module_function(resolver)
+        _call_resolver = _bind_execution_accessor(resolver)
 
 def resolve_call(*args, **kwargs):
     return _invoke_execution_resolver(_call_resolver, "execution_accessors.call resolver not wired", args, kwargs)
@@ -326,7 +307,7 @@ _deadline_for_resolver = None
 def set_deadline_for_resolver(resolver):
     global _deadline_for_resolver
     with _execution_accessor_lock:
-        _deadline_for_resolver = _late_bind_execution_module_function(resolver)
+        _deadline_for_resolver = _bind_execution_accessor(resolver)
 
 def resolve_deadline_for(*args, **kwargs):
     return _invoke_execution_resolver(_deadline_for_resolver, "execution_accessors.deadline_for resolver not wired", args, kwargs)
@@ -336,7 +317,7 @@ _llm_capability_import_names_resolver = None
 def set_llm_capability_import_names_resolver(resolver):
     global _llm_capability_import_names_resolver
     with _execution_accessor_lock:
-        _llm_capability_import_names_resolver = _late_bind_execution_module_function(resolver)
+        _llm_capability_import_names_resolver = _bind_execution_accessor(resolver)
 
 def resolve_llm_capability_import_names(*args, **kwargs):
     return _invoke_execution_resolver(_llm_capability_import_names_resolver, "execution_accessors.llm_capability_import_names resolver not wired", args, kwargs)
@@ -346,7 +327,7 @@ _metered_fallback_id_resolver = None
 def set_metered_fallback_id_resolver(resolver):
     global _metered_fallback_id_resolver
     with _execution_accessor_lock:
-        _metered_fallback_id_resolver = _late_bind_execution_module_function(resolver)
+        _metered_fallback_id_resolver = _bind_execution_accessor(resolver)
 
 def resolve_metered_fallback_id(*args, **kwargs):
     return _invoke_execution_resolver(_metered_fallback_id_resolver, "execution_accessors.metered_fallback_id resolver not wired", args, kwargs)
@@ -356,7 +337,7 @@ _provider_for_resolver = None
 def set_provider_for_resolver(resolver):
     global _provider_for_resolver
     with _execution_accessor_lock:
-        _provider_for_resolver = _late_bind_execution_module_function(resolver)
+        _provider_for_resolver = _bind_execution_accessor(resolver)
 
 def resolve_provider_for(*args, **kwargs):
     return _invoke_execution_resolver(_provider_for_resolver, "execution_accessors.provider_for resolver not wired", args, kwargs)
@@ -366,7 +347,7 @@ _oai_compat_client_resolver = None
 def set__oai_compat_client_resolver(resolver):
     global _oai_compat_client_resolver
     with _execution_accessor_lock:
-        _oai_compat_client_resolver = _late_bind_execution_module_function(resolver)
+        _oai_compat_client_resolver = _bind_execution_accessor(resolver)
 
 def resolve__oai_compat_client():
     resolver = _oai_compat_client_resolver
@@ -379,7 +360,7 @@ _schema_capability_resolver = None
 def set_schema_capability_resolver(resolver):
     global _schema_capability_resolver
     with _execution_accessor_lock:
-        _schema_capability_resolver = _late_bind_execution_module_function(resolver)
+        _schema_capability_resolver = _bind_execution_accessor(resolver)
 
 def resolve_schema_capability(*args, **kwargs):
     return _invoke_execution_resolver(_schema_capability_resolver, "execution_accessors.schema_capability resolver not wired", args, kwargs)
@@ -389,7 +370,7 @@ _strict_map_violation_resolver = None
 def set_strict_map_violation_resolver(resolver):
     global _strict_map_violation_resolver
     with _execution_accessor_lock:
-        _strict_map_violation_resolver = _late_bind_execution_module_function(resolver)
+        _strict_map_violation_resolver = _bind_execution_accessor(resolver)
 
 def resolve_strict_map_violation(*args, **kwargs):
     return _invoke_execution_resolver(_strict_map_violation_resolver, "execution_accessors.strict_map_violation resolver not wired", args, kwargs)
@@ -399,7 +380,7 @@ _structured_reply_resolver = None
 def set_structured_reply_resolver(resolver):
     global _structured_reply_resolver
     with _execution_accessor_lock:
-        _structured_reply_resolver = _late_bind_execution_module_function(resolver)
+        _structured_reply_resolver = _bind_execution_accessor(resolver)
 
 def resolve_structured_reply(*args, **kwargs):
     return _invoke_execution_resolver(_structured_reply_resolver, "execution_accessors.structured_reply resolver not wired", args, kwargs)
@@ -409,7 +390,7 @@ _vision_resolver = None
 def set_vision_resolver(resolver):
     global _vision_resolver
     with _execution_accessor_lock:
-        _vision_resolver = _late_bind_execution_module_function(resolver)
+        _vision_resolver = _bind_execution_accessor(resolver)
 
 def resolve_vision(*args, **kwargs):
     return _invoke_execution_resolver(_vision_resolver, "execution_accessors.vision resolver not wired", args, kwargs)
@@ -419,7 +400,7 @@ _model_ids_resolver = None
 def set_model_ids_resolver(resolver):
     global _model_ids_resolver
     with _execution_accessor_lock:
-        _model_ids_resolver = _late_bind_execution_module_function(resolver)
+        _model_ids_resolver = _bind_execution_accessor(resolver)
 
 def resolve_model_ids(*args, **kwargs):
     return _invoke_execution_resolver(_model_ids_resolver, "execution_accessors.model_ids resolver not wired", args, kwargs)
@@ -429,7 +410,7 @@ _poll_resolver = None
 def set_poll_resolver(resolver):
     global _poll_resolver
     with _execution_accessor_lock:
-        _poll_resolver = _late_bind_execution_module_function(resolver)
+        _poll_resolver = _bind_execution_accessor(resolver)
 
 def resolve_poll(*args, **kwargs):
     return _invoke_execution_resolver(_poll_resolver, "execution_accessors.poll resolver not wired", args, kwargs)
@@ -439,7 +420,7 @@ _status_resolver = None
 def set_status_resolver(resolver):
     global _status_resolver
     with _execution_accessor_lock:
-        _status_resolver = _late_bind_execution_module_function(resolver)
+        _status_resolver = _bind_execution_accessor(resolver)
 
 def resolve_status(*args, **kwargs):
     return _invoke_execution_resolver(_status_resolver, "execution_accessors.status resolver not wired", args, kwargs)
@@ -449,7 +430,7 @@ _submit_offload_resolver = None
 def set_submit_offload_resolver(resolver):
     global _submit_offload_resolver
     with _execution_accessor_lock:
-        _submit_offload_resolver = _late_bind_execution_module_function(resolver)
+        _submit_offload_resolver = _bind_execution_accessor(resolver)
 
 def resolve_submit_offload(*args, **kwargs):
     return _invoke_execution_resolver(_submit_offload_resolver, "execution_accessors.submit_offload resolver not wired", args, kwargs)
@@ -459,7 +440,7 @@ __bin_resolver = None
 def set__bin_resolver(resolver):
     global __bin_resolver
     with _execution_accessor_lock:
-        __bin_resolver = _late_bind_execution_module_function(resolver)
+        __bin_resolver = _bind_execution_accessor(resolver)
 
 def resolve__bin(*args, **kwargs):
     return _invoke_execution_resolver(__bin_resolver, "execution_accessors._bin resolver not wired", args, kwargs)
@@ -469,7 +450,7 @@ __codex_effort_resolver = None
 def set__codex_effort_resolver(resolver):
     global __codex_effort_resolver
     with _execution_accessor_lock:
-        __codex_effort_resolver = _late_bind_execution_module_function(resolver)
+        __codex_effort_resolver = _bind_execution_accessor(resolver)
 
 def resolve__codex_effort(*args, **kwargs):
     return _invoke_execution_resolver(__codex_effort_resolver, "execution_accessors._codex_effort resolver not wired", args, kwargs)
@@ -479,7 +460,7 @@ __daemon_enabled_resolver = None
 def set__daemon_enabled_resolver(resolver):
     global __daemon_enabled_resolver
     with _execution_accessor_lock:
-        __daemon_enabled_resolver = _late_bind_execution_module_function(resolver)
+        __daemon_enabled_resolver = _bind_execution_accessor(resolver)
 
 def resolve__daemon_enabled(*args, **kwargs):
     return _invoke_execution_resolver(__daemon_enabled_resolver, "execution_accessors._daemon_enabled resolver not wired", args, kwargs)
@@ -489,7 +470,7 @@ __mcp_disable_flags_resolver = None
 def set__mcp_disable_flags_resolver(resolver):
     global __mcp_disable_flags_resolver
     with _execution_accessor_lock:
-        __mcp_disable_flags_resolver = _late_bind_execution_module_function(resolver)
+        __mcp_disable_flags_resolver = _bind_execution_accessor(resolver)
 
 def resolve__mcp_disable_flags(*args, **kwargs):
     return _invoke_execution_resolver(__mcp_disable_flags_resolver, "execution_accessors._mcp_disable_flags resolver not wired", args, kwargs)
@@ -499,7 +480,7 @@ __plugin_disable_flags_resolver = None
 def set__plugin_disable_flags_resolver(resolver):
     global __plugin_disable_flags_resolver
     with _execution_accessor_lock:
-        __plugin_disable_flags_resolver = _late_bind_execution_module_function(resolver)
+        __plugin_disable_flags_resolver = _bind_execution_accessor(resolver)
 
 def resolve__plugin_disable_flags(*args, **kwargs):
     return _invoke_execution_resolver(__plugin_disable_flags_resolver, "execution_accessors._plugin_disable_flags resolver not wired", args, kwargs)
@@ -509,7 +490,7 @@ _capture_execution_codex_thread_resolver = None
 def set_capture_execution_codex_thread_resolver(resolver):
     global _capture_execution_codex_thread_resolver
     with _execution_accessor_lock:
-        _capture_execution_codex_thread_resolver = _late_bind_execution_module_function(resolver)
+        _capture_execution_codex_thread_resolver = _bind_execution_accessor(resolver)
 
 def resolve_capture_execution_codex_thread(*args, **kwargs):
     return _invoke_execution_resolver(_capture_execution_codex_thread_resolver, "execution_accessors.capture_execution_codex_thread resolver not wired", args, kwargs)
@@ -519,7 +500,7 @@ _codex_daemon_worker_home_resolver = None
 def set_codex_daemon_worker_home_resolver(resolver):
     global _codex_daemon_worker_home_resolver
     with _execution_accessor_lock:
-        _codex_daemon_worker_home_resolver = _late_bind_execution_module_function(resolver)
+        _codex_daemon_worker_home_resolver = _bind_execution_accessor(resolver)
 
 def resolve_codex_daemon_worker_home(*args, **kwargs):
     return _invoke_execution_resolver(_codex_daemon_worker_home_resolver, "execution_accessors.codex_daemon_worker_home resolver not wired", args, kwargs)
@@ -529,7 +510,7 @@ _hold_execution_codex_session_resolver = None
 def set_hold_execution_codex_session_resolver(resolver):
     global _hold_execution_codex_session_resolver
     with _execution_accessor_lock:
-        _hold_execution_codex_session_resolver = _late_bind_execution_module_function(resolver)
+        _hold_execution_codex_session_resolver = _bind_execution_accessor(resolver)
 
 def resolve_hold_execution_codex_session(*args, **kwargs):
     return _invoke_execution_resolver(_hold_execution_codex_session_resolver, "execution_accessors.hold_execution_codex_session resolver not wired", args, kwargs)
@@ -539,7 +520,7 @@ _reap_execution_codex_sessions_resolver = None
 def set_reap_execution_codex_sessions_resolver(resolver):
     global _reap_execution_codex_sessions_resolver
     with _execution_accessor_lock:
-        _reap_execution_codex_sessions_resolver = _late_bind_execution_module_function(resolver)
+        _reap_execution_codex_sessions_resolver = _bind_execution_accessor(resolver)
 
 def resolve_reap_execution_codex_sessions(*args, **kwargs):
     return _invoke_execution_resolver(_reap_execution_codex_sessions_resolver, "execution_accessors.reap_execution_codex_sessions resolver not wired", args, kwargs)
@@ -549,7 +530,7 @@ _run_cold_prompt_resolver = None
 def set_run_cold_prompt_resolver(resolver):
     global _run_cold_prompt_resolver
     with _execution_accessor_lock:
-        _run_cold_prompt_resolver = _late_bind_execution_module_function(resolver)
+        _run_cold_prompt_resolver = _bind_execution_accessor(resolver)
 
 def resolve_run_cold_prompt(*args, **kwargs):
     return _invoke_execution_resolver(_run_cold_prompt_resolver, "execution_accessors.run_cold_prompt resolver not wired", args, kwargs)
@@ -559,7 +540,7 @@ _settle_execution_codex_session_resolver = None
 def set_settle_execution_codex_session_resolver(resolver):
     global _settle_execution_codex_session_resolver
     with _execution_accessor_lock:
-        _settle_execution_codex_session_resolver = _late_bind_execution_module_function(resolver)
+        _settle_execution_codex_session_resolver = _bind_execution_accessor(resolver)
 
 def resolve_settle_execution_codex_session(*args, **kwargs):
     return _invoke_execution_resolver(_settle_execution_codex_session_resolver, "execution_accessors.settle_execution_codex_session resolver not wired", args, kwargs)
@@ -569,7 +550,7 @@ _cross_check_openrouter_resolver = None
 def set_cross_check_openrouter_resolver(resolver):
     global _cross_check_openrouter_resolver
     with _execution_accessor_lock:
-        _cross_check_openrouter_resolver = _late_bind_execution_module_function(resolver)
+        _cross_check_openrouter_resolver = _bind_execution_accessor(resolver)
 
 def resolve_cross_check_openrouter(*args, **kwargs):
     return _invoke_execution_resolver(_cross_check_openrouter_resolver, "execution_accessors.cross_check_openrouter resolver not wired", args, kwargs)
@@ -579,7 +560,7 @@ __count_tokens_resolver = None
 def set__count_tokens_resolver(resolver):
     global __count_tokens_resolver
     with _execution_accessor_lock:
-        __count_tokens_resolver = _late_bind_execution_module_function(resolver)
+        __count_tokens_resolver = _bind_execution_accessor(resolver)
 
 def resolve__count_tokens(*args, **kwargs):
     return _invoke_execution_resolver(__count_tokens_resolver, "execution_accessors._count_tokens resolver not wired", args, kwargs)
@@ -589,7 +570,7 @@ _submit_chat_tasks_resolver = None
 def set_submit_chat_tasks_resolver(resolver):
     global _submit_chat_tasks_resolver
     with _execution_accessor_lock:
-        _submit_chat_tasks_resolver = _late_bind_execution_module_function(resolver)
+        _submit_chat_tasks_resolver = _bind_execution_accessor(resolver)
 
 def resolve_submit_chat_tasks(*args, **kwargs):
     return _invoke_execution_resolver(_submit_chat_tasks_resolver, "execution_accessors.submit_chat_tasks resolver not wired", args, kwargs)
@@ -599,7 +580,7 @@ _submit_message_batch_resolver = None
 def set_submit_message_batch_resolver(resolver):
     global _submit_message_batch_resolver
     with _execution_accessor_lock:
-        _submit_message_batch_resolver = _late_bind_execution_module_function(resolver)
+        _submit_message_batch_resolver = _bind_execution_accessor(resolver)
 
 def resolve_submit_message_batch(*args, **kwargs):
     return _invoke_execution_resolver(_submit_message_batch_resolver, "execution_accessors.submit_message_batch resolver not wired", args, kwargs)
@@ -609,7 +590,7 @@ __classify_resolver = None
 def set__classify_resolver(resolver):
     global __classify_resolver
     with _execution_accessor_lock:
-        __classify_resolver = _late_bind_execution_module_function(resolver)
+        __classify_resolver = _bind_execution_accessor(resolver)
 
 def resolve__classify(*args, **kwargs):
     return _invoke_execution_resolver(__classify_resolver, "execution_accessors._classify resolver not wired", args, kwargs)
@@ -619,7 +600,7 @@ _caps_resolver = None
 def set_caps_resolver(resolver):
     global _caps_resolver
     with _execution_accessor_lock:
-        _caps_resolver = _late_bind_execution_module_function(resolver)
+        _caps_resolver = _bind_execution_accessor(resolver)
 
 def resolve_caps(*args, **kwargs):
     return _invoke_execution_resolver(_caps_resolver, "execution_accessors.caps resolver not wired", args, kwargs)
@@ -629,7 +610,7 @@ _closest_served_resolver = None
 def set_closest_served_resolver(resolver):
     global _closest_served_resolver
     with _execution_accessor_lock:
-        _closest_served_resolver = _late_bind_execution_module_function(resolver)
+        _closest_served_resolver = _bind_execution_accessor(resolver)
 
 def resolve_closest_served(*args, **kwargs):
     return _invoke_execution_resolver(_closest_served_resolver, "execution_accessors.closest_served resolver not wired", args, kwargs)
@@ -639,7 +620,7 @@ _consensus_resolver = None
 def set_consensus_resolver(resolver):
     global _consensus_resolver
     with _execution_accessor_lock:
-        _consensus_resolver = _late_bind_execution_module_function(resolver)
+        _consensus_resolver = _bind_execution_accessor(resolver)
 
 def resolve_consensus(*args, **kwargs):
     return _invoke_execution_resolver(_consensus_resolver, "execution_accessors.consensus resolver not wired", args, kwargs)
@@ -649,7 +630,7 @@ _fan_out_resolver = None
 def set_fan_out_resolver(resolver):
     global _fan_out_resolver
     with _execution_accessor_lock:
-        _fan_out_resolver = _late_bind_execution_module_function(resolver)
+        _fan_out_resolver = _bind_execution_accessor(resolver)
 
 def resolve_fan_out(*args, **kwargs):
     return _invoke_execution_resolver(_fan_out_resolver, "execution_accessors.fan_out resolver not wired", args, kwargs)
@@ -659,7 +640,7 @@ _first_ok_resolver = None
 def set_first_ok_resolver(resolver):
     global _first_ok_resolver
     with _execution_accessor_lock:
-        _first_ok_resolver = _late_bind_execution_module_function(resolver)
+        _first_ok_resolver = _bind_execution_accessor(resolver)
 
 def resolve_first_ok(*args, **kwargs):
     return _invoke_execution_resolver(_first_ok_resolver, "execution_accessors.first_ok resolver not wired", args, kwargs)
@@ -669,7 +650,7 @@ _list_models_resolver = None
 def set_list_models_resolver(resolver):
     global _list_models_resolver
     with _execution_accessor_lock:
-        _list_models_resolver = _late_bind_execution_module_function(resolver)
+        _list_models_resolver = _bind_execution_accessor(resolver)
 
 def resolve_list_models(*args, **kwargs):
     return _invoke_execution_resolver(_list_models_resolver, "execution_accessors.list_models resolver not wired", args, kwargs)
@@ -679,7 +660,7 @@ _served_check_resolver = None
 def set_served_check_resolver(resolver):
     global _served_check_resolver
     with _execution_accessor_lock:
-        _served_check_resolver = _late_bind_execution_module_function(resolver)
+        _served_check_resolver = _bind_execution_accessor(resolver)
 
 def resolve_served_check(*args, **kwargs):
     return _invoke_execution_resolver(_served_check_resolver, "execution_accessors.served_check resolver not wired", args, kwargs)
@@ -690,7 +671,7 @@ _lane_metering_refusal_resolver = None
 def set_lane_metering_refusal_resolver(resolver):
     global _lane_metering_refusal_resolver
     with _execution_accessor_lock:
-        _lane_metering_refusal_resolver = _late_bind_execution_module_function(resolver)
+        _lane_metering_refusal_resolver = _bind_execution_accessor(resolver)
 
 
 def resolve_lane_metering_refusal(*args, **kwargs):
@@ -701,7 +682,7 @@ _expire_judge_lane_marks_resolver = None
 def set_expire_judge_lane_marks_resolver(resolver):
     global _expire_judge_lane_marks_resolver
     with _execution_accessor_lock:
-        _expire_judge_lane_marks_resolver = _late_bind_execution_module_function(resolver)
+        _expire_judge_lane_marks_resolver = _bind_execution_accessor(resolver)
 
 def resolve_expire_judge_lane_marks(*args, **kwargs):
     return _invoke_execution_resolver(_expire_judge_lane_marks_resolver,
@@ -714,7 +695,7 @@ _safe_input_chars_resolver = None
 def set_safe_input_chars_resolver(resolver):
     global _safe_input_chars_resolver
     with _execution_accessor_lock:
-        _safe_input_chars_resolver = _late_bind_execution_module_function(resolver)
+        _safe_input_chars_resolver = _bind_execution_accessor(resolver)
 
 
 def resolve_safe_input_chars(*args, **kwargs):

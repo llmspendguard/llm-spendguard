@@ -32,6 +32,9 @@ def _late_bind_spend_reporting_module_function(resolver):
 
     return call_current_spend_reporting_module_function
 
+
+
+
 _spend_reporting_accessor_lock = threading.Lock()
 _spend_reporting_resolvers = {}
 

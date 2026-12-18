@@ -1,14 +1,10 @@
 """Dependency-free resolver bridge for cross-domain routing consumers."""
 
+import threading
+
 import functools
 import sys
-import threading
 import types
-
-_routing_accessor_lock = threading.Lock()
-_routing_resolvers = {}
-_routing_loader_lock = threading.Lock()
-_routing_pending_loaders = {}   # insertion-ordered loader -> None; removed only after it returned
 
 
 def _late_bind_routing_module_function(resolver):
@@ -35,6 +31,14 @@ def _late_bind_routing_module_function(resolver):
         return current_resolver(*args, **kwargs)
 
     return call_current_routing_module_function
+
+
+_routing_accessor_lock = threading.Lock()
+_routing_resolvers = {}
+_routing_loader_lock = threading.Lock()
+_routing_pending_loaders = {}   # insertion-ordered loader -> None; removed only after it returned
+
+
 
 
 def register_routing_lazy_loader(loader):

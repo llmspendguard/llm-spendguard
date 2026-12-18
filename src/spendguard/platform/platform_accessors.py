@@ -9,7 +9,7 @@ import sys
 import types
 
 
-def _late_bind_platform_module_function(resolver):
+def bind_accessor_module_function(resolver):
     """Preserve module-attribute dispatch while retaining safe callable fallback."""
     resolver_module_name = getattr(resolver, "__module__", None)
     resolver_function_name = getattr(resolver, "__name__", None)
@@ -25,14 +25,14 @@ def _late_bind_platform_module_function(resolver):
         return resolver
 
     @functools.wraps(resolver)
-    def call_current_platform_module_function(*args, **kwargs):
+    def call_current_accessor_module_function(*args, **kwargs):
         resolver_module = sys.modules.get(resolver_module_name)
         current_resolver = getattr(resolver_module, resolver_function_name, None)
         if not callable(current_resolver):
             current_resolver = resolver
         return current_resolver(*args, **kwargs)
 
-    return call_current_platform_module_function
+    return call_current_accessor_module_function
 
 
 CONSUMER_ROLE_DAEMON = "daemon"
@@ -120,7 +120,7 @@ def __getattr__(attribute_name):
 
         def set_platform_symbol_resolver(resolver):
             with _platform_accessor_lock:
-                _platform_resolvers[symbol_name] = _late_bind_platform_module_function(resolver)
+                _platform_resolvers[symbol_name] = bind_accessor_module_function(resolver)
 
         set_platform_symbol_resolver.__name__ = attribute_name
         globals()[attribute_name] = set_platform_symbol_resolver

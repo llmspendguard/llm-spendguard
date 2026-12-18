@@ -1,36 +1,15 @@
-"""Dependency-free resolver bridge for cross-domain reconciliation consumers."""
+"""Provider-independent resolver bridge for cross-domain reconciliation consumers."""
 
 import threading
 
-import functools
-import sys
-import types
 
 
-def _late_bind_reconciliation_module_function(resolver):
-    """Preserve module-attribute dispatch while retaining safe callable fallback."""
-    resolver_module_name = getattr(resolver, "__module__", None)
-    resolver_function_name = getattr(resolver, "__name__", None)
-    resolver_qualified_name = getattr(resolver, "__qualname__", None)
-    is_top_level_function = (
-        isinstance(resolver, types.FunctionType)
-        and isinstance(resolver_module_name, str)
-        and isinstance(resolver_function_name, str)
-        and resolver_function_name != "<lambda>"
-        and resolver_qualified_name == resolver_function_name
-    )
-    if not is_top_level_function:
-        return resolver
 
-    @functools.wraps(resolver)
-    def call_current_reconciliation_module_function(*args, **kwargs):
-        resolver_module = sys.modules.get(resolver_module_name)
-        current_resolver = getattr(resolver_module, resolver_function_name, None)
-        if not callable(current_resolver):
-            current_resolver = resolver
-        return current_resolver(*args, **kwargs)
+def _bind_reconciliation_accessor(resolver):
+    from spendguard.platform import bind_accessor_module_function
 
-    return call_current_reconciliation_module_function
+    return bind_accessor_module_function(resolver)
+
 
 _reconciliation_accessor_lock = threading.Lock()
 _reconciliation_resolvers = {}
@@ -65,7 +44,7 @@ def __getattr__(attribute_name):
 
         def set_reconciliation_symbol_resolver(resolver):
             with _reconciliation_accessor_lock:
-                _reconciliation_resolvers[symbol_name] = _late_bind_reconciliation_module_function(resolver)
+                _reconciliation_resolvers[symbol_name] = _bind_reconciliation_accessor(resolver)
 
         set_reconciliation_symbol_resolver.__name__ = attribute_name
         globals()[attribute_name] = set_reconciliation_symbol_resolver

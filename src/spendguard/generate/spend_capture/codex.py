@@ -234,34 +234,11 @@ def day_totals(member_ref, org_label=None):
     """Per-(team, project, model, day) Codex rows → server (channel=codex, billed=false). Each session maps to its
     CLASSIFIED org→team×project (state.cls); org_label keeps only sessions whose classified org matches (or are
     unclassified). Mirrors claudecode.day_totals exactly so the server contract is identical."""
+    from .session_spend_day_aggregation import aggregate_session_spend_days
+
     st, _ = update()                                       # refresh the digest cache first (claudecode re-globs disk)
-    cls = st.get("cls", {})
-    agg = {}
-    for d in _session_digests(st=st):
-        a = cls.get(d["sid"])
-        if a is None:
-            if org_label:
-                continue                                 # org-routed push: skip unclassified (no cross-org pollution)
-            a = {}
-        org = a.get("org", "")
-        # Same as claudecode: `and org` let a blank org through an ORG-ROUTED push. An unstated org is not
-        # a match for this one.
-        if org_label and (org or "").lower() != org_label.lower():
-            continue
-        team = (a.get("team") or "").lower()
-        proj = (a.get("project") or d["project"] or "codex").lower()
-        model = d.get("model") or ""
-        key = f"{team}|{proj}|{model}|{d['day']}"
-        e = agg.setdefault(key, {"team": team, "project": proj, "model": model, "day": d["day"],
-                                 "cost": 0.0, "in": 0, "out": 0, "cached": 0, "n": 0})
-        e["cost"] += d["cost"]; e["in"] += d.get("in_tok", 0); e["out"] += d.get("out_tok", 0)
-        e["cached"] += d.get("cached_tok", 0); e["n"] += 1
-    return [{"day": e["day"], "provider": "openai", "model": e["model"], "kind": "workload",
-             "channel": "codex", "billed": False, "spend_micros": round(e["cost"] * 1_000_000),
-             "calls": e["n"], "in_tokens": e["in"], "out_tokens": e["out"], "cached_in_tokens": e["cached"],
-             "member_ref": member_ref, "project": e["project"], "team": e["team"],
-             "tags": ("team:" + e["team"]) if e["team"] else ""}
-            for e in agg.values() if e["day"]]
+    return aggregate_session_spend_days(_session_digests(st=st), st.get("cls", {}), member_ref, org_label,
+                                        "openai", "codex")
 
 
 def sync(dry=False):

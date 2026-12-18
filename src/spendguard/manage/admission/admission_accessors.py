@@ -1,11 +1,15 @@
-"""Dependency-free inbound seam for admission-domain symbols."""
+"""Provider-independent inbound seam for admission-domain symbols."""
 
 import threading
-import contextvars
 
+import contextvars
 import functools
 import sys
 import types
+
+
+
+
 
 
 def _late_bind_admission_module_function(resolver):

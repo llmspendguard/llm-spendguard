@@ -36,6 +36,9 @@ def _late_bind_spend_capture_module_function(resolver):
 
     return call_current_spend_capture_module_function
 
+
+
+
 _spend_capture_accessor_lock = threading.Lock()
 _spend_capture_resolvers = {"refuse_scoped_captured_transport": lambda *args, **kwargs: None}
 _spend_capture_loader_lock = threading.Lock()
