@@ -1,0 +1,4 @@
+2026-12-18, this worktree: 900000 events / 930000 production-writer calls, 41 projects / 7 intents / 60 closed days, seed 42; generation 4604.26 s.
+Backfill: 25 ticks / 26.53 s; receipt cells: median 48.61 ms, max 52.45 ms, total 1999.45 ms; full render 12.10 s (2 attempts).
+Slowest project-0: 22175 events / 22418 calls; separate refresh profile attributes most time to SQLite reads, including receipt grouping and external-daily reads.
+Parity: 7380 spend and 2460 settlement project/day comparisons, zero mismatches; no incomplete calls or nonzero external/meta spend.

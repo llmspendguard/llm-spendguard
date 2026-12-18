@@ -715,9 +715,12 @@ def _read_receipt_reconciliation(windows, gate_api, project=None, conv=None):
 
 def receipt_reconciliation(windows, gate_api, gaps, project=None, conv=None):
     """Report an unavailable reconciliation read as a named receipt gap."""
+    from ...store.money_ledger import ReceiptRollupNotReady
     try:
         totals = _read_receipt_reconciliation(windows, gate_api, project=project, conv=conv)
         return {"api_provenance": totals} if any(split.get("reconciliation_count") for split in totals.values()) else {}
+    except ReceiptRollupNotReady:
+        raise
     except Exception as error:
         gaps.append(f"CAPTURE GAP: reconciliation provenance unavailable: {error!r}")
         return {}

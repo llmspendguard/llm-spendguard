@@ -123,7 +123,8 @@ def converge_rollup_dirty_trigger_schema(connection):
     placeholders = ",".join("?" for _ in managed_tables)
     stale_names = tuple(row[0] for row in connection.execute(
         f"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN ({placeholders}) "
-        "AND name NOT LIKE 'push_rollup_event_%' AND name NOT LIKE 'receipt_est_rollup_event_%'",
+        "AND name NOT LIKE 'push_rollup_event_%' AND name NOT LIKE 'receipt_est_rollup_event_%' "
+        "AND name NOT LIKE 'project_spend_rollup_event_%' AND name NOT LIKE 'receipt_settlement_event_%'",
         managed_tables))
     for trigger in stale_names:
         connection.execute(f'DROP TRIGGER IF EXISTS "{trigger.replace(chr(34), chr(34) * 2)}"')
@@ -292,6 +293,16 @@ def _retry_stale_daily_memo(ledger, revisions, completed_boundary, deadline):
 def read_daily_rollup_category(ledger, cols, filt, since=None, until=None, where=None):
     """Trust unchanged closed days; recompute only transactionally dirty days."""
     settings = ledger._daily_rollup_settings
+    from .ledger_receipt_est_rollup import receipt_rollups_are_required, ReceiptRollupNotReady
+    if receipt_rollups_are_required() and (where or {}).get("project_primary") is not None:
+        from .ledger_project_spend_rollup import (PROJECT_SPEND_ROLLUP_TABLE, PROJECT_SPEND_DIMENSIONS,
+                                                 require_project_spend_coverage)
+        if set(where or {}) - set(PROJECT_SPEND_DIMENSIONS):
+            raise ReceiptRollupNotReady("project spend rollup cannot cover the requested scope")
+        open_day = reporting_rollup_open_day(settings.spend_daily_rollup_reporting_timezone())
+        require_project_spend_coverage(ledger._conn, open_day, since, until)
+        return _read_verified_daily_category(ledger, cols, filt, since, until, where, None, open_day,
+                                             rollup_table=PROJECT_SPEND_ROLLUP_TABLE, strict=True)
     if str(Path(ledger.db_path).resolve()) in _ROLLUP_AUDIT_UNTRUSTED:
         return None
     if (not getattr(ledger, "_budget_projection_snapshot", False)
@@ -358,7 +369,8 @@ def read_daily_rollup_category(ledger, cols, filt, since=None, until=None, where
         _DAILY_ROLLUP_LOG.info("daily rollup missing or stale; using authoritative heap: %s", failure)
         return None
 
-def _read_verified_daily_category(ledger, cols, filt, since, until, where, days, open_day, overlay_rows=None):
+def _read_verified_daily_category(ledger, cols, filt, since, until, where, days, open_day, overlay_rows=None,
+                                  *, rollup_table=SPEND_DAILY_ROLLUP_TABLE, strict=False):
     """Combine trusted closed rows, recomputed snapshot rows, and live today."""
     SPEND_EVENT_NANO_COLUMNS = ledger._daily_rollup_money_columns
     spend_event_nano_expression = ledger._daily_rollup_nano_expression
@@ -378,7 +390,7 @@ def _read_verified_daily_category(ledger, cols, filt, since, until, where, days,
             predicates.append(f"{column}=?")
             parameters.append(value)
         sums = ','.join(f"dec_sum({SPEND_EVENT_NANO_COLUMNS[column]})" for column in cols)
-        rollup_source = SPEND_DAILY_ROLLUP_TABLE
+        rollup_source = rollup_table
         prefix_sql = ""
         overlay_parameters = []
         if overlay_rows is not None:
@@ -402,8 +414,11 @@ def _read_verified_daily_category(ledger, cols, filt, since, until, where, days,
                 overlay_parameters = [value for row in overlay_rows for value in row] + overlay_parameters
             else:
                 prefix_sql = f"WITH {rollup_source}({source_columns}) AS (" + cache_select + ") "
-        closed = ledger._conn.execute(prefix_sql + f"SELECT {sums} FROM {rollup_source} WHERE " +
-                                      " AND ".join(predicates), [*overlay_parameters, *parameters]).fetchone()
+        if strict and since and str(since)[:10] >= open_day:
+            closed = (None,) * len(cols)
+        else:
+            closed = ledger._conn.execute(prefix_sql + f"SELECT {sums} FROM {rollup_source} WHERE " +
+                                          " AND ".join(predicates), [*overlay_parameters, *parameters]).fetchone()
         w, args = ledger._where(
             bind_ledger_time_bound(normalize_ledger_time_bound(since, "since", ">=", precision="day")),
             bind_ledger_time_bound(normalize_ledger_time_bound(until, "until", "<=", precision="day")),
@@ -420,6 +435,9 @@ def _read_verified_daily_category(ledger, cols, filt, since, until, where, days,
             raise ValueError("non-finite daily aggregate")
         return format(result, 'f')
     except (sqlite3.Error, ValueError, TypeError, ArithmeticError) as failure:
+        if strict:
+            from .ledger_receipt_est_rollup import ReceiptRollupNotReady
+            raise ReceiptRollupNotReady(f"project spend rollup unavailable: {failure}") from failure
         _DAILY_ROLLUP_LOG.warning("daily rollup degraded; using authoritative heap: %s", failure)
         return None
 
@@ -654,6 +672,8 @@ def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, de
                                     PUSH_ROLLUP_STATE_TABLE, PUSH_ROLLUP_DIRTY_TABLE)
     from .ledger_receipt_est_rollup import (maintain_receipt_est_rollup, RECEIPT_EST_STATE_TABLE,
                                            RECEIPT_EST_DIRTY_TABLE)
+    from .ledger_project_spend_rollup import maintain_project_spend_rollup
+    from .ledger_receipt_settlement_rollup import maintain_receipt_settlement_rollup
     from spendguard.store.spend_search import resolve__ledger_read_connection
     started = time.monotonic()
     if not Path(path).exists():
@@ -698,7 +718,13 @@ def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, de
                     raise
     push_complete = False
     try:
+        project_complete = False
         if receipt_complete and time.monotonic() < deadline_at:
+            project_complete = maintain_project_spend_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK)
+        settlement_complete = False
+        if project_complete and time.monotonic() < deadline_at:
+            settlement_complete = maintain_receipt_settlement_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK)
+        if settlement_complete and time.monotonic() < deadline_at:
             push_complete = maintain_push_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK)
         if push_complete and time.monotonic() < deadline_at:
             rollup_fingerprint_audit(context, deadline_at=deadline_at)

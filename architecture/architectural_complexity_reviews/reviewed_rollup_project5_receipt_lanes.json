@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve global receipt lanes while project rollups are unavailable",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py": {
+      "old": {
+        "max_cc": 36,
+        "mi": 29.932278882533584
+      },
+      "new": {
+        "max_cc": 36,
+        "mi": 29.636151621527485
+      }
+    }
+  }
+}

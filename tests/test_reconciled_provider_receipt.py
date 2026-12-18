@@ -97,6 +97,8 @@ def run_receipt_provenance_case(case):
         case()
         print(f"PASS {case.__name__}")
     except (AssertionError, KeyError) as error:
+        import traceback
+        traceback.print_exc()
         failures.append(case.__name__)
         print(f"FAIL {case.__name__}: {type(error).__name__}: {error}")
 

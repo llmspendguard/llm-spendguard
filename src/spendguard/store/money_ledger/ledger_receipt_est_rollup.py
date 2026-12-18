@@ -27,6 +27,11 @@ class ReceiptRollupNotReady(RuntimeError):
     """Closed-day projections became incomplete during receipt materialization."""
 
 
+def receipt_rollups_are_required():
+    """Report whether this context forbids closed-day ledger fallback."""
+    return _receipt_rollups_required.get()
+
+
 @contextmanager
 def require_ready_receipt_rollups():
     """Disallow expensive closed-day fallback while materializing a receipt."""
