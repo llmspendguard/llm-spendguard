@@ -435,7 +435,7 @@ class StormCoalescer:
         # is idempotent and exactly-once under concurrency (the check-then-set TOCTOU would crash the worker instead).
         try:
             resolve = p.future.set_exception if isinstance(r, SpendGateRefused) else p.future.set_result
-            resolve(dict(r, served_via=via) if isinstance(r, dict) else r)
+            resolve(r | {"served_via": via} if isinstance(r, dict) else r)
         except InvalidStateError:
             pass
 

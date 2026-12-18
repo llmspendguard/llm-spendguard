@@ -23,17 +23,27 @@ DISCIPLINES (inherited, non-negotiable):
 
 from ...capability_cli_parsing import add_registered_cli_argument
 import glob as _glob
+import hashlib
 import json as _json
 import os
 import re
 
 from ... import calls, config, lane_balance, lane_catalog, pricing, provider_tokens
+from ..admission import resolve_lane_refusal_record, resolve_preview_max
 
 # Per-task evidence ceiling (chars). A file larger than this is split into contiguous parts — contained, never
 # cut. ~200k chars ≈ 50k tokens, comfortably inside a 1M-context model, so in practice most files are one task.
 _DEFAULT_MAX_CHARS = 200_000
 _DEFAULT_QUESTION = ("Read the file below and extract its key points, decisions, and any gaps, risks, or "
                      "inconsistencies. Be specific and cite the relevant lines.")
+_QUESTION_PREVIEW_CHARS = 80
+_COMPREHEND_PROMPT_TEMPLATE = "{question}\n\n--- FILE: {label} ---\n{chunk}"
+
+
+def _comprehend_template_identity(question):
+    """Bind the gate to the actual prompt format and normalized question."""
+    digest = lambda value: hashlib.sha256(value.encode("utf-8")).hexdigest()
+    return digest(_COMPREHEND_PROMPT_TEMPLATE), digest(_COMPREHEND_PROMPT_TEMPLATE + "\0" + question)
 
 
 def resolve_files(patterns):
@@ -89,7 +99,7 @@ def build_tasks(files, question, max_chars=_DEFAULT_MAX_CHARS):
         parts = chunk_contained(text, max_chars)
         for i, chunk in enumerate(parts):
             label = f"{f}  (part {i + 1}/{len(parts)})" if len(parts) > 1 else f
-            prompt = f"{question}\n\n--- FILE: {label} ---\n{chunk}"
+            prompt = _COMPREHEND_PROMPT_TEMPLATE.format(question=question, label=label, chunk=chunk)
             tasks.append({"key": (f"{f}#{i + 1}" if len(parts) > 1 else f), "file": f, "part": i + 1,
                           "parts": len(parts), "prompt": prompt, "chars": len(chunk)})
     return tasks
@@ -204,11 +214,13 @@ def _comprehend_review_estimate(tasks, model, intent, panel_models):
 
 
 def _comprehend_dispatch_tasks(live, intent, selected_lanes, checkpoint, refuse_billed, panel, model,
-                               lanes_or_default=False, settled_result_callback=None):
+                               lanes_or_default=False, settled_result_callback=None, gate_sig=None,
+                               template_id=None, template_version=None):
     """Share the durable governed bulk fan for ordinary tasks and provider-pinned panel votes."""
     controls = {"intent": intent, "lanes": selected_lanes, "checkpoint": checkpoint,
                 "return_keyed": True, "refuse_billed": refuse_billed,
-                "lanes_or_default": lanes_or_default, "settled_result_callback": settled_result_callback}
+                "lanes_or_default": lanes_or_default, "settled_result_callback": settled_result_callback,
+                "gate_sig": gate_sig, "template_id": template_id, "template_version": template_version}
     if panel:
         return lane_balance.bulk_delegate(live, **controls, model_for=lambda task: task["review_model"],
                                           prompt_for=lambda task: task["prompt"], task_key=lambda task: task["key"])
@@ -240,7 +252,8 @@ def _comprehend_aggregate_reviews(tasks, rows, panel_models):
 
 def comprehend_corpus(patterns=None, intent=None, question=None, model=None, run=False, budget_usd=None, lanes=None,
                       max_chars=_DEFAULT_MAX_CHARS, checkpoint=None, refuse_billed=False,
-                      items=None, vendors=None, panel=False, out=None, lanes_or_default=False):
+                      items=None, vendors=None, panel=False, out=None, lanes_or_default=False,
+                      gate=False, gate_sig=None, quality_bar=None, eval_model=None, gate_estimate=False):
     """Fan the corpus across the $0 lanes and aggregate per file. Default (run=False) is a ZERO-SPEND estimate.
 
     `intent` is the job-type label every call records under (required — attribution is the core mission).
@@ -257,8 +270,11 @@ def comprehend_corpus(patterns=None, intent=None, question=None, model=None, run
     provider-pinned bulk matrix. Results retain separate `reviews` per vendor, and the estimate prices all votes.
     `intent` remains required at runtime when patterns are omitted for the items input surface."""
     files = _comprehend_input_files(patterns, items, intent)
-    question = question or _DEFAULT_QUESTION
-    model = model or config.advisor_model()
+    if question is not None and not question.strip():
+        raise ValueError("question must not be empty or whitespace")
+    question = (_DEFAULT_QUESTION if question is None else question).replace("\r\n", "\n").strip()
+    template_id, template_version = _comprehend_template_identity(question)
+    estimate_model = model or config.advisor_model()
     selected_lanes = _comprehend_vendor_lanes(lanes, vendors, panel)
     tasks = build_tasks(files, question, max_chars=max_chars)
     panel_models = {}
@@ -266,20 +282,36 @@ def comprehend_corpus(patterns=None, intent=None, question=None, model=None, run
         tasks, panel_models = _comprehend_panel_tasks(tasks, selected_lanes)
     live = [t for t in tasks if t.get("prompt")]
     unreadable = [t for t in tasks if not t.get("prompt")]
-    est = _comprehend_review_estimate(tasks, model, intent, panel_models)
+    est = _comprehend_review_estimate(tasks, estimate_model, intent, panel_models)
     base = {"files": len(files), "tasks": len(live), "unreadable": [t["file"] for t in unreadable],
-            "estimate": est, "intent": intent, "model": model}
+            "estimate": est, "intent": intent, "model": model, "question": question}
     if not files:
         return {**base, "error": "no files matched the given patterns"}
+    if (run or gate) and budget_usd is not None and est["est_usd_ceiling"] > float(budget_usd):
+        return {**base, "ran": False, "refused": f"estimate ceiling ${est['est_usd_ceiling']:.4f} exceeds "
+                f"--budget-usd ${float(budget_usd):.4f}"}
+    if gate:
+        if not live:
+            return {**base, "ran": False, "error": "no readable files to analyse"}
+        controls = {"lanes": selected_lanes, "refuse_billed": refuse_billed, "quality_bar": quality_bar,
+                    "eval_model": eval_model, "template_id": template_id, "template_version": template_version}
+        if panel:
+            controls.update(model_for=lambda task: task["review_model"], prompt_for=lambda task: task["prompt"])
+            gate_tasks = live
+        else:
+            controls["pinned_model"] = model
+            gate_tasks = [task["prompt"] for task in live]
+        if not gate_estimate:
+            import spendguard
+            spendguard.require()
+        runner = lane_balance.lane_bulk_gate_plan if gate_estimate else lane_balance.lane_bulk_gate_workflow
+        return {**base, "ran": not gate_estimate, "gate": runner(gate_tasks, intent, **controls)}
     if not run:
         return {**base, "ran": False, "note": "estimate only — re-run with run=True (CLI: --run) to fan across "
                 "the $0 lanes under the gate."}
 
     import spendguard
     spendguard.require()                       # fail closed — the fan spends (a lane miss falls back to metered)
-    if budget_usd is not None and est["est_usd_ceiling"] > float(budget_usd):
-        return {**base, "ran": False, "refused": f"estimate ceiling ${est['est_usd_ceiling']:.4f} exceeds "
-                f"--budget-usd ${float(budget_usd):.4f}"}
     if not live:
         return {**base, "ran": False, "error": "no readable files to analyse"}
 
@@ -298,7 +330,9 @@ def comprehend_corpus(patterns=None, intent=None, question=None, model=None, run
         with config.scoped_intent_cap(intent, budget_usd), calls.context(intent=intent):
             keyed = _comprehend_dispatch_tasks(live, intent, selected_lanes, checkpoint, refuse_billed, panel, model,
                                                lanes_or_default=lanes_or_default,
-                                               settled_result_callback=persist_completed_comprehend_verdict)
+                                               settled_result_callback=persist_completed_comprehend_verdict,
+                                               gate_sig=gate_sig, template_id=template_id,
+                                               template_version=template_version)
     except Exception as dispatch_error:
         unfinished = [task["key"] for task in live if task["key"] not in completed_keys]
         if out:
@@ -306,11 +340,23 @@ def comprehend_corpus(patterns=None, intent=None, question=None, model=None, run
                                                     "unfinished": unfinished})
         raise
     rows = keyed if isinstance(keyed, dict) else {}
+    # Early fan refusals can return before the coordinator invokes its settlement callback.
+    for index, task in enumerate(live):
+        if task["key"] not in completed_keys and task["key"] in rows:
+            persist_completed_comprehend_verdict(index, rows[task["key"]])
     by_file = _comprehend_aggregate_reviews(tasks, rows, panel_models)
     served = sum(1 for v in rows.values() if isinstance(v, dict) and v.get("text"))
+    refusals = {}
+    for task in live:
+        row = rows.get(task["key"]) or {}
+        if not row.get("text"):
+            reason = row.get("reason") or "missing_result"
+            summary = refusals.setdefault(reason, {"count": 0, "example": task["key"],
+                                                    "detail": row.get("error") or reason})
+            summary["count"] += 1
     billed = [f for f, a in by_file.items() if a["billed"]]
     return {**base, "ran": True, "served": served, "results": by_file,
-            "billed_files": billed, "checkpoint": checkpoint}
+            "billed_files": billed, "checkpoint": checkpoint, "refusals": refusals}
 
 
 def cmd(argv=None):
@@ -336,19 +382,42 @@ def cmd(argv=None):
     add_registered_cli_argument(ap, 'comprehend/comprehend.cmd/ap/--model')
     add_registered_cli_argument(ap, 'comprehend/comprehend.cmd/ap/--checkpoint')
     add_registered_cli_argument(ap, 'comprehend/comprehend.cmd/ap/--out')
+    add_registered_cli_argument(ap, 'comprehend/comprehend.cmd/ap/--gate')
+    add_registered_cli_argument(ap, 'comprehend/comprehend.cmd/ap/--gate-sig')
+    add_registered_cli_argument(ap, 'comprehend/comprehend.cmd/ap/--quality-bar')
+    add_registered_cli_argument(ap, 'comprehend/comprehend.cmd/ap/--eval-model')
+    add_registered_cli_argument(ap, 'comprehend/comprehend.cmd/ap/--estimate')
     a = ap.parse_args(argv)
+    if a.question is not None and not a.question.strip():
+        ap.error("--question must not be empty or whitespace")
     if bool(a.patterns) == (a.items is not None):
         ap.error("supply either file/glob patterns or --items")
+    if a.estimate and a.run and not a.gate:
+        ap.error("--estimate and --run are incompatible without --gate")
     lanes = [x.strip() for x in a.lanes.split(",") if x.strip()] if a.lanes else None
     vendors = [x.strip() for x in a.vendors.split(",") if x.strip()] if a.vendors is not None else None
-    res = comprehend_corpus(a.patterns, intent=a.intent, question=a.question, model=a.model, run=a.run,
-                            budget_usd=a.budget_usd, lanes=lanes, max_chars=a.max_chars, checkpoint=a.checkpoint,
-                            refuse_billed=a.refuse_billed, items=a.items, vendors=vendors, panel=a.panel,
-                            out=a.out, lanes_or_default=a.lanes_or_default)
+    try:
+        res = comprehend_corpus(a.patterns, intent=a.intent, question=a.question, model=a.model, run=a.run,
+                                budget_usd=a.budget_usd, lanes=lanes, max_chars=a.max_chars, checkpoint=a.checkpoint,
+                                refuse_billed=a.refuse_billed, items=a.items, vendors=vendors, panel=a.panel,
+                                out=a.out, lanes_or_default=a.lanes_or_default, gate=a.gate, gate_sig=a.gate_sig,
+                                quality_bar=a.quality_bar, eval_model=a.eval_model, gate_estimate=a.estimate)
+    except Exception as error:
+        if not a.gate:
+            raise
+        record, code = resolve_lane_refusal_record(
+            error, intent=a.intent, count=getattr(error, "count", None),
+            threshold=resolve_preview_max(), signature=getattr(error, "signature", None),
+            gate_status_reason=getattr(error, "gate_status", {}).get("reason"))
+        print(_json.dumps(record))
+        print(str(error), file=sys.stderr)
+        return code
     est = res["estimate"]
-    print(f"comprehend — {res['files']} file(s) → {res['tasks']} task(s), model {est['model']} · "
+    print(f"comprehend — {res['files']} file(s) → {res['tasks']} task(s), estimate model {est['model']} · "
           f"estimate ceiling ${est['est_usd_ceiling']:.4f} "
           f"(~{est['in_tok']} in tok, {est['out_tok_per_task']}/task out, basis={est['out_basis']})")
+    if "question" in res:
+        print(f"  question: {res['question'][:_QUESTION_PREVIEW_CHARS]}")
     if res.get("unreadable"):
         print(f"  ⚠ {len(res['unreadable'])} unreadable file(s): {', '.join(res['unreadable'][:5])}")
     if res.get("error"):
@@ -357,6 +426,9 @@ def cmd(argv=None):
     if res.get("refused"):
         print(f"  🔴 REFUSED — {res['refused']}")
         return 2
+    if "gate" in res:
+        print(_json.dumps(res["gate"]))
+        return 0
     if not a.run:
         print("  ESTIMATE ONLY — re-run with --run to fan across the $0 lanes (drains the exhausted Claude plan "
               "not at all; a lane miss falls back to that provider's metered API).")
@@ -364,6 +436,8 @@ def cmd(argv=None):
     lanes_used = sorted({ln for agg in res["results"].values() for ln in agg["lanes"]})
     print(f"  fanned {res['served']}/{res['tasks']} served · lanes: {', '.join(lanes_used) or '(none)'} · "
           f"billed (metered-fallback) file(s): {len(res['billed_files'])}")
+    for reason, summary in res.get("refusals", {}).items():
+        print(f"  {reason}: {summary['count']} task(s); example {summary['example']}: {summary['detail']}")
     print(f"  durable results (resumable) → {res['checkpoint']}")
     if a.out:
         print(f"  also journaled per-item results → {a.out}")

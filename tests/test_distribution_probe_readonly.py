@@ -13,6 +13,7 @@ from pathlib import Path
 import socket
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -37,7 +38,12 @@ from spendguard import fleet  # noqa: E402
 from spendguard.store.configuration import config_store  # noqa: E402  — HOME/CONFIG_JSON moved here; A-funcs read them bare
 
 PROBE_READONLY_BOOTSTRAP_NAME = "sitecustomize.py"
-PROBE_READONLY_BOOTSTRAP = "import spendguard; spendguard.install()\n"
+PROBE_READONLY_BOOTSTRAP = (
+    "import spendguard\n"
+    "from spendguard.platform import fleet\n"
+    "fleet.interpreter_registration_refusal = lambda *_: None\n"
+    "spendguard.install()\n"
+)
 PROBE_READONLY_TRANSIENT_STATE_NAME = "transient-state.json"
 
 
@@ -66,10 +72,11 @@ def exercise_distribution_probe_startup_without_persistence(disabled=False, runt
                 "SPENDGUARD_HOME": str(state), "SPENDGUARD_NO_AUTOINSTALL": "1",
                 "SPENDGUARD_TEST_ISOLATED": "1"}, clear=False):
             proof = distribution.probe_distribution_interpreter(python, {
-                "probe_timeout_s": distribution.DISTRIBUTION_PROBE_TIMEOUT_S})
+                "probe_timeout_s": None})
             assert proof.get("confirmed"), proof
             assert proof.get("gate_enforcing") is not disabled, proof
             with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(distribution.fleet, "interpreter_registration_refusal", return_value=None))
                 for attribute, value in (
                     ("resolve_distribution_target", dict(version=proof["version"], sha=proof["sha"])),
                     ("attest_distribution_host", distribution.distribution_surface_row("host", "host", True, True)),
@@ -81,6 +88,13 @@ def exercise_distribution_probe_startup_without_persistence(disabled=False, runt
                 stack.enter_context(patch.object(distribution.config, "consumer_audit_settings", return_value={}))
                 stack.enter_context(patch.object(distribution.consumer_audit, "audit_consumer_workspaces",
                     return_value={"consumers": [], "pruned_at_depth": []}))
+                original_probe = distribution.probe_distribution_interpreter
+
+                def probe_without_wallclock_deadline(interpreter, settings):
+                    return original_probe(interpreter, {**settings, "probe_timeout_s": None})
+
+                stack.enter_context(patch.object(distribution, "probe_distribution_interpreter",
+                                                 side_effect=probe_without_wallclock_deadline))
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
                     distribution.distribute_command(["--check", "--json"])
@@ -134,6 +148,34 @@ def test_distribution_probe_snapshot_copy_race_fails_closed_for_present_source()
 
 test_distribution_probe_snapshot_tolerates_source_entry_copy_race()
 test_distribution_probe_snapshot_copy_race_fails_closed_for_present_source()
+
+
+def test_distribution_probe_timeout_reports_explicit_cause():
+    with patch.object(distribution.subprocess, "run", side_effect=subprocess.TimeoutExpired("probe", 1)):
+        proof = distribution.probe_distribution_interpreter(sys.executable, {"probe_timeout_s": 1})
+    assert proof["confirmed"] is False
+    assert proof["error"] == "probe timed out"
+    assert proof["timeout_s"] == 1
+    assert proof["timed_out"] is True
+
+
+def test_distribution_probe_timeout_is_the_attestation_reason():
+    proof = {"confirmed": False, "error": "probe timed out", "timed_out": True}
+    target = {"version": "test", "sha": "test"}
+    assert distribution.distribution_framework_on_target(proof, target) == (False, proof["error"])
+    assert distribution.distribution_install_attestation({}, proof, target) == (False, proof["error"])
+    completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+    with patch.object(distribution, "probe_distribution_interpreter", return_value=proof), \
+            patch.object(distribution.subprocess, "run", return_value=completed):
+        row = distribution.attest_distribution_host(target, {})
+    assert row["straggler_reason"] == proof["error"]
+    consumer = {"pid": os.getpid(), "python_executable": sys.executable,
+                "served_sha": target["sha"], "version": target["version"]}
+    with patch.object(distribution.fleet, "running_consumers", return_value=[consumer]), \
+            patch.object(distribution.fleet, "_classify_fleet_pid_identity", return_value=None), \
+            patch.object(distribution, "probe_distribution_interpreter", return_value=proof):
+        rows = distribution.attest_distribution_api_consumers(target, check=True, settings={})
+    assert rows[0]["straggler_reason"] == proof["error"]
 
 
 def test_distribution_probe_snapshot_is_load_bearing():
@@ -238,6 +280,8 @@ def test_fleet_registry_snapshot_access_time_and_content_evidence():
 if __name__ == "__main__":
     exercise_distribution_probe_startup_without_persistence()
     test_distribution_probe_snapshot_is_load_bearing()
+    test_distribution_probe_timeout_reports_explicit_cause()
+    test_distribution_probe_timeout_is_the_attestation_reason()
     test_distribution_probe_absolute_ledgers_are_disposable()
     test_fleet_registry_snapshot_access_time_and_content_evidence()
     print("PASS real armed interpreter probe: no persistent writes; isolation removal red")

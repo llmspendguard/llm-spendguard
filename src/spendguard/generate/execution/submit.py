@@ -29,7 +29,9 @@ from .execution_accessors import (
 )
 
 from ...config import HOME as _HOME, api_key as _api_key
-AUDIT_DIR = str(_HOME)
+SUBMISSION_AUDIT_DIRECTORY = "batch-gate-audits"
+SUBMISSION_AUDIT_SUFFIX = ".gate.json"
+AUDIT_DIR = str(_HOME / SUBMISSION_AUDIT_DIRECTORY)
 CHAT_BATCH_REQUEST_FILENAME = "requests.jsonl"
 CHAT_BATCH_REQUEST_DIRECTORY_PREFIX = "spendguard-batch-req-"
 PREFLIGHT_OUTPUT_TOKEN_CAP = 16
@@ -48,17 +50,8 @@ def report_accepted_batch_calls_gap(batch_id, intent, error):
     payload = {"capture_gap": True, "batch_calls_gap": True, "batch_id": batch_id,
                "intent": intent, "error": repr(error), "error_class": type(error).__name__,
                "error_text": str(error)}
-    retry_path = None
-    try:
-        for candidate in admission_accessors.resolve_spend_event_retry_paths():
-            try:
-                admission_accessors.resolve_append_admission_deadletter(candidate, payload)
-                retry_path = candidate
-                break
-            except Exception:
-                continue
-    except Exception:
-        pass
+    from spendguard.generate.spend_capture import spool_capture_gap_diagnostic
+    retry_path = spool_capture_gap_diagnostic(payload, admission_accessors)
     try:
         marker = admission_accessors.resolve_describe_spend_event_retry_spool(retry_path)
         if retry_path is None:
@@ -456,14 +449,14 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
     # directories mapped to one audit file and silently overwrote each other's trail. Append a short hash of the
     # absolute path (parsing, not a decision) so each source file keeps its own gate record.
     import hashlib as _hashlib
+    import uuid as _uuid
     _tag = _hashlib.sha256(os.path.abspath(jsonl_path).encode()).hexdigest()[:8]
-    audit_path = os.path.join(AUDIT_DIR, f"{os.path.basename(jsonl_path)}.{_tag}.gate.json")
-    config.update_json(audit_path, lambda _d: rec,      # a gate AUDIT record; losing it loses the trail
-                       quarantine_unparseable=True)     # so a corrupt prior audit is moved aside (kept .corrupt) and the
-    #                                                     current record STILL persists before submission — never a silent decline
+    audit_path = os.path.join(AUDIT_DIR, f"{os.path.basename(jsonl_path)}.{_tag}.{_uuid.uuid4().hex}{SUBMISSION_AUDIT_SUFFIX}")
+    from spendguard.platform import publish_indexed_submission_audit
+    audit_segment = publish_indexed_submission_audit(audit_path, rec)
 
     if not submit:
-        print(f"[submit_gate] PASS (estimate only, submit=False). audit: {audit_path}")
+        print(f"[submit_gate] PASS (estimate only, submit=False). audit: {audit_segment}")
         return None
 
     # MANDATORY PRE-FLIGHT — a gate whose purpose is preventing wasted spend must not submit N requests that cannot
@@ -517,6 +510,11 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
         _extra = {"metadata": metadata} if metadata else {}
         b = client.batches.create(input_file_id=f.id, endpoint=endpoint, completion_window="24h", **_extra,
                                   **_batch_admission_options(deadline_at, "create"))
+        rec["batch_id"] = b.id
+        try:
+            publish_indexed_submission_audit(audit_path, rec)
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"Batch {b.id} was accepted but its audit update failed: {error}") from error
         import spendguard.manage.admission.admission_accessors as _gate
         cap_record_missing = []
         def report_calls_failure(error):

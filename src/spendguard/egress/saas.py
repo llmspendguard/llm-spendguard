@@ -397,7 +397,6 @@ def _persist_contributor(email):
 def link(open_browser=True, timeout=900):
     """Device-link this install to the org: start a link with the org key, a teammate approves in the browser
     (Clerk sign-in), then we write their VERIFIED email as the contributor — no hand-editing config. Free, no spend."""
-    import time
     ok, reason = ready()
     if not ok:
         return {"error": f"not connected: {reason} — set the org key in saas.json/.spendguard.json first"}
@@ -415,8 +414,8 @@ def link(open_browser=True, timeout=900):
         except Exception:
             pass
     print("  waiting for approval…  (Ctrl-C to cancel)", flush=True)
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         time.sleep(interval)
         try:
             r = _request("POST", "/v1/link/poll", {"device_token": dt})
@@ -1048,6 +1047,7 @@ def due():
     if secs is None:
         return False, "sync_interval=off (manual only)"
     last = _state().get("last_sync", 0)
+    # This measures the age of the last sync persisted by an earlier process.
     elapsed = time.time() - last
     if elapsed >= secs:
         return True, ("never synced" if not last else f"{int(elapsed)//3600}h since last sync (interval {interval})")
@@ -1172,7 +1172,8 @@ def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
         return {"skipped": cwhy, "plan_usage_basis": plan_usage_basis}   # one clear message, not three skip-notes
     try:
         from .. import ledger_sync
-        reconciliation = timed_saas_sync_phase(SAAS_SYNC_PHASE.batch_reconciliation, ledger_sync.reconcile_into_ledger, since=since)
+        with ledger_sync.reconciliation_anthropic_legacy_refresh_scope():
+            reconciliation = timed_saas_sync_phase(SAAS_SYNC_PHASE.batch_reconciliation, ledger_sync.reconcile_into_ledger, since=since)
         reconciliation_failure = _saas_sync_reconciliation_failure(reconciliation)
         if reconciliation_failure:
             return {**reconciliation_failure, "plan_usage_basis": plan_usage_basis}
@@ -1263,6 +1264,7 @@ def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
         out["uid_mismatches"] = _um
         out["alert"] = (f"uid MISMATCH x{_um}: client _row_uid disagrees with server rowUid — rows may re-key "
                         f"(double-count). The uid algorithms have drifted; check core.mjs rowUid vs saas._row_uid.")
+    # This persists the last sync instant for later processes.
     timed_saas_sync_phase(SAAS_SYNC_PHASE.state, _set_state, last_sync=time.time())
     return out
 

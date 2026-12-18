@@ -250,7 +250,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     from ... import config
     env = config.lane_exec_env(exe)   # strip EVERY provider's metered key and expose the CLI's co-located runtime; a
     #                                   kimi lane must never carry MOONSHOT_API_KEY (that would bill the metered API)
-    t0 = time.time()
+    t0 = time.monotonic()
     tmpdir = None
     try:
         if not agentic:
@@ -275,7 +275,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         if not text.strip():
             return {"error": "kimi produced no assistant message"}
         return {"text": text, "in_tok": len(full) // 4, "out_tok": len(text) // 4,   # est: the CLI returns no usage
-                "latency": time.time() - t0, "error": None}
+                "latency": time.monotonic() - t0, "error": None}
     finally:
         if tmpdir:
             try:

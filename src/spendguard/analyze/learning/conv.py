@@ -439,14 +439,15 @@ def seg_record(seg_id):
     """Full recorded row for ONE segment incl. the stored DETERMINATION + model + ts — for audit / re-derive /
     deciding whether to re-run. Returns None if not recorded."""
     from . import learn
+    from spendguard.store.call_corpus import read_compressed_seg_record
     with learn.insights_ledger_op() as ledger_read_handle:
-        r = ledger_read_handle.execute(
-            "SELECT seg_id,sid,cwd,prompt,project,org,team,confidence,source,model,ts,determination "
-            "FROM seg_attribution WHERE seg_id=?", (seg_id,)).fetchone()
+        r = read_compressed_seg_record(ledger_read_handle, (seg_id,)).fetchone()
     if not r:
         return None
     keys = ("seg_id", "sid", "cwd", "prompt", "project", "org", "team", "confidence", "source", "model", "ts", "determination")
     out = dict(zip(keys, r))
+    from ...store.call_corpus import decompress_retained_text
+    out["prompt"] = decompress_retained_text(out["prompt"])
     try:
         out["determination"] = json.loads(out["determination"]) if out["determination"] else None
     except Exception:

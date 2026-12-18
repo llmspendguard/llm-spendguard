@@ -40,6 +40,8 @@ import sqlite3
 import sys
 import tempfile
 
+from spendguard.store.configuration import sync_published_directory as _catalog_sync_directory
+
 from .catalog_provenance import PROVENANCE_AUTHORED, PROVENANCE_SOURCED
 from .catalog_seed_rendering import CatalogUnsupportedModelFields, render_catalog_seed
 
@@ -1261,15 +1263,6 @@ def _clear_catalog_generation_caches():
     _floor_bytes_from_packaged_seed.cache_clear()
     _merged_records.cache_clear()
     _merged_vendors.cache_clear()
-
-
-def _catalog_sync_directory(directory):
-    """Persist transaction journal installation and generation commit ordering."""
-    directory_fd = os.open(directory, os.O_RDONLY)
-    try:
-        os.fsync(directory_fd)
-    finally:
-        os.close(directory_fd)
 
 
 def _prepare_catalog_bundle(document):

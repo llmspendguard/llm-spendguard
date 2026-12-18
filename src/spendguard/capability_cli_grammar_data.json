@@ -2290,6 +2290,11 @@
             "owner": "ap",
             "declaration_id": "comprehend/comprehend.cmd/ap/--panel"
           },
+          {"operation": "add_argument", "owner": "ap", "declaration_id": "comprehend/comprehend.cmd/ap/--gate"},
+          {"operation": "add_argument", "owner": "ap", "declaration_id": "comprehend/comprehend.cmd/ap/--estimate"},
+          {"operation": "add_argument", "owner": "ap", "declaration_id": "comprehend/comprehend.cmd/ap/--gate-sig"},
+          {"operation": "add_argument", "owner": "ap", "declaration_id": "comprehend/comprehend.cmd/ap/--quality-bar"},
+          {"operation": "add_argument", "owner": "ap", "declaration_id": "comprehend/comprehend.cmd/ap/--eval-model"},
           {
             "operation": "add_argument",
             "owner": "ap",

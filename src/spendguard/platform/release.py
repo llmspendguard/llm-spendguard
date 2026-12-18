@@ -27,6 +27,7 @@ import os
 import pathlib
 import subprocess
 import threading
+import warnings
 from typing import Optional, TypedDict
 
 from .. import config
@@ -68,7 +69,8 @@ def _git_src(*args):
     timeout). Never raises — a version probe must not break a caller."""
     try:
         p = subprocess.run(["git", "-C", str(_src_root()), *args],
-                           capture_output=True, text=True, timeout=GIT_PROBE_TIMEOUT_SECONDS)
+                           capture_output=True, text=True, timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     except Exception:
         return None
     return p.stdout.strip() if p.returncode == 0 else None
@@ -237,6 +239,17 @@ def promote_release(sha=None, *, describe=None, gate="", actor="deploy", allow_d
     atomic write, through config.update_json (temp+os.replace, `~` + timestamped backups). Returns the written
     dict, or raises ValueError on refusal."""
     if sha is None:
+        upstream = _git_src("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+        if not upstream:
+            raise ValueError("promote_release: upstream is unknown; cannot verify checkout freshness")
+        if _git_src("fetch") is None:
+            warnings.warn("promote_release: fetch failed; checking the last known upstream", stacklevel=2)
+        behind = _git_src("rev-list", "--count", "HEAD..@{upstream}")
+        if behind is None or not behind.isdecimal():
+            raise ValueError(f"promote_release: cannot verify freshness against {upstream}")
+        if int(behind):
+            raise ValueError(f"promote_release: HEAD is behind upstream {upstream} by {behind} commit(s); "
+                             "update the checkout before deploying")
         sha = _git_src("rev-parse", "HEAD")
     if not sha:
         raise ValueError("promote_release: no git HEAD to promote (is this a git checkout?)")

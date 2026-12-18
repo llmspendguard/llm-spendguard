@@ -1,0 +1,41 @@
+{
+  "justification": "Record measured complexity of receipt helper modules extracted to restore existing module records.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_cli_availability.py": {
+      "old": null,
+      "new": {
+        "max_cc": 4,
+        "mi": 65.74329632583326
+      }
+    },
+    "src/spendguard/analyze/spend_reporting/receipt_flow_reads.py": {
+      "old": null,
+      "new": {
+        "max_cc": 3,
+        "mi": 58.16987390691782
+      }
+    },
+    "src/spendguard/analyze/spend_reporting/receipt_project_estimates.py": {
+      "old": null,
+      "new": {
+        "max_cc": 9,
+        "mi": 59.51896801570616
+      }
+    },
+    "src/spendguard/analyze/spend_reporting/receipt_statusline_cache.py": {
+      "old": null,
+      "new": {
+        "max_cc": 5,
+        "mi": 85.77845850689188
+      }
+    },
+    "src/spendguard/generate/spend_capture/receipt_plan_allocation.py": {
+      "old": null,
+      "new": {
+        "max_cc": 8,
+        "mi": 100.0
+      }
+    }
+  }
+}

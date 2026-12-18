@@ -522,14 +522,6 @@
     },
     {
       "section": "delegate",
-      "key": "execution_store",
-      "read_sites": 1,
-      "modules": [
-        "src/spendguard/manage/token_operations/execution_journal.py"
-      ]
-    },
-    {
-      "section": "delegate",
       "key": "handoff_after_s",
       "read_sites": 1,
       "modules": [
@@ -555,14 +547,6 @@
     {
       "section": "delegate",
       "key": "job_staleness_margin_s",
-      "read_sites": 1,
-      "modules": [
-        "src/spendguard/manage/token_operations/delegate_jobs.py"
-      ]
-    },
-    {
-      "section": "delegate",
-      "key": "jobs_db_path",
       "read_sites": 1,
       "modules": [
         "src/spendguard/manage/token_operations/delegate_jobs.py"

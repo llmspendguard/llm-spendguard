@@ -8,7 +8,8 @@ import sys
 import time
 
 from ... import config
-from .receipt_render import _PREFIX, render_flow, render_line
+from .receipt_render import _PREFIX, render_flow, render_line as render_line
+from .receipt_snapshot_reader import STOP_RENUDGE_GROWTH_FRACTION as _RENUDGE_GROWTH_FRAC  # noqa: F401
 from .receipt_tally import level, tally
 
 
@@ -57,30 +58,28 @@ def emit_flow(intent, chain, start, contract=None) -> None:
     `contract` is the flow's realtime output tally (see _call_corpus_accessors.resolve_calls_context). A flow whose outputs stopped matching
     their declared shape is reported UNCONDITIONALLY — a spend receipt that stays quiet while every response is
     unparseable is the same DONE-not-CORRECT failure the batch gate was fixed for."""
+    from .receipt_section_output import ReceiptSectionUnavailable
     try:
-        try:                                      # a flow may have just delegated to a ledger-valued lane; freshen it
-            from ... import lane_value
-            lane_value.refresh_lane_value_if_stale()
-        except Exception:
-            pass
+        from .receipt_flow_reads import (read_flow_aggregate, read_flow_project_scope,
+                                         read_flow_spend, refresh_flow_lane_value)
+        refresh_failures = []
+        _, refresh_failure = refresh_flow_lane_value()
+        if refresh_failure is not None:
+            refresh_failures.append(refresh_failure)
         lvl = level()
         if contract and contract.get("failed"):        # a broken contract is news at ANY verbosity
             _emit_contract_line(intent, contract)
         if lvl not in ("flow", "verbose"):
             return
+        for refresh_failure in refresh_failures:
+            _out(f"{_PREFIX}lane value refresh unavailable: {refresh_failure.reason} (amount unknown)")
         start_rid, start_usd = (start or (0, 0.0))
-        agg = None
-        try:
-            from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-            agg = _call_corpus_accessors.resolve_calls_flow_agg(start_rid, chain)
-        except Exception:
-            pass
-        actual = None
-        try:
-            import spendguard.manage.admission.admission_accessors as budget
-            actual = max(0.0, budget.resolve_spent_all_time() - (start_usd or 0.0))   # memoized baseline (matches the flow-enter snapshot)
-        except Exception:
-            pass
+        agg, unavailable = read_flow_aggregate(start_rid, chain)
+        if unavailable is not None:
+            _out(f"{_PREFIX}flow aggregation unavailable: {unavailable.reason} (count unknown)")
+        actual, unavailable = read_flow_spend(start_usd)
+        if unavailable is not None:
+            _out(f"{_PREFIX}flow spend unavailable: {unavailable.reason} (amount unknown)")
         n = (agg or {}).get("n") or 0
         # if the flow did nothing measurable, stay quiet (don't spam empty receipts)
         if not n and not actual and not (agg or {}).get("incomplete_count"):
@@ -97,15 +96,14 @@ def emit_flow(intent, chain, start, contract=None) -> None:
                 "incomplete_count": (agg or {}).get("incomplete_count"),
                 "input_cost_floor": (agg or {}).get("input_cost_floor"),
                 "caller": (agg or {}).get("caller")}
-        proj = None                                  # scope the tally to THIS flow's repo (the relevant scope)
-        try:
-            import spendguard.manage.admission.admission_accessors as budget
-            proj = budget.resolve__project() or None
-        except Exception:
-            pass
+        proj, unavailable = read_flow_project_scope()
+        if unavailable is not None:
+            _out(f"{_PREFIX}project scope unavailable: {unavailable.reason}")
+            return
         _out(render_flow(flow, lvl, tally(project=proj)))
-    except Exception:
-        pass
+    except Exception as error:
+        unavailable = ReceiptSectionUnavailable(error)
+        _out(f"{_PREFIX}flow receipt unavailable: {unavailable.reason} (count unknown)")
 
 
 _STATUSLINE_CACHE_S = 10        # the status line renders often; recompute the (ledger-reading) tally at most once per
@@ -129,30 +127,11 @@ def _write_statusline_cache(line):
         pass
 
 
+
+
 def _cached_tally_line():
-    """The rendered global tally LINE, recomputed at most once per _STATUSLINE_CACHE_S and cached to disk; otherwise
-    the cached line is returned. So even the heavy `spendguard receipt --statusline` path does the tally work (ledger
-    read + lane-value refresh) at most once per window. The FAST path (the standalone statusline.py the installer
-    writes) skips this whole process — it reads the cache directly with no spendguard import."""
-    from ...ledger_writer import ledger_bulk_scope_matches
-    if ledger_bulk_scope_matches(config.db_path()):
-        # Show live pending state only to its scope; never reuse or publish a
-        # cross-scope rendered tally while its inputs are uncommitted.
-        return render_line(tally())
-    cache = _statusline_cache_path()
-    try:
-        if (time.time() - cache.stat().st_mtime) < float(_STATUSLINE_CACHE_S):
-            return cache.read_text()
-    except Exception:
-        pass
-    try:                                          # cache MISS → refresh the ledger-valued lanes, then recompute + store
-        from ... import lane_value
-        lane_value.refresh_lane_value_if_stale()
-    except Exception:
-        pass
-    line = render_line(tally())
-    _write_statusline_cache(line)
-    return line
+    from .receipt_statusline_cache import _render_cached_statusline
+    return _render_cached_statusline(globals())
 
 
 def _compaction_hint():
@@ -164,6 +143,7 @@ def _compaction_hint():
     pending_compaction_scope = ledger_bulk_scope_matches(config.db_path())
     hp = config.HOME / "compaction_hint.json"
     try:
+        # This measures age from a file modification time.
         if not pending_compaction_scope and (time.time() - hp.stat().st_mtime) < 3600:
             return json.loads(hp.read_text())
     except Exception:
@@ -197,41 +177,18 @@ def _compaction_hint():
 # ONE notice per threshold crossing, then stays silent until the context moves materially OR the session is
 # compacted (ctx falls back under the threshold, clearing the mark so the next crossing nudges once). A nudge that
 # repeats every turn with no new information is an interrupt, not a receipt.
-_RENUDGE_GROWTH_FRAC = 0.5
-
-
 def _nudge_state_path(home):
     return os.path.join(home, "compaction_nudge_state.json")
 
 
 def _nudge_should_fire(home, session_key, ctx, threshold):
     """Debounce the Stop-hook compaction nudge. Returns True at most ONCE per threshold crossing: on the first
-    crossing, and again only after `ctx` grows _RENUDGE_GROWTH_FRAC beyond the last nudge. Under the threshold it
-    clears the session's mark (a compaction / fresh start resets it) and returns False. State writes go through
-    config.update_json (atomic, backed up, refuses a corrupt file) — never a hand-rolled whole-file write.
+    crossing, and again only after material growth beyond the last nudge. Under the threshold it clears the session's
+    mark (a compaction / fresh start resets it). The shared renderer serializes state per session.
     Hook-safe: any read/write failure fails to False (stay silent) rather than raising or looping."""
-    from ... import config
-    path = _nudge_state_path(home)
     try:
-        state = {}
-        try:
-            with open(path) as fh:                 # a READ, not a write — safe to hand-roll
-                state = json.load(fh)
-        except Exception:
-            state = {}
-        if not isinstance(state, dict):
-            state = {}
-        last = state.get(session_key)
-        if ctx < threshold:                        # user acted / fresh / compacted → clear so the next crossing nudges
-            if last is not None:
-                config.update_json(path, lambda d: {k: v for k, v in dict(d or {}).items() if k != session_key},
-                                   reason="compaction-nudge-reset", keep_backups=0)
-            return False
-        if last is not None and ctx < int(last) * (1.0 + _RENUDGE_GROWTH_FRAC):
-            return False                           # over threshold, but not materially larger than the last notice
-        config.update_json(path, lambda d: {**dict(d or {}), session_key: ctx},
-                           reason="compaction-nudge-fire", keep_backups=0)
-        return True
+        from .receipt_snapshot_reader import stop_compaction_should_fire
+        return stop_compaction_should_fire(home, session_key, ctx, threshold)
     except Exception:
         return False
 

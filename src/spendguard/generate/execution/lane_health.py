@@ -214,6 +214,14 @@ def _lane_too_big(lane, prompt):
     return ceil is not None and len(prompt or "") >= ceil
 
 
+def judge_lane_prompt_fits(model, prompt):
+    """Honor the selected model's learned lane ceiling when planning judge calls."""
+    from . import execution_accessors
+    provider = execution_accessors.resolve_provider_for(model)
+    lane = execution_accessors.resolve__LANES().get(provider, (None, None))[0]
+    return not lane or not _lane_too_big(lane, prompt)
+
+
 def _learn_from_fallback(lane_name, prompt, api_failed, model=None, transient=False):
     """The auto-route decision from the API-fallback OUTCOME (never the lane's error string). The REASON for the
     miss decides what is learned — throwing the reason away is exactly what let a quota miss disable a lane:
@@ -258,10 +266,10 @@ def _learn_from_fallback(lane_name, prompt, api_failed, model=None, transient=Fa
 
 
 
-def _raise_no_metered_fallback_refusal(lane_name, refusal_reason, model=None, allow_metered=False):
+def _raise_no_metered_fallback_refusal(lane_name, refusal_reason, model=None, allow_metered=False, **details):
     """Record and decide every transition from a lane to the metered provider."""
     from .vendor_call import _record_lane_metering_transition
-    return _record_lane_metering_transition(lane_name, refusal_reason, model, allow_metered)
+    return _record_lane_metering_transition(lane_name, refusal_reason, model, allow_metered, **details)
 
 
 from . import execution_accessors as _lane_health_accessors
@@ -276,5 +284,4 @@ def _codex_auth_failure(exc):
     if isinstance(exc, OSError) and exc.errno in (errno.EMFILE, errno.ENFILE):
         return {"authed": None, "error": f"codex auth pipe descriptor exhaustion refused: {exc}"}
     return {"authed": None}
-
 

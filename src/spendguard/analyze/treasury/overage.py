@@ -58,6 +58,7 @@ def _stamp(base, computed_at, cached):
     """Return a COPY of `base` carrying its own freshness provenance, so a TTL-served value is never a SILENT skip:
     `as_of` (when the probe actually ran), `age_s` (how stale this answer is now), and `cached` (True = the ~10s scan
     was skipped under the TTL). The caller can see, in-band, that recomputation was elided and by how much."""
+    # This measures the age of a computed-at instant shared through the disk cache.
     return {**base, "as_of": float(computed_at), "age_s": round(max(0.0, time.time() - float(computed_at)), 1),
             "cached": bool(cached)}
 
@@ -69,6 +70,7 @@ def _compute_overage_status():
     from ...interface import route_capability_thread_streams
     with route_capability_thread_streams(io.StringIO(), None):
         windows, _anchor = claudecode._overage_windows(claudecode._overage_events())
+    # This is compared with absolute overage-window bounds.
     now = time.time()
     path = config.db_path()
     if (not Path(path).exists()
@@ -84,6 +86,7 @@ def _compute_overage_status():
 
 def _unknown_stale_overage_status(computed_at=None):
     """Fail-closed diagnostic result when no fresh bounded-cost verdict exists."""
+    # This measures the age of a computed-at instant shared through the disk cache.
     age = None if computed_at is None else round(max(0.0, time.time() - float(computed_at)), 1)
     return {"on_overage_now": None,
             "meaning": "unknown = cached overage status is absent or stale; run an explicit refresh",
@@ -110,6 +113,7 @@ def current_overage_status(max_age_s=None, force=False):
     isolated = bool(os.getenv("SPENDGUARD_TEST_ISOLATED"))
     force = bool(force or max_age_s == 0)
     ttl = (_status_ttl_s() if max_age_s is None else float(max_age_s))
+    # This measures the age of a computed-at instant shared through the disk cache.
     now = time.time()
     diagnostic_deadline = time.monotonic() + OVERAGE_DIAGNOSTIC_WALL_BUDGET_SECONDS
     if not force and ttl > 0:

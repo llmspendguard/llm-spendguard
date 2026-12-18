@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bound provider GET DNS and connection setup by the overall deadline",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/configuration/config_store.py": {
+      "old": {
+        "max_cc": 26,
+        "mi": 3.5882751381515474
+      },
+      "new": {
+        "max_cc": 26,
+        "mi": 0.4035198729634532
+      }
+    }
+  }
+}

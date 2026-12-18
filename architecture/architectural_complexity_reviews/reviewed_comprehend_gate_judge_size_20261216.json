@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; comprehend bulk gate and size-aware judge batching",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/lane_health.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 56.131490012205546
+      },
+      "new": {
+        "max_cc": 8,
+        "mi": 55.557184998453266
+      }
+    },
+    "src/spendguard/manage/admission/sample_judging.py": {
+      "old": {
+        "max_cc": 10,
+        "mi": 27.702729393658785
+      },
+      "new": {
+        "max_cc": 10,
+        "mi": 27.031798645101333
+      }
+    },
+    "src/spendguard/manage/token_operations/comprehend.py": {
+      "old": {
+        "max_cc": 35,
+        "mi": 32.746272202355904
+      },
+      "new": {
+        "max_cc": 43,
+        "mi": 27.73396281439019
+      }
+    }
+  }
+}

@@ -116,6 +116,7 @@ def persist_spend_deadletter_outcome(append_spend_deadletter_event, retry_path, 
         except (ValueError, TypeError, AttributeError, ArithmeticError):
             unknown_amount_count += 1
     outcome_path = retry_path.with_name(retry_path.name + LEDGER_DEADLETTER_OUTCOME_SUFFIX)
+    # This outcome timestamp is persisted.
     record = {
         "outcome": outcome, "count": len(evidence), "billed_usd": str(billed_usd),
         "est_sub_value_usd": str(est_sub_value_usd), "unknown_amount_count": unknown_amount_count,

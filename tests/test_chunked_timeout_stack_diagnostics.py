@@ -55,7 +55,8 @@ else:
 
     with patch.dict(os.environ, {TIMEOUT_PROBE_ENV: TIMEOUT_PROBE_ENABLED}), patch.object(
             chunked_suite, "FILE_BUDGET_S", TIMEOUT_PROBE_SECONDS), patch.object(
-            chunked_suite.subprocess, "Popen", side_effect=launch_ready_timeout_probe):
+            chunked_suite.subprocess, "Popen", side_effect=launch_ready_timeout_probe), patch.object(
+            chunked_suite, "load_chunked_tiktoken_encodings"):
         code, output, error = chunked_suite._run_one(__file__, TIMEOUT_PROBE_SCALE)
     assert ready_probe_processes[-1].returncode == -signal.SIGKILL
     assert code == 124, (code, output, error)

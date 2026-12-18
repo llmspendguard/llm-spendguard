@@ -20,6 +20,12 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix='sg-test-intent-cap-counts-metered-spend-with-recording-off-', enabled='--child' not in sys.argv)
 
+from spendguard.store.call_corpus.content_retention import (
+    CONTENT_BODY_REFERENCE_PREFIX,
+    CONTENT_RETENTION_TABLE,
+    read_retained_call_content,
+)
+
 SPENDGUARD_SOURCE = pathlib.Path(importlib.util.find_spec('spendguard').origin).resolve()
 COMPRESSION_PATH = SPENDGUARD_SOURCE.parent / 'store' / 'call_corpus' / 'content_compression.py'
 COMPRESSION_SPEC = importlib.util.spec_from_file_location('proof_content_compression', COMPRESSION_PATH)
@@ -119,11 +125,17 @@ def proof_content_locations(root):
                     cursor = connection.execute('SELECT * FROM ' + quoted)
                     columns = [description[0] for description in cursor.description]
                     for row in cursor:
+                        retained = (read_retained_call_content(connection, row[columns.index('call_id')])
+                                    if table == CONTENT_RETENTION_TABLE else None)
+                        retained_columns = ('prompt_json', 'system_json', 'response_json')
                         for column, value in zip(columns, row):
                             if isinstance(value, bytes):
                                 value = value.decode('utf-8', errors='replace')
                             compressed = isinstance(value, str) and value.startswith(COMPRESSED_TEXT_PREFIX)
                             decoded = decompress_retained_text(value)
+                            if retained is not None and column in retained_columns:
+                                compressed = compressed or (isinstance(value, str) and value.startswith(CONTENT_BODY_REFERENCE_PREFIX))
+                                decoded = retained[retained_columns.index(column)]
                             for label, sentinel in sentinels.items():
                                 if isinstance(decoded, str) and sentinel in decoded:
                                     location = {'file': relative, 'table': table, 'column': column, 'sentinel': label}

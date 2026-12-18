@@ -88,13 +88,16 @@ def _run_child():
     dispatch.lane_free = lambda lane: 10 if lane == arms[0][0] else 5
     hung_prompts.clear()
     hung_prompts.add("fan-hung")
+    settled_fan_rows = {}
     fan_started = time.monotonic()
     fan_rows = lane_balance.bulk_delegate(
         ["fan-hung", "fan-ok-a", "fan-ok-b"], "fan-deadline-guard", max_workers=FAN_WORKER_COUNT,
-        chunk_size=FAN_TASK_COUNT, deadline_s=INJECTED_DEADLINE_S)
+        chunk_size=FAN_TASK_COUNT, deadline_s=INJECTED_DEADLINE_S,
+        settled_result_callback=lambda index, row: settled_fan_rows.update({index: row}))
     report["fan_wall_s"] = time.monotonic() - fan_started
     assert report["fan_wall_s"] <= scenario_bound_s
     assert fan_rows[0]["reason"] == "fan_coordinator_timeout"
+    assert settled_fan_rows[0] == fan_rows[0]
     assert fan_rows[0]["text"] is None and fan_rows[0]["billed"] is False
     assert [row["text"] for row in fan_rows[1:]] == ["served:fan-ok-a", "served:fan-ok-b"]
 

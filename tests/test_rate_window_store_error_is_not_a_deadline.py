@@ -2,6 +2,8 @@
 import sqlite3
 import sys
 import tempfile
+from contextlib import nullcontext
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,7 +11,8 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix=__name__)
 
-from spendguard import adapters, dispatch, xp_rate_window as rate
+from spendguard import adapters, dispatch, ledger_writer, xp_rate_window as rate
+from spendguard.store.spend_search import ledger_read_accessors
 from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline, LedgerRequestAbandoned
 
 RATE_TEST_BUDGET = 1.0
@@ -64,7 +67,8 @@ def exercise_rate_store_refusal(error):
     clock = RateStoreTestClock()
     with patch.object(rate, "_commit_rate_window_reservation", side_effect=error) as commit:
         try:
-            rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET, clock=clock.now, sleep=clock.sleep)
+            rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET, clock=clock.now,
+                         elapsed_clock=clock.now, sleep=clock.sleep)
         except Exception as caught:
             assert type(caught).__name__ == RATE_TEST_STORE_FAILURE_CLASS and not isinstance(caught, rate.RateDeadline), f"observed {type(caught).__name__}: {caught}"
             assert RATE_TEST_STORE_FAILURE_TEXT in str(caught), f"observed {type(caught).__name__}: {caught}"
@@ -114,23 +118,49 @@ def busy_store_is_retried_then_admitted():
             return original(*args)
         with patch.object(rate, "_commit_rate_window_reservation", side_effect=transient_then_commit):
             rate.reserve(busy_store_is_retried_then_admitted.__name__, RATE_TEST_LIMITS,
-                         deadline_s=RATE_TEST_BUDGET, clock=clock.now, sleep=clock.sleep)
+                         deadline_s=RATE_TEST_BUDGET, clock=clock.now, elapsed_clock=clock.now, sleep=clock.sleep)
         assert len(attempts) == RATE_TEST_BUSY_RETRIES + 1, 'assertion failed: len(attempts) == RATE_TEST_BUSY_RETRIES + 1'
     exercise_rate_busy_error(exercise)
 
 
 def busy_store_past_deadline_still_reports_deadline():
-    def exercise(error):
+    def exercise(error, inherited):
         clock = RateStoreTestClock()
-        with patch.object(rate, "_commit_rate_window_reservation", side_effect=error):
+        attempts = []
+
+        def resolve_test_deadline(deadline_at):
+            if inherited:
+                deadline_at = min(deadline_at, RATE_TEST_START + RATE_TEST_BUDGET / 2)
+            if clock.now() >= deadline_at:
+                raise LedgerQueryDeadline(RATE_TEST_BUDGET)
+            return deadline_at
+
+        def busy_attempt(*args):
+            attempts.append(True)
+            raise error
+
+        def expire_after_retry(duration):
+            clock.sleep(duration)
+            clock.value += RATE_TEST_BUDGET
+
+        with patch.object(rate, "time", SimpleNamespace(monotonic=clock.now)), \
+             patch.object(ledger_read_accessors, "resolve_effective_ledger_admission_deadline",
+                          side_effect=resolve_test_deadline), \
+             patch.object(ledger_read_accessors, "resolve_ledger_request_scope", return_value=nullcontext()), \
+             patch.object(ledger_writer, "run_ledger_write", side_effect=lambda operation, **kwargs: operation()), \
+             patch.object(rate, "_commit_rate_window_reservation", side_effect=busy_attempt):
             try:
-                rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET, clock=clock.now, sleep=clock.sleep)
+                rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET, clock=clock.now,
+                             elapsed_clock=clock.now, sleep=expire_after_retry)
             except rate.RateDeadline as caught:
-                assert "saturated" in str(caught) and "deadline" in str(caught), f"observed {type(caught).__name__}: {caught}"
-                assert clock.sleeps, f"observed {type(caught).__name__}: {caught}"
+                if inherited:
+                    assert "reservation deadline exhausted" in str(caught), f"observed {type(caught).__name__}: {caught}"
+                else:
+                    assert "saturated" in str(caught) and "deadline" in str(caught), f"observed {type(caught).__name__}: {caught}"
+                assert clock.sleeps and len(attempts) == 1, f"observed {type(caught).__name__}: {caught}"
             else:
                 raise AssertionError("busy store admitted")
-    exercise_rate_busy_error(exercise)
+    exercise_rate_busy_error(lambda error: (exercise(error, False), exercise(error, True)))
 
 
 def abandoned_request_is_named_not_called_a_deadline():

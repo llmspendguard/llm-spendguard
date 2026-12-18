@@ -286,7 +286,7 @@ def consumer_audit_arm_permitted(auto_arm, arm_allowed, venv):
 
 
 def audit_consumer_workspaces(deployed_sha, roots=None, auto_arm=True, dry_run=False, settings=None,
-                              arm_allowed=None):
+                              arm_allowed=None, inspect_allowed=None):
     """Audit, narrowly arm safe venvs, re-probe, and return a deterministic proof record."""
     resolved_settings = settings or config.consumer_audit_settings()
     workspace_roots = tuple(Path(value).resolve() for value in (roots or resolved_settings["workspace_roots"]))
@@ -325,6 +325,8 @@ def audit_consumer_workspaces(deployed_sha, roots=None, auto_arm=True, dry_run=F
                          "hint": (None if repository_is_exempt
                                   else "configure a gated virtualenv interpreter")})
         for venv in repository_venvs:
+            if inspect_allowed is not None and not inspect_allowed(venv):
+                continue
             rows.append(_audit_consumer_venv(repository, venv, source_import_facts, llm_repository, deployed_sha,
                                              consumer_audit_arm_permitted(auto_arm, arm_allowed, venv), dry_run,
                                              _consumer_path_is_exempt(repository, venv, exempt_paths)))
@@ -333,6 +335,8 @@ def audit_consumer_workspaces(deployed_sha, roots=None, auto_arm=True, dry_run=F
             continue
         for venv in sorted((path for path in extra_root.iterdir() if path.is_dir()), key=os.fspath):
             if any(_path_is_within(venv, repository) for repository in repositories):
+                continue
+            if inspect_allowed is not None and not inspect_allowed(venv):
                 continue
             normalized_venv_name = _normalized_consumer_name(venv.name)
             matching_repositories = tuple(

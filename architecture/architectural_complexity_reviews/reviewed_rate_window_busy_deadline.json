@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; distinguish a busy rate-store reservation deadline",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/xp_rate_window.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 60.19557666256689
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 58.94226229745357
+      }
+    }
+  }
+}

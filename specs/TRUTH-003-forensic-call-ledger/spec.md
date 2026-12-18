@@ -257,3 +257,55 @@ Partial evidence only, not executed or end-to-end proof: `tests/test_fell_from_l
 ## Other Context
 
 None.
+
+### Governed-call retention under contention
+
+Governed calls submit complete retained content to the existing ledger writer's
+bounded queue without waiting for writer availability or completion while an
+admission slot is held. The submitting caller serializes, hashes and compresses
+the complete bodies and constructs references and statement parameters before
+queue admission, so slow preparation cannot occupy the shared writer. The writer
+performs the retention transaction on its owned connection. Queue admission and write failures must not fail the governed
+call; each failure is reported as a named content-retention gap with the call
+identifier and error type. The queued job uses its executing owner's connection,
+without resolving the home again; a missing connection is a named gap before
+any retention SQL runs. This follows owner 2026-12-15 12:45 on preserving
+records compactly, 13:02 on shipping working behaviour and simplifying
+iteratively, and 15:06 on bounded time and space. The existing writer owns this
+work; no new daemon, request-path ledger scan, or request-path WAL maintenance
+is introduced.
+
+### Rollup audit writer admission
+
+The background daily-rollup audit submits its cursor initialization, progress,
+and completion as bounded jobs to the ledger's single writer. Its day comparisons
+remain on short snapshots outside writer admission. Schema setup and audit state
+therefore cannot commit across one another's write transactions. This follows
+the owner's 2026-12-15 13:02 direction to ship working behaviour and simplify
+iteratively, and 15:06 requirement for bounded time and space. Schema writer
+reservation waits for independent SQLite writers within the existing operation
+deadline; expiration is reported as `LedgerQueryDeadline`.
+
+### Compact retained call bodies
+
+Owner 2026-12-15 12:45 requires compact, quickly readable records; the existing
+30-day content retention period remains unchanged. Owner 13:02 directs working
+behaviour and iterative simplification, and owner 15:06 requires bounded time
+and space. Each complete prompt, system and response JSON body is stored once
+by SHA-256 and zlib-compressed; retained rows reference those bodies. Reads
+resolve both legacy inline and interned representations without changing the
+content. A background owner migrates legacy rows in bounded, resumable
+transactions, including rows written by older processes. Purging a row releases
+its references and removes a body atomically when its final reference disappears.
+The existing queue maintenance owner separately records and time-bounds the
+resumable call I/O metadata backfill, reporting the rows moved alongside the
+other ledger maintenance results and performing the WAL checkpoint in the
+background. This implements the owner's 2026-12-15 12:45 retention and quick-read
+requirements and 15:06 bounded time and space requirement.
+Declared compressed ledger columns are read through their decoding accessors.
+Tests enforce this at SQLite's runtime authorizer and execution boundaries, including
+cached statements, dynamic SQL and reads through views; normal production
+connections do not install the guard. Guarding and accessor reads preserve the
+caller's transaction and savepoint ownership, including on cursor cleanup.
+This preserves the owner's 12:45 quick-read requirement without imposing the
+guard's per-read cost on production (15:06 bounded time and space).

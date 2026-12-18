@@ -16,6 +16,7 @@ SPENDGUARD_ENFORCE = off | warn | block (default `warn` — log "would-block" �
 """
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 import os
+import math
 import time
 import json
 import hashlib
@@ -217,6 +218,7 @@ def sig(model, template_id=None, template_version=None, schema_name=None, prompt
 
 
 def _fresh(ts):
+    # This measures the age of a persisted gate-evidence timestamp.
     return bool(ts) and (time.time() - float(ts)) <= freshness_hours() * 3600
 
 
@@ -225,6 +227,7 @@ def record_estimate(sig, model, est_usd, est_count):
     """Record a ZERO-SPEND worst-case estimate for this call-class (sets estimated_at). WORST-CASE incl. any
     escalation path — not the cheap path (the nano-only estimate that hid the $5.61 opus run is the cautionary tale)."""
     est_usd = None if est_usd is None else float(est_usd)
+    # This gate-row timestamp is persisted.
     now = time.time()
     with _lock:
         _gate_db().execute(
@@ -258,6 +261,7 @@ def record_tested(sig, test_n, verified=True, contract=None, result=None, data_s
     `verified` used to mean only "a test ran". It now means "the output matched the declared shape", which is
     the claim a bulk run is actually relying on."""
     from ... import output_contract
+    # This gate-row timestamp is persisted.
     now = time.time()
     desc = output_contract.describe(contract) if contract is not None else ""
     chash = output_contract.contract_hash(contract) if contract is not None else ""
@@ -297,6 +301,7 @@ def _record_eval_for_test(sig, bar, verdict, score=None, note=None, model=None, 
     if not bar:
         raise ValueError("eval needs a STATED bar (what a passing output looks like) — an eval without a bar is an "
                          "empty rubber-stamp and cannot authorize a run. Pass bar='...'.")
+    # This gate-row timestamp is persisted.
     now = time.time()
     with _lock:
         binding = "implicit_current_test" if test_identity is _CURRENT_TEST_BINDING else "explicit_identity"
@@ -336,18 +341,19 @@ def _gate_test_identity(sig):
         return row[0] if row else None
 
 
-def gate_status(sig, contract=None, data_sig=None):
+def gate_status(sig, contract=None, data_sig=None, *, readonly=False):
     """Return the freshness and test-binding status for the bulk gate."""
     from ... import output_contract
     from .budget import resolve_gate_ledger_status
     return resolve_gate_ledger_status(sig, contract, data_sig, config, _ensure_gate_schema, _lock, _fresh,
-                                      require_eval, output_contract.contract_hash)
+                                      require_eval, output_contract.contract_hash, readonly=readonly)
 
 
 def _log_block(sig, model, count, est_usd, decision):
     """Telemetry — every block / would-block / override is logged (so the receipt can show 'M blocked', and overrides
     are never silent). Appended to a jsonl in spendguard's home; also a stderr line."""
     import sys
+    # This gate-row timestamp is persisted.
     rec = {"ts": time.time(), "sig": sig, "model": model, "count": count, "est_usd": est_usd and round(float(est_usd), 4),
            "decision": decision}
     try:
@@ -451,6 +457,7 @@ def note_latency(sig, model, seconds, hit_deadline=False, in_chars=0):
     116.8s — a single global 180s was simultaneously far too generous for one and marginal for another."""
     try:
         with _lock:
+            # This gate-row timestamp is persisted.
             _gate_calls_db().execute(
                 "INSERT INTO gate_latency (sig,model,seconds,hit_deadline,ts,in_chars) "
                 "VALUES (?,?,?,?,?,?)",
@@ -556,6 +563,7 @@ def note_response(sig, model, out_tok, max_tokens=None, finish_reason=None, n_it
                      and reasoning_tokens > visible * REASONING_VISIBLE_RATIO)))
     try:
         with _lock:
+            # This gate-row timestamp is persisted.
             _gate_calls_db().execute("INSERT INTO gate_calls (sig,model,out_tok,max_tokens,truncated,ts,reasoning_tokens,visible_tokens,disposition) "
                                     "VALUES (?,?,?,?,?,?,?,?,?)",
                                 (sig, model, per_item, int(max_tokens or 0), int(trunc), time.time(),
@@ -658,6 +666,7 @@ def _effort_pin_warn_due(key, n, now=None):
     wall-clock check — no meaning decision. Stamps `now` on a due hit so the next process in the window stays quiet.
     Never raises; if the cross-process state cannot be read or written it DEGRADES to the in-process first-occurrence
     gate (`n == 1`, using the already-recorded count) rather than silencing a cost guardrail or re-spamming a loop."""
+    # This warning throttle is persisted across processes.
     now = time.time() if now is None else now
     try:
         window = float(os.environ.get("SPENDGUARD_EFFORT_WARN_THROTTLE_S") or _EFFORT_WARN_THROTTLE_S)
@@ -965,6 +974,7 @@ def check_runaway(sig, model, out_tok, norm=None):
 def truncated_recently(sig, window_sec=None):
     """Did this sig TRUNCATE in the recent window? A truncated sample is NOT a passing test — it must not authorize a
     bulk run, so the max_tokens bug is structurally caught by the SAME gate (test_job flips verified→False on it)."""
+    # This cutoff is compared with persisted gate call timestamps.
     cut = time.time() - (window_sec or rt_window_sec())
     with config.ledger_op("bulkgate", _ensure_gate_schema) as db, _lock:
         r = db.execute("SELECT COALESCE(SUM(truncated),0) FROM gate_calls WHERE sig=? AND ts>=?", (sig, cut)).fetchone()
@@ -1160,8 +1170,10 @@ def eval_job(sig, bar, sample, model=None, no_metered_fallback=False, approved_e
                 "model": model, "failure": failure}
 
 
-_rt_window = {}    # sig -> [recent call timestamps] — in-process burst tracking for the realtime gate
-_rt_warned = {}    # sig -> last warn ts — warn-mode log dedup (a big un-adopted loop must not spam one line per call)
+REALTIME_WARN_NEVER_RAN = -math.inf
+
+_rt_window = {}    # sig -> [recent monotonic call instants] — in-process burst tracking for the realtime gate
+_rt_warned = {}    # sig -> last monotonic warning instant — warn-mode log dedup (a big un-adopted loop must not spam one line per call)
 
 
 def rt_window_sec():
@@ -1175,7 +1187,7 @@ def check_realtime(sig, model, est_usd=0.0, force=False, never_block=False, *, b
     allowed TEST sample, beyond that the burst needs a FRESH estimate + verified test (delegates to check_bulk on the
     cumulative count/$) or it is blocked/warned. Catches the runaway loop (the 47k-call balloon / the $5.61 escalation).
     Returns the decision; raises GateBlocked in block mode on an untested burst."""
-    now = time.time()
+    now = time.monotonic()
     with _lock:
         w = _rt_window.setdefault(sig, [])
         cut = now - rt_window_sec()
@@ -1185,7 +1197,7 @@ def check_realtime(sig, model, est_usd=0.0, force=False, never_block=False, *, b
     if n <= preview_max():
         return "preview"                                         # still within the allowed test sample
     if never_block:                                              # $0 lanes count, but only nudge — never block
-        if now - _rt_warned.get(sig, 0) >= rt_window_sec():
+        if now - _rt_warned.get(sig, REALTIME_WARN_NEVER_RAN) >= rt_window_sec():
             import sys
             _rt_warned[sig] = now
             print(f"[bulkgate] REALTIME BURST on {sig} ({model}): {n} realtime calls in {rt_window_sec():.0f}s "
@@ -1193,7 +1205,7 @@ def check_realtime(sig, model, est_usd=0.0, force=False, never_block=False, *, b
                   "use the Batch API or bulkgate.gated_batch / bulk_delegate for a job this size.", file=sys.stderr)
         return "allow:lane-warn"
     if mode() == "warn":                                         # warn-mode dedup: log/record the burst ONCE per window
-        last = _rt_warned.get(sig, 0)
+        last = _rt_warned.get(sig, REALTIME_WARN_NEVER_RAN)
         if now - last < rt_window_sec():
             return "allow:warn"                                  # already flagged this burst — enforce silently
         _rt_warned[sig] = now

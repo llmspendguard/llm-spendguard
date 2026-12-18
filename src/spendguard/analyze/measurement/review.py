@@ -8,11 +8,13 @@ and the reconstructed quality. The reasoner judges smart-vs-wasteful and emits C
 insights — IF {task_class/regime/output_shape} THEN {action} BECAUSE {mechanism}, with a quality_basis —
 so each learning is reusable and (when scrubbed) shareable. Caged (spendguard:review), estimate-first.
 """
+from spendguard.store.call_corpus import read_compressed_token_ratio
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 
 from ...capability_cli_parsing import add_registered_cli_argument
 from ... import learn, config, pricing
 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+from spendguard.store.call_corpus import decompress_retained_text
 
 META = "spendguard"
 _OUT = 1600
@@ -32,11 +34,11 @@ _SYS = (
 
 def _token_ratio(intent, model, n=8):
     with config.ledger_op('callio', _call_corpus_accessors.resolve__ensure_callio_schema) as ledger_read_handle:
-        rows = ledger_read_handle.execute(
-            "SELECT prompt, output, out_tok FROM call_io WHERE intent IS ? AND model=? LIMIT ?",
-            (intent, model, n)).fetchall()
+        rows = read_compressed_token_ratio(ledger_read_handle, (intent, model, n)).fetchall()
     if not rows:
         return None
+    rows = [(decompress_retained_text(prompt), decompress_retained_text(output), out_tok)
+            for prompt, output, out_tok in rows]
     ins = [_execution_accessors.resolve__count_tokens(p or "", model) for p, o, ot in rows]
     outs = [(ot or _execution_accessors.resolve__count_tokens(o or "", model)) for p, o, ot in rows]
     return dict(avg_in=sum(ins) // len(ins), avg_out=max(1, sum(outs) // len(outs)),
@@ -193,6 +195,7 @@ def auto_fresh(now=None):
             state = json.loads(state_p.read_text())
         except Exception:
             state = {}
+        # This is compared with the last refresh persisted by an earlier process.
         now = time.time() if now is None else now
         last = float(state.get("last_fresh", 0))
         if now - last < interval:

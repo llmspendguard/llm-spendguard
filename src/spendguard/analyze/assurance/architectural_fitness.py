@@ -140,7 +140,8 @@ def verify_architectural_review_transactions(complexity, transactions, *, ignore
                     for _, later in transactions:
                         if later["minor"] == minor and source in later["records"]:
                             successor = later["records"][source]
-                            if successor["old"] == candidate and successor["new"] not in reachable:
+                            if (candidate in [successor["old"], *successor.get("merge_parents", [])]
+                                    and successor["new"] not in reachable):
                                 reachable.append(successor["new"])
                 if files.get(source) not in reachable:
                     pending.append(source)
@@ -835,6 +836,33 @@ def write_architectural_complexity_review(package, path, value):
                 temporary.unlink()
 
 
+def architectural_complexity_fork_parents(transactions, minor, source, current):
+    """Find reviewed divergent branches that share an ancestor with the current fact."""
+    changes = [change for _, review in transactions if review["minor"] == minor
+               for name, change in review["records"].items() if name == source]
+
+    def reachable_architectural_metrics(start):
+        reached = [start]
+        for candidate in reached:
+            for change in changes:
+                if (candidate in [change["old"], *change.get("merge_parents", [])]
+                        and change["new"] not in reached):
+                    reached.append(change["new"])
+        return reached
+
+    parents = []
+    for change in changes:
+        branch = change["new"]
+        if branch == current or current in reachable_architectural_metrics(branch):
+            continue
+        if any(current in reachable_architectural_metrics(ancestor["old"])
+               and branch in reachable_architectural_metrics(ancestor["old"])
+               for ancestor in changes):
+            if branch not in parents:
+                parents.append(branch)
+    return parents
+
+
 def regenerate_architectural_complexity_baseline(root, justification=None, justification_key=None):
     """Record only this interpreter's measured regressions after explicit review."""
     root = Path(root).resolve()
@@ -862,8 +890,27 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
     transactions = [(path, json.loads(path.read_text())) for path in sorted(reviews.glob("*"))]
     transactions = [(path, value) for path, value in transactions if isinstance(value, dict)]
     review_path = reviews / (str(justification_key) + ARCHITECTURAL_JSON_SUFFIX)
-    verify_architectural_review_transactions(settings["complexity"], transactions, ignore_path=review_path)
     previous = next((value for path, value in transactions if path == review_path), None)
+    merge_parents = {}
+    if previous is None:
+        for source, current in recorded["files"].items():
+            parents = architectural_complexity_fork_parents(transactions, minor, source, current)
+            if parents and source in measured_files:
+                merge_parents[source] = parents
+                updated_files[source] = measured_files[source]
+    proposed = {source: {"old": recorded["files"].get(source), "new": metrics,
+                         **({"merge_parents": merge_parents[source]} if source in merge_parents else {})}
+                for source, metrics in updated_files.items()}
+    if merge_parents or (previous and any(change.get("merge_parents") for change in previous["records"].values())):
+        import copy
+        prospective = copy.deepcopy(settings["complexity"])
+        recovery = previous["records"] if previous else proposed
+        prospective["interpreters"][minor]["files"].update({source: change["new"] for source, change in recovery.items()})
+        verify_architectural_review_transactions(
+            prospective, transactions if previous else transactions + [(review_path, {"minor": minor, "records": proposed})]
+        )
+    else:
+        verify_architectural_review_transactions(settings["complexity"], transactions, ignore_path=review_path)
     if previous is not None:
         if (previous["minor"] != minor or set(updated_files) - set(previous["records"])
                 or any(measured_files.get(source) != change["new"] for source, change in previous["records"].items())):
@@ -884,10 +931,7 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
     if recorded_justification is not None and previous is None:
         raise ValueError(f"The justification key already records a different update: {justification_key}")
     if previous is None:
-        review = {"justification": justification, "minor": minor, "records": {
-            source: {"old": recorded["files"].get(source), "new": metrics}
-            for source, metrics in updated_files.items()
-        }}
+        review = {"justification": justification, "minor": minor, "records": proposed}
         write_architectural_complexity_review(package, review_path, review)
     for source, metrics in updated_files.items():
         path = architectural_complexity_record_path(facts, minor, source)
@@ -918,17 +962,62 @@ def measure_architectural_duplication(root, settings):
     }
 
 
+def architectural_dead_symbol_identity(tree, item):
+    """Resolve a Vulture finding to its unambiguous lexical symbol."""
+    candidates = set()
+
+    def visit_architectural_dead_node(node, scope=()):
+        is_scope = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        name = getattr(node, "name", getattr(node, "id", getattr(node, "arg", None)))
+        if name == item.name and getattr(node, "lineno", None) == item.first_lineno:
+            candidates.add(".".join((*scope, name)))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.lineno == item.first_lineno:
+            for argument in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs,
+                             node.args.vararg, node.args.kwarg):
+                if argument is not None and argument.arg == item.name:
+                    candidates.add(".".join((*scope, node.name, argument.arg)))
+        nested_scope = (*scope, node.name) if is_scope else scope
+        for child in ast.iter_child_nodes(node):
+            visit_architectural_dead_node(child, nested_scope)
+
+    visit_architectural_dead_node(tree)
+    if len(candidates) != 1:
+        raise ValueError(f"Cannot uniquely resolve Vulture finding {item.filename}:{item.first_lineno}: {item.message}")
+    return candidates.pop()
+
+
 def collect_architectural_dead_findings(root, settings):
-    """Run vulture at its documented certainty bar, preserving exact finding identity."""
+    """Run Vulture and key each finding by path, lexical symbol and message kind."""
     from vulture import Vulture
 
     analyzer = Vulture()
-    for path, _ in collect_architectural_source_units(root, settings).values():
+    trees = {}
+    for path, tree in collect_architectural_source_units(root, settings).values():
         analyzer.scan(path.read_text(), filename=str(path))
-    return sorted({
-        (Path(item.filename).relative_to(root).as_posix(), item.first_lineno, item.name, item.message)
-        for item in analyzer.get_unused_code(min_confidence=settings["dead_confidence"])
-    })
+        trees[str(path)] = tree
+    findings = []
+    for item in analyzer.get_unused_code(min_confidence=settings["dead_confidence"]):
+        kind, separator, name = item.message.partition(" '")
+        if not separator or name != item.name + "'":
+            raise ValueError(f"Cannot identify Vulture message kind: {item.message}")
+        findings.append((Path(item.filename).relative_to(root).as_posix(),
+                         architectural_dead_symbol_identity(trees[str(item.filename)], item), kind))
+    if len(findings) != len(set(findings)):
+        raise ValueError("Duplicate Vulture symbol identities")
+    return sorted(findings)
+
+
+def evaluate_architectural_dead_reviews(root, settings):
+    """Reject both unreviewed findings and obsolete reviewed exceptions."""
+    findings = collect_architectural_dead_findings(root, settings)
+    rows = settings["dead_allowlist"]
+    allowed = {(row["path"], row["qualified_name"], row["kind"]) for row in rows if row.get("reason")}
+    if len(allowed) != len(rows):
+        raise ValueError("Duplicate or unreasoned dead-code exceptions")
+    violations = ([f"Unreviewed: {finding}" for finding in sorted(set(findings) - allowed)]
+                  + [f"Stale exception: {finding}" for finding in sorted(allowed - set(findings))])
+    detail = f"Vulture {settings['dead_confidence']}% certainty: {len(findings)} findings; {len(allowed)} individually reviewed compatibility exceptions"
+    return violations, detail
 
 
 def run_architectural_fitness_gate(*, context, invariant):
@@ -1076,10 +1165,7 @@ def run_architectural_fitness_gate(*, context, invariant):
             violations = [f"{key}: {value} exceeds {baseline[key]}" for key, value in current.items() if value > baseline[key]]
             detail = f"Pylint symilar measured {current}; ratchet {baseline}"
         elif invariant == "dead":
-            findings = collect_architectural_dead_findings(root, settings)
-            allowed = {(row["path"], row["line"], row["name"], row["message"]) for row in settings["dead_allowlist"] if row["reason"]}
-            violations = [str(finding) for finding in findings if finding not in allowed]
-            detail = f"Vulture {settings['dead_confidence']}% certainty: {len(findings)} findings; {len(allowed)} individually reviewed compatibility exceptions"
+            violations, detail = evaluate_architectural_dead_reviews(root, settings)
         elif invariant == "types":
             targets = settings["type_scope"]
             with tempfile.TemporaryDirectory() as cache_directory:
@@ -1096,5 +1182,5 @@ def run_architectural_fitness_gate(*, context, invariant):
         else:
             raise ValueError(f"Unknown architectural invariant: {invariant}")
         return CapabilityReadinessEvidence("FAIL" if violations else "PASS", detail, tuple(map(str, violations)) or (detail,))
-    except (ImportError, OSError, ValueError, SyntaxError) as error:
+    except (ImportError, OSError, ValueError, SyntaxError, KeyError, TypeError) as error:
         return CapabilityReadinessEvidence("FAIL", f"Architectural {invariant} unavailable: {error}")

@@ -25,6 +25,8 @@ The infrastructure-down exception in `INTENT.md:117-120` needs the correction be
 - **SAFE-001-FR-05**: Each call and retry has its own forensic row, linked to its root (`INTENT.md:106-108`).
 - **SAFE-001-FR-06**: A spend refusal is non-ok, non-retryable, recorded, and its `.text` raises (`INTENT.md:133-135`).
 
+- **SAFE-001-FR-09**: A size refusal records the measured prompt in characters and estimated tokens, the catalog model window or an explicit unknown naming the model, and recommends a sufficiently large `advisor.lane_models` model or splitting the item. Never prescribe login for a size refusal (Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; 15:06: complete code and tests within time bounds).
+
 - **SAFE-001-FR-07**: Determine the split from the structured miss reason, never error prose (`INTENT.md:119–120`).
 - **SAFE-001-FR-08**: When a caller has requested never to be billed, refuse an image request that cannot use a subscription lane before any provider send, without a bill. The refusal explains why and tells the caller to allow billed service to proceed. This is the unsuitable-task rule, not infrastructure-down capped failover (Owner decision, 2026-12-11).
 

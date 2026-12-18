@@ -3,6 +3,7 @@ import json
 import subprocess
 import tempfile
 import os
+import tarfile
 from pathlib import Path
 
 import psutil
@@ -65,10 +66,7 @@ def sweep_stale_lane_group_records(rows):
 def read_lane_process_provenance(pid):
     """Read the inherited marker and working directory; inaccessible fields remain unknown."""
     process = psutil.Process(pid)
-    try:
-        marker = process.environ().get(LANE_OWNER_MARKER_ENV)
-    except (psutil.Error, OSError):
-        marker = None
+    marker = process.environ().get(LANE_OWNER_MARKER_ENV)
     try:
         cwd = process.cwd()
     except (psutil.Error, OSError):
@@ -92,10 +90,14 @@ def read_lane_group_journal_ownership(record):
     if not journal:
         return LANE_JOURNAL_NOT_OWNED
     try:
-        state = json.loads(Path(journal["state_path"]).read_text())
+        from .delegate_execution_record_store import read_delegate_record_text
+        state_path = Path(journal["state_path"])
+        if not state_path.parent.is_dir():
+            return LANE_JOURNAL_NOT_OWNED
+        state = json.loads(read_delegate_record_text(state_path.parent, state_path.name))
     except FileNotFoundError:
         return LANE_JOURNAL_NOT_OWNED
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, EOFError, tarfile.TarError):
         return LANE_JOURNAL_UNKNOWN
     owned = (state.get("state") not in journal["terminal_states"]
              and state.get("owner_pid") == record["root_pid"]
@@ -111,8 +113,11 @@ def read_lane_group_journal_store_ownership(record, journal_store):
     unreadable state or store leaves it unknown, and only a fully read store says it is not owned.
     """
     try:
-        state_paths = sorted(Path(journal_store["root"]).glob(f"*/{journal_store['state_filename']}"))
-    except OSError:
+        from .delegate_execution_record_store import list_delegate_record_directories
+        state_paths = [directory / journal_store["state_filename"]
+                       for directory in list_delegate_record_directories(journal_store["root"])
+                       if directory.is_dir() and (directory / journal_store["state_filename"]).exists()]
+    except (OSError, ValueError, KeyError, EOFError, tarfile.TarError):
         return LANE_JOURNAL_UNKNOWN
     verdicts = set()
     for state_path in state_paths:
@@ -158,8 +163,14 @@ def classify_lane_orphan_provenance(pid, rows, members, provenance_reader=read_l
     else:
         try:
             marker, _ = provenance_reader(pid)
-        except (psutil.Error, OSError):
+        except psutil.NoSuchProcess:
             return None
+        except (psutil.Error, OSError, SystemError) as exc:
+            if isinstance(exc.__cause__, psutil.NoSuchProcess):
+                return None
+            if isinstance(exc, SystemError) and not isinstance(exc.__cause__, (psutil.Error, OSError)):
+                raise
+            return "UNDETERMINED", None, None, f"lane environment unreadable: {type(exc).__name__}: {exc}"
     if not marker:
         return None
     try:

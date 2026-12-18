@@ -9,6 +9,7 @@ rows are passed in / monkeypatched; provider fetchers are stubbed in the integra
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-true-down-")
+from _script_checks import capture_fake_anthropic_cache
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -19,7 +20,7 @@ from spendguard import budget
 from spendguard import ledger_sync as LS
 from spendguard import trust
 from functools import partial
-from _script_checks import seed_test_spend_event
+from _script_checks import complete_test_push_rollup, seed_test_spend_event
 
 failures = 0
 def check(label, cond):
@@ -85,6 +86,7 @@ check("all corrections negative + real model names", all(r[3] < 0 and not r[2].s
 cell = {(r[4], r[0]): r[3] for r in rows if r[2] == SONNET}
 check("sonnet Δ30 split 60:40 → lmm −$18 @D1, healiom −$12 @D2",
       abs(cell.get(("lmm", D1), 0) + 18.0) < 0.01 and abs(cell.get(("healiom", D2), 0) + 12.0) < 0.01)
+complete_test_push_rollup(budget._ledger())
 check("by_dims NETS to non-negative rows (server clamp never triggered)",
       all(r["cost"] >= -1e-9 for r in budget.by_dims(since=SINCE)))
 dims = {(r["day"], r["model"], r["project"]): r["cost"] for r in budget.by_dims(since=SINCE) if r["kind"] == "batch"}
@@ -139,9 +141,9 @@ import spendguard.report as report, spendguard.reconcile_anthropic as ra
 import spendguard.backfill as backfill, spendguard.conv as conv, spendguard.saas as saas
 from spendguard.analyze.reconciliation import reconcile_openai
 report.openai_by_day = lambda batches=None: ({}, 0)
-ra.cost_by_day = lambda since=None: ({D1: 70.0}, {})
+ra.cost_by_day = lambda since=None, strict_fetch=False, until=None: capture_fake_anthropic_cache(({D1: 70.0}, {}))
 backfill._openai_rows = lambda batches=None: []
-backfill._anthropic_rows = lambda: [("anthropic", SONNET, 70.0, 1_000_000, 50_000, D1, "b-a1")]
+backfill._anthropic_rows = lambda cache=None: [("anthropic", SONNET, 70.0, 1_000_000, 50_000, D1, "b-a1")]
 conv.batch_project_map = lambda tdir=None: {}
 saas.saas_connection = lambda: {"enabled": True, "project": "lmm", "owns_account": True}
 reconcile_openai.load_key = lambda: None

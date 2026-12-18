@@ -393,12 +393,12 @@ def _observe_stream(stream, model, kw, est_fn, t0, is_async, record_rt=None):
         try:
             if "in" in acc or "out" in acc:
                 recorder(model, kw, acc.get("in", 0), acc.get("out"), acc.get("cached", 0),
-                           time.time() - t0, finish=acc.get("finish"), basis=budget_basis_billed(),
+                           time.monotonic() - t0, finish=acc.get("finish"), basis=budget_basis_billed(),
                            cache_creation=acc.get("cache_creation", 0), reasoning_tokens=acc.get("reasoning_tokens"),
                            cache_read_tok=acc.get("cached"))
             else:                                            # usage not emitted (e.g. include_usage off) → estimate
                 in_tok, out_tok = _stream_out_estimate(model, kw, est_fn)
-                recorder(model, kw, in_tok, out_tok, 0, time.time() - t0, basis=budget_basis_estimate())
+                recorder(model, kw, in_tok, out_tok, 0, time.monotonic() - t0, basis=budget_basis_estimate())
         except Exception as e:
             # FAIL-OPEN, never fail-silent: a broken recorder must not break the user's stream, but a stream
             # whose spend was dropped has to say so — otherwise realtime accounting can go quietly to zero.

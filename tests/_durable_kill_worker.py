@@ -26,7 +26,8 @@ def main():
     intent, model = "acc:3-kill", "openai:gpt-5.5"
     prompts = ["do CANARY-%d" % i for i in range(n)]
     row_ids = lq._enqueue_leased(intent, prompts, sla_class="batch")
-    rows = [{"id": rid, "task": p} for rid, p in zip(row_ids, prompts)]
+    rows = [{"id": rid, "task": p, "worker": rid.worker, "lease_until": rid.lease_until}
+            for rid, p in zip(row_ids, prompts)]
     off = bt.submit_offload(intent, rows, model)                 # creates the (mock, durable) batch + marks rows queued_batch
     with open(out, "w") as fh:
         json.dump({"row_ids": row_ids, "batch_id": off.get("batch_id"), "error": off.get("error")}, fh)

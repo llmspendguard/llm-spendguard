@@ -115,6 +115,7 @@ def read_subscription_surface_report(settings, token, timeout, parser, subscript
 
 def cached_subscription_surface_report(cache, ttl, fetch):
     with _surface_report_lock:
+        # This ages an external quota report against absolute resets, including time asleep.
         now = time.time()
         report = cache.get("report")
         resets = [bucket["reset_ts"] for bucket in (report or {}).get("buckets") or [] if bucket["reset_ts"]]
