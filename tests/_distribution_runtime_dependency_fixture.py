@@ -83,7 +83,7 @@ DISTRIBUTION_FLEET_SECOND_MODULE = 'spendguard_pin_second_dependency'
 
 def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_site=False, shared_venv_site=False,
                                       alias_venv=False, unproved_alias=False, consumer_restarts=False,
-                                      broken_import=False, broken_shared_site=False, cannot_start=False):
+                                      broken_import=False, broken_shared_site=False, cannot_start=False, arm_decisions=None):
     """Exercise real pip resolution and installation in independently provisioned venvs."""
     with guard_distribution_running_interpreter_site(), tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
@@ -207,6 +207,10 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
             probe = original_probe(python_path, probe_policy)
             probe['gate_enforcing'] = True
             return probe
+        def distribution_fleet_audit(*args, **kwargs):
+            if kwargs.get('auto_arm') and arm_decisions is not None:
+                arm_decisions.extend(kwargs['arm_allowed'](consumer) for consumer, _ in consumers)
+            return audit
         patches = [patch.dict(os.environ, environment, clear=True), patch.object(distribution.config, 'HOME', home),
              # These disposable venvs stand in for persistent deployment targets.
              patch.object(fleet, 'interpreter_registration_refusal', return_value=None),
@@ -217,7 +221,8 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
                  'interpreters': [{'python': str(python), 'venv': None if shared_framework_site else str(consumer),
                                    'kind': 'framework-python' if shared_framework_site else 'venv'}
                                   for consumer, python in consumers], 'gaps': []}),
-             patch.object(distribution.consumer_audit, 'audit_consumer_workspaces', return_value=audit),
+             patch.object(distribution.consumer_audit, 'audit_consumer_workspaces', side_effect=distribution_fleet_audit),
+             patch.object(distribution, 'distribution_consumer_arm_allowed', return_value=True),
              patch.object(distribution.setup._platform_accessors, 'resolve_discover_host_spendguard_installations', return_value=[]),
              patch.object(distribution, 'prepare_distribution_checkout', return_value=release),
              patch.object(distribution, 'ensure_distribution_wheel', return_value=wheel),

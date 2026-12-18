@@ -70,6 +70,8 @@ from _runner_budget_calibration import (  # noqa: E402
 )
 from defined_case_reachability_guard import defined_case_reachability_failures  # noqa: E402
 from spendguard.config import CLI_TEST_OFFLINE_ENVIRONMENT_KEY, CLI_TEST_OFFLINE_ENABLED_VALUE  # noqa: E402
+from spendguard.manage.admission.budget_ledger_access import SPENDGUARD_STATE_APP_NAME  # noqa: E402
+from platformdirs import user_cache_path  # noqa: E402
 from spendguard.platform.host_scheduler_boundary import HOST_SCHEDULER_REDIRECT_ENV  # noqa: E402
 from spendguard.store.configuration.capability_catalog_settings import CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY  # noqa: E402
 
@@ -363,7 +365,11 @@ GATE_TIKTOKEN_CACHE_ENV_NAME = "TIKTOKEN_CACHE_DIR"
 GATE_TIKTOKEN_CACHE_DIRECTORY_NAME = "data-gym-cache"
 GATE_AMBIENT_TMPDIR = tempfile.gettempdir()
 GATE_AMBIENT_TIKTOKEN_CACHE_DIRECTORY = os.environ.get(GATE_TIKTOKEN_CACHE_ENV_NAME)
-GATE_TIKTOKEN_CACHE_DIRECTORY = os.path.join(GATE_AMBIENT_TMPDIR, GATE_TIKTOKEN_CACHE_DIRECTORY_NAME)
+GATE_TIKTOKEN_CACHE_DIRECTORY = user_cache_path(SPENDGUARD_STATE_APP_NAME) / GATE_TIKTOKEN_CACHE_DIRECTORY_NAME
+CHUNKED_TIKTOKEN_LOCK_FILENAME = ".preparation.lock"
+CHUNKED_TIKTOKEN_LOADER_CODE = "import tiktoken; [tiktoken.get_encoding(name) for name in tiktoken.list_encoding_names()]"
+CHUNKED_TIKTOKEN_PREPARATION_LOCK = threading.Lock()
+CHUNKED_TIKTOKEN_PREPARED_PATHS = set()
 GATE_RUNNER_TMPDIR_BASE_ENV = "SPENDGUARD_GATE_TMPDIR_BASE"
 GATE_SHORT_TMPDIR_BASE = os.path.realpath(os.environ.get(GATE_RUNNER_TMPDIR_BASE_ENV, GATE_AMBIENT_TMPDIR))
 DARWIN_AF_UNIX_SUN_PATH_CAPACITY_BYTES = 104
@@ -379,6 +385,38 @@ GATE_TEST_ENABLED = "1"
 class GateTestEnvironmentError(RuntimeError):
     """The runner refused an environment that could reach real user state."""
 
+
+
+class ChunkedTiktokenPreparationError(RuntimeError):
+    """The runner could not prepare the encodings required by offline children."""
+
+
+def load_chunked_tiktoken_encodings(cache_directory):
+    environment = os.environ.copy()
+    environment[GATE_TIKTOKEN_CACHE_ENV_NAME] = str(cache_directory)
+    return subprocess.run([sys.executable, "-c", CHUNKED_TIKTOKEN_LOADER_CODE],
+                          env=environment, capture_output=True, text=True, check=True)
+
+
+def prepare_chunked_tiktoken_cache(cache_directory, loader=None):
+    """Prepare all registered encodings once per cache path and process."""
+    cache_directory = os.path.realpath(cache_directory)
+    with CHUNKED_TIKTOKEN_PREPARATION_LOCK:
+        if cache_directory in CHUNKED_TIKTOKEN_PREPARED_PATHS and os.path.isdir(cache_directory):
+            return
+        try:
+            os.makedirs(cache_directory, exist_ok=True)
+            with open(os.path.join(cache_directory, CHUNKED_TIKTOKEN_LOCK_FILENAME), "a") as lock_file:
+                fcntl.flock(lock_file, fcntl.LOCK_EX)
+                (loader or load_chunked_tiktoken_encodings)(cache_directory)
+        except (OSError, subprocess.CalledProcessError) as error:
+            stderr = getattr(error, "stderr", None) or str(error)
+            raise ChunkedTiktokenPreparationError(
+                f"Cannot prepare tiktoken cache {cache_directory}:\n{stderr}\n"
+                "Rerun once with network, or run python scripts/test/chunked_suite.py "
+                "--prepare-tiktoken-cache with network, or set TIKTOKEN_CACHE_DIR to an already-populated cache."
+            ) from error
+        CHUNKED_TIKTOKEN_PREPARED_PATHS.add(cache_directory)
 
 def _resolve_gate_git_repository_local_env_names():
     """Ask Git which inherited variables can redirect operations to another repository."""
@@ -445,6 +483,7 @@ def _child_env(scratch_home, scratch_tmpdir, runner_budget_scale):
     env[GATE_TIKTOKEN_CACHE_ENV_NAME] = (
         GATE_AMBIENT_TIKTOKEN_CACHE_DIRECTORY or os.path.realpath(GATE_TIKTOKEN_CACHE_DIRECTORY)
     )
+    prepare_chunked_tiktoken_cache(env[GATE_TIKTOKEN_CACHE_ENV_NAME])
     env[HOST_SCHEDULER_REDIRECT_ENV] = os.path.realpath(scratch_tmpdir)
     env[GATE_TEST_ISOLATED_ENV] = GATE_TEST_ENABLED
     env[CLI_TEST_OFFLINE_ENVIRONMENT_KEY] = CLI_TEST_OFFLINE_ENABLED_VALUE
@@ -693,6 +732,7 @@ def chunked_write_shadow_progress(failures, completed):
 @chunked_catalog_directory_scope
 def main(argv=None):
     ap = argparse.ArgumentParser()
+    ap.add_argument("--prepare-tiktoken-cache", action="store_true", help="prepare all tiktoken encodings and exit")
     ap.add_argument("--chunks", type=int, default=DEFAULT_CHUNK_COUNT, help="how many chunks to split the suite into")
     ap.add_argument("--chunk", default=None, help="run ONLY chunk i/N (e.g. 2/6), for parallel shells")
     ap.add_argument("--max-parallel", type=int, default=DEFAULT_MAX_PARALLEL)
@@ -705,6 +745,14 @@ def main(argv=None):
     if a.write_manifest and (a.chunk or a.shard_count is None):
         ap.error("--write-manifest requires --shard-count and cannot use --chunk")
 
+    if a.prepare_tiktoken_cache:
+        try:
+            prepare_chunked_tiktoken_cache(GATE_AMBIENT_TIKTOKEN_CACHE_DIRECTORY or GATE_TIKTOKEN_CACHE_DIRECTORY)
+        except ChunkedTiktokenPreparationError as error:
+            print(f"tiktoken cache preparation refused: {error}", file=sys.stderr)
+            return 1
+        return 0
+
     files = _test_files()
     if not files:
         print("no test files found", file=sys.stderr)
@@ -716,6 +764,12 @@ def main(argv=None):
             print(f"manifest refused: {error}", file=sys.stderr)
             return 1
         return 0
+
+    try:
+        prepare_chunked_tiktoken_cache(GATE_AMBIENT_TIKTOKEN_CACHE_DIRECTORY or GATE_TIKTOKEN_CACHE_DIRECTORY)
+    except ChunkedTiktokenPreparationError as error:
+        print(f"tiktoken cache preparation refused: {error}", file=sys.stderr)
+        return 1
 
     reachability_failures = defined_case_reachability_failures(TESTS)
     if reachability_failures:
@@ -822,7 +876,6 @@ def main(argv=None):
     print(f"\n{'FAIL' if total_fail else 'OK'}: {total_run - len(total_fail)}/{total_run} files passed"
           f"{' — ' + ', '.join(f[0] for f in total_fail) if total_fail else ''}")
     return 1 if total_fail else 0
-
 
 
 if __name__ == "__main__":
