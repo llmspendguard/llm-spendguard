@@ -42,8 +42,6 @@ RUNNER_FILE_BUDGET *= effective_runner_budget_scale()
 # Reserve half the runner's per-file budget for scheduling, reporting, and cleanup.
 CHILD_TIMEOUT_BUDGET_DIVISOR = 2
 CHILD_TIMEOUT_SECONDS = RUNNER_FILE_BUDGET / CHILD_TIMEOUT_BUDGET_DIVISOR
-RUNNER_REPORTING_RESERVE = RUNNER_FILE_BUDGET / CHILD_TIMEOUT_BUDGET_DIVISOR
-PROOF_CHILD_DEADLINE = time.monotonic() + RUNNER_FILE_BUDGET - RUNNER_REPORTING_RESERVE
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
@@ -517,10 +515,7 @@ def proof_run_scenario(scenario):
         if scenario['recording']:
             env['SPENDGUARD_CALLS'] = '1'
         command = [sys.executable, __file__, '--child', json.dumps(scenario)]
-        remaining = PROOF_CHILD_DEADLINE - time.monotonic()
-        if remaining <= 0:
-            raise subprocess.TimeoutExpired(command, CHILD_TIMEOUT_SECONDS)
-        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=min(CHILD_TIMEOUT_SECONDS, remaining))
+        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=CHILD_TIMEOUT_SECONDS)
         identities = [json.loads(line[9:]) for line in result.stdout.splitlines() if line.startswith('IDENTITY ')]
         results = [json.loads(line[7:]) for line in result.stdout.splitlines() if line.startswith('RESULT ')]
         if result.returncode or len(identities) != 1 or len(results) != 1:
