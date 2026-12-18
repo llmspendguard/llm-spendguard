@@ -21,6 +21,7 @@ RESUME_MAINTENANCE_INTERVAL_SECONDS = 300
 RESUME_COUNTER = 11
 WRITER_BLOCK_CHECK_SECONDS = 0.1
 WRITER_JOIN_SECONDS = 5
+PUBLICATION_CLOCK_START = datetime.datetime(2026, 12, 15, 23, 59, 59, tzinfo=datetime.timezone.utc)
 
 
 def exercise_receipt_resume_invalidation(change):
@@ -74,6 +75,53 @@ def test_receipt_discards_cells_after_open_day_change():
 
 def test_receipt_discards_over_age_cells():
     exercise_receipt_resume_invalidation("age")
+
+
+def test_receipt_discards_generation_when_midnight_arrives_at_publication():
+    real_datetime = datetime.datetime
+    clock = [PUBLICATION_CLOCK_START]
+
+    class PublicationClock(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0].astimezone(tz) if tz else clock[0].replace(tzinfo=None)
+
+    with TemporaryDirectory() as directory, ExitStack() as stack:
+        path = Path(directory) / "receipt.json"
+        previous_snapshot = json.dumps({"render_snapshot": {"as_of": PUBLICATION_CLOCK_START.isoformat()}})
+        path.write_text(previous_snapshot)
+        stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
+        stack.enter_context(patch.object(materializer._dt, "datetime", PublicationClock))
+        stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
+        stack.enter_context(patch.object(admission, "receipt_flow_project", return_value=None))
+        stack.enter_context(patch.object(admission, "receipt_snapshot_projects", return_value=[]))
+        stack.enter_context(patch.object(spend_search, "resolve__ledger_read_connection", return_value=nullcontext(None)))
+        stack.enter_context(patch.object(money_ledger, "read_closed_day_change_counter", return_value=RESUME_COUNTER))
+        stack.enter_context(patch.object(materializer, "_est_cells", return_value=[]))
+        stack.enter_context(patch.object(materializer, "tally", return_value={}))
+        stack.enter_context(patch.object(receipt_render, "_saved_lines", return_value=[]))
+        stack.enter_context(patch.object(materializer, "_asof_label", return_value=""))
+        stack.enter_context(patch.object(receipt_render, "render_line", return_value=""))
+        update_json = materializer.config.update_json
+
+        def cross_midnight_before_replace(*args, **kwargs):
+            if kwargs.get("reason") == "receipt render snapshot":
+                before_replace = kwargs["before_replace"]
+
+                def advance_publication_clock():
+                    clock[0] += datetime.timedelta(seconds=1)
+                    before_replace()
+
+                kwargs["before_replace"] = advance_publication_clock
+            return update_json(*args, **kwargs)
+
+        stack.enter_context(patch.object(materializer.config, "update_json", side_effect=cross_midnight_before_replace))
+        result = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS,
+                                                               maintenance_interval_s=RESUME_MAINTENANCE_INTERVAL_SECONDS)
+        assert result["status"] == "deferred"
+        assert path.read_text() == previous_snapshot
+        assert not path.with_name(path.name + ".partial").exists()
+        assert result["reason"] == "generation_changed"
 
 
 def test_receipt_resume_publishes_same_cells_as_uninterrupted():
@@ -143,4 +191,5 @@ if __name__ == "__main__":
     test_receipt_discards_cells_after_counter_change()
     test_receipt_discards_cells_after_open_day_change()
     test_receipt_discards_over_age_cells()
+    test_receipt_discards_generation_when_midnight_arrives_at_publication()
     test_receipt_resume_publishes_same_cells_as_uninterrupted()

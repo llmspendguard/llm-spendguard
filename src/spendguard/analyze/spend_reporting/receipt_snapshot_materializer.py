@@ -228,12 +228,15 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
         partial_path.unlink(missing_ok=True)
         return {"status": "deferred", "reason": "generation_changed", "cell_seconds": cell_seconds,
                 **progress}
+    generation_changed_at_publication = False
     def require_receipt_publication_budget():
+        nonlocal generation_changed_at_publication
         if time.monotonic() >= scope.deadline_at:
             raise LedgerQueryDeadline(scope.deadline_s)
         counter = read_closed_day_change_counter(current_ledger_writer_connection(config.db_path()))
         generation_at_replace = [_dt.datetime.now(_dt.timezone.utc).date().isoformat(), counter]
         if generation_at_replace != current_generation:
+            generation_changed_at_publication = True
             partial_path.unlink(missing_ok=True)
             raise ReceiptRollupNotReady()
 
@@ -243,6 +246,11 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
                            reason="receipt render snapshot", first_line_key="render_snapshot",
                            required=True, durable=True, before_replace=require_receipt_publication_budget)
 
-    run_ledger_write(publish_receipt_under_writer_lease, config.db_path(), deadline_at=scope.deadline_at)
+    try:
+        run_ledger_write(publish_receipt_under_writer_lease, config.db_path(), deadline_at=scope.deadline_at)
+    except ReceiptRollupNotReady:
+        if not generation_changed_at_publication:
+            raise
+        return {"status": "deferred", "reason": "generation_changed", "cell_seconds": cell_seconds, **progress}
     partial_path.unlink(missing_ok=True)
     return snapshot
