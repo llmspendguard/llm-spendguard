@@ -22,6 +22,10 @@ from typing import Any
 from spendguard.store.configuration import active_spendguard_home
 from spendguard.platform.home_reclaim_allocation_ownership import RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT
 from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
+from spendguard.platform.home_reclaim_path_safety import RECLAIM_LEDGER_RESTORE_POINTS_DIRECTORY as RECLAIM_LEDGER_RESTORE_POINTS_DIRECTORY
+from spendguard.platform.home_reclaim_path_safety import (
+    HomeReclaimRefusal, _assert_reclaim_path_safe,
+)
 
 
 RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES = {
@@ -55,15 +59,10 @@ RECLAIM_DEFAULT_PROTECTION = {
 RECLAIM_LSOF_EXECUTABLE_DEFAULT = "lsof"
 RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT = 0
 RECLAIM_CAPABILITY_CATALOG_MAX_AGE_DAYS = 7
-RECLAIM_LEDGER_RESTORE_POINTS_DIRECTORY = "true-down-restore-points"
 RECLAIM_EXIT_SUCCESS = 0
 RECLAIM_EXIT_INCOMPLETE = 2
 RECLAIM_SCHEDULED_STATE_BATCH = 32
 RECLAIM_AUDIT_BUDGET_SECONDS = 20.0
-
-
-class HomeReclaimRefusal(RuntimeError):
-    """A candidate could not be proven safe; deletion is deliberately refused."""
 
 
 
@@ -84,35 +83,6 @@ def _resolved_reclaim_policy(home: Path) -> dict[str, Any]:
         "lsof_reserve_seconds": _reclaim_setting("lsof_reserve_seconds", RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT, home),
         "free_space_tolerance_bytes": _reclaim_setting("free_space_tolerance_bytes", RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT, home),
     }
-
-
-def _assert_reclaim_path_safe(
-    path: Path,
-    home: Path,
-    protection: dict[str, Any],
-    *,
-    allowed_live_state_pattern: str | None = None,
-) -> Path:
-    home_real = home.resolve(strict=True)
-    candidate_real = path.resolve(strict=True)
-    try:
-        relative = candidate_real.relative_to(home_real)
-    except ValueError as error:
-        raise HomeReclaimRefusal(f"outside configured home: {path}") from error
-    if not relative.parts:
-        raise HomeReclaimRefusal("configured home itself is protected")
-    if relative.parts[0] in {RECLAIM_LEDGER_RESTORE_POINTS_DIRECTORY, *protection["protected_directories"]}:
-        raise HomeReclaimRefusal(f"protected directory: {path}")
-    if len(relative.parts) == 1 and path.name in set(protection["exact_names"]):
-        raise HomeReclaimRefusal(f"protected live file: {path}")
-    is_explicit_snapshot = (
-        allowed_live_state_pattern is not None
-        and re.fullmatch(allowed_live_state_pattern, path.name) is not None
-    )
-    if (len(relative.parts) == 1 and re.fullmatch(str(protection["live_state_pattern"]), path.name)
-            and not is_explicit_snapshot):
-        raise HomeReclaimRefusal(f"live JSON state is protected: {path}")
-    return candidate_real
 
 
 def _contained_tree_size(

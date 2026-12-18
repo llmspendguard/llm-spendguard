@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import threading
 import uuid
 
 from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
@@ -19,27 +20,67 @@ RECLAIM_WALK_FILE_TYPE_MASK = 0o170000
 
 
 RECLAIM_ORPHAN_SWEEP_QUEUE = ".reclaim-orphan-sweep.sqlite3"
+_RECLAIM_ORPHAN_DISCOVERY_LOCK = threading.RLock()
+_RECLAIM_ORPHAN_DISCOVERY = {}
+
+
+def close_reclaim_orphan_discovery():
+    """Close the owner's in-memory directory cursor; a later tick rescans safely."""
+    with _RECLAIM_ORPHAN_DISCOVERY_LOCK:
+        listing = _RECLAIM_ORPHAN_DISCOVERY.pop("listing", None)
+        _RECLAIM_ORPHAN_DISCOVERY.clear()
+        if listing is not None:
+            listing.close()
 
 
 def sweep_orphan_reclaim_walk_manifests(home, journal, check_deadline):
     """Discover one directory, then discard queued orphan files across ticks."""
+    with _RECLAIM_ORPHAN_DISCOVERY_LOCK:
+        return _sweep_reclaim_orphans_locked(home, journal, check_deadline)
+
+
+def _sweep_reclaim_orphans_locked(home, journal, check_deadline):
     queue_path = Path(home) / RECLAIM_ORPHAN_SWEEP_QUEUE
     if queue_path.is_symlink():
         raise OSError("reclaim orphan sweep queue is a symlink")
+    check_deadline()
     connection = sqlite3.connect(queue_path)
     complete = False
     try:
         connection.execute("CREATE TABLE IF NOT EXISTS pending (name TEXT PRIMARY KEY)")
         connection.execute("CREATE TABLE IF NOT EXISTS discovered (done INTEGER NOT NULL)")
+        check_deadline()
         if connection.execute("SELECT 1 FROM discovered").fetchone() is None:
             check_deadline()
-            with connection:
-                connection.execute("DELETE FROM pending")
-                with os.scandir(home) as entries:
-                    connection.executemany("INSERT OR IGNORE INTO pending VALUES (?)",
-                                           ((entry.name,) for entry in entries
-                                            if entry.name.startswith(RECLAIM_WALK_MANIFEST_PREFIX)))
-                connection.execute("INSERT INTO discovered VALUES (1)")
+            identity = (str(Path(home).resolve()), Path(home).stat().st_ino, Path(home).stat().st_dev)
+            if _RECLAIM_ORPHAN_DISCOVERY.get("identity") != identity:
+                close_reclaim_orphan_discovery()
+                listing = os.scandir(home)
+                _RECLAIM_ORPHAN_DISCOVERY.update(identity=identity, listing=listing)
+                with connection:
+                    connection.execute("DELETE FROM pending")
+            listing = _RECLAIM_ORPHAN_DISCOVERY["listing"]
+            deferred = None
+            try:
+                with connection:
+                    while True:
+                        try:
+                            check_deadline()
+                        except BaseException as error:
+                            deferred = error
+                            break
+                        entry = next(listing, None)
+                        if entry is None:
+                            connection.execute("INSERT INTO discovered VALUES (1)")
+                            close_reclaim_orphan_discovery()
+                            break
+                        if entry.name.startswith(RECLAIM_WALK_MANIFEST_PREFIX):
+                            connection.execute("INSERT OR IGNORE INTO pending VALUES (?)", (entry.name,))
+            except BaseException:
+                close_reclaim_orphan_discovery()
+                raise
+            if deferred is not None:
+                raise deferred
         referenced = {entry.get("walk_cycle") for entry in journal.entries}
         while True:
             check_deadline()

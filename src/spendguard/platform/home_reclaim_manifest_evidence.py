@@ -6,7 +6,7 @@ from pathlib import Path
 import stat
 import time
 
-from spendguard.platform.home_reclaim import HomeReclaimRefusal, _assert_reclaim_path_safe
+from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal, _assert_reclaim_path_safe
 from spendguard.platform.home_reclaim_allocation_ownership import RECLAIM_NANOSECONDS_PER_SECOND
 from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
 from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown, reclaim_cache_path_check

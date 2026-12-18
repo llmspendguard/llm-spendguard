@@ -94,7 +94,7 @@ def reclaim_expired_state_snapshots(home, policy, refusal_type, pending=None, sn
 
 def scan_reclaim_manifest_candidate(path, category, home, policy, now, snapshot_pattern, refusal_type):
     """Resume directory discovery and bounded evidence without losing a deferred cycle."""
-    from spendguard.platform.home_reclaim import _assert_reclaim_path_safe
+    from spendguard.platform.home_reclaim_path_safety import _assert_reclaim_path_safe
     from spendguard.platform.home_reclaim_manifest_evidence import reclaim_manifest_evidence
     from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
     from spendguard.platform.home_reclaim_walk_manifest import ReclaimWalkManifest
