@@ -34,6 +34,11 @@ CI_CACHE_UNUSED_FIELD = "x-unused-contract-evidence"
 CI_BYTECODE_ENV_KEY = "UV_COMPILE_BYTECODE"
 CI_BYTECODE_ENABLED_VALUE = "1"
 CI_BYTECODE_INSTALL_COMMAND = "uv pip install"
+CI_OFFLINE_PROXY_REFERENCE = "CI_OFFLINE_PROXY"
+CI_OFFLINE_NAME_MARKER = "offline"
+CI_TIKTOKEN_PREPARATION_COMMAND = "scripts/test/chunked_suite.py --prepare-tiktoken-cache"
+CI_TIKTOKEN_INLINE_WARM_COMMAND = "tiktoken.get_encoding"
+CI_TIKTOKEN_FAULT_JOB = "readiness-evidence"
 
 
 def parse_ci_cache_run_lines(run_text):
@@ -93,9 +98,26 @@ def verify_ci_bytecode_precompiled_contract(workflow_text):
                     )
 
 
+def verify_ci_offline_tiktoken_preparation(workflow_text):
+    workflow = yaml.load(workflow_text, Loader=yaml.BaseLoader)
+    for job_name, job in workflow["jobs"].items():
+        prepared = False
+        for step in job.get("steps", []):
+            run_text = step.get("run", "")
+            step_name = step.get("name", step.get("id", "unnamed step"))
+            assert CI_TIKTOKEN_INLINE_WARM_COMMAND not in run_text, f"{job_name}/{step_name}: inline tiktoken warm"
+            is_preparation = CI_TIKTOKEN_PREPARATION_COMMAND in run_text
+            if not is_preparation and (CI_OFFLINE_PROXY_REFERENCE in run_text
+                                       or CI_OFFLINE_NAME_MARKER in step_name.lower()):
+                assert prepared, f"{job_name}/{step_name}: tiktoken cache not prepared earlier"
+            if is_preparation:
+                prepared = True
+
+
 ci_cache_original_text = CI_ENV_WORKFLOW.read_text()
 verify_ci_environment_cache_contract(ci_cache_original_text)
 verify_ci_bytecode_precompiled_contract(ci_cache_original_text)
+verify_ci_offline_tiktoken_preparation(ci_cache_original_text)
 # Preserve every old fragment verbatim while moving one required command out of execution.
 ci_cache_unused_install_text = ci_cache_original_text.replace(
     CI_CACHE_INSTALL_LINES[-1], CI_CACHE_NOOP_COMMAND, CI_CACHE_EXPECTED_COUNT
@@ -106,6 +128,19 @@ except AssertionError:
     pass
 else:
     raise AssertionError("Install command in an unused YAML scalar was accepted")
+ci_tiktoken_configuration = yaml.load(ci_cache_original_text, Loader=yaml.BaseLoader)
+ci_tiktoken_steps = ci_tiktoken_configuration["jobs"][CI_TIKTOKEN_FAULT_JOB]["steps"]
+ci_tiktoken_warm_index = next(index for index, step in enumerate(ci_tiktoken_steps)
+                              if CI_TIKTOKEN_PREPARATION_COMMAND in step.get("run", ""))
+for ci_tiktoken_fault_run in (CI_CACHE_NOOP_COMMAND, CI_TIKTOKEN_INLINE_WARM_COMMAND):
+    ci_tiktoken_fault = deepcopy(ci_tiktoken_configuration)
+    ci_tiktoken_fault["jobs"][CI_TIKTOKEN_FAULT_JOB]["steps"][ci_tiktoken_warm_index]["run"] = ci_tiktoken_fault_run
+    try:
+        verify_ci_offline_tiktoken_preparation(yaml.dump(ci_tiktoken_fault))
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("Missing or inline tiktoken preparation was accepted")
 ci_cache_configuration = yaml.load(ci_cache_original_text, Loader=yaml.BaseLoader)
 ci_cache_faults = []
 for ci_cache_job_name in CI_CACHE_INSTALL_JOBS:
