@@ -6,6 +6,13 @@ per-file budget and its controller-measured runner scale are unchanged. Speedups
 come from caching the installed environment and distributing complete cases
 across jobs.
 
+Tests involving competing processes must use completion events and calibrated
+runner budgets, and report the phase that exceeded its budget. Fixtures must
+join their background audits and writers before removing their temporary homes.
+These contracts support the owner's 2026-12-15 13:02 direction to ship working
+behavior and simplify iteratively, and the 15:06 requirement to finish tests
+within their time bounds.
+
 ## Run the gate
 
 Use a gated repo virtualenv and point `PYTHONPATH` at the current worktree's `src`

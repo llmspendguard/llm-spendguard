@@ -37,6 +37,12 @@ cross-uid permission denials as proven non-candidates. Other unreadable processe
 their exact count and a bounded sample are reported. Unreadable is nonfatal; a failed reap exits 1, while every clean
 scan or fully successful reap exits 0.
 
+For configured MCP and lane inventories, a process that disappears while its argv is read is gone. Unreadable argv
+is an explicit per-PID `argv_skips` inventory entry, and an unreadable lane environment is an undetermined candidate;
+neither may authorize a signal. A group with an unreadable member is kept, including on the immediate recheck.
+This follows the owner’s 2026-12-15 13:02 instruction to ship working behaviour and 15:06 instruction to keep
+work within time bounds; the inventory uses the existing snapshot and does not add request-path scans.
+
 The periodic fleet job runs the executing JSON form even when no pool exists to run a health tick. Count workers from
 the owner-marker population reported here, never from `ps | grep codex`: each codex worker is a two-process tree (the
 Node `codex.js app-server` parent and native child), so command-line counting doubles the true worker population.

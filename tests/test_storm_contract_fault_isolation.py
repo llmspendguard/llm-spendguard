@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-storm-contract-fault-isolation-")
 import concurrent.futures
+import math
 import queue
 import threading
 import time
@@ -19,6 +20,7 @@ STORM_GUARD_SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}
                       "required": ["ok"], "additionalProperties": False}
 STORM_GUARD_DEADLINE_S = 3.0
 STORM_GUARD_CLOCK_START_S = 100.0
+STORM_GUARD_BOUNDARY_CLOCK_S = math.nextafter(512.0, 0.0)
 STORM_GUARD_SHORT_DEADLINE_S = 0.1
 STORM_GUARD_RATE = 1000.0
 STORM_GUARD_JOBS = ("strict", "deadline", "poison")
@@ -34,7 +36,8 @@ def run_storm_contract_fault_isolation_guard():
     storm_guard_arrivals = queue.Queue()
     storm_guard_collection_budgets = []
     storm_guard_cohort_clock = Mock(wraps=time)
-    storm_guard_cohort_clock.monotonic.return_value = time.monotonic()
+    # Exact subtraction must not depend on the host clock's floating-point magnitude.
+    storm_guard_cohort_clock.monotonic.return_value = STORM_GUARD_CLOCK_START_S
 
 
     def queue_storm_contract_cohort(self, req):
@@ -83,7 +86,8 @@ def run_storm_contract_fault_isolation_guard():
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(STORM_GUARD_JOBS)) as pool:
                 storm_guard_results = list(pool.map(raw_storm_contract_job, STORM_GUARD_JOBS))
-            assert storm_guard_collection_budgets == [STORM_GUARD_DEADLINE_S] * len(STORM_GUARD_JOBS)
+            assert storm_guard_collection_budgets == [STORM_GUARD_DEADLINE_S] * len(STORM_GUARD_JOBS), (
+                storm_guard_collection_budgets)
             assert storm_guard_captured[STORM_GUARD_JOBS[0]]["schema"] == STORM_GUARD_SCHEMA
             storm_guard_remaining = storm_guard_captured[STORM_GUARD_JOBS[1]]["timeout_s"]
             assert storm_guard_remaining is not None and 0 < storm_guard_remaining <= STORM_GUARD_DEADLINE_S
@@ -135,4 +139,5 @@ def run_storm_contract_fault_isolation_guard():
     print("PASS: storm_contract_fault_isolation: whole schema, deadline, poison, expired refusal")
 
 
-run_storm_contract_fault_isolation_guard()
+with patch.object(time, "monotonic", return_value=STORM_GUARD_BOUNDARY_CLOCK_S):
+    run_storm_contract_fault_isolation_guard()
