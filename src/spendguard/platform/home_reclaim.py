@@ -359,8 +359,14 @@ def reclaim_home_artifacts(
         from spendguard.platform.home_reclaim_scan import report_reclaim_unreviewed_caches
         report_reclaim_unreviewed_caches(report, configured_home)
         if _deadline_at is not None:
+            from spendguard.platform.home_reclaim_manifest_removal import reclaim_manifest_check_deadline
             from spendguard.platform.home_reclaim_walk_manifest import sweep_orphan_reclaim_walk_manifests
-            sweep_orphan_reclaim_walk_manifests(reclaim_home, policy["_reclaim_journal"], lambda: None)
+            try:
+                sweep_orphan_reclaim_walk_manifests(
+                    reclaim_home, policy["_reclaim_journal"], lambda: reclaim_manifest_check_deadline(_deadline_at))
+            except ReclaimTickDeferred:
+                report["status"] = "deferred"
+                report["reason"] = "tick deadline"
         return report
 
 

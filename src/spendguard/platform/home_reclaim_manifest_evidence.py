@@ -1,6 +1,7 @@
 """Resumable evidence derived from a completed reclaim walk manifest."""
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import stat
 import time
@@ -82,6 +83,33 @@ def reclaim_manifest_evidence(manifest, home, protection, protect_nested, cutoff
             connection.execute("DELETE FROM reclaim_evidence_progress")
             connection.execute("INSERT INTO reclaim_evidence_progress VALUES (?, ?, ?)",
                                (signature, cursor, json.dumps(state)))
+    # Validation must finish in this tick: a cursor persisted across ticks would
+    # itself become stale before it could authorize the completed evidence.
+    validation_cursor = ""
+    while True:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ReclaimTickDeferred("reclaim directory validation deferred: tick deadline")
+        rows = manifest.reclaim_evidence_rows(validation_cursor, RECLAIM_EVIDENCE_BATCH_ROWS)
+        if not rows:
+            break
+        for relative, device, inode, mode, mtime_ns, *_ in rows:
+            if not stat.S_ISDIR(mode):
+                continue
+            if deadline is not None and time.monotonic() >= deadline:
+                raise ReclaimTickDeferred("reclaim directory validation deferred: tick deadline")
+            try:
+                descriptor = manifest._open_manifest_directory(relative)
+                try:
+                    current = os.fstat(descriptor)
+                finally:
+                    os.close(descriptor)
+                unchanged = (current.st_dev, current.st_ino, current.st_mtime_ns) == (device, inode, mtime_ns)
+            except OSError:
+                unchanged = False
+            if not unchanged:
+                manifest.discard()
+                raise ReclaimTickDeferred("reclaim directory changed: discovery must restart")
+        validation_cursor = rows[-1][0]
     max_mtime = state["max_mtime_ns"] / RECLAIM_NANOSECONDS_PER_SECOND
     return ReclaimManifestEvidence(state["size"], state["path_refusal"], state["symlink_refusal"],
                                    state["open_refusal"],

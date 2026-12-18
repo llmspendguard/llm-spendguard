@@ -18,25 +18,58 @@ RECLAIM_WALK_ROLLBACK_SUFFIX = "-journal"
 RECLAIM_WALK_FILE_TYPE_MASK = 0o170000
 
 
+RECLAIM_ORPHAN_SWEEP_QUEUE = ".reclaim-orphan-sweep.sqlite3"
+
+
 def sweep_orphan_reclaim_walk_manifests(home, journal, check_deadline):
-    """Remove unreferenced manifest files while holding the reclaim run lock."""
-    referenced = {entry.get("walk_cycle") for entry in journal.entries}
-    with os.scandir(home) as entries:
-        for entry in entries:
+    """Discover one directory, then discard queued orphan files across ticks."""
+    queue_path = Path(home) / RECLAIM_ORPHAN_SWEEP_QUEUE
+    if queue_path.is_symlink():
+        raise OSError("reclaim orphan sweep queue is a symlink")
+    connection = sqlite3.connect(queue_path)
+    complete = False
+    try:
+        connection.execute("CREATE TABLE IF NOT EXISTS pending (name TEXT PRIMARY KEY)")
+        connection.execute("CREATE TABLE IF NOT EXISTS discovered (done INTEGER NOT NULL)")
+        if connection.execute("SELECT 1 FROM discovered").fetchone() is None:
             check_deadline()
-            name = entry.name
+            with connection:
+                connection.execute("DELETE FROM pending")
+                with os.scandir(home) as entries:
+                    connection.executemany("INSERT OR IGNORE INTO pending VALUES (?)",
+                                           ((entry.name,) for entry in entries
+                                            if entry.name.startswith(RECLAIM_WALK_MANIFEST_PREFIX)))
+                connection.execute("INSERT INTO discovered VALUES (1)")
+        referenced = {entry.get("walk_cycle") for entry in journal.entries}
+        while True:
+            check_deadline()
+            row = connection.execute("SELECT name FROM pending LIMIT 1").fetchone()
+            if row is None:
+                complete = True
+                break
+            filename = row[0]
+            name = filename
             if name.endswith(RECLAIM_WALK_ROLLBACK_SUFFIX):
                 name = name[:-len(RECLAIM_WALK_ROLLBACK_SUFFIX)]
-            if not (name.startswith(RECLAIM_WALK_MANIFEST_PREFIX)
-                    and name.endswith(RECLAIM_WALK_MANIFEST_SUFFIX)):
-                continue
-            cycle = name[len(RECLAIM_WALK_MANIFEST_PREFIX):-len(RECLAIM_WALK_MANIFEST_SUFFIX)]
-            try:
-                canonical = uuid.UUID(hex=cycle).hex == cycle
-            except ValueError:
-                continue
-            if canonical and cycle not in referenced and entry.is_file(follow_symlinks=False):
-                os.unlink(entry.path)
+            if name.startswith(RECLAIM_WALK_MANIFEST_PREFIX) and name.endswith(RECLAIM_WALK_MANIFEST_SUFFIX):
+                cycle = name[len(RECLAIM_WALK_MANIFEST_PREFIX):-len(RECLAIM_WALK_MANIFEST_SUFFIX)]
+                try:
+                    canonical = uuid.UUID(hex=cycle).hex == cycle
+                except ValueError:
+                    canonical = False
+                path = Path(home) / filename
+                if canonical and cycle not in referenced:
+                    try:
+                        if stat.S_ISREG(path.lstat().st_mode):
+                            path.unlink()
+                    except FileNotFoundError:
+                        pass
+            with connection:
+                connection.execute("DELETE FROM pending WHERE name = ?", (filename,))
+    finally:
+        connection.close()
+        if complete:
+            queue_path.unlink(missing_ok=True)
 
 
 class ReclaimWalkManifest:

@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-reclaim-evidence-")
 
 from pathlib import Path
+from itertools import repeat
 import tempfile
 from unittest.mock import patch
 
@@ -65,7 +66,8 @@ def test_reclaim_evidence_resumes_and_reports_refusals():
         deferred = 0
         while True:
             try:
-                with patch("spendguard.platform.home_reclaim_manifest_evidence.time.monotonic", side_effect=[0, 1]):
+                clock = repeat(0) if deferred >= 3 else [0, 1]
+                with patch("spendguard.platform.home_reclaim_manifest_evidence.time.monotonic", side_effect=clock):
                     actual = reclaim_manifest_evidence(manifest, home, RECLAIM_DEFAULT_PROTECTION, True, 0, set(), 1)
                 break
             except ReclaimTickDeferred:
@@ -116,8 +118,36 @@ def test_reclaim_evidence_nested_protection_matches_tree_refusal():
         manifest.close_reclaim_walk_manifest()
 
 
+def test_reclaim_resumed_evidence_rejects_nested_directory_changes():
+    with tempfile.TemporaryDirectory() as scratch:
+        home = Path(scratch)
+        root = home / "candidate"
+        nested = root / "nested"
+        nested.mkdir(parents=True)
+        for index in range(140):
+            (nested / f"old-{index:03}").touch()
+        manifest = ReclaimWalkManifest.start(home, root)
+        while manifest.list_next_directory():
+            pass
+        try:
+            with patch("spendguard.platform.home_reclaim_manifest_evidence.time.monotonic", side_effect=[0, 1]):
+                reclaim_manifest_evidence(manifest, home, RECLAIM_DEFAULT_PROTECTION, True, 0, set(), 1)
+        except ReclaimTickDeferred:
+            pass
+        else:
+            raise AssertionError("expected evidence to span ticks")
+        (nested / "spend.db").touch()
+        try:
+            reclaim_manifest_evidence(manifest, home, RECLAIM_DEFAULT_PROTECTION, True, 0, set(), None)
+        except ReclaimTickDeferred:
+            pass
+        else:
+            raise AssertionError("changed nested directory authorized stale evidence")
+
+
 if __name__ == "__main__":
     test_reclaim_evidence_matches_existing_checks()
     test_reclaim_evidence_resumes_and_reports_refusals()
     test_reclaim_evidence_dangling_symlink_refusal()
     test_reclaim_evidence_nested_protection_matches_tree_refusal()
+    test_reclaim_resumed_evidence_rejects_nested_directory_changes()
