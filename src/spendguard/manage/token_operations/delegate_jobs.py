@@ -63,9 +63,6 @@ DELEGATE_JOB_RESTART_REASON = "server-restart-unknown"
 DELEGATE_JOB_STORE_UNREADABLE_REASON = "store-unreadable"
 DELEGATE_JOB_DEFAULT_BUSY_TIMEOUT_MS = 5000
 CODEX_LEASE_BUSY_TIMEOUT_MS = 0
-CODEX_LEGACY_LEASE_JOURNAL_FILENAME = "codex-session-lease-retry.jsonl"
-CODEX_LEGACY_LEASE_ARCHIVE_SUFFIX = ".migrated"
-CODEX_LEGACY_LEASE_MIGRATION_BATCH_SIZE = 100
 DELEGATE_JOB_MILLISECONDS_PER_SECOND = 1000
 DELEGATE_JOB_DEFAULT_RETENTION_S = 604800
 DELEGATE_JOB_DEFAULT_STALENESS_MARGIN_S = 60
@@ -1081,8 +1078,6 @@ def apply_codex_session_lease_in_transaction(connection, event):
 
 def apply_codex_session_lease_event(event, *, ensure_schema=True):
     """Apply one idempotent lease intent under the caller's spool exclusion."""
-    if (config.HOME / CODEX_LEGACY_LEASE_JOURNAL_FILENAME).exists():
-        raise RuntimeError("legacy codex lease journal must be migrated first")
     with _open_delegate_jobs_connection(busy_timeout_ms=CODEX_LEASE_BUSY_TIMEOUT_MS,
                                         ensure_schema=ensure_schema) as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -1093,8 +1088,7 @@ def record_codex_session_lease_intent(event):
     """Apply immediately when ordered; otherwise durably queue behind prior work."""
     path = codex_lease_retry_path()
     with ledger_evidence_persistence_scope(), locked_spend_deadletter_path(path) as retry_path:
-        if (not (config.HOME / CODEX_LEGACY_LEASE_JOURNAL_FILENAME).exists()
-                and (not retry_path.exists() or not retry_path.stat().st_size)):
+        if not retry_path.exists() or not retry_path.stat().st_size:
             try:
                 apply_codex_session_lease_event(event, ensure_schema=False)
                 return
@@ -1138,46 +1132,8 @@ def settle_codex_session_lease(thread_id, worker_pid, *, release=False):
         config.warn_once(f"[spendguard] codex lease journal gap: {error}")
 
 
-def migrate_legacy_codex_session_lease_journal():
-    """Replay one bounded legacy batch before newer shared-journal intents."""
-    legacy_path = config.HOME / CODEX_LEGACY_LEASE_JOURNAL_FILENAME
-    if not legacy_path.exists():
-        return True
-    from spendguard.store.configuration import sync_published_directory
-    with ledger_evidence_persistence_scope(), locked_spend_deadletter_path(codex_lease_retry_path()):
-        with locked_spend_deadletter_path(legacy_path):
-            if not legacy_path.exists():
-                return True
-            with _open_delegate_jobs_connection() as connection:
-                connection.execute("BEGIN IMMEDIATE")
-                connection.execute("CREATE TABLE IF NOT EXISTS delegate_codex_lease_journal_cursor "
-                                   "(singleton INTEGER PRIMARY KEY, position INTEGER NOT NULL)")
-                row = connection.execute("SELECT position FROM delegate_codex_lease_journal_cursor "
-                                         "WHERE singleton=1").fetchone()
-                position = row[0] if row else 0
-                with legacy_path.open("rb") as spool:
-                    spool.seek(position)
-                    for _ in range(CODEX_LEGACY_LEASE_MIGRATION_BATCH_SIZE):
-                        line = spool.readline()
-                        if not line or not line.endswith(b"\n"):
-                            break
-                        apply_codex_session_lease_in_transaction(connection, json.loads(line))
-                        position = spool.tell()
-                connection.execute("INSERT OR REPLACE INTO delegate_codex_lease_journal_cursor VALUES(1,?)",
-                                   (position,))
-                connection.commit()
-            if position != legacy_path.stat().st_size:
-                return False
-            archive = legacy_path.with_name(legacy_path.name + CODEX_LEGACY_LEASE_ARCHIVE_SUFFIX + uuid.uuid4().hex)
-            os.replace(legacy_path, archive)
-            sync_published_directory(legacy_path.parent)
-            return True
-
-
 def replay_codex_session_lease_journal():
-    """Migrate older intents first, then ask the ledger owner to drain the shared journal."""
-    if not migrate_legacy_codex_session_lease_journal():
-        return
+    """Ask the ledger owner to drain the shared journal."""
     path = codex_lease_retry_path()
     if not path.exists() or not path.stat().st_size:
         return
@@ -1242,8 +1198,7 @@ def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_st
             with ledger_evidence_persistence_scope(), locked_spend_deadletter_path(codex_lease_retry_path()) as journal_path:
                 with _open_delegate_jobs_connection() as connection:
                     connection.execute("BEGIN IMMEDIATE")
-                    if ((config.HOME / CODEX_LEGACY_LEASE_JOURNAL_FILENAME).exists()
-                            or (journal_path.exists() and journal_path.stat().st_size)):
+                    if journal_path.exists() and journal_path.stat().st_size:
                         report["skipped"].append(job_id)
                         continue
                     if connection.execute("SELECT 1 FROM delegate_codex_session_reap_claims WHERE thread_id=?",
