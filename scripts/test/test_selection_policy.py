@@ -30,6 +30,8 @@ SELECTION_ALWAYS_FULL_PATTERNS = (
     'src/spendguard/platform/setup.py', 'src/spendguard/platform/runner.py',
     'src/spendguard/interface/capability*', 'src/spendguard/capability*',
 )
+SELECTION_SOURCE_PREFIX = 'src/'
+SELECTION_SOURCE_SUFFIXES = ('.py',)
 
 
 def choose_test_selection(dependency_map, suite, changed_paths, merge_base, *, base_suite=None, force_full=False):
@@ -68,10 +70,10 @@ def choose_test_selection(dependency_map, suite, changed_paths, merge_base, *, b
             return full('invalid dependency record')
     changed_tests = set(changed_paths) & suite
     other_paths = set(changed_paths) - changed_tests
-    added = sorted(path for path in other_paths if changed_paths[path] == 'A')
-    if added:
-        return full('new unmapped path: ' + ', '.join(added))
     selected, incomplete, unobserved = intersecting_dependency_evidence(dependency_map, other_paths)
+    unobserved = {path: evidence for path, evidence in unobserved.items()
+                  if changed_paths[path] != 'A' or not (path.startswith(SELECTION_SOURCE_PREFIX)
+                                                         or path.endswith(SELECTION_SOURCE_SUFFIXES))}
     if unobserved:
         return full('unmapped paths: ' + ', '.join(sorted(unobserved)))
     result = (set(CORE_TEST_REASONS) | selected | incomplete | changed_tests) & suite

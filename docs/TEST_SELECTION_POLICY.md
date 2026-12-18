@@ -15,7 +15,14 @@ must never silently narrow a run.
 
 The selected inventory is the explicitly justified invariant core, all tests
 whose recorded paths intersect the changes, all tests whose dependency evidence
-is incomplete, and every changed or added test. Any unmapped changed path,
+is incomplete, and every changed or added test. A changed executable test is
+selected directly even when no record lists it as a dependency: the test itself
+is the coverage. An unmapped added source has no base dependents; its consumers
+must be reached through changed importing files and their recorded dependencies.
+This assumes consumers change in the same diff; dynamic discovery by unchanged
+code is not established by that argument. The exception covers files under
+`src/` and Python files elsewhere; other unobserved additions still force FULL.
+Any unmapped changed existing path,
 unaccounted inventory change, deleted or unsupported path status, or path in
 the policy's named always-full set forces the full suite. The set covers CI,
 test infrastructure, dependency files, startup hooks, and capability registry
@@ -75,6 +82,31 @@ full-suite selection proof. Final static scanning and map serialization are
 outside this measured merge time.
 
 ## Replay against the common ancestor (2026-12-17)
+
+Correction: the following cumulative table does not measure per-PR selection.
+The independent-diff replay below supersedes it for that purpose. It reuses the
+`fa9d9c76` map, which had nine recording failures; it is not an exact-parent
+map for these commits and is not a production safety proof. Only
+`commit^..commit` paths were passed to the current selector. Inventory and core
+checks were retained. All changed executable tests were included. The core check
+names `tests/test_gate_timing_currency.py`, absent in these historical trees.
+For the last two rows the first trigger is unaccounted inventory additions since
+the map base: `tests/test_chunked_suite_tiktoken_cache_preparation.py` and
+`tests/test_xp_rate_worker_admission_clock.py` in both, plus
+`tests/test_content_retention_writer_contention.py` in #575. This is an
+inventory trigger, not a changed-path trigger.
+
+| PR | Independent selection | Changed tests | Mutation check |
+| --- | --- | --- | --- |
+| #565 `fa9d9c76` | FULL 1,337: missing core test | 3/3 | Not run |
+| #566 `cf8f773f` | FULL 1,337: missing core test | 5/5 | Prior scratch run: ledger binding test caught the reverted hunk and passed pristine; full run interrupted |
+| #572 `c6127f94` | FULL 1,337: missing core test | 3/3 | Not run |
+| #575 `01fed96c` | FULL 1,340: unaccounted inventory | 1/1 | No non-test source hunk |
+| #574 `40d68c08` | FULL 1,340: unaccounted inventory | 5/5 | Prior scratch run: lane failure test caught the reverted hunk and passed pristine; four other tests failed in the mutated run |
+
+The earlier runs did not establish the cause of every other failure. They are
+not counted as mutation catches. These results do not measure how narrowly an
+exact-parent map would select each PR.
 
 The squash commits have intervening main-line changes. The #566 patch applies
 to `fa9d9c76`, but the #570, #573 and #574 patches do not apply cleanly there.

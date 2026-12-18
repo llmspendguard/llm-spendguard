@@ -38,10 +38,16 @@ def check_selection_policy_contract():
     assert choose({SOURCE: 'M'}, {**evidence, 'dirty': True})['full']
     assert choose({SOURCE: 'M'}, {**evidence, 'tests': {}})['full']
     assert choose({SOURCE: 'M'}, suite=SUITE | {ADDED})['full']
-    assert choose({'src/example/new.py': 'A'})['full']
+    added_source = choose({'src/example/new.py': 'A', SOURCE: 'M'})
+    assert not added_source['full'] and MAPPED in added_source['tests']
+    assert choose({'src/example/missing.py': 'M'})['full']
+    assert not choose({'scripts/example/new.py': 'A', SOURCE: 'M'})['full']
+    assert choose({'docs/example/new.md': 'A'})['full']
     assert choose({SOURCE: 'D'})['full']
     changed = choose({ADDED: 'A'}, suite=SUITE | {ADDED})
     assert not changed['full'] and ADDED in changed['tests']
+    changed_existing = choose({UNRELATED: 'M'})
+    assert not changed_existing['full'] and UNRELATED in changed_existing['tests']
     assert choose_test_selection(evidence, SUITE, {SOURCE: 'M'}, BASE,
                                  base_suite=SUITE, force_full=True)['full']
     assert choose({SOURCE: 'M'}, base_suite=None)['full']
