@@ -21,6 +21,7 @@ import sys
 import time
 import tempfile
 import threading
+import concurrent.futures
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-hedge-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
@@ -47,6 +48,7 @@ HEDGE_SCHEDULER_CUSHION = 50
 HEDGE_PROMPTNESS_SECONDS = SLOW_SLEEP_S * HEDGE_SCHEDULER_CUSHION
 HEDGE_HANG_MULTIPLE = 3
 HEDGE_RELEASE_SECONDS = HEDGE_PROMPTNESS_SECONDS * HEDGE_HANG_MULTIPLE
+HEDGE_FAST_WINDOW_MS = 300
 hedge_primary_release = threading.Event()
 hedge_primary_finished = threading.Event()
 hedge_hold_primary = False
@@ -112,6 +114,7 @@ fails += ck("param on: row tagged hedged=True + hedge_peer=slowlane", row.get("h
 fails += ck("param on: returned while the slow primary remained unfinished", not hedge_primary_finished.is_set())
 fails += ck("param on: returned within the scheduling-tolerant hang guard", wall < HEDGE_PROMPTNESS_SECONDS)
 hedge_primary_release.set()
+fails += ck("param on: released primary finished", hedge_primary_finished.wait(HEDGE_RELEASE_SECONDS))
 hedge_hold_primary = False
 fails += ck("param on: BOTH lanes were called (primary + hedge)", len(_rec.calls) == 2)
 _hedge_call = [c for c in _rec.calls if "fast-m" in c["model"]]
@@ -132,7 +135,13 @@ fails += ck("saturated: served by the slow primary, no 'hedged' tag (it waited r
 print("\n-- FAST primary: it serves within the window → NO hedge is submitted (one call, no tag) --")
 dispatch.lane_free = _free({"fastlane": 10, "slowlane": 5})   # most-free = fastlane → it is the primary
 _rec.calls.clear()
-r_fast = lane_balance.bulk_delegate(["t"], "hedgeintent", hedge_ms=300)
+hedge_original_future_result = concurrent.futures.Future.result
+concurrent.futures.Future.result = lambda future, timeout=None: hedge_original_future_result(
+    future, timeout=None if timeout == HEDGE_FAST_WINDOW_MS / 1000.0 else timeout)
+try:
+    r_fast = lane_balance.bulk_delegate(["t"], "hedgeintent", hedge_ms=HEDGE_FAST_WINDOW_MS)
+finally:
+    concurrent.futures.Future.result = hedge_original_future_result
 fails += ck("fast-primary: exactly ONE call (the primary served in time — no hedge fired)", len(_rec.calls) == 1)
 fails += ck("fast-primary: served by fastlane, no 'hedged' tag", r_fast[0].get("lane") == "fastlane" and not r_fast[0].get("hedged"))
 
@@ -140,7 +149,16 @@ print("\n-- config/env fallback: with NO param, hedge_ms comes from dispatch.lan
 os.environ["SPENDGUARD_DISPATCH_LANE_HEDGE_MS"] = "150"       # the config surface, used only when the param is omitted
 dispatch.lane_free = _free({"slowlane": 10, "fastlane": 5})
 _rec.calls.clear()
-r_env = lane_balance.bulk_delegate(["t"], "hedgeintent")      # no hedge_ms param → falls back to the env/config
+hedge_primary_release.clear()
+hedge_primary_finished.clear()
+hedge_hold_primary = True
+try:
+    r_env = lane_balance.bulk_delegate(["t"], "hedgeintent")  # no param → env/config
+    fails += ck("env fallback: returned while primary remained unfinished", not hedge_primary_finished.is_set())
+finally:
+    hedge_primary_release.set()
+    fails += ck("env fallback: released primary finished", hedge_primary_finished.wait(HEDGE_RELEASE_SECONDS))
+    hedge_hold_primary = False
 fails += ck("env fallback: hedging fired from config (fast lane won, tagged)", r_env[0].get("lane") == "fastlane" and r_env[0].get("hedged") is True)
 os.environ.pop("SPENDGUARD_DISPATCH_LANE_HEDGE_MS", None)
 
