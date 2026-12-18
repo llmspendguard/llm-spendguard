@@ -19,13 +19,13 @@ from zoneinfo import ZoneInfo
 
 from spendguard.store.spend_search import (LedgerQueryDeadline, bind_ledger_time_bound, ledger_serialized_write_scope,
                                           normalize_ledger_time_bound)
+from .ledger_rollup_capture import ROLLUP_STATE_TABLE, advance_closed_day_change_counter
 
 SPEND_DAILY_ROLLUP_TABLE = "spend_daily_rollup"
 ROLLUP_DAY_FINGERPRINT_TABLE = "rollup_day_fingerprint"
 ROLLUP_DIRTY_DAY_TABLE = "rollup_dirty_day"
-ROLLUP_STATE_TABLE = "rollup_cache_state"
 ROLLUP_TRIGGER_SCHEMA_TABLE = "rollup_trigger_schema"
-ROLLUP_TRIGGER_SCHEMA_REVISION = 1
+ROLLUP_TRIGGER_SCHEMA_REVISION = 4
 _ROLLUP_AUDIT_ATTEMPTS = {}
 _ROLLUP_AUDIT_THREADS = set()
 _ROLLUP_AUDIT_CONTEXTS = {}
@@ -55,22 +55,49 @@ def initialize_spend_daily_rollup(connection, nano_columns):
                        "day TEXT PRIMARY KEY, revision INTEGER NOT NULL)")
     connection.execute(f"CREATE TABLE IF NOT EXISTS {ROLLUP_STATE_TABLE} ("
                        "singleton INTEGER PRIMARY KEY, open_day TEXT, timezone TEXT, publishing INTEGER NOT NULL)")
-    connection.execute(f"INSERT OR IGNORE INTO {ROLLUP_STATE_TABLE} VALUES (1,NULL,NULL,0)")
+    columns = {row[1] for row in connection.execute(f"PRAGMA table_info({ROLLUP_STATE_TABLE})")}
+    if "closed_day_change_counter" not in columns:
+        connection.execute(f"ALTER TABLE {ROLLUP_STATE_TABLE} ADD COLUMN "
+                           "closed_day_change_counter INTEGER NOT NULL DEFAULT 0")
+    connection.execute(f"INSERT OR IGNORE INTO {ROLLUP_STATE_TABLE} "
+                       "(singleton,open_day,timezone,publishing) VALUES (1,NULL,NULL,0)")
     if missing_memo:
         connection.execute(f"UPDATE {ROLLUP_STATE_TABLE} SET open_day=NULL,timezone=NULL WHERE singleton=1")
+
+
+def read_closed_day_change_counter(connection):
+    """Read the generation, distinguishing a calls-only database from an unready ledger."""
+    state_exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                      (ROLLUP_STATE_TABLE,)).fetchone()
+    if not state_exists and not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='spend_events'").fetchone():
+        return 0  # Same initial generation assigned when the empty ledger is initialized.
+    row = connection.execute(f"SELECT closed_day_change_counter FROM {ROLLUP_STATE_TABLE} WHERE singleton=1").fetchone()
+    if row is None:
+        raise sqlite3.DatabaseError("closed-day rollup state is not initialized")
+    return row[0]
 
 
 def _declared_rollup_dirty_trigger_statements():
     """Return the complete current trigger set, keyed by its schema name."""
     statements = {}
-    managed_tables = ("spend_events", SPEND_DAILY_ROLLUP_TABLE, ROLLUP_DAY_FINGERPRINT_TABLE)
+    managed_tables = ("spend_events", SPEND_DAILY_ROLLUP_TABLE, ROLLUP_DAY_FINGERPRINT_TABLE,
+                      ROLLUP_DIRTY_DAY_TABLE)
+    for action in ("INSERT", "UPDATE"):
+        trigger = f"rollup_dirty_counter_{action.lower()}"
+        statements[trigger] = (f"CREATE TRIGGER {trigger} AFTER {action} ON {ROLLUP_DIRTY_DAY_TABLE} "
+                               "WHEN NEW.day < date('now') BEGIN "
+                               f"UPDATE {ROLLUP_STATE_TABLE} SET closed_day_change_counter="
+                               "closed_day_change_counter+1 WHERE singleton=1; END")
     for action, references in (("INSERT", ("NEW",)), ("UPDATE", ("OLD", "NEW")), ("DELETE", ("OLD",))):
         trigger = f"rollup_dirty_event_{action.lower()}"
         body = " ".join(
             f"INSERT INTO {ROLLUP_DIRTY_DAY_TABLE}(day,revision) "
             f"SELECT {reference}.day,1 WHERE {reference}.day < "
             f"(SELECT open_day FROM {ROLLUP_STATE_TABLE} WHERE singleton=1) "
-            "ON CONFLICT(day) DO UPDATE SET revision=revision+1;" for reference in references)
+            "ON CONFLICT(day) DO UPDATE SET revision=revision+1; "
+            f"UPDATE {ROLLUP_STATE_TABLE} SET closed_day_change_counter=closed_day_change_counter+1 "
+            f"WHERE singleton=1 AND {reference}.day < date('now');" for reference in references)
         statements[trigger] = f"CREATE TRIGGER {trigger} AFTER {action} ON {managed_tables[0]} BEGIN {body} END"
     for table, label in ((managed_tables[1], "cache"), (managed_tables[2], "fingerprint")):
         for action, references in (("UPDATE", ("OLD", "NEW")), ("DELETE", ("OLD",)), ("INSERT", ("NEW",))):
@@ -205,6 +232,7 @@ def _apply_spend_daily_memo(ledger, grouped_rows, revisions, completed_boundary,
                                    f"VALUES ({','.join('?' for _ in columns)})", (day, grain_key, *row[1:]))
             connection.execute(f"INSERT OR REPLACE INTO {ROLLUP_DAY_FINGERPRINT_TABLE} VALUES (?,?)",
                                (day, spend_daily_rollup_digest(day_rows)))
+            advance_closed_day_change_counter(connection)
             if revision is not None:
                 connection.execute(f"DELETE FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=? AND revision=?",
                                    (day_bound, revision))
@@ -606,6 +634,7 @@ def rebuild_dirty_daily_rollup_days(context, boundary, deadline_at, decimal_sum)
                                    f"VALUES ({','.join('?' for _ in columns)})", (day, grain, *item[1:]))
             connection.execute(f'INSERT OR REPLACE INTO {ROLLUP_DAY_FINGERPRINT_TABLE} VALUES (?,?)',
                                (day, spend_daily_rollup_digest(rows)))
+            advance_closed_day_change_counter(connection)
             connection.execute(f'DELETE FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=? AND revision=?', (day_bound, revision))
             connection.execute(f'UPDATE {ROLLUP_STATE_TABLE} SET publishing=0 WHERE singleton=1')
             return False

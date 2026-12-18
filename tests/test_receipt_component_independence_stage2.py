@@ -64,6 +64,8 @@ def test_reason():
 
 def test_json_modes():
     from spendguard.analyze.spend_reporting import receipt_snapshot_materializer
+    from spendguard.store.money_ledger.ledger import SpendLedger
+    SpendLedger()
     with patch.object(receipt_snapshot_materializer, 'tally', side_effect=ValueError('bad')):
         receipt_snapshot_materializer.refresh_receipt_render_snapshot()
     for flag in ('--json', '--stop-hook'):
