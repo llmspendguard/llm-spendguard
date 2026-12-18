@@ -1326,14 +1326,16 @@ def submit(intent, tasks, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime"
     return {"queued": ids, "results": results, "durable": durable}
 
 
-def record_open(intent, task, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime", sla_s=None):
+def record_open(intent, task, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime", sla_s=None, lease_s=None):
     """Open a durable record for ONE synchronous call about to run via its NORMAL path (the adapters
     route_through_queue front door): a leased row = observability + crash-recovery + priority/SLA metadata. Returns
     the row id, or None when the durable store is (non-deliberately) unavailable — the caller then runs UNRECORDED
     rather than blocked (the queue is an ENHANCEMENT, never a gate on the caller's result). A DELIBERATE stop (ledger
     lock / spend refusal) from the durable write PROPAGATES (never a silent None). Pair with record_close(rid, res)."""
+    if lease_s is not None:
+        lease_s = max(float(lease_s), float(_qcfg("queue_lease_s", LEASE_S_DEFAULT)))
     ids = _enqueue_leased(intent, [task], priority=priority, sla_class=sla_class, deadline_ts=_deadline_iso(sla_s),
-                          bookkeeping=True)
+                          bookkeeping=True, lease_s=lease_s)
     return ids[0] if ids else None
 
 
