@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; prepare retained content before writer admission",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/call_corpus/content_retention.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 35.40702120755121
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 33.54176439742931
+      }
+    }
+  }
+}

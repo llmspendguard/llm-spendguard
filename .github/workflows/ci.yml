@@ -99,6 +99,8 @@ jobs:
           # deterministic — a backtracking resolve once pulled pydantic 1.x and broke `import anthropic` (httpx2.Timeout).
           # Refresh the editable install even on a cache hit, so checkout metadata always matches the current tree.
           uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"
+      - name: Prepare the tiktoken cache for the offline suite
+        run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache
       - name: Provision the declared build backend for offline consumers
         run: |
           # The install-hook regression creates a consumer with --system-site-packages. A venv created by this
@@ -109,8 +111,6 @@ jobs:
           mapfile -t declared_build_requirements < <(python -c \
             "import pathlib, tomllib; print(*tomllib.loads(pathlib.Path('pyproject.toml').read_text())['build-system']['requires'], sep='\n')")
           uv pip install --python "${{ steps.python.outputs.python-path }}" "${declared_build_requirements[@]}"
-      - name: Warm the tiktoken o200k cache (the offline suite can't download it)
-        run: python -c "import tiktoken; tiktoken.get_encoding('o200k_base'); print('o200k cached')"
       - name: Lint (ruff — pyflakes + bugbear correctness rules)
         run: ruff check src tests
       - name: Pricing self-check
@@ -254,8 +254,8 @@ jobs:
           uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"
           "${CI_TEST_VENV}/bin/python" -c 'import json, os, pathlib, sys; pathlib.Path(os.environ["CI_READINESS_INSTALL_REPORT"]).write_text(json.dumps({"interpreter": sys.executable, "clean": True, "installation_exit_code": 0}))'
           "${CI_TEST_VENV}/bin/spendguard" install-hook --venv "$CI_TEST_VENV"
-      - name: Warm the tiktoken o200k cache before offline evidence collection
-        run: python -c "import tiktoken; tiktoken.get_encoding('o200k_base'); print('o200k cached')"
+      - name: Prepare the tiktoken cache for offline evidence collection
+        run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache
       - name: Verify the clean interpreter enforces spend governance
         run: spendguard doctor
       - name: Record complete clean-environment readiness evidence (offline)
@@ -297,8 +297,8 @@ jobs:
           echo "${PWD}/${CI_TEST_VENV}/bin" >> "$GITHUB_PATH"
           uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"
           "${CI_TEST_VENV}/bin/spendguard" install-hook --venv "$CI_TEST_VENV"
-      - name: Warm the tiktoken o200k cache (the offline suite can't download it)
-        run: python -c "import tiktoken; tiktoken.get_encoding('o200k_base'); print('o200k cached')"
+      - name: Prepare the tiktoken cache for offline readiness gates
+        run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache
       - name: Download every Python environment and complete evidence
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:

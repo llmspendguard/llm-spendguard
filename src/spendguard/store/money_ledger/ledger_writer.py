@@ -20,7 +20,7 @@ import time
 import itertools
 import json
 import sqlite3
-from concurrent.futures import Future, TimeoutError as FutureTimeoutError
+from concurrent.futures import Future, InvalidStateError, TimeoutError as FutureTimeoutError
 
 from ... import config
 from . import ledger_write_decorators
@@ -33,6 +33,8 @@ LEDGER_WRITER_THREAD_NAME = "spendguard-ledger-writer"
 LEDGER_WRITER_LOCK_SUFFIX = ".writer.lock"
 LEDGER_WRITER_LOCK_HOLDER_SUFFIX = ".writer.lock.holder"
 LEDGER_WRITER_DEADLINE_POLL_DIVISOR = 64
+LEDGER_WRITER_BACKGROUND_POLL_SECONDS = 0.05
+SQLITE_PRIMARY_ERROR_MASK = 0xff
 
 
 LEDGER_DEADLETTER_LOCK_SUFFIX = ".lock"
@@ -329,15 +331,20 @@ class _LedgerWriteOwner:
             raise ValueError("invalid ledger writer queue capacity or idle interval")
         self.failure = None
         self.retired = False
+        self.stopping = False
         self.last_activity = time.monotonic()
         self.ready = threading.Event()
         self.jobs = queue.Queue(maxsize=capacity)
+        self.background_jobs = queue.Queue(maxsize=capacity)
+        self.background_pending = set()
+        self.background_pending_lock = threading.Lock()
         startup_context = contextvars.copy_context()
         self.thread = threading.Thread(target=lambda: startup_context.run(self._serve_ledger_write_jobs),
                                        name=LEDGER_WRITER_THREAD_NAME, daemon=True)
 
     def _serve_ledger_write_jobs(self):
         _ledger_writer_local.owner = self
+        deferred_background = None
         try:
             with self.cross_process_write_lease():
                 from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope
@@ -346,35 +353,53 @@ class _LedgerWriteOwner:
                     self.path, deadline_at=None if startup_scope is None else startup_scope.deadline_at)
             self.connection._ledger_writer_schema_keys = set()
             self.ready.set()
+            stopping = False
+            retry_background_at = 0.0
             while True:
-                try:
-                    job = self.jobs.get(timeout=self.idle_seconds)
-                except queue.Empty:
-                    # Never wait for admission: its holder may be waiting for
-                    # this worker. Admission also protects caller-driven bulk
-                    # scopes, where an empty queue does not mean an idle owner.
-                    if not self.admission.acquire(blocking=False):
-                        continue
+                background_admitted = False
+                job = None
+                background_ready = (deferred_background is not None
+                                    and time.monotonic() >= retry_background_at)
+                if (self.jobs.empty() and (background_ready or
+                        (deferred_background is None and not self.background_jobs.empty()))
+                        and self.admission.acquire(blocking=False)):
                     try:
-                        if self.jobs.empty() and time.monotonic() - self.last_activity >= self.idle_seconds:
-                            # Close before publishing removal so a replacement
-                            # cannot compete with this handle for the fd cap.
-                            if self.connection is not None:
-                                self.connection.close()
-                            self.connection = None
-                            with _ledger_writer_registry_lock:
-                                self.retired = True
-                                if _ledger_writer_registry.get(self.path) is self:
-                                    del _ledger_writer_registry[self.path]
-                            return
-                    finally:
+                        job = deferred_background or self.background_jobs.get_nowait()
+                        deferred_background = None
+                        background_admitted = True
+                    except queue.Empty:
                         self.admission.release()
-                    continue
                 if job is None:
-                    return
+                    if stopping and deferred_background is None and self.background_jobs.empty():
+                        return
+                    try:
+                        job = self.jobs.get(timeout=min(self.idle_seconds, LEDGER_WRITER_BACKGROUND_POLL_SECONDS))
+                    except queue.Empty:
+                        if not self.admission.acquire(blocking=False):
+                            continue
+                        try:
+                            with _ledger_writer_registry_lock:
+                                if (self.jobs.empty() and deferred_background is None and self.background_jobs.empty()
+                                        and time.monotonic() - self.last_activity >= self.idle_seconds):
+                                    if self.connection is not None:
+                                        self.connection.close()
+                                    self.connection = None
+                                    self.retired = True
+                                    if _ledger_writer_registry.get(self.path) is self:
+                                        del _ledger_writer_registry[self.path]
+                                    return
+                        finally:
+                            self.admission.release()
+                        continue
+                    if job is None:
+                        self.jobs.task_done()
+                        stopping = True
+                        continue
                 callback, context, result = job
                 callback_error = None
-                def execute_deadline_write_job(callback=callback):
+                def execute_deadline_write_job(callback=callback, background_admitted=background_admitted):
+                    previous_timeout = None
+                    _ledger_writer_local.background = background_admitted
                     try:
                         with self.cross_process_write_lease():
                             require_ledger_writer_request_live()
@@ -382,8 +407,12 @@ class _LedgerWriteOwner:
                                 from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope
                                 reopen_scope = current_ledger_request_scope()
                                 self.connection = config.open_ledger_connection(
-                                    self.path, deadline_at=None if reopen_scope is None else reopen_scope.deadline_at)
+                                    self.path, deadline_at=None if reopen_scope is None else reopen_scope.deadline_at,
+                                    **({"timeout": 0} if background_admitted else {}))
                                 self.connection._ledger_writer_schema_keys = set()
+                            if background_admitted:
+                                previous_timeout = self.connection.execute("PRAGMA busy_timeout").fetchone()[0]
+                                self.connection.execute("PRAGMA busy_timeout=0")
                             if not self.defer_commit:
                                 self.connection._ledger_writer_transaction_aborted = False
                             value = callback()
@@ -404,34 +433,69 @@ class _LedgerWriteOwner:
                                 and getattr(self.connection, "_ledger_writer_reset_pending", False)):
                             self.connection.close()
                             self.connection = None
+                        if previous_timeout is not None and self.connection is not None:
+                            self.connection.execute(f"PRAGMA busy_timeout={previous_timeout}")
+                        _ledger_writer_local.background = False
                         self.last_activity = time.monotonic()
-                        self.jobs.task_done()
                 try:
                     value = context.run(execute_deadline_write_job)
                 except BaseException as exc:
                     callback_error = exc
-                if callback_error is not None:
-                    result.set_exception(callback_error)
+                retryable = (background_admitted and
+                             (isinstance(callback_error, BlockingIOError) or
+                              (isinstance(callback_error, sqlite3.OperationalError) and
+                               getattr(callback_error, "sqlite_errorcode", 0) & SQLITE_PRIMARY_ERROR_MASK == sqlite3.SQLITE_BUSY)))
+                if background_admitted:
+                    self.admission.release()
+                    if retryable:
+                        deferred_background = job
+                        retry_background_at = time.monotonic() + LEDGER_WRITER_BACKGROUND_POLL_SECONDS
+                        continue
+                    self.background_jobs.task_done()
                 else:
-                    result.set_result(value)
+                    self.jobs.task_done()
+                try:
+                    if callback_error is not None:
+                        result.set_exception(callback_error)
+                    else:
+                        result.set_result(value)
+                except InvalidStateError:
+                    # Shutdown may already have reported this unfinished job.
+                    pass
         except BaseException as exc:
             # Startup failure must reach every admitted caller, never hang it.
             with _ledger_writer_registry_lock:
                 self.failure = exc
                 self.ready.set()
+                if deferred_background is not None:
+                    try:
+                        deferred_background[2].set_exception(exc)
+                    except InvalidStateError:
+                        pass
+                    self.background_jobs.task_done()
                 if _ledger_writer_registry.get(self.path) is self:
                     del _ledger_writer_registry[self.path]
-                while True:
-                    try:
-                        pending = self.jobs.get_nowait()
-                    except queue.Empty:
-                        break
-                    if pending is not None:
-                        pending[2].set_exception(exc)
+                for pending_queue in (self.jobs, self.background_jobs):
+                    while True:
+                        try:
+                            pending = pending_queue.get_nowait()
+                        except queue.Empty:
+                            break
+                        if pending is not None:
+                            try:
+                                pending[2].set_exception(exc)
+                            except InvalidStateError:
+                                pass
+                        pending_queue.task_done()
         finally:
             if self.connection is not None:
                 self.connection.close()
             _ledger_writer_local.owner = None
+            if self.stopping:
+                with _ledger_writer_registry_lock:
+                    self.retired = True
+                    if _ledger_writer_registry.get(self.path) is self:
+                        del _ledger_writer_registry[self.path]
 
     @contextlib.contextmanager
     def cross_process_write_lease(self):
@@ -460,6 +524,8 @@ class _LedgerWriteOwner:
                                 fcntl.flock(self.write_lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                                 break
                             except BlockingIOError:
+                                if getattr(_ledger_writer_local, "background", False):
+                                    raise
                                 time.sleep(max(0, scope.deadline_at - time.monotonic())
                                            / LEDGER_WRITER_DEADLINE_POLL_DIVISOR)
                     except LedgerQueryDeadline as contended_admission:
@@ -494,14 +560,23 @@ def admit_live_ledger_writer(ledger_path):
     if _ledger_writer_registry_pid != os.getpid():
         reset_inherited_ledger_writer_owners()
     while True:
+        require_ledger_writer_request_live()
         with deadline_ledger_writer_lock(_ledger_writer_registry_lock):
             owner = _ledger_writer_registry.get(ledger_path)
             if owner is None:
                 owner = _LedgerWriteOwner(ledger_path)
                 _ledger_writer_registry[ledger_path] = owner
                 owner.thread.start()
+        if owner.stopping:
+            from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_admission_deadline
+            deadline_at = resolve_ledger_admission_deadline()
+            wait = LEDGER_WRITER_BACKGROUND_POLL_SECONDS
+            if deadline_at is not None:
+                wait = min(wait, max(0, deadline_at - time.monotonic()))
+            owner.thread.join(timeout=wait)
+            continue
         with deadline_ledger_writer_lock(owner.admission):
-            if owner.retired:
+            if owner.retired or owner.stopping:
                 continue
             try:
                 yield owner
@@ -515,6 +590,48 @@ def run_ledger_write(callback, path=None, *, deadline_at=None):
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_serialized_write_scope as ledger_serialized_write_scope
     with ledger_serialized_write_scope(deadline_at=deadline_at):
         return _run_admitted_ledger_write(callback, path)
+
+
+def enqueue_ledger_write(callback, on_failure, path=None):
+    """Queue a bounded background write without waiting for the writer."""
+    if _ledger_writer_registry_pid != os.getpid():
+        reset_inherited_ledger_writer_owners()
+    ledger_path = os.path.realpath(os.fspath(path or config.db_path()))
+    if not _ledger_writer_registry_lock.acquire(blocking=False):
+        raise RuntimeError("ledger writer registry busy")
+    try:
+        owner = _ledger_writer_registry.get(ledger_path)
+        if owner is None:
+            owner = contextvars.Context().run(_LedgerWriteOwner, ledger_path)
+            _ledger_writer_registry[ledger_path] = owner
+            try:
+                owner.thread.start()
+            except BaseException:
+                del _ledger_writer_registry[ledger_path]
+                raise
+        if owner.retired or owner.stopping or owner.failure is not None or not owner.thread.is_alive():
+            raise RuntimeError("ledger writer unavailable") from owner.failure
+        result = Future()
+
+        def report_background_ledger_failure(completed):
+            with owner.background_pending_lock:
+                owner.background_pending.discard(completed)
+            error = completed.exception()
+            if error is not None:
+                on_failure(error)
+
+        result.add_done_callback(report_background_ledger_failure)
+        with owner.background_pending_lock:
+            owner.background_pending.add(result)
+        try:
+            owner.background_jobs.put_nowait((callback, contextvars.Context(), result))
+        except BaseException:
+            with owner.background_pending_lock:
+                owner.background_pending.discard(result)
+            raise
+        owner.last_activity = time.monotonic()
+    finally:
+        _ledger_writer_registry_lock.release()
 
 
 def _run_admitted_ledger_write(callback, path=None):
@@ -643,17 +760,28 @@ def close_ledger_writers():
         with owner.admission:
             if owner.retired:
                 continue
-            owner.jobs.put(None)
-            if owner.thread is not threading.current_thread():
-                owner.thread.join(timeout=shutdown_drain_timeout_s)
-                if owner.thread.is_alive():
-                    config.warn_once(
-                        f"[spendguard] ledger writer shutdown drain timed out for {owner.path}; "
-                        f"{owner.jobs.qsize()} queued job(s) remain undrained")
             with _ledger_writer_registry_lock:
-                owner.retired = True
-                if _ledger_writer_registry.get(owner.path) is owner:
-                    del _ledger_writer_registry[owner.path]
+                owner.stopping = True
+            owner.jobs.put(None)
+        if owner.thread is not threading.current_thread():
+            owner.thread.join(timeout=shutdown_drain_timeout_s)
+            if owner.thread.is_alive():
+                with owner.background_pending_lock:
+                    pending_background = tuple(owner.background_pending)
+                for pending in pending_background:
+                    try:
+                        pending.set_exception(TimeoutError("ledger writer shutdown drain timed out"))
+                    except InvalidStateError:
+                        pass
+                config.warn_once(
+                    f"[spendguard] ledger writer shutdown drain timed out for {owner.path}; "
+                    f"{owner.jobs.qsize() + owner.background_jobs.unfinished_tasks} queued job(s) remain undrained")
+                continue
+        with _ledger_writer_registry_lock:
+            owner.retired = True
+            if _ledger_writer_registry.get(owner.path) is owner:
+                del _ledger_writer_registry[owner.path]
+
 
 
 atexit.register(close_ledger_writers)

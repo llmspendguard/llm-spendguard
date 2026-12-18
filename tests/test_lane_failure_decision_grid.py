@@ -369,7 +369,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             (adapters, "_learn_from_fallback", lambda *a, **k: "down"),
             (adapters, "_lane_chatter", lambda *a: None),
             (adapters, "_call_once", record_once),
-            (content_retention, "record_governed_call_content", record_lane_grid_content),
+            (content_retention, "enqueue_governed_call_content", record_lane_grid_content),
             (bulkgate, "_rt_window", {}), (bulkgate, "_rt_warned", {}),
             (dispatch_control, "_LEARNED", SimpleNamespace(
                 for_vendor=lambda vendor: learned_limits.get(vendor, {}), learn=fixture_learned_limit)),

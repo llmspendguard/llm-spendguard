@@ -25,7 +25,8 @@ def verify_chunked_child_preserves_host_inventory():
         with sqlite3.connect(host_database) as connection:
             connection.execute("CREATE TABLE existing_inventory (sentinel TEXT)")
             connection.execute("INSERT INTO existing_inventory VALUES (?)", (str(host_home),))
-        with patch.dict(os.environ, {"HOME": str(host_home), "SPENDGUARD_HOME": str(host_home)}):
+        with (patch.dict(os.environ, {"HOME": str(host_home), "SPENDGUARD_HOME": str(host_home)}),
+              patch.object(chunked_suite, "load_chunked_tiktoken_encodings")):
             returncode, stdout, stderr = chunked_suite._run_one(
                 str(CHUNKED_INVENTORY_CHILD), CHUNKED_INVENTORY_SCALE)
         assert returncode == 0, (returncode, stdout, stderr)
