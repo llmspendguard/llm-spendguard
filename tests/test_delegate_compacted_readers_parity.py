@@ -83,6 +83,21 @@ def verify_compacted_delegate_reader_parity():
         assert lane_orphan_provenance.read_lane_group_journal_store_ownership(owner, store) == lane_orphan_provenance.LANE_JOURNAL_NOT_OWNED
 
 
+def verify_compacted_torn_phase_evidence():
+    with TemporaryDirectory() as scratch:
+        directory = Path(scratch) / "execution"
+        directory.mkdir()
+        stdout = directory / "stdout.txt"
+        stdout.write_bytes(b'{}\n\xe2')
+        stdout.with_name(stdout.name + delegate_phase_evidence.DELEGATE_PHASE_SIDECAR_SUFFIX).write_text("{")
+        ensure_verified_delegate_record_archive(directory, delegate_record_archive_path(directory),
+                                                rename_without_replacement=reclaim_rename_without_replacement)
+        shutil.rmtree(directory)
+        result = delegate_phase_evidence.summarize_delegate_phase_evidence(stdout, "thread")
+        assert result["phase_sidecar_error"]["exception"] == "JSONDecodeError"
+        assert result["malformed_event_lines"] == 1
+
+
 def verify_compacted_lost_job_recovery_parity():
     with TemporaryDirectory() as scratch, patch.dict(os.environ, {"SPENDGUARD_EXECUTION_STORE": scratch}):
         root = Path(scratch)
@@ -113,4 +128,5 @@ def verify_compacted_lost_job_recovery_parity():
 if __name__ == "__main__":
     verify_compacted_delegate_reader_parity()
     verify_compacted_lost_job_recovery_parity()
+    verify_compacted_torn_phase_evidence()
     print("compacted delegate reader parity passed")
