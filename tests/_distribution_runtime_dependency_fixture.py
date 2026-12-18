@@ -79,6 +79,22 @@ def distribution_proof_copy_interpreter(consumer, environment, old, dependency_p
 
 DISTRIBUTION_FLEET_SECOND_DEPENDENCY = 'spendguard-pin-second-dependency'
 DISTRIBUTION_FLEET_SECOND_MODULE = 'spendguard_pin_second_dependency'
+DISTRIBUTION_SHARED_VENV_REPLACED_SITE_INDEX = 0
+DISTRIBUTION_FLEET_WHEEL_DIRECTORY = None
+DISTRIBUTION_FLEET_RELEASE_WHEELS = {}
+
+
+def distribution_fleet_copy_release_wheel(python, environment, release, wheelhouse, shared_venv_site):
+    """Build each release manifest once and give each case a private wheel copy."""
+    global DISTRIBUTION_FLEET_WHEEL_DIRECTORY
+    if DISTRIBUTION_FLEET_WHEEL_DIRECTORY is None:
+        DISTRIBUTION_FLEET_WHEEL_DIRECTORY = tempfile.TemporaryDirectory()
+    if shared_venv_site not in DISTRIBUTION_FLEET_RELEASE_WHEELS:
+        cached_directory = Path(tempfile.mkdtemp(dir=DISTRIBUTION_FLEET_WHEEL_DIRECTORY.name))
+        apply_fixture_command(python, '-m', 'pip', 'wheel', '--no-index', '--no-deps',
+                              '--no-build-isolation', '--wheel-dir', cached_directory, release, env=environment)
+        DISTRIBUTION_FLEET_RELEASE_WHEELS[shared_venv_site] = next(cached_directory.glob('llm_spendguard-*.whl'))
+    return Path(shutil.copy2(DISTRIBUTION_FLEET_RELEASE_WHEELS[shared_venv_site], wheelhouse))
 
 
 def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_site=False, shared_venv_site=False,
@@ -133,7 +149,7 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
                 distribution_proof_copy_interpreter(consumer, environment, old, dependency_projects, available,
                                                      include_old=not shared_venv_site)
                 python = consumer / 'bin' / 'python'
-            if shared_venv_site:
+            if shared_venv_site and index != DISTRIBUTION_SHARED_VENV_REPLACED_SITE_INDEX:
                 apply_fixture_command(python, '-m', 'pip', 'install', '--no-index', '--no-deps',
                                       '--no-build-isolation', '-e', release, env=environment)
             if shared_framework_site:
@@ -161,9 +177,8 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
             sites[0].symlink_to(sites[1], target_is_directory=True)
             (sites[1] / 'fixture_extra.pth').write_text(
                 f'import sys; sys.path.append({str(extra_site)!r}) if sys.prefix == {str(consumers[0][0])!r} else None\n')
-        apply_fixture_command(consumers[0][1], '-m', 'pip', 'wheel', '--no-index', '--no-deps',
-                              '--no-build-isolation', '--wheel-dir', wheelhouse, release, env=environment)
-        wheel = next(wheelhouse.glob('llm_spendguard-*.whl'))
+        wheel = distribution_fleet_copy_release_wheel(consumers[0][1], environment, release, wheelhouse,
+                                                      shared_venv_site)
         if broken_import:
             broken, broken_python = consumers[-1]
             broken_site = Path(apply_fixture_command(broken_python, '-c', 'import site; print(site.getsitepackages()[0])',
@@ -263,4 +278,3 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
         if alias_venv:
             return (*outcome, refresh.call_count)
         return (*outcome, restarts.call_args_list) if consumer_restarts else outcome
-
