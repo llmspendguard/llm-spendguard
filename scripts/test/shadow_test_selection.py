@@ -287,7 +287,7 @@ def shadow_record_both_modes():
                     env['PYTHONUSERBASE'] = userbase
                     python = gate.prepare_prepush_clean_interpreter(env)
                 else:
-                    python = gate.PREPUSH_NORMAL_PYTHON
+                    python = gate.prepare_prepush_armed_development_interpreter()
                 status = gate.run_prepush_suite_leg(mode, python, env)
                 progress = json.loads(progress_path.read_text())
                 failed = progress['failing_files']

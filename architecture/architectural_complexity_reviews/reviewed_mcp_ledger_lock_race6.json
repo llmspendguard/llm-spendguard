@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; record ledger writer lock race changes",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_writer.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 23.38449033139499
+      },
+      "new": {
+        "max_cc": 20,
+        "mi": 22.435760539504617
+      }
+    }
+  }
+}

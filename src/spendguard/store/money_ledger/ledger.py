@@ -540,6 +540,9 @@ class SpendLedger:
         self._total_memo = None                          # (freshness_token, decimal-str) for running_llm_total_dec — see below
         try:
             self._cols = self._ensure_schema()
+            if self._conn is not None:
+                # Refresh SQLite's per-connection schema cache after the writer's DDL.
+                self._conn.execute("SELECT name FROM sqlite_schema LIMIT 1").fetchone()
         except BaseException:
             if self._conn is not None:
                 self._conn.close()
@@ -593,9 +596,21 @@ class SpendLedger:
 
     @serialize_spend_ledger_mutation
     def _ensure_schema(self):
-        return config.ensure_ledger_schema(
-            self._conn,
-            lambda c: self._initialize_spend_schema())
+        def initialize_on_admitted_connection(connection):
+            facade = copy.copy(self)
+            for attribute, value in self.__dict__.items():
+                if getattr(value, "__self__", None) is self:
+                    setattr(facade, attribute, MethodType(value.__func__, facade))
+            facade._conn = connection
+            connection.create_aggregate("dec_sum", 1, _DecSum)
+            previous_row_factory = connection.row_factory
+            connection.row_factory = sqlite3.Row
+            try:
+                return facade._initialize_spend_schema()
+            finally:
+                connection.row_factory = previous_row_factory
+        return config.ensure_ledger_schema(self._conn, initialize_on_admitted_connection,
+                                           acquire_sqlite_writer=True)
 
     def _initialize_spend_schema(self):
         # SAVEPOINT also encloses DDL and preserves a caller's existing transaction.

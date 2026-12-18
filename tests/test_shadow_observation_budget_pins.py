@@ -37,6 +37,7 @@ def verify_gate_observation_budget():
             entered.touch()
             os.read(read_fd, 1)
         with (patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),
+              patch.object(gate, 'prepare_prepush_armed_development_interpreter', return_value=Path(sys.executable)),
               patch.object(gate, 'run_prepush_suite_leg', side_effect=leg),
               patch.object(shadow, 'shadow_observe_leg', side_effect=slow),
               patch.object(shadow, 'shadow_state_directory', return_value=root),
@@ -67,6 +68,7 @@ def verify_gate_observation_lock_timeout():
         with (root / shadow.SHADOW_LOG_NAME).open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             with (patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),
+                  patch.object(gate, 'prepare_prepush_armed_development_interpreter', return_value=Path(sys.executable)),
                   patch.object(gate, 'run_prepush_suite_leg', side_effect=leg),
                   patch.object(shadow, 'shadow_state_directory', return_value=root),
                   patch.dict(os.environ, {gate.PREPUSH_SHADOW_BUDGET_ENV: str(BUDGET)}, clear=False),
@@ -83,6 +85,7 @@ def verify_failed_first_leg_observed_after_verdict():
             Path(env['SPENDGUARD_TEST_SHADOW_RESULT']).write_text(json.dumps({'failing_files': [label]}))
             return int(label == shadow.SHADOW_MODES[0])
         with (patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),
+              patch.object(gate, 'prepare_prepush_armed_development_interpreter', return_value=Path(sys.executable)),
               patch.object(gate, 'run_prepush_suite_leg', side_effect=leg),
               patch.object(shadow, 'shadow_state_directory', return_value=root),
               redirect_stdout(io.StringIO())):
@@ -95,6 +98,7 @@ def verify_failed_first_leg_observed_after_verdict():
 @patch.dict(os.environ, {'SPENDGUARD_TEST_SHADOW_DISABLED': ''})
 def verify_observation_interrupt_preserves_verdict():
     with (patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),
+          patch.object(gate, 'prepare_prepush_armed_development_interpreter', return_value=Path(sys.executable)),
           patch.object(gate, 'run_prepush_suite_leg', side_effect=[0, 0]),
           patch.object(gate, 'prepush_bounded_observation', side_effect=KeyboardInterrupt),
           redirect_stdout(io.StringIO())):
