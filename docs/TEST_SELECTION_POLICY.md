@@ -21,6 +21,40 @@ the policy's named always-full set forces the full suite. The set covers CI,
 test infrastructure, dependency files, startup hooks, and capability registry
 and surface generators. An explicit force-full option also runs the full suite.
 
+The always-full paths and their reasons are:
+
+| Paths | Reason |
+| --- | --- |
+| `.github/*` | CI configuration changes the suite or its execution environment. |
+| `pyproject.toml`, `**/pyproject.toml`, `requirements*.txt`, `**/requirements*.txt`, `*.lock`, `**/*.lock`, `Pipfile`, `Pipfile.lock` | Packaging and dependency changes can affect every test. |
+| `tests/conftest*`, `tests/test_runner.py`, `tests/_gate_*` | Shared test setup and gate contracts affect suite execution globally. |
+| `scripts/test/chunked_suite.py`, `scripts/test/prepush_ci_parity_gate.py` | These run the suite and its pre-push legs. |
+| `scripts/test/shadow_test_selection.py`, `scripts/test/test_selection_plan.py`, `scripts/test/test_selection_policy.py`, `scripts/test/test_dependency_recording.py`, `scripts/test/test_dependency_map_reader.py`, `scripts/test/dependency_execution_coverage.ini` | These select tests or define and interpret dependency evidence. |
+| `*sitecustomize*`, `*usercustomize*`, `*startup*hook*`, `*gate_hook.pth`, `src/spendguard/platform/setup.py`, `src/spendguard/platform/runner.py` | Startup and gate installation can change every interpreter's behavior. |
+| `src/spendguard/interface/capability*`, `src/spendguard/capability*`, `scripts/test/regenerate_capability_reference.py` | The capability registry and its projections and generator define cross-surface contracts. |
+
+Ordinary shared helpers, including `tests/_*.py` outside the named gate set,
+are selected through their recorded dependencies. An unobserved helper still
+forces FULL; absence from the map is not evidence of independence.
+The former always-full test included `scripts/catalog/build_catalog_db.py` in
+its global-path tuple. That assertion encoded the old broad `scripts/catalog/*`
+rule; the test now verifies selection through recorded dependencies instead.
+
+Aggregation reads each process START and EXIT record and unions evidence by
+test. It reads and parses each distinct source only once per aggregation;
+the source-scope cache is discarded when aggregation finishes. Missing exit
+records use precomputed per-PID counts instead of rescanning all STARTs.
+
+A synthetic full-inventory run on 2026-12-17 merged 1,342 process records
+with 100 source references each in 2.716 seconds. It read and parsed 100
+distinct sources, with operation counts asserted rather than a wall-clock
+limit. In a separate 2.954-second profiled run, globbing accounted for 0.873
+seconds and sorting for 0.924 seconds cumulative; process-record and source
+reads accounted for 0.296 seconds cumulative. This is a synthetic benchmark,
+not the timing of the real full-suite recording. The 2026-12-15 15:06 owner
+direction requires the time and space efficiencies to fit their bounds; the
+13:02 direction is to ship working behavior and simplify iteratively.
+
 CI sizes shards from selected tests and their timing evidence. Full main,
 nightly and manually dispatched runs retain full-suite evidence. Release
 requires successful full CI for the exact tagged commit. Pre-push computes one
@@ -30,6 +64,38 @@ the job summary. A fallback must print its cause.
 
 The selection contract is exercised by `tests/test_selection_policy.py`;
 workflow and runner integration require their own end-to-end proofs.
+
+## Partial recording after aggregation change (2026-12-17)
+
+A run at `fa9d9c76` aborted after 442 tests because its runner found the
+stable tiktoken cache missing. Aggregating the 1,657 process START records
+for those tests, including record reads and per-test merges, took 12.247
+seconds and cached 905 source files. It emitted an incomplete map, not a
+full-suite selection proof. Final static scanning and map serialization are
+outside this measured merge time.
+
+## Replay against the common ancestor (2026-12-17)
+
+The squash commits have intervening main-line changes. The #566 patch applies
+to `fa9d9c76`, but the #570, #573 and #574 patches do not apply cleanly there.
+The cumulative diff to each actual commit is therefore the safe comparison
+against that single ancestor map; it is not an isolated replay of each PR.
+The recording completed the inventory, but nine test files failed. Its
+3,301 process START records for 1,337 tests took 31.217 seconds to read and
+merge, caching 1,849 source files. Final static scanning and serialization
+are outside that timing. In a separate remeasurement on the same tree and
+map, the static scan took 2.975 seconds and serialization took 3.441 seconds;
+these are separate runs, not an end-to-end timing. This does not establish a
+clean full-suite map.
+The replay uses that map as a conservative input. The three always-FULL
+results below are determined before map validation.
+
+| PR (squash) | Cumulative selection | Changed executable tests included | Mutation proof |
+| --- | --- | --- | --- |
+| #566 (`cf8f773f`) | FULL (1,337): core test missing from current inventory | 5 of 5 | `test_ledger_time_binding_structure.py` caught the reverted ledger hunk; full run interrupted |
+| #570 (`e9ad279b`) | FULL (1,337): `scripts/test/prepush_ci_parity_gate.py` | 4 of 4 | Unproven: full run had seven failures; the ledger test also failed pristine, and the targeted bounds test passed on both |
+| #573 (`06eb24fd`) | FULL (1,338): `scripts/test/prepush_ci_parity_gate.py` | 3 of 3 | `test_distribution_probe_readonly.py` caught the reverted timeout hunk; full run interrupted |
+| #574 (`40d68c08`) | FULL (1,340): `.github/workflows/ci.yml` | 5 of 5 | Caught: `test_lane_failure_categorical_table.py` failed in the full mutated run and passed pristine; four other files failed in the mutated run |
 
 ## Evidence (incomplete local replay, 2026-12-17)
 
@@ -50,9 +116,9 @@ path. Full selection includes every changed executable test in those rows.
 | --- | --- | --- |
 | `58d6628a` | FULL: map unavailable (1,337) | Not run; only source hunk is in prohibited `_version.py` |
 | `c94f06c0` | FULL: `scripts/test/prepush_ci_parity_gate.py` (1,337) | Not run |
-| `e9ad279b` | FULL: same cumulative infrastructure path (1,337) | Not run |
-| `c6127f94` | FULL: same cumulative infrastructure path (1,337) | Not run |
-| `06eb24fd` | FULL: same cumulative infrastructure path (1,338) | Not run |
+| `e9ad279b` | FULL: `scripts/test/prepush_ci_parity_gate.py` (1,337) | Not run |
+| `c6127f94` | FULL: `scripts/test/prepush_ci_parity_gate.py` (1,337) | Not run |
+| `06eb24fd` | FULL: `scripts/test/prepush_ci_parity_gate.py` (1,338) | Not run |
 
 No mutation comparison or outside-selection failure check was completed; no
 conclusion about selection misses follows from this replay.

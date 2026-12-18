@@ -20,11 +20,15 @@ CORE_TEST_REASONS = {
 SELECTION_ALWAYS_FULL_PATTERNS = (
     '.github/*', 'pyproject.toml', '**/pyproject.toml', 'requirements*.txt',
     '**/requirements*.txt', '*.lock', '**/*.lock', 'Pipfile', 'Pipfile.lock',
-    'tests/conftest*', 'tests/test_runner.py', 'tests/_gate_*', 'scripts/test/*',
+    'tests/conftest*', 'tests/test_runner.py', 'tests/_gate_*',
+    'scripts/test/chunked_suite.py', 'scripts/test/prepush_ci_parity_gate.py',
+    'scripts/test/shadow_test_selection.py', 'scripts/test/test_selection_plan.py',
+    'scripts/test/test_selection_policy.py', 'scripts/test/test_dependency_recording.py',
+    'scripts/test/test_dependency_map_reader.py', 'scripts/test/dependency_execution_coverage.ini',
+    'scripts/test/regenerate_capability_reference.py',
     '*sitecustomize*', '*usercustomize*', '*startup*hook*', '*gate_hook.pth',
     'src/spendguard/platform/setup.py', 'src/spendguard/platform/runner.py',
-    '*test*dependency*map*', 'src/spendguard/interface/capability*',
-    'src/spendguard/capability*', 'scripts/catalog/*',
+    'src/spendguard/interface/capability*', 'src/spendguard/capability*',
 )
 
 

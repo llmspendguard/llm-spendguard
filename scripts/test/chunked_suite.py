@@ -669,7 +669,10 @@ def chunked_dependency_recording_scope(run_suite):
                 return run_suite(argv)
             finally:
                 try:
-                    records = {key: merge_dependency_process_records(path, DEPENDENCY_RUN_STATE["roots"].get(key))
+                    source_scope_cache = {}
+                    records = {key: merge_dependency_process_records(
+                                   path, DEPENDENCY_RUN_STATE["roots"].get(key),
+                                   source_scope_cache=source_scope_cache)
                                for key, path in sorted(DEPENDENCY_RUN_STATE["tests"].items())}
                     dynamic_calls, scan_failures = dependency_dynamic_code_scope(os.path.join(REPO, "src"))
                     _chunked_atomic_json(os.path.abspath(output), {

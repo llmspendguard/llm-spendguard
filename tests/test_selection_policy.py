@@ -57,13 +57,24 @@ def check_always_full_policy_paths():
              'src/spendguard/interface/capability_surface_generation.py',
              'src/spendguard/interface/capability_cli_help_generation.py',
              'src/spendguard/interface/capability_catalog_regeneration.py',
-             'scripts/catalog/build_catalog_db.py')
+             'scripts/test/regenerate_capability_reference.py',
+             'scripts/test/dependency_execution_coverage.ini')
     for path in paths:
         result = choose_test_selection(evidence, SUITE, {path: 'M'}, BASE, base_suite=SUITE)
         assert result['full'] and path in result['reason'], (path, result)
 
 
+def check_recorded_test_helpers_are_selected_by_dependency():
+    evidence = selection_fixture()
+    for path in ('tests/_xp_rate_worker.py', 'scripts/test/flake_rate_under_cpu_load.py',
+                 'scripts/catalog/build_catalog_db.py'):
+        evidence['tests'][MAPPED]['paths'] = [path]
+        result = choose_test_selection(evidence, SUITE, {path: 'M'}, BASE, base_suite=SUITE)
+        assert not result['full'] and MAPPED in result['tests'] and UNRELATED not in result['tests'], result
+
+
 if __name__ == '__main__':
     check_selection_policy_contract()
     check_always_full_policy_paths()
+    check_recorded_test_helpers_are_selected_by_dependency()
     print('selection policy: PASS')
