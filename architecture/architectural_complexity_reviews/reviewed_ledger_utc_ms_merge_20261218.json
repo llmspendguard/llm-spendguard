@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; reconcile independently reviewed call corpus complexity facts after merge",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/call_corpus/callio.py": {
+      "old": {
+        "max_cc": 42,
+        "mi": 6.797201367704396
+      },
+      "new": {
+        "max_cc": 44,
+        "mi": 2.7950161261360376
+      }
+    }
+  }
+}
