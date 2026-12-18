@@ -50,6 +50,7 @@ MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
 MAINTENANCE_MIGRATION_BUDGET_SECONDS = 20.0
 RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT = 300.0
 QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT = 20.0
+RECEIPT_MAINTENANCE_SHARE = 0.25
 MAINTENANCE_LOCK_RETRY_SECONDS = 0.05
 QUEUE_ARCHIVE_INDEX_PREFIX = "queue_archive_index_"
 QUEUE_ARCHIVE_FILENAME = "lane_queue_archive.jsonl"
@@ -2518,7 +2519,7 @@ def run_queue_background_maintenance(*, deadline_at=None):
                                 ("closed_day_rollup_backfill", lambda: maintain_closed_day_rollups(
                                     config.db_path(), deadline_at=deadline_at)),
                                 ("receipt_render_snapshot", lambda: refresh_receipt_render_snapshot(
-                                    deadline_s=max(0.0, deadline_at - time.monotonic()))),
+                                    deadline_s=max(0.0, deadline_at - time.monotonic()) * RECEIPT_MAINTENANCE_SHARE)),
                                 ("home_reclaim", lambda: run_scheduled_home_reclaim(deadline_at=deadline_at)),
                                 ("full_snapshot_retention", lambda: retain_verified_full_snapshots(deadline_at=deadline_at)),
                                 ("delegate_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
