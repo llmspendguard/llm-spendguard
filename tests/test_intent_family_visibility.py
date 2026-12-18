@@ -9,7 +9,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home("sg-intent-family-visibility-")
 
-from spendguard import calls
+from spendguard import budget, calls
 from spendguard.manage.admission import intent_family_visibility as visibility
 from spendguard.store.call_corpus import call_corpus_accessors
 from spendguard.store.configuration import config_store
@@ -88,6 +88,10 @@ NOHOOK_ENV = dict(os.environ, PYTHONPATH=str(NOHOOK_PATH), PYTHONNOUSERSITE="1",
                   SG_NOHOOK_MARKER=str(NOHOOK_MARKER), GATE_DISABLE="1")
 STATE_CASES = ((0, "OK"), (WARN, "NEAR"), (CAP, "EXHAUSTED"))
 from spendguard.analyze.spend_reporting import refresh_receipt_render_snapshot
+from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+
+budget.record_charge(FAMILY, FAMILY, FAMILY, CAP)
+complete_receipt_fixture_rollup()
 for amount, expected in STATE_CASES:
     config_store.CONFIG_JSON.write_text(json.dumps({"caps": {"intent_caps": {FAMILY: CAP},
         "intent_cap_window_s": WINDOW, "intent_cap_warn_fraction": WARN}}))

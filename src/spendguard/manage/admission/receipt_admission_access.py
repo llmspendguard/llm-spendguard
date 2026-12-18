@@ -29,3 +29,16 @@ def receipt_snapshot_est_records(month_start, month_end):
 def receipt_snapshot_intent_days():
     from . import budget
     return budget._ledger().receipt_activity_groups()[1]
+
+
+def receipt_snapshot_closed_days_ready():
+    """Check coverage on a bounded reader before any receipt projections run."""
+    from pathlib import Path
+    from . import budget
+    from spendguard.store import configuration
+    from spendguard.store.money_ledger import receipt_closed_days_ready
+
+    if not Path(configuration.db_path()).exists():
+        return True
+    with budget.budget_projection_reader() as ledger:
+        return receipt_closed_days_ready(ledger)

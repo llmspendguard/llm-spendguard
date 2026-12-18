@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; resume reclaim tree removal at shared deadline",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_handle_walk.py": {
+      "old": {
+        "max_cc": 10,
+        "mi": 41.67994114959707
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 39.372577996951875
+      }
+    }
+  }
+}

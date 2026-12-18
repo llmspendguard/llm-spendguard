@@ -53,6 +53,8 @@ def positive_provider_reconciliation():
     assert split["over_attribution"] == 0
     rendered = receipt.render_tally(data)
     assert "gate-recorded $4.00 + reconciled from provider $6.00 - over-attribution $0.00 = $10.00" in rendered
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+    complete_receipt_fixture_rollup()
     refresh_receipt_render_snapshot()
     assert "reconciled from provider" in receipt.render_tree(project=PROVENANCE_PROJECT)
     assert "reconciled from provider" in receipt.render_line(data)

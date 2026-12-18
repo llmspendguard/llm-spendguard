@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; prevent receipt fallback when rollup becomes dirty",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py": {
+      "old": {
+        "max_cc": 16,
+        "mi": 39.39300821088296
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 38.78234053635058
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_receipt_est_rollup.py": {
+      "old": {
+        "max_cc": 24,
+        "mi": 27.944550215798703
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 25.30757792039916
+      }
+    }
+  }
+}

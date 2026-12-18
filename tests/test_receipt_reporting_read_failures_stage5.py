@@ -46,6 +46,11 @@ def test_failed_learned_tip_is_visible_and_empty_is_unchanged():
 
 def test_receipt_scope_lookup_failure_is_visible():
     from spendguard.analyze.spend_reporting import receipt_cli, refresh_receipt_render_snapshot
+    from spendguard.store.money_ledger.ledger import SpendLedger
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+
+    SpendLedger()
+    complete_receipt_fixture_rollup()
 
     for target in ('spendguard.egress.saas_accessors.resolve_saas_connection',
                    'spendguard.manage.admission.admission_accessors.resolve__project'):

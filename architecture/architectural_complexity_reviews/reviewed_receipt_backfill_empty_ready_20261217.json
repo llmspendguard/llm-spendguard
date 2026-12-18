@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; indexed receipt backfill readiness",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 30,
+        "mi": 7.899982648421464
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 7.6659313259372945
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_push_rollup.py": {
+      "old": {
+        "max_cc": 16,
+        "mi": 29.81218133714542
+      },
+      "new": {
+        "max_cc": 13,
+        "mi": 29.021086438948366
+      }
+    }
+  }
+}

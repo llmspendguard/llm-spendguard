@@ -17,6 +17,8 @@ RECEIPT_ADEQUATE_BUDGET_SECONDS = 60.0
 RECEIPT_ACTIVE_QUERY_BUDGET_SECONDS = 0.25
 RECEIPT_PREVIOUS_BYTES = b'{"render_snapshot":{"as_of":"previous"}}\n'
 RECEIPT_INTERRUPTIBLE_LEDGER_NAME = "interruptible-query.db"
+RECEIPT_TIMING_PROJECTS = ("timing-project-alpha", "timing-project-beta")
+RECEIPT_TIMING_DELAY_SECONDS = 0.01
 
 
 def test_receipt_refresh_deadline_preserves_previous_snapshot():
@@ -25,7 +27,8 @@ def test_receipt_refresh_deadline_preserves_previous_snapshot():
     path.write_bytes(RECEIPT_PREVIOUS_BYTES)
     result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
         deadline_s=RECEIPT_EXPIRED_BUDGET_SECONDS)
-    assert result == {"status": "deferred"}
+    assert result["status"] == "deferred"
+    assert isinstance(result["cell_seconds"], dict)
     assert path.read_bytes() == RECEIPT_PREVIOUS_BYTES
 
 
@@ -37,8 +40,32 @@ def test_receipt_refresh_interrupted_read_preserves_previous_snapshot():
                       side_effect=LedgerQueryDeadline(RECEIPT_ADEQUATE_BUDGET_SECONDS)):
         result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
             deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)
-    assert result == {"status": "deferred"}
+    assert result["status"] == "deferred"
+    assert isinstance(result["cell_seconds"], dict)
     assert path.read_bytes() == RECEIPT_PREVIOUS_BYTES
+
+
+def test_receipt_refresh_reports_interrupted_cell_timing():
+    def interrupt_slow_cell():
+        time.sleep(RECEIPT_TIMING_DELAY_SECONDS)
+        raise LedgerQueryDeadline(RECEIPT_ADEQUATE_BUDGET_SECONDS)
+
+    with patch.object(receipt_snapshot_materializer, "_est_cells", side_effect=interrupt_slow_cell):
+        result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
+            deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)
+    assert result["status"] == "deferred"
+    assert result["cell_seconds"]["est_cells"] >= RECEIPT_TIMING_DELAY_SECONDS
+    assert result["cell_seconds"]["project"] >= 0
+
+
+def test_receipt_refresh_reports_each_project_cell_timing():
+    from spendguard.manage import admission
+
+    with patch.object(admission, "receipt_snapshot_projects", return_value=list(RECEIPT_TIMING_PROJECTS)):
+        result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
+            deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)
+    for project in RECEIPT_TIMING_PROJECTS:
+        assert result["cell_seconds"][f"project_tallies.{project}"] >= 0
 
 
 def test_receipt_refresh_interrupts_active_ledger_query():
@@ -62,7 +89,8 @@ def test_receipt_refresh_interrupts_active_ledger_query():
         result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
             deadline_s=RECEIPT_ACTIVE_QUERY_BUDGET_SECONDS)
     assert started
-    assert result == {"status": "deferred"}
+    assert result["status"] == "deferred"
+    assert isinstance(result["cell_seconds"], dict)
     assert path.read_bytes() == RECEIPT_PREVIOUS_BYTES
 
 
@@ -102,6 +130,27 @@ def test_receipt_maintenance_obeys_interval_and_passes_remaining_budget():
     assert calls == []
 
 
+
+def test_receipt_maintenance_retries_recent_deferral():
+    from spendguard.manage.token_operations import lane_queue
+    from spendguard.analyze import spend_reporting
+
+    calls = []
+    def run_receipt(name, operation):
+        if name == "receipt_render_snapshot":
+            return operation()
+    recent = {"latest": {"receipt_render_snapshot": {
+        "timestamp": lane_queue._iso(lane_queue._utcnow()),
+        "result": {"status": "deferred", "reason": "rollup_backfill_incomplete"}}}}
+    with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+         patch.object(lane_queue, "_release_drain_lock"), \
+         patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_receipt), \
+         patch.object(lane_queue, "read_background_maintenance_status", return_value=recent), \
+         patch.object(spend_reporting, "refresh_receipt_render_snapshot", side_effect=lambda **kw: calls.append(kw)):
+        lane_queue.run_queue_background_maintenance(deadline_at=time.monotonic() + RECEIPT_ADEQUATE_BUDGET_SECONDS)
+    assert len(calls) == 1
+
+
 def test_receipt_maintenance_records_deadline_deferral():
     from spendguard.manage.token_operations import lane_queue
 
@@ -114,7 +163,8 @@ def test_receipt_maintenance_records_deadline_deferral():
          patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_receipt_only):
         lane_queue.run_queue_background_maintenance(deadline_at=time.monotonic() - RECEIPT_ADEQUATE_BUDGET_SECONDS)
     outcome = lane_queue.read_background_maintenance_status()["latest"]["receipt_render_snapshot"]
-    assert outcome["result"] == {"status": "deferred"}
+    assert outcome["result"]["status"] == "deferred"
+    assert isinstance(outcome["result"]["cell_seconds"], dict)
     assert outcome["error"] is None
 
 
@@ -146,10 +196,16 @@ def test_receipt_publication_stages_and_syncs_before_replacement():
 
 
 if __name__ == "__main__":
-    test_receipt_refresh_deadline_preserves_previous_snapshot()
-    test_receipt_refresh_interrupted_read_preserves_previous_snapshot()
-    test_receipt_refresh_interrupts_active_ledger_query()
-    test_receipt_refresh_adequate_budget_publishes_complete_snapshot()
-    test_receipt_maintenance_obeys_interval_and_passes_remaining_budget()
-    test_receipt_maintenance_records_deadline_deferral()
-    test_receipt_publication_stages_and_syncs_before_replacement()
+    from spendguard.manage import admission
+
+    with patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True):
+        test_receipt_refresh_deadline_preserves_previous_snapshot()
+        test_receipt_refresh_interrupted_read_preserves_previous_snapshot()
+        test_receipt_refresh_reports_interrupted_cell_timing()
+        test_receipt_refresh_reports_each_project_cell_timing()
+        test_receipt_refresh_interrupts_active_ledger_query()
+        test_receipt_refresh_adequate_budget_publishes_complete_snapshot()
+        test_receipt_maintenance_obeys_interval_and_passes_remaining_budget()
+        test_receipt_maintenance_retries_recent_deferral()
+        test_receipt_maintenance_records_deadline_deferral()
+        test_receipt_publication_stages_and_syncs_before_replacement()
