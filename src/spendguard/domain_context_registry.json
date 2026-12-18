@@ -190,8 +190,11 @@
         "enqueue_ledger_write",
         "maintain_closed_day_rollups",
         "read_closed_day_change_counter",
+        "read_receipt_settlement_rollup",
         "receipt_closed_days_ready",
         "receipt_ledger_scope_matches",
+        "receipt_rollups_are_required",
+      "reporting_rollup_open_day",
         "require_ready_receipt_rollups",
         "run_ledger_write"
       ]

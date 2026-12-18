@@ -38,8 +38,9 @@ def refresh_receipt_render_snapshot(*, deadline_s=None, maintenance_interval_s=N
     except (sqlite3.DatabaseError, LedgerReadSchemaError):
         return {"status": "deferred", "reason": "rollup_generation_unavailable", "cell_seconds": cell_seconds,
                 **progress}
-    except ReceiptRollupNotReady:
-        return {"status": "deferred", "reason": "rollup_backfill_incomplete", "cell_seconds": cell_seconds, **progress}
+    except ReceiptRollupNotReady as error:
+        return {"status": "deferred", "reason": "rollup_backfill_incomplete", "detail": str(error),
+                "cell_seconds": cell_seconds, **progress}
     except (LedgerQueryDeadline, LedgerReadTimeout):
         return {"status": "deferred", "cell_seconds": cell_seconds, **progress}
 

@@ -59,8 +59,10 @@ def test_receipt_refresh_reports_interrupted_cell_timing():
 
 
 def test_receipt_refresh_reports_each_project_cell_timing():
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
     from spendguard.manage import admission
 
+    complete_receipt_fixture_rollup()
     with patch.object(admission, "receipt_snapshot_projects", return_value=list(RECEIPT_TIMING_PROJECTS)):
         result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
             deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)

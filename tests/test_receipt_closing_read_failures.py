@@ -23,9 +23,9 @@ def test_api_exclusion_on_total_and_line():
 
 def test_intent_render_uses_snapshot_without_lane_refresh():
     from spendguard.analyze.spend_reporting import refresh_receipt_render_snapshot
-    from spendguard.store.money_ledger.ledger import SpendLedger
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
 
-    SpendLedger()
+    complete_receipt_fixture_rollup()
     refresh_receipt_render_snapshot()
     for arguments in (['--by-intent'], ['--by-intent', '--json']):
         output = io.StringIO()

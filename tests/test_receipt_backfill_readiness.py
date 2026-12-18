@@ -10,6 +10,7 @@ from unittest.mock import patch  # noqa: E402
 from spendguard import budget  # noqa: E402
 from spendguard.analyze.spend_reporting import receipt_snapshot_materializer, receipt_tally  # noqa: E402
 from spendguard.store.money_ledger import ledger_daily_rollup  # noqa: E402
+from spendguard.store.money_ledger import ReceiptRollupNotReady  # noqa: E402
 
 READINESS_FIXTURE_CLOSED_DAY_OFFSET = 1
 READINESS_FIXTURE_BUDGET_SECONDS = 60.0
@@ -35,5 +36,18 @@ def test_receipt_refresh_defers_without_scanning_unbuilt_closed_days():
     assert path.read_bytes() == READINESS_FIXTURE_PRIOR_SNAPSHOT
 
 
+def test_receipt_refresh_names_project_day_when_tally_defers():
+    closed_day = (datetime.datetime.now(datetime.timezone.utc).date()
+                  - datetime.timedelta(days=READINESS_FIXTURE_CLOSED_DAY_OFFSET)).isoformat()
+    failure = ReceiptRollupNotReady(f"project spend rollup awaiting closed day {closed_day}")
+    with patch.object(receipt_snapshot_materializer, "_materialize_receipt_snapshot", side_effect=failure):
+        result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
+            deadline_s=READINESS_FIXTURE_BUDGET_SECONDS)
+    assert result["status"] == "deferred"
+    assert result["reason"] == "rollup_backfill_incomplete"
+    assert closed_day in result["detail"]
+
+
 if __name__ == "__main__":
     test_receipt_refresh_defers_without_scanning_unbuilt_closed_days()
+    test_receipt_refresh_names_project_day_when_tally_defers()
