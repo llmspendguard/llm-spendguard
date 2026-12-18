@@ -128,19 +128,28 @@ def reserve(key, limits, est_tokens=0, deadline_s=30.0, clock=time.time, sleep=t
     injectable for tests."""
     if _xp_rate_off() or not limits:
         return 0.0
-    from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError, ledger_sqlite_error_is_transient
+    from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline, LedgerReadError, ledger_sqlite_error_is_transient
     from spendguard.store.spend_search.ledger_read_accessors import resolve_effective_ledger_admission_deadline as effective_ledger_admission_deadline
+    local_expiry = time.monotonic() + float(deadline_s)
     try:
-        reservation_expiry = effective_ledger_admission_deadline(time.monotonic() + float(deadline_s))
+        reservation_expiry = effective_ledger_admission_deadline(local_expiry)
     except LedgerReadError as error:
         raise_rate_window_ledger_failure(key, error)
     t0 = elapsed_clock()
+    store_was_busy = False
+
+    def raise_rate_reservation_failure(error):
+        if (store_was_busy and isinstance(error, LedgerQueryDeadline)
+                and reservation_expiry == local_expiry and time.monotonic() >= local_expiry):
+            raise RateDeadline("'%s' shared rate window saturated — deadline %.0fs exhausted"
+                               % (key, float(deadline_s))) from error
+        raise_rate_window_ledger_failure(key, error)
 
     def remaining_rate_window_budget():
         try:
             effective_ledger_admission_deadline(reservation_expiry)
         except LedgerReadError as error:
-            raise_rate_window_ledger_failure(key, error)
+            raise_rate_reservation_failure(error)
         return min(float(deadline_s) - (elapsed_clock() - t0), reservation_expiry - time.monotonic())
 
     while True:
@@ -154,9 +163,10 @@ def reserve(key, limits, est_tokens=0, deadline_s=30.0, clock=time.time, sleep=t
                 ok, wait = run_ledger_write(
                     lambda: _commit_rate_window_reservation(key, limits, est_tokens, clock), deadline_at=reservation_expiry)
         except LedgerReadError as error:
-            raise_rate_window_ledger_failure(key, error)
+            raise_rate_reservation_failure(error)
         except sqlite3.Error as error:
             if isinstance(error, sqlite3.OperationalError) and ledger_sqlite_error_is_transient(error):
+                store_was_busy = True
                 sleep(min(_MIN_WAIT_S, max(0.0, remaining_rate_window_budget())))
                 continue
             raise RateWindowStoreFailure(f"xp_rate_window.reserve: '{key}' shared rate store failed "
