@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -19,6 +20,7 @@ from spendguard import budget, config, delegate_router, ledger_read
 from spendguard.ledger import SpendLedger, SPEND_EVENT_NANO_COLUMNS
 from spendguard.money_scale import usd_to_nano_usd
 from spendguard.store.configuration import ledger_connection
+from spendguard.store.money_ledger import ledger_daily_rollup, ledger_writer
 
 READ_REFUSAL_COMMITTED_USD = "1.125000001"
 READ_REFUSAL_PENDING_USD = "9.0"
@@ -53,6 +55,22 @@ class LedgerReadNeverSpuriousRefuseGuards(unittest.TestCase):
     def setUp(self):
         self.home_owner = tempfile.TemporaryDirectory(dir=config.HOME)
         self.addCleanup(self.home_owner.cleanup)
+        self.audit_threads = []
+        original_threading = ledger_daily_rollup.threading
+
+        class AuditThreadTracker:
+            def __getattr__(tracker, name):
+                return getattr(original_threading, name)
+
+            def Thread(tracker, *args, **kwargs):
+                thread = original_threading.Thread(*args, **kwargs)
+                self.audit_threads.append(thread)
+                return thread
+
+        audit_tracker_patch = patch.object(ledger_daily_rollup, "threading", AuditThreadTracker())
+        audit_tracker_patch.start()
+        self.addCleanup(audit_tracker_patch.stop)
+        self.addCleanup(self.join_snapshot_background_workers)
         self.path = pathlib.Path(self.home_owner.name) / pathlib.Path(__file__).stem
         self.path_patch = patch.object(config, "db_path", return_value=self.path)
         self.path_patch.start()
@@ -76,6 +94,16 @@ class LedgerReadNeverSpuriousRefuseGuards(unittest.TestCase):
         self.ledger.record_event({"kind": "est_chat", "usd": READ_REFUSAL_EST_VALUE_USD,
                                   "source": ledger_read.DELEGATE_PLAN_SOURCE,
                                   "conv_id": __name__, "occurred_at": self.today, "day": self.today})
+
+    def join_snapshot_background_workers(self):
+        # Audits can create writer owners, so join them before shutting writers down.
+        for thread in self.audit_threads:
+            thread.join()
+        with ledger_writer._ledger_writer_registry_lock:
+            owners = tuple(ledger_writer._ledger_writer_registry.values())
+        ledger_writer.close_ledger_writers()
+        for owner in owners:
+            owner.thread.join()
 
     def read_dispatch_admission_estimate(self):
         classification = {"provider": READ_REFUSAL_LANE, "kind": "oneshot", "self_contained": True}
@@ -241,6 +269,44 @@ class LedgerReadNeverSpuriousRefuseGuards(unittest.TestCase):
         with patch.object(SpendLedger, "_cat_dec", run_over_budget_query):
             with self.assertRaises(ledger_read.LedgerQueryDeadline):
                 self.ledger.spent_dec(deadline_s=READ_REFUSAL_NEGATIVE_BUDGET_S)
+
+
+class LedgerSnapshotFixtureLifetimeGuards(unittest.TestCase):
+    def test_snapshot_fixture_joins_audit_before_removing_home(self):
+        fixture = LedgerReadNeverSpuriousRefuseGuards(
+            "test_writer_absent_independent_read_snapshot_control")
+        fixture.setUp()
+        release = threading.Event()
+        finished = threading.Event()
+        worker = ledger_daily_rollup.threading.Thread(
+            target=lambda: (release.wait(), finished.set()))
+        original_join = worker.join
+
+        def release_audit_on_join(*args, **kwargs):
+            release.set()
+            return original_join(*args, **kwargs)
+
+        worker.join = release_audit_on_join
+        worker.start()
+        try:
+            fixture.doCleanups()
+            self.assertTrue(finished.is_set(), "fixture removed its home before audit finished")
+        finally:
+            release.set()
+            original_join()
+
+    def test_snapshot_fixture_joins_ledger_writer_before_removing_home(self):
+        fixture = LedgerReadNeverSpuriousRefuseGuards(
+            "test_writer_absent_independent_read_snapshot_control")
+        fixture.setUp()
+        owner = None
+        try:
+            ledger_writer.run_ledger_write(lambda: None, fixture.path)
+            with ledger_writer._ledger_writer_registry_lock:
+                owner = ledger_writer._ledger_writer_registry[os.path.realpath(fixture.path)]
+        finally:
+            fixture.doCleanups()
+        self.assertFalse(owner.thread.is_alive(), "fixture left its ledger writer running")
 
 
 if __name__ == "__main__":
