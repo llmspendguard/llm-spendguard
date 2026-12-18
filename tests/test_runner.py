@@ -7,6 +7,7 @@ and guarantees none touch the real ~/.spendguard. `pytest` from the repo root ru
 import os
 import sys
 import glob
+import json
 import time
 import atexit
 import tempfile
@@ -15,6 +16,7 @@ import subprocess
 import math
 import pathlib
 import shutil
+from datetime import datetime, timezone
 
 import conftest
 
@@ -57,6 +59,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
 from scripts.test.chunked_suite import (  # noqa: E402
+    CHUNKED_NODEID_TEMPLATE,
     GATE_SHORT_TMPDIR_BASE,
     RUNNER_COMPRESSED_READ_AUDIT_NAME,
     _child_env,
@@ -74,6 +77,15 @@ SCRIPTS = sorted(
     if os.path.basename(f) != "test_runner.py"
 )
 
+RUNNER_SELECTION_ENV = "SPENDGUARD_TEST_SELECTION_FILE"
+if os.environ.get(RUNNER_SELECTION_ENV):
+    selection = json.loads(pathlib.Path(os.environ[RUNNER_SELECTION_ENV]).read_text())
+    selected_paths = set(selection["tests"])
+    available_paths = {os.path.relpath(path, REPO) for path in SCRIPTS}
+    if not selected_paths <= available_paths or not selected_paths:
+        raise RuntimeError("selection contains missing tests or is empty")
+    SCRIPTS = [path for path in SCRIPTS if os.path.relpath(path, REPO) in selected_paths]
+
 # Optional coverage: SPENDGUARD_COVERAGE=1 measures each subprocess-isolated script. After pytest:
 # coverage combine && coverage report. We use coverage's startup hook (below) rather than `coverage run` so
 # code imported DURING interpreter startup is counted too.
@@ -82,6 +94,33 @@ COVERAGE = os.environ.get("SPENDGUARD_COVERAGE") == COVERAGE_ENABLED
 COVERAGE_HOOK_ENV = "SPENDGUARD_COVERAGE_HOOK"
 RCFILE = os.path.join(REPO, ".coveragerc")
 RUNNER_COVERAGE_STARTUP_PTH_FILENAME = "_spendguard_cov_subprocess.pth"
+RUNNER_DURATION_DIRECTORY_ENV = "SPENDGUARD_GATE_DURATION_DIRECTORY"
+RUNNER_DURATION_RECORD_SUFFIX = ".json"
+
+
+def write_runner_duration_record(script, seconds):
+    """Publish one independent observation per test, safe across xdist workers."""
+    directory = os.environ.get(RUNNER_DURATION_DIRECTORY_ENV)
+    if not directory:
+        return
+    target_directory = pathlib.Path(directory)
+    target_directory.mkdir(parents=True, exist_ok=True)
+    name = os.path.basename(script)
+    record = {"nodeid": CHUNKED_NODEID_TEMPLATE.format(name), "seconds": seconds,
+              "observed_at": datetime.now(timezone.utc).isoformat()}
+    with tempfile.NamedTemporaryFile(mode="w", dir=target_directory, delete=False) as stream:
+        temporary_path = stream.name
+        try:
+            json.dump(record, stream)
+            stream.write("\n")
+        except BaseException:
+            os.unlink(temporary_path)
+            raise
+    try:
+        os.replace(temporary_path, target_directory / (name + RUNNER_DURATION_RECORD_SUFFIX))
+    finally:
+        if os.path.exists(temporary_path):
+            os.unlink(temporary_path)
 
 
 def _enable_startup_coverage():
@@ -136,6 +175,7 @@ def test_script(script, runner_budget_scale):
                                timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale, cwd=REPO,
                                pass_fds=slot_fds)
             took = time.monotonic() - t0
+            write_runner_duration_record(script, took)
         compressed_read_violations = audit_path.read_text() if audit_path.exists() else ""
     finally:
         try:

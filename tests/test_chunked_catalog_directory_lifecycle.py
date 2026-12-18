@@ -25,9 +25,12 @@ def verify_chunked_catalog_directory_lifecycle():
     def inspect_chunked_catalog_children(_path, _scale):
         directory = os.environ[CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY]
         assert Path(directory).is_dir()
-        with runner.tempfile.TemporaryDirectory(dir=runner.GATE_SHORT_TMPDIR_BASE) as home:
+        with (runner.tempfile.TemporaryDirectory(dir=runner.GATE_SHORT_TMPDIR_BASE) as home,
+              patch.dict(os.environ, {runner.CHUNKED_SELECTION_FILE_ENV: "outer-selection"})):
             first = runner._child_env(home, home, CATALOG_RUNNER_SCALE)
             second = runner._child_env(home, home, CATALOG_RUNNER_SCALE)
+        assert runner.CHUNKED_SELECTION_FILE_ENV not in first
+        assert runner.CHUNKED_SELECTION_FILE_ENV not in second
         assert first[CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY] == directory
         assert second[CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY] == directory
         seen.append(Path(directory))
