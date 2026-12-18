@@ -181,6 +181,14 @@ class ReclaimWalkManifest:
             raise RuntimeError("reclaim walk manifest is incomplete")
         return self.connection.execute("SELECT * FROM entries ORDER BY path").fetchall()
 
+    def reclaim_evidence_rows(self, after, limit):
+        """Read a bounded page in stable path order after the persisted cursor."""
+        if not self.discovery_complete():
+            raise RuntimeError("reclaim walk manifest is incomplete")
+        return self.connection.execute(
+            "SELECT * FROM entries WHERE path > ? ORDER BY path LIMIT ?", (after, limit)
+        ).fetchall()
+
     @classmethod
     def find_for_root(cls, home, root):
         """Find the unique manifest naming a root; ambiguity fails closed."""
