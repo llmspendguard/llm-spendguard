@@ -42,7 +42,9 @@ is_distribution_mcp_consumer = _platform_accessors.resolve_is_distribution_mcp_c
 
 DISTRIBUTION_MANIFEST_WRITER_MISMATCH_CODE = "writer_version_mismatch"
 DISTRIBUTION_CONFIG_SECTION = "distribute"
-DISTRIBUTION_PROBE_TIMEOUT_S = consumer_audit.CONSUMER_AUDIT_PROBE_TIMEOUT_SECONDS
+# Ten parallel complete read-only probe tests under 40 CPU burners took at most
+# 49.52 seconds (2026-12-17); one probe is bounded by the whole test runtime.
+DISTRIBUTION_PROBE_TIMEOUT_S = 60.0
 DISTRIBUTION_INSTALL_TIMEOUT_S = fleet._CONSUMER_EDITABLE_REFRESH_TIMEOUT_S
 DISTRIBUTION_CHECKOUT_DIRECTORY = "distribution-checkouts"
 DISTRIBUTION_PYTHON_MODULE_SUFFIX = ".py"
@@ -666,6 +668,8 @@ def probe_distribution_interpreter(python, settings):
         if not isinstance(result, dict):
             raise ValueError("interpreter proof is not an object")
         return result
+    except subprocess.TimeoutExpired:
+        return {"confirmed": False, "error": "probe timed out", "timeout_s": timeout_seconds, "timed_out": True}
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         return {"confirmed": False, "error": str(exc)}
 
@@ -718,6 +722,8 @@ def compare_distribution_wheel_record(probe, target):
 
 def distribution_framework_on_target(probe, target):
     """Accept a git identity or the exact selected wheel's installed RECORD."""
+    if probe.get("timed_out"):
+        return False, probe["error"]
     if distribution_interpreter_on_target(probe, target):
         return True, None
     if not distribution_wheel_interpreter_on_target(probe, target):
@@ -785,6 +791,8 @@ def distribution_foreign_source_reason(python, probe, target, venv):
 
 def distribution_install_attestation(install, probe, target, *, dev_venv=False):
     """Return install-kind-aware target status and a stable machine reason."""
+    if probe.get("timed_out"):
+        return False, probe["error"]
     from . import manifest
     kind = install.get("install_kind")
     if dev_venv:
@@ -1002,6 +1010,8 @@ def distribution_surface_row(surface, kind, on_version=False, healthy=False, fd_
 
 def attest_distribution_host(target, settings):
     probe = probe_distribution_interpreter(sys.executable, settings)
+    if probe.get("timed_out"):
+        return distribution_surface_row("host", "host", reason=probe["error"], probe=probe)
     try:
         timeout_seconds = settings.get("probe_timeout_s", DISTRIBUTION_PROBE_TIMEOUT_S)
         with distribution_probe_environment(timeout_seconds) as probe_environment:
@@ -1074,6 +1084,8 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
                        and probe.get("confirmed") and probe.get("gate_enforcing") and restart_ok)
         reason = (refusal or "required API consumer restart could not be requested" if not restart_ok or refusal else
                   f"API installation inspection failed: {install['error']}" if install and install.get("error") else record_reason)
+        if probe.get("timed_out"):
+            reason = probe["error"]
         if refusal:
             on_version = healthy = False
         rows.append(distribution_surface_row(surface, "api", on_version, healthy, action=action, reason=reason,
