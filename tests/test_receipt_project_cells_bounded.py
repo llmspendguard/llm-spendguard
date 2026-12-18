@@ -174,6 +174,38 @@ def test_grouped_projection_failure_defers_publication():
         assert not (Path(directory) / "receipt.json").exists()
 
 
+
+def test_raw_sql_oracle_matches_legacy_real_spend():
+    from _receipt_sql_oracle import sql_receipt_fixture_tallies
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+    from spendguard import budget, config
+
+    projects = ("oracle-spend-alpha", "oracle-spend-beta", "oracle-empty")
+    today, week, month = receipt_tally._windows()
+    for index, project in enumerate(projects[:2]):
+        budget._record_spend_event(provider="fixture", model=None, kind="realtime", cost="1.25",
+                                   source="fixture", dedup_key=f"oracle-spend-{index}", project=project,
+                                   occurred_at=today + "T12:00:00+00:00")
+    complete_receipt_fixture_rollup()
+    with config.open_ledger_connection(config.db_path()) as connection:
+        expected = sql_receipt_fixture_tallies(connection, projects,
+                                               {"today": today, "week": week, "month": month})
+    with patch.object(receipt_tally, "_est_tally", return_value=None), \
+            patch.object(receipt_tally, "_external_tally", return_value=None), \
+            patch.object(receipt_tally, "_remote_tally", return_value=None), \
+            patch.object(receipt_tally, "_plan_usd", return_value=(0.0, True)):
+        actual = {project: receipt_tally.tally(project=project) for project in projects}
+    assert expected == actual
+    assert all(expected[project]["api"]["month"] > 0 for project in projects[:2])
+    import importlib.util
+    script = Path(__file__).resolve().parents[1] / "scripts/probe/measure_receipt_grouped_scale.py"
+    spec = importlib.util.spec_from_file_location("receipt_scale_independent_oracle", script)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    with patch.object(receipt_tally, "receipt_grouped_project_tallies", side_effect=AssertionError("shared assembly")):
+        assert probe.receipt_raw_ledger_reference_tallies(projects) == expected
+
+
 if __name__ == "__main__":
     test_grouped_project_detail_matches_scoped_reads()
     test_grouped_estimates_match_scoped_estimates()
@@ -182,3 +214,4 @@ if __name__ == "__main__":
     test_grouped_tallies_preserve_incomplete_settlement_gap()
     test_grouped_projection_failure_defers_publication()
     test_project_inventory_does_not_multiply_snapshot_cells()
+    test_raw_sql_oracle_matches_legacy_real_spend()

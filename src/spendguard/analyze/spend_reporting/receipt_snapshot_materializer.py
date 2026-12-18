@@ -47,6 +47,15 @@ def refresh_receipt_render_snapshot(*, deadline_s=None, maintenance_interval_s=N
 
 
 def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s):
+    flush = []
+    try:
+        return _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s, flush)
+    finally:
+        if flush:
+            flush[0]()
+
+
+def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s, flush):
     """Collect receipt projections under one interruptible ledger budget."""
     from ...store.spend_search import LedgerQueryDeadline, LedgerReadTimeout
     from ...store.money_ledger import ReceiptRollupNotReady
@@ -98,6 +107,7 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
     if not valid:
         partial = {"generation": current_generation, "created_at": now.isoformat(), "cells": {}}
     cached_cells = partial["cells"]
+    dirty_partial = False
     failures = []
     # The project-specific cells are added after the project inventory is known.
     progress["cells_done"] = len(cached_cells)
@@ -107,7 +117,14 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
         config.update_json(partial_path, lambda data: data.update({RECEIPT_PARTIAL_KEY: partial}),
                            reason="receipt render partial", keep_backups=0, required=True, durable=True)
 
+    def flush_partial():
+        if dirty_partial:
+            persist_partial()
+
+    flush.append(flush_partial)
+
     def capture(label, operation):
+        nonlocal dirty_partial
         started = time.monotonic()
         operation_finished = False
         try:
@@ -134,7 +151,7 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
                 cell_failures.extend(project_failures)
             cached_cells[label] = {"value": result, "computed_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
                                    "failures": cell_failures}
-            persist_partial()
+            dirty_partial = True
             progress["cells_done"] = len(cached_cells)
             return result
         except (LedgerQueryDeadline, LedgerReadTimeout, ReceiptRollupNotReady):
@@ -149,7 +166,7 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
             failures.append(reason)
             cached_cells[label] = {"value": result, "computed_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
                                    "failures": [reason]}
-            persist_partial()
+            dirty_partial = True
             progress["cells_done"] = len(cached_cells)
             return result
         finally:
@@ -270,18 +287,20 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
     snapshot["failures"] = failures + recorded_tail_failures
     snapshot["as_of"] = min(cell["computed_at"] for cell in cached_cells.values())
     if receipt_snapshot_generation() != current_generation:
+        dirty_partial = False
         partial_path.unlink(missing_ok=True)
         return {"status": "deferred", "reason": "generation_changed", "cell_seconds": cell_seconds,
                 **progress}
     generation_changed_at_publication = False
     def require_receipt_publication_budget():
-        nonlocal generation_changed_at_publication
+        nonlocal generation_changed_at_publication, dirty_partial
         if time.monotonic() >= scope.deadline_at:
             raise LedgerQueryDeadline(scope.deadline_s)
         counter = read_closed_day_change_counter(current_ledger_writer_connection(config.db_path()))
         generation_at_replace = [_dt.datetime.now(_dt.timezone.utc).date().isoformat(), counter]
         if generation_at_replace != current_generation:
             generation_changed_at_publication = True
+            dirty_partial = False
             partial_path.unlink(missing_ok=True)
             raise ReceiptRollupNotReady()
 
@@ -297,5 +316,6 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
         if not generation_changed_at_publication:
             raise
         return {"status": "deferred", "reason": "generation_changed", "cell_seconds": cell_seconds, **progress}
+    dirty_partial = False
     partial_path.unlink(missing_ok=True)
     return snapshot

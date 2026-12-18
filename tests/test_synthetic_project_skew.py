@@ -1,4 +1,8 @@
 """Synthetic probe can reproduce a heavy-tailed project population."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-synthetic-project-skew-")
+
 import importlib.util
 from collections import Counter
 from pathlib import Path

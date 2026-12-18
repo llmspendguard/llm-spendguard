@@ -217,7 +217,33 @@ def test_receipt_resume_publishes_same_cells_as_uninterrupted():
         assert not path.with_name(path.name + ".partial").exists()
 
 
+def test_receipt_checkpoint_batches_completed_cells_on_deferral():
+    with TemporaryDirectory() as directory, ExitStack() as stack:
+        path = Path(directory) / "receipt.json"
+        stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
+        stack.enter_context(patch.object(materializer.time, "monotonic", return_value=RESUME_MONOTONIC_START))
+        stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
+        stack.enter_context(patch.object(admission, "receipt_flow_project", return_value=None))
+        stack.enter_context(patch.object(materializer, "_est_cells", return_value=[]))
+        stack.enter_context(patch.object(admission, "receipt_snapshot_projects", side_effect=LedgerQueryDeadline(RESUME_BUDGET_SECONDS)))
+        stack.enter_context(patch.object(spend_search, "resolve__ledger_read_connection", return_value=nullcontext(None)))
+        stack.enter_context(patch.object(money_ledger, "read_closed_day_change_counter", return_value=RESUME_COUNTER))
+        original = materializer.config.update_json
+        writes = []
+        def count_checkpoint(*args, **kwargs):
+            if kwargs.get("reason") == "receipt render partial":
+                writes.append(True)
+            return original(*args, **kwargs)
+        stack.enter_context(patch.object(materializer.config, "update_json", side_effect=count_checkpoint))
+        result = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS)
+        assert result["status"] == "deferred"
+        assert len(writes) == 1
+        saved = json.loads(path.with_name(path.name + ".partial").read_text())[materializer.RECEIPT_PARTIAL_KEY]
+        assert {"project", "est_cells"} <= saved["cells"].keys()
+
+
 if __name__ == "__main__":
+    test_receipt_checkpoint_batches_completed_cells_on_deferral()
     test_receipt_generation_for_calls_only_and_uninitialized_ledger()
     test_receipt_generation_schema_failure_defers()
     test_receipt_resumes_completed_cells()
