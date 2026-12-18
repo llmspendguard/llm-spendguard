@@ -16,7 +16,7 @@ from spendguard.platform.home_reclaim_allocation_ownership import (
 )
 from spendguard.platform.reclaim_candidate_capture import reclaim_prepare_candidate_capture
 from spendguard.platform.home_reclaim_references import (
-    RECLAIM_PENDING_PREFIX, RECLAIM_REGISTRATION_PENDING, ReclaimReferenceUnknown,
+    RECLAIM_PENDING_PREFIX, RECLAIM_REGISTRATION_PENDING, RECLAIM_REMOVING, ReclaimReferenceUnknown,
 )
 
 DELEGATE_WORKTREE_CATEGORY = "delegate_worktrees"
@@ -26,9 +26,12 @@ DELEGATE_EXECUTION_CATEGORY = "delegate_executions"
 def select_reclaim_run_candidates(home, policy, now, scheduled, scheduled_selector, full_selector):
     """Select the scheduled batch or the full run, including recoverable pending units."""
     if scheduled:
-        return scheduled_selector(home, policy)
-    selected = full_selector(home, policy, now)
+        selected = scheduled_selector(home, policy)
+    else:
+        selected = full_selector(home, policy, now)
     for entry in policy["_reclaim_journal"].entries:
+        if scheduled and not (entry.get("confirmed") and entry.get("state") == RECLAIM_REMOVING):
+            continue
         category = entry.get("category")
         pending = Path(entry["pending"])
         if category in (*policy["ephemeral"], *policy["caches"], "state_snapshots"):
@@ -78,11 +81,10 @@ def delete_reclaim_candidate(category, path, journal, executable):
     original = journal.original_path(pending)
     from spendguard.platform.home_reclaim_confirmation import reclaim_confirm_detached
     reclaim_confirm_detached(pending, original, journal, getattr(journal, "capture_gate_context", None))
-    from spendguard.platform.home_reclaim_references import RECLAIM_REMOVING
     resuming = category == DELEGATE_EXECUTION_CATEGORY and entry.get('state') == RECLAIM_REMOVING
     if resuming:
-        from spendguard.platform.home_reclaim_allocation_ownership import capture_reclaim_open_paths, check_reclaim_open_paths
-        check_reclaim_open_paths(pending, capture_reclaim_open_paths(executable))
+        from spendguard.platform.home_reclaim_allocation_ownership import capture_reclaim_journal_open_paths, check_reclaim_open_paths
+        check_reclaim_open_paths(pending, capture_reclaim_journal_open_paths(executable, journal))
     else:
         enforce_reclaim_detached_gate(pending, original, journal, executable, None, None)
     entry = next(item for item in journal.entries if item['pending'] == str(pending))
@@ -103,7 +105,7 @@ def delete_reclaim_candidate(category, path, journal, executable):
         except (ValueError, KeyError, EOFError, tarfile.TarError) as error:
             raise ReclaimReferenceUnknown(f'execution archive verification failed: {error}') from error
         if resuming:
-            check_reclaim_open_paths(pending, capture_reclaim_open_paths(executable))
+            check_reclaim_open_paths(pending, capture_reclaim_journal_open_paths(executable, journal))
         else:
             from spendguard.platform.home_reclaim_capture_gate import ReclaimCaptureEvidence, verify_reclaim_capture
             from spendguard.platform.home_reclaim_restore import restore_refused_reclaim_capture

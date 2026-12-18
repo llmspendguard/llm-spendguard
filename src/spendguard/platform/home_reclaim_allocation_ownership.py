@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import time
 
 from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX, ReclaimReferenceUnknown
 
@@ -48,7 +49,9 @@ def reclaim_unlink_pending_tree(pending, journal=None):
     from spendguard.platform.home_reclaim_records import reclaim_require_confirmation
     reclaim_require_confirmation(next((entry for entry in journal.entries if entry["pending"] == str(pending)), None) if journal is not None else None)
     try:
-        return reclaim_handle_tree(pending, True, RECLAIM_STAT_BLOCK_BYTES, journal)
+        context = getattr(journal, "capture_gate_context", None)
+        deadline = context[1].get("_reclaim_deadline_at") if context else None
+        return reclaim_handle_tree(pending, True, RECLAIM_STAT_BLOCK_BYTES, journal, deadline_at=deadline)
     except (OSError, ReclaimReferenceUnknown) as error:
         return 0, error
 
@@ -116,21 +119,33 @@ def reclaim_refusal_detail(error):
     return str(error)
 
 
-def capture_reclaim_open_paths(executable):
+def capture_reclaim_open_paths(executable, *, deadline_at=None):
     """Capture this user's open paths once; a failed listing makes every check unknown."""
     import subprocess
     from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
     try:
+        timeout = {} if deadline_at is None else {"timeout": max(0.0, deadline_at - time.monotonic())}
+        if deadline_at is not None and not timeout["timeout"]:
+            return ReclaimReferenceUnknown("open-file listing deferred: tick deadline")
         completed = subprocess.run(
             [executable, "-n", "-P", "-F0ntDi", "-u", str(os.getuid())],
-            capture_output=True, check=False,
+            capture_output=True, check=False, **timeout,
         )
         if completed.returncode or completed.stderr or not completed.stdout:
             return ReclaimReferenceUnknown(f"open-file listing failed or unreadable: exit {completed.returncode}; "
                                            f"{os.fsdecode(completed.stderr)}")
         return parse_reclaim_lsof_fields(completed.stdout)
-    except (OSError, UnicodeError, TypeError, AttributeError, ValueError) as error:
+    except (OSError, UnicodeError, TypeError, AttributeError, ValueError, subprocess.TimeoutExpired) as error:
         return ReclaimReferenceUnknown(f"open-file listing unavailable: {error}")
+
+
+def capture_reclaim_journal_open_paths(executable, journal):
+    """Use the scheduled deadline for every listing during journal recovery."""
+    context = getattr(journal, "capture_gate_context", None)
+    deadline = context[1].get("_reclaim_deadline_at") if context else None
+    if deadline is None:
+        return capture_reclaim_open_paths(executable)
+    return capture_reclaim_open_paths(executable, deadline_at=deadline)
 
 
 
@@ -265,7 +280,7 @@ def reclaim_verify_detached_open_paths(pending, journal, executable):
     """Restore a detached candidate whenever current evidence cannot authorize removal."""
     from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal, ReclaimReferenceUnknown
     try:
-        check_reclaim_open_paths(pending, capture_reclaim_open_paths(executable))
+        check_reclaim_open_paths(pending, capture_reclaim_journal_open_paths(executable, journal))
     except (ReclaimReferenceRefusal, ReclaimReferenceUnknown, OSError) as error:
         unknown = not isinstance(error, ReclaimReferenceRefusal)
         reason = "open-file evidence unavailable" if unknown else "in use"

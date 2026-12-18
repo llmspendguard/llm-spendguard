@@ -47,6 +47,8 @@ def test_receipt_snapshot_matches_main_projection_cells():
     assert len(expected_cells) >= len(expected_tallies)
     assert any(expected_intents["today"].values())
     from spendguard.analyze.spend_reporting import refresh_receipt_render_snapshot
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+    complete_receipt_fixture_rollup()
     snapshot = refresh_receipt_render_snapshot()
     assert snapshot["tally"] == expected_tally
     assert expected_tallies.keys() <= snapshot["project_tallies"].keys()

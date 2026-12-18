@@ -1,5 +1,7 @@
 """Background-maintained daily receipt estimates and basis measures."""
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, timedelta
 from decimal import Decimal
 import sqlite3
@@ -16,6 +18,32 @@ RECEIPT_EST_DIMENSIONS = ("source", "day", "org", "team", "project_primary", "co
 RECEIPT_EST_MONEY = ("batch_usd", "realtime_usd", "est_chat_usd", "remote_compute_usd", "subscription_usd", "external_usd")
 RECEIPT_EST_FILTER = "est_chat_usd IS NOT NULL AND billed = 0 AND COALESCE(is_meta,0)=0 AND COALESCE(status,'') NOT IN ('void','reversed')"
 RECEIPT_BASIS_FILTER = "is_meta=0 AND reconciled=0 AND COALESCE(status,'') NOT IN ('void','reversed') AND COALESCE(cost_basis,'') != 'unpriced'"
+
+
+_receipt_rollups_required = ContextVar("receipt_rollups_required", default=False)
+
+
+class ReceiptRollupNotReady(RuntimeError):
+    """Closed-day projections became incomplete during receipt materialization."""
+
+
+@contextmanager
+def require_ready_receipt_rollups():
+    """Disallow expensive closed-day fallback while materializing a receipt."""
+    token = _receipt_rollups_required.set(True)
+    try:
+        yield
+    finally:
+        _receipt_rollups_required.reset(token)
+
+
+def _receipt_scope_has_no_closed_days(connection, boundary):
+    if not _receipt_rollups_required.get():
+        return False
+    bound = bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<"))
+    if connection.execute("SELECT 1 FROM spend_events WHERE day<? LIMIT 1", (bound,)).fetchone() is None:
+        return True
+    raise ReceiptRollupNotReady("closed-day receipt rollups are incomplete")
 
 
 def _initialize_receipt_est_rollup(connection, money):
@@ -76,18 +104,20 @@ def _rebuild_receipt_est_rollup_day(connection, day, money, countable):
     connection.execute(f"DELETE FROM {RECEIPT_EST_DIRTY_TABLE} WHERE day=?", (day_bound,))
 
 
-def maintain_receipt_est_rollup(context, boundary, deadline, day_limit):
+def maintain_receipt_est_rollup(context, boundary, deadline, day_limit, progress=None):
     """Advance the closed-day backfill and repairs under the owner's budget."""
     return maintain_daily_projection(context, boundary, deadline, day_limit, _initialize_receipt_est_rollup,
                                      lambda connection, day, money: _rebuild_receipt_est_rollup_day(
                                          connection, day, money, context._COUNTABLE),
-                                     RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE)
+                                     RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE, progress)
 
 
 def read_receipt_est_rollup(ledger, month_start, month_end, boundary, request_maintenance, *, basis=False):
     """Read receipt groups on a pinned snapshot, bounding unready closed days individually."""
     connection = ledger._conn
     ready = daily_projection_is_ready(connection, RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE, boundary)
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (RECEIPT_EST_ROLLUP_TABLE,)).fetchone() is None:
+        ready = False
     rows = []
     if ready:
         rows.extend(connection.execute(
@@ -95,7 +125,7 @@ def read_receipt_est_rollup(ledger, month_start, month_end, boundary, request_ma
             (bind_ledger_time_bound(normalize_ledger_time_bound(month_start, "month_start", ">=")),
              bind_ledger_time_bound(normalize_ledger_time_bound(month_end, "month_end", "<=")),
              bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<")))))
-    else:
+    elif not _receipt_scope_has_no_closed_days(connection, boundary):
         request_maintenance(ledger.db_path)
         day = date.fromisoformat(month_start)
         last_closed = min(date.fromisoformat(month_end), date.fromisoformat(boundary) - timedelta(days=1))
@@ -155,7 +185,7 @@ def read_receipt_activity_rollup(ledger, boundary, request_maintenance):
     rows = []
     if ready:
         rows.extend(connection.execute(f"SELECT * FROM {RECEIPT_ACTIVITY_ROLLUP_TABLE} WHERE day>'' AND day<?", (bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<")),)))
-    else:
+    elif not _receipt_scope_has_no_closed_days(connection, boundary):
         request_maintenance(ledger.db_path)
         try:
             state = connection.execute(f"SELECT cursor,frontier FROM {RECEIPT_EST_STATE_TABLE} WHERE singleton=1").fetchone()

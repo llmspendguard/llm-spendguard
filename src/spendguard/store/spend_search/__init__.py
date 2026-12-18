@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "resolve__ledger_read_connection": "spendguard.store.spend_search.ledger_read_accessors:resolve__ledger_read_connection",
     "CALL_TIME_DISCLOSURE_KEY": "spendguard.domain_context_surface:CALL_TIME_DISCLOSURE_KEY",
     "CALL_TIME_DISCLOSURE_RULE": "spendguard.domain_context_surface:CALL_TIME_DISCLOSURE_RULE",
     "CALL_TIME_NOT_APPLICABLE": "spendguard.domain_context_surface:CALL_TIME_NOT_APPLICABLE",

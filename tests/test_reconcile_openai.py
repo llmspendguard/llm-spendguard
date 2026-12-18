@@ -1,5 +1,5 @@
 """Offline tests for reconcile_openai PARSERS — day() date extraction + load_key() + the fetch transport guard.
-NO network: main() is stubbed, and fetch_batches is exercised only with urllib.request.urlopen stubbed to RAISE
+NO network: main() is stubbed, and fetch_batches is exercised only with config_store.provider_get_open stubbed to RAISE
 (no real socket) — proving a provider HTTP error surfaces as a typed BatchFetchError, not a raw urllib traceback.
 """
 
@@ -13,6 +13,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 from spendguard import reconcile_openai as ro, pricing
+from spendguard.store.configuration import config_store
 
 _REAL_FETCH = ro.fetch_batches   # capture BEFORE the main()-smoke section replaces ro.fetch_batches with a stub
 
@@ -121,8 +122,8 @@ def _raise_401(*a, **k):
     raise _ue.HTTPError("https://api.openai.com/v1/batches", 401, "Unauthorized", {}, _body)
 
 
-_orig_urlopen = ro.urllib.request.urlopen
-ro.urllib.request.urlopen = _raise_401                       # stub at the module's urllib ref: no socket is opened
+_orig_provider_get_open = config_store.provider_get_open
+config_store.provider_get_open = _raise_401                       # stub at the transport seam: no socket is opened
 try:
     _REAL_FETCH("sk-test-OFFLINE")                           # the REAL fetch_batches (main()-smoke stubbed ro.fetch_batches)
     check("fetch_batches must raise on HTTP 401", False)
@@ -137,7 +138,7 @@ except _ue.HTTPError:
 except Exception as e:
     check(f"unexpected error type from fetch_batches: {type(e).__name__}", False)
 finally:
-    ro.urllib.request.urlopen = _orig_urlopen
+    config_store.provider_get_open = _orig_provider_get_open
 
 print(f"\n{'[FAIL]' if failures else 'OK'} test_reconcile_openai: {failures} failure(s)")
 sys.exit(1 if failures else 0)
