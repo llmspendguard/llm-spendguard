@@ -66,10 +66,7 @@ def sweep_stale_lane_group_records(rows):
 def read_lane_process_provenance(pid):
     """Read the inherited marker and working directory; inaccessible fields remain unknown."""
     process = psutil.Process(pid)
-    try:
-        marker = process.environ().get(LANE_OWNER_MARKER_ENV)
-    except (psutil.Error, OSError):
-        marker = None
+    marker = process.environ().get(LANE_OWNER_MARKER_ENV)
     try:
         cwd = process.cwd()
     except (psutil.Error, OSError):
@@ -166,8 +163,14 @@ def classify_lane_orphan_provenance(pid, rows, members, provenance_reader=read_l
     else:
         try:
             marker, _ = provenance_reader(pid)
-        except (psutil.Error, OSError):
+        except psutil.NoSuchProcess:
             return None
+        except (psutil.Error, OSError, SystemError) as exc:
+            if isinstance(exc.__cause__, psutil.NoSuchProcess):
+                return None
+            if isinstance(exc, SystemError) and not isinstance(exc.__cause__, (psutil.Error, OSError)):
+                raise
+            return "UNDETERMINED", None, None, f"lane environment unreadable: {type(exc).__name__}: {exc}"
     if not marker:
         return None
     try:

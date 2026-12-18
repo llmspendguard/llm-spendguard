@@ -135,6 +135,12 @@ No additional owner decision is recorded for this guarantee.
   - Entry point: `xp_rate_window.reserve`
   - Proving test: none yet
 
+- **DELIVERY-002-AS-14** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: The shared rate store reports transient SQLite contention.
+  - When: The reservation's own deadline expires while retrying that contention.
+  - Then: Refuse with the saturated rate-window deadline; an earlier inherited ledger deadline remains a ledger reservation deadline, and cancellation remains distinct.
+  - Proving test: `tests/test_rate_window_store_error_is_not_a_deadline.py` (`busy_store_past_deadline_still_reports_deadline`)
+
 ## Known Gaps
 
 - **DELIVERY-002-KG-01** `docs/ARCHITECTURE.md:30`: “PARTIAL — In-memory Future-based prospective queue. Cohorts flush at realtime budget, maximum wait, or idle gap; rolling reservations and pacing determine realtime versus Batch execution. Failed/missing keyed items alone retry; a batch submission failure is not bisected into repeated purchases. Bounded close warns about abandoned work. Coalescing is deterministic and has no per-call deadline/SLA flush.”
