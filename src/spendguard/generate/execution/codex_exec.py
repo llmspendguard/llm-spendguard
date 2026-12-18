@@ -111,7 +111,11 @@ def _captured_codex_stdio_is_reapable(proc, birth, policy):
     """
     import psutil
     signatures, ports = policy
-    argv = proc.cmdline()
+    try:
+        argv = proc.cmdline()
+    except SystemError:
+        # psutil on macOS can fail while reading an exiting process's procargs.
+        return False
     if proc.create_time() != birth or not argv:
         return False
     from ...manage.token_operations.mcp_launcher_identity import configured_mcp_argv_matches
