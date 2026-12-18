@@ -13,6 +13,7 @@ from spendguard.platform import distribution
 
 
 
+@patch("spendguard.platform.distribution_service_targets.distribution_service_loaded_state", new=lambda document: True, create=True)
 def test_launchd_service_version_reference():
     from spendguard.platform.distribution_service_targets import classify_versioned_service_target
     if sys.platform != "darwin":
@@ -40,6 +41,7 @@ def test_launchd_service_version_reference():
         assert classify_versioned_service_target(retired, [declaration]) == ("service_reference_unknown", str(declaration))
 
 
+@patch("spendguard.platform.distribution_service_targets.distribution_service_loaded_state", new=lambda document: True, create=True)
 def test_launchd_service_indirections():
     from spendguard.platform.distribution_service_targets import classify_versioned_service_target
     with TemporaryDirectory() as scratch:
@@ -77,6 +79,7 @@ def test_launchd_service_indirections():
         assert classify_versioned_service_target(retired, [declaration]) == ("service_reference_unknown", str(declaration))
 
 
+@patch("spendguard.platform.distribution_service_targets.distribution_service_loaded_state", new=lambda document: True, create=True)
 def test_launchd_unused_path_directory_does_not_select_sibling():
     from spendguard.platform.distribution_service_targets import classify_versioned_service_target
     with TemporaryDirectory() as scratch:
@@ -93,6 +96,7 @@ def test_launchd_unused_path_directory_does_not_select_sibling():
         assert classify_versioned_service_target(other, [declaration]) == ("superseded_service_venv", str(declaration))
 
 
+@patch("spendguard.platform.distribution_service_targets.distribution_service_loaded_state", new=lambda document: True, create=True)
 def test_launchd_unquoted_expansion_refuses_shell_splitting():
     from spendguard.platform.distribution_service_targets import classify_versioned_service_target
     with TemporaryDirectory() as scratch:
@@ -111,6 +115,7 @@ def test_launchd_unquoted_expansion_refuses_shell_splitting():
             assert classify_versioned_service_target(active, [declaration]) == ("service_reference_unknown", str(declaration))
 
 
+@patch("spendguard.platform.distribution_service_targets.distribution_service_loaded_state", new=lambda document: True, create=True)
 def test_launchd_shell_invoked_wrapper():
     from spendguard.platform.distribution_service_targets import classify_versioned_service_target
     with TemporaryDirectory() as scratch:
@@ -130,6 +135,7 @@ def test_launchd_shell_invoked_wrapper():
         assert classify_versioned_service_target(active, [declaration]) == ("service_reference_unknown", str(declaration))
 
 
+@patch("spendguard.platform.distribution_service_targets.distribution_service_loaded_state", new=lambda document: True, create=True)
 def test_launchd_versioned_venv_symlink():
     from spendguard.platform.distribution_service_targets import classify_versioned_service_target
     with TemporaryDirectory() as scratch:
@@ -145,6 +151,7 @@ def test_launchd_versioned_venv_symlink():
         assert classify_versioned_service_target(active, [declaration]) == ("active_service_venv", str(declaration))
 
 
+@patch("spendguard.platform.distribution_service_targets.distribution_service_loaded_state", new=lambda document: True, create=True)
 def test_launchd_service_wrapper_exec():
     from spendguard.platform.distribution_service_targets import classify_versioned_service_target
     with TemporaryDirectory() as scratch:
@@ -160,6 +167,7 @@ def test_launchd_service_wrapper_exec():
         assert classify_versioned_service_target(active, [declaration]) == ("active_service_venv", str(declaration))
 
 
+@patch("spendguard.platform.distribution_service_targets.distribution_service_loaded_state", new=lambda document: True, create=True)
 def test_launchd_platform_xml_comment():
     from spendguard.platform.distribution_service_targets import classify_versioned_service_target
     if sys.platform != "darwin":
@@ -176,6 +184,7 @@ def test_launchd_platform_xml_comment():
         assert classify_versioned_service_target(active, [declaration]) == ("active_service_venv", str(declaration))
 
 
+@patch("spendguard.platform.distribution_service_targets.distribution_service_loaded_state", new=lambda document: True, create=True)
 def test_distribution_skips_superseded_service_target():
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -222,6 +231,51 @@ def test_distribution_skips_superseded_service_target():
                 raise AssertionError("unreadable service declarations must refuse arming")
 
 
+
+
+
+@patch("spendguard.platform.distribution_service_targets.distribution_service_loaded_state", new=lambda document: True, create=True)
+def test_launchd_unrelated_multiline_shell_does_not_block_reference():
+    from spendguard.platform.distribution_service_targets import classify_versioned_service_target
+    with TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        active = root / "service-venv-1.2"
+        (active / "bin").mkdir(parents=True)
+        (active / "pyvenv.cfg").touch()
+        (active / "bin" / "python").touch()
+        shell = root / "bash"
+        shell.touch()
+        unrelated = root / "backup.plist"
+        unrelated.write_bytes(plistlib.dumps({"ProgramArguments": [str(shell), "-c", "echo backup\necho finished\n"]}))
+        related = root / "service.plist"
+        related.write_bytes(plistlib.dumps({"ProgramArguments": [str(active / "bin" / "python")]}))
+        assert classify_versioned_service_target(active, [unrelated, related]) == ("active_service_venv", str(related))
+
+
+def test_launchd_loaded_and_unloaded_working_directory_references():
+    from subprocess import CompletedProcess
+    from spendguard.platform import distribution_service_targets as targets
+    from spendguard.platform import host_scheduler_boundary
+    with TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        active = root / "service-venv-1.2"
+        (active / "bin").mkdir(parents=True)
+        (active / "pyvenv.cfg").touch()
+        executable = root / "server"
+        executable.touch()
+        declaration = root / "agent.plist"
+        declaration.write_bytes(plistlib.dumps({"Label": "example.service", "ProgramArguments": [str(executable)],
+                                                "WorkingDirectory": str(active)}))
+        with patch.object(host_scheduler_boundary, "read_launchd_job_print") as read_job:
+            read_job.return_value = CompletedProcess([], 0, stdout="state = running", stderr="")
+            assert targets.classify_versioned_service_target(active, [declaration]) == ("active_service_venv", str(declaration))
+            read_job.assert_called_once_with(os.getuid(), "example.service", targets.DISTRIBUTION_LAUNCHD_PRINT_TIMEOUT_SECONDS)
+            read_job.return_value = CompletedProcess([], 113, stdout="", stderr="Could not find service")
+            assert targets.classify_versioned_service_target(active, [declaration]) == ("not_loaded_service_venv", str(declaration))
+            read_job.side_effect = FileNotFoundError("launchctl unavailable")
+            assert targets.classify_versioned_service_target(active, [declaration]) == ("service_reference_unknown", str(declaration))
+
+
 if __name__ == "__main__":
     test_distribution_skips_superseded_service_target()
     test_launchd_service_version_reference()
@@ -232,4 +286,6 @@ if __name__ == "__main__":
     test_launchd_unused_path_directory_does_not_select_sibling()
     test_launchd_unquoted_expansion_refuses_shell_splitting()
     test_launchd_shell_invoked_wrapper()
+    test_launchd_unrelated_multiline_shell_does_not_block_reference()
+    test_launchd_loaded_and_unloaded_working_directory_references()
     print("PASS: service target selection")

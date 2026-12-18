@@ -134,6 +134,8 @@ No additional owner decision is recorded for this guarantee.
   - Entry point: `StormCoalescer`
   - Proving test: none yet
 
+  The realtime callback deadline test waits for child readiness under a separate runner-calibrated startup ceiling; only after readiness does its coordinator watchdog start. A deliberately delayed child verifies this separation. This keeps the deadline proof usable under load in support of the owner’s 2026-12-15 13:02 working-behaviour and 15:06 time-bound testing instructions.
+
 - **DELIVERY-002-AS-13** (formerly AS-G37 — PROPOSED, UNPROVEN)
   - Given: Required enforcement is active and the rate store fails; consider separately the absence of required enforcement.
   - When: Reserve through the rate window.
