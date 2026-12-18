@@ -6,7 +6,6 @@ No SaaS serializer imports this module or selects this table.
 """
 from spendguard.store.call_corpus.content_compression import read_compressed_retained_call_content, read_compressed_purge_expired_content_rows, read_compressed_content_migration_after_rowid, read_compressed_content_migration_pending_row
 import datetime
-import copy
 import hashlib
 import zlib
 import json
@@ -86,6 +85,35 @@ def _content_body_reference(connection, value):
         (digest, zlib.compress(data, CONTENT_BODY_COMPRESSION_LEVEL)),
     )
     return CONTENT_BODY_REFERENCE_PREFIX + digest
+
+
+def _prepare_retained_content_statements(call_id, prompt, system, response, timestamp):
+    """Build all retained body bytes and SQL parameters before writer admission."""
+    content_id = config.uid()
+    retained_at = timestamp or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    bodies = []
+    references = []
+    for value in (prompt, system, response):
+        data = _encode_complete_value(value).encode("utf-8")
+        digest = hashlib.sha256(data).hexdigest()
+        bodies.append((digest, zlib.compress(data, CONTENT_BODY_COMPRESSION_LEVEL)))
+        references.append(CONTENT_BODY_REFERENCE_PREFIX + digest)
+    return (
+        (f"INSERT INTO {CONTENT_BODY_TABLE}(digest,body,refs) VALUES(?,?,1) "
+         "ON CONFLICT(digest) DO UPDATE SET refs=refs+1", tuple(bodies)),
+        (f"INSERT INTO {CONTENT_RETENTION_TABLE} "
+         "(id,call_id,ts,prompt_json,system_json,response_json) VALUES (?,?,?,?,?,?)",
+         ((content_id, call_id, retained_at, *references),)),
+    )
+
+
+def _write_prepared_retained_content(prepared):
+    """Apply a prepared content row on the current ledger writer transaction."""
+    from spendguard.store.money_ledger import current_ledger_writer_connection
+    connection = current_ledger_writer_connection(config.db_path())
+    _create_content_retention_schema(connection)
+    for statement, rows in prepared:
+        connection.executemany(statement, rows)
 
 
 def _resolve_content_body(connection, value):
@@ -315,9 +343,9 @@ def enqueue_governed_call_content(call_id, prompt, system, response, *, timestam
         if not content_retention_enabled():
             return
         from spendguard.store.money_ledger import enqueue_ledger_write
-        prompt, system, response = copy.deepcopy((prompt, system, response))
+        prepared = _prepare_retained_content_statements(call_id, prompt, system, response, timestamp)
         enqueue_ledger_write(
-            lambda: record_governed_call_content(call_id, prompt, system, response, timestamp=timestamp),
+            lambda: _write_prepared_retained_content(prepared),
             log_content_retention_gap)
     except (Exception, config.LedgerConnectionLimitError) as error:
         log_content_retention_gap(error)

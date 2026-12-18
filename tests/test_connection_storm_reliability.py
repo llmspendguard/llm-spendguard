@@ -38,7 +38,6 @@ import types
 from unittest.mock import patch
 
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
-os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-connstorm-")
 os.environ["SPENDGUARD_DISPATCH_XP_OFF"] = "1"          # in-process buckets only (hermetic; no flock across procs)
 os.environ["SPENDGUARD_ROUTE_THROUGH_QUEUE"] = "0"
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
@@ -157,17 +156,18 @@ def verify_blocked_retention_does_not_block_storm_clients():
     locked.execute("CREATE TABLE content_lock_probe (value TEXT)")
     locked.commit()
     locked.execute("BEGIN IMMEDIATE")
-    original_reference = content_retention._content_body_reference
+    original_write = content_retention._write_prepared_retained_content
 
-    def block_retention_writer(connection, value):
+    def block_retention_writer(prepared):
         entered_retention.set()
+        connection = ledger_writer.current_ledger_writer_connection(config.db_path())
         timeout = connection.execute("PRAGMA busy_timeout").fetchone()[0] / 1000
         probe = sqlite3.connect(lock_path, timeout=timeout)
         try:
-            probe.execute("INSERT INTO content_lock_probe VALUES (?)", (value,))
+            probe.execute("INSERT INTO content_lock_probe VALUES (?)", (__name__,))
         finally:
             probe.close()
-        return original_reference(connection, value)
+        return original_write(prepared)
 
     def invoke_retention_blocked_storm():
         try:
@@ -180,7 +180,7 @@ def verify_blocked_retention_does_not_block_storm_clients():
         finally:
             storm_finished.set()
 
-    with (patch.object(content_retention, "_content_body_reference", side_effect=block_retention_writer),
+    with (patch.object(content_retention, "_write_prepared_retained_content", side_effect=block_retention_writer),
           patch.object(adapters, "_call_once", provider),
           patch.object(adapters, "_lane_for", return_value=None),
           patch.dict(os.environ, {"SPENDGUARD_DISPATCH_VENDOR_CONCURRENCY": "1"})):
@@ -188,7 +188,8 @@ def verify_blocked_retention_does_not_block_storm_clients():
         worker = threading.Thread(target=invoke_retention_blocked_storm, daemon=True)
         worker.start()
         try:
-            assert entered_retention.wait(RETENTION_BLOCKED_HARNESS_WATCHDOG_SECONDS), "retention was not reached"
+            assert entered_retention.wait(RETENTION_BLOCKED_HARNESS_WATCHDOG_SECONDS), (
+                f"retention was not reached; storm result: {result!r}")
             finished_while_retention_blocked = storm_finished.wait(RETENTION_BLOCKED_CALL_DEADLINE_SECONDS)
         finally:
             locked.rollback()

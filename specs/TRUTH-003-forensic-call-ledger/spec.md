@@ -262,8 +262,10 @@ None.
 
 Governed calls submit complete retained content to the existing ledger writer's
 bounded queue without waiting for writer availability or completion while an
-admission slot is held. The writer performs the retention transaction on its
-owned connection. Queue admission and write failures must not fail the governed
+admission slot is held. The submitting caller serializes, hashes and compresses
+the complete bodies and constructs references and statement parameters before
+queue admission, so slow preparation cannot occupy the shared writer. The writer
+performs the retention transaction on its owned connection. Queue admission and write failures must not fail the governed
 call; each failure is reported as a named content-retention gap with the call
 identifier and error type. This follows owner 2026-12-15 12:45 on preserving
 records compactly, 13:02 on shipping working behaviour and simplifying

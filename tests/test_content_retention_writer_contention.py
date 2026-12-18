@@ -27,6 +27,44 @@ RETENTION_TEST_SYSTEM = {"text": "complete system"}
 RETENTION_TEST_RESPONSE = {"text": "complete response"}
 
 
+def test_slow_retention_preparation_does_not_block_unrelated_writer():
+    preparing = threading.Event()
+    release = threading.Event()
+    completed = threading.Event()
+    original_encode = content_retention._encode_complete_value
+
+    def delay_retention_encoding(value):
+        preparing.set()
+        assert release.wait(RETENTION_TEST_WATCHDOG_SECONDS)
+        return original_encode(value)
+
+    def prepare_retention():
+        content_retention.enqueue_governed_call_content(
+            RETENTION_TEST_CALL_ID, RETENTION_TEST_PROMPT, RETENTION_TEST_SYSTEM, RETENTION_TEST_RESPONSE)
+
+    def run_unrelated_writer():
+        ledger_writer.run_ledger_write(lambda: None)
+        completed.set()
+
+    with (patch.object(content_retention, "content_retention_enabled", return_value=True),
+          patch.object(content_retention, "_encode_complete_value", side_effect=delay_retention_encoding)):
+        preparation_thread = threading.Thread(target=prepare_retention)
+        writer_thread = threading.Thread(target=run_unrelated_writer)
+        try:
+            preparation_thread.start()
+            assert preparing.wait(RETENTION_TEST_WATCHDOG_SECONDS)
+            writer_thread.start()
+            assert completed.wait(RETENTION_TEST_SYNC_PROGRESS_SECONDS), "preparation blocked the writer"
+        finally:
+            release.set()
+            preparation_thread.join(RETENTION_TEST_WATCHDOG_SECONDS)
+            if writer_thread.ident is not None:
+                writer_thread.join(RETENTION_TEST_WATCHDOG_SECONDS)
+            ledger_writer.close_ledger_writers()
+        assert not preparation_thread.is_alive()
+        assert not writer_thread.is_alive()
+
+
 def test_retention_waits_for_sqlite_writer_without_blocking_caller():
     with patch.object(content_retention, "content_retention_enabled", return_value=True):
         connection = content_retention._content_retention_db()
@@ -38,11 +76,11 @@ def test_retention_waits_for_sqlite_writer_without_blocking_caller():
         attempted = threading.Event()
         sync_completed = threading.Event()
         sync_errors = []
-        original_reference = content_retention._content_body_reference
+        original_write = content_retention._write_prepared_retained_content
 
-        def observe_retention_sqlite_write(connection, value):
+        def observe_retention_sqlite_write(prepared):
             attempted.set()
-            return original_reference(connection, value)
+            return original_write(prepared)
 
         def invoke_synchronous_ledger_work():
             try:
@@ -54,7 +92,7 @@ def test_retention_waits_for_sqlite_writer_without_blocking_caller():
 
         try:
             locked.execute("BEGIN IMMEDIATE")
-            with patch.object(content_retention, "_content_body_reference", observe_retention_sqlite_write):
+            with patch.object(content_retention, "_write_prepared_retained_content", observe_retention_sqlite_write):
                 content_retention.enqueue_governed_call_content(
                     RETENTION_TEST_CALL_ID, RETENTION_TEST_PROMPT, RETENTION_TEST_SYSTEM, RETENTION_TEST_RESPONSE)
                 assert attempted.wait(RETENTION_TEST_WATCHDOG_SECONDS), "queued retention never reached the SQLite lock"
@@ -111,7 +149,7 @@ def test_retention_background_failure_reports_a_named_gap():
         reported.set()
 
     with (patch.object(content_retention, "content_retention_enabled", return_value=True),
-          patch.object(content_retention, "record_governed_call_content", side_effect=ValueError("write failed")),
+          patch.object(content_retention, "_write_prepared_retained_content", side_effect=ValueError("write failed")),
           patch.object(content_retention._content_retention_logger, "error", side_effect=capture_retention_failure)):
         content_retention.enqueue_governed_call_content(
             RETENTION_TEST_CALL_ID, RETENTION_TEST_PROMPT, RETENTION_TEST_SYSTEM, RETENTION_TEST_RESPONSE)
@@ -143,7 +181,7 @@ def test_deferred_retention_worker_failure_reports_a_named_gap():
         reported.set()
 
     with (patch.object(content_retention, "content_retention_enabled", return_value=True),
-          patch.object(content_retention, "record_governed_call_content", side_effect=defer_retention),
+          patch.object(content_retention, "_write_prepared_retained_content", side_effect=defer_retention),
           patch.object(content_retention._content_retention_logger, "error", side_effect=capture_deferred_retention_gap),
           patch.object(owner.jobs, "get", side_effect=fail_worker_after_deferral)):
         content_retention.enqueue_governed_call_content(
@@ -195,11 +233,11 @@ def test_retention_shutdown_timeout_reports_each_pending_call():
     locked = sqlite3.connect(config.db_path())
     attempted = threading.Event()
     reports = []
-    original_reference = content_retention._content_body_reference
+    original_write = content_retention._write_prepared_retained_content
 
-    def observe_shutdown_retention_attempt(connection, value):
+    def observe_shutdown_retention_attempt(prepared):
         attempted.set()
-        return original_reference(connection, value)
+        return original_write(prepared)
 
     def capture_shutdown_retention_gap(*args, **kwargs):
         reports.append(args)
@@ -207,7 +245,7 @@ def test_retention_shutdown_timeout_reports_each_pending_call():
     try:
         locked.execute("BEGIN IMMEDIATE")
         with (patch.object(content_retention, "content_retention_enabled", return_value=True),
-              patch.object(content_retention, "_content_body_reference", observe_shutdown_retention_attempt),
+              patch.object(content_retention, "_write_prepared_retained_content", observe_shutdown_retention_attempt),
               patch.object(content_retention._content_retention_logger, "error", side_effect=capture_shutdown_retention_gap),
               patch.object(config, "ledger_read_pool_settings", return_value=(1, RETENTION_TEST_SHUTDOWN_TIMEOUT_SECONDS))):
             for call_id in call_ids:
