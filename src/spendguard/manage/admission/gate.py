@@ -2715,17 +2715,8 @@ def _render_key_status_lines(statuses, down):
 
 def _editable_install_record_paths():
     """Return distinct RECORD-owned installation paths for this interpreter."""
-    try:
-        from spendguard.platform.platform_accessors import USER_SITE_DISTRIBUTION_NAME
-        import site
-        from pathlib import Path
-        from importlib.metadata import distributions
-        sites = {str(Path(path).resolve()) for path in site.getsitepackages()}
-        return sorted({str(Path(record._path).resolve()) for record in distributions(path=sorted(sites))
-                       if (record.metadata.get("Name") or "").lower().replace("_", "-") == USER_SITE_DISTRIBUTION_NAME
-                       and str(record._path).endswith(".dist-info") and record.read_text("RECORD")})
-    except (OSError, ValueError):
-        return []
+    from spendguard.platform.platform_accessors import installed_interpreter_distribution_records
+    return [path for path, _ in installed_interpreter_distribution_records()]
 
 
 def _stale_editable_install():
@@ -2738,12 +2729,9 @@ def _stale_editable_install():
         from spendguard.platform._version import __version__ as code_v
     except Exception:
         return False, None, None
-    try:
-        from importlib.metadata import version as _mv
-        meta_v = _mv("llm-spendguard")
-    except Exception:
-        meta_v = None
-    records = _editable_install_record_paths()
+    from spendguard.platform.platform_accessors import installed_interpreter_distribution_records
+    records = installed_interpreter_distribution_records()
+    meta_v = records[0][1] if records else None
     return bool(len(records) > 1 or (meta_v and meta_v != code_v)), code_v, meta_v
 
 
