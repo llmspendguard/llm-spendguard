@@ -43,6 +43,10 @@ def spend_deadletter_row_shape_reason(payload):
         return "spool JSON value is not an object"
     if payload.get("realtime_log_gap"):
         return "realtime log capture gap requires review"
+    if "codex_session_lease" in payload:
+        if not isinstance(payload["codex_session_lease"], dict):
+            return "codex session lease is not an object"
+        return None
     event_reason = spend_deadletter_event_shape_reason(payload)
     if event_reason:
         return event_reason

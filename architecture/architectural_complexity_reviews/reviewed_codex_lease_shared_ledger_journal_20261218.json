@@ -1,0 +1,46 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; route Codex lease intents through the existing durable ledger journal",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/delegate_jobs.py": {
+      "old": {
+        "max_cc": 36,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 39,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_deadletter.py": {
+      "old": {
+        "max_cc": 28,
+        "mi": 21.93702421172342
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 19.482621948157565
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_deadletter_row_shapes.py": {
+      "old": {
+        "max_cc": 7,
+        "mi": 44.93493492771975
+      },
+      "new": {
+        "max_cc": 8,
+        "mi": 43.529852400863206
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_writer.py": {
+      "old": {
+        "max_cc": 44,
+        "mi": 11.577547171190309
+      },
+      "new": {
+        "max_cc": 44,
+        "mi": 11.180945742863521
+      }
+    }
+  }
+}

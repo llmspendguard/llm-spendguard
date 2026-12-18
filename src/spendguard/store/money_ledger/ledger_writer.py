@@ -70,10 +70,21 @@ def append_spend_deadletter_event(path, payload):
     """Return only after the complete retry evidence is durably written."""
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_evidence_persistence_scope as ledger_evidence_persistence_scope
     with ledger_evidence_persistence_scope(), locked_spend_deadletter_path(path) as retry_path:
-        with open(retry_path, "a") as spool:
-            spool.write(json.dumps(payload) + "\n")
-            spool.flush()
-            os.fsync(spool.fileno())
+        append_locked_spend_deadletter_event(retry_path, payload)
+
+
+def append_locked_spend_deadletter_event(retry_path, payload):
+    """Durably append while the caller holds the retry path's lock."""
+    with open(retry_path, "a+b") as spool:
+        spool.seek(0, os.SEEK_END)
+        if spool.tell():
+            spool.seek(-1, os.SEEK_END)
+            if spool.read(1) != b"\n":
+                # Keep a torn record as evidence without joining it to the next one.
+                spool.write(b"\n")
+        spool.write((json.dumps(payload) + "\n").encode("utf-8"))
+        spool.flush()
+        os.fsync(spool.fileno())
 
 
 

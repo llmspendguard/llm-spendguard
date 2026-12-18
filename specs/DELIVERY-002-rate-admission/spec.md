@@ -151,7 +151,7 @@ No additional owner decision is recorded for this guarantee.
 - **DELIVERY-002-AS-codex-lease-retry** (owner 2026-12-15 12:45, 13:02, 15:06; UNPROVEN)
   - Given: A Codex turn has a session lease to record and the ledger write fails or times out.
   - When: The turn completes and the existing background owner retries bookkeeping.
-  - Then: The caller receives the turn result; lease intent is durable in tool state, replayed in order and idempotent across restart. Replay and the session reaper share the reaper's exclusion: a pending lease prevents reaping, and replay cannot revive a session already ended by the reaper. No whole-ledger read, file-tree scan, or WAL maintenance runs on the request path.
+  - Then: The caller receives the turn result; lease intent is recorded as a new kind in the existing durable charge fallback journal, not an independent spool or an OS-temp tier. Its append uses the journal's bounded admission and torn-write recovery. The background owner replays lease intents in order and idempotently across restart, retaining evidence it cannot safely replay. Replay and the session reaper share one exclusion: a pending journaled lease prevents reaping, and replay cannot revive a session already ended by the reaper. No whole-ledger read, file-tree scan, or WAL maintenance runs on the request path.
   - Proving test: pending verification of the complete recovery path.
   - Owner 12:45: retain compact past records and drop unfinished work older than 24 hours while keeping its record; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 

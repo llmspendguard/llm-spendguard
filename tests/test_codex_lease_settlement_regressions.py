@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home("sg-lease-regression-")
 import datetime
+import json
 import os
 import sys
 from types import SimpleNamespace
@@ -157,6 +158,56 @@ def test_journal_replay_is_idempotent_and_preserves_settlement_order(tmp_path, m
     assert read_journal_lease_fixture(LEASE_TEST_THREAD) == [(0,)]
     delegate_jobs.replay_codex_session_lease_journal()
     assert read_journal_lease_fixture(LEASE_TEST_THREAD) == [(0,)]
+
+
+def test_lease_intents_use_existing_durable_spend_spool(tmp_path, monkeypatch):
+    from spendguard.manage.admission.admission_accessors import resolve_spend_event_retry_paths
+
+    prepare_lease_journal_fixture(tmp_path, monkeypatch)
+    journal_failed_lease_fixture(LEASE_TEST_THREAD)
+    spool = resolve_spend_event_retry_paths()[0]
+    records = [json.loads(line) for line in spool.read_text().splitlines()]
+    assert records[-1]["codex_session_lease"]["thread_id"] == LEASE_TEST_THREAD
+    assert not (tmp_path / "codex-session-lease-retry.jsonl").exists()
+
+
+def test_legacy_lease_journal_precedes_shared_journal(tmp_path, monkeypatch):
+    prepare_lease_journal_fixture(tmp_path, monkeypatch)
+    legacy = tmp_path / "codex-session-lease-retry.jsonl"
+    worker = psutil.Process()
+    hold = {"action": "hold", "thread_id": LEASE_TEST_THREAD, "worker_pid": os.getpid(),
+            "worker_birth": worker.create_time(), "worker_version": psutil.__version__}
+    settle = {"action": "settle", "thread_id": LEASE_TEST_THREAD, "worker_pid": os.getpid()}
+    legacy.write_text("".join(json.dumps(event) + "\n" for event in (hold, settle)))
+    delegate_jobs.register_codex_session_lease(LEASE_TEST_THREAD, os.getpid())
+    delegate_jobs.replay_codex_session_lease_journal()
+    assert read_journal_lease_fixture(LEASE_TEST_THREAD) == [(1,)]
+    assert not legacy.exists()
+    assert list(tmp_path.glob(legacy.name + ".migrated*"))
+
+
+def test_legacy_torn_tail_blocks_reaping_and_newer_lease(tmp_path, monkeypatch):
+    prepare_lease_journal_fixture(tmp_path, monkeypatch)
+    job = delegate_jobs.create_delegate_job(kind="agentic", task_fingerprint=tmp_path.name,
+                                           cwd=str(tmp_path), provider="codex", intent="test", dirty_before=set())
+    delegate_jobs.finish_delegate_job(job, state="done", result_payload={"thread": LEASE_TEST_THREAD})
+    legacy = tmp_path / "codex-session-lease-retry.jsonl"
+    legacy.write_bytes(b'{"action":')
+    journal_failed_lease_fixture(LEASE_TEST_THREAD)
+    settings = {"enabled": True, "success_grace_s": 0, "failure_grace_s": 0,
+                "max_per_pass": 1, "delete_timeout_s": 1, "max_delete_attempts": 1}
+    with patch.object(config, "codex_session_reap_settings", return_value=settings), \
+            patch.object(delegate_jobs.subprocess, "run") as deletion:
+        report = delegate_jobs.reap_terminal_codex_sessions(
+            executable="codex", owner_identity_state=warm_stdio_daemon._warm_owner_identity_state,
+            dead_identity=warm_stdio_daemon.WARM_OWNER_IDENTITY_DEAD)
+    assert not report["reaped"] and not report["errors"], report
+    deletion.assert_not_called()
+    assert read_journal_lease_fixture(LEASE_TEST_THREAD) == []
+    legacy.write_bytes(b"")
+    delegate_jobs.replay_codex_session_lease_journal()
+    assert read_journal_lease_fixture(LEASE_TEST_THREAD) == [(1,)]
+    assert list(tmp_path.glob(legacy.name + ".migrated*"))
 
 
 if __name__ == "__main__":
