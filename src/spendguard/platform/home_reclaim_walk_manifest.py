@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
-import threading
 import uuid
 
 from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
@@ -19,98 +18,45 @@ RECLAIM_WALK_ROLLBACK_SUFFIX = "-journal"
 RECLAIM_WALK_FILE_TYPE_MASK = 0o170000
 
 
-RECLAIM_ORPHAN_SWEEP_QUEUE = ".reclaim-orphan-sweep.sqlite3"
-_RECLAIM_ORPHAN_DISCOVERY_LOCK = threading.RLock()
-_RECLAIM_ORPHAN_DISCOVERY = {}
-
-
-def close_reclaim_orphan_discovery():
-    """Close the owner's in-memory directory cursor; a later tick rescans safely."""
-    with _RECLAIM_ORPHAN_DISCOVERY_LOCK:
-        listing = _RECLAIM_ORPHAN_DISCOVERY.pop("listing", None)
-        _RECLAIM_ORPHAN_DISCOVERY.clear()
-        if listing is not None:
-            listing.close()
-
-
 def sweep_orphan_reclaim_walk_manifests(home, journal, check_deadline):
-    """Discover one directory, then discard queued orphan files across ticks."""
-    with _RECLAIM_ORPHAN_DISCOVERY_LOCK:
-        return _sweep_reclaim_orphans_locked(home, journal, check_deadline)
-
-
-def _sweep_reclaim_orphans_locked(home, journal, check_deadline):
-    queue_path = Path(home) / RECLAIM_ORPHAN_SWEEP_QUEUE
-    if queue_path.is_symlink():
-        raise OSError("reclaim orphan sweep queue is a symlink")
+    """Re-list on each tick; each manifest decision is safe to repeat."""
     check_deadline()
-    connection = sqlite3.connect(queue_path)
-    complete = False
-    try:
-        connection.execute("CREATE TABLE IF NOT EXISTS pending (name TEXT PRIMARY KEY)")
-        connection.execute("CREATE TABLE IF NOT EXISTS discovered (done INTEGER NOT NULL)")
+    with os.scandir(home) as listing:
+        names = [entry.name for entry in listing if entry.name.startswith(RECLAIM_WALK_MANIFEST_PREFIX)]
+    referenced = {entry.get("walk_cycle") for entry in journal.entries}
+    for filename in names:
         check_deadline()
-        if connection.execute("SELECT 1 FROM discovered").fetchone() is None:
-            check_deadline()
-            identity = (str(Path(home).resolve()), Path(home).stat().st_ino, Path(home).stat().st_dev)
-            if _RECLAIM_ORPHAN_DISCOVERY.get("identity") != identity:
-                close_reclaim_orphan_discovery()
-                listing = os.scandir(home)
-                _RECLAIM_ORPHAN_DISCOVERY.update(identity=identity, listing=listing)
-                with connection:
-                    connection.execute("DELETE FROM pending")
-            listing = _RECLAIM_ORPHAN_DISCOVERY["listing"]
-            deferred = None
+        name = filename.removesuffix(RECLAIM_WALK_ROLLBACK_SUFFIX)
+        if not name.endswith(RECLAIM_WALK_MANIFEST_SUFFIX):
+            continue
+        cycle = name[len(RECLAIM_WALK_MANIFEST_PREFIX):-len(RECLAIM_WALK_MANIFEST_SUFFIX)]
+        try:
+            if uuid.UUID(hex=cycle).hex != cycle or cycle in referenced:
+                continue
+        except ValueError:
+            continue
+        path = Path(home) / filename
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                continue
+        except FileNotFoundError:
+            continue
+        try:
+            manifest = ReclaimWalkManifest.resume(home, cycle)
             try:
-                with connection:
-                    while True:
-                        try:
-                            check_deadline()
-                        except BaseException as error:
-                            deferred = error
-                            break
-                        entry = next(listing, None)
-                        if entry is None:
-                            connection.execute("INSERT INTO discovered VALUES (1)")
-                            close_reclaim_orphan_discovery()
-                            break
-                        if entry.name.startswith(RECLAIM_WALK_MANIFEST_PREFIX):
-                            connection.execute("INSERT OR IGNORE INTO pending VALUES (?)", (entry.name,))
-            except BaseException:
-                close_reclaim_orphan_discovery()
+                info = manifest.root.lstat()
+                identity = manifest.connection.execute(
+                    "SELECT device, inode FROM entries WHERE path = ?", (".",)).fetchone()
+                if stat.S_ISDIR(info.st_mode) and identity == (info.st_dev, info.st_ino):
+                    continue
+            finally:
+                manifest.close_reclaim_walk_manifest()
+        except FileNotFoundError:
+            pass
+        except ValueError:
+            if filename == name or (Path(home) / name).exists():
                 raise
-            if deferred is not None:
-                raise deferred
-        referenced = {entry.get("walk_cycle") for entry in journal.entries}
-        while True:
-            check_deadline()
-            row = connection.execute("SELECT name FROM pending LIMIT 1").fetchone()
-            if row is None:
-                complete = True
-                break
-            filename = row[0]
-            name = filename
-            if name.endswith(RECLAIM_WALK_ROLLBACK_SUFFIX):
-                name = name[:-len(RECLAIM_WALK_ROLLBACK_SUFFIX)]
-            if name.startswith(RECLAIM_WALK_MANIFEST_PREFIX) and name.endswith(RECLAIM_WALK_MANIFEST_SUFFIX):
-                cycle = name[len(RECLAIM_WALK_MANIFEST_PREFIX):-len(RECLAIM_WALK_MANIFEST_SUFFIX)]
-                try:
-                    canonical = uuid.UUID(hex=cycle).hex == cycle
-                except ValueError:
-                    canonical = False
-                path = Path(home) / filename
-                if canonical and cycle not in referenced:
-                    try:
-                        if stat.S_ISREG(path.lstat().st_mode):
-                            path.unlink()
-                    except FileNotFoundError:
-                        pass
-            with connection:
-                connection.execute("DELETE FROM pending WHERE name = ?", (filename,))
-    finally:
-        connection.close()
-        if complete:
-            queue_path.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
 
 
 class ReclaimWalkManifest:

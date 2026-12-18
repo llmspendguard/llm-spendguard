@@ -53,7 +53,7 @@ def test_reclaim_deadline_evidence_resumes_with_fresh_inputs():
             assert len(evidence_calls) == 2
             assert second["categories"]["distribution_checkouts"]["count"] == 0
             assert any(str(opened) in item["reason"] for item in second["refusals"]), second
-            assert ReclaimWalkManifest.find_for_root(home, candidate) is None
+            assert ReclaimWalkManifest.find_for_root(home, candidate) is not None
 
 
 def test_reclaim_manual_run_bypasses_manifest_evidence():

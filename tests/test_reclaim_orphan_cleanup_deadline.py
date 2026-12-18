@@ -12,7 +12,7 @@ from spendguard.platform import home_reclaim
 from spendguard.platform import home_reclaim_allocation_ownership
 from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
 from spendguard.platform.home_reclaim_walk_manifest import (
-    ReclaimWalkManifest, close_reclaim_orphan_discovery, sweep_orphan_reclaim_walk_manifests,
+    ReclaimWalkManifest, sweep_orphan_reclaim_walk_manifests,
 )
 
 RECLAIM_ORPHAN_TEST_DEADLINE = 100.0
@@ -47,6 +47,7 @@ def test_reclaim_orphan_sweep_resumes_and_rechecks_references():
             manifest = ReclaimWalkManifest.start(home, root)
             files[manifest.cycle_id] = Path(manifest.connection.execute("PRAGMA database_list").fetchone()[2])
             manifest.close_reclaim_walk_manifest()
+        root.rmdir()
         journal = SimpleNamespace(entries=[])
 
         def run_single_discard():
@@ -78,103 +79,115 @@ def test_reclaim_orphan_sweep_resumes_and_rechecks_references():
 
 
 
-def test_reclaim_orphan_discovery_checks_each_directory_entry():
+def test_reclaim_orphan_sweep_bounds_listing_and_decisions():
+    import os
+
     with tempfile.TemporaryDirectory() as scratch:
         home = Path(scratch)
-        for number in range(3):
-            (home / str(number)).touch()
-        original_scandir = __import__("os").scandir
-        advanced = []
+        root = home / "candidate"
+        root.mkdir()
+        for _ in range(3):
+            manifest = ReclaimWalkManifest.start(home, root)
+            manifest.close_reclaim_walk_manifest()
+        root.rmdir()
+        original_scandir = os.scandir
+        listings = []
+        deadline = [False]
 
-        class TimedListing:
-            def __enter__(self):
-                self.listing = original_scandir(home)
-                return self
-
-            def close(self):
-                self.listing.close()
-
-            def __iter__(self):
-                return self
-
-            def __next__(self):
-                entry = next(self.listing)
-                advanced.append(entry.name)
-                return entry
+        def timed_listing(path):
+            listings.append(path)
+            deadline[0] = True
+            return original_scandir(path)
 
         def check():
-            if advanced:
-                raise ReclaimTickDeferred("tick expired during directory discovery")
+            if deadline[0]:
+                raise ReclaimTickDeferred("tick expired")
 
-        with patch("spendguard.platform.home_reclaim_walk_manifest.os.scandir", side_effect=lambda *args: TimedListing().__enter__()):
+        with patch("spendguard.platform.home_reclaim_walk_manifest.os.scandir", side_effect=timed_listing):
             try:
                 sweep_orphan_reclaim_walk_manifests(home, SimpleNamespace(entries=[]), check)
             except ReclaimTickDeferred:
                 pass
             else:
-                raise AssertionError("directory discovery ignored the deadline")
-        assert len(advanced) == 1, advanced
-        close_reclaim_orphan_discovery()
+                raise AssertionError("sweep did not defer after its listing")
+        assert len(listings) == 1
+        assert len(list(home.glob("*.sqlite3"))) == 3
+        deadline[0] = False
+        original_unlink = Path.unlink
+        decisions = []
+
+        def timed_unlink(path, *args, **kwargs):
+            decisions.append(path)
+            deadline[0] = True
+            return original_unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", timed_unlink):
+            try:
+                sweep_orphan_reclaim_walk_manifests(home, SimpleNamespace(entries=[]), check)
+            except ReclaimTickDeferred:
+                pass
+            else:
+                raise AssertionError("sweep did not defer after its decision")
+        assert len(decisions) == 1
+        assert len(list(home.glob("*.sqlite3"))) == 2
 
 
-def test_reclaim_orphan_discovery_progresses_and_restarts():
+def test_reclaim_orphan_restart_preserves_live_and_referenced_manifests():
+    import os
+    import subprocess
+    import sys
+
     with tempfile.TemporaryDirectory() as scratch:
         home = Path(scratch)
-        root = home / "candidate"
-        root.mkdir()
-        manifest = ReclaimWalkManifest.start(home, root)
-        orphan = Path(manifest.connection.execute("PRAGMA database_list").fetchone()[2])
-        manifest.close_reclaim_walk_manifest()
-        for number in range(3):
-            (home / str(number)).touch()
-        original_scandir = __import__("os").scandir
-        read_this_tick = []
-        opened = []
-
-        class ProgressListing:
-            def __init__(self, path):
-                self.listing = original_scandir(path)
-                opened.append(True)
-
-            def __iter__(self):
-                return self
-
-            def __next__(self):
-                entry = next(self.listing)
-                read_this_tick.append(entry.name)
-                return entry
-
-            def close(self):
-                self.listing.close()
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                self.close()
+        paths = []
+        cycles = []
+        for number in range(4):
+            root = home / str(number)
+            root.mkdir()
+            manifest = ReclaimWalkManifest.start(home, root)
+            cycles.append(manifest.cycle_id)
+            paths.append(Path(manifest.connection.execute("PRAGMA database_list").fetchone()[2]))
+            manifest.close_reclaim_walk_manifest()
+            if number != 0:
+                root.rmdir()
+        journal = SimpleNamespace(entries=[{"walk_cycle": cycles[1]}])
 
         def check():
-            if read_this_tick:
-                raise ReclaimTickDeferred("tick expired during discovery")
+            if not paths[2].exists() or not paths[3].exists():
+                raise ReclaimTickDeferred("tick expired")
 
-        with patch("spendguard.platform.home_reclaim_walk_manifest.os.scandir", side_effect=ProgressListing):
-            for tick in range(len(list(home.iterdir())) * 4):
-                read_this_tick.clear()
-                try:
-                    sweep_orphan_reclaim_walk_manifests(home, SimpleNamespace(entries=[]), check)
-                    break
-                except ReclaimTickDeferred:
-                    if tick == 1:
-                        close_reclaim_orphan_discovery()
-            else:
-                raise AssertionError("directory discovery did not progress across ticks")
-        assert not orphan.exists()
-        assert len(opened) == 2, opened
-        close_reclaim_orphan_discovery()
-
+        try:
+            sweep_orphan_reclaim_walk_manifests(home, journal, check)
+        except ReclaimTickDeferred:
+            pass
+        else:
+            raise AssertionError("sweep did not defer mid-decision")
+        command = ("from types import SimpleNamespace; "
+                   "from spendguard.platform.home_reclaim_walk_manifest import sweep_orphan_reclaim_walk_manifests; "
+                   "import os; sweep_orphan_reclaim_walk_manifests(os.environ['RECLAIM_TEST_HOME'], "
+                   "SimpleNamespace(entries=[{'walk_cycle': os.environ['RECLAIM_TEST_CYCLE']}]), lambda: None)")
+        env = dict(os.environ, RECLAIM_TEST_HOME=str(home), RECLAIM_TEST_CYCLE=cycles[1])
+        subprocess.run([sys.executable, "-c", command], env=env, check=True)
+        restarted = [path.exists() for path in paths]
+        with tempfile.TemporaryDirectory() as control_scratch:
+            control_home = Path(control_scratch)
+            control_paths = []
+            control_cycles = []
+            for number in range(4):
+                root = control_home / str(number)
+                root.mkdir()
+                manifest = ReclaimWalkManifest.start(control_home, root)
+                control_cycles.append(manifest.cycle_id)
+                control_paths.append(Path(manifest.connection.execute("PRAGMA database_list").fetchone()[2]))
+                manifest.close_reclaim_walk_manifest()
+                if number != 0:
+                    root.rmdir()
+            sweep_orphan_reclaim_walk_manifests(
+                control_home, SimpleNamespace(entries=[{"walk_cycle": control_cycles[1]}]), lambda: None)
+            assert restarted == [path.exists() for path in control_paths] == [True, True, False, False]
 
 if __name__ == "__main__":
     test_reclaim_orphan_sweep_checks_tick_deadline()
     test_reclaim_orphan_sweep_resumes_and_rechecks_references()
-    test_reclaim_orphan_discovery_checks_each_directory_entry()
-    test_reclaim_orphan_discovery_progresses_and_restarts()
+    test_reclaim_orphan_sweep_bounds_listing_and_decisions()
+    test_reclaim_orphan_restart_preserves_live_and_referenced_manifests()
