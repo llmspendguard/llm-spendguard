@@ -1,5 +1,9 @@
 """Guard scope selection and cleanup across copied and thread contexts."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-billed-scope-context-lifecycle-")
+
 from concurrent.futures import ThreadPoolExecutor
 
 from spendguard.manage.admission.billed_ceiling_scope import (

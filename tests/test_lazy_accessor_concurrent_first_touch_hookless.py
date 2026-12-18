@@ -9,6 +9,10 @@ window. Every lazy accessor leaf shares that pending-loader protocol, so each is
 Each case runs in a fresh hook-less child: a shadow `sitecustomize` proves spendguard was not preloaded, user site is
 off, the gate is disabled, and SPENDGUARD_HOME is a throwaway directory. Nothing contacts a provider.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lazy-accessor-concurrent-first-touch-hookless-")
 import importlib.util
 import json
 import os

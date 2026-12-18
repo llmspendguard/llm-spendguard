@@ -1,4 +1,8 @@
 """Doctor must report the startup behavior of bare Python, not merely its own imported process."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-doctor-startup-gate-verdict-")
 import contextlib
 import io
 import os

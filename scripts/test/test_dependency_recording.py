@@ -489,7 +489,7 @@ def dependency_structured_reasons(evidence):
     return evidence['reason_details']
 
 
-def merge_dependency_process_records(record_dir, root_pid=None):
+def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_cache=None):
     """Merge process evidence and mark missing dumps or Python starts incomplete."""
     directory = Path(record_dir)
     paths, opened, reasons = set(), set(), []
@@ -527,9 +527,11 @@ def merge_dependency_process_records(record_dir, root_pid=None):
         dependency_add_reason(reasons, structured, "test process has no START record",
                               f"test process {root_pid} has no START record")
     child_counts = {}
+    pid_counts = {}
     for start in starts.values():
         parent = start["parent_pid"]
         child_counts[parent] = child_counts.get(parent, 0) + 1
+        pid_counts[start['pid']] = pid_counts.get(start['pid'], 0) + 1
     for token, start in starts.items():
         exit_path = directory / (token + DEPENDENCY_EXIT_SUFFIX)
         try:
@@ -576,7 +578,7 @@ def merge_dependency_process_records(record_dir, root_pid=None):
                 dependency_add_reason(reasons, structured, "Python launch without START",
                                       f"Python launch without START from pid {start['pid']}", {"launches": details})
         except (OSError, ValueError, KeyError, TypeError) as error:
-            count = sum(other['pid'] == start['pid'] for other in starts.values())
+            count = pid_counts[start['pid']]
             dependency_add_reason(reasons, structured, "START without readable exit record",
                                   f"START without readable exit record {exit_path.name}: {error}",
                                   {'identity': start.get('identity', 'unknown'), 'pid_start_count': count})
@@ -587,8 +589,16 @@ def merge_dependency_process_records(record_dir, root_pid=None):
     units = {}
     for path, lines in lines_by_path.items():
         try:
-            source = (DEPENDENCY_REPO_ROOT / path).read_text()
-            units[path] = sorted(execution_units_for_lines(source, lines))
+            if source_scope_cache is None:
+                source = (DEPENDENCY_REPO_ROOT / path).read_text()
+                scopes = None
+            else:
+                sources = source_scope_cache.setdefault('sources', {})
+                scopes = source_scope_cache.setdefault('scopes', {})
+                if path not in sources:
+                    sources[path] = (DEPENDENCY_REPO_ROOT / path).read_text()
+                source = sources[path]
+            units[path] = sorted(execution_units_for_lines(source, lines, scope_cache=scopes))
         except (OSError, UnicodeError, SyntaxError, ValueError) as error:
             dependency_add_reason(reasons, structured, "unreadable execution source",
                                   f"unreadable execution source {path}: {error}")

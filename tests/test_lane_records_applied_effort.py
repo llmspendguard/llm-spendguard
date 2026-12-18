@@ -9,6 +9,10 @@ and what the result row carries — so a consistency-sensitive caller can VERIFY
 
 Offline: the lane executor and calls.record_call are stubbed — no CLI, no network, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-records-applied-effort-")
 import os
 import sys
 import tempfile

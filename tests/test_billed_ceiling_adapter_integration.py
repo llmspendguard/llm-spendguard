@@ -1,4 +1,8 @@
 """Exercise the public ceiling through the adapter and a real offline SDK client."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-billed-ceiling-adapter-integration-")
 import json
 import math
 import uuid

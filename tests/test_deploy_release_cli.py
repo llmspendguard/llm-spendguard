@@ -6,6 +6,10 @@ or stop promoting.
 
 Hermetic: isolated home; release.{_tracked_dirty,promote_release,release_status} stubbed; --no-gate so the real
 suite never runs; stdout/stderr captured. No network, no ledger, no git writes."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-deploy-release-cli-")
 import contextlib
 import io
 import json
@@ -128,6 +132,13 @@ class PromotionRecorder:
 promotion_recorder = PromotionRecorder()
 
 release.promote_release = promotion_recorder.promote_release
+
+print("-- stale upstream refusal reaches the operator --")
+with patch.object(release, "promote_release", side_effect=ValueError("HEAD is behind upstream fixture/main")):
+    release._tracked_dirty = lambda: False
+    stale_rc, stale_out = _run(["deploy", "--no-gate", "--skip-consumer-verify"])
+record_script_check(fails, "deploy reports upstream refusal and exits nonzero",
+                    stale_rc != 0 and "HEAD is behind upstream" in stale_out)
 
 print("-- deploy REFUSES a dirty tree and does not promote --")
 release._tracked_dirty = lambda: True

@@ -9,6 +9,10 @@ Proves the three guarantees the feature exists for:
       and an absent path RAISES FileNotFoundError (a missing file is not an empty one).
 Pure/offline — no LLM call, no network. The `files=` wiring is checked against a stubbed _call_once.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-llm-files-")
 import os
 import sys
 import tempfile

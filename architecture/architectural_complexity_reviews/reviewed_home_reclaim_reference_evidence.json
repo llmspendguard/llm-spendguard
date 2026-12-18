@@ -1,0 +1,13 @@
+{
+  "justification": "Record measured complexity for delegate ownership, journal, and registered worktree evidence used by home reclamation.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_references.py": {
+      "old": null,
+      "new": {
+        "max_cc": 12,
+        "mi": 23.837660700112465
+      }
+    }
+  }
+}

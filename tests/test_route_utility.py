@@ -8,6 +8,10 @@ use-it-or-lose-it), then the cheapest metered that can still pay. Pins:
   (e) rank_targets — every free lane (>=1) outranks every paid metered target (<1).
 Offline: pricing / balances / cooling stubbed; no network, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-route-utility-")
 import os
 import sys
 import tempfile

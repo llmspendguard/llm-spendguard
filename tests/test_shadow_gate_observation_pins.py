@@ -1,4 +1,8 @@
 """Pins for shadow isolation, ancestry, retention, and recording refusal."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-shadow-gate-observation-pins-', enabled=__name__ == "__main__")
 from contextlib import redirect_stdout
 import io
 import json
@@ -19,6 +23,7 @@ from scripts.test import chunked_suite as runner, prepush_ci_parity_gate as gate
 def verify_shadow_gate_exception_pin():
     output = io.StringIO()
     with (patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),
+          patch.object(gate, 'prepare_prepush_armed_development_interpreter', return_value=Path(sys.executable)),
           patch.object(gate, 'run_prepush_suite_leg', side_effect=[7, 0]),
           patch.object(gate, 'prepush_bounded_observation', side_effect=RuntimeError('shadow boom')),
           redirect_stdout(output)):
@@ -94,7 +99,7 @@ def verify_shadow_recording_scratch_pin():
         with patch.object(shadow, 'shadow_state_directory', return_value=state), \
              patch.object(shadow, 'shadow_git', side_effect=fake_git), \
              patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)), \
-             patch.object(gate, 'PREPUSH_NORMAL_PYTHON', Path(sys.executable)), \
+             patch.object(gate, 'prepare_prepush_armed_development_interpreter', return_value=Path(sys.executable)), \
              patch.object(gate, 'run_prepush_suite_leg', side_effect=fake_leg), redirect_stdout(io.StringIO()):
             shadow.shadow_record_both_modes()
         assert tuple(seen) == shadow.SHADOW_MODES
@@ -114,6 +119,7 @@ def verify_shadow_failed_leg_never_publishes_map_pin():
         with patch.object(shadow, 'shadow_state_directory', return_value=state), \
              patch.object(shadow, 'shadow_git', side_effect=fake_git), \
              patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)), \
+             patch.object(gate, 'prepare_prepush_armed_development_interpreter', return_value=Path(sys.executable)), \
              patch.object(gate, 'run_prepush_suite_leg', side_effect=failed_leg), redirect_stdout(io.StringIO()):
             try:
                 shadow.shadow_record_both_modes()
@@ -146,6 +152,7 @@ def verify_shadow_completed_failure_publishes_incomplete_pin():
         with (patch.object(shadow, 'shadow_state_directory', return_value=state),
               patch.object(shadow, 'shadow_git', side_effect=fake_git),
               patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),
+              patch.object(gate, 'prepare_prepush_armed_development_interpreter', return_value=Path(sys.executable)),
               patch.object(gate, 'run_prepush_suite_leg', side_effect=completed_leg), redirect_stdout(output)):
             shadow.shadow_record_both_modes()
         entries = shadow.shadow_manifest_entries(state)
@@ -162,8 +169,8 @@ def verify_shadow_completed_failure_publishes_incomplete_pin():
 
 
 def verify_shadow_recording_real_interpreters_pin():
-    if not gate.PREPUSH_NORMAL_PYTHON.is_file():
-        raise SkipTest(f'hooked development interpreter unavailable: {gate.PREPUSH_NORMAL_PYTHON}')
+    if not gate.prepush_development_interpreter_path().is_file():
+        raise SkipTest(f'hooked development interpreter unavailable: {gate.prepush_development_interpreter_path()}')
     if (not gate.PREPUSH_STAMP.is_file() or not (gate.PREPUSH_CACHE / 'bin' / 'python').exists()
             or gate.PREPUSH_STAMP.read_text() != gate.prepush_dependency_fingerprint(gate.PREPUSH_ROOT)):
         raise SkipTest('hook-less interpreter cache unavailable or stale')
@@ -210,8 +217,9 @@ def verify_shadow_unavailable_interpreter_reports_failure_pin():
         script = (
             'import runpy, sys\n'
             'from pathlib import Path\n'
+            'sys.path.insert(0, str(Path(sys.argv[2]).parent))\n'
             'from scripts.test import prepush_ci_parity_gate as gate\n'
-            'gate.PREPUSH_NORMAL_PYTHON = Path(sys.executable)\n'
+            'gate.prepush_development_interpreter_path = lambda: Path(sys.executable)\n'
             'gate.PREPUSH_STAMP = Path(sys.argv[1]) / "missing-stamp"\n'
             'pins = runpy.run_path(sys.argv[2])\n'
             'sys.exit(pins["run_shadow_real_interpreter_probe"]())\n'

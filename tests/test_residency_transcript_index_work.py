@@ -1,4 +1,8 @@
 """Transcript membership indexing preserves whole-command evidence with bounded warm parsing."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home("sg-residency-index-", enabled=__name__ == "__main__")
 import contextlib
 import io
 import json
@@ -8,9 +12,8 @@ from unittest.mock import patch
 
 import pytest
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home("sg-residency-index-")
 
 import spendguard
 from spendguard import budget, calls, claudecode, config, gate, receipt, setup
@@ -102,6 +105,10 @@ def test_residency_index_bounds_warm_full_commands(tmp_path):
         expected_records = residency_index_legacy_records(INDEX_WORK_SESSION)
         assert claudecode._conv_transcript_records(INDEX_WORK_SESSION) == expected_records
         claudecode.refresh_residency_summary_cache(INDEX_WORK_SESSION)
+        from spendguard.analyze.spend_reporting import refresh_receipt_render_snapshot
+        from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+        complete_receipt_fixture_rollup()
+        refresh_receipt_render_snapshot()
         observed = {}
         for command in ("doctor", "receipt"):
             with patch.object(claudecode, "_conv_transcript_records", residency_index_legacy_records):

@@ -1,4 +1,8 @@
 """Offline complete-response, fault/concurrency and mutation guards for plan readers."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-subscription-headroom-surfaces-")
 import concurrent.futures
 import copy
 import io
@@ -147,24 +151,38 @@ def assert_subscription_surface_concurrency():
     assert cache["report"]["reason"] == "injected_slow_probe"
 
 
+def require_subscription_surface_mutant_caught(target, symbol, wrong, guard):
+    with patch.object(target, symbol, wrong):
+        try:
+            guard()
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(f"mutation survived: {symbol}")
+
+
+def assert_subscription_mutant_crash_propagates():
+    try:
+        require_subscription_surface_mutant_caught(
+            surfaces, "parse_kimi_subscription_surface", lambda *_: None, assert_subscription_surface_guard)
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("crashing mutant was accepted as proof")
+
+
 def assert_subscription_surface_mutation_proof():
     # Reintroduce the old no-probe reader and deliberately wrong percentage conversion.
     mutations = (
-        (surfaces, "parse_kimi_subscription_surface", lambda *_: None, assert_subscription_surface_guard),
-        (surfaces, "parse_zai_subscription_surface", lambda *_: None, assert_subscription_surface_guard),
+        (surfaces, "parse_kimi_subscription_surface", lambda *_: [{"remaining_pct": surfaces.SURFACE_PERCENT_SCALE}], assert_subscription_surface_guard),
+        (surfaces, "parse_zai_subscription_surface", lambda *_: [{"remaining_pct": surfaces.SURFACE_PERCENT_SCALE}], assert_subscription_surface_guard),
         (surfaces, "subscription_surface_remaining", lambda *_: surfaces.SURFACE_PERCENT_SCALE, assert_subscription_surface_guard),
         (surfaces, "read_subscription_surface_report", lambda *_: {"buckets": [], "reason": None}, assert_subscription_surface_guard),
         (kimi_exec, "usage", lambda: None, assert_subscription_surface_wiring),
         (zai_exec, "usage", lambda: None, assert_subscription_surface_wiring),
     )
     for target, symbol, wrong, guard in mutations:
-        with patch.object(target, symbol, wrong):
-            try:
-                guard()
-            except (AssertionError, TypeError, KeyError):
-                pass
-            else:
-                raise AssertionError(f"mutation survived: {symbol}")
+        require_subscription_surface_mutant_caught(target, symbol, wrong, guard)
     assert_subscription_surface_guard()
     assert_subscription_surface_wiring()
 
@@ -175,5 +193,6 @@ if __name__ == "__main__":
     assert_subscription_surface_wiring()
     assert_kimi_runtime_surface_discovery()
     assert_subscription_surface_concurrency()
+    assert_subscription_mutant_crash_propagates()
     assert_subscription_surface_mutation_proof()
     print("OK subscription headroom: complete response, fault, concurrency, six mutation guards")

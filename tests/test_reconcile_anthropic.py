@@ -2,6 +2,10 @@
 and cost_by_day() per-day aggregation from a SEEDED cache. NO network: _get/list_batches/
 refresh_cache are never hit (refresh_cache is monkeypatched to a no-op; _key reads env).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconcile-anthropic-")
 import os, sys, json, tempfile
 os.environ.setdefault("ANTHROPIC_API_KEY", "sk-ant-test-offline")   # offline: key RESOLUTION must succeed; network is
 #   stubbed here and test_runner's dead proxy fails any real call in ms — a fake key never bills (its own-fake convention)
@@ -55,7 +59,7 @@ check("unknown recorded twice", ra.UNKNOWN_MODELS.get("made-up-model") == 2)
 print("-- cost_by_day(): seed the cache file, no-op the network refresh, assert per-day aggregation --")
 ra.UNKNOWN_MODELS.clear()
 # stub network + key so cost_by_day touches NEITHER provider
-ra.refresh_cache = lambda k, cache: 0
+ra.refresh_cache = lambda k, cache, strict_fetch=False, since=None, until=None: 0
 ra._anthropic_key = lambda: "sk-ant-OFFLINE"
 
 # cache record shape written by refresh_cache: {bid: {created_at, cost, by_model:{model:{in,out,cost}}}}
@@ -149,7 +153,7 @@ check("second pass adds nothing", ra2.refresh_cache("sk-ant-OFFLINE", cache) == 
 
 print("-- main(): smoke run, fully stubbed (no network), exercises print/format branches --")
 ra2._key = lambda: "sk-ant-OFFLINE"
-ra2.refresh_cache = lambda k, cache: 0    # no network in main's cost_by_day -> refresh
+ra2.refresh_cache = lambda k, cache, strict_fetch=False, since=None, until=None: 0    # no network in main's cost_by_day -> refresh
 # seed a cache so main has something to format, including an unknown model -> WARN branch
 seed = {"b1": {"created_at": "2026-06-10", "cost": 0.0,
                "by_model": {"claude-opus-4-8": {"in": 1_000_000, "out": 0, "cost": 0.0},

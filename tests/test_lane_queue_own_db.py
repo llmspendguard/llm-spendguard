@@ -7,6 +7,10 @@ ledger write lock every cycle, bloated every snapshot/backup, and starved the WA
   • the drain takes a single-instance flock (a second drain is refused, not run concurrently),
   • migrate_from_ledger() moves NON-terminal rows out of spend.db and drops the old table (idempotent).
 Offline, isolated HOME, no network, no LLM."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-queue-own-db-")
 import os
 import sys
 import sqlite3
@@ -72,7 +76,7 @@ ck("purge_due(0) is always True (0 = every cycle, the old behaviour)", lane_queu
 with open(arch, "ab") as f:
     f.write(b"x" * (2 * 1024 * 1024))                 # pad past a tiny cap
 lane_queue._bound_archive(arch, max_mb=1)             # cap 1MB → rotate
-ck("over-cap archive rotated to .1 (bounded, not unbounded growth)", os.path.exists(arch + ".1"))
+ck("over-cap archive rotated to a compressed segment", os.path.exists(arch + ".1.gz"))
 
 # ── 6. single-instance drain lock ──
 fd = lane_queue._acquire_drain_lock()

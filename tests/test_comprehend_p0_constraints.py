@@ -1,4 +1,8 @@
 """P0 regressions: incremental comprehend persistence and fail-closed bulk constraints."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-comprehend-p0-constraints-")
 import json
 from contextlib import nullcontext
 from pathlib import Path
@@ -26,7 +30,7 @@ def test_comprehend_persists_completed_verdicts_before_terminal_failure(monkeypa
         "out_basis": "fixture", "est_usd_ceiling": 0})
 
     def fail_after_two_completed_items(live, intent, selected_lanes, checkpoint, refuse_billed, panel, model,
-                                       lanes_or_default=False, settled_result_callback=None):
+                                       lanes_or_default=False, settled_result_callback=None, **gate_options):
         for index in range(2):
             row = {"text": f"verdict-{index}", "lane": "fixture-lane", "billed": False}
             with open(checkpoint, "a") as checkpoint_stream:

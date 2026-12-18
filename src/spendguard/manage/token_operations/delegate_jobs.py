@@ -161,7 +161,8 @@ def _open_delegate_jobs_connection(job_id=None):
             _ensure_delegate_jobs_schema(connection)
 
         path.parent.mkdir(parents=True, exist_ok=True)
-        with contextlib.closing(config.fresh_ledger_conn(initialize_delegate_jobs_with_contention_policy, path)) as connection:
+        with contextlib.closing(config.fresh_ledger_conn(
+                initialize_delegate_jobs_with_contention_policy, path, sqlite_busy_timeout_ms=busy_timeout_ms)) as connection:
             config.run_ledger_setup_pragmas(connection, (f"busy_timeout={busy_timeout_ms}",))
             with connection:
                 yield connection
@@ -225,17 +226,24 @@ def finish_delegate_job(job_id, *, state, result_payload=None, terminal_reason=N
     if codex_thread_id is None and row["provider"] == "codex" and row["execution_id"]:
         from .execution_journal import parse_execution_codex_thread
         from .execution_journal import durable_execution_payload_paths
+        from .delegate_execution_record_store import delegate_record_member_exists, read_delegate_record_text
         stdout = durable_execution_payload_paths(row["execution_id"])["stdout"]
-        if stdout.exists():
-            codex_thread_id = parse_execution_codex_thread(stdout.read_text(encoding="utf-8"))
+        if delegate_record_member_exists(stdout.parent, stdout.name):
+            codex_thread_id = parse_execution_codex_thread(read_delegate_record_text(stdout.parent, stdout.name))
     if row["execution_id"]:
         from .execution_journal import terminalize_durable_execution
         from .execution_journal import recover_durable_execution
+        from .execution_journal import durable_execution_payload_paths
         observed = recover_durable_execution(row["execution_id"])
-        terminal = terminalize_durable_execution(
-            row["execution_id"], DELEGATE_JOB_JOURNAL_STATES[state],
-            expected_state=observed["state"] if observed["state"] in DELEGATE_JOB_JOURNAL_STATES.values() else "running",
-            terminal_recovery_result=result_payload)
+        journal_directory = durable_execution_payload_paths(row["execution_id"])["envelope"].parent
+        if not journal_directory.is_dir() and observed["state"] == DELEGATE_JOB_JOURNAL_STATES[state]:
+            # Repeating an already-settled terminal projection never changed the journal.
+            terminal = observed
+        else:
+            terminal = terminalize_durable_execution(
+                row["execution_id"], DELEGATE_JOB_JOURNAL_STATES[state],
+                expected_state=observed["state"] if observed["state"] in DELEGATE_JOB_JOURNAL_STATES.values() else "running",
+                terminal_recovery_result=result_payload)
         if terminal.get("cas_conflict"):
             return {"cas_conflict": terminal["cas_conflict"]}
         winner_state = next(job_state for job_state, journal_state in DELEGATE_JOB_JOURNAL_STATES.items()
@@ -418,9 +426,15 @@ def _delegate_running_is_stale(updated_ts):
 
 
 def _delegate_job_workspace_details(row):
-    from .delegate_worktrees import read_delegate_worktree_details
+    from .delegate_execution_record_store import delegate_record_member_exists, read_delegate_record_text
+    from .delegate_worktrees import DELEGATE_WORKTREE_METADATA_FILENAME
     from .execution_journal import durable_execution_payload_paths
-    return read_delegate_worktree_details(durable_execution_payload_paths(row["execution_id"])["envelope"]) if row["execution_id"] else {}
+    if not row["execution_id"]:
+        return {}
+    directory = durable_execution_payload_paths(row["execution_id"])["envelope"].parent
+    if not delegate_record_member_exists(directory, DELEGATE_WORKTREE_METADATA_FILENAME):
+        return {}
+    return {"worktree": json.loads(read_delegate_record_text(directory, DELEGATE_WORKTREE_METADATA_FILENAME))}
 
 
 def read_delegate_job(job_id):

@@ -1,4 +1,8 @@
 """Unknown config-file entries must be visible without changing the file."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-config-undeclared-file-visibility-')
 import contextlib
 import io
 import json

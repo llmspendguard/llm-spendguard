@@ -8,18 +8,66 @@
 
 Owner decision, 2026-12-11: legacy rows over the ceiling without cache evidence are unknown, with the gap named.
 
+Owner decision, 2026-12-14: a receipt section shows its content or a visible unavailable line with a scrubbed, bounded reason; affected totals identify exclusions. A source never created is an ordinary empty answer. Machine-readable modes remain valid, deliberate refusals propagate, and a complete receipt preserves the merge-base output byte for byte, including keys, order, dollar figures and exit status. A receipt never truncates silently: display-capped lists name their omitted count, and queue advice counts each pending row once (Owner decision, 2026-12-14). No render-time reads, writes or subprocesses are added. Nonzero exit status for incomplete receipts, the residency contributor cap, and render-cost proof at the snapshot stage are deferred.
+
+Owner decisions, 2026-12-15 12:45, 13:02 and 15:06: preserve past records, deliver working space and time improvements, and move bounded live-data maintenance off request paths. The daily rollup keeps exact dirty-day recomputation and compare-and-clear publication; the unused change journal is retired and drained in bounded background batches.
+
+A calls-only database has the same initial receipt generation as a newly initialized empty ledger, allowing lane visibility when initialization occurs during materialization. An existing ledger whose generation schema is unavailable defers publication rather than treating its history as empty (owner decisions 2026-12-15 13:02 and 15:06).
+
+When an individual project's rollup is not ready, the background receipt retains the independently computed global lane split and marks that project unavailable. A later refresh retries the project; missing global rollups still defer publication (owner decisions 2026-12-15 13:02 and 15:06).
+
+Daily memo publication uses the admitted single ledger writer synchronously, within its writer deadline, before subsequent projection maintenance or dirty-day probes proceed. A held writer can therefore produce a deadline rather than an unordered background publication. This preserves the owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
+
+The existing queue owner's tick runs rollup backfill and audit without a new daemon. Each projection initialization, day repair, and audit-state write is admitted synchronously by the same ledger writer and uses the remaining tick deadline; completed day transactions retain resumable progress.
+
+Owner decision, 2026-12-16 23:16: the time-binding guard follows receipt-refresh comparisons into the shared daily, push and receipt rollup readers. Their bounds use normalized SQL parameters, preserving stored legacy day labels for cursor comparisons.
+
+The timestamp-routing inventory examines every source module and every mutation while sharing unchanged parse and function analysis between checks. Changed functions and module constants are analyzed again. This supports the owner decisions of 2026-12-15 13:02 and 15:06 to ship working behavior and keep tests within time bounds.
+
+Owner requirement, 2026-12-12: the receipt is a glance and renders in milliseconds without ledger scans or writes. Its background owner materialises the receipt's aggregates in the existing cache. The 2026-12-15 decisions above also apply to snapshot maintenance: it belongs off the request path, and the historical ledger remains intact.
+
+The sync rollup reads closed days from the daily rollup and bounds event reads to unclosed days. The background owner migrates and refreshes the projection in resumable batches; sync must not replace missing projection data with a whole-ledger scan. Fingerprint auditing persists its progress, processes a bounded number of days per tick with a separate short read for each day, and records deferral on interruption. These requirements implement the same owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
+
+The receipt est-value projection retains closed-day source and attribution groups, alongside cost-basis measures. The queue maintenance owner backfills and repairs it in resumable, deadline-bounded day batches with fingerprint auditing before refreshing the snapshot; snapshot estimates and basis combine those groups with day-bounded open events. Snapshot refresh defers while closed days are missing or dirty and retains the prior snapshot. When an indexed day-range check proves there are no closed days, or the existing cursor covers all closed days with no dirty days, refresh proceeds without waiting for another maintenance tick; open-day events remain included. Owner decisions 2026-12-15 12:45, 13:02 and 15:06 apply.
+
+Project receipt cells use project-grain closed-day spend, reconciliation, cache-token and settlement projections, combined with bounded open-day ledger reads. The existing queue owner initializes, backfills and repairs these projections through the single writer in resumable, deadline-bounded day transactions, advancing the closed-day generation on publication. An uncovered or dirty requested day defers the cell and names the day; it never falls back to a historical ledger scan. This implements the owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
+
+The same projection retains the project set and countable intent/day groups for snapshot refresh, preserving their distinct source filters. Every spend-event and call read during refresh is bounded by day or timestamp; closed days use the projection. Maintenance reports backfill progress, deferrals and per-cell receipt timings, and all steps respect the shared tick deadline, in accordance with the owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
+
+The ledger writer advances a monotonic closed-day change counter in the transaction that writes a closed-day rollup or marks a closed day dirty. Receipt maintenance saves completed cells atomically beside the published snapshot and resumes them only for the same open UTC day and counter, within three maintenance intervals. Each cell carries its computation time; publication uses the oldest cell time as its as-of time and removes the partial record. Immediately before replacement, while holding the ledger-writer lease, publication checks both the UTC day and counter again; a changed generation discards the partial, retains the previous snapshot and reports `generation_changed`. Deferrals report completed and total cells. This bounded, resumable work implements the owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
+
+Receipt refresh receives a named share of the tick time still available when it starts, leaving time for subsequent maintenance steps, per the owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
+
+Projection maintenance shares its bounded work fairly between forward backfill and dirty-day repair. Audits compare a projection only for days it has already covered, so unbuilt days do not repeatedly generate repair work; covered corruption remains repairable.
+
+A reusable synthetic-ledger probe accepts a scratch home, event and call counts, project, intent and day dimensions, seed and final day. It uses the bulk spend writer, including its audit chain, and the production call writer in bounded transactions, including process provenance and linked routing decisions. For a project-rollup measurement, finish background backfill and count its ticks before measuring every project cell and the total render; compare the archived baseline and changed tree on the same fixture. Compare each project's closed-day rollup with an independent full-ledger Decimal computation, including every project and closed day. The probe accepts seeded shares of incomplete calls, external spend and meta spend; the regular suite populates each and compares countable spend, external and meta amounts, and incomplete settlement counts and known input floors at small scale. This measurement supports the owner's 2026-12-15 12:45 retention, 13:02 working-behavior and 15:06 time-bound efficiency decisions; it does not move full-ledger work onto a host request path.
+
 ## Functional Requirements
 
 - **TRUTH-005-FR-01** Show actual API, subscription and remote components as real dollars, estimated subscription value separately, and guarded savings separately; never add the axes together.
+- **TRUTH-005-FR-12** Receipt rendering consumes a compact background-materialised snapshot, including its as-of time, without opening the spend or queue databases, writing files, refreshing lane values, or starting subprocesses. A missing or stale snapshot is identified explicitly; rendering never falls back to a live scan. Snapshot queue reads use read-only connections without writer leases, schema or migration writes, or lock-holder files.
+- **TRUTH-005-FR-14** The Stop hook independently checks the current conversation transcript for its compaction warning even when the receipt snapshot is absent. Its transcript read is bounded, its per-session transient debounce lock is nonblocking, and unavailable state suppresses the advisory rather than delaying the hook. The warning reports the current transcript model’s priced cache-read estimate per turn when available, and each session migrates its legacy debounce mark once so an upgrade does not repeat a warning. Owner decisions 2026-12-15 12:45, 13:02 and 15:06 apply.
+- **TRUTH-005-FR-13** The existing background queue owner attempts the receipt refresh at most once per configured interval, using the remaining maintenance tick budget and deadline-interruptible ledger reads. Expiry records `deferred` and leaves the previous snapshot byte-identical. A complete snapshot is staged in the same directory, fsynced and atomically replaced, with the directory synced. Owner decisions 2026-12-15 12:45, 13:02 and 15:06 apply.
 - **TRUTH-005-FR-02** Report legacy rows over the ceiling without cache evidence as unknown and name the missing evidence.
 
 - **TRUTH-005-FR-03** Distinguish measured savings from counterfactual savings and avoided-overage dollars from quota-preserved value (INTENT.md § What it does).
 - **TRUTH-005-FR-04** Preserve client-computed `spend_micros` on the server without repricing and scope rollups to the connection's projects/org (INTENT.md § Boundary with the server).
 - **TRUTH-005-FR-05** **PROPOSED allocation policy:** for a project and reporting period, allocate observed shared subscription, remote and external costs using that project's measured plan usage divided by total measured plan usage for the same period. Label assumed fees as assumed; refuse a numerical allocation when the basis is missing or stale. This denominator and its application to all shared components are design choices, not an owner decision.
 
+
+- **TRUTH-005-FR-06** Each receipt section reports content or an unavailable, stale or truncated outcome with the reason and omitted count, or count unknown; failure of one reader does not hide other sections. Read and render failures name the unavailable section and a scrubbed bounded reason, inform the incomplete notice, and name exclusions from affected totals. A source that has never existed is an ordinary empty read; a corrupt or failed read is unavailable. Deliberate refusals propagate.
+- **TRUTH-005-FR-07** Receipts exit zero, including incomplete receipts; the body identifies incompleteness. A nonzero status is deferred until callers are proven to retain the output.
+- **TRUTH-005-FR-08** Every capped receipt list reports its exact omitted count.
+- **TRUTH-005-FR-09** Queue advice identifies runnable, failed and gate-blocked rows accurately, including overlapping states.
+- **TRUTH-005-FR-10** Cached leak, residency and batch completeness evidence reports its age when stale; visibility changes add no render-time reads, writes or subprocesses.
+- **TRUTH-005-FR-11** A receipt section supplies its real content or a visible unavailable line with a scrubbed, single-line, bounded reason. Totals name unavailable exclusions; machine-readable output remains valid; deliberate refusals propagate.
+- **TRUTH-005-FR-12** A complete receipt preserves merge-base bytes and exit status in text, line, JSON and stop-hook modes. The exceptions are the omitted count on a capped list and the corrected queue count (Owner decision, 2026-12-14).
+- **TRUTH-005-FR-13** Sync's daily projection preserves every grouping dimension, sum and null semantics of the event rollup while avoiding unbounded event reads. Incomplete or dirty projection data is deferred until background repair.
+- **TRUTH-005-FR-14** A fingerprint audit resumes after its last completed day across ticks and interruptions, and records deferred work until a complete sweep finishes.
+
 ## Acceptance Scenarios
 
-Each fixture has independently supplied numbers; all scenarios are **UNPROVEN**.
+Fixtures use independently supplied numbers; individual scenarios state their proving tests and coverage.
 
 - **TRUTH-005-AS-09** Given gate-recorded API spend and a positive provider reconciliation, when the receipt tally is read, the gate-recorded component equals the unchanged API amount for each window and the signed components sum to a separately labelled combined figure and the receipt names the addition without mixing estimated subscription value into billed dollars. Proving test: `tests/test_reconciled_provider_receipt.py::positive_provider_reconciliation`.
 - **TRUTH-005-AS-10** Given a negative provider reconciliation, when the receipt is rendered, over-attribution is shown separately as a subtraction and the components equal the separate combined figure while the API amount remains gate-recorded. Proving test: `tests/test_reconciled_provider_receipt.py::negative_provider_reconciliation`.
@@ -87,6 +135,49 @@ Each fixture has independently supplied numbers; all scenarios are **UNPROVEN**.
   - Oracle: expected independent server read 1250000 for A/X and no B upload.
   - Entry point: `spendguard saas crosscheck`
   - Proving test: none yet
+- **TRUTH-005-AS-13**
+  - Given: the ungated-intent reader exceeds its budget while other readers succeed.
+  - When: Run `spendguard receipt`.
+  - Then: the section is unavailable with count unknown, all other sections remain, and the receipt identifies itself as incomplete (exit status remains zero). 
+  - Oracle: complete section set, explicit failure and an incomplete notice.
+  - Entry point: `spendguard receipt`
+  - Proving test: `tests/test_receipt_section_failures_stage1.py::test_receipt_render_failure_keeps_later_sections`; PARTIAL (render failure, not reader timeout)
+- **TRUTH-005-AS-14**
+  - Given: each receipt reader raises in turn.
+  - When: Run `spendguard receipt` for each failure.
+  - Then: every run preserves the successful run's section set, identifies the failed section, and identifies itself as incomplete (exit status remains zero).
+  - Oracle: section set and incomplete notice match the stated contract.
+  - Entry point: `spendguard receipt`
+  - Proving tests: `tests/test_receipt_section_failures_stage1.py::test_receipt_render_failure_keeps_later_sections`, `tests/test_receipt_section_failures_stage1.py::test_receipt_lane_reader_errors_are_visible`; PARTIAL (the listed tests cover render and lane-reader failures).
+- **TRUTH-005-AS-15**
+  - Given: a team has more projects than the display limit.
+  - When: Render the receipt tree.
+  - Then: the exact omitted project count is printed.
+  - Oracle: displayed omission count equals projects beyond the limit.
+  - Entry point: `receipt_render.render_tree`
+  - Proving test: `tests/test_receipt_visibility_stage1.py::test_receipt_project_omission_count`; PROVED at renderer seam
+- **TRUTH-005-AS-16**
+  - Given: failed, gate-blocked, runnable, parked, leased and overlapping queue rows.
+  - When: Render queue receipt diagnostics.
+  - Then: queue rows are counted once and the queue line retains the reference layout.
+  - Oracle: the row count and complete queue line match the fixture.
+  - Entry point: `lane_queue._queue_receipt_visibility_lines`
+  - Proving tests: `tests/test_receipt_visibility_stage1.py::test_receipt_queue_advice_by_state` and `tests/test_receipt_visibility_stage1.py::test_receipt_parked_ungated_rows_counted_once`, `tests/test_receipt_visibility_stage1.py::test_receipt_queue_line_matches_frozen_reference_layout` and `tests/test_receipt_section_failures_stage1.py::test_queue_warning_signature_matches_reference`.
+- **TRUTH-005-AS-17**
+  - Given: an exception in a receipt reader or renderer and independent sections that succeed.
+  - When: Run `spendguard receipt`, including its machine-readable modes.
+  - Then: the failed section is named with a scrubbed, bounded reason; other sections remain, exclusions are named and machine-readable output remains valid. Deliberate refusals propagate.
+  - Oracle: visible unavailable section, named exclusions and valid output without suppressing independent sections or refusals.
+  - Entry point: `spendguard receipt`
+  - Proving tests: `tests/test_receipt_section_failures_stage1.py`, `tests/test_receipt_component_independence_stage2.py`, `tests/test_receipt_tally_read_failures_stage3.py`, `tests/test_receipt_queue_collector_stage4.py`, `tests/test_receipt_reporting_read_failures_stage5.py`, `tests/test_receipt_scope_discovery_failures_stage6.py`, `tests/test_receipt_closing_read_failures.py`, `tests/test_receipt_basis_error_sanitization.py`, `tests/test_receipt_exception_structure_guard.py`; includes the structural guard and stop-refresh diagnostic.
+- **TRUTH-005-AS-18**
+  - Given: a complete receipt with every source available or never created.
+  - When: Render text, line, JSON and stop-hook output.
+  - Then: bytes, keys, order, dollar figures and exit status match the frozen merge-base reference.
+  - Oracle: exact output and exit-status equality.
+  - Entry point: `spendguard receipt`
+  - Proving tests: `tests/test_receipt_provenance_regressions.py`, `tests/test_receipt_section_failures_stage1.py`; PARTIAL (not all modes have reference equality tests; Owner decision, 2026-12-14).
+
 ## Known Gaps
 
 - **TRUTH-005-KG-01** “Project filtering scopes API/value but flat fees, remote and external costs can remain global; default CLI is a global table plus value tree, not complete proportional per-repo allocation.” — `docs/ARCHITECTURE.md:280`, receipt PARTIAL
@@ -111,7 +202,11 @@ Each fixture has independently supplied numbers; all scenarios are **UNPROVEN**.
 
 ## Open Questions
 
-None recorded.
+- **TRUTH-005-OQ-01** Deferred: ungated-intent reader timeout (TRUTH-005-AS-13).
+- **TRUTH-005-OQ-02** Deferred: exhaustive per-reader containment (TRUTH-005-AS-14).
+- **TRUTH-005-OQ-03** Deferred: cached residency contributor cap.
+- **TRUTH-005-OQ-04** Deferred to snapshot stage: proof render cost did not rise.
+- **TRUTH-005-OQ-05** Deferred: nonzero exit for incomplete receipts until all callers prove they display it. Exit remains zero; body reports incompleteness.
 
 ## Traceability
 

@@ -1,4 +1,8 @@
 """Whole-command parity against the pre-index scan after directory mutations."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-residency-membership-mutation-parity-")
 from unittest.mock import patch
 
 from test_residency_transcript_index_work import (

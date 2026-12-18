@@ -436,7 +436,8 @@ def _log(rec):
     try:
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         rec = dict(rec); rec["ts"] = datetime.datetime.now().isoformat(timespec="seconds")
-        with open(LOG, "a") as f:
+        from spendguard.platform import gate_audit_lock
+        with gate_audit_lock(LOG), open(LOG, "a") as f:
             f.write(json.dumps(rec) + "\n")
     except Exception as exc:
         raise GateLogWriteRefusal(f"Gate log resource write failed: {exc}") from exc
@@ -1695,9 +1696,9 @@ def _account_failopen(r, model, kw, est_fn, act_fn, t0, is_async):
             try:
                 return _observe_stream(r, model, kw, est_fn, t0, is_async)
             except Exception:
-                _rt_account(model, kw, r, est_fn, act_fn, time.time() - t0)   # proxy build failed → estimate, keep r
+                _rt_account(model, kw, r, est_fn, act_fn, time.monotonic() - t0)   # proxy build failed → estimate, keep r
                 return r
-        _rt_account(model, kw, r, est_fn, act_fn, time.time() - t0)
+        _rt_account(model, kw, r, est_fn, act_fn, time.monotonic() - t0)
         return r
     except Exception as e:
         print(f"[spend_gate] WARN realtime accounting failed ({e}); call unaffected", file=sys.stderr)
@@ -1718,7 +1719,7 @@ def _wrap_gated(orig, is_async, pre=None, post=None):
         async def w(self, *a, **kw):
             if pre is not None and not _disabled():
                 pre(self, a, kw)
-            t0 = time.time()
+            t0 = time.monotonic()
             r = await _call_orig_async(orig, self, a, kw)
             if post is not None and not _disabled():
                 r = post(kw, r, t0)
@@ -1728,7 +1729,7 @@ def _wrap_gated(orig, is_async, pre=None, post=None):
         def w(self, *a, **kw):
             if pre is not None and not _disabled():
                 pre(self, a, kw)
-            t0 = time.time()
+            t0 = time.monotonic()
             r = _call_orig(orig, self, a, kw)
             if post is not None and not _disabled():
                 r = post(kw, r, t0)
@@ -1830,7 +1831,7 @@ class _GatedStreamManager:
         self._recorded = True
         try:
             _rt_account(self._model, self._kw, msg, self._est_fn, self._act_fn,
-                        latency=time.time() - self._t0)
+                        latency=time.monotonic() - self._t0)
         except Exception as e:                       # capture must never break the caller's call
             sys.stderr.write(f"[spend_gate] WARN streamed anthropic call not recorded ({e}) — "
                              f"this call is MISSING from the ledger.\n")
@@ -1893,7 +1894,7 @@ class _GatedAsyncStreamManager:
         self._recorded = True
         try:
             _rt_account(self._model, self._kw, msg, self._est_fn, self._act_fn,
-                        latency=time.time() - self._t0)
+                        latency=time.monotonic() - self._t0)
         except Exception as e:
             sys.stderr.write(f"[spend_gate] WARN streamed async call not recorded ({e}) — MISSING from "
                              f"the ledger.\n")
@@ -1925,7 +1926,7 @@ def _wrap_async_stream(orig, final_attr, est_fn, act_fn):
         mgr = orig(self, *a, **kw)                    # NOT awaited: .stream() returns the manager directly
         if final_attr == _STREAM_PASSTHROUGH:
             return mgr                                # inner gated create records; a recorder here would double-count
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             gated = _GatedAsyncStreamManager(mgr, kw.get("model") or (a[0] if a else "?"), kw, t0,
                                              final_attr, est_fn, act_fn)
@@ -1950,7 +1951,7 @@ def _wrap_stream(orig, final_attr, est_fn, act_fn):
         mgr = orig(self, *a, **kw)
         if final_attr == _STREAM_PASSTHROUGH:
             return mgr                                # inner gated create records; a recorder here would double-count
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             gated = _GatedStreamManager(mgr, kw.get("model") or (a[0] if a else "?"), kw, t0,
                                         final_attr, est_fn, act_fn)
@@ -2655,17 +2656,8 @@ def _render_key_status_lines(statuses, down):
 
 def _editable_install_record_paths():
     """Return distinct RECORD-owned installation paths for this interpreter."""
-    try:
-        from spendguard.platform.platform_accessors import USER_SITE_DISTRIBUTION_NAME
-        import site
-        from pathlib import Path
-        from importlib.metadata import distributions
-        sites = {str(Path(path).resolve()) for path in site.getsitepackages()}
-        return sorted({str(Path(record._path).resolve()) for record in distributions(path=sorted(sites))
-                       if (record.metadata.get("Name") or "").lower().replace("_", "-") == USER_SITE_DISTRIBUTION_NAME
-                       and str(record._path).endswith(".dist-info") and record.read_text("RECORD")})
-    except (OSError, ValueError):
-        return []
+    from spendguard.platform.platform_accessors import installed_interpreter_distribution_records
+    return [path for path, _ in installed_interpreter_distribution_records()]
 
 
 def _stale_editable_install():
@@ -2678,12 +2670,9 @@ def _stale_editable_install():
         from spendguard.platform._version import __version__ as code_v
     except Exception:
         return False, None, None
-    try:
-        from importlib.metadata import version as _mv
-        meta_v = _mv("llm-spendguard")
-    except Exception:
-        meta_v = None
-    records = _editable_install_record_paths()
+    from spendguard.platform.platform_accessors import installed_interpreter_distribution_records
+    records = installed_interpreter_distribution_records()
+    meta_v = records[0][1] if records else None
     return bool(len(records) > 1 or (meta_v and meta_v != code_v)), code_v, meta_v
 
 

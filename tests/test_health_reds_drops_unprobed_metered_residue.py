@@ -11,6 +11,10 @@ provider that is chat-probeable but merely keyless keeps its red; and any error 
 
 Offline, isolated SPENDGUARD_HOME, zero spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-health-reds-drops-unprobed-metered-residue-")
 import os
 import sys
 import tempfile

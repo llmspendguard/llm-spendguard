@@ -1,4 +1,8 @@
 """Inventory hand-written calls timestamp bounds and disclosure routing."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-call-timestamp-routing-inventory-")
 import ast
 import copy
 import importlib.util
@@ -93,6 +97,8 @@ CALL_TIMESTAMP_REVIEW = {
     "call_time_boundary.ledger_table_time_predicate": ("NO_DISCLOSURE", "Pure predicate builder."),
     "call_time_boundary.ledger_optional_call_time_predicate": ("NO_DISCLOSURE", "Pure predicate builder."),
     "call_time_boundary.ledger_nullable_call_time_predicate": ("NO_DISCLOSURE", "Pure predicate builder."),
+    "ledger_receipt_settlement_rollup._rebuild_receipt_settlement_day": ("INTERNAL", "maintain_receipt_settlement_rollup"),
+    "ledger_receipt_settlement_rollup.read_receipt_settlement_rollup": ("INTERNAL", "ledger_read._read_incomplete_settlement_totals"),
 }
 
 
@@ -157,7 +163,7 @@ def call_timestamp_calls(function):
     return calls
 
 
-def call_timestamp_symbol_sets(ledger_tree, boundary_tree, disclosure_tree):
+def call_timestamp_symbol_sets(ledger_tree, boundary_tree, disclosure_tree, accessor_tree):
     predicates = {node.name for node in boundary_tree.body if isinstance(node, ast.FunctionDef)
                   and node.name.endswith("_predicate")}
     disclosure = {node.name for node in disclosure_tree.body
@@ -186,7 +192,6 @@ def call_timestamp_symbol_sets(ledger_tree, boundary_tree, disclosure_tree):
                 disclosure.add(qualified.rsplit(".", 1)[-1])
         changed = len(disclosure) != before
     # Resolver names and the local variables bound to them come from the accessor AST.
-    accessor_tree = ast.parse(CALL_TIMESTAMP_MODULES[1].read_text())
     for function in call_timestamp_function_scopes(accessor_tree, "accessors").values():
         for node in call_timestamp_owned_nodes(function):
             if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
@@ -230,11 +235,17 @@ def call_timestamp_has_day_bound(strings):
     return False
 
 
-def inspect_call_timestamp_inventory(trees, review):
-    predicates, disclosure = call_timestamp_symbol_sets(trees[0], ast.parse(CALL_TIMESTAMP_BOUNDARY.read_text()),
-                                                        ast.parse(CALL_TIMESTAMP_DISCLOSURE.read_text()))
+def inspect_call_timestamp_inventory(trees, review, facts_cache=None):
+    if facts_cache is None:
+        facts_cache = {}
+    predicates, disclosure = call_timestamp_symbol_sets(
+        trees[0], trees[CALL_TIMESTAMP_MODULES.index(CALL_TIMESTAMP_BOUNDARY)],
+        trees[CALL_TIMESTAMP_MODULES.index(CALL_TIMESTAMP_DISCLOSURE)], trees[1])
     scopes = {}
+    module_constants = {}
     for path, tree in zip(CALL_TIMESTAMP_MODULES, trees, strict=True):
+        module_constants[tree] = tuple(statement for statement in tree.body
+                                       if isinstance(statement, (ast.Assign, ast.AnnAssign)))
         module = (".".join(path.relative_to(CALL_TIMESTAMP_PACKAGE).with_suffix("").parts)
                   if path.stem == "__init__" else path.stem)
         module_scopes = {name: (function, tree) for name, function in call_timestamp_function_scopes(tree, module).items()}
@@ -242,15 +253,23 @@ def inspect_call_timestamp_inventory(trees, review):
         scopes.update(module_scopes)
     problems, counts, matched = [], Counter(), set()
     for name, (function, tree) in scopes.items():
-        strings = call_timestamp_strings(function, tree)
-        tables = call_timestamp_sql_tables(strings)
-        references = {node.id for node in call_timestamp_owned_nodes(function) if isinstance(node, ast.Name)}
-        relevant = (not tables or "calls" in tables or "__interpolation__" in tables
-                    or "LEDGER_CALLS_TABLE" in references)
-        bounds = [string for string in strings if CALL_TIMESTAMP_BOUND_PATTERN.search(string)
-                  or (relevant and call_timestamp_comparison_operands(
-                      string, sql_context="calls" in tables or "LEDGER_CALLS_TABLE" in references))]
-        calls = call_timestamp_calls(function)
+        # Trees are immutable for the lifetime of this cache; mutations copy
+        # changed nodes, while unchanged functions and constants retain identity.
+        key = (function, module_constants[tree])
+        if key not in facts_cache:
+            strings = call_timestamp_strings(function, tree)
+            tables = call_timestamp_sql_tables(strings)
+            references = {node.id for node in call_timestamp_owned_nodes(function) if isinstance(node, ast.Name)}
+            relevant = (not tables or "calls" in tables or "__interpolation__" in tables
+                        or "LEDGER_CALLS_TABLE" in references)
+            bounds = [string for string in strings if CALL_TIMESTAMP_BOUND_PATTERN.search(string)
+                      or (relevant and call_timestamp_comparison_operands(
+                          string, sql_context="calls" in tables or "LEDGER_CALLS_TABLE" in references))]
+            facts_cache[key] = (strings, tables, references, bounds, call_timestamp_calls(function),
+                                call_timestamp_has_day_bound(strings))
+        strings, tables, references, bounds, calls, day = facts_cache[key]
+        tables = set(tables)
+        bounds = list(bounds)
         routed = bool(calls & predicates)
         if (not routed and any(CALL_TIMESTAMP_INTERPOLATED_COLUMN.search(string) for string in strings)
                 and ("calls" in call_timestamp_sql_tables(strings) or "LEDGER_CALLS_TABLE" in references)):
@@ -304,6 +323,14 @@ def inspect_call_timestamp_inventory(trees, review):
                 references = {node.id for node in call_timestamp_owned_nodes(function) if isinstance(node, ast.Name)}
                 valid = (valid and isinstance(detail, str) and
                          ("calls" in call_timestamp_sql_tables(strings) or "LEDGER_CALLS_TABLE" in references))
+            if kind == "INTERNAL":
+                owner = detail if "." in detail else name.rsplit(".", 1)[0] + "." + detail
+                target = scopes.get(owner)
+                target_name = name.rsplit(".", 1)[-1]
+                valid = bool(target and any(isinstance(node, ast.Name) and node.id == target_name
+                                            for node in call_timestamp_owned_nodes(target[0])))
+                if owner.startswith("ledger_read."):
+                    valid = valid and bool(call_timestamp_calls(target[0]) & disclosure)
             if valid:
                 if kind != "DAY_GRANULAR":
                     counts[kind] += 1
@@ -314,12 +341,11 @@ def inspect_call_timestamp_inventory(trees, review):
             counts["routed"] += 1
             if calls & disclosure:
                 counts["disclosed"] += 1
-            elif kind == "NO_DISCLOSURE" and detail:
+            elif kind in {"NO_DISCLOSURE", "INTERNAL"} and detail:
                 counts["NO_DISCLOSURE"] += 1
                 matched.add(name)
             else:
                 problems.append(f"UNREVIEWED {name}: routed without disclosure")
-        day = call_timestamp_has_day_bound(strings)
         if kind == "DAY_GRANULAR":
             # A stream may forward to the reader that owns the day expression.
             if not day and detail in scopes and detail.rsplit(".", 1)[-1] in calls:
@@ -379,11 +405,13 @@ def test_call_timestamp_routing_inventory():
     assert any(CALL_TIMESTAMP_BOUND_PATTERN.search(value)
                for value in call_timestamp_strings(concatenated, ast.Module(body=[], type_ignores=[])))
     trees = [ast.parse(path.read_text()) for path in CALL_TIMESTAMP_MODULES]
-    problems, line = inspect_call_timestamp_inventory(trees, CALL_TIMESTAMP_REVIEW)
+    facts_cache = {}
+    problems, line = inspect_call_timestamp_inventory(trees, CALL_TIMESTAMP_REVIEW, facts_cache)
     print(f"untouched: {'RED' if problems else 'GREEN'}; {line}")
     assert not problems, "\n".join(problems)
     introduced = list(trees)
-    introduced[0] = copy.deepcopy(trees[0])
+    introduced[0] = copy.copy(trees[0])
+    introduced[0].body = list(trees[0].body)
     introduced[0].body.append(ast.parse('def introduced_call_bound():\n    return "SELECT 1 FROM calls WHERE ts>=?"\n').body[0])
     missing_attachment = list(trees)
     missing_attachment[0] = copy.deepcopy(trees[0])
@@ -424,7 +452,8 @@ def test_call_timestamp_routing_inventory():
         ("split SQL fragment", 'return "SELECT 1 FROM calls", "coalesce(ts, 0) >= ?"', 0),
     ):
         mutated = list(trees)
-        mutated[index] = copy.deepcopy(trees[index])
+        mutated[index] = copy.copy(trees[index])
+        mutated[index].body = list(trees[index].body)
         mutated[index].body.append(ast.parse(f"def introduced_inventory_mutation():\n    {statement}\n").body[0])
         mutations.append((label, mutated, CALL_TIMESTAMP_REVIEW))
     for label, sources, review in (
@@ -435,7 +464,7 @@ def test_call_timestamp_routing_inventory():
         ("stale entry", trees, stale),
         *mutations,
     ):
-        mutation_problems, mutation_line = inspect_call_timestamp_inventory(sources, review)
+        mutation_problems, mutation_line = inspect_call_timestamp_inventory(sources, review, facts_cache)
         print(f"mutation {label}: {'RED' if mutation_problems else 'GREEN'}; {mutation_line}")
         assert mutation_problems, f"mutation escaped: {label}"
 

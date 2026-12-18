@@ -1,4 +1,8 @@
 """The first-phase registry preserves the entire audited baseline without claiming readiness."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-registry-baseline-")
 from collections import Counter
 from dataclasses import FrozenInstanceError
 from importlib.resources import files

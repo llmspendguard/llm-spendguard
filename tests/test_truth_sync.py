@@ -1,5 +1,9 @@
 """Provider-truth sync (truth.py) — day totals from the report's own fetchers; keys never leave the
 machine; push honors visibility and tolerates a server without /v1/truth. Offline, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-truth-sync-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
@@ -13,7 +17,7 @@ from spendguard import reconcile_anthropic as anth
 
 fails = []
 report.openai_by_day = lambda: ({"2026-07-01": 12.5, "2026-07-02": 0.0}, 0)
-anth.cost_by_day = lambda since=None: ({"2026-07-01": 3.25, "2026-07-03": 8.0}, {})
+anth.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({"2026-07-01": 3.25, "2026-07-03": 8.0}, {})
 report.gpu_by_day = lambda since: ({"2026-07-02": 4.0}, None)   # REAL shape: (by_day, error)
 
 rs = truth.rows(since="2026-07-01")

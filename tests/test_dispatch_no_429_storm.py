@@ -10,12 +10,15 @@ response is to SEE the scale AT SUBMISSION and divert the whole fan to the Batch
 and these fans are non-interactive = batchable). These 11 mechanical guards cover the governor backstops. DONE = every
 guard GREEN, 5 runs in a row, in CI. Offline + $0: the real planner/governor primitives are driven; no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-dispatch-no-429-storm-")
 import os
 import sys
-import tempfile
 from types import SimpleNamespace
+from unittest.mock import patch
 
-os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-429-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
@@ -52,29 +55,25 @@ def _reset_governor():
 
 # ── GUARD 1 (PRIMARY): a COLD metered vendor is PACED by the seeded cold cap — the storm cannot happen ────────
 # The storm's root: a cold anthropic bucket had rpm=0/tpm=0 (unlimited), so a fan of N dispatched ALL at once. With
-# the catalog cold cap seeded, acquire PACES: a call that would exceed the seeded budget QUEUES OUT within its
-# deadline instead of dispatching over-budget — "never intentionally dispatch above the known quota" (your chosen
-# promise). No manual config/learned limit is set here: the pacing comes purely from the proactive floor.
+# the catalog cold cap seeded, the bucket decides to pace a call that would exceed the seeded budget. No manual
+# config/learned limit is set here: the pacing comes purely from the proactive floor.
 _reset_governor()
-# Consume the seeded 2M tpm with two in-capacity calls, then a third must be PACED (queued out) — the pacing comes
-# purely from the catalog floor (no config/learned limit set). A single >capacity call is clamped through (can't
-# deadlock forever), so the honest proof is cumulative consumption then back-pressure on the next.
-_a1 = dispatch.admit(VENDOR, MODEL, deadline_s=0.5, est_tokens=900_000, shed=False, skip_lane=True)
-_a2 = dispatch.admit(VENDOR, MODEL, deadline_s=0.5, est_tokens=900_000, shed=False, skip_lane=True)
-_a3 = dispatch.admit(VENDOR, MODEL, deadline_s=0.3, est_tokens=900_000, shed=False, skip_lane=True)  # 2.7M > seeded 2M
-ck("1. once the seeded tpm budget is consumed, the next COLD metered call is PACED (queues out, not over-dispatched)",
-   bool(_a1.ok) and bool(_a2.ok) and not _a3.ok,
-   extra="a1=%s a2=%s a3=%s — pacing must come from the catalog floor alone" % (_a1.ok, _a2.ok, _a3.ok))
-for _a in (_a1, _a2, _a3):
-    try:
-        _a.release()
-    except Exception:
-        pass
+# Freeze refill so scheduler delays cannot change the three decisions. Obtain the actual cold metered bucket through
+# the governor; no other admission gate or wall-clock deadline can mask its catalog-derived TPM decision.
+with patch.object(dispatch.time, "monotonic", return_value=0.0):
+    _cold_bucket = dispatch._GOV._bucket(VENDOR, MODEL, skip_lane=True)
+    _wait1 = _cold_bucket._tpm_wait_s(900_000)
+    _wait2 = _cold_bucket._tpm_wait_s(900_000)
+    _wait3 = _cold_bucket._tpm_wait_s(900_000)
+ck("1. once the seeded tpm budget is consumed, the next COLD metered call is PACED by the catalog floor",
+   _wait1 == 0 and _wait2 == 0 and _wait3 > 0,
+   extra="waits=%s, %s, %s — pacing must come from the catalog floor alone" % (_wait1, _wait2, _wait3))
 
 # ── GUARD 2: a small in-budget call still admits immediately (pacing doesn't tax normal traffic) ──────────────
 _reset_governor()
 _small = dispatch.admit(VENDOR, MODEL, deadline_s=0.5, est_tokens=500, shed=False, skip_lane=True)
-ck("2. a small in-budget metered call admits immediately (no needless delay from the floor)", bool(_small.ok))
+ck("2. a small in-budget metered call admits immediately (no needless delay from the floor)", bool(_small.ok),
+   extra=str(_small.error))
 try:
     _small.release()
 except Exception:

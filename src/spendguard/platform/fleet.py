@@ -389,18 +389,54 @@ def _fleet_db(read_only=False):
     return c
 
 
+_REGISTRATION_TEMP_ROOTS = ("/tmp", "/var/tmp", "/usr/tmp", "/private/var/folders")
+_REGISTRATION_SCRATCHPAD_PARTS = (".claude", "projects")
+_REGISTRATION_SCRATCHPAD_NAME = "scratchpad"
+_REGISTRATION_GITDIR_PREFIX = "gitdir:"
+_REGISTRATION_GIT_WORKTREES_NAME = "worktrees"
+
+
+def interpreter_registration_refusal(python_executable, *, temporary_roots=None, scratchpad_root=None):
+    """Classify transient interpreter paths using only their ancestors' metadata."""
+    executable = pathlib.Path(python_executable).absolute()
+    location = executable.parent.resolve()
+    roots = temporary_roots if temporary_roots is not None else (
+        *map(pathlib.Path, _REGISTRATION_TEMP_ROOTS), pathlib.Path(tempfile.gettempdir()))
+    if any(location.is_relative_to(pathlib.Path(root).resolve()) for root in roots):
+        return "temporary_root"
+    scratch = (pathlib.Path(scratchpad_root).resolve() if scratchpad_root is not None
+               else pathlib.Path.home().joinpath(*_REGISTRATION_SCRATCHPAD_PARTS).resolve())
+    if location.is_relative_to(scratch):
+        relative_parts = location.relative_to(scratch).parts
+        if scratchpad_root is not None or _REGISTRATION_SCRATCHPAD_NAME in relative_parts:
+            return "scratchpad"
+    for parent in (location, *location.parents):
+        git_file = parent / ".git"
+        if not git_file.is_file():
+            continue
+        try:
+            contents = git_file.read_text().strip()
+        except OSError:
+            continue
+        if contents.startswith(_REGISTRATION_GITDIR_PREFIX):
+            gitdir = pathlib.Path(contents[len(_REGISTRATION_GITDIR_PREFIX):].strip())
+            if not gitdir.is_absolute():
+                gitdir = parent / gitdir
+            if gitdir.resolve().parent.name == _REGISTRATION_GIT_WORKTREES_NAME:
+                return "linked_worktree"
+    return None
+
+
 def register_enforcing_interpreter(*, diagnostic_stream=None):
     """Persist THIS enforcing interpreter as a managed deployment; cheap, network-free, and fail-observable."""
     global _registration_failure
     try:
-        import importlib.metadata
         from .. import _version, pricing
         python_executable = str(pathlib.Path(sys.executable).absolute())
         now = _fleet_iso()
-        try:
-            metadata_version = importlib.metadata.version("llm-spendguard")
-        except importlib.metadata.PackageNotFoundError:
-            metadata_version = None
+        # Multiple records: preserve the first version in Python's site lookup order.
+        records = _platform_accessors.installed_interpreter_distribution_records()
+        metadata_version = records[0][1] if records else None
         with closing(_fleet_db()) as connection:
             with connection:
                 connection.execute(
@@ -1613,6 +1649,7 @@ def launchd_host_health(agents_dir=None, uid=None, now=None, timeout=LAUNCHD_HEA
     directory = pathlib.Path(agents_dir) if agents_dir is not None else (
         host_scheduler.host_scheduler_redirect() or pathlib.Path.home().joinpath(*LAUNCHD_HEALTH_DIRECTORY_PARTS))
     uid = os.getuid() if uid is None else uid
+    # This is compared with job artifact modification times.
     now = time.time() if now is None else now
     from . import schedule as health_schedule
     registry = periodic_launchd_job_registry()

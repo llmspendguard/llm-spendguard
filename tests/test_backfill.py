@@ -4,6 +4,10 @@ The two provider readers (_openai_rows / _anthropic_rows) are the ONLY network p
 with canned rows, so nothing touches OpenAI/Anthropic. Asserts rows land in `calls`, run-nodes land
 in the graph, ingestion is idempotent, intents tag rows, and load_intent_map parses both formats.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-backfill-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
@@ -50,7 +54,7 @@ check("_openai_rows day from created_at (UTC)", rows[0][5] == "2023-11-14")
 
 print("-- _anthropic_rows: real row-builder over a stubbed local cache (no network) --")
 import spendguard.reconcile_anthropic as ra
-ra.cost_by_day = lambda since=None: ({}, {})        # don't refresh from network
+ra.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({}, {})        # don't refresh from network
 cache_dir = tempfile.mkdtemp()
 ra.CACHE_PATH = os.path.join(cache_dir, "anth_cache.json")
 json.dump({

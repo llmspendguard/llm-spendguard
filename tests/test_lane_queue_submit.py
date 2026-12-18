@@ -10,6 +10,10 @@ the sync fast-path) or is left for the drain daemon (wait=False). Pins:
 Hermetic: lane_balance.bulk_delegate stubbed (the engine is exercised elsewhere); the REAL durable queue in an
 isolated home; no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-queue-submit-")
 import os
 import sqlite3
 import sys
@@ -32,10 +36,14 @@ fails = []
 
 
 TASKS = ["t1", "t2", "t3"]
+sync_sla_rows = []
 
 
 def _fake_bulk(tasks, intent, **kw):
     # one served row per task, in order (submit maps results onto its rows by position)
+    with sqlite3.connect(config.lane_queue_db_path()) as connection:
+        sync_sla_rows.extend(connection.execute(
+            "SELECT sla_class, deadline_ts FROM lane_queue WHERE intent=?", (intent,)).fetchall())
     return [{"text": "ans:%s" % t, "lane": "gemini", "billed": False, "error": None} for t in tasks]
 
 
@@ -51,14 +59,12 @@ try:
        [r.get("text") for r in (out.get("results") or [])] == ["ans:%s" % t for t in TASKS])
     record_script_check(fails, "wait=True recorded one durable row per task", len(out.get("queued") or []) == len(TASKS))
     depth = lane_queue.queue_depth()
-    record_script_check(fails, "the sync rows SETTLED to 'done' (durable + observable + crash-recoverable)", depth.get("done", 0) == len(TASKS))
+    record_script_check(fails, "the collected sync rows leave the queue", depth.get("done", 0) == 0)
 
     # ── (c): every row carries the service class + an SLA deadline ──
     print("\n-- (c) every row carries sla_class + an SLA deadline_ts --")
-    c = sqlite3.connect(config.lane_queue_db_path())   # the queue lives in its OWN db, not the spend.db ledger
-    rows = c.execute("SELECT sla_class, deadline_ts FROM lane_queue WHERE intent='test:intent'").fetchall()
-    record_script_check(fails, "every sync row carries sla_class='realtime'", bool(rows) and all(r[0] == "realtime" for r in rows))
-    record_script_check(fails, "every sync row carries an absolute SLA deadline_ts (sla_s=30 -> a deadline)", all(r[1] for r in rows))
+    record_script_check(fails, "every sync row carries sla_class='realtime'", len(sync_sla_rows) == len(TASKS) and all(r[0] == "realtime" for r in sync_sla_rows))
+    record_script_check(fails, "every sync row carries an absolute SLA deadline_ts", all(r[1] for r in sync_sla_rows))
 
     # ── (d): wait=False async — enqueue pending, no inline run ──
     print("\n-- (d) wait=False: enqueue 'pending' for the daemon (async/batch backfill), no inline run --")

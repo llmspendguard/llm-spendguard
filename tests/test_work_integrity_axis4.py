@@ -5,6 +5,10 @@ owner, not an exactly-once promise for arbitrary repeated calls. Durable offload
 batch_tracker; whole_job explicitly reports asynchronous ownership and persist gaps.
 Static review is an absence gate, complemented by concurrent chaos, not a liveness proof.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-work-integrity-axis4-")
 import ast
 import collections
 import pathlib
@@ -53,6 +57,8 @@ STATE_WRITES_REVIEWED = {
     ("src/spendguard/manage/token_operations/lane_queue.py", "mark_batched"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "requeue_from_batch"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "_archive_then_retire_stale_queue_pass"): 1,
+    # Reviewed: only blocked rows become terminal and their prompt bodies are cleared atomically.
+    ("src/spendguard/manage/token_operations/lane_queue.py", "_expire_blocked_queue_prompts"): 1,
 }
 
 

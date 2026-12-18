@@ -3,6 +3,10 @@
 Covers transcript text extraction (string / block-list / tool_result shapes), the event score, and
 that the synth system prompt formats without tripping over its literal JSON braces (the .replace bug).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-conv-")
 from spendguard import conv
 
 

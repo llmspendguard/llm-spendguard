@@ -8,6 +8,10 @@ as REAL — corrupting two money paths:
 
 Offline ($0): billed_rows + the provider readers are faked. Isolation: SPENDGUARD_HOME → mkdtemp before import.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconcile-unpriced-not-zero-")
 import os, sys, tempfile
 from types import MappingProxyType
 
@@ -81,7 +85,7 @@ def main():
     import spendguard.report as report
     import spendguard.reconcile_anthropic as anth
     _real_oai, _real_anth = report.openai_by_day, anth.cost_by_day
-    anth.cost_by_day = lambda since=None: ({"2026-06-15": 0.0}, [])
+    anth.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({"2026-06-15": 0.0}, [])
 
     def _oai_unpriced():                                  # simulates openai_by_day hitting an unpriced model (records it)
         pricing.note_unpriced("some-unpriced-model")

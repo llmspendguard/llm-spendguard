@@ -1,5 +1,9 @@
 """Offline mechanical checks for realized-routing aggregation."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-route-realized-")
+
 import math
 import os
 import sys

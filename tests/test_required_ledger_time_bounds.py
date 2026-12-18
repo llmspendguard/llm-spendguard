@@ -1,4 +1,9 @@
 """Required call-ledger bounds fail before opening a connection or executing SQL."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-required-ledger-time-bounds-")
+
 import ast
 import datetime
 import tempfile

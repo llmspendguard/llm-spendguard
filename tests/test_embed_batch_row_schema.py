@@ -1,4 +1,8 @@
 """Exercise every declared consumed field against the JSON type boundary."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-embed-batch-row-schema-")
 import copy
 import json
 import math

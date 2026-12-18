@@ -4,6 +4,10 @@ ANTHROPIC_API_KEY and silently spend Claude tokens for work meant to ride anothe
 that structural guarantee; every subprocess lane builds its child env from it. Offline: pokes the scrubber and
 captures the env the codex lane hands its subprocess — no real subprocess spawn, no LLM, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-no-double-usage-")
 import os
 import subprocess
 import sys

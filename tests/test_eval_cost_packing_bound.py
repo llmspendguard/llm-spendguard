@@ -1,4 +1,8 @@
 """The eval estimate covers serialized output content and chunk packing."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-eval-cost-packing-bound-")
 from unittest.mock import patch
 
 from spendguard.manage.admission.billed_ceiling_scope import gate_eval_model

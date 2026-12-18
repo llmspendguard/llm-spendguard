@@ -8,6 +8,10 @@ estimate-first (no budget → 0 spend); if the sample can't be reproduced it REF
 rather than compare across a changed instrument. Offline: adapters/pricing stubbed, corpus populated via callio.
 Assertions are on STRUCTURED codes (drift/reason), never substrings of prose.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-measurement-rerun-")
 import os
 import sys
 import tempfile

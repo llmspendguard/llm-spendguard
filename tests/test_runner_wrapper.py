@@ -11,6 +11,10 @@ stealer at every interpreter start. Same mechanism class, same product category.
   • it is fail-open — a broken gate must never stop the user's job.
 Offline: no network, no model calls; the child is a plain python -c.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-runner-wrapper-")
 import os, subprocess, sys, tempfile
 import atexit
 import contextlib

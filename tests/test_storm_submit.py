@@ -3,6 +3,11 @@ collect window must surface as TYPED BACKPRESSURE at the collect deadline, NEVER
 thread. Realtime rides the real governed path (xp_rate-paced); the batch executor here deliberately hangs so the
 overflow cannot complete in time. Offline ($0): realtime via the FakeProvider wall; the hung batch is a gated Event.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-storm-submit-")
+import math
 import os
 import sys
 import tempfile
@@ -26,7 +31,11 @@ import storm_harness as H  # noqa: E402
 from spendguard.manage.token_operations import storm_submit  # noqa: E402
 
 MODEL = "anthropic:claude-haiku-4-5"
-N = 20
+# The routing horizon grows with the runner's budget scale, and so does the number of requests the 5/s realtime
+# path can absorb inside it. A fixed 20 all fit at the scale cap of 4.0, so nothing overflowed and the held batch
+# never started. Growing the storm by the same factor keeps the overflow share the same at every scale.
+STORM_REQUESTS_AT_UNIT_SCALE = 20
+N = math.ceil(STORM_REQUESTS_AT_UNIT_SCALE * _RUNNER_SCALE)
 COLLECT_TIMEOUT_S = 0.0
 STORM_SUBMIT_PROMPTNESS_MULTIPLE = 10
 STORM_SUBMIT_WATCHDOG_BASE_SECONDS = 1.5

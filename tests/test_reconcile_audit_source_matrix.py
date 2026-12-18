@@ -1,10 +1,15 @@
 """Pin completeness across each independent audit source and the SaaS command."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconcile-audit-source-matrix-")
 import contextlib
 import io
 import itertools
 import json
 from datetime import datetime, timezone
 from unittest.mock import patch
+from _script_checks import capture_fake_anthropic_cache
 
 from spendguard import config, ledger_sync, reconcile_openai, saas
 from spendguard.analyze.reconciliation import reconcile_anthropic
@@ -91,7 +96,8 @@ def test_reconcile_incomplete_aggregates_are_unknown():
     with (patch.object(backfill, "_openai_rows", side_effect=RuntimeError("billed rows unavailable")),
           patch.object(backfill, "_anthropic_rows", return_value=[]),
           patch.object(spend_reporting_accessors, "resolve_openai_by_day", return_value=({}, 0)),
-          patch.object(reconcile_anthropic, "cost_by_day", return_value=({}, {})),
+          patch.object(reconcile_anthropic, "cost_by_day",
+                       side_effect=lambda **kwargs: capture_fake_anthropic_cache(({}, {}))),
           patch.object(reconcile_gap_ownership, "migrate_reconcile_gap_provider_ownership",
                        return_value={"unowned": []}),
           patch.object(saas_accessors, "resolve_saas_connection", return_value={}),

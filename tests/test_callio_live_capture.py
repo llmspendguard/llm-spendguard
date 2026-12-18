@@ -15,6 +15,10 @@ refused them. `callio.capture_live` records a workload call's prompt+output into
 
 Offline + hermetic: temp HOME, provider stubbed, no network, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-callio-live-capture-")
 import os
 import sys
 import tempfile
@@ -30,6 +34,7 @@ os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from spendguard import callio, bakeoff, adapters   # noqa: E402
+from spendguard.store.call_corpus.content_compression import read_decoded_call_io_by_key  # noqa: E402
 
 
 def report_check(name, cond):
@@ -50,7 +55,8 @@ print("\n-- enabled: a WORKLOAD call is captured WHOLE (replayable, truncated=0)
 rid = callio.capture_live("code-review", "openai", "gpt-x", "review def foo(): return 1/0", "found a div-by-zero",
                           in_tok=8, out_tok=4)
 fails += report_check("a workload call is captured", bool(rid) and callio.count_rows("code-review", "gpt-x") == 1)
-_row = callio._callio_db().execute("SELECT prompt, output, source, truncated FROM call_io WHERE intent='code-review'").fetchone()
+_data = read_decoded_call_io_by_key(callio._callio_db(), "intent", "code-review")
+_row = (_data[0], _data[1], _data[8], _data[4]) if _data else None
 fails += report_check("the prompt is stored WHOLE (== the real prompt, not a snip)", _row and _row[0] == "review def foo(): return 1/0")
 fails += report_check("truncated=0 → REPLAYABLE (source tags it as live_io)", _row and _row[3] == 0 and _row[2] == "live_io")
 

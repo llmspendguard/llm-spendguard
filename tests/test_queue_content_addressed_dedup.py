@@ -9,6 +9,10 @@ finished work. This locks in:
   • dedup=False forces an independent row (deliberate repeats);
   • a FAILED row is never coalesced onto (new work gets a fresh attempt); distinct inputs never collide.
 Offline, isolated HOME, no network, no LLM."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-content-addressed-dedup-")
 import os
 import sys
 import tempfile
@@ -49,7 +53,7 @@ ck("different task/system/reasoning get distinct ids", len({a, c_task, c_sys, c_
 
 # ── 3. dedup against a DONE row: reuse its result for $0, no new pending row ──
 lease = lq.lease(1)                                  # lease the oldest pending (id a)
-lq.settle(a, OK)
+lq.settle(a, OK, worker=lease[0]["worker"], lease_until=lease[0]["lease_until"])
 ck("leased row settled to done", _queue_dedup_status(a)[0] == "done")
 d = lq.enqueue("intent-x", "do the thing", system="S", reasoning="r")   # same fingerprint as the now-DONE row
 ck("enqueue of an already-DONE task returns the done row's id (reuse, $0)", d == a)
@@ -69,7 +73,8 @@ e2 = lq.enqueue("intent-z", "coalesce me", dedup=False, priority=100)   # 2nd in
 ck("dedup=False created two distinct rows", e1 != e2)
 leased = lq.lease(1)                                 # highest priority (100) → e1 (oldest of that tier); e2 stays pending
 ck("lease targeted e1 (the high-priority row)", leased and leased[0]["id"] == e1)
-lq.settle(e1, {"text": "shared answer", "lane": "codex", "billed": True})
+lq.settle(e1, {"text": "shared answer", "lane": "codex", "billed": True},
+          worker=leased[0]["worker"], lease_until=leased[0]["lease_until"])
 st1, _, _ = _queue_dedup_status(e1)
 st2, lane2, billed2 = _queue_dedup_status(e2)
 ck("the leased row settled done", st1 == "done")
@@ -80,7 +85,8 @@ ck("the coalesced row is tagged content-addressed-dedup and billed=0", lane2 == 
 f1 = lq.enqueue("intent-f", "will fail", max_attempts=1, priority=200)
 leased_f = lq.lease(1)                               # highest priority (200) → f1
 ck("lease targeted f1", leased_f and leased_f[0]["id"] == f1)
-lq.settle(f1, {"error": "payload_rejected", "outcome": "payload_rejected"})   # deterministic → fails fast
+lq.settle(f1, {"error": "payload_rejected", "outcome": "payload_rejected"},
+          worker=leased_f[0]["worker"], lease_until=leased_f[0]["lease_until"])   # deterministic → fails fast
 ck("row failed fast", _queue_dedup_status(f1)[0] == "failed")
 f2 = lq.enqueue("intent-f", "will fail")             # same fingerprint as the FAILED row
 ck("new enqueue does NOT coalesce onto a failed row (fresh attempt)", f2 != f1 and _queue_dedup_status(f2)[0] == "pending")

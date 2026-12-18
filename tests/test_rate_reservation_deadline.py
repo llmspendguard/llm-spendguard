@@ -1,4 +1,8 @@
 """An expired reservation never becomes a late committed admission."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import sys
 import time
 import threading
@@ -7,9 +11,8 @@ from pathlib import Path
 
 import pytest
 from _runner_budget_calibration import effective_runner_budget_scale
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import config, ledger_writer, xp_rate_window
 from spendguard.ledger_read import ledger_request_scope

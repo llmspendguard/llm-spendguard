@@ -1,0 +1,46 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; cache-safe compressed-read guard and caller-owned savepoints",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/reconciliation/reconcile_maintenance_owner.py": {
+      "old": {
+        "max_cc": 9,
+        "mi": 45.8097158691856
+      },
+      "new": {
+        "max_cc": 9,
+        "mi": 44.66956724348618
+      }
+    },
+    "src/spendguard/store/call_corpus/content_compression.py": {
+      "old": {
+        "max_cc": 7,
+        "mi": 34.70941088906795
+      },
+      "new": {
+        "max_cc": 8,
+        "mi": 29.947044516926752
+      }
+    },
+    "src/spendguard/store/configuration/ledger_connection.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 17.00438833643719
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 16.092988926531195
+      }
+    },
+    "src/spendguard/store/configuration/ledger_transient_connection.py": {
+      "old": {
+        "max_cc": 4,
+        "mi": 45.290364427285745
+      },
+      "new": {
+        "max_cc": 3,
+        "mi": 40.806344729021866
+      }
+    }
+  }
+}

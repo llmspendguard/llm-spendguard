@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 """Successor facts are preserved and reference a current same-provider record."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-catalog-successor-fact-')
 import json
 import sqlite3
 from pathlib import Path

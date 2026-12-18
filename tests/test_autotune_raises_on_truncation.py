@@ -11,6 +11,10 @@ The veto made it worse than inert: `truncations > 0 -> return` meant it stood do
 that were bleeding, and acted only where there was nothing to save. Same defect as a leak check that watches
 one direction.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-autotune-raises-on-truncation-")
 import os, sys, tempfile
 
 # ISOLATED HOME, re-exec'd before spendguard is imported. This test SEEDS observations, and seeding a

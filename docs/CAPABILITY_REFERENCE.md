@@ -30,7 +30,7 @@ Each absence below carries the registry's reviewed reason.
 | C004 | Disable enforcement for future processes | off | capability_off_gate_control_gate_runtime | capability_off_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C005 | Diagnose enforcing interpreter, coverage, routing and configuration; report launchd host job health and unknowns; show active unserved lane models and recent lane refusals with fixes; show configured intent-family metered spend, cap and warning state Show cached batch completeness with its judged period and age, separately from priced-batch dollar coverage. | doctor | capability_doctor_gate_control_gate_runtime | capability_doctor_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C006 | Inspect and optionally reap orphaned warm servers, configured MCP trees, and lane children; lane section reports unattributed_ppid1_count for processes without positive provenance | reap-orphans | spendguard.warm_stdio_daemon.reap_orphaned_warm_servers(lane=None, execute=False) | ABSENT (DELIBERATE): Reaping host server processes requires lifecycle ownership outside the request transport. | [spendguard.warm_stdio_daemon:reap_orphaned_warm_servers](#core-13eed6da6c5f694b78a2450a016e89830b74d6b236fae2c75a79720eadcf0aad) |
-| C007 | Recover, archive and optionally process stale lane queue work | queue-manage | spendguard.lane_queue.manage_queue_tick(execute=False, process=True, stale_days=None) | ABSENT (DELIBERATE): Recovering and processing stale worker queues belongs to the host queue operator. | [spendguard.lane_queue:manage_queue_tick](#core-bf32bcd9f460e8fe104df07d2d2a1e9b23e87edb5790ea8a49ea53e72b965601) |
+| C007 | Recover stale queue work, expire blocked prompts and reclaim queue pages | queue-manage | spendguard.lane_queue.manage_queue_tick(execute=False, process=True, stale_days=None) | ABSENT (DELIBERATE): Recovering and processing stale worker queues belongs to the host queue operator. | [spendguard.lane_queue:manage_queue_tick](#core-bf32bcd9f460e8fe104df07d2d2a1e9b23e87edb5790ea8a49ea53e72b965601) |
 | C008 | Check protected executor and metered-provider leaks; report configured metered declarations, API costs, and rate-per-hour ceilings scaled to the window | lane-leak-check | capability_lane_leak_check_cli_check_protected_lane_leaks | capability_lane_leak_check_cli_check_protected_lane_leaks | [spendguard.cli:check_protected_lane_leaks](#core-29db913bfc41ec2562dc18efb968d68668abb2867310880dd6413e4b16a58ad0) |
 | C009 | Read typed ledger records, aggregates and counts | ledger-read | spendguard.ledger_read.read_spend_events(since=None, until=None, where=None, category_column=None, limit=None, path=None); spendguard.ledger_read.read_spend_aggregates(group_by=('provider', 'day'), since=None, until=None, path=None); spendguard.ledger_read.read_recent_calls(since=None, until=None, where=None, limit=None, path=None); spendguard.ledger_read.read_filtered_ledger_count(table=LEDGER_EVENTS_TABLE, since=None, until=None, where=None, path=None); spendguard.ledger_read.read_recorded_call_total(path=None, *, time_budget=DEFAULT_LEDGER_READ_TIME_BUDGET_S, allow_unsettled=False); spendguard.ledger_read.read_spend_events(since=None, until=None, where=None, category_column=None, limit=None, path=None); spendguard.ledger_read.read_ledger_event(event_id, path=None); spendguard.ledger_read.read_conversation_spend_since(since, conv, *, deadline_s=config.LEDGER_QUERY_DEADLINE_S); spendguard.ledger_read.ledger_read_metrics(); spendguard.budget.spent_since; spendguard.ledger_read.read_spend_since; spendguard.ledger_read.read_intent_day_token_costs; spendguard.ledger_read.read_intent_routing_calls; spendguard.ledger_read.read_intent_day_model_billed_split; spendguard.ledger_read.read_intent_staged_run_evidence | spendguard_ledger_read(operation, table, group_by, event_id, since, conv, deadline_s, until, path, since_day, intent_prefix, intent, cap, allow_unsettled) | [spendguard.ledger_read:read_spend_events](#core-b398bf40107dab1cea7744cd16ecc001901f0ea2385d41431cf38cbafa101fe2); [spendguard.ledger_read:read_spend_aggregates](#core-ddf77ddf36904d1ca7c1735445f192f7c2f647a660bd13f978c0364b9cff0d48); [spendguard.ledger_read:read_recent_calls](#core-2aaec9a980a22b3c742f76f114200ed3f1bc7fffa4229dbc846a0dcd9a15239b); [spendguard.ledger_read:read_filtered_ledger_count](#core-d3ffae247de77b97c78a30abd46b08799555e210d078955e0f674d8ac2dd3d0b); [spendguard.ledger_read:read_recorded_call_total](#core-ae84997608ea7521682713af895e129c5dd07123dc9f987873cbf01bf8e5401c); [spendguard.ledger_read:read_ledger_event](#core-fae328bd5129e10d684c1478adb8482ce57569324c91915aa2019a90f6fceb0f); [spendguard.ledger_read:read_conversation_spend_since](#core-f7572ae4d0cf3263a4263a25b1433bf400c30ee5648cf3950f9ae8160057701c); [spendguard.ledger_read:ledger_read_metrics](#core-a0a020bdbbce41054d34d973da5805386f95fe519d5a0e87d8361b0b2db5fe92); [spendguard.budget:spent_since](#core-29d7d8dee922197176e01c2f6ae85f9faef9b53bd9733d95b4d77e1bae448ddf); [spendguard.ledger_read:read_spend_since](#core-b079f527d01361bb8ce7f9e8d40fe51060c0c336bfaf942993a32f2402d051a7); [spendguard.ledger_read:read_intent_day_token_costs](#core-937d3980c2392951a568de16b89c0e167c3325ba3c318a4792729e9d81eedea8); [spendguard.ledger_read:read_intent_routing_calls](#core-fbfe3075d74b7ad02800e3d7014322e58228b9508c2f4654bbdd0836d50e590d); [spendguard.ledger_read:read_intent_day_model_billed_split](#core-6223537a680079d6031416749b015b6b49f8716b938f15d77bf5af807bdf8d10); [spendguard.ledger_read:read_intent_staged_run_evidence](#core-d4d9b82697dcaad26ee353ae2572ed19234dc843aec1a67d97d5de181b78542a) |
 | C010 | Backfill compression of retained database content | compress-content | spendguard.content_compression_backfill.compress_retained_content_database(database_path=None, *, batch_rows=CONTENT_BACKFILL_BATCH_ROWS) | ABSENT (DELIBERATE): Retained database compression is local storage maintenance, independent of user spending operations. | [spendguard.content_compression_backfill:compress_retained_content_database](#core-b6899eaf3192e427fae63d2b256c722cfbaa391c5bc743d47f714837417fec5b) |
@@ -243,10 +243,10 @@ Each absence below carries the registry's reviewed reason.
 | C217 | Estimate a confined bulk fan and most-expensive-arm fallback cost | lanes | spendguard.lane_balance.estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None) | capability_lanes__20_lane_balance_estimate_fan | [spendguard.lane_balance:estimate_fan](#core-3ef84fd65013aac7caa70bc75e435d895b158bb30362778f25cca47a77fd4145) |
 | C218 | Durably enqueue subscription-lane tasks | lanes | spendguard.lane_queue.enqueue_many(intent, tasks, system=None, reasoning=None, priority=0, max_attempts=None, sla_class='batch', deadline_ts=None, dedup=True) | capability_lanes__21_lane_queue_enqueue_many | [spendguard.lane_queue:enqueue_many](#core-54e5561dce65f9d44ec8f456e9519013568678fbd6fc48be7c6a03a5b1b86fe2) |
 | C219 | Drain durable tasks onto idle subscription lanes | lanes | spendguard.lane_queue.drain(worker=None, batch=None, lease_s=None, idle_rounds=None, idle_sleep=None, load_ceiling=None, forever=False, max_iters=None) | ABSENT (DELIBERATE): Draining the durable queue owns host worker process lifecycle. | [spendguard.lane_queue:drain](#core-cfc85a9600677ff20dfe9c0a25629293e8eca80e9ca7bf0e92dd2f7a780e0aed) |
-| C220 | Read durable subscription-lane queue depth | lanes | spendguard.lane_queue.queue_depth() | capability_lanes__23_lane_queue_queue_depth | [spendguard.lane_queue:queue_depth](#core-e3f6a9901b2e0b4ba8cd452283f226371fa1c46dad81658632613a578397ad83) |
-| C221 | Archive and purge old terminal lane-queue records | lanes | spendguard.lane_queue.purge(retain_days=None, archive_path=None, chunk=None, stale_days=None) | ABSENT (DELIBERATE): Archiving terminal queue records belongs to host storage maintenance. | [spendguard.lane_queue:purge](#core-59ad89c22f339a54b6fa4eae408944fbba3f0e9180c93e6638215082ce8c73af) |
+| C220 | Read queue depth and retained outcome history: re-executions after collection count identical tasks enqueued as new rows after an earlier identical row was collected, exact within the outcome-record retention window; older outcomes are purged. Claim joins in flight and claim joins of finished uncollected rows are lower bounds for total joins because plain joins of an already-shared row are not recorded. | lanes | spendguard.lane_queue.queue_depth() | capability_lanes__23_lane_queue_queue_depth | [spendguard.lane_queue:queue_depth](#core-e3f6a9901b2e0b4ba8cd452283f226371fa1c46dad81658632613a578397ad83) |
+| C221 | Archive and purge old queue records and reclaim queue pages | lanes | spendguard.lane_queue.purge(retain_days=None, archive_path=None, chunk=None, stale_days=None) | ABSENT (DELIBERATE): Archiving terminal queue records belongs to host storage maintenance. | [spendguard.lane_queue:purge](#core-59ad89c22f339a54b6fa4eae408944fbba3f0e9180c93e6638215082ce8c73af) |
 | C222 | Migrate lane-queue storage out of the spend ledger | lanes | spendguard.lane_queue.migrate_from_ledger() | ABSENT (DELIBERATE): Queue database migration belongs to host storage lifecycle maintenance. | [spendguard.lane_queue:migrate_from_ledger](#core-394d72c86f387eaae6bd5e2d2cafac6c280e38cb78e220d53b33568fc3cc84b9) |
-| C223 | Read exact rolling admission saturation counts, telemetry errors, holders, hold times and execution queue state | dispatch | spendguard.dispatch.admission_state(); spendguard.lane_queue.queue_row_status(row_id, archive_path=None) | spendguard_dispatch_state(id) | [spendguard.dispatch:admission_state](#core-ca799ffcbf23d86f2e0e5171395b3d2252b3dce0e8e23ba688b8eb3064f69f32); [spendguard.lane_queue:queue_row_status](#core-227ce4e2f1a86c6683cfcafec5ac3eae3fd6fbe34a6170d06407c63b8fbaac95) |
+| C223 | Read exact rolling admission saturation counts, telemetry errors, holders, hold times and execution queue state; report collected row outcomes or indeterminate when unreadable | dispatch | spendguard.dispatch.admission_state(); spendguard.lane_queue.queue_row_status(row_id, archive_path=None) | spendguard_dispatch_state(id) | [spendguard.dispatch:admission_state](#core-ca799ffcbf23d86f2e0e5171395b3d2252b3dce0e8e23ba688b8eb3064f69f32); [spendguard.lane_queue:queue_row_status](#core-227ce4e2f1a86c6683cfcafec5ac3eae3fd6fbe34a6170d06407c63b8fbaac95) |
 | C224 | Read the next admission queue plan | plan-queue | spendguard.queue_planner.tick(avg_call_tokens=NOMINAL_CALL_TOKENS, pending_by_intent=None); spendguard.batch_tracker.status() | spendguard_plan_queue() | [spendguard.queue_planner:tick](#core-82fea51d1aebe63a6af678794ebf08e958692b87b88ef9b13e15a0cee4c944c3); [spendguard.batch_tracker:status](#core-be53ce2abbc8feb169b28c9cfc604e5cef3d13d962cf106aa4f4e6b62b60a219) |
 | C225 | Watch queue plans at a bounded or continuous cadence | plan-queue | spendguard.queue_planner.plan_loop(interval_s=None, iterations=None, on_tick=None, avg_call_tokens=NOMINAL_CALL_TOKENS, stop_event=None) | ABSENT (DELIBERATE): A continuous queue watcher owns a host process; tools expose finite planning snapshots. | [spendguard.queue_planner:plan_loop](#core-0e359380813e4fec8c4f012774068f7f81c1a53af3fab16bc5131e124bce7c61) |
 | C226 | Read split real-dollar and subscription-value receipt; report launchd host job health and unknowns; show active unserved lane models and recent lane refusals with fixes; show configured intent-family metered spend, cap and warning state | receipt | spendguard.receipt.tally(project=None, conv=None); spendguard.receipt.render_tree(scope_org=None, project=None) | capability_receipt__1_receipt_tally; capability_receipt__1_receipt_render_tree | [spendguard.receipt:tally](#core-e3f1e34ed8684336ce6523bbbb51bedf56966a1b4c4815fb631f2c570be97679); [spendguard.receipt:render_tree](#core-ff54ec28ea4b2901430b56b4dcc44c02cbf19c0454e73e405abb3dbdc2ea8b8e) |
@@ -306,7 +306,7 @@ Each absence below carries the registry's reviewed reason.
 | C280 | Measure or check nightly ledger hot-path performance against a same-runner committed baseline | bench | ledger_performance_benchmark_ledger_performance_benchmark_run_ledger_performance_benchmark | ledger_performance_benchmark_ledger_performance_benchmark_run_ledger_performance_benchmark | [spendguard.ledger_performance_benchmark:run_ledger_performance_benchmark](#core-f67b31ebb2ff87950b46bd6abb6b2ce5534113fae77503d7eccd3d78893f69b6) |
 | C281 | Read the catalog and configured embedding input limits enforced by the embed guard | ABSENT (DELIBERATE): Embedding boundaries are an in-process pre-splitting contract; no standalone operator workflow is required. | capability_embedding_input_limits_spendguard_store_reference_data_model_catalog_embedding_input_limits | ABSENT (DELIBERATE): MCP agents do not locally split inputs before spendguard's embedding execution path. | [spendguard.store.reference_data.model_catalog:embedding_input_limits](#core-6c6b2218af3a699d533d98b68e9ca821a54406c3180c55c90c7c687adf5f80be) |
 | C282 | Check at zero cost and without a probe whether a model's routed metered provider credential is resolvable | metered-ready | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | [spendguard.manage.admission.model_preflight:metered_call_readiness](#core-b970d6145983071160d2eb35ca0d96ca39ad918dcfad5ee79f64476e25645745); [spendguard.manage.admission.model_preflight:run_metered_call_readiness](#core-8e5c841684a0f05f9ee6766f617a8326de389ae2ef24d11cbae288fb7c4040e7) |
-| C283 | Dry-run or apply fail-closed reclamation of configured stale, ephemeral, rotated, and regenerated artifacts in the spendguard home | reclaim | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | [spendguard.platform.home_reclaim:reclaim_home_artifacts](#core-d800b01f4619ec553a287970b4aa8ca79033a8b4ed5e93dde04a253f09da4e2f); [spendguard.platform.home_reclaim:run_home_reclaim_cli](#core-e92184c6b8501e53ac7d395a4cd96db8d0eb4c8c2f3f8d7ee8b573a93d6dfd3d) |
+| C283 | Preview or apply fail-closed home artifact reclamation, compacting retained delegate execution records with per-store accounting and reasons | reclaim | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | [spendguard.platform.home_reclaim:reclaim_home_artifacts](#core-d800b01f4619ec553a287970b4aa8ca79033a8b4ed5e93dde04a253f09da4e2f); [spendguard.platform.home_reclaim:run_home_reclaim_cli](#core-e92184c6b8501e53ac7d395a4cd96db8d0eb4c8c2f3f8d7ee8b573a93d6dfd3d) |
 | C284 | Acquire a shared admission slot with a bounded wait; telemetry failures are visible and do not change admission | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | spendguard.dispatch.try_admit(pool, limit, wait_s) | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | [spendguard.dispatch:try_admit](#core-79fd0f2f21e163a2d5357a5c5c0345eba860f5ecbd8bea2f43ce79616a9a5164) |
 | C285 | Read warm Codex pool workers, leases and lifecycle events Reports startup and current configured and effective sizes, all binding limits and their sources, and whether the pool owner needs a restart. | codex-pool-status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | [spendguard.manage.token_operations.codex_daemon:read_codex_pool_status](#core-f743454938da104ac2c1d5a3eef16af19d2a1eeff3efa516cb6e9e5ab9f460cb) |
 | C286 | Estimate and replay retained request shapes, or execute a separately estimated provider reliability measurement. | usage-bank | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | [spendguard.analyze.measurement.usage_bank:usage_bank_measurement](#core-c788b26cdc55d6dd966b9da91769d626755483d336048e50b22379cb896d4b78) |
@@ -319,14 +319,18 @@ Each absence below carries the registry's reviewed reason.
 | C293 | Snapshot from recorded evidence and read-only checks for an exact provider:model; candidate ranking (pace, reserve, competing lanes) and request-dependent gates are conditions decided only by admission at call time. | exact-model-routes | capability_exact_model_routes_analyze_measurement_model_route_report_exact_model_route_report | capability_exact_model_routes_analyze_measurement_model_route_report_exact_model_route_report | [spendguard.analyze.measurement.model_route_report:exact_model_route_report](#core-0d3a626b476043c1a6c3c6d72aa36cbd3291048b35e05e1adb15aeeca927408e) |
 | C294 | Render the catalog capability and surface parity scorecard. | surface-scorecard | spendguard.interface.capability_scorecard_rendering:render_capability_scorecard | capability_capability_scorecard_interface_capability_scorecard_rendering_render_capability_scorecard | [spendguard.interface.capability_scorecard_rendering:render_capability_scorecard](#core-1ad4821bf27eedf48ac38a5134522ddc8c229624f76800aeb4ecbc551c05e182) |
 | C295 | Refresh the current conversation residency summary cache. | residency-refresh | spendguard.generate.spend_capture.claudecode:refresh_residency_summary_cache | capability_residency_refresh_generate_spend_capture_claudecode_refresh_residency_summary_cache | [spendguard.generate.spend_capture.claudecode:refresh_residency_summary_cache](#core-b6b0988d4dfa71f1f42d4383dd56f3ef780fe58587b8efe3d8835f96504bc1b6) |
+| C296 | Restore ledger rows from a true-down restore point. | restore-true-down | spendguard.manage.admission.budget_true_down:restore_true_down_point | capability_restore_true_down_manage_admission_budget_true_down_restore_true_down_point | [spendguard.manage.admission.budget_true_down:restore_true_down_point](#core-b5bfda95b6c58cfca69466c8a0e971dac3877d8ce41018acbfe15bb91e781cc6) |
+| C297 | Read recent background maintenance outcomes, including counts, rates, durations and errors. | maintenance-status | spendguard.manage.token_operations.lane_queue:read_background_maintenance_status | capability_background_maintenance_status_manage_token_operations_lane_queue_read_background_maintenance_status | [spendguard.manage.token_operations.lane_queue:read_background_maintenance_status](#core-e76ea93ac89709a669e024387343635e95110bb4b6d062e0166c69e524d7dc63) |
+| C298 | List true-down restore point paths and metadata. | list-true-down-points | spendguard.manage.admission.budget_true_down:list_true_down_points | capability_list_true_down_points_manage_admission_budget_true_down_list_true_down_points | [spendguard.manage.admission.budget_true_down:list_true_down_points](#core-fd27989a7076c6da370a9352b9d70651838dcf17df38f8e824ce31b96b78a6ee) |
+| C299 | Read the latest background ledger space measurement. | ledger-space | spendguard.manage.token_operations.lane_queue:read_ledger_space_report | capability_ledger_space_report_manage_token_operations_lane_queue_read_ledger_space_report | [spendguard.manage.token_operations.lane_queue:read_ledger_space_report](#core-27d9058876a91f1c91282635f5d60636e89e725a6365f778f47f371c5eced0a9) |
 
-Counts: ABSENT 114; DELIBERATE 114; PRESENT 771
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 783
 
 ## Capability parameter contracts
 
 ### C001: Converge and attest installed consumers onto the selected distribution, with dry-run user-site quarantine and hook plans Read-only checks report abandoned user-site staging directories; retention reports restore conflicts awaiting operator review.
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard distribute --check --dry-run --json --roots --version. Summary separates converged, development_checkouts, stragglers, retired dead, unreviewed, and coverage denominator; development checkouts remain in the denominator and are not counted as release-converged; incomplete discovery remains unreviewed. Declared non-probeable transports have a separate declared_non_probeable count, remain in coverage_denominator, and alone do not fail exit_code because the limitation is explicitly declared. External managed interpreters inject the selected wheel from a configured version-addressed runtime root, with RECORD verification. MCP reports managed and transient raw ledger connection counts and the descriptor soft limit; sampled ledger-family descriptor counts must satisfy the SQLite WAL bound and headroom requirement, while absent reports remain UNREVIEWED. Legacy missing-root interpreter retirement uses fleet.retire_legacy_trusted_roots, defaulting at runtime to home and OS temporary roots; unverified filesystems remain visible. Foreign source imports and noncanonical hook fallback sources are reported as stragglers requiring manual review; release does not automatically repair them. Dependency preflight refuses each failing interpreter and holds passing interpreters that share its install target; eligible targets continue, and any refusal or hold gives a nonzero exit.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard distribute --check --dry-run --json --roots --version. Summary separates converged, development_checkouts, stragglers, retired dead, unreviewed, and coverage denominator; development checkouts remain in the denominator and are not counted as release-converged; incomplete discovery remains unreviewed. Declared non-probeable transports have a separate declared_non_probeable count, remain in coverage_denominator, and alone do not fail exit_code because the limitation is explicitly declared. External managed interpreters inject the selected wheel from a configured version-addressed runtime root, with RECORD verification. MCP reports managed and transient raw ledger connection counts and the descriptor soft limit; sampled ledger-family descriptor counts must satisfy the SQLite WAL bound and headroom requirement, while absent reports remain UNREVIEWED. Legacy missing-root interpreter retirement uses fleet.retire_legacy_trusted_roots, defaulting at runtime to home and OS temporary roots; unverified filesystems remain visible. Foreign source imports and noncanonical hook fallback sources are reported as stragglers requiring manual review; release does not automatically repair them. Dependency preflight refuses each failing interpreter and holds passing interpreters that share its install target; eligible targets continue, and any refusal or hold gives a nonzero exit. Hook-free declared development environments are reported separately; distribution removes only spendguard-owned hooks from them.
 
 Takes no parameters.
 
@@ -364,7 +368,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C007: Recover, archive and optionally process stale lane queue work
+### C007: Recover stale queue work, expire blocked prompts and reclaim queue pages
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard queue-manage --bounded-log --execute --json --no-process --stale-days.
 
@@ -579,7 +583,7 @@ Takes no parameters.
 
 ### C036: Promote a gated release and converge running consumers
 
-Reviewed CLI schema projections bind the existing operator handler; lifecycle operation remains deliberately absent from API/MCP. cli_projection_id identifies the original declaration; defaults with default_source are evaluated only at their existing callsite. Audited CLI invocation: spendguard deploy --allow-dirty --dry-run --no-auto-arm --no-gate --no-refresh --no-restart --skip-consumer-verify. Exit codes: 0 when promotion and checks succeed; 1 for gate or promotion failure; 2 when deploy cannot start; 3 when the pointer was promoted but convergence gaps remain.
+Reviewed CLI schema projections bind the existing operator handler; lifecycle operation remains deliberately absent from API/MCP. cli_projection_id identifies the original declaration; defaults with default_source are evaluated only at their existing callsite. Audited CLI invocation: spendguard deploy --allow-dirty --dry-run --no-auto-arm --no-gate --no-refresh --no-restart --skip-consumer-verify. Exit codes: 0 when promotion and checks succeed; 1 for gate or promotion failure; 2 when deploy cannot start; 3 when the pointer was promoted but convergence gaps remain. Default HEAD promotion refuses when its upstream is unknown or contains commits absent from HEAD; an offline fetch uses the last known upstream and reports the condition.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
@@ -1723,13 +1727,13 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C220: Read durable subscription-lane queue depth
+### C220: Read queue depth and retained outcome history: re-executions after collection count identical tasks enqueued as new rows after an earlier identical row was collected, exact within the outcome-record retention window; older outcomes are purged. Claim joins in flight and claim joins of finished uncollected rows are lower bounds for total joins because plain joins of an already-shared row are not recorded.
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --queue; governing flags: see command inventory `lanes`.
 
 Takes no parameters.
 
-### C221: Archive and purge old terminal lane-queue records
+### C221: Archive and purge old queue records and reclaim queue pages
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --purge; governing flags: see command inventory `lanes`.
 
@@ -1741,7 +1745,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C223: Read exact rolling admission saturation counts, telemetry errors, holders, hold times and execution queue state
+### C223: Read exact rolling admission saturation counts, telemetry errors, holders, hold times and execution queue state; report collected row outcomes or indeterminate when unreadable
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard dispatch [--json]; spendguard dispatch --id ID [--json]. Shared admission state reports per-pool holders, limits, shed counts and rates, caller-limited attribution, hold percentiles and bookkeeping errors on API, CLI and MCP. Admission telemetry includes bounded recent shed details and explicitly reports read or write failures.
 
@@ -2140,9 +2144,9 @@ Both report and fail-closed CLI use the same no-network core; provider and crede
 | model | str | no | None | Catalog model id; spendguard resolves its provider and credential identity. |
 | intent | str \| None {"alternatives": [{"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "null"}], "enum": [], "items": null, "properties": [], "python_annotation": "str \| None", "type": "string"} | no | None | Optional attribution intent; credential routing remains model-owned. |
 
-### C283: Dry-run or apply fail-closed reclamation of configured stale, ephemeral, rotated, and regenerated artifacts in the spendguard home
+### C283: Preview or apply fail-closed home artifact reclamation, compacting retained delegate execution records with per-store accounting and reasons
 
-Selection is deterministic parsing of configured layout, age and filename grammar, not semantic judgement, so no LLM participates. The command is a distinct home-files operation; ledger freelist VACUUM remains scripts/ops/ledger_reclaim.py and is named in help/output.
+Selection uses configured layout, age, owner records, and external references. Live home state and operator backups remain protected. Home artifact removal is distinct from ledger VACUUM. Reclaim serializes runs, journals pending removals, credits allocated blocks at the last unlink, removes only the reclaimed worktree registration, and reports observed free-space change separately with a configured discrepancy tolerance. Eligible byte counts are estimates. Originals that vanish before capture are counted and named as already removed by their owner, without removal credit or failure; missing pending paths remain failures. Eligible delegate execution records are verified and compacted, never deleted for age; reports include their bytes before and after compaction. Lost owners younger than the configured abandonment age are reported as waiting. Abandoned worktrees are reported separately; worktrees with uncommitted, untracked or unpushed work are archived before removal.
 
 Takes no parameters.
 
@@ -2221,6 +2225,32 @@ The optional conversation identifier selects the transcript to refresh.
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | conv_id | Any | no | None | Conversation identifier; omit to select the current conversation. |
+
+### C296: Restore ledger rows from a true-down restore point.
+
+Applies a durable row-level true-down restore point in a ledger transaction.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| path | str | yes | required | Path to a compressed true-down restore point. |
+
+### C297: Read recent background maintenance outcomes, including counts, rates, durations and errors.
+
+Reads the bounded maintenance status stored under the spendguard home without scanning the ledger.
+
+Takes no parameters.
+
+### C298: List true-down restore point paths and metadata.
+
+Reads available indexed metadata and reports index_incomplete while C297 backfills.
+
+Takes no parameters.
+
+### C299: Read the latest background ledger space measurement.
+
+Reads the stored maintenance outcome without opening the ledger; reports when no measurement is available.
+
+Takes no parameters.
 
 ## Programmatic core contracts
 
@@ -4274,6 +4304,13 @@ provider-pinned bulk matrix. Results retain separate `reviews` per vendor, and t
 | items | array {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": null, "type": "array"} | no | None | Literal file/id list, alternative to patterns; whole evidence, no glob expansion. |
 | vendors | array {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": null, "type": "array"} | no | None | Constrain lanes to these registered provider identities. |
 | panel | boolean | no | False | Fan every item/chunk across every selected vendor's configured lane model. |
+| out | string | no | None | Write the derived corpus results to this path. |
+| lanes_or_default | boolean | no | False | Allow an unavailable requested lane set to fall back to default lanes. |
+| gate | boolean | no | False | Run the existing estimate, sample test and evaluation gate for this corpus. |
+| gate_sig | string | no | None | Use an existing gate signature bound to this question and prompt template. |
+| quality_bar | string | no | None | Quality criterion for sample evaluation. |
+| eval_model | string | no | None | Model used to evaluate the sample. |
+| gate_estimate | boolean | no | False | Estimate gate costs without running the sample or evaluation. |
 
 Returns: `Any`
 
@@ -5665,6 +5702,8 @@ dispatch.queue_state). `parked` is the SUBSET of pending currently DEFERRED for 
 future) — visible backpressure (Step 4), not a separate state. A spend refusal / ledger LOCK propagates; any
 other hiccup returns {} (a status read never crashes a caller).
 
+All returned counts are numeric.
+
 Takes no parameters.
 
 Returns: `Any`
@@ -5681,6 +5720,7 @@ Disposition for one enqueue handle, falling back to both bounded archive generat
 | --- | --- | --- | --- | --- |
 | row_id | Any | yes | required | Source parameter row_id at src/spendguard/lane_queue.py:1125; see complete callable contract. |
 | archive_path | Any | no | None | Source parameter archive_path at src/spendguard/lane_queue.py:1125; see complete callable contract. |
+| include_full | bool | no | False | Return the verified full original when an archived row was truncated. |
 
 Returns: `Any`
 
@@ -6193,6 +6233,32 @@ Limit visible metered requests with reservations or pre-send refusals; subscript
 
 Returns: `ContextManager[BilledCeilingState]`
 
+<a id="core-fd27989a7076c6da370a9352b9d70651838dcf17df38f8e824ce31b96b78a6ee"></a>
+
+### `spendguard.manage.admission.budget_true_down:list_true_down_points`
+
+Source: `src/spendguard/manage/admission/budget_true_down.py`
+
+List indexed restore point metadata and report whether the index is incomplete.
+
+Takes no parameters.
+
+Returns: `dict`
+
+<a id="core-b5bfda95b6c58cfca69466c8a0e971dac3877d8ce41018acbfe15bb91e781cc6"></a>
+
+### `spendguard.manage.admission.budget_true_down:restore_true_down_point`
+
+Source: `src/spendguard/manage/admission/budget_true_down.py`
+
+Restore ledger rows from a compressed true-down restore point.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| path | str | yes | required | Path to a compressed true-down restore point. |
+
+Returns: `dict`
+
 <a id="core-1958ebc64fee5be51d385027c431c220235883abf79bcb3df7631bd391063f5d"></a>
 
 ### `spendguard.manage.admission.bulkgate:eval_job`
@@ -6250,6 +6316,30 @@ Returns: `int`
 Source: `src/spendguard/manage/token_operations/codex_daemon.py`
 
 Read warm Codex pool workers, leases and lifecycle events Reports startup and current configured and effective sizes, all binding limits and their sources, and whether the pool owner needs a restart.
+
+Takes no parameters.
+
+Returns: `dict`
+
+<a id="core-e76ea93ac89709a669e024387343635e95110bb4b6d062e0166c69e524d7dc63"></a>
+
+### `spendguard.manage.token_operations.lane_queue:read_background_maintenance_status`
+
+Source: `src/spendguard/manage/token_operations/lane_queue.py`
+
+Read recent background maintenance outcomes, including counts, rates, durations and errors.
+
+Takes no parameters.
+
+Returns: `Any`
+
+<a id="core-27d9058876a91f1c91282635f5d60636e89e725a6365f778f47f371c5eced0a9"></a>
+
+### `spendguard.manage.token_operations.lane_queue:read_ledger_space_report`
+
+Source: `src/spendguard/manage/token_operations/lane_queue.py`
+
+Read the latest background ledger space report without opening the ledger.
 
 Takes no parameters.
 
@@ -6654,11 +6744,11 @@ Returns: `Any`
 
 Source: `src/spendguard/platform/home_reclaim.py`
 
-Return per-category item and byte counts, grand totals, freed bytes, and deliberate refusals. Apply defaults false. Every candidate is protected/contained before counting and again immediately before deletion; ephemeral units additionally require an output-clean owning-side lsof check.
+Return per-store held, eligible and refused bytes, refusal reason counts, unevaluated counts, deletion failures, allocated bytes of removed files, pruned registrations, observed filesystem free-space change and a configured-tolerance discrepancy indicator. Apply defaults false and revalidates each accepted candidate before deletion. The already_removed list and already_removed_count separately report originals that vanished before capture. Eligible delegate execution records are compacted and kept; category reports include bytes before and after compaction.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
-| apply | bool | no | False | Delete accepted candidates only when true; false selects and counts without mutation. |
+| apply | bool | no | False | Reclaim accepted candidates only when true; false selects and counts without mutation. |
 | home | str \| None {"alternatives": [{"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "null"}], "enum": [], "items": null, "properties": [], "python_annotation": "str \| None", "type": "string"} | no | None | Optional spendguard home override; containment and protection are recomputed for this root. |
 | now_utc | str \| None {"alternatives": [{"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "null"}], "enum": [], "items": null, "properties": [], "python_annotation": "str \| None", "type": "string"} | no | None | Optional timezone-aware ISO-8601 selection clock for deterministic automation and tests. |
 
@@ -6670,13 +6760,14 @@ Returns: `dict`
 
 Source: `src/spendguard/platform/home_reclaim.py`
 
-Print per-category counts and bytes plus totals/freed bytes. The help and heading explicitly distinguish home artifact removal from ledger VACUUM. Any refusal makes the command nonzero.
+The first line reports removed items and allocated bytes, refusals by reason, and unevaluated candidates. Apply exits 0 for removals and decided refusals, 2 for unevaluated candidates, removal or restore failures, or blocked restores; preview exits 0. Eligible bytes are estimates; observed free-space change is reported separately. Originals already removed by their owner are counted and named separately without failing apply. Eligible delegate execution records are compacted and kept; category reports include bytes before and after compaction.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
-| apply | bool | no | False | Actually delete accepted artifacts; omission is a non-mutating dry run. |
+| apply | bool | no | False | Reclaim accepted artifacts. Apply exits 0 for removals and decided refusals, 2 for unevaluated candidates, removal or restore failures, or blocked restores; preview exits 0. |
 | json_output | bool | no | False | Emit the complete machine-readable report as JSON instead of the human category/byte summary. |
 | home | str \| None {"alternatives": [{"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "null"}], "enum": [], "items": null, "properties": [], "python_annotation": "str \| None", "type": "string"} | no | None | Optional spendguard home override; defaults to the configured active home. |
+| verbose | bool | no | False | Show individual refused candidate paths and reasons. |
 
 Returns: `int`
 

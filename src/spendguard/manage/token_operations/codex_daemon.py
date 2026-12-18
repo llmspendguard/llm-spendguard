@@ -150,6 +150,7 @@ def _reap_orphaned_codex_worker_homes(worker_home_root, now=None):
     report = {"scanned": [], "reaped": [], "preserved": [], "errors": []}
     if not root.is_dir():
         return report
+    # This is compared with the marker file's modification time.
     current_time = time.time() if now is None else now
     stale_age_s = config.codex_daemon_worker_home_stale_age_s()
     for worker_home in root.iterdir():
@@ -576,13 +577,14 @@ class _CodexDaemonPool:
 
     def _pool_record_lifecycle(self, event, reason, worker):
         with self._pool_lock:
+            # This lifecycle event timestamp is returned to status clients in other processes.
             self._pool_lifecycle_events.append({"timestamp": time.time(), "event": event,
                                                 "reason": reason, "worker": id(worker)})
             self._pool_lifecycle_counts[event] += 1
             if event == "retire":
                 self._pool_retirement_reasons[reason] += 1
             if event == "spawn":
-                self._pool_worker_started[id(worker)] = time.time()
+                self._pool_worker_started[id(worker)] = time.monotonic()
 
     def pool_lifecycle_status(self):
         """Return bounded lifecycle evidence and lifetime event counts."""
@@ -590,7 +592,7 @@ class _CodexDaemonPool:
         current_sizing = codex_pool_sizing_snapshot()
         restart_required = current_sizing != self._started_sizing
         with self._pool_lock:
-            now = time.time()
+            now = time.monotonic()
             workers = []
             for index, worker in enumerate(self._workers):
                 worker_id = id(worker)
@@ -806,6 +808,7 @@ class _CodexDaemonPool:
                 worker = next(candidate for candidate in self._idle_workers
                               if id(candidate) not in attempted_workers)
                 self._idle_workers.remove(worker)
+                # This lease start instant is returned to status clients in other processes.
                 self._pool_leases[id(worker)] = {"pid": os.getpid(), "thread": threading.get_ident(),
                                                   "started_at": time.time()}
                 attempted_workers.add(id(worker))

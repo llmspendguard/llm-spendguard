@@ -201,9 +201,9 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except Exception:
             pass
         return {"error": (f"{type(exc).__name__}: {str(exc)[:100]}" + (f" — {detail}" if detail else "")),
-                "latency": time.time() - t0}
+                "latency": time.monotonic() - t0}
 
-    t0 = time.time()
+    t0 = time.monotonic()
     try:
         d = _post_ratelimited(body)
     except Exception as e:
@@ -225,4 +225,4 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     observed_output_tokens = u.get("output_tokens")
     return {"text": text, "in_tok": int(observed_input_tokens) if observed_input_tokens is not None else None,
             "out_tok": int(observed_output_tokens) if observed_output_tokens is not None else None,
-            "latency": time.time() - t0, "error": None}
+            "latency": time.monotonic() - t0, "error": None}

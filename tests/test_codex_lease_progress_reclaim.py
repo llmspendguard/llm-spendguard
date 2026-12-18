@@ -1,4 +1,8 @@
 """Offline unit guards for progress-heartbeat Codex lease reclamation."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-lease-progress-reclaim-")
 import pathlib
 import sys
 import threading

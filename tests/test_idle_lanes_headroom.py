@@ -7,6 +7,10 @@ Pins (offline; lane_utilization + the snapshot stubbed; no CLI, no network):
   (b) idle_lanes with NO snapshot degrades EXACTLY to the call-volume proxy order (unknown headroom → proxy);
   (c) refresh_headroom_if_stale — skips a fresh snapshot, refreshes a stale/absent one, 0 disables, fail-open.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-idle-lanes-headroom-")
 import os
 import sys
 import time

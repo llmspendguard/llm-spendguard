@@ -1,0 +1,13 @@
+{
+  "justification": "Record measured complexity of home reclaim selection reporting and detached artifact removal.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_processing.py": {
+      "old": null,
+      "new": {
+        "max_cc": 15,
+        "mi": 37.509644679621026
+      }
+    }
+  }
+}

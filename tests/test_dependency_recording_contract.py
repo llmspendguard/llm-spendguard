@@ -1,4 +1,8 @@
 """Pins for per-process dependency recording and descendant completeness."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-dependency-recording-contract-')
 import json
 import os
 os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
@@ -6,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 sys.dont_write_bytecode = True
 import tempfile
 
@@ -14,6 +19,7 @@ RECORDING_REPO_ROOT = Path(__file__).resolve().parent.parent
 RECORDING_TEST_ROOT = RECORDING_REPO_ROOT / "tests"
 RECORDING_ENV_KEY = "SPENDGUARD_TEST_DEPENDENCY_MAP"
 RECORDING_FIXTURE_FILE_COUNT = 2
+RECORDING_SCALE_SOURCES_PER_TEST = 100
 RECORDING_EXEC_START_COUNT = 2
 RECORDING_LEGACY_TEST = "tests/test_a.py"
 RECORDING_LEGACY_SOURCE = "src/a.py"
@@ -49,13 +55,85 @@ def invoke_recording_probe(program, record_dir, enabled=True):
         from scripts.test.test_dependency_recording import dependency_recording_environment
         env = dependency_recording_environment(env, str(record_dir))
     result = subprocess.run([sys.executable, "-c", program], cwd=RECORDING_REPO_ROOT,
-                            env=env, text=True, capture_output=True, check=True)
+                            env=env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
 
 def collect_recording_probe(record_dir):
     from scripts.test.test_dependency_recording import merge_dependency_process_records
     return merge_dependency_process_records(str(record_dir))
+
+
+def check_recording_aggregation_reuses_source_scopes():
+    from unittest.mock import patch
+    from scripts.test.test_dependency_recording import merge_dependency_process_records
+
+    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+        source = Path(fixture) / 'scope_fixture.py'
+        source.write_text('def invoked():\n    return 1\n\ndef other():\n    return 2\n')
+        relative = str(source.relative_to(RECORDING_REPO_ROOT))
+        start = {'pid': 1, 'parent_pid': 0}
+        exit_record = {'pid': 1, 'paths': [relative], 'opened_paths': [], 'launches': [],
+                       'non_python_launches': [], 'gaps': [], 'executed_lines': {relative: [1, 2]},
+                       'startup_execution_gap': False}
+        directory = Path(records)
+        (directory / 'fixture.start.json').write_text(json.dumps(start))
+        (directory / 'fixture.exit.json').write_text(json.dumps(exit_record))
+        # This is the complete output of the pre-change merger on the same fixture.
+        expected = {
+            'paths': [relative], 'opened_paths': [],
+            'units': {relative: ['<module>', 'invoked']}, 'complete': True,
+            'reasons': [], 'reason_details': [], 'non_python_launches': 0,
+        }
+        assert merge_dependency_process_records(directory) == expected
+        original_read = Path.read_text
+        reads = []
+
+        def count_source_reads(path, *args, **kwargs):
+            if path == source:
+                reads.append(path)
+            return original_read(path, *args, **kwargs)
+
+        cache = {}
+        with patch.object(Path, 'read_text', count_source_reads):
+            for _ in range(RECORDING_FIXTURE_FILE_COUNT):
+                assert merge_dependency_process_records(directory, source_scope_cache=cache) == expected
+        assert len(reads) == 1, reads
+
+
+def check_recording_aggregation_full_suite_scale():
+    from scripts.test.chunked_suite import _test_files
+    from scripts.test.test_dependency_recording import merge_dependency_process_records
+
+    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+        root = Path(fixture)
+        paths = []
+        for index in range(RECORDING_SCALE_SOURCES_PER_TEST):
+            source = root / f'scope_{index}.py'
+            source.write_text(f'def scope_{index}():\n    return {index}\n')
+            paths.append(str(source.relative_to(RECORDING_REPO_ROOT)))
+        execution = {path: [1, 2] for path in paths}
+        directories = []
+        for index, _ in enumerate(_test_files()):
+            directory = Path(records) / str(index)
+            directory.mkdir()
+            pid = index + 1
+            (directory / 'process.start.json').write_text(json.dumps({'pid': pid, 'parent_pid': 0}))
+            (directory / 'process.exit.json').write_text(json.dumps({
+                'pid': pid, 'paths': paths, 'opened_paths': [], 'launches': [], 'non_python_launches': [],
+                'gaps': [], 'executed_lines': execution, 'startup_execution_gap': False,
+            }))
+            directories.append(directory)
+        cache = {}
+        started = time.perf_counter()
+        for directory in directories:
+            result = merge_dependency_process_records(directory, source_scope_cache=cache)
+            assert result['complete'] and len(result['units']) == len(paths), result
+        elapsed = time.perf_counter() - started
+        assert len(cache['sources']) == len(paths) and len(cache['scopes']) == len(paths)
+        print(f'aggregation scale: {len(directories)} records, {len(paths)} sources per record, '
+              f'{len(cache["scopes"])} source parses, {elapsed:.3f}s')
 
 
 def assert_recording_probe_has_no_unexpected_gaps(evidence):
@@ -866,10 +944,23 @@ def snapshot_recording_interpreter_installation():
     import site
     import sysconfig
     roots = {Path(path) for path in (*site.getsitepackages(), sysconfig.get_path('scripts')) if path}
-    return {str(root): {str(path.relative_to(root)): (path.lstat().st_mode, path.lstat().st_size,
-                                                      path.lstat().st_mtime_ns)
-                        for path in root.rglob('*')}
-            for root in roots if root.is_dir()}
+    snapshots = {}
+    for root in roots:
+        if not root.is_dir():
+            continue
+        entries = {}
+        for directory, directories, files in os.walk(root):
+            directories[:] = [name for name in directories if name != '__pycache__']
+            for name in (*directories, *files):
+                path = Path(directory) / name
+                if name in files and path.suffix == '.pyc':
+                    continue
+                stat = path.lstat()
+                # Child cache creation changes directory timestamps, not installation state.
+                entries[str(path.relative_to(root))] = ((stat.st_mode,) if path.is_dir() and not path.is_symlink()
+                                                       else (stat.st_mode, stat.st_size, stat.st_mtime_ns))
+        snapshots[str(root)] = entries
+    return snapshots
 
 
 def assert_recording_installation_unchanged(before):
@@ -878,6 +969,35 @@ def assert_recording_installation_unchanged(before):
                    for name in before.get(root, {}).keys() | after.get(root, {}).keys()
                    if before.get(root, {}).get(name) != after.get(root, {}).get(name)]
     assert not differences, f"interpreter installation changed: {sorted(differences)}"
+
+
+def check_installation_snapshot_excludes_bytecode_only():
+    import site
+    import sysconfig
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        package = root / 'package'
+        package.mkdir()
+        with (patch.object(site, 'getsitepackages', return_value=[str(root)]),
+              patch.object(sysconfig, 'get_path', return_value=str(root))):
+            before = snapshot_recording_interpreter_installation()
+            cache = package / '__pycache__'
+            cache.mkdir()
+            (cache / 'x.pyc').write_bytes(b'cache')
+            (root / 'standalone.pyc').write_bytes(b'cache')
+            assert_recording_installation_unchanged(before)
+            source = package / 'new.py'
+            metadata = root / 'new.dist-info'
+            source.write_text('VALUE = 1\n')
+            metadata.write_text('metadata')
+            try:
+                assert_recording_installation_unchanged(before)
+            except AssertionError as error:
+                assert str(source) in str(error) and str(metadata) in str(error), error
+            else:
+                raise AssertionError('installation files were not detected')
 
 
 def check_recorded_runner_preserves_interpreter_installation():
@@ -919,6 +1039,9 @@ def check_missing_or_broken_coverage_hook_refused():
 
 
 RECORDING_CONTRACT_CHECKS = (
+    check_recording_aggregation_reuses_source_scopes,
+    check_recording_aggregation_full_suite_scale,
+    check_installation_snapshot_excludes_bytecode_only,
     check_recorded_runner_preserves_interpreter_installation,
     check_missing_or_broken_coverage_hook_refused,
     check_recording_scope_retains_surviving_process,

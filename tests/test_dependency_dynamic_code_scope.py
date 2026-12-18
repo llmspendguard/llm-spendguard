@@ -1,4 +1,8 @@
 """The map names dynamic-code limits and reports source-scan failures."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-dependency-dynamic-code-scope-')
 import sys
 import tempfile
 from pathlib import Path

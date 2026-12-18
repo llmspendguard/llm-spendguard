@@ -6,6 +6,10 @@ durable core with a per-task model_for + prompt_for: the task is the vendor id (
 prompt+images are shared. crossllm.ask_vision is the estimate-first wrapper. Offline: adapters.call / _load_image /
 _image_input_tokens / pricing / dispatch stubbed — no network, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ask-vision-panel-")
 import os
 import sys
 import tempfile

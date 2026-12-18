@@ -6,6 +6,10 @@ UNMEASURED deadline for a reasoning model at REASONING_DEADLINE_FLOOR_S so the f
 
 Hermetic: an ISOLATED home so there is NO latency data → time_budget takes the no-data path (reasons_by_default keys off
 family rules, which need no DB). TIME twin of #1's bulkgate.reasoning_out_estimate."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reasoning-deadline-floor-")
 import os
 import sys
 import tempfile

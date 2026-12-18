@@ -1,4 +1,8 @@
 """Check leaves tracked and non-ignored files untouched; startup-owned ignored caches are outside this claim."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-regeneration-roundtrip-")
 import json
 import os
 from pathlib import Path
@@ -40,7 +44,8 @@ def snapshot_regeneration_outputs(tree, environment, destination):
 
 
 def copy_regeneration_checkout(tree):
-    tracked = subprocess.run(['git', 'ls-files', '-z'], cwd=REPOSITORY_ROOT, check=True,
+    tracked = subprocess.run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+                             cwd=REPOSITORY_ROOT, check=True,
                              capture_output=True).stdout.split(b'\0')
     copied = []
     for encoded in filter(None, tracked):

@@ -5,7 +5,8 @@ spend across ALL processes before allowing more. Default `backend = memory` keep
 real-time cap only (this module is then never touched). Per-call SQLite I/O is fine for moderate
 real-time volume; very high-volume loops should stay on the in-process cap.
 """
-import contextlib, datetime, pathlib, threading
+import contextlib, datetime, threading
+import pathlib
 import sys
 import time
 from ... import config
@@ -252,6 +253,14 @@ def reconcile_money_batch_estimate(provider, model, intent, in_tok, out_tok, cos
     return True
 
 
+def __getattr__(name):
+    """Load background snapshot retention only when the owner requests it."""
+    if name == "retain_verified_full_snapshots":
+        from spendguard.platform import retain_verified_full_snapshots
+        return retain_verified_full_snapshots
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def snapshot(reason="", keep=None, force=False, *, compact_source=None, compact_target=None):
     """Copy the ledger database aside BEFORE anything mutates it. Returns the path, or None.
 
@@ -264,11 +273,8 @@ def snapshot(reason="", keep=None, force=False, *, compact_source=None, compact_
     a snapshot taken while another process is mid-write is still consistent — a torn copy would be a backup
     that only fails when you need it.
 
-    `keep` bounds the LOCAL copies. These are RECOVERY snapshots, and the DEEP history lives off-machine in B2
-    (spendguard-full, pushed daily), so a large local keep is pure disk bloat: measured 2026-09-15, keep=20 × a
-    ~650MB ledger = 12GB of full-db copies in ~/.spendguard/snapshots. Local only needs the window since the last
-    daily B2 push, so the default is small and configurable (safety.snapshot_keep, default 2 ≈ a day or two of
-    recovery points). None → read that config; an explicit keep still wins."""
+    ``keep`` is retained for callers' compatibility. Recovery copy retention is
+    performed by the background owner only after a newer copy is verified."""
     from .disk_guard import require_disk_space
     from .spend_refusal_error import SpendGateRefused
 
@@ -281,11 +287,6 @@ def snapshot(reason="", keep=None, force=False, *, compact_source=None, compact_
         compact_source.execute("VACUUM INTO ?", (str(compact_target),))
         return str(compact_target)
     import datetime as _dt
-    if keep is None:
-        try:
-            keep = max(1, int(config._cfg_get("safety", "snapshot_keep", 2)))
-        except Exception:
-            keep = 2
     import sqlite3 as _sq
     import time as _time
     try:
@@ -303,6 +304,7 @@ def snapshot(reason="", keep=None, force=False, *, compact_source=None, compact_
             try:
                 _recent = max((f.stat().st_mtime for f in d.glob("spend-*.db")), default=0.0)
                 _min_h = float(config._cfg_get("safety", "snapshot_min_interval_hours", 24))
+                # This measures age from a snapshot file's modification time.
                 if _recent and (_time.time() - _recent) < max(0.0, _min_h) * 3600.0:
                     _newest = max(d.glob("spend-*.db"), key=lambda f: f.stat().st_mtime)
                     return str(_newest)                  # a recent snapshot already protects this mutation — reuse it
@@ -312,18 +314,18 @@ def snapshot(reason="", keep=None, force=False, *, compact_source=None, compact_
         tag = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in (reason or "pre-mutation"))[:40]
         dst = d / f"spend-{stamp}-{tag}.db"
         require_disk_space(dst)
-        with _sq.connect(src) as _s, _sq.connect(str(dst)) as _t:
-            _s.backup(_t)                        # consistent even under a concurrent writer
-        # Keep the most recent `keep`; a snapshot directory that grows without bound gets deleted by hand
-        # one day, which is the same as having none. The pruned copies are the deep history B2 already holds.
-        # Remove each snapshot's WAL/SHM companions too — globbing only spend-*.db left those orphaned.
-        old = sorted(d.glob("spend-*.db"))[:-keep] if keep else []
-        for f in old:
-            for g in (f, f.parent / (f.name + "-wal"), f.parent / (f.name + "-shm")):
-                try:
-                    g.unlink()
-                except OSError:
-                    pass
+        import os as _os
+        import uuid as _uuid
+        _stage = d / f"{dst.stem}.{_uuid.uuid4().hex}.partial"
+        _fd = _os.open(_stage, _os.O_CREAT | _os.O_EXCL | _os.O_WRONLY, 0o600)
+        _os.close(_fd)
+        try:
+            with _sq.connect(src) as _s, _sq.connect(_stage) as _t:
+                _s.backup(_t)                    # consistent even under a concurrent writer
+            dst = pathlib.Path(_stage).with_suffix(".db")
+            _os.link(_stage, dst)                # atomic publication; never overwrite a recovery point
+        finally:
+            pathlib.Path(_stage).unlink(missing_ok=True)
         return str(dst)
     except SpendGateRefused:
         raise
@@ -372,7 +374,9 @@ def snapshot_once(reason):
     if run is None and reason in _SNAPPED:
         return None
     try:
-        p = snapshot(reason=reason, force=True)      # a destructive DELETE always gets a FRESH pre-op snapshot (not throttled)
+        # True-down has a separate row-level restore point; its full copy is a
+        # periodic safety net. Other destructive operations retain fresh copies.
+        p = snapshot(reason=reason, force=reason != "clear-true-down")
     except Exception as e:
         p, err = None, f"{type(e).__name__}: {str(e)[:80]}"
     else:
@@ -674,14 +678,21 @@ def quarantined_since(day):
     return sorted(out, key=lambda x: -x["cost"])
 
 
+def _receipt_snapshot_rollup(since, until):
+    """Read receipt estimates through the current consumer snapshot."""
+    return _ledger().receipt_rollup_groups(since, until)
+
+
+_receipt_snapshot_rollup = _consumer_aggregate_snapshot(_receipt_snapshot_rollup, preserve_timeout=True)
+
+
 @_consumer_aggregate_snapshot
 def by_basis(day):
     """{basis: {'cost': $, 'n': rows}} since `day` — how much of the headline is a projection vs a bill, read
     from cost_basis on spend_events. Excludes meta + reconciliation mirrors + quarantine (void) + unpriced.
     Unlabelled legacy rows come back under '' and are shown as unknown, never folded into 'billed'."""
-    led = _ledger()
-    res = led.sum_by("cost_basis", since=day, where={"is_meta": 0, "reconciled": 0}, filt=led._NOT_UNPRICED)
-    return {(b or ""): {"cost": float(v["usd"]), "n": v["n"]} for b, v in res.items()}
+    from datetime import date
+    return _ledger().receipt_rollup_groups(day, date.max.isoformat(), basis=True)
 
 
 # ── reconciliation: make the LOCAL ledger reflect PROVIDER-billed truth (the gap = ungoverned/pre-ledger spend) ──
@@ -704,9 +715,12 @@ def _read_receipt_reconciliation(windows, gate_api, project=None, conv=None):
 
 def receipt_reconciliation(windows, gate_api, gaps, project=None, conv=None):
     """Report an unavailable reconciliation read as a named receipt gap."""
+    from ...store.money_ledger import ReceiptRollupNotReady
     try:
         totals = _read_receipt_reconciliation(windows, gate_api, project=project, conv=conv)
         return {"api_provenance": totals} if any(split.get("reconciliation_count") for split in totals.values()) else {}
+    except ReceiptRollupNotReady:
+        raise
     except Exception as error:
         gaps.append(f"CAPTURE GAP: reconciliation provenance unavailable: {error!r}")
         return {}
@@ -790,7 +804,7 @@ def meta_exceeded(pending=0.0):
 
 # RAW-CHARGES-OK: carries its own kind/meta switch per caller; markers already excluded
 @_consumer_aggregate_snapshot
-def by_day(kind=None, exclude_meta=False, since=None, exclude_reconciled=False):
+def by_day(kind=None, exclude_meta=False, since=None, exclude_reconciled=False, deadline_s=None):
     """{day: total$} from the local ledger, optionally filtered by kind / excluding meta / excluding reconciled
     (provider-truth) rows / since a date. exclude_reconciled is essential for the LEAK check AND the trust check:
     reconciled rows MIRROR truth from another source (provider batch / gate log / reconstruction), so counting them
@@ -841,9 +855,7 @@ def by_dims(since=None):
     # NOT filtered out row-by-row in Python, so there is no untraced drop. COALESCE(billed,1) keeps legacy rows
     # (default 1) and drops only the explicit billed=0 est_chat rows. cols=BILLED_USD_COLS is belt-and-suspenders:
     # even a mis-labeled row contributes $0 of est_chat_usd to the actual-$ total.
-    res = led.sum_by(["day", "provider", "model", "cost_type", "is_meta", "project_primary"],
-                     cols=BILLED_USD_COLS, since=since, filt=led._NOT_UNPRICED + " AND COALESCE(billed, 1) = 1",
-                     int_cols=["in_tok", "out_tok", "cache_read_tok"])   # tokens for the SaaS unit-econ view
+    res = led.push_rollup_groups(BILLED_USD_COLS, since=since)
     out = []
     for (day, prov, model, ctype, ismeta, proj), v in res.items():
         kind = "meta" if ismeta else (ctype or "workload")
@@ -901,7 +913,7 @@ def billed_by_model(intent=None, as_of=None):
 
 
 @_consumer_aggregate_snapshot
-def ledger_start(kind=None):
+def ledger_start(kind=None, deadline_s=None):
     """Earliest day in the ledger — spend before this wasn't recorded locally (pre-ledger). With `kind`, the
     earliest day for THAT category (its money column populated): axes start recording at different times
     (realtime began long before batch), so a per-axis cutoff keeps the leak check from mislabeling one axis's
@@ -1023,21 +1035,30 @@ def _gate_status_failure_reason(fresh, est_ok, test_ok, verified, c_match, d_mat
 
 
 def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, lock, fresh_timestamp, require_eval,
-                               contract_hash):
+                               contract_hash, *, readonly=False):
     """{estimated, tested, verified, fresh, contract, …} for this sig — freshness-aware.
 
     Pass the CURRENT `contract` / `data_sig` and freshness additionally requires that they MATCH what was
     tested. A test proves something about a shape and a data distribution; carrying it over to a different
     shape or a different corpus is the "tested v1, ran v2" hole the sig already closes for the prompt."""
-    with config.ledger_op("bulkgate", ensure_schema) as db, lock:
-        r = db.execute("SELECT model,estimated_at,est_usd,est_count,tested_at,test_n,verified,"
+    query = ("SELECT model,estimated_at,est_usd,est_count,tested_at,test_n,verified,"
                           "contract,contract_hash,data_sig,test_parsed,test_salvaged,test_failed,test_failure,"
                           "eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model,eval_method,eval_calls,eval_failure,"
                           "test_identity,eval_test_identity,eval_approved_billed_usd,eval_planned_strict_usd,"
                           "eval_scope_settled_usd,eval_scope_outstanding_usd,eval_scope_admitted,eval_scope_refused,"
                           "test_sample_hash,eval_sample_hash,eval_shared_context_hash,eval_binding,eval_exempt_count,"
                           "eval_scope_bound_violation_count,eval_scope_bound_violations,eval_scope_label,eval_scope_id "
-                          "FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
+                          "FROM gate_ledger WHERE sig=?")
+    if readonly:
+        from ...store.spend_search import LedgerSQLReadRequest, read_ledger_sql
+        rows = read_ledger_sql(LedgerSQLReadRequest(query, (sig,)), config.db_path())
+        r = rows[0].values if rows else None
+    else:
+        with config.ledger_op("bulkgate", ensure_schema) as db, lock:
+            r = db.execute(query, (sig,)).fetchone()
+    if readonly:
+        return (_derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, require_eval, contract_hash)
+                if r else {"sig": sig, "fresh": False, "reason": "never estimated or tested"})
     if not r:
         from spendguard.config import read_billed_scope_violations
         violation_stats = {}

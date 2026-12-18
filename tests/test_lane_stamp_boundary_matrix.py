@@ -1,4 +1,8 @@
 """Compare the frozen origin stamp with the current stamp at its public boundaries."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-stamp-boundary-matrix-")
 import contextlib
 import hashlib
 import json

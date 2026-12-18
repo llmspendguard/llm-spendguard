@@ -49,7 +49,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
 
     from ... import config
     environment = config.lane_exec_env(executable)
-    started_at = time.time()
+    started_at = time.monotonic()
     neutral_directory = None
     run_directory = cwd
     if not agentic:
@@ -81,7 +81,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         if not response_text:
             return {"error": "zcode produced no parseable response"}
         return {"text": response_text, "in_tok": in_tok, "out_tok": out_tok,
-                "latency": time.time() - started_at, "error": None}
+                "latency": time.monotonic() - started_at, "error": None}
     finally:
         if neutral_directory is not None:
             shutil.rmtree(neutral_directory, ignore_errors=True)

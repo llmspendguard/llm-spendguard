@@ -1,0 +1,41 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; legacy submission archive indexing and packing extraction",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/submission_audit_index_maintenance.py": {
+      "old": null,
+      "new": {
+        "max_cc": 16,
+        "mi": 43.29515616457589
+      }
+    },
+    "src/spendguard/platform/submission_audit_legacy_archive.py": {
+      "old": null,
+      "new": {
+        "max_cc": 14,
+        "mi": 26.97430873688973
+      }
+    },
+    "src/spendguard/platform/submission_audit_record_encoding.py": {
+      "old": null,
+      "new": {
+        "max_cc": 5,
+        "mi": 52.82512434634394
+      }
+    },
+    "src/spendguard/platform/submission_audit_segment_verification.py": {
+      "old": null,
+      "new": {
+        "max_cc": 12,
+        "mi": 40.78526095564015
+      }
+    },
+    "src/spendguard/store/configuration/tar_member_index.py": {
+      "old": null,
+      "new": {
+        "max_cc": 8,
+        "mi": 63.906535137583596
+      }
+    }
+  }
+}

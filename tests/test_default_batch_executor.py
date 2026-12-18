@@ -4,6 +4,10 @@ carried through), poll-until-ready, map {custom_id: result}, per-item failure su
 error, provider dispatch (openai vs anthropic pairs), and fail-loud on an unsupported provider. Live-batch behavior
 (the real submit/poll/collect) is a separate slow+billed validation; here we lock the wiring.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-default-batch-executor-")
 import os
 import sys
 import tempfile

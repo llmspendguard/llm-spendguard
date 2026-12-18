@@ -81,9 +81,11 @@ class ManagedStatementParserFactsCoordinator:
             # reparsing that INSERT, so transaction callbacks cannot reset it.
             self.parser_started = True
             state.writes = False
-        if action in _REQUEST_CURSOR_WRITE_ACTIONS:
+        if action in _REQUEST_CURSOR_WRITE_ACTIONS or action == sqlite3.SQLITE_SAVEPOINT:
             if state is not None:
                 state.writes = True
+            # A caller-owned savepoint must survive read-cursor cleanup; BEGIN
+            # alone remains eligible for rollback when a read deadline expires.
             connection._ledger_transaction_has_writes = True
         if self.user_authorizer is not None:
             return self.user_authorizer(action, first, second, database, source)

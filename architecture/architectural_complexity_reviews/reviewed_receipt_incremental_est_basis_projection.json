@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bounded receipt estimate and basis projection reads",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/admission/budget_ledger_access.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 36.289807949859586
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 36.17760090246458
+      }
+    },
+    "src/spendguard/manage/admission/receipt_admission_access.py": {
+      "old": {
+        "max_cc": 3,
+        "mi": 65.15046427499539
+      },
+      "new": {
+        "max_cc": 3,
+        "mi": 63.98896859201538
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_receipt_est_rollup.py": {
+      "old": {
+        "max_cc": 5,
+        "mi": 50.25438164594886
+      },
+      "new": {
+        "max_cc": 22,
+        "mi": 34.94293717109099
+      }
+    }
+  }
+}

@@ -9,6 +9,10 @@ cheapest-at-quality for this intent" had zero storage. These tests pin:
   · a legacy row (effort=None) still ranks (as an effort=None group), never dropped
   · id stays 'vendor:model' in BOTH modes (effort rides its own field, never fused into the id)
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-effort-on-frontier-")
 import os, sys, tempfile
 os.environ.setdefault("SPENDGUARD_CALLS", "1")           # exercise the gated record_call path (set even when the
 #                                                         runner pre-isolates and the re-exec below is skipped)

@@ -1,4 +1,8 @@
 """Receipt lane activity retains epoch zero and validates bounds before fallback."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-lane-time-bound-")
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 

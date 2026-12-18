@@ -104,6 +104,7 @@ def record_instance_history():
     from the API (the invoice/CSV export is top-ups only) — so we must persist their state while they're live.
     Idempotent (latest state per id). Runs on every `saas sync` + can be cron'd (`resources snapshot`)."""
     hist = _load_resource_history()
+    # This instance-history timestamp is persisted.
     now = time.time()
     rec = 0
     for i in instances():
@@ -157,6 +158,7 @@ def gpu_rows(now=None, label_map=None):
     cost = dph_total × hours since start (running → now; exited keeps its last-seen runtime). Destroyed
     instances aren't listed here — their spend is in the vast.ai invoice total (the GPU reconcile gap, mirroring
     the LLM unattributed gap). Returns rows ready to map into ledger pushes."""
+    # This billing interval end is compared with provider instants.
     now = now or time.time()
     from ... import conv
     insts = list(_all_instances())
@@ -199,6 +201,7 @@ def _month_start_ts():
 def vast_gpu_accounting_rows_by_day(since_ts=None, now=None, label_map=None):
     """Per (project, gpu, day) GPU cost — each instance's cost SPLIT across the UTC days it ran (dph × hours that
     day), not lumped on today. Attributed by label → project. since_ts defaults to the start of this month."""
+    # This billing interval end is compared with provider instants.
     now = now or time.time()
     since_ts = since_ts if since_ts is not None else _month_start_ts()
     from ... import conv
@@ -336,6 +339,7 @@ def _consolidate(observations, now=None):
         ignored. A box never seen with a real end → runtime UNKNOWN.
     Returns {complete: [...with real start+end → $ reconstructable], identity_only: [...box existed, runtime
     unknown → surface, don't fabricate $]}."""
+    # This billing interval end is compared with provider instants.
     now = now or time.time()
     agg = {}
     for r in observations:
@@ -514,6 +518,7 @@ def discover_agentic(run=False, record=False, max_sessions=None, now=None):
         for it in insts:
             if it["id"] in known or not it.get("dph") or not it.get("runtime_hours"):
                 continue
+            # This billing interval end is compared with provider instants.
             end = now or time.time()
             start = end - float(it["runtime_hours"]) * 3600
             record_recovered({"id": it["id"], "gpu_name": it.get("gpu") or "?", "dph_total": float(it["dph"]),

@@ -1,4 +1,8 @@
 """Registration preserves host finder output and collects its own failure diagnostic."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-registration-host-finder-output-")
 import contextlib
 import importlib
 import io

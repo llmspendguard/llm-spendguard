@@ -1,5 +1,9 @@
 """Shared classifier — iso_period buckets (incl the `ytd` regression), project_team_map, classify_items parse.
 NO network: adapters.call + calls.context are stubbed. Isolated SPENDGUARD_HOME."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-attribution-")
 import os, sys, tempfile, contextlib
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

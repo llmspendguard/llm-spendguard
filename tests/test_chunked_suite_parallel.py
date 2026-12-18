@@ -1,4 +1,8 @@
 """Offline scheduling, complete timing evidence, and deliberate promotion checks."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-chunked-suite-parallel-")
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
@@ -89,5 +93,43 @@ def verify_chunked_parallel_evidence():
                 assert runner.main([]) == runner.main(["--sequential"]) == 0
 
 
+def verify_chunked_selection_inventory_validation():
+    spec = importlib.util.spec_from_file_location("chunked_selection_inventory_runner", PARALLEL_CHECK_RUNNER)
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        files = [str(root / "tests" / name) for name in PARALLEL_CHECK_NAMES]
+        selection = root / "selection.json"
+        selection.write_text(json.dumps({"tests": ["tests/" + PARALLEL_CHECK_NAMES[0]],
+                                         "full": False, "reason": "fixture"}))
+        with patch.object(runner, "REPO", str(root)):
+            assert runner.chunked_apply_test_selection(files, selection) == [files[0]]
+            seen = []
+            def execute_selected_probe(path, _runner_budget_scale):
+                seen.append(path)
+                return 0, "", ""
+            cache = root / PARALLEL_CHECK_CACHE_NAME
+            with (patch.object(runner, "_test_files", return_value=files),
+                  patch.object(runner, "defined_case_reachability_failures", return_value={}),
+                  patch.object(runner, "measure_isolated_runner_budget_scale", return_value=(1, 1)),
+                  patch.object(runner, "run_chunked_chaos_stage", return_value=0),
+                  patch.object(runner, "_run_one", side_effect=execute_selected_probe),
+                  patch.object(runner, "LOCAL_DURATION_CACHE", str(cache)),
+                  patch.object(runner.subprocess, "run", return_value=SimpleNamespace(returncode=0)),
+                  patch.dict(os.environ, {runner.CHUNKED_SELECTION_FILE_ENV: str(selection)}),
+                  redirect_stdout(io.StringIO())):
+                assert runner.main([]) == 0
+            assert seen == [files[0]] and not cache.exists()
+            selection.write_text(json.dumps({"tests": ["tests/unknown.py"], "full": False, "reason": "fixture"}))
+            try:
+                runner.chunked_apply_test_selection(files, selection)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("unknown selection silently accepted")
+
+
+verify_chunked_selection_inventory_validation()
 verify_chunked_parallel_evidence()
 print("Chunked parallel inventory, verdict parity, cache and promotion checks passed")

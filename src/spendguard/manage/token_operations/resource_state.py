@@ -30,6 +30,7 @@ def _prune(d):
     """Drop dead cooldowns AND stale size-ceilings (past their re-test window), plus any resource left with no live
     axis. A stale 'until' must never read as cooling, and a size ceiling past its re-test window must not bypass a
     lane forever — but the proven-good watermark it carries is a positive fact and is KEPT."""
+    # This cooldown or retest instant is persisted across processes.
     now = time.time()
     out = {}
     for key, rec in (d or {}).items():
@@ -103,6 +104,7 @@ def set_cooldown(key, until_ts, reason=""):
 
 def cool(key, seconds, reason=""):
     """Convenience: cool for `seconds` from now."""
+    # This cooldown or retest instant is persisted across processes.
     set_cooldown(key, time.time() + float(seconds), reason)
 
 
@@ -110,6 +112,7 @@ def cool_until(key):
     """The unix ts this resource is cooling until, or 0.0 if not cooling."""
     cd = (_state.get(key) or {}).get("cooldown") or {}
     u = _num(cd.get("until"))
+    # This cooldown or retest instant is persisted across processes.
     return u if u > time.time() else 0.0
 
 
@@ -154,6 +157,7 @@ def set_size_ceiling(key, chars):
         sc = _rec(key).get("size_ceiling") or {}
         cur = _int_or_none(sc.get("value"))               # corrupt stored ceiling → treated as unset, then re-set
         sc["value"] = int(chars) if cur is None else min(cur, int(chars))
+        # This cooldown or retest instant is persisted across processes.
         sc["until"] = time.time() + _size_retest_s()
         _rec(key)["size_ceiling"] = sc
         _save()
@@ -164,6 +168,7 @@ def size_ceiling(key):
     The proven-good watermark is separate and never expires."""
     sc = (_state.get(key) or {}).get("size_ceiling") or {}
     v = _int_or_none(sc.get("value"))                     # corrupt value → None (ABSENT: try the lane), never 0
+    # This cooldown or retest instant is persisted across processes.
     if v is None or time.time() >= _num(sc.get("until")):
         return None
     return v

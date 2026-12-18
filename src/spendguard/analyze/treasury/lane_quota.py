@@ -27,10 +27,11 @@ def cached_usage(cache, ttl_s, fetch):
     reported. Once we are past that reset the quota has refilled by definition, so a stale-EXHAUSTED read can never
     mask a recovered lane (the harmful direction). fetch() returns buckets or None; any exception → None (fail safe,
     ordinary handling), and the result (including None) is cached so a burst of callers costs one read."""
+    # This ages an external quota snapshot against absolute resets, including time asleep.
     now = time.time()
     val = cache.get("val")
     fresh = now - cache.get("at", 0.0) < ttl_s
-    if fresh and val:                                  # invalidate a cached snapshot once past the reset it promised
+    if fresh and val:
         soonest = min((float(b.get("reset_ts") or 0) for b in val), default=0.0)
         if soonest and now >= soonest:
             fresh = False

@@ -1,0 +1,13 @@
+{
+  "justification": "Measure the new reclaim CLI report renderer extracted from processing.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_cli_render.py": {
+      "old": null,
+      "new": {
+        "max_cc": 14,
+        "mi": 59.96798813421785
+      }
+    }
+  }
+}

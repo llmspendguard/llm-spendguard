@@ -5,6 +5,10 @@ lane_health; health_alert() reads it for the receipt (which prints every turn); 
 Pins: a persisted RED row → health_reds/health_alert surface it with the fix; ALL GREEN → None (silent when
 healthy); the receipt wrapper is fail-safe; stale rows drop out of the freshness window.
 Offline: cached ledger reads only — no sweep, no network, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-health-receipt-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
