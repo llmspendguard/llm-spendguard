@@ -20,6 +20,7 @@ from spendguard.store.spend_search import LedgerQueryDeadline  # noqa: E402
 RESUME_BUDGET_SECONDS = 60
 RESUME_MAINTENANCE_INTERVAL_SECONDS = 300
 RESUME_COUNTER = 11
+RESUME_MONOTONIC_START = 100
 WRITER_BLOCK_CHECK_SECONDS = 0.1
 WRITER_JOIN_SECONDS = 5
 PUBLICATION_CLOCK_START = datetime.datetime(2026, 12, 15, 23, 59, 59, tzinfo=datetime.timezone.utc)
@@ -51,6 +52,7 @@ def exercise_receipt_resume_invalidation(change):
     project_calls = []
     with TemporaryDirectory() as directory, ExitStack() as stack:
         path = Path(directory) / "receipt.json"
+        stack.enter_context(patch.object(materializer.time, "monotonic", return_value=RESUME_MONOTONIC_START))
         stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
         stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
         stack.enter_context(patch.object(admission, "receipt_flow_project", side_effect=lambda: project_calls.append(True)))
@@ -111,6 +113,7 @@ def test_receipt_discards_generation_when_midnight_arrives_at_publication():
         path = Path(directory) / "receipt.json"
         previous_snapshot = json.dumps({"render_snapshot": {"as_of": PUBLICATION_CLOCK_START.isoformat()}})
         path.write_text(previous_snapshot)
+        stack.enter_context(patch.object(materializer.time, "monotonic", return_value=RESUME_MONOTONIC_START))
         stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
         stack.enter_context(patch.object(materializer._dt, "datetime", PublicationClock))
         stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
@@ -149,7 +152,7 @@ def test_receipt_resume_publishes_same_cells_as_uninterrupted():
     with TemporaryDirectory() as directory, ExitStack() as stack:
         path = Path(directory) / "receipt.json"
         stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
-        stack.enter_context(patch.object(materializer.time, "monotonic", return_value=100))
+        stack.enter_context(patch.object(materializer.time, "monotonic", return_value=RESUME_MONOTONIC_START))
         stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
         project_cell = stack.enter_context(patch.object(admission, "receipt_flow_project", return_value=None))
         stack.enter_context(patch.object(admission, "receipt_snapshot_projects", return_value=[]))
