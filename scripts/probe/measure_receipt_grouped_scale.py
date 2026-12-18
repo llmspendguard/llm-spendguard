@@ -41,7 +41,15 @@ def receipt_raw_ledger_reference_tallies(projects):
     windows = {'today': today.isoformat(), 'week': (today - timedelta(days=RECEIPT_WEEK_LOOKBACK_DAYS)).isoformat(),
                'month': today.replace(day=1).isoformat()}
     with configuration.open_ledger_connection(configuration.db_path()) as connection:
-        return oracle.sql_receipt_fixture_tallies(connection, projects, windows)
+        plan = os.environ.get('SPENDGUARD_PLAN_USD')
+        has_estimates = connection.execute(
+            'SELECT EXISTS(SELECT 1 FROM spend_events WHERE est_chat_usd IS NOT NULL AND billed=0)'
+        ).fetchone()[0]
+        if has_estimates and not plan:
+            raise ValueError('set SPENDGUARD_PLAN_USD explicitly for estimate parity')
+        return oracle.sql_receipt_fixture_tallies(connection, projects, windows,
+                                                   plan_usd=float(plan) if plan else 0.0,
+                                                   plan_assumed=not bool(plan))
 
 
 def compare_receipt_project_tallies(grouped, legacy_tally):
@@ -188,7 +196,7 @@ def measure_receipt_grouped_scale(deadline, expected_projects, shard_count=1, sh
         return report
     start_parity = time.monotonic()
     reference = receipt_raw_ledger_reference_tallies(parity_tallies.keys())
-    if not any(value['api']['month'] > 0 for value in reference.values()):
+    if not any((value['api']['month'] or 0) > 0 for value in reference.values()):
         raise RuntimeError('fixture has no nonzero API spend in the receipt window')
     if any('error' in value for value in parity_tallies.values()):
         raise RuntimeError('fixture produced refused or failed project cells')

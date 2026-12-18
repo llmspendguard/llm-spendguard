@@ -3,7 +3,9 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix=__name__)
 
 import importlib.util
+import os
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 from spendguard import budget
@@ -12,6 +14,7 @@ FIRST_ESTIMATE_FIXTURE_COST = '12.50'
 SECOND_ESTIMATE_FIXTURE_COST = '7.25'
 FIRST_API_FIXTURE_COST = '3.00'
 SECOND_API_FIXTURE_COST = '4.25'
+FIXTURE_PLAN_USD = '100'
 
 
 def test_raw_ledger_reference_matches_frozen_legacy():
@@ -40,8 +43,9 @@ def test_raw_ledger_reference_matches_frozen_legacy():
                                    occurred_at=today + 'T12:00:00+00:00', **event)
     projects = {event['project'] for event in events}
     complete_receipt_fixture_rollup()
-    expected = {project: frozen.tally(project=project) for project in projects}
-    actual = probe.receipt_raw_ledger_reference_tallies(projects)
+    with patch.dict(os.environ, {'SPENDGUARD_PLAN_USD': FIXTURE_PLAN_USD}):
+        expected = {project: frozen.tally(project=project) for project in projects}
+        actual = probe.receipt_raw_ledger_reference_tallies(projects)
     assert actual == expected, (actual, expected)
 
 

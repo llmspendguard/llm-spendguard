@@ -23,6 +23,7 @@ PROBE_INCOMPLETE_SHARE = 0.4
 PROBE_EXTERNAL_SHARE = 0.3
 PROBE_META_SHARE = 0.3
 PROBE_MAINTENANCE_DEADLINE = 1.0
+PROBE_ESTIMATE_PER_PROJECT = 1.0
 
 
 def synthetic_probe_snapshot(root, seed, parity=False):
@@ -103,7 +104,31 @@ def test_synthetic_project_rollup_component_parity():
         assert first == repeated
 
 
+def test_synthetic_receipt_axes_include_estimates_and_zero_project():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        home, ledger_home = root / "home", root / "ledger"
+        environment = os.environ.copy()
+        environment.update(HOME=str(home), SPENDGUARD_HOME=str(ledger_home), PYTHONUSERBASE=str(root / "user"))
+        script = Path(__file__).resolve().parents[1] / "scripts/probe/generate_synthetic_ledger.py"
+        command = [sys.executable, str(script), "--home", str(ledger_home), "--events", str(PROBE_EVENT_COUNT),
+                   "--calls", str(PROBE_CALL_COUNT), "--projects", str(PROBE_PROJECT_COUNT),
+                   "--intents", str(PROBE_INTENT_COUNT), "--days", str(PROBE_DAY_COUNT),
+                   "--seed", str(PROBE_SEED), "--end-day", PROBE_END_DAY,
+                   "--estimate-per-project", str(PROBE_ESTIMATE_PER_PROJECT), "--zero-spend-project"]
+        result = subprocess.run(command, env=environment, check=True, capture_output=True, text=True)
+        with sqlite3.connect(json.loads(result.stdout)["ledger"]) as fixture:
+            rows = fixture.execute(
+                "SELECT project_primary, SUM(CASE WHEN is_meta=0 THEN COALESCE(realtime_usd_nano,0) "
+                "+ COALESCE(est_chat_usd_nano,0) ELSE 0 END) FROM spend_events GROUP BY project_primary"
+            ).fetchall()
+        assert len(rows) == PROBE_PROJECT_COUNT
+        assert sum(amount == 0 for _, amount in rows) == 1
+        assert sum(amount > 0 for _, amount in rows) == PROBE_PROJECT_COUNT - 1
+
+
 if __name__ == "__main__":
     test_synthetic_ledger_probe_counts_and_seed_reproducibility()
     test_synthetic_project_rollup_component_parity()
+    test_synthetic_receipt_axes_include_estimates_and_zero_project()
     print("[PASS] synthetic ledger counts and seeded reproducibility")

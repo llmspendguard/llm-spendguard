@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 RECEIPT_PARTIAL_MAX_MAINTENANCE_INTERVALS = 3
 RECEIPT_PARTIAL_KEY = "receipt_render_partial"
+RECEIPT_DIAGNOSTIC_BATCH_SIZE = 64
 RECEIPT_BASE_CELL_NAMES = (
     "project", "est_cells", "projects", "org", "tally", "intent_by_day", "intent_family_caps", "basis",
     "queue.depth", "queue.blocked", "queue.overload", "lane_failures", "residency_context", "codex_sessions",
@@ -141,7 +142,7 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
                 failures.append(result.reason)
                 cell_failures.append(result.reason)
                 result = {"error": result.reason}
-            if label == "project_diagnostics" and isinstance(result, dict):
+            if label.startswith("project_diagnostics.") and isinstance(result, dict):
                 failures.extend(result["failures"])
                 cell_failures.extend(result["failures"])
             if label == "project_tallies" and isinstance(result, dict):
@@ -258,7 +259,7 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
     except Exception as error:
         return {"status": "deferred", "reason": "project_projection_unavailable",
                 "detail": ReceiptSectionUnavailable(error).reason, "cell_seconds": cell_seconds, **progress}
-    def project_diagnostics():
+    def project_diagnostics(items):
         diagnostics = {}
         diagnostic_failures = []
         def evaluate(operation):
@@ -274,15 +275,25 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
                 result = receipt_project_failure_payload(error)
                 diagnostic_failures.append(result["error"])
                 return result
-        for name, value in snapshot["project_tallies"].items():
+        for name, value in items:
             available = isinstance(value, dict) and "error" not in value
             diagnostics[name] = {
                 "savings": evaluate(lambda value=value, available=available: _saved_lines(value) if available else {"error": "tally unavailable"}),
                 "estimate_caption": evaluate(lambda value=value, available=available: _asof_label(value.get("est_value") or {}) if available
                                              else {"error": "tally unavailable"})}
         return {"values": diagnostics, "failures": diagnostic_failures}
-    diagnostic_cell = capture("project_diagnostics", project_diagnostics)
-    snapshot["project_diagnostics"] = diagnostic_cell.get("values", diagnostic_cell)
+    project_items = sorted(snapshot["project_tallies"].items())
+    batch_size = RECEIPT_DIAGNOSTIC_BATCH_SIZE
+    batch_count = (len(project_items) + batch_size - 1) // batch_size
+    progress["cells_total"] += batch_count - 1
+    project_values = {}
+    for batch_index in range(batch_count):
+        items = project_items[batch_index * batch_size:(batch_index + 1) * batch_size]
+        diagnostic_cell = capture(f"project_diagnostics.{batch_index}", lambda items=items: project_diagnostics(items))
+        project_values.update(diagnostic_cell.get("values", diagnostic_cell))
+    snapshot["project_diagnostics"] = project_values
+    cell_seconds["project_diagnostics"] = sum(
+        duration for label, duration in cell_seconds.items() if label.startswith("project_diagnostics."))
     snapshot["cell_seconds"] = cell_seconds
     snapshot["failures"] = failures + recorded_tail_failures
     snapshot["as_of"] = min(cell["computed_at"] for cell in cached_cells.values())

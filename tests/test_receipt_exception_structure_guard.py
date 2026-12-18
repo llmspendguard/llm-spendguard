@@ -32,6 +32,8 @@ JUSTIFIED_HANDLERS = {
         'Retry-marker inspection failure is passed to each project tally as a named gap.',
     ('receipt_tally.py', 'receipt_grouped_project_tallies', 'Exception', 2):
         'Each project failure is retained as a structured unavailable or refusal result.',
+    ('receipt_tally.py', 'receipt_grouped_project_tallies', 'ReceiptRollupNotReady', 1):
+        'A missing project rollup is reported for each project while the global snapshot remains available.',
     ('receipt_tally.py', '_unpriced_lines', 'pricing.PriceUnknownError', 1):
         'An unknown price is counted and explicitly excluded from the total.',
     ('lane_queue.py', 'queue_depth', 'Exception', 1):

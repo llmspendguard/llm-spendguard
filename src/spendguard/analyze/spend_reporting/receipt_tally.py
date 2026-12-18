@@ -78,13 +78,13 @@ def _receipt_aggregate_cache_path():
     return config.HOME / _CACHE
 
 
-def _rewindow(rec):
+def _rewindow(rec, windows=None):
     """Re-bucket a stamped record against TODAY's windows using its per-day detail, and report whether it could.
 
     Returns (windows, fresh). A record is fresh only when its coverage reaches today; earlier stamps cannot
     establish that missing later days have zero usage. Older frozen records follow the same rule."""
     by_day = rec.get("by_day") or {}
-    today, week, month = _windows()
+    today, week, month = windows if windows is not None else _windows()
     if by_day:
         w = {"today": 0.0, "week": 0.0, "month": 0.0}
         for day, usd in by_day.items():
@@ -193,9 +193,10 @@ def _est_cells(records=None):
     if isinstance(records, ReceiptSectionUnavailable):
         return records
     out = []
+    windows = _windows()
     for s in records.values():
         for c in (s.get("cells") or {}).values():
-            w, _fresh = _rewindow(c)
+            w, _fresh = _rewindow(c, windows)
             out.append(dict(c, **w))
     return out
 
@@ -272,16 +273,18 @@ def receipt_grouped_project_estimates(projects):
             return {project: sources for project in projects}
         if not sources:
             return dict.fromkeys(projects)
-        rew = [(key, source, _rewindow(source)) for key, source in sources.items()]
+        windows = _windows()
+        rew = [(key, source, _rewindow(source, windows)) for key, source in sources.items()]
         stale, asof, names, no_writer = classify_receipt_basis_freshness(sources, rew)
         normalized = {project: project.strip().lower() for project in projects}
         totals = {key: {"today": 0.0, "week": 0.0, "month": 0.0} for key in normalized.values()}
         for source in sources.values():
             for cell in (source.get("cells") or {}).values():
-                windows, _fresh = _rewindow(cell)
-                for key in {cell.get("team"), cell.get("project")} & totals.keys():
-                    for window in totals[key]:
-                        totals[key][window] += windows[window]
+                cell_windows, _fresh = _rewindow(cell, windows)
+                for key in {cell.get("team"), cell.get("project")}:
+                    if key in totals:
+                        for window in totals[key]:
+                            totals[key][window] += cell_windows[window]
         return {project: dict(totals[key], asof=asof, stale=stale, stale_sources=names, no_writer=no_writer)
                 for project, key in normalized.items()}
     except (ReceiptPlanAllocationRefused, LedgerReadError):
@@ -832,9 +835,13 @@ def receipt_grouped_project_tallies(projects):
         retry_error = None
     except Exception as error:
         retry_paths, retry_error = [], error
-    batch = {"windows": (today, week, month), "measures": receipt_grouped_project_spend_measures(
-                 projects, {"today": today, "week": week, "month": month}),
-             "estimates": receipt_grouped_project_estimates(projects),
+    try:
+        measures = receipt_grouped_project_spend_measures(
+            projects, {"today": today, "week": week, "month": month})
+        estimates = receipt_grouped_project_estimates(projects)
+    except ReceiptRollupNotReady as error:
+        return {project: receipt_project_failure_payload(error) for project in projects}
+    batch = {"windows": (today, week, month), "measures": measures, "estimates": estimates,
              "global_estimate": _est_tally(), "shared": shared,
              "retry_paths": retry_paths, "retry_error": retry_error}
     results = {}

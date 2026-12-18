@@ -51,6 +51,27 @@ def test_grouped_estimates_match_scoped_estimates():
             project: receipt_tally._est_tally(repo=project) for project in projects}
 
 
+def test_grouped_estimates_reuse_one_date_window():
+    today = receipt_tally._windows()[0]
+    projects = [f"estimate-project-{index}" for index in range(PROJECT_COUNT)]
+    cells = {project: {"project": project, "by_day": {today: 1.0}} for project in projects}
+    records = {"fixture": {"asof": today, "by_day": {today: 1.0}, "cells": cells}}
+    with patch.object(receipt_tally, "_receipt_est_records", return_value=records), \
+            patch.object(receipt_tally, "_windows", wraps=receipt_tally._windows) as windows:
+        result = receipt_tally.receipt_grouped_project_estimates(projects)
+    assert windows.call_count == 1
+    assert all(result[project]["today"] == 1.0 for project in projects)
+
+
+def test_estimate_cells_reuse_one_date_window():
+    today = receipt_tally._windows()[0]
+    cells = {str(index): {"by_day": {today: 1.0}} for index in range(PROJECT_COUNT)}
+    with patch.object(receipt_tally, "_windows", wraps=receipt_tally._windows) as windows:
+        result = receipt_tally._est_cells({"fixture": {"cells": cells}})
+    assert windows.call_count == 1
+    assert all(cell["today"] == 1.0 for cell in result)
+
+
 def test_grouped_project_detail_matches_scoped_reads():
     import datetime
     from spendguard import budget
@@ -206,12 +227,47 @@ def test_raw_sql_oracle_matches_legacy_real_spend():
         assert probe.receipt_raw_ledger_reference_tallies(projects) == expected
 
 
+def test_raw_sql_oracle_matches_legacy_mixed_axes():
+    from _receipt_sql_oracle import sql_receipt_fixture_tallies
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+    from spendguard import budget, config
+    from spendguard.store.call_corpus import calls
+
+    projects = ("oracle-mixed-alpha", "oracle-mixed-beta", "oracle-mixed-empty")
+    today, week, month = receipt_tally._windows()
+    for index, project in enumerate(projects[:2]):
+        for kind, cost in (("realtime", "1.25"), ("est_chat", str(index + 1))):
+            budget._record_spend_event(provider="fixture", model=None, kind=kind, cost=cost,
+                                       source="fixture", dedup_key=f"oracle-mixed-{index}-{kind}", project=project,
+                                       occurred_at=today + "T12:00:00+00:00")
+    budget._record_spend_event(provider="fixture", model=None, kind="external", cost="0.75",
+                               source="fixture", dedup_key="oracle-mixed-external", project=projects[0],
+                               occurred_at=today + "T12:00:00+00:00")
+    calls.record_call("fixture", "fixture", "realtime", None, project=projects[1], input_cost_floor=0.25)
+    complete_receipt_fixture_rollup()
+    with config.open_ledger_connection(config.db_path()) as connection:
+        expected = sql_receipt_fixture_tallies(connection, projects,
+                                               {"today": today, "week": week, "month": month},
+                                               plan_usd=12.0, plan_assumed=False)
+    with patch.object(receipt_tally, "_plan_usd", return_value=(12.0, False)):
+        actual = {project: receipt_tally.tally(project=project) for project in projects}
+        grouped = receipt_tally.receipt_grouped_project_tallies(projects)
+    assert expected == actual == grouped, (expected, actual, grouped)
+    assert expected[projects[0]]["external"]["month"] > 0
+    assert expected[projects[0]]["est_value"]["month"] > 0
+    assert any("INCOMPLETE SETTLEMENT" in gap for gap in expected[projects[1]]["gaps"])
+    assert expected[projects[2]]["api"]["month"] == 0
+
+
 if __name__ == "__main__":
     test_grouped_project_detail_matches_scoped_reads()
     test_grouped_estimates_match_scoped_estimates()
+    test_grouped_estimates_reuse_one_date_window()
+    test_estimate_cells_reuse_one_date_window()
     test_grouped_project_spend_measures_match_scoped_reads()
     test_grouped_tallies_match_scoped_tallies()
     test_grouped_tallies_preserve_incomplete_settlement_gap()
     test_grouped_projection_failure_defers_publication()
     test_project_inventory_does_not_multiply_snapshot_cells()
     test_raw_sql_oracle_matches_legacy_real_spend()
+    test_raw_sql_oracle_matches_legacy_mixed_axes()

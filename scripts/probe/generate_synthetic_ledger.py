@@ -33,7 +33,7 @@ def synthetic_project_schedule(rng, projects, *, skew):
 
 def populate_synthetic_ledger(home, event_count, call_count, project_count, intent_count,
                               day_count, seed, end_day, incomplete_share=0, external_share=0, meta_share=0,
-                              project_skew=0):
+                              project_skew=0, estimate_per_project=0, zero_spend_project=False):
     """Populate a new ledger using production schema and batched writes on one connection."""
     if min(event_count, call_count) < 0 or min(project_count, intent_count, day_count) < 1:
         raise ValueError("counts must be nonnegative; dimensions must be positive")
@@ -42,6 +42,8 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
     if not (0 <= incomplete_share <= 1 and 0 <= external_share <= 1 and 0 <= meta_share <= 1
             and external_share + meta_share <= 1):
         raise ValueError("shares must be between zero and one; external and meta shares must sum to at most one")
+    if estimate_per_project < 0 or (zero_spend_project and project_count < 2):
+        raise ValueError("estimate must be nonnegative and a zero-spend project needs another project")
     home = Path(home).resolve()
     if Path(os.environ["SPENDGUARD_HOME"]).resolve() != home:
         raise ValueError("SPENDGUARD_HOME must equal the requested scratch home before Python starts")
@@ -59,12 +61,13 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
         days = tuple((end_day - datetime.timedelta(days=offset)).isoformat()
                      for offset in range(day_count))
         projects = tuple(f"project-{index}" for index in range(project_count))
+        active_projects = projects[:-1] if zero_spend_project else projects
         intents = tuple(f"intent-{index}" for index in range(intent_count))
         rng = random.Random(seed)
-        project_schedule = synthetic_project_schedule(rng, projects, skew=project_skew) if project_skew else None
+        project_schedule = synthetic_project_schedule(rng, active_projects, skew=project_skew) if project_skew else None
 
         def synthetic_ledger_dimensions():
-            return rng.choice(days), next(project_schedule) if project_schedule else rng.choice(projects), rng.choice(intents)
+            return rng.choice(days), next(project_schedule) if project_schedule else rng.choice(active_projects), rng.choice(intents)
 
         def synthetic_ledger_events():
             for index in range(event_count):
@@ -93,6 +96,17 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
         with patch.object(ledger, "_now_utc", return_value=audit_time), writer.bulk():
             for event in synthetic_ledger_events():
                 writer.record_event(event)
+            timestamp = end_day.isoformat() + "T00:00:00+00:00"
+            for project in projects:
+                zero_project = zero_spend_project and project == projects[-1]
+                if estimate_per_project or zero_project:
+                    amount = ({"realtime_usd": str(Decimal(1) / SYNTHETIC_NANODOLLARS_PER_DOLLAR),
+                               "is_meta": 1} if zero_project else
+                              {"est_chat_usd": str(estimate_per_project), "billed": 0})
+                    writer.record_event({"id": f"estimate-{project}", "source": SYNTHETIC_SOURCE,
+                        "occurred_at": timestamp, "ts_utc": timestamp, "recorded_at": timestamp,
+                        "tz": "UTC", "local_datetime": timestamp, "day": end_day.isoformat(),
+                        "period": end_day.isoformat()[:7], "project_primary": project, **amount})
         class SyntheticProbeClock:
             current = None
 
@@ -115,7 +129,10 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
                                           call_id=call_id)
         return {"ledger": str(path), "events": event_count, "calls": call_count,
                 "projects": project_count, "intents": intent_count, "days": day_count, "seed": seed,
-                "project_skew": project_skew}
+                "project_skew": project_skew, "estimate_per_project": estimate_per_project,
+                "zero_spend_project": zero_spend_project,
+                "estimate_events": (project_count - int(zero_spend_project) if estimate_per_project else 0)
+                + int(zero_spend_project)}
     finally:
         close_ledger_writers()
         connection.close()
@@ -135,6 +152,8 @@ def parse_synthetic_ledger_arguments():
     parser.add_argument("--external-share", type=float, default=0)
     parser.add_argument("--meta-share", type=float, default=0)
     parser.add_argument("--project-skew", type=float, default=0)
+    parser.add_argument("--estimate-per-project", type=float, default=0)
+    parser.add_argument("--zero-spend-project", action="store_true")
     return parser.parse_args()
 
 
@@ -144,4 +163,5 @@ if __name__ == "__main__":
                                                 arguments.projects, arguments.intents, arguments.days,
                                                 arguments.seed, arguments.end_day, arguments.incomplete_share,
                                                 arguments.external_share, arguments.meta_share,
-                                                arguments.project_skew)))
+                                                arguments.project_skew, arguments.estimate_per_project,
+                                                arguments.zero_spend_project)))
