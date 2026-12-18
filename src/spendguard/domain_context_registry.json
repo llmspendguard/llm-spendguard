@@ -187,6 +187,7 @@
         "best_effort_ledger_function",
         "current_ledger_writer_connection",
         "drain_retired_rollup_journal_batch",
+        "enqueue_ledger_write",
         "maintain_closed_day_rollups",
         "receipt_closed_days_ready",
         "receipt_ledger_scope_matches",

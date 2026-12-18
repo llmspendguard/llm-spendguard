@@ -19,7 +19,17 @@ MULTIPROCESS_TEST_TABLE = "multiprocess_writer_admission_proof"
 MULTIPROCESS_DISABLE_ADMISSION_FLAG = "--without-os-admission"
 MULTIPROCESS_OWNER_EDGE_FLAG = "--owner-edges"
 MULTIPROCESS_FORK_HOLD_SECONDS = 0.05
+MULTIPROCESS_SYNC_POLL_SECONDS = 0.01
+MULTIPROCESS_CONTENTION_HOLDER_FLAG = "--contention-holder"
+MULTIPROCESS_CONTENTION_PARTICIPANT_FLAG = "--contention-participant"
 MULTIPROCESS_SOURCE_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src"
+
+
+def await_multiprocess_marker(marker):
+    deadline = time.monotonic() + MULTIPROCESS_WORKER_TIMEOUT_SECONDS
+    while not marker.exists():
+        assert time.monotonic() < deadline, f"timed out waiting for {marker}"
+        time.sleep(MULTIPROCESS_SYNC_POLL_SECONDS)
 
 
 def exercise_cross_process_ledger_owner(ledger_path):
@@ -35,10 +45,24 @@ def exercise_cross_process_ledger_owner(ledger_path):
         connection.execute(f"CREATE TABLE IF NOT EXISTS {MULTIPROCESS_TEST_TABLE} (worker INTEGER, ordinal INTEGER)")
 
     run_ledger_write(initialize_shared_writer_proof, ledger_path)
+    holder = MULTIPROCESS_CONTENTION_HOLDER_FLAG in sys.argv
+    participant = MULTIPROCESS_CONTENTION_PARTICIPANT_FLAG in sys.argv
+    sync_dir = pathlib.Path(ledger_path).parent
+    if holder or participant:
+        (sync_dir / str(os.getpid())).touch()
+        await_multiprocess_marker(sync_dir / ("start" if holder else "held"))
+    if participant:
+        with ledger_writer.exclusive_ledger_writer_connection(ledger_path) as connection:
+            connection.execute(f"INSERT INTO {MULTIPROCESS_TEST_TABLE} VALUES (?,?)", (os.getpid(), 0))
+            connection.commit()
+        return
     for ordinal in range(MULTIPROCESS_WRITES_PER_PROCESS):
         def apply_shared_writer_proof(ordinal=ordinal):
             connection = current_ledger_writer_connection()
             connection.execute(f"INSERT INTO {MULTIPROCESS_TEST_TABLE} VALUES (?,?)", (os.getpid(), ordinal))
+            if holder and ordinal == 0:
+                (sync_dir / "held").touch()
+                await_multiprocess_marker(sync_dir / "release")
             time.sleep(MULTIPROCESS_TRANSACTION_HOLD_SECONDS)
         if ordinal % 3 == 0:
             with ledger_writer.ledger_writer_bulk_transaction(ledger_path):
@@ -103,16 +127,27 @@ def verify_cross_process_writer_admission(disable_admission=False):
         worker_command = [sys.executable, "-S", __file__, os.fspath(ledger_path)]
         if disable_admission:
             worker_command.append(MULTIPROCESS_DISABLE_ADMISSION_FLAG)
-        workers = [subprocess.Popen(
-            worker_command,
-            env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        ) for _ in range(MULTIPROCESS_WRITER_COUNT)]
+        workers = []
+        for index in range(MULTIPROCESS_WRITER_COUNT):
+            contention_flag = (MULTIPROCESS_CONTENTION_HOLDER_FLAG if index == 0
+                               else MULTIPROCESS_CONTENTION_PARTICIPANT_FLAG)
+            command = worker_command + ([contention_flag] if disable_admission else [])
+            worker = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True)
+            workers.append(worker)
+            if disable_admission:
+                await_multiprocess_marker(pathlib.Path(fixture_home) / str(worker.pid))
+        if disable_admission:
+            (pathlib.Path(fixture_home) / "start").touch()
         failures = []
-        for worker in workers:
+        for worker in workers[1:] if disable_admission else workers:
             stdout, stderr = worker.communicate(timeout=MULTIPROCESS_WORKER_TIMEOUT_SECONDS)
             if worker.returncode:
                 failures.append((stdout, stderr))
         if disable_admission:
+            (pathlib.Path(fixture_home) / "release").touch()
+            stdout, stderr = workers[0].communicate(timeout=MULTIPROCESS_WORKER_TIMEOUT_SECONDS)
+            assert workers[0].returncode == 0, (stdout, stderr)
             assert failures and any("sqlite3.OperationalError: database is locked" in stderr
                                     for _, stderr in failures), failures
             print("pre-lock mutation RED: independent process owners raise database is locked")
