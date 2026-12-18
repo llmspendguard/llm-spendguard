@@ -174,6 +174,35 @@ def test_registration_discovers_xpc_label_and_restart_refuses_unloaded_label(mon
     assert refused["warn"][0]["why"] == "cannot restart — recorded launchd label is not currently loaded"
 
 
+def test_implicit_registration_preserves_launchd_process_identity(monkeypatch):
+    _reset_registry()
+    monkeypatch.setenv(fleet.LAUNCHD_SERVICE_NAME_ENV, TEST_LABEL)
+    monkeypatch.setattr(fleet.host_scheduler, "read_launchd_job_print", lambda *_args: subprocess.CompletedProcess(
+        [], 0, stdout=f"service = {{\n    pid = {TEST_PID}\n}}\n", stderr=""))
+    fleet.register_consumer()
+    registered = next(row for row in fleet.running_consumers(prune=False) if row["pid"] == TEST_PID)
+    assert registered["supervision_mode"] == fleet.SUPERVISION_LAUNCHD
+    assert registered["supervision_ref"] == TEST_LABEL
+    assert registered["launchd_label"] == TEST_LABEL
+
+
+def test_implicit_registration_rejects_inherited_launchd_identity(monkeypatch):
+    _reset_registry()
+    monkeypatch.setenv(fleet.LAUNCHD_SERVICE_NAME_ENV, TEST_LABEL)
+    monkeypatch.setattr(fleet.host_scheduler, "read_launchd_job_print", lambda *_args: subprocess.CompletedProcess(
+        [], 0, stdout=f"service = {{\n  pid = {TEST_PID + 1}\n  child = {{\n    pid = {TEST_PID}\n  }}\n}}\n", stderr=""))
+    fleet.register_consumer()
+    registered = next(row for row in fleet.running_consumers(prune=False) if row["pid"] == TEST_PID)
+    assert registered["supervision_mode"] is None
+    assert registered["supervision_ref"] is None
+
+
+def test_explicit_non_launchd_supervision_is_preserved_with_xpc(monkeypatch):
+    monkeypatch.setenv(fleet.LAUNCHD_SERVICE_NAME_ENV, TEST_LABEL)
+    mode, ref = "external", "fixture-reference"
+    assert fleet._resolve_current_process_supervision(mode, ref) == (mode, ref, None)
+
+
 def test_dead_consumer_reaper_requires_unloaded_supervisor_and_preserves_live_identity(monkeypatch):
     _reset_registry()
     completed_process = subprocess.Popen([sys.executable, "-c", "pass"])

@@ -41,6 +41,7 @@ def reclaim_confirm_detached(pending, original, journal, context):
 def recover_unconfirmed_reclaim_entries(journal, context, apply, privacy_error):
     """Reverify every detached unconfirmed entry before ordinary selection."""
     from pathlib import Path
+    from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
     from spendguard.platform.home_reclaim_references import (
         RECLAIM_REGISTRATION_PENDING, RECLAIM_RESTORE_BLOCKED, ReclaimReferenceRefusal,
     )
@@ -55,6 +56,8 @@ def recover_unconfirmed_reclaim_entries(journal, context, apply, privacy_error):
             if privacy_error is not None:
                 raise privacy_error
             reclaim_confirm_detached(pending, original, journal, context)
+        except ReclaimTickDeferred:
+            raise
         except (ReclaimReferenceRefusal, ReclaimReferenceUnknown, OSError) as error:
             protected.update((pending, original))
             target = refusals if isinstance(error, ReclaimReferenceRefusal) else failures

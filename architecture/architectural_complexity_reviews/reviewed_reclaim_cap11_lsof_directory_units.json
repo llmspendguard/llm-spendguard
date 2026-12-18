@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; adaptive lsof reserves and directory-unit reclaim commits",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_allocation_ownership.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 24.35190096668999
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 22.885791682060155
+      }
+    },
+    "src/spendguard/platform/home_reclaim_confirmation.py": {
+      "old": {
+        "max_cc": 10,
+        "mi": 43.05042476913392
+      },
+      "new": {
+        "max_cc": 11,
+        "mi": 42.417767319251645
+      }
+    },
+    "src/spendguard/platform/home_reclaim_manifest_removal.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 21.6775084226962
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 21.19425158996045
+      }
+    }
+  }
+}
