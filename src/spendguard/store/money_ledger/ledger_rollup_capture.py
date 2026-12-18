@@ -6,6 +6,7 @@ The journal records old and new day/scope pairs in the writer's transaction.
 import sqlite3
 
 ROLLUP_CHANGE_TABLE = "rollup_event_change"
+ROLLUP_STATE_TABLE = "rollup_cache_state"
 ROLLUP_FRONTIER_TABLE = "rollup_published_frontier"
 ROLLUP_PUBLISHER_LEASE_TABLE = "rollup_publisher_lease"
 ROLLUP_CAPTURE_TRUST_TABLE = "rollup_capture_trust"
@@ -22,6 +23,12 @@ _CAPTURE_ACTIONS = (("insert", ("NEW",)), ("update", ("OLD", "NEW")), ("delete",
 _CUTOVER_RETIRED_TRIGGERS = ("rollup_dirty_event_insert", "rollup_dirty_event_update",
                             "rollup_dirty_event_delete", "rollup_capture_stage_insert",
                             "rollup_capture_stage_update")
+
+
+def advance_closed_day_change_counter(connection):
+    """Advance the generation within the caller's rollup write transaction."""
+    connection.execute(f"UPDATE {ROLLUP_STATE_TABLE} SET closed_day_change_counter="
+                       "closed_day_change_counter+1 WHERE singleton=1")
 
 
 def _rollup_capture_identifier(value):

@@ -28,6 +28,8 @@ The receipt est-value projection retains closed-day source and attribution group
 
 The same projection retains the project set and countable intent/day groups for snapshot refresh, preserving their distinct source filters. Every spend-event and call read during refresh is bounded by day or timestamp; closed days use the projection. Maintenance reports backfill progress, deferrals and per-cell receipt timings, and all steps respect the shared tick deadline, in accordance with the owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
 
+The ledger writer advances a monotonic closed-day change counter in the transaction that writes a closed-day rollup or marks a closed day dirty. Receipt maintenance saves completed cells atomically beside the published snapshot and resumes them only for the same open UTC day and counter, within three maintenance intervals. Each cell carries its computation time; publication uses the oldest cell time as its as-of time and removes the partial record. Deferrals report completed and total cells. This bounded, resumable work implements the owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
+
 Receipt refresh receives a named share of the tick time still available when it starts, leaving time for subsequent maintenance steps, per the owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
 
 Projection maintenance shares its bounded work fairly between forward backfill and dirty-day repair. Audits compare a projection only for days it has already covered, so unbuilt days do not repeatedly generate repair work; covered corruption remains repairable.

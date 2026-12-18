@@ -5,6 +5,7 @@ from collections import Counter
 from decimal import Decimal
 
 from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
+from .ledger_rollup_capture import ROLLUP_STATE_TABLE, advance_closed_day_change_counter
 
 PUSH_ROLLUP_TABLE = "spend_daily_push_rollup"
 PUSH_ROLLUP_DIRTY_TABLE = "spend_daily_push_dirty"
@@ -28,6 +29,10 @@ def _initialize_push_rollup(connection, money):
 def initialize_daily_projection_state(connection, dirty_table, state_table, trigger_prefix):
     """Install a projection's cursor and transactional day invalidation stream."""
     connection.execute(f"CREATE TABLE IF NOT EXISTS {dirty_table} (day TEXT PRIMARY KEY)")
+    connection.execute(f"CREATE TRIGGER IF NOT EXISTS {trigger_prefix}_closed_day_counter "
+                       f"AFTER INSERT ON {dirty_table} WHEN NEW.day < date('now') BEGIN "
+                       f"UPDATE {ROLLUP_STATE_TABLE} SET closed_day_change_counter=closed_day_change_counter+1 "
+                       "WHERE singleton=1; END")
     connection.execute(f"CREATE TABLE IF NOT EXISTS {state_table} (singleton INTEGER PRIMARY KEY, cursor TEXT, frontier TEXT)")
     connection.execute(f"INSERT OR IGNORE INTO {state_table}(singleton,cursor,frontier) VALUES (1,NULL,NULL)")
     if "last_was_dirty" not in {row[1] for row in connection.execute(f"PRAGMA table_info({state_table})")}:
@@ -112,6 +117,7 @@ def maintain_daily_projection(context, boundary, deadline, day_limit, initialize
         use_dirty = bool(dirty and (not candidate or (dirty[0] < candidate[0] and not last_was_dirty)))
         day = dirty[0] if use_dirty else candidate[0]
         rebuild(connection, day, money)
+        advance_closed_day_change_counter(connection)
         if candidate and day == candidate[0]:
             connection.execute(f"UPDATE {state_table} SET cursor=? WHERE singleton=1", (day,))
         connection.execute(f"UPDATE {state_table} SET last_was_dirty=? WHERE singleton=1", (int(use_dirty),))

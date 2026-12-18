@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; share the closed-day counter without creating a rollup dependency cycle",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_rollup_capture.py": {
+      "old": {
+        "max_cc": 6,
+        "mi": 42.14981749266996
+      },
+      "new": {
+        "max_cc": 6,
+        "mi": 41.81254151624725
+      }
+    }
+  }
+}

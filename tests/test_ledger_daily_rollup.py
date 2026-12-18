@@ -295,6 +295,29 @@ def check_daily_rollup_publication_uses_admitted_writer():
             assert admitted.is_set(), "memo publication did not complete on the ledger writer"
 
 
+def check_daily_rollup_counter_advances_on_publication():
+    from spendguard.store.money_ledger import read_closed_day_change_counter
+    with daily_guard_fixture() as (writer, _days):
+        initial = read_closed_day_change_counter(writer._conn)
+        budget.spent_since(None)
+        assert read_closed_day_change_counter(writer._conn) > initial
+
+
+def check_daily_rollup_counter_advances_on_projection_repairs():
+    from spendguard.store.money_ledger import read_closed_day_change_counter
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_push_rollup, ledger_receipt_est_rollup
+    with patch.object(ledger_daily_rollup, "schedule_rollup_fingerprint_audit"):
+        with daily_guard_fixture() as (writer, days):
+            daily_guard_verified_cache(writer, days[-1])
+            context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+            boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+            for maintain in (ledger_push_rollup.maintain_push_rollup,
+                             ledger_receipt_est_rollup.maintain_receipt_est_rollup):
+                initial = read_closed_day_change_counter(writer._conn)
+                maintain(context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, 1)
+                assert read_closed_day_change_counter(writer._conn) > initial, maintain.__name__
+
+
 def check_daily_rollup_stale_publication_recomputes_on_writer():
     from spendguard import ledger_daily_rollup
     from spendguard.store.money_ledger import ledger_writer_accessors

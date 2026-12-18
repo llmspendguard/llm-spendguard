@@ -18,7 +18,8 @@ def test_receipt_share_preserves_time_for_following_maintenance():
     receipt_budgets = []
     following = []
 
-    def advance_receipt(*, deadline_s):
+    def advance_receipt(*, deadline_s, maintenance_interval_s):
+        assert maintenance_interval_s > 0
         receipt_budgets.append(deadline_s)
         clock[0] += deadline_s
         return {"status": "deferred"}

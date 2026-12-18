@@ -2519,7 +2519,8 @@ def run_queue_background_maintenance(*, deadline_at=None):
                                 ("closed_day_rollup_backfill", lambda: maintain_closed_day_rollups(
                                     config.db_path(), deadline_at=deadline_at)),
                                 ("receipt_render_snapshot", lambda: refresh_receipt_render_snapshot(
-                                    deadline_s=max(0.0, deadline_at - time.monotonic()) * RECEIPT_MAINTENANCE_SHARE)),
+                                    deadline_s=max(0.0, deadline_at - time.monotonic()) * RECEIPT_MAINTENANCE_SHARE,
+                                    maintenance_interval_s=interval)),
                                 ("home_reclaim", lambda: run_scheduled_home_reclaim(deadline_at=deadline_at)),
                                 ("full_snapshot_retention", lambda: retain_verified_full_snapshots(deadline_at=deadline_at)),
                                 ("delegate_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
