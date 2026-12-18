@@ -1,0 +1,76 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; indexed archive lookups",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/reconciliation/ledger_sync.py": {
+      "old": {
+        "max_cc": 56,
+        "mi": 5.124436436231715
+      },
+      "new": {
+        "max_cc": 33,
+        "mi": 5.078902901170847
+      }
+    },
+    "src/spendguard/generate/execution/submit.py": {
+      "old": {
+        "max_cc": 26,
+        "mi": 25.117447599167892
+      },
+      "new": {
+        "max_cc": 26,
+        "mi": 24.947657798119156
+      }
+    },
+    "src/spendguard/manage/admission/budget_true_down.py": {
+      "old": {
+        "max_cc": 19,
+        "mi": 50.68549802922598
+      },
+      "new": {
+        "max_cc": 19,
+        "mi": 38.118528900182596
+      }
+    },
+    "src/spendguard/manage/token_operations/delegate_execution_record_store.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 28.25924642260207
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 20.095217146532526
+      }
+    },
+    "src/spendguard/manage/token_operations/execution_journal.py": {
+      "old": {
+        "max_cc": 28,
+        "mi": 10.74768198101887
+      },
+      "new": {
+        "max_cc": 28,
+        "mi": 10.574034676460847
+      }
+    },
+    "src/spendguard/platform/home_reclaim_references.py": {
+      "old": {
+        "max_cc": 32,
+        "mi": 19.32327415888149
+      },
+      "new": {
+        "max_cc": 37,
+        "mi": 18.03410108842051
+      }
+    },
+    "src/spendguard/platform/home_reclaim_scan.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 27.363571621207488
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 3.4939102056190223
+      }
+    }
+  }
+}

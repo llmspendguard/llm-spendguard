@@ -1,0 +1,23 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; daily push projection and resumable audit",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 26.818378841704156
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 21.212514115868327
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_push_rollup.py": {
+      "old": null,
+      "new": {
+        "max_cc": 15,
+        "mi": 33.28172571497775
+      }
+    }
+  }
+}

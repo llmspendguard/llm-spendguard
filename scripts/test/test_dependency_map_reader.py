@@ -67,9 +67,14 @@ def _scoped_execution_line_units(source_text, include_declarations=False):
     return result
 
 
-def execution_units_for_lines(source_text, line_numbers):
+def execution_units_for_lines(source_text, line_numbers, *, scope_cache=None):
     """Reduce recorded lines to scoped function and module-level units."""
-    units_by_line = _scoped_execution_line_units(source_text)
+    if scope_cache is None:
+        units_by_line = _scoped_execution_line_units(source_text)
+    else:
+        if source_text not in scope_cache:
+            scope_cache[source_text] = _scoped_execution_line_units(source_text)
+        units_by_line = scope_cache[source_text]
     return set().union(*(units_by_line.get(line, {MODULE_EXECUTION_UNIT})
                          for line in line_numbers))
 

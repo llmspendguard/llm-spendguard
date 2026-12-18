@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; delegate archive index recovery moves to scheduled reclaim",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/delegate_archive_membership_index.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 29.605348343850025
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 27.068439889263818
+      }
+    }
+  }
+}

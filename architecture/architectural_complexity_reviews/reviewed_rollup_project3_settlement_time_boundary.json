@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve call timestamp boundary semantics in projected receipt settlement reads",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_receipt_settlement_rollup.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 33.8145440842932
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 33.60164334464213
+      }
+    }
+  }
+}

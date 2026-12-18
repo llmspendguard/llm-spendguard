@@ -10,7 +10,6 @@ from typing import Optional
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 
 from ... import config
-from ...money_scale import NANO_USD_PER_USD
 from ...sources import CLAUDE_CODE_SOURCE, CLAUDE_CHAT_SOURCE, CODEX_SOURCE
 from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError
 
@@ -134,7 +133,7 @@ def stamp_est_value(rows, source: str = CLAUDE_CODE_SOURCE, *, strict=False) -> 
         # THROUGH THE ONE WRITER: an unreadable cache used to discard every other source's est-value.
         from ... import config as _c
         _c.update_json(p, lambda d: d.setdefault("est_value_by_source", {}).update({source: acc}),
-                       reason="est-value")
+                       reason="est-value", first_line_key="render_snapshot")
     except Exception:
         raise
 
@@ -143,13 +142,11 @@ def _receipt_est_records():
     """Ledger values supersede cached miners for each source family; caches cover unmined lanes.
 
     Open the ledger read-only: receipt rendering must never create, migrate, or checkpoint it.
-    Numeric TEXT is cast per row before aggregation, independently of every real-dollar column.
+    Estimates are independent of every real-dollar column.
     """
     import sqlite3
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_bind_ledger_time_bound as bind_ledger_time_bound, resolve_normalize_ledger_time_bound as normalize_ledger_time_bound
-    from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection as _ledger_read_connection, resolve_consumer_empty_spend_compatibility as consumer_empty_spend_compatibility
+    from ...manage.admission import receipt_snapshot_est_records
     from ...sources import receipt_source_family
-    from ...ledger import SpendLedger
     from .receipt_section_output import ReceiptSectionUnavailable
 
     records = {}
@@ -171,14 +168,7 @@ def _receipt_est_records():
     ledger_records = {}
     today, week, month = _windows()
     try:
-        with consumer_empty_spend_compatibility(), _ledger_read_connection() as conn:
-            rows = conn.execute(
-                "SELECT source, day, org, team, project_primary, "
-                f"SUM(COALESCE(est_chat_usd_nano, 0))/{NANO_USD_PER_USD}.0 AS usd FROM spend_events "
-                "WHERE day >= ? AND est_chat_usd IS NOT NULL AND billed = 0 "
-                f"AND {SpendLedger._LIVE_FILTER} "
-                "GROUP BY source, day, org, team, project_primary",
-                (bind_ledger_time_bound(normalize_ledger_time_bound(min(week, month), "since")),)).fetchall()
+        rows = receipt_snapshot_est_records(min(week, month), _dt.date.max.isoformat())
         for source, day, org, team, project, usd in rows:
             family = receipt_source_family(source)
             rec = ledger_records.setdefault(family, {"asof": today, "by_day": {}, "cells": {}})
@@ -577,11 +567,12 @@ def _asof_label(ev):
     return f" (⚠ STALE — windows frozen {a}{age_s}{fix})"
 
 
-def _est_tree(scope_org=None, repo=None):
+def _est_tree(scope_org=None, repo=None, *, cells=None):
     """Nested ORG → TEAM → PROJECT plan-value tree (month) from the cells, optionally one org.
     {org: {month, teams: {team: {month, projects: {project: month}}}}}."""
     from .receipt_section_output import ReceiptSectionUnavailable
-    cells = _est_cells()
+    if cells is None:
+        cells = _est_cells()
     if isinstance(cells, ReceiptSectionUnavailable):
         return cells
     tree = {}
@@ -627,7 +618,7 @@ def stamp_remote(rows) -> None:
                 raise
             data = {}
         data["remote"] = acc
-        config.update_json(p, lambda _d: data)
+        config.update_json(p, lambda _d: data, first_line_key="render_snapshot")
     except Exception:
         raise
 
@@ -654,6 +645,7 @@ def _external_tally():
     (stamped async by resources.sync into the cache), external cost is recorded straight to the ledger, so this reads
     it live. A failed read returns a named unavailable value; empty usage returns None."""
     from .receipt_section_output import ReceiptSectionUnavailable
+    from ...store.money_ledger import ReceiptRollupNotReady
     try:
         import spendguard.manage.admission.admission_accessors as budget
         today, week, month = _windows()
@@ -661,6 +653,8 @@ def _external_tally():
         for k, since in (("today", today), ("week", week), ("month", month)):
             w[k] = round(sum(budget.resolve_by_day(kind="external", since=since).values()), 6)
         return w if any(w.values()) else None          # None when there's no external spend → receipt stays clean
+    except ReceiptRollupNotReady:
+        raise
     except Exception as error:
         return ReceiptSectionUnavailable(error)
 
@@ -677,6 +671,7 @@ def tally(project=None, conv=None) -> dict:
     subscription uses month). Missing/stale usage refuses allocation rather than inventing a share."""
     from .receipt_section_output import (ReceiptSectionUnavailable, _record_receipt_ledger_absence,
                                          _receipt_ledger_is_absent, _receipt_scoped_global_components)
+    from ...store.money_ledger import ReceiptRollupNotReady
     _record_receipt_ledger_absence(False)
     today, week, month = _windows()
     api = {"today": None, "week": None, "month": None}
@@ -693,6 +688,8 @@ def tally(project=None, conv=None) -> dict:
                "month": budget.resolve_spent_since(month, project=project, conv=conv, read_only=True)}
         provenance = budget.resolve_receipt_reconciliation(
             {"today": today, "week": week, "month": month}, api, gaps, project=project, conv=conv)
+    except ReceiptRollupNotReady:
+        raise
     except Exception as error:
         unavailable = ReceiptSectionUnavailable(error)
         gaps.append(f"CAPTURE GAP: ledger read unavailable: {unavailable.reason}")
@@ -703,6 +700,8 @@ def tally(project=None, conv=None) -> dict:
             gaps.append(f"INCOMPLETE SETTLEMENT: {pending_settlements['n']} calls have unreported output usage; "
                         f"known input-cost floor {_money(pending_settlements['input_cost_floor'])}; "
                         "total cost remains unknown (excluded from settled totals)")
+    except ReceiptRollupNotReady:
+        raise
     except Exception as error:
         unavailable = ReceiptSectionUnavailable(error)
         gaps.append(f"CAPTURE GAP: settlement completeness unavailable: {unavailable.reason}")
@@ -732,6 +731,8 @@ def tally(project=None, conv=None) -> dict:
     out["gaps"] = gaps
     try:
         out["input_cache"] = budget.resolve_input_cache_split(month, project=project, conv=conv)
+    except ReceiptRollupNotReady:
+        raise
     except Exception as error:
         out["input_cache"] = ReceiptSectionUnavailable(error)
     out["real_month"] = ((api.get("month") or 0) + (sub or 0) + ((remote or {}).get("month") or 0)

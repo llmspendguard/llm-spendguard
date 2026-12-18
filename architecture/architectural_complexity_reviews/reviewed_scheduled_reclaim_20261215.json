@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; scheduled bounded audit and state reclamation with durable reporting",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 35.879547904241
+      },
+      "new": {
+        "max_cc": 21,
+        "mi": 30.293758775484477
+      }
+    }
+  }
+}

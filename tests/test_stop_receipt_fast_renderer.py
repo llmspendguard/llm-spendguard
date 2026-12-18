@@ -3,7 +3,6 @@
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-stop-receipt-fast-renderer-")
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -11,17 +10,14 @@ import resource
 import statistics
 import subprocess
 import sys
-import time
+from datetime import datetime, timedelta, timezone
 
 RENDERER = Path(__file__).resolve().parents[1] / "src/spendguard/analyze/spend_reporting/stop_receipt_renderer.py"
-CACHE_NAME = "stop_receipt_cache.json"
-LOCK_NAME = "stop_receipt_refresh.lock"
+CACHE_NAME = "receipt_cache.json"
 SESSION_ID = "session-test"
-STALE_SECONDS = 300
+STALE_SECONDS = 7200
 TIMING_RUNS = 5
 TIMING_CEILING_SECONDS = 0.20
-REFRESH_START_TIMEOUT_SECONDS = 5
-REFRESH_POLL_SECONDS = 0.01
 
 
 def run_stop_renderer(home, executable=sys.executable):
@@ -30,20 +26,59 @@ def run_stop_renderer(home, executable=sys.executable):
                           env={**os.environ, "SPENDGUARD_HOME": str(home)}, check=True)
 
 
+def write_snapshot(home, stamp):
+    snapshot = {"as_of": stamp.isoformat(), "stop_line": "receipt line"}
+    (home / CACHE_NAME).write_text('{"render_snapshot":' + json.dumps(snapshot) + '}\n')
+
+
 def test_stop_renderer_warming_and_stale(tmp_path):
-    assert "warming" in json.loads(run_stop_renderer(tmp_path).stdout)["systemMessage"]
-    output = {"systemMessage": "receipt and session residency"}
-    (tmp_path / CACHE_NAME).write_text(json.dumps({"sessions": {SESSION_ID: {
-        "updated_at": time.time() - STALE_SECONDS, "output": output}}}))
+    assert "not yet computed" in json.loads(run_stop_renderer(tmp_path).stdout)["systemMessage"]
+    write_snapshot(tmp_path, datetime.now(timezone.utc) - timedelta(seconds=STALE_SECONDS))
     assert "stale" in json.loads(run_stop_renderer(tmp_path).stdout)["systemMessage"]
 
 
 def test_stop_renderer_preserves_cached_output(tmp_path):
-    output = {"systemMessage": "receipt and session residency", "hookSpecificOutput": {
-        "hookEventName": "Stop", "additionalContext": "compact"}}
-    (tmp_path / CACHE_NAME).write_text(json.dumps({"sessions": {SESSION_ID: {
-        "updated_at": time.time(), "output": output}}}))
-    assert json.loads(run_stop_renderer(tmp_path).stdout) == output
+    write_snapshot(tmp_path, datetime.now(timezone.utc))
+    assert "receipt line" in json.loads(run_stop_renderer(tmp_path).stdout)["systemMessage"]
+
+
+def test_stop_renderer_uses_only_matching_session_residency(tmp_path):
+    snapshot = {"as_of": datetime.now(timezone.utc).isoformat(), "stop_line": "receipt line",
+                "residency_context": {"session_id": SESSION_ID, "lines": ["session residency"]}}
+    (tmp_path / CACHE_NAME).write_text('{"render_snapshot":' + json.dumps(snapshot) + '}\n')
+    assert "session residency" in json.loads(run_stop_renderer(tmp_path).stdout)["systemMessage"]
+    snapshot["residency_context"]["session_id"] = "other-session"
+    (tmp_path / CACHE_NAME).write_text('{"render_snapshot":' + json.dumps(snapshot) + '}\n')
+    message = json.loads(run_stop_renderer(tmp_path).stdout)["systemMessage"]
+    assert "session residency" not in message and "not yet computed" in message
+
+
+def test_codex_trajectory_captured_and_rendered_for_matching_session(tmp_path):
+    from unittest.mock import patch
+    from spendguard.generate.spend_capture import codex
+    from spendguard.analyze.spend_reporting.receipt_snapshot_reader import receipt_stop_snapshot_output
+
+    transcript = tmp_path / "session.jsonl"
+    records = [
+        {"type": "session_meta", "payload": {"id": SESSION_ID}},
+        {"type": "turn_context", "payload": {"turn_id": "turn", "model": "test-model"}},
+        {"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"input_tokens": 12}, "last_token_usage": {"input_tokens": 7}}}},
+    ]
+    transcript.write_text("\n".join(json.dumps(record) for record in records))
+    with patch.object(codex.pricing, "cost_or_unpriced", return_value=0), \
+         patch.object(codex, "_codex_project_of_cwd", return_value=None):
+        digest = codex._digest(str(transcript))
+    expected = codex.codex_hook_context_trajectory({"transcript_path": str(transcript), "session_id": SESSION_ID})
+    assert digest["receipt_trajectory"] == expected
+    with patch.object(codex.config, "load_state", return_value={"sessions": {
+        str(transcript): {"mtime": 1, "digest": digest}}}):
+        sessions = codex.receipt_codex_session_snapshots()
+    snapshot = {"codex_sessions": sessions}
+    message = receipt_stop_snapshot_output(snapshot, {"session_id": SESSION_ID}, host="codex")["systemMessage"]
+    assert "Codex residency: 7 current input tokens; 1 turns (test-model)." in message
+    other = receipt_stop_snapshot_output(snapshot, {"session_id": "different"}, host="codex")["systemMessage"]
+    assert "Codex residency:" not in other and "not yet computed" in other
 
 
 def test_stop_renderer_isolated_interpreter_and_speed(tmp_path):
@@ -52,7 +87,7 @@ def test_stop_renderer_isolated_interpreter_and_speed(tmp_path):
                              "runpy.run_path(sys.argv[0],run_name='__main__'); assert 'spendguard' not in sys.modules", str(RENDERER)],
                             input="{}", text=True, capture_output=True,
                             env={**os.environ, "SPENDGUARD_HOME": str(tmp_path)}, check=True)
-    assert "warming" in result.stdout
+    assert "not yet computed" in result.stdout
     elapsed = []
     for _ in range(TIMING_RUNS):
         start = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -62,40 +97,13 @@ def test_stop_renderer_isolated_interpreter_and_speed(tmp_path):
     assert statistics.median(elapsed) < TIMING_CEILING_SECONDS
 
 
-def test_stop_renderer_single_flight(tmp_path):
-    marker = tmp_path / "refreshes"
-    release = tmp_path / "release-refresh"
-    finished = tmp_path / "refresh-finished"
+def test_stop_renderer_does_not_start_refresh(tmp_path):
     worker = tmp_path / "worker"
-    worker.write_text(f"#!{sys.executable}\nimport pathlib,time\n"
-                      f"p=pathlib.Path({str(marker)!r})\n"
-                      f"release=pathlib.Path({str(release)!r})\n"
-                      f"p.open('a').write('started\\n')\n"
-                      f"while not release.exists(): time.sleep({REFRESH_POLL_SECONDS})\n"
-                      f"pathlib.Path({str(finished)!r}).touch()\n")
+    worker.write_text("invalid executable")
     worker.chmod(0o755)
-    try:
-        run_stop_renderer(tmp_path, str(worker))
-        deadline = time.monotonic() + REFRESH_START_TIMEOUT_SECONDS
-        while not marker.exists() and time.monotonic() < deadline:
-            time.sleep(REFRESH_POLL_SECONDS)
-        assert marker.exists()
-        with (tmp_path / LOCK_NAME).open("a+") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                pass
-            else:
-                raise AssertionError("refresh worker did not retain the single-flight lock")
-        run_stop_renderer(tmp_path, str(worker))
-        assert marker.read_text().splitlines() == ["started"]
-    finally:
-        release.touch()
-        if marker.exists():
-            deadline = time.monotonic() + REFRESH_START_TIMEOUT_SECONDS
-            while not finished.exists() and time.monotonic() < deadline:
-                time.sleep(REFRESH_POLL_SECONDS)
-            assert finished.exists()
+    before = set(tmp_path.iterdir())
+    run_stop_renderer(tmp_path, str(worker))
+    assert set(tmp_path.iterdir()) == before
 
 
 def test_stop_renderer_matches_gated_hook_output(tmp_path):
@@ -104,7 +112,8 @@ def test_stop_renderer_matches_gated_hook_output(tmp_path):
            "SPENDGUARD_NO_AUTOINSTALL": "1"}
     payload = json.dumps({"session_id": SESSION_ID})
     old = subprocess.run([str(executable), "receipt", "--stop-hook"], input=payload, text=True,
-                         capture_output=True, env=env, check=True)
+                         capture_output=True, env=env)
+    assert old.returncode == 0, old.stderr
     fast = run_stop_renderer(tmp_path)
     assert json.loads(fast.stdout) == json.loads(old.stdout)
 
@@ -112,7 +121,9 @@ def test_stop_renderer_matches_gated_hook_output(tmp_path):
 if __name__ == "__main__":
     import tempfile
     for check in (test_stop_renderer_warming_and_stale, test_stop_renderer_preserves_cached_output,
-                  test_stop_renderer_isolated_interpreter_and_speed, test_stop_renderer_single_flight, test_stop_renderer_matches_gated_hook_output):
+                  test_stop_renderer_uses_only_matching_session_residency,
+                  test_codex_trajectory_captured_and_rendered_for_matching_session,
+                  test_stop_renderer_isolated_interpreter_and_speed, test_stop_renderer_does_not_start_refresh, test_stop_renderer_matches_gated_hook_output):
         with tempfile.TemporaryDirectory() as directory:
             check(Path(directory))
     print("stop receipt fast renderer: 5 checks passed")

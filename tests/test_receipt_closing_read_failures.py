@@ -21,29 +21,18 @@ def test_api_exclusion_on_total_and_line():
     assert 'API (unavailable)' in _receipt_axis_exclusions(result, result['external'])
 
 
-def test_intent_refresh_failure_is_reported():
-    output = io.StringIO()
-    with patch.object(receipt_cli, '_receipt_lane_refresh', return_value=ReceiptSectionUnavailable(OSError('refresh failed'))), \
-         patch.object(receipt_cli, '_by_intent_report', return_value=0), contextlib.redirect_stdout(output):
-        assert receipt_cli.cli(['--by-intent']) == 0
-    assert 'Lane value refresh unavailable:' in output.getvalue()
+def test_intent_render_uses_snapshot_without_lane_refresh():
+    from spendguard.analyze.spend_reporting import refresh_receipt_render_snapshot
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
 
-
-def test_intent_json_refresh_failure_uses_explicit_output():
-    import json
-    import sys
-    output = io.StringIO()
-    original = sys.stdout
-    def render_report(_args, output=None):
-        assert sys.stdout is original
-        output.write(json.dumps({'calls': 0}))
-        return 0
-    with patch.object(receipt_cli, '_receipt_lane_refresh', return_value=ReceiptSectionUnavailable(OSError('refresh failed'))), \
-         patch.object(receipt_cli, '_by_intent_report_to_stream', side_effect=render_report), \
-         patch('builtins.print') as printed:
-        assert receipt_cli.cli(['--by-intent', '--json']) == 0
-    result = json.loads(printed.call_args.args[0])
-    assert result['incomplete'] and result['calls'] == 0
+    complete_receipt_fixture_rollup()
+    refresh_receipt_render_snapshot()
+    for arguments in (['--by-intent'], ['--by-intent', '--json']):
+        output = io.StringIO()
+        with patch.object(receipt_cli, '_receipt_lane_refresh', side_effect=AssertionError('render refreshed lanes')), \
+             contextlib.redirect_stdout(output):
+            assert receipt_cli.cli(arguments) == 0
+        assert ('as_of' if '--json' in arguments else 'as of') in output.getvalue()
 
 
 def test_flow_read_failures_emit_notice():
@@ -93,8 +82,7 @@ def test_routed_cache_nested_missing_file_is_unavailable():
 
 if __name__ == '__main__':
     test_api_exclusion_on_total_and_line()
-    test_intent_refresh_failure_is_reported()
-    test_intent_json_refresh_failure_uses_explicit_output()
+    test_intent_render_uses_snapshot_without_lane_refresh()
     test_flow_read_failures_emit_notice()
     test_statusline_refresh_failure_is_visible()
     test_flow_project_resolution_failure_never_uses_global_tally()

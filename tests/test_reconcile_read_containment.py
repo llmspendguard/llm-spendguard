@@ -3,6 +3,7 @@
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-reconcile-read-containment-")
+from _script_checks import capture_fake_anthropic_cache
 import os
 import sys
 import tempfile
@@ -152,9 +153,9 @@ with closing(config.open_ledger_connection()) as reconcile_guard_connection:
     reconcile_guard_billed[RECONCILE_GUARD_PROVIDERS[0]].append((RECONCILE_GUARD_PROVIDERS[0],
         RECONCILE_GUARD_GAP_MODEL, float(RECONCILE_GUARD_GAP), 0, 0, RECONCILE_GUARD_DAY, RECONCILE_GUARD_GAP_MODEL))
     report.openai_by_day = lambda batches=None: ({}, 0)
-    reconcile_anthropic.cost_by_day = lambda since=None: ({}, {})
+    reconcile_anthropic.cost_by_day = lambda since=None, strict_fetch=False, until=None: capture_fake_anthropic_cache(({}, {}))
     backfill._openai_rows = lambda batches=None: reconcile_guard_billed[RECONCILE_GUARD_PROVIDERS[0]]
-    backfill._anthropic_rows = lambda: reconcile_guard_billed[RECONCILE_GUARD_PROVIDERS[1]]
+    backfill._anthropic_rows = lambda cache=None: reconcile_guard_billed[RECONCILE_GUARD_PROVIDERS[1]]
     conv.batch_project_map = lambda: {}
     saas.saas_connection = lambda: {"owns_account": True, "project": "unattributed"}
     from spendguard.analyze.reconciliation import reconcile_openai

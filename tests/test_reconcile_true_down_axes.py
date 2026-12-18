@@ -3,6 +3,7 @@
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-reconcile-true-down-axes-")
+from _script_checks import capture_fake_anthropic_cache
 import os
 import sys
 import tempfile
@@ -85,9 +86,9 @@ with closing(config.open_ledger_connection()) as true_down_axes_connection:
             "SELECT * FROM spend_events WHERE conv_id IS NOT ?", (budget._TRUE_DOWN_CONV,))}
 
     report.openai_by_day = lambda batches=None: ({}, 0)
-    reconcile_anthropic.cost_by_day = lambda since=None: ({TRUE_DOWN_AXES_DAY: TRUE_DOWN_AXES_BILLED}, {})
+    reconcile_anthropic.cost_by_day = lambda since=None, strict_fetch=False, until=None: capture_fake_anthropic_cache(({TRUE_DOWN_AXES_DAY: TRUE_DOWN_AXES_BILLED}, {}))
     backfill._openai_rows = lambda batches=None: []
-    backfill._anthropic_rows = lambda: true_down_axes_rows
+    backfill._anthropic_rows = lambda cache=None: true_down_axes_rows
     conv.batch_project_map = lambda: {}
     saas.saas_connection = lambda: {"owns_account": True, "project": TRUE_DOWN_AXES_PROJECT}
     from spendguard.analyze.reconciliation import reconcile_openai

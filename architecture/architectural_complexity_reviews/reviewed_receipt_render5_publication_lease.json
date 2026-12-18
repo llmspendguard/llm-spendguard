@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; serialize receipt publication with the ledger writer",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 31.030414649478626
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 30.830087588903147
+      }
+    }
+  }
+}

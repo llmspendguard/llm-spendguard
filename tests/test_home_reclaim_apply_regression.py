@@ -95,7 +95,8 @@ def main() -> int:
     reclaim_external_link_check()
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory)
-        accepted = home / "lane_queue_archive.jsonl.1"
+        accepted = home / "distribution-wheels" / "candidate"
+        accepted.parent.mkdir()
         accepted.write_bytes(b"wheel")
         refused = home / "delegate-executions" / "owned"
         refused.mkdir(parents=True)

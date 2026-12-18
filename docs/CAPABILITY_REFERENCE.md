@@ -319,14 +319,18 @@ Each absence below carries the registry's reviewed reason.
 | C293 | Snapshot from recorded evidence and read-only checks for an exact provider:model; candidate ranking (pace, reserve, competing lanes) and request-dependent gates are conditions decided only by admission at call time. | exact-model-routes | capability_exact_model_routes_analyze_measurement_model_route_report_exact_model_route_report | capability_exact_model_routes_analyze_measurement_model_route_report_exact_model_route_report | [spendguard.analyze.measurement.model_route_report:exact_model_route_report](#core-0d3a626b476043c1a6c3c6d72aa36cbd3291048b35e05e1adb15aeeca927408e) |
 | C294 | Render the catalog capability and surface parity scorecard. | surface-scorecard | spendguard.interface.capability_scorecard_rendering:render_capability_scorecard | capability_capability_scorecard_interface_capability_scorecard_rendering_render_capability_scorecard | [spendguard.interface.capability_scorecard_rendering:render_capability_scorecard](#core-1ad4821bf27eedf48ac38a5134522ddc8c229624f76800aeb4ecbc551c05e182) |
 | C295 | Refresh the current conversation residency summary cache. | residency-refresh | spendguard.generate.spend_capture.claudecode:refresh_residency_summary_cache | capability_residency_refresh_generate_spend_capture_claudecode_refresh_residency_summary_cache | [spendguard.generate.spend_capture.claudecode:refresh_residency_summary_cache](#core-b6b0988d4dfa71f1f42d4383dd56f3ef780fe58587b8efe3d8835f96504bc1b6) |
+| C296 | Restore ledger rows from a true-down restore point. | restore-true-down | spendguard.manage.admission.budget_true_down:restore_true_down_point | capability_restore_true_down_manage_admission_budget_true_down_restore_true_down_point | [spendguard.manage.admission.budget_true_down:restore_true_down_point](#core-b5bfda95b6c58cfca69466c8a0e971dac3877d8ce41018acbfe15bb91e781cc6) |
+| C297 | Read recent background maintenance outcomes, including counts, rates, durations and errors. | maintenance-status | spendguard.manage.token_operations.lane_queue:read_background_maintenance_status | capability_background_maintenance_status_manage_token_operations_lane_queue_read_background_maintenance_status | [spendguard.manage.token_operations.lane_queue:read_background_maintenance_status](#core-e76ea93ac89709a669e024387343635e95110bb4b6d062e0166c69e524d7dc63) |
+| C298 | List true-down restore point paths and metadata. | list-true-down-points | spendguard.manage.admission.budget_true_down:list_true_down_points | capability_list_true_down_points_manage_admission_budget_true_down_list_true_down_points | [spendguard.manage.admission.budget_true_down:list_true_down_points](#core-fd27989a7076c6da370a9352b9d70651838dcf17df38f8e824ce31b96b78a6ee) |
+| C299 | Read the latest background ledger space measurement. | ledger-space | spendguard.manage.token_operations.lane_queue:read_ledger_space_report | capability_ledger_space_report_manage_token_operations_lane_queue_read_ledger_space_report | [spendguard.manage.token_operations.lane_queue:read_ledger_space_report](#core-27d9058876a91f1c91282635f5d60636e89e725a6365f778f47f371c5eced0a9) |
 
-Counts: ABSENT 114; DELIBERATE 114; PRESENT 771
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 783
 
 ## Capability parameter contracts
 
 ### C001: Converge and attest installed consumers onto the selected distribution, with dry-run user-site quarantine and hook plans Read-only checks report abandoned user-site staging directories; retention reports restore conflicts awaiting operator review.
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard distribute --check --dry-run --json --roots --version. Summary separates converged, development_checkouts, stragglers, retired dead, unreviewed, and coverage denominator; development checkouts remain in the denominator and are not counted as release-converged; incomplete discovery remains unreviewed. Declared non-probeable transports have a separate declared_non_probeable count, remain in coverage_denominator, and alone do not fail exit_code because the limitation is explicitly declared. External managed interpreters inject the selected wheel from a configured version-addressed runtime root, with RECORD verification. MCP reports managed and transient raw ledger connection counts and the descriptor soft limit; sampled ledger-family descriptor counts must satisfy the SQLite WAL bound and headroom requirement, while absent reports remain UNREVIEWED. Legacy missing-root interpreter retirement uses fleet.retire_legacy_trusted_roots, defaulting at runtime to home and OS temporary roots; unverified filesystems remain visible. Foreign source imports and noncanonical hook fallback sources are reported as stragglers requiring manual review; release does not automatically repair them. Dependency preflight refuses each failing interpreter and holds passing interpreters that share its install target; eligible targets continue, and any refusal or hold gives a nonzero exit.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard distribute --check --dry-run --json --roots --version. Summary separates converged, development_checkouts, stragglers, retired dead, unreviewed, and coverage denominator; development checkouts remain in the denominator and are not counted as release-converged; incomplete discovery remains unreviewed. Declared non-probeable transports have a separate declared_non_probeable count, remain in coverage_denominator, and alone do not fail exit_code because the limitation is explicitly declared. External managed interpreters inject the selected wheel from a configured version-addressed runtime root, with RECORD verification. MCP reports managed and transient raw ledger connection counts and the descriptor soft limit; sampled ledger-family descriptor counts must satisfy the SQLite WAL bound and headroom requirement, while absent reports remain UNREVIEWED. Legacy missing-root interpreter retirement uses fleet.retire_legacy_trusted_roots, defaulting at runtime to home and OS temporary roots; unverified filesystems remain visible. Foreign source imports and noncanonical hook fallback sources are reported as stragglers requiring manual review; release does not automatically repair them. Dependency preflight refuses each failing interpreter and holds passing interpreters that share its install target; eligible targets continue, and any refusal or hold gives a nonzero exit. Hook-free declared development environments are reported separately; distribution removes only spendguard-owned hooks from them.
 
 Takes no parameters.
 
@@ -579,7 +583,7 @@ Takes no parameters.
 
 ### C036: Promote a gated release and converge running consumers
 
-Reviewed CLI schema projections bind the existing operator handler; lifecycle operation remains deliberately absent from API/MCP. cli_projection_id identifies the original declaration; defaults with default_source are evaluated only at their existing callsite. Audited CLI invocation: spendguard deploy --allow-dirty --dry-run --no-auto-arm --no-gate --no-refresh --no-restart --skip-consumer-verify. Exit codes: 0 when promotion and checks succeed; 1 for gate or promotion failure; 2 when deploy cannot start; 3 when the pointer was promoted but convergence gaps remain.
+Reviewed CLI schema projections bind the existing operator handler; lifecycle operation remains deliberately absent from API/MCP. cli_projection_id identifies the original declaration; defaults with default_source are evaluated only at their existing callsite. Audited CLI invocation: spendguard deploy --allow-dirty --dry-run --no-auto-arm --no-gate --no-refresh --no-restart --skip-consumer-verify. Exit codes: 0 when promotion and checks succeed; 1 for gate or promotion failure; 2 when deploy cannot start; 3 when the pointer was promoted but convergence gaps remain. Default HEAD promotion refuses when its upstream is unknown or contains commits absent from HEAD; an offline fetch uses the last known upstream and reports the condition.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
@@ -2221,6 +2225,32 @@ The optional conversation identifier selects the transcript to refresh.
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | conv_id | Any | no | None | Conversation identifier; omit to select the current conversation. |
+
+### C296: Restore ledger rows from a true-down restore point.
+
+Applies a durable row-level true-down restore point in a ledger transaction.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| path | str | yes | required | Path to a compressed true-down restore point. |
+
+### C297: Read recent background maintenance outcomes, including counts, rates, durations and errors.
+
+Reads the bounded maintenance status stored under the spendguard home without scanning the ledger.
+
+Takes no parameters.
+
+### C298: List true-down restore point paths and metadata.
+
+Reads available indexed metadata and reports index_incomplete while C297 backfills.
+
+Takes no parameters.
+
+### C299: Read the latest background ledger space measurement.
+
+Reads the stored maintenance outcome without opening the ledger; reports when no measurement is available.
+
+Takes no parameters.
 
 ## Programmatic core contracts
 
@@ -4274,6 +4304,13 @@ provider-pinned bulk matrix. Results retain separate `reviews` per vendor, and t
 | items | array {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": null, "type": "array"} | no | None | Literal file/id list, alternative to patterns; whole evidence, no glob expansion. |
 | vendors | array {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": null, "type": "array"} | no | None | Constrain lanes to these registered provider identities. |
 | panel | boolean | no | False | Fan every item/chunk across every selected vendor's configured lane model. |
+| out | string | no | None | Write the derived corpus results to this path. |
+| lanes_or_default | boolean | no | False | Allow an unavailable requested lane set to fall back to default lanes. |
+| gate | boolean | no | False | Run the existing estimate, sample test and evaluation gate for this corpus. |
+| gate_sig | string | no | None | Use an existing gate signature bound to this question and prompt template. |
+| quality_bar | string | no | None | Quality criterion for sample evaluation. |
+| eval_model | string | no | None | Model used to evaluate the sample. |
+| gate_estimate | boolean | no | False | Estimate gate costs without running the sample or evaluation. |
 
 Returns: `Any`
 
@@ -5683,6 +5720,7 @@ Disposition for one enqueue handle, falling back to both bounded archive generat
 | --- | --- | --- | --- | --- |
 | row_id | Any | yes | required | Source parameter row_id at src/spendguard/lane_queue.py:1125; see complete callable contract. |
 | archive_path | Any | no | None | Source parameter archive_path at src/spendguard/lane_queue.py:1125; see complete callable contract. |
+| include_full | bool | no | False | Return the verified full original when an archived row was truncated. |
 
 Returns: `Any`
 
@@ -6195,6 +6233,32 @@ Limit visible metered requests with reservations or pre-send refusals; subscript
 
 Returns: `ContextManager[BilledCeilingState]`
 
+<a id="core-fd27989a7076c6da370a9352b9d70651838dcf17df38f8e824ce31b96b78a6ee"></a>
+
+### `spendguard.manage.admission.budget_true_down:list_true_down_points`
+
+Source: `src/spendguard/manage/admission/budget_true_down.py`
+
+List indexed restore point metadata and report whether the index is incomplete.
+
+Takes no parameters.
+
+Returns: `dict`
+
+<a id="core-b5bfda95b6c58cfca69466c8a0e971dac3877d8ce41018acbfe15bb91e781cc6"></a>
+
+### `spendguard.manage.admission.budget_true_down:restore_true_down_point`
+
+Source: `src/spendguard/manage/admission/budget_true_down.py`
+
+Restore ledger rows from a compressed true-down restore point.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| path | str | yes | required | Path to a compressed true-down restore point. |
+
+Returns: `dict`
+
 <a id="core-1958ebc64fee5be51d385027c431c220235883abf79bcb3df7631bd391063f5d"></a>
 
 ### `spendguard.manage.admission.bulkgate:eval_job`
@@ -6252,6 +6316,30 @@ Returns: `int`
 Source: `src/spendguard/manage/token_operations/codex_daemon.py`
 
 Read warm Codex pool workers, leases and lifecycle events Reports startup and current configured and effective sizes, all binding limits and their sources, and whether the pool owner needs a restart.
+
+Takes no parameters.
+
+Returns: `dict`
+
+<a id="core-e76ea93ac89709a669e024387343635e95110bb4b6d062e0166c69e524d7dc63"></a>
+
+### `spendguard.manage.token_operations.lane_queue:read_background_maintenance_status`
+
+Source: `src/spendguard/manage/token_operations/lane_queue.py`
+
+Read recent background maintenance outcomes, including counts, rates, durations and errors.
+
+Takes no parameters.
+
+Returns: `Any`
+
+<a id="core-27d9058876a91f1c91282635f5d60636e89e725a6365f778f47f371c5eced0a9"></a>
+
+### `spendguard.manage.token_operations.lane_queue:read_ledger_space_report`
+
+Source: `src/spendguard/manage/token_operations/lane_queue.py`
+
+Read the latest background ledger space report without opening the ledger.
 
 Takes no parameters.
 

@@ -196,11 +196,17 @@ def normalize_ledger_time_bound(value, parameter, operator=">=", precision="seco
 
     Timestamp strings compare as text, including offsets, Z and fractional seconds;
     numeric and aware datetime bounds are converted. Day bounds use the ledger's
-    canonical date validation. None and empty strings retain their usual meanings.
+    canonical date validation. Stored day labels retain their original lexical
+    spelling, including legacy labels. None and empty strings retain their usual meanings.
     Timestamp bounds also carry an exact UTC instant for millisecond binding.
     """
     if operator not in (">=", ">", "<=", "<", "="):
         raise ValueError("unsupported time comparison operator")
+    if precision == "day_label":
+        # Existing ledger day labels are compared lexically, including legacy labels.
+        if value is not None and not isinstance(value, str):
+            raise TypeError("stored day bound must be a string or None")
+        return None if value is None else _LedgerNormalizedTimeBound(value, operator, _LEDGER_TIME_BOUND_TOKEN)
     if precision == "day":
         from spendguard.store.money_ledger.ledger import validate_ledger_date_bounds
         validate_ledger_date_bounds(since=value)
@@ -630,7 +636,10 @@ def _ledger_read_observation():
 
 def ledger_read_metrics():
     """Return process-local read attempts, elapsed seconds and managed connections."""
-    return _LEDGER_READ_PROCESS_METRICS.snapshot_ledger_read_process_metrics()
+    metrics = _LEDGER_READ_PROCESS_METRICS.snapshot_ledger_read_process_metrics()
+    metrics["reconciliation_reads"] = _ledger_read_accessors.read_reconcile_read_evidence(
+        config.db_path())
+    return metrics
 
 
 def read_cc_residency_totals(conv_id=None, path=None):
@@ -1017,12 +1026,10 @@ def _ledger_bounded_read_handle(path, time_budget, *, bulk_chunked=False):
         if polling_started >= deadline_at:
             raise LedgerReadTimeout(time_budget)
         if bulk_chunked:
-            # Offline reconciliation checks natural fetch boundaries. Request
-            # owners retain fine VM polling for latency and abandonment safety.
+            # Check both chunk boundaries and SQLite work within a single fetch.
             connection._ledger_bulk_chunk_live = require_ledger_bulk_chunk_live
-        else:
-            read_deadline_polling = LedgerDeadlinePolling(deadline_at, polling_started)
-            connection.set_progress_handler(ledger_read_progress, read_deadline_polling.interval)
+        read_deadline_polling = LedgerDeadlinePolling(deadline_at, polling_started)
+        connection.set_progress_handler(ledger_read_progress, read_deadline_polling.interval)
         yield connection
         if request_scope is not None:
             request_scope.require_ledger_request_live()
@@ -1050,6 +1057,123 @@ def _ledger_bounded_read_handle(path, time_budget, *, bulk_chunked=False):
             read_owner.__exit__(None, None, None)
 
 
+
+def _start_ledger_space_cycle(path, time_budget):
+    """Capture constant-time space figures and the small ordered schema inventory."""
+    import uuid
+
+    ledger_path = Path(path if path is not None else config.db_path())
+    with _ledger_read_connection(ledger_path, time_budget) as connection:
+        connection.execute("BEGIN")
+        page_size = connection.execute("PRAGMA page_size").fetchone()[0]
+        page_count = connection.execute("PRAGMA page_count").fetchone()[0]
+        free_pages = connection.execute("PRAGMA freelist_count").fetchone()[0]
+        available = connection.execute(
+            "SELECT 1 FROM pragma_module_list WHERE name = ?", ("dbstat",)
+        ).fetchone()
+        if not available:
+            return {"status": "UNAVAILABLE", "reason": "dbstat UNAVAILABLE"}
+        schema = connection.execute(
+            "SELECT name, tbl_name, type FROM sqlite_schema "
+            "WHERE type IN ('table', 'index') ORDER BY name"
+        ).fetchall()
+    descriptors = [{"name": name, "table": table, "type": kind} for name, table, kind in schema]
+    descriptors.append({"name": "sqlite_schema", "table": "sqlite_schema", "type": "table"})
+    descriptors.sort(key=lambda descriptor: descriptor["name"])
+    free_bytes = free_pages * page_size
+    allocated_bytes = page_count * page_size
+    try:
+        wal_bytes = Path(str(ledger_path) + "-wal").stat().st_size
+    except FileNotFoundError:
+        wal_bytes = 0
+    return {"cycle_id": str(uuid.uuid4()), "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "page_size": page_size, "page_count": page_count, "file_bytes": ledger_path.stat().st_size,
+            "wal_bytes": wal_bytes, "free_bytes": free_bytes,
+            "free_share": free_bytes / allocated_bytes if allocated_bytes else 0,
+            "objects": descriptors, "cursor": 0, "measured_objects": [], "tables": {}, "gaps": [],
+            "timed_out_object": None, "phase": "size"}
+
+
+def _measure_ledger_space_object(path, descriptor, time_budget):
+    """Measure exactly one object's pages under a read deadline."""
+    with _ledger_read_connection(path, time_budget) as connection:
+        row = connection.execute(
+            "SELECT pgsize, unused, pageno FROM dbstat WHERE name = ? AND aggregate = TRUE",
+            (descriptor["name"],),
+        ).fetchone()
+        size, unused, pages = row if row else (0, 0, 0)
+    return {"name": descriptor["name"], "table": descriptor["table"], "bytes": size,
+            "unused_bytes": unused, "pages": pages}
+
+
+def _measure_ledger_space_rows(path, descriptor, time_budget):
+    """Count one table under its own read deadline."""
+    quoted_table = '"' + descriptor["name"].replace('"', '""') + '"'
+    with _ledger_read_connection(path, time_budget) as connection:
+        return connection.execute(f"SELECT COUNT(*) FROM {quoted_table}").fetchone()[0]
+
+
+def measure_ledger_space(path, time_budget, cycle=None, *, full_tick_available=True):
+    """Advance a persisted ledger space cycle through independently bounded units."""
+    started = time.monotonic()
+    resumed = cycle is not None
+    if cycle is None:
+        cycle = _start_ledger_space_cycle(path, time_budget)
+        if cycle.get("status") == "UNAVAILABLE":
+            return cycle
+    cursor_at_start = cycle["cursor"]
+    phase_at_start = cycle["phase"]
+    while cycle["cursor"] < len(cycle["objects"]):
+        remaining = time_budget - (time.monotonic() - started)
+        if remaining <= 0:
+            break
+        descriptor = cycle["objects"][cycle["cursor"]]
+        phase = cycle["phase"]
+        unit_name = f"{descriptor['name']} ({phase})"
+        try:
+            if phase == "size":
+                result = _measure_ledger_space_object(path, descriptor, remaining)
+            else:
+                result = _measure_ledger_space_rows(path, descriptor, remaining)
+        except LedgerReadTimeout:
+            if resumed and full_tick_available and cycle["cursor"] == cursor_at_start and phase == phase_at_start:
+                if cycle["timed_out_object"] == unit_name:
+                    cycle["gaps"].append(f"{unit_name}: exceeds tick budget")
+                    cycle["timed_out_object"] = None
+                    if phase == "size" and descriptor["type"] == "table":
+                        cycle["phase"] = "rows"
+                    else:
+                        cycle["phase"] = "size"
+                        cycle["cursor"] += 1
+                else:
+                    cycle["timed_out_object"] = unit_name
+            break
+        table = cycle["tables"].setdefault(descriptor["table"], {"bytes": 0, "rows": None})
+        if phase == "size":
+            table["bytes"] += result["bytes"]
+            cycle["measured_objects"].append(result)
+            if descriptor["type"] == "table":
+                cycle["phase"] = "rows"
+            else:
+                cycle["cursor"] += 1
+        else:
+            table["rows"] = result
+            cycle["phase"] = "size"
+            cycle["cursor"] += 1
+        cycle["timed_out_object"] = None
+    report = {key: cycle[key] for key in ("page_size", "page_count", "file_bytes", "wal_bytes", "free_bytes", "free_share")}
+    report.update({"measured_count": len(cycle["measured_objects"]), "object_count": len(cycle["objects"]),
+                   "gaps": cycle["gaps"]})
+    if cycle["cursor"] < len(cycle["objects"]):
+        report.update({"status": "in progress", "cycle": cycle})
+        return report
+    objects = sorted(cycle["measured_objects"], key=lambda item: item["bytes"], reverse=True)
+    report.update({"status": "complete", "tables": cycle["tables"], "objects": objects,
+                   "reclaim_estimate_bytes": cycle["free_bytes"] + sum(item["unused_bytes"] for item in objects),
+                   "reclaim_label": "ESTIMATE"})
+    return report
+
+
 def _prefer_nano_else_legacy_column(available_columns, nano_column, legacy_column):
     """Select the exact nano column when present, otherwise its legacy twin."""
     if nano_column in available_columns:
@@ -1067,6 +1191,17 @@ def _read_incomplete_settlement_totals(connection, since=None, project=None, int
     recoverable completeness information and are never backfilled here.
     """
     since = normalize_ledger_time_bound(since, "since")
+    if project is not None and since is not None and intent is None:
+        from spendguard.store.money_ledger import (receipt_rollups_are_required, read_receipt_settlement_rollup,
+                                                  reporting_rollup_open_day)
+        if receipt_rollups_are_required():
+            from spendguard.manage.admission.admission_accessors import resolve_normalize_ledger_project_id as normalize_ledger_project_id
+            projected = read_receipt_settlement_rollup(connection, bind_ledger_time_bound(since),
+                                                        normalize_ledger_project_id(project),
+                                                        reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone()))
+            available = {column[1] for column in connection.execute("PRAGMA table_info(calls)")}
+            return _attach_ledger_direct_call_time_disclosure(projected, connection, "since", ">=", since,
+                                                              bind_ledger_time_bound, available_columns=available)
     available = {column[1] for column in connection.execute("PRAGMA table_info(calls)")}
     input_cost_floor_column = _prefer_nano_else_legacy_column(
         available, CALL_INPUT_COST_FLOOR_NANO_COLUMN, CALL_INPUT_COST_FLOOR_COLUMN)
@@ -2594,10 +2729,10 @@ def lane_failure_visibility_lines():
     return lines
 
 
-def print_lane_failure_visibility(indent=""):
+def print_lane_failure_visibility(indent="", *, output=None):
     """Print lane failure diagnostics on operator surfaces."""
     for line in lane_failure_visibility_lines():
-        print(indent + line)
+        print(indent + line, file=output)
 
 _ledger_read_accessors.set_stream_advisor_evidence_resolver(lambda *a, **k: stream_advisor_evidence(*a, **k))
 

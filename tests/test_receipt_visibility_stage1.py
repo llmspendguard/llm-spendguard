@@ -3,7 +3,6 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-receipt-visibility-stage1-")
 
-from contextlib import contextmanager
 from datetime import timedelta
 import sqlite3
 from unittest.mock import patch
@@ -15,14 +14,9 @@ PROJECT_LIMIT = 6
 
 
 def test_receipt_project_omission_count():
-    projects = {f"project-{number}": number + 1 for number in range(PROJECT_LIMIT + 2)}
-    tree = {"org": {"month": 1, "teams": {"team": {"month": 1, "projects": projects}}}}
-    with patch.object(receipt_render, "tally", return_value={}), \
-         patch.object(receipt_render, "_two_axis_table", return_value=[]), \
-         patch.object(receipt_render, "_saved_lines", return_value=[]), \
-         patch.object(receipt_render, "_est_tree", return_value=tree), \
-         patch("spendguard.manage.admission.intent_family_budget_lines", return_value=[]):
-        output = receipt_render.render_tree()
+    cells = [{"org": "org", "team": "team", "project": f"project-{number}", "month": number + 1}
+             for number in range(PROJECT_LIMIT + 2)]
+    output = receipt_render.render_materialised_receipt_tree({"tally": {}, "est_cells": cells})
     assert "2 projects omitted" in output
 
 
@@ -93,11 +87,14 @@ def test_receipt_parked_ungated_rows_counted_once():
         ("ready", "fresh", "pending", lane_queue._iso(now), None),
     ])
 
-    @contextmanager
-    def receipt_queue_connection():
-        yield connection
+    class BorrowedConnection:
+        def __getattr__(self, name):
+            return getattr(connection, name)
 
-    with patch.object(lane_queue, "_queue_op", side_effect=receipt_queue_connection), \
+        def close(self):
+            pass
+
+    with patch.object(lane_queue, "_queue_readonly_preview_connection", side_effect=BorrowedConnection), \
          patch("spendguard.manage.admission.admission_accessors.resolve_gate_status", return_value={"fresh": True}), \
          patch.object(lane_queue, "_queue_bound_intents_for_signature", return_value={"ready"}):
         output = "\n".join(lane_queue._queue_receipt_visibility_lines([]))
@@ -116,7 +113,7 @@ def test_receipt_queue_line_matches_frozen_reference_layout():
 
 def test_receipt_queue_depth_error_reason():
     failures = []
-    with patch.object(lane_queue, "_queue_op", side_effect=ValueError("broken queue")):
+    with patch.object(lane_queue, "_queue_readonly_preview_connection", side_effect=ValueError("broken queue")):
         output = "\n".join(lane_queue._queue_receipt_visibility_lines(failures))
     assert "lane queue unavailable: ValueError: broken queue" in output
     assert failures

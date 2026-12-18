@@ -236,7 +236,8 @@ def manage_lane_queue_cli(argv):
     add_registered_cli_argument(parser, 'queue-manage/cli.manage_lane_queue_cli/parser/--stale-days', type=float)
     add_registered_cli_argument(parser, 'queue-manage/cli.manage_lane_queue_cli/parser/--bounded-log', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    report = manage_queue_tick(execute=args.execute, process=not args.no_process, stale_days=args.stale_days)
+    report = manage_queue_tick(execute=args.execute, process=not args.no_process, stale_days=args.stale_days,
+                               background_maintenance=True)
     rendered = json.dumps(report, sort_keys=True)
     if args.bounded_log:
         from ..fleet import append_bounded_fleet_log_record
@@ -265,7 +266,7 @@ def manage_lane_queue_cli(argv):
             print(f"  skipped: {process_report['skipped']}")
         if report.get("error"):
             print(f"  error: {report['error']}")
-    return 1 if report.get("error") else 0
+    return 1 if report.get("error") or report.get("maintenance_errors") else 0
 
 
 def lane_leak_check_cli(argv):

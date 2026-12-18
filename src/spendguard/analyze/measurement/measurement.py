@@ -9,6 +9,7 @@ Zero spend: `record_reading` STAMPS what a run already produced; `reconstruct` r
 PAST run from the `calls` corpus — and marks the judge `unknown` (it was never stamped before receipts existed),
 never a guess. "Cannot tell" is not "clean."
 """
+from spendguard.store.call_corpus import read_compressed_recover_sample
 
 from ...capability_cli_parsing import add_registered_cli_argument
 import json
@@ -292,14 +293,27 @@ def _recover_sample(intent, sample_ids):
     rerun replays the SAME items. Returns (prompts_in_order, missing_ids). A missing id = that item is no longer
     recorded → the sample cannot be fully reproduced, and the caller must re-baseline rather than pretend."""
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+    from spendguard.store.call_corpus import decompress_retained_text
     # callio's OWN connection (the call_io table lives in config.db_path(), where record_io_sample writes) — never a
     # hand-rolled path, so a rerun reads exactly what the corpus stored. A real DB failure PROPAGATES; it is not
     # masked as 'nothing recovered' (which would mis-report a broken corpus as 'sample_unreproducible').
     with config.ledger_op('callio', _call_corpus_accessors.resolve__ensure_callio_schema) as con:
+        indexes = {row[1] for row in con.execute("PRAGMA index_list(call_io)")}
+        if sample_ids and "idx_io_intent_item" not in indexes:
+            raise RuntimeError("sample recovery awaits call_io search index maintenance")
         by_id = {}
-        for (p,) in con.execute("SELECT DISTINCT prompt FROM call_io WHERE intent IS ? AND prompt IS NOT NULL "
-                                "AND length(prompt) > 0", (intent,)):
-            by_id[item_id(p)] = p
+        for sid in set(sample_ids or []):
+            cursor = read_compressed_recover_sample(con, (intent, sid))
+            for (stored,) in cursor:
+                prompt = decompress_retained_text(stored)
+                if prompt:
+                    by_id[sid] = prompt
+        # Never decompress an unbounded legacy corpus on a request. The background owner
+        # fills metadata in bounded batches; report that gap rather than a false absence.
+        if any(sid not in by_id for sid in (sample_ids or [])) and con.execute(
+                "SELECT 1 FROM call_io WHERE intent IS ? AND prompt_length IS NULL LIMIT 1", (intent,)
+        ).fetchone():
+            raise RuntimeError("sample recovery awaits call_io metadata backfill")
     prompts, missing = [], []
     for sid in (sample_ids or []):
         (prompts.append(by_id[sid]) if sid in by_id else missing.append(sid))

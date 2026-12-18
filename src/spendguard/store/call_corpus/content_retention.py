@@ -4,6 +4,7 @@ This table is deliberately independent of ``call_io``: that table is an opt-in,
 size-capped replay sample, while this store is default-on, complete, and bounded by age.
 No SaaS serializer imports this module or selects this table.
 """
+from spendguard.store.call_corpus.content_compression import read_compressed_retained_call_content, read_compressed_purge_expired_content_rows, read_compressed_content_migration_after_rowid, read_compressed_content_migration_pending_row
 import datetime
 import hashlib
 import zlib
@@ -86,6 +87,37 @@ def _content_body_reference(connection, value):
     return CONTENT_BODY_REFERENCE_PREFIX + digest
 
 
+def _prepare_retained_content_statements(call_id, prompt, system, response, timestamp):
+    """Build all retained body bytes and SQL parameters before writer admission."""
+    content_id = config.uid()
+    retained_at = timestamp or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    bodies = []
+    references = []
+    for value in (prompt, system, response):
+        data = _encode_complete_value(value).encode("utf-8")
+        digest = hashlib.sha256(data).hexdigest()
+        bodies.append((digest, zlib.compress(data, CONTENT_BODY_COMPRESSION_LEVEL)))
+        references.append(CONTENT_BODY_REFERENCE_PREFIX + digest)
+    return (
+        (f"INSERT INTO {CONTENT_BODY_TABLE}(digest,body,refs) VALUES(?,?,1) "
+         "ON CONFLICT(digest) DO UPDATE SET refs=refs+1", tuple(bodies)),
+        (f"INSERT INTO {CONTENT_RETENTION_TABLE} "
+         "(id,call_id,ts,prompt_json,system_json,response_json) VALUES (?,?,?,?,?,?)",
+         ((content_id, call_id, retained_at, *references),)),
+    )
+
+
+def _write_prepared_retained_content(prepared):
+    """Apply a prepared content row on the current ledger writer transaction."""
+    from spendguard.store.money_ledger import current_ledger_writer_connection
+    connection = current_ledger_writer_connection()
+    if connection is None:
+        raise RuntimeError("retention writer connection unavailable")
+    _create_content_retention_schema(connection)
+    for statement, rows in prepared:
+        connection.executemany(statement, rows)
+
+
 def _resolve_content_body(connection, value):
     value = decompress_retained_text(value)
     if not value.startswith(CONTENT_BODY_REFERENCE_PREFIX):
@@ -99,10 +131,7 @@ def _resolve_content_body(connection, value):
 
 def read_retained_call_content(connection, call_id):
     """Read the latest complete content, across legacy and interned rows."""
-    row = connection.execute(
-        f"SELECT prompt_json,system_json,response_json FROM {CONTENT_RETENTION_TABLE} "
-        "WHERE call_id=? ORDER BY ts DESC LIMIT 1", (call_id,),
-    ).fetchone()
+    row = read_compressed_retained_call_content(connection, (call_id,)).fetchone()
     return None if row is None else tuple(_resolve_content_body(connection, value) for value in row)
 
 
@@ -120,10 +149,11 @@ def _purge_expired_content_rows(connection, *, now=None):
     cutoff = current - datetime.timedelta(days=content_retention_days())
     connection.execute(f"SAVEPOINT {CONTENT_RETENTION_PURGE_SAVEPOINT}")
     try:
-        rows = connection.execute(
-            f"SELECT rowid,prompt_json,system_json,response_json FROM {CONTENT_RETENTION_TABLE} "
-            "WHERE ts < ? LIMIT ?", (cutoff.isoformat(timespec="seconds"), CONTENT_RETENTION_PURGE_BATCH_ROWS),
-        ).fetchall()
+        rowids = [row[0] for row in connection.execute(
+            f"SELECT rowid FROM {CONTENT_RETENTION_TABLE} WHERE ts < ? LIMIT ?",
+            (cutoff.isoformat(timespec='seconds'), CONTENT_RETENTION_PURGE_BATCH_ROWS),
+        )]
+        rows = read_compressed_purge_expired_content_rows(connection, rowids).fetchall() if rowids else ()
         for row in rows:
             connection.execute(f"DELETE FROM {CONTENT_RETENTION_TABLE} WHERE rowid=?", (row[0],))
             for value in row[1:]:
@@ -165,18 +195,12 @@ def _take_content_migration_rows(connection, last_rowid, batch_rows):
     if pending:
         rows = []
         for (row_id,) in pending:
-            row = connection.execute(
-                f"SELECT rowid,prompt_json,system_json,response_json FROM {CONTENT_RETENTION_TABLE} "
-                "WHERE rowid=?", (row_id,),
-            ).fetchone()
+            row = read_compressed_content_migration_pending_row(connection, (row_id,)).fetchone()
             if row is not None:
                 rows.append(row)
             connection.execute(f"DELETE FROM {CONTENT_MIGRATION_PENDING_TABLE} WHERE row_id=?", (row_id,))
     else:
-        rows = connection.execute(
-            f"SELECT rowid,prompt_json,system_json,response_json FROM {CONTENT_RETENTION_TABLE} "
-            "WHERE rowid>? ORDER BY rowid LIMIT ?", (last_rowid, batch_rows),
-        ).fetchall()
+        rows = read_compressed_content_migration_after_rowid(connection, (last_rowid, batch_rows)).fetchall()
     return pending, rows
 
 
@@ -189,7 +213,10 @@ def migrate_retained_content_batch(connection, *, batch_rows=CONTENT_MIGRATION_B
         return 0
     _ensure_content_body_schema(connection)
     _ensure_content_migration_schema(connection)
-    connection.execute("SAVEPOINT content_body_migration")
+    # Acquire the writer before reading the migration cursor. A deferred read
+    # snapshot cannot be upgraded after another WAL writer commits, regardless
+    # of SQLite's busy timeout.
+    connection.execute("BEGIN IMMEDIATE")
     try:
         cursor = connection.execute(f"SELECT last_rowid FROM {CONTENT_MIGRATION_TABLE} WHERE id=1").fetchone()
         last_rowid = cursor[0] if cursor else 0
@@ -206,19 +233,15 @@ def migrate_retained_content_batch(connection, *, batch_rows=CONTENT_MIGRATION_B
         if rows and not pending:
             connection.execute(f"INSERT INTO {CONTENT_MIGRATION_TABLE}(id,last_rowid) VALUES(1,?) "
                                "ON CONFLICT(id) DO UPDATE SET last_rowid=excluded.last_rowid", (rows[-1][0],))
-        connection.execute("RELEASE SAVEPOINT content_body_migration")
         connection.commit()
         return len(pending) if pending else len(rows)
     except Exception:
-        connection.execute("ROLLBACK TO SAVEPOINT content_body_migration")
-        connection.execute("RELEASE SAVEPOINT content_body_migration")
         connection.rollback()
         raise
 
 
-def _ensure_content_retention_schema(connection):
-    """Apply the additive schema upgrade and throttle process-local TTL maintenance."""
-    global _content_retention_last_purge_time
+def _create_content_retention_schema(connection):
+    """Create the retention tables on the current transaction's connection."""
     connection.execute(f"""CREATE TABLE IF NOT EXISTS {CONTENT_RETENTION_TABLE}(
         id TEXT PRIMARY KEY,
         call_id TEXT NOT NULL,
@@ -230,6 +253,12 @@ def _ensure_content_retention_schema(connection):
     _ensure_content_body_schema(connection)
     ensure_ordered_index_coverage(connection, CONTENT_RETENTION_TABLE, ("ts",))
     ensure_ordered_index_coverage(connection, CONTENT_RETENTION_TABLE, ("call_id",))
+
+
+def _ensure_content_retention_schema(connection):
+    """Apply the additive schema upgrade and throttle process-local TTL maintenance."""
+    global _content_retention_last_purge_time
+    _create_content_retention_schema(connection)
     connection.commit()
     with _content_retention_lock:
         purge_time = time.monotonic()
@@ -257,14 +286,21 @@ def record_governed_call_content(call_id, prompt, system, response, *, timestamp
         return None
     content_id = config.uid()
     retained_at = timestamp or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    from spendguard.store.money_ledger import current_ledger_writer_connection
     connection = None
+    owned_connection = False
     try:
         encoded_prompt = _encode_complete_value(prompt)
         encoded_system = _encode_complete_value(system)
         encoded_response = _encode_complete_value(response)
         # Schema setup may synchronously dispatch to the writer; admit it before
         # taking the retention lock, following the global writer lock order.
-        connection = _content_retention_db()
+        connection = current_ledger_writer_connection(config.db_path())
+        owned_connection = connection is not None
+        if owned_connection:
+            _create_content_retention_schema(connection)
+        else:
+            connection = _content_retention_db()
         with _content_retention_lock:
             encoded_prompt, encoded_system, encoded_response = (
                 _content_body_reference(connection, value)
@@ -275,21 +311,43 @@ def record_governed_call_content(call_id, prompt, system, response, *, timestamp
                 "(id,call_id,ts,prompt_json,system_json,response_json) VALUES (?,?,?,?,?,?)",
                 (content_id, call_id, retained_at, encoded_prompt, encoded_system, encoded_response),
             )
-            connection.commit()
+            if not owned_connection:
+                connection.commit()
         return content_id
     except (Exception, config.LedgerConnectionLimitError) as exc:
-        if connection is not None:
+        if connection is not None and not owned_connection:
             try:
                 connection.rollback()
             except Exception:
                 pass
+        if owned_connection:
+            raise
         _content_retention_logger.error(
             "governed-call content retention failed for call_id=%r error_type=%s",
             call_id, type(exc).__name__, exc_info=True)
         return None
     finally:
-        if connection is not None:
+        if connection is not None and not owned_connection:
             try:
                 connection.close()
             except Exception:
                 pass
+
+
+def enqueue_governed_call_content(call_id, prompt, system, response, *, timestamp=None):
+    """Queue complete content without holding a governed-call admission slot."""
+    def log_content_retention_gap(error):
+        _content_retention_logger.error(
+            "governed-call content retention failed for call_id=%r error_type=%s",
+            call_id, type(error).__name__, exc_info=(type(error), error, error.__traceback__))
+
+    try:
+        if not content_retention_enabled():
+            return
+        from spendguard.store.money_ledger import enqueue_ledger_write
+        prepared = _prepare_retained_content_statements(call_id, prompt, system, response, timestamp)
+        enqueue_ledger_write(
+            lambda: _write_prepared_retained_content(prepared),
+            log_content_retention_gap)
+    except (Exception, config.LedgerConnectionLimitError) as error:
+        log_content_retention_gap(error)

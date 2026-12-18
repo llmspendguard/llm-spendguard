@@ -151,6 +151,8 @@ def reclaim_tree_under_age(path, cutoff):
 
     if path.lstat().st_mtime >= cutoff:
         return True
+    if not path.is_dir() or path.is_symlink():
+        return False
     for root, directories, files in os.walk(path, followlinks=False, onerror=raise_reclaim_age_walk_error):
         if any((Path(root) / name).lstat().st_mtime >= cutoff for name in (*directories, *files)):
             return True

@@ -10,6 +10,7 @@ import pathlib
 import sqlite3
 import sys
 import tempfile
+import threading
 import traceback
 import time
 from decimal import Decimal
@@ -59,6 +60,8 @@ DAILY_GUARD_HOT_READ_BOUND_SECONDS = (
     DAILY_GUARD_HOT_READ_BASE_SECONDS * DAILY_GUARD_HOT_READ_SCHEDULING_FACTOR)
 DAILY_GUARD_BUSY_MESSAGES = ("connection busy", "expiry deferred")
 DAILY_GUARD_REPORTING_ZONES = ("UTC", "Pacific/Honolulu")
+DAILY_GUARD_AUDIT_TICK_SECONDS = 1.0
+DAILY_GUARD_AUDIT_START_DELAY_SECONDS = DAILY_GUARD_AUDIT_TICK_SECONDS / 4
 
 
 @contextlib.contextmanager
@@ -264,6 +267,91 @@ def check_daily_rollup_today_write_does_not_revalidate_closed_days():
         print(f"  post-TODAY-write read={elapsed * 1000:.3f} ms; closed recomputations=0")
 
 
+def check_daily_rollup_publication_uses_admitted_writer():
+    from spendguard.store.money_ledger import ledger_writer_accessors
+    with daily_guard_fixture() as (writer, days):
+        admitted = threading.Event()
+        bypassed = threading.Event()
+        original_write = ledger_writer_accessors.run_wired_ledger_write
+        original_open = config.open_ledger_maintenance_connection
+
+        def daily_guard_observe_writer_admission(callback, target, **kwargs):
+            def daily_guard_record_writer_execution():
+                if callback.__name__ == "apply_daily_memo_on_writer":
+                    assert ledger_writer_accessors.resolve_active_ledger_writer_connection(target) is not None
+                    admitted.set()
+                return callback()
+            return original_write(daily_guard_record_writer_execution, target, **kwargs)
+
+        def daily_guard_detect_direct_publisher(*args, **kwargs):
+            bypassed.set()
+            return original_open(*args, **kwargs)
+
+        with patch.object(ledger_writer_accessors, "run_wired_ledger_write",
+                          side_effect=daily_guard_observe_writer_admission), \
+                patch.object(config, "open_ledger_maintenance_connection",
+                             side_effect=daily_guard_detect_direct_publisher):
+            assert budget.spent_since(None) == daily_guard_expected(writer)[0]
+            assert not bypassed.is_set(), "foreground memo opened its own write connection"
+            assert admitted.is_set(), "memo publication did not complete on the ledger writer"
+
+
+def check_daily_rollup_counter_advances_on_publication():
+    from spendguard.store.money_ledger import read_closed_day_change_counter
+    with daily_guard_fixture() as (writer, _days):
+        initial = read_closed_day_change_counter(writer._conn)
+        budget.spent_since(None)
+        assert read_closed_day_change_counter(writer._conn) > initial
+
+
+def check_daily_rollup_counter_advances_on_projection_repairs():
+    from spendguard.store.money_ledger import read_closed_day_change_counter
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_push_rollup, ledger_receipt_est_rollup
+    with patch.object(ledger_daily_rollup, "schedule_rollup_fingerprint_audit"):
+        with daily_guard_fixture() as (writer, days):
+            daily_guard_verified_cache(writer, days[-1])
+            context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+            boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+            for maintain in (ledger_push_rollup.maintain_push_rollup,
+                             ledger_receipt_est_rollup.maintain_receipt_est_rollup):
+                initial = read_closed_day_change_counter(writer._conn)
+                maintain(context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, 1)
+                assert read_closed_day_change_counter(writer._conn) > initial, maintain.__name__
+
+
+def check_daily_rollup_stale_publication_recomputes_on_writer():
+    from spendguard import ledger_daily_rollup
+    from spendguard.store.money_ledger import ledger_writer_accessors
+    with daily_guard_fixture() as (writer, days):
+        daily_guard_verified_cache(writer, days[-1])
+        path = pathlib.Path(writer.db_path).resolve()
+        watch = config.open_ledger_connection(path.as_uri() + "?mode=ro", uri=True, tune=False,
+                                              timeout=config.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)
+        version = watch.execute("PRAGMA data_version").fetchone()[0]
+        old_rows = ledger_daily_rollup.recompute_rollup_day(writer, days[-1])
+        writer.record_event({"source": DAILY_GUARD_RACE_SOURCE, "day": days[-1],
+                             "realtime_usd": DAILY_GUARD_MUTATION_AMOUNT})
+        original = ledger_writer_accessors.run_wired_ledger_write
+        admitted = []
+
+        def daily_guard_track_publication_admission(callback, target, **kwargs):
+            def daily_guard_check_publication_owner():
+                admitted.append(ledger_writer_accessors.resolve_active_ledger_writer_connection(target) is not None)
+                return callback()
+            return original(daily_guard_check_publication_owner, target, **kwargs)
+
+        with patch.object(ledger_writer_accessors, "run_wired_ledger_write",
+                          side_effect=daily_guard_track_publication_admission):
+            ledger_daily_rollup._apply_spend_daily_memo(
+                writer, old_rows, {days[-1]: None}, None, watch, version)
+        assert len(admitted) >= 2 and all(admitted), admitted
+        assert not writer._conn.execute(f"SELECT day FROM {DAILY_GUARD_DIRTY_TABLE} WHERE day=?", (days[-1],)).fetchall()
+        digest = writer._conn.execute(f"SELECT fingerprint FROM {DAILY_GUARD_FINGERPRINT_TABLE} WHERE day=?",
+                                      (days[-1],)).fetchone()[0]
+        assert digest == ledger_daily_rollup.spend_daily_rollup_digest(
+            ledger_daily_rollup.recompute_rollup_day(writer, days[-1]))
+
+
 def check_daily_rollup_backdated_write_dirties_only_that_day():
     from spendguard import ledger_daily_rollup
     with daily_guard_fixture() as (writer, days):
@@ -344,25 +432,23 @@ def check_daily_rollup_audit_runs_off_hot_path():
         writer._conn.execute(f"UPDATE {DAILY_GUARD_FINGERPRINT_TABLE} SET fingerprint=? WHERE day=?",
                              (ledger_daily_rollup.spend_daily_rollup_digest(corrupted_rows), days[-1]))
         writer._conn.commit()
-        from spendguard.store.configuration import ledger_connection
-        maintenance_open = config.open_ledger_maintenance_connection
-        ceiling_checks = []
+        from spendguard.store.money_ledger import ledger_writer_accessors
+        original_write = ledger_writer_accessors.run_wired_ledger_write
+        owner_checks = []
 
-        def daily_guard_open_at_admission_ceiling(*args, **kwargs):
-            ceiling = ledger_connection._LEDGER_ADMISSION.live_count
-            with patch.object(ledger_connection, "ledger_connection_limit", return_value=ceiling):
-                connection = maintenance_open(*args, **kwargs)
-            ceiling_checks.append(ceiling)
-            return connection
+        def daily_guard_observe_audit_owner(callback, path, **kwargs):
+            def daily_guard_check_owner():
+                owner_checks.append(ledger_writer_accessors.resolve_active_ledger_writer_connection(path) is not None)
+                return callback()
+            return original_write(daily_guard_check_owner, path, **kwargs)
 
-        with patch.object(config, "open_ledger_maintenance_connection",
-                          side_effect=daily_guard_open_at_admission_ceiling), \
+        with patch.object(ledger_writer_accessors, "run_wired_ledger_write", side_effect=daily_guard_observe_audit_owner), \
                 patch.object(ledger_daily_rollup, "recompute_rollup_day",
                           side_effect=daily_guard_observe_audit_snapshot) as recompute, \
                 patch.object(ledger_daily_rollup._DAILY_ROLLUP_LOG, "warning") as warning_log, \
                 patch.object(ledger_daily_rollup._DAILY_ROLLUP_LOG, "info") as info_log:
             ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
-            assert ceiling_checks, "repair did not open raw maintenance at admission ceiling"
+            assert owner_checks and all(owner_checks), "audit state did not use the ledger writer"
             assert observed_snapshots and all(observed_snapshots), observed_snapshots
             assert days[-1] in [call.args[1] for call in recompute.call_args_list]
             assert warning_log.called or info_log.called, "audit mismatch was not logged"
@@ -393,6 +479,27 @@ def check_daily_rollup_audit_refusal_keeps_discovered_drift_dirty():
         marked = {row[0] for row in writer._conn.execute(f"SELECT day FROM {DAILY_GUARD_DIRTY_TABLE}")}
         assert days[-1] in marked, marked
         assert budget.spent_all_time() == daily_guard_expected(writer)[0]
+
+
+def check_daily_rollup_audit_refuses_cache_when_dirty_marker_fails():
+    from spendguard import ledger_daily_rollup
+    with daily_guard_fixture() as (writer, days):
+        daily_guard_verified_cache(writer, days[-1])
+        nano = ledger.SPEND_EVENT_NANO_COLUMNS["realtime_usd"]
+        writer._conn.execute(f"UPDATE {DAILY_GUARD_ROLLUP_TABLE} SET {nano}='0' WHERE day=?", (days[-1],))
+        writer._conn.commit()
+        key = str(pathlib.Path(writer.db_path).resolve())
+        with patch.object(ledger_daily_rollup._DAILY_ROLLUP_LOG, "warning", side_effect=RuntimeError("marker refused")):
+            refused = False
+            try:
+                ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+            except RuntimeError:
+                refused = True
+        assert refused, "audit should propagate marker failure"
+        assert key in ledger_daily_rollup._ROLLUP_AUDIT_UNTRUSTED
+        assert budget.spent_all_time() == daily_guard_expected(writer)[0]
+        ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+        assert key not in ledger_daily_rollup._ROLLUP_AUDIT_UNTRUSTED
 
 
 def check_daily_rollup_fallback_on_missing_or_corrupt_rollup():
@@ -496,25 +603,16 @@ def check_daily_rollup_snapshot_semantics_preserved():
         baseline = daily_guard_expected(writer)[0]
         interleaved_commits = []
 
-        original_opener = config.open_ledger_maintenance_connection
+        from spendguard import ledger_daily_rollup
+        original_publish = ledger_daily_rollup._apply_spend_daily_memo
+        def daily_guard_publish_then_backdated_writer(*args, **kwargs):
+            original_publish(*args, **kwargs)
+            interleaved_commits.append(writer.record_event({
+                "source": DAILY_GUARD_SOURCE, "day": days[-1],
+                "realtime_usd": DAILY_GUARD_MUTATION_AMOUNT}))
 
-        def daily_guard_open_publish_race(*args, **kwargs):
-            connection = original_opener(*args, **kwargs)
-            proxy = Mock(wraps=connection)
-
-            def daily_guard_commit_then_backdated_writer():
-                connection.commit()
-                if not interleaved_commits:
-                    interleaved_commits.append(writer.record_event({
-                        "source": DAILY_GUARD_SOURCE, "day": days[-1],
-                        "realtime_usd": DAILY_GUARD_MUTATION_AMOUNT}))
-
-            proxy.commit.side_effect = daily_guard_commit_then_backdated_writer
-            return proxy
-
-        with patch.object(config, "open_ledger_maintenance_connection", daily_guard_open_publish_race):
-            # Force the first cold read to publish; interleave after its actual
-            # COMMIT but before the publication helper can stamp verification.
+        with patch.object(ledger_daily_rollup, "_apply_spend_daily_memo",
+                          side_effect=daily_guard_publish_then_backdated_writer):
             assert budget.spent_since(None) == baseline
         assert interleaved_commits, "publication COMMIT interleave did not execute"
         after_publish = daily_guard_expected(writer)[0]
@@ -564,6 +662,151 @@ DAILY_GRID_OTHER_INTENT = "grid:other"
 DAILY_GRID_UNRELATED_INTENT = "unrelated:intent"
 DAILY_GRID_NANOS_PER_DOLLAR = 1000000000
 DAILY_GRID_WINDOW_SECONDS = 86400
+DAILY_PUSH_CLOSED_DAYS = 64
+DAILY_PUSH_ROWS_PER_DAY = 2
+
+
+def check_daily_rollup_push_open_only_before_initialization():
+    """An uninitialized projection serves only after proving no closed day exists."""
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_push_rollup
+
+    with daily_guard_fixture(DAILY_GUARD_ROWS) as (writer, days):
+        writer._conn.execute("UPDATE spend_events SET day=?", (days[0],))
+        writer._conn.commit()
+        expected = writer.sum_by(
+            list(ledger_push_rollup.PUSH_ROLLUP_DIMENSIONS), cols=ledger.BILLED_USD_COLS,
+            filt=writer._NOT_UNPRICED + " AND COALESCE(billed, 1) = 1",
+            int_cols=list(ledger_push_rollup.PUSH_ROLLUP_TOKENS))
+        with patch.object(ledger_daily_rollup, "request_push_rollup_maintenance") as requested:
+            assert writer.push_rollup_groups(ledger.BILLED_USD_COLS) == expected
+            requested.assert_called_once_with(writer.db_path)
+            writer._conn.execute("UPDATE spend_events SET day=? WHERE id=(SELECT id FROM spend_events LIMIT 1)", (days[-1],))
+            writer._conn.commit()
+            try:
+                writer.push_rollup_groups(ledger.BILLED_USD_COLS)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("closed events require the initialized projection")
+
+
+def check_daily_rollup_push_uses_bounded_heap_and_matches_full_grouping():
+    """The push keeps exact grouped values without scanning the closed heap."""
+    from spendguard.egress import saas
+    from spendguard.store.spend_search import ledger_read, ledger_read_accessors
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_push_rollup
+
+    with daily_guard_fixture(DAILY_PUSH_CLOSED_DAYS * DAILY_PUSH_ROWS_PER_DAY) as (writer, days):
+        today = datetime.date.fromisoformat(days[0])
+        for index, (event_id,) in enumerate(writer._conn.execute("SELECT id FROM spend_events")):
+            day = (today - datetime.timedelta(days=index % (DAILY_PUSH_CLOSED_DAYS + 1))).isoformat()
+            writer._conn.execute("UPDATE spend_events SET day=? WHERE id=?", (day, event_id))
+        writer._conn.commit()
+        grouped = writer.sum_by(
+            ["day", "provider", "model", "cost_type", "is_meta", "project_primary"],
+            cols=ledger.BILLED_USD_COLS,
+            filt=writer._NOT_UNPRICED + " AND COALESCE(billed, 1) = 1",
+            int_cols=["in_tok", "out_tok", "cache_read_tok"])
+        expected = [dict(day=day, provider=provider or "?", model=model or "?",
+                         kind="meta" if is_meta else (cost_type or "workload"),
+                         project=project or "", cost=float(values["usd"]), calls=values["n"],
+                         in_tok=values["in_tok"], out_tok=values["out_tok"],
+                         cache_read_tok=values["cache_read_tok"])
+                    for (day, provider, model, cost_type, is_meta, project), values in grouped.items()]
+        daily_guard_verified_cache(writer, None)
+        context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+        boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+        while not ledger_push_rollup.maintain_push_rollup(
+                context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS,
+                ledger_daily_rollup.ROLLUP_AUDIT_DAYS_PER_TICK):
+            pass
+        statements = []
+        original_reader = ledger_read_accessors.resolve__ledger_read_connection
+        original_direct_reader = ledger_read._ledger_read_connection
+
+        @contextlib.contextmanager
+        def daily_push_trace_reader(*args, **kwargs):
+            with original_reader(*args, **kwargs) as connection:
+                connection.set_trace_callback(statements.append)
+                try:
+                    yield connection
+                finally:
+                    connection.set_trace_callback(None)
+
+        @contextlib.contextmanager
+        def daily_push_trace_direct_reader(*args, **kwargs):
+            with original_direct_reader(*args, **kwargs) as connection:
+                connection.set_trace_callback(statements.append)
+                try:
+                    yield connection
+                finally:
+                    connection.set_trace_callback(None)
+
+        with patch.object(ledger_read_accessors, "resolve__ledger_read_connection", daily_push_trace_reader), \
+                patch.object(ledger_read, "_ledger_read_connection", daily_push_trace_direct_reader), \
+                patch.object(saas, "contributor"), patch.object(saas, "saas_connection"), \
+                patch.object(saas, "_project_filter"), \
+                patch.object(saas, "build_rollup_rows", side_effect=lambda raw, _ref, _flt: raw):
+            actual = saas._rollup_rows()
+        assert sorted(actual, key=repr) == sorted(expected, key=repr)
+        heap_reads = [statement.lower() for statement in statements
+                      if "from spend_events" in statement.lower()]
+        assert heap_reads, "query spy did not observe the live-day heap read"
+        assert all("day" in statement.partition(" where ")[2].partition(" group by ")[0]
+                   for statement in heap_reads), heap_reads
+        corrupt_day = writer._conn.execute("SELECT MIN(day) FROM spend_events WHERE day<?", (boundary,)).fetchone()[0]
+        audit_day, mismatch = ledger_daily_rollup._next_rollup_audit_day(
+            context, writer.db_path, None, boundary, DAILY_GUARD_HOT_READ_BOUND_SECONDS)
+        assert audit_day == corrupt_day and not mismatch
+        writer._conn.execute(f"UPDATE {ledger_push_rollup.PUSH_ROLLUP_TABLE} SET n=n+1 WHERE day=?", (corrupt_day,))
+        writer._conn.commit()
+        audit_day, mismatch = ledger_daily_rollup._next_rollup_audit_day(
+            context, writer.db_path, None, boundary, DAILY_GUARD_HOT_READ_BOUND_SECONDS)
+        assert audit_day == corrupt_day and mismatch
+        ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+        assert writer._conn.execute(
+            f"SELECT 1 FROM {ledger_push_rollup.PUSH_ROLLUP_DIRTY_TABLE} WHERE day=?", (corrupt_day,)).fetchone()
+        with patch.object(ledger_daily_rollup, "request_push_rollup_maintenance"):
+            try:
+                writer.push_rollup_groups(ledger.BILLED_USD_COLS)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("corrupt push projection must fail closed after audit")
+        while not ledger_push_rollup.maintain_push_rollup(
+                context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS,
+                ledger_daily_rollup.ROLLUP_AUDIT_DAYS_PER_TICK):
+            pass
+        assert writer.push_rollup_groups(ledger.BILLED_USD_COLS) == grouped
+        event_id = writer._conn.execute("SELECT id FROM spend_events WHERE day=? LIMIT 1", (days[-1],)).fetchone()[0]
+        for mutation in ("UPDATE spend_events SET in_tok=NULL WHERE id=?", "DELETE FROM spend_events WHERE id=?"):
+            writer._conn.execute(mutation, (event_id,))
+            writer._conn.commit()
+            with patch.object(ledger_daily_rollup, "request_push_rollup_maintenance"):
+                try:
+                    writer.push_rollup_groups(ledger.BILLED_USD_COLS)
+                except RuntimeError:
+                    pass
+                else:
+                    raise AssertionError("dirty push projection must fail closed")
+            while not ledger_push_rollup.maintain_push_rollup(
+                    context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS,
+                    ledger_daily_rollup.ROLLUP_AUDIT_DAYS_PER_TICK):
+                pass
+            assert writer.push_rollup_groups(ledger.BILLED_USD_COLS) == writer.sum_by(
+                list(ledger_push_rollup.PUSH_ROLLUP_DIMENSIONS), cols=ledger.BILLED_USD_COLS,
+                filt=writer._NOT_UNPRICED + " AND COALESCE(billed, 1) = 1",
+                int_cols=list(ledger_push_rollup.PUSH_ROLLUP_TOKENS))
+        next_boundary = (datetime.date.fromisoformat(boundary) + datetime.timedelta(days=1)).isoformat()
+        while not ledger_push_rollup.maintain_push_rollup(
+                context, next_boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS,
+                ledger_daily_rollup.ROLLUP_AUDIT_DAYS_PER_TICK):
+            pass
+        with patch.object(ledger_daily_rollup, "reporting_rollup_open_day", return_value=next_boundary):
+            assert writer.push_rollup_groups(ledger.BILLED_USD_COLS) == writer.sum_by(
+                list(ledger_push_rollup.PUSH_ROLLUP_DIMENSIONS), cols=ledger.BILLED_USD_COLS,
+                filt=writer._NOT_UNPRICED + " AND COALESCE(billed, 1) = 1",
+                int_cols=list(ledger_push_rollup.PUSH_ROLLUP_TOKENS))
 
 
 def daily_grid_raw_total(connection, since=None, where=None):
@@ -666,6 +909,18 @@ def check_daily_rollup_request_differential_grid():
             if scenario == "uncommitted":
                 writer._conn.execute("BEGIN IMMEDIATE")
                 writer._conn.execute("UPDATE spend_events SET realtime_usd_nano=realtime_usd_nano+1 WHERE id=?", (identifier,))
+            if scenario == "uncommitted":
+                from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
+                try:
+                    budget.spent_since(None)
+                except LedgerQueryDeadline:
+                    pass  # Publication waits for the writer within its deadline.
+                else:
+                    raise AssertionError("publication bypassed the held SQLite writer")
+                finally:
+                    writer._conn.rollback()
+                assert budget.spent_since(None) == daily_guard_expected(writer)[0]
+                continue
             since = days[-2] if scenario == "rolling_window" else None
             scoped = scenario in ("phase", "intent_exact", "intent_prefix")
             if scoped:
@@ -723,14 +978,496 @@ def check_daily_rollup_request_differential_grid():
                             actual = calls.intent_spend(DAILY_GRID_INTENT, DAILY_GRID_WINDOW_SECONDS)
                 else:
                     actual = budget.spent_since(since)
-            if scenario == "uncommitted":
-                writer._conn.rollback()
             work["recomputed_day_input_rows"] = sum(
                 writer._conn.execute("SELECT COUNT(*) FROM spend_events WHERE day=?", (day,)).fetchone()[0]
                 for day in recomputed_days)
             print(f"  grid {scenario}: expected={expected}, actual={actual}, work={work}")
             assert actual == expected, (scenario, actual, expected)
     print(f"  differential grid rows={len(scenarios)}")
+
+def check_daily_rollup_audit_cursor_resumes_after_interruption():
+    from spendguard import ledger_daily_rollup
+    with daily_guard_fixture() as (writer, days):
+        daily_guard_verified_cache(writer, days[-1])
+        expected = sorted(days[1:])
+        observed = []
+        original = ledger_daily_rollup.recompute_rollup_day
+
+        def daily_guard_record_audit_day(candidate, day):
+            observed.append(day)
+            return original(candidate, day)
+
+        def daily_guard_interrupt_audit_day(candidate, day):
+            observed.append(day)
+            raise sqlite3.OperationalError("interrupted")
+
+        with patch.object(ledger_daily_rollup, "ROLLUP_AUDIT_DAYS_PER_TICK", 1, create=True), \
+                patch.object(ledger_daily_rollup, "recompute_rollup_day", side_effect=daily_guard_record_audit_day):
+            ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+            assert observed == expected[:1], observed
+            cursor = writer._conn.execute(
+                f"SELECT day,status FROM {ledger_daily_rollup.ROLLUP_AUDIT_CURSOR_TABLE}").fetchone()
+            assert tuple(cursor) == (expected[0], "deferred")
+        # A new process has no in-memory cadence or pending state.
+        audit_key = str(pathlib.Path(writer.db_path).resolve())
+        ledger_daily_rollup._ROLLUP_AUDIT_PENDING.discard(audit_key)
+        ledger_daily_rollup._ROLLUP_AUDIT_ATTEMPTS.pop(audit_key, None)
+        with patch.object(ledger_daily_rollup.threading, "Thread") as worker:
+            ledger_daily_rollup.schedule_rollup_fingerprint_audit(writer.db_path)
+            worker.assert_not_called()
+            assert audit_key in ledger_daily_rollup._ROLLUP_AUDIT_PENDING
+        with patch.object(ledger_daily_rollup, "recompute_rollup_day", side_effect=daily_guard_interrupt_audit_day):
+            try:
+                ledger_daily_rollup.rollup_fingerprint_audit(writer)
+            except RuntimeError as failure:
+                assert isinstance(failure.__cause__, sqlite3.OperationalError)
+            else:
+                raise AssertionError("interrupted audit did not propagate")
+        assert tuple(writer._conn.execute(
+            f"SELECT day,status FROM {ledger_daily_rollup.ROLLUP_AUDIT_CURSOR_TABLE}").fetchone()) == (expected[0], "deferred")
+        with patch.object(ledger_daily_rollup, "ROLLUP_AUDIT_DAYS_PER_TICK", 1, create=True), \
+                patch.object(ledger_daily_rollup, "recompute_rollup_day", side_effect=daily_guard_record_audit_day):
+            for _ in expected:
+                ledger_daily_rollup.rollup_fingerprint_audit(writer)
+        assert observed == [expected[0], expected[1], *expected[1:]], observed
+        assert tuple(writer._conn.execute(
+            f"SELECT day,status FROM {ledger_daily_rollup.ROLLUP_AUDIT_CURSOR_TABLE}").fetchone()) == (None, "complete")
+
+
+def check_daily_rollup_audit_elapsed_budget_and_snapshot_lifetimes():
+    """Each elapsed tick advances one day using a separately closed snapshot."""
+    from spendguard.store.money_ledger import ledger_daily_rollup
+
+    with daily_guard_fixture() as (writer, days):
+        daily_guard_verified_cache(writer, days[-1])
+        key = str(pathlib.Path(writer.db_path).resolve())
+        context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[key]
+        original_snapshot = context._daily_rollup_snapshot_connection
+        original_state_write = ledger_daily_rollup._run_rollup_audit_state_write
+        clock = [time.monotonic()]
+        snapshots = []
+        active = []
+
+        def daily_guard_delayed_audit_start(path, callback, deadline_at):
+            result = original_state_write(path, callback, deadline_at)
+            if callback is ledger_daily_rollup._start_rollup_audit_state:
+                clock[0] += DAILY_GUARD_AUDIT_START_DELAY_SECONDS
+            return result
+
+        @contextlib.contextmanager
+        def daily_guard_timed_snapshot(path, time_budget):
+            assert not active, "audit snapshots overlap"
+            with original_snapshot(path, time_budget=time_budget) as connection:
+                active.append(connection)
+                snapshots.append(time_budget)
+                try:
+                    yield connection
+                finally:
+                    active.pop()
+                    clock[0] += DAILY_GUARD_AUDIT_TICK_SECONDS
+
+        with patch.object(context, "_daily_rollup_snapshot_connection", daily_guard_timed_snapshot), \
+                patch.object(ledger_daily_rollup, "time", Mock(monotonic=lambda: clock[0])), \
+                patch.object(ledger_daily_rollup, "_run_rollup_audit_state_write", daily_guard_delayed_audit_start), \
+                patch.object(ledger_daily_rollup, "ROLLUP_AUDIT_TICK_SECONDS", DAILY_GUARD_AUDIT_TICK_SECONDS):
+            for day in sorted(days[1:]):
+                before = len(snapshots)
+                ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+                assert len(snapshots) == before + 1
+                assert not active
+                assert tuple(writer._conn.execute(
+                    f"SELECT day,status FROM {ledger_daily_rollup.ROLLUP_AUDIT_CURSOR_TABLE}").fetchone()) == (day, "deferred")
+            ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+            assert tuple(writer._conn.execute(
+                f"SELECT day,status FROM {ledger_daily_rollup.ROLLUP_AUDIT_CURSOR_TABLE}").fetchone()) == (None, "complete")
+        assert len(snapshots) == len(days)
+        assert all(budget == DAILY_GUARD_AUDIT_TICK_SECONDS - DAILY_GUARD_AUDIT_START_DELAY_SECONDS
+                   for budget in snapshots), (snapshots, clock[0])
+
+
+RECEIPT_ROLLUP_TEST_DAYS = 20
+RECEIPT_ROLLUP_TEST_ROWS = 120
+RECEIPT_ROLLUP_TICK_DAYS = 1
+
+
+def check_daily_rollup_receipt_est_parity_and_resumption():
+    """Closed-day projection and bounded live reads match every full-scan cell."""
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_receipt_est_rollup
+
+    with daily_guard_fixture(RECEIPT_ROLLUP_TEST_ROWS) as (writer, days):
+        today = datetime.date.fromisoformat(days[0])
+        for index, (event_id,) in enumerate(writer._conn.execute("SELECT id FROM spend_events")):
+            day = (today - datetime.timedelta(days=index % (RECEIPT_ROLLUP_TEST_DAYS + 1))).isoformat()
+            writer._conn.execute(
+                "UPDATE spend_events SET day=?,source=?,org=?,team=?,project_primary=?,"
+                "est_chat_usd=?,est_chat_usd_nano=?,billed=?,is_meta=?,reconciled=?,status=? WHERE id=?",
+                (day, f"source-{index % 3}", f"org-{index % 2}", f"team-{index % 4}",
+                 f"project-{index % 5}", "0.125", 125000000, int(index % 11 == 0),
+                 int(index % 13 == 0), int(index % 17 == 0),
+                 "void" if index % 19 == 0 else "posted", event_id))
+        writer._conn.commit()
+        daily_guard_verified_cache(writer, None)
+        context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+        boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+        start = (today - datetime.timedelta(days=RECEIPT_ROLLUP_TEST_DAYS)).isoformat()
+        end = (today + datetime.timedelta(days=1)).isoformat()
+        expected = writer._conn.execute(
+            "SELECT source,day,org,team,project_primary,"
+            f"SUM(COALESCE(est_chat_usd_nano,0))/{ledger.NANO_USD_PER_USD}.0 FROM spend_events "
+            "WHERE day>=? AND day<=? AND est_chat_usd IS NOT NULL AND billed=0 AND "
+            f"{writer._LIVE_FILTER} GROUP BY source,day,org,team,project_primary", (start, end)).fetchall()
+        completed = ledger_receipt_est_rollup.maintain_receipt_est_rollup(
+            context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, RECEIPT_ROLLUP_TICK_DAYS)
+        assert not completed
+        first_cursor = tuple(writer._conn.execute(
+            f"SELECT cursor,frontier FROM {ledger_receipt_est_rollup.RECEIPT_EST_STATE_TABLE}").fetchone())
+        assert first_cursor[0] is not None
+        assert not ledger_receipt_est_rollup.maintain_receipt_est_rollup(
+            context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, RECEIPT_ROLLUP_TICK_DAYS)
+        writer._conn.execute("UPDATE spend_events SET est_chat_usd=est_chat_usd WHERE day=?", (first_cursor[0],))
+        writer._conn.commit()
+        expected_full_basis = writer.sum_by("cost_basis", since=start, until=end,
+                                            where={"is_meta": 0, "reconciled": 0}, filt=writer._NOT_UNPRICED)
+        expected_full_basis = {(key or ""): {"cost": float(value["usd"]), "n": value["n"]}
+                               for key, value in expected_full_basis.items()}
+        partial_statements = []
+        writer._conn.set_trace_callback(partial_statements.append)
+        try:
+            partial_est = ledger_receipt_est_rollup.read_receipt_est_rollup(writer, start, end, boundary, lambda _: None)
+            partial_basis = ledger_receipt_est_rollup.read_receipt_est_rollup(
+                writer, start, end, boundary, lambda _: None, basis=True)
+        finally:
+            writer._conn.set_trace_callback(None)
+        assert sorted(partial_est, key=repr) == sorted(map(tuple, expected), key=repr)
+        assert partial_basis == expected_full_basis
+        assert any(f"FROM {ledger_receipt_est_rollup.RECEIPT_EST_ROLLUP_TABLE}" in statement
+                   for statement in partial_statements)
+        assert all("day=" in statement.lower().partition(" where ")[2] or
+                   "day>=" in statement.lower().partition(" where ")[2]
+                   for statement in partial_statements if "from spend_events" in statement.lower())
+        ticks = 2
+        while not ledger_receipt_est_rollup.maintain_receipt_est_rollup(
+                context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, RECEIPT_ROLLUP_TICK_DAYS):
+            ticks += 1
+        assert ticks >= RECEIPT_ROLLUP_TEST_DAYS
+        closed_end = (datetime.date.fromisoformat(boundary) - datetime.timedelta(days=1)).isoformat()
+        expected_basis = writer.sum_by("cost_basis", since=start, until=closed_end,
+                                       where={"is_meta": 0, "reconciled": 0}, filt=writer._NOT_UNPRICED)
+        money_columns = writer._daily_rollup_money_columns
+        measures = ",".join(f"dec_sum(basis_{money_columns[column]})"
+                            for column in ledger_receipt_est_rollup.RECEIPT_EST_MONEY)
+        basis_rows = writer._conn.execute(
+            f"SELECT cost_basis,{measures},SUM(basis_count) "
+            f"FROM {ledger_receipt_est_rollup.RECEIPT_EST_ROLLUP_TABLE} "
+            "WHERE day>=? AND day<=? AND basis_count>0 GROUP BY cost_basis", (start, closed_end)).fetchall()
+        actual_basis = {row[0]: (sum((writer._daily_rollup_nano_to_decimal(int(value or 0))
+                                       for value in row[1:-1]), Decimal(0)), row[-1]) for row in basis_rows}
+        assert actual_basis == {key: (Decimal(value["usd"]), value["n"])
+                                for key, value in expected_basis.items()}
+        statements = []
+        writer._conn.set_trace_callback(statements.append)
+        try:
+            actual = ledger_receipt_est_rollup.read_receipt_est_rollup(writer, start, end, boundary, lambda _: None)
+            assert ledger_receipt_est_rollup.read_receipt_est_rollup(
+                writer, start, end, boundary, lambda _: None, basis=True) == expected_full_basis
+        finally:
+            writer._conn.set_trace_callback(None)
+        assert sorted(map(tuple, actual), key=repr) == sorted(map(tuple, expected), key=repr)
+        heap_reads = [statement.lower() for statement in statements if "from spend_events" in statement.lower()]
+        assert heap_reads
+        assert all("day" in statement.partition(" where ")[2] for statement in heap_reads), heap_reads
+        corrupt_day = writer._conn.execute("SELECT MIN(day) FROM spend_events WHERE day<?", (boundary,)).fetchone()[0]
+        writer._conn.execute(f"UPDATE {ledger_receipt_est_rollup.RECEIPT_EST_ROLLUP_TABLE} "
+                             "SET est_nano=est_nano+1 WHERE day=?", (corrupt_day,))
+        writer._conn.commit()
+        audit_day, mismatch = ledger_daily_rollup._next_rollup_audit_day(
+            context, writer.db_path, None, boundary, DAILY_GUARD_HOT_READ_BOUND_SECONDS)
+        assert audit_day == corrupt_day and mismatch
+        ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+        assert writer._conn.execute(f"SELECT 1 FROM {ledger_receipt_est_rollup.RECEIPT_EST_DIRTY_TABLE} WHERE day=?",
+                                    (corrupt_day,)).fetchone()
+        while not ledger_receipt_est_rollup.maintain_receipt_est_rollup(
+                context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, RECEIPT_ROLLUP_TICK_DAYS):
+            pass
+        assert sorted(ledger_receipt_est_rollup.read_receipt_est_rollup(
+            writer, start, end, boundary, lambda _: None), key=repr) == sorted(map(tuple, expected), key=repr)
+
+
+def check_daily_rollup_audit_skips_unbuilt_projections():
+    """Unbuilt caches are not corruption, but covered receipt days are audited."""
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_receipt_est_rollup
+
+    with daily_guard_fixture(RECEIPT_ROLLUP_TEST_ROWS) as (writer, _):
+        daily_guard_verified_cache(writer, None)
+        context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+        boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+        ledger_receipt_est_rollup._initialize_receipt_est_rollup(writer._conn, writer._daily_rollup_money_columns)
+        writer._conn.execute(f"UPDATE {ledger_daily_rollup.ROLLUP_STATE_TABLE} SET open_day=NULL")
+        writer._conn.commit()
+        audit = lambda: ledger_daily_rollup._next_rollup_audit_day(
+            context, writer.db_path, None, boundary, DAILY_GUARD_HOT_READ_BOUND_SECONDS)
+        day, mismatch = audit()
+        assert day and not mismatch
+        assert not ledger_receipt_est_rollup.maintain_receipt_est_rollup(
+            context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, 1)
+        writer._conn.execute(f"UPDATE {ledger_receipt_est_rollup.RECEIPT_ACTIVITY_ROLLUP_TABLE} "
+                             "SET call_count=call_count+1 WHERE day=?", (day,))
+        writer._conn.commit()
+        assert audit() == (day, True)
+
+
+def check_daily_rollup_projection_progress_with_repeated_dirty_days():
+    """A busy dirty stream cannot prevent the shared projection sweep advancing."""
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_receipt_est_rollup
+
+    with daily_guard_fixture(RECEIPT_ROLLUP_TEST_ROWS) as (writer, _):
+        daily_guard_verified_cache(writer, None)
+        context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+        boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+        maintain = lambda: ledger_receipt_est_rollup.maintain_receipt_est_rollup(
+            context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, 1)
+        assert not maintain()
+        state_table = ledger_receipt_est_rollup.RECEIPT_EST_STATE_TABLE
+        dirty_table = ledger_receipt_est_rollup.RECEIPT_EST_DIRTY_TABLE
+        first = writer._conn.execute(f"SELECT cursor FROM {state_table}").fetchone()[0]
+        writer._conn.execute(f"INSERT OR IGNORE INTO {dirty_table} VALUES (?)", (first,))
+        writer._conn.commit()
+        assert not maintain()
+        assert writer._conn.execute(f"SELECT 1 FROM {dirty_table} WHERE day=?", (first,)).fetchone() is None
+        writer._conn.execute(f"INSERT OR IGNORE INTO {dirty_table} VALUES (?)", (first,))
+        writer._conn.commit()
+        assert not maintain()
+        assert writer._conn.execute(f"SELECT cursor FROM {state_table}").fetchone()[0] > first
+
+
+def check_daily_rollup_receipt_activity_migration_and_null_days():
+    """Old state, partial backfill, null days, and repaired projections retain the old cells."""
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_receipt_est_rollup
+
+    with daily_guard_fixture(RECEIPT_ROLLUP_TEST_ROWS) as (writer, days):
+        writer._conn.execute("UPDATE spend_events SET day=NULL,intent=?,project_primary=? WHERE id=?",
+                             ("null-day-intent", "null-day-project", "0"))
+        writer._conn.execute("UPDATE spend_events SET day='' WHERE id=?", ("1",))
+        writer._conn.execute("UPDATE spend_events SET intent=?,project_primary=? WHERE id!=?",
+                             ("normal-intent", "normal-project", "0"))
+        writer._conn.commit()
+        daily_guard_verified_cache(writer, None)
+        context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+        boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+        expected_projects = sorted(row[0] for row in writer._conn.execute(
+            "SELECT DISTINCT project_primary FROM spend_events WHERE is_meta=0 AND reconciled=0") if row[0])
+        expected_intents = {}
+        for day, intent, batch, realtime, count in writer._conn.execute(
+                "SELECT day,intent,SUM(batch_usd_nano),SUM(realtime_usd_nano),COUNT(*) "
+                f"FROM spend_events WHERE {writer._COUNTABLE} GROUP BY day,intent"):
+            expected_intents.setdefault(day, {})[intent or "(unlabelled)"] = {
+                "cost": float(Decimal((batch or 0) + (realtime or 0)) / ledger.NANO_USD_PER_USD), "calls": count}
+        expected = (expected_projects, expected_intents)
+        maintain = lambda: ledger_receipt_est_rollup.maintain_receipt_est_rollup(
+            context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, RECEIPT_ROLLUP_TICK_DAYS)
+        while not maintain():
+            pass
+        writer._conn.execute(f"DROP TABLE {ledger_receipt_est_rollup.RECEIPT_ACTIVITY_ROLLUP_TABLE}")
+        writer._conn.commit()
+        read = lambda: ledger_receipt_est_rollup.read_receipt_activity_rollup(writer, boundary, lambda _: None)
+        assert read() == expected
+        while not maintain():
+            assert read() == expected
+        assert read() == expected
+        writer._conn.execute("UPDATE spend_events SET day=day WHERE day='' ")
+        writer._conn.commit()
+        while not maintain():
+            pass
+        assert read() == expected
+        day = days[-1]
+        writer._conn.execute(f"UPDATE {ledger_receipt_est_rollup.RECEIPT_ACTIVITY_ROLLUP_TABLE} "
+                             "SET call_count=call_count+1 WHERE day=?", (day,))
+        writer._conn.commit()
+        assert ledger_receipt_est_rollup.receipt_est_rollup_day_mismatch(
+            writer._conn, day, writer._daily_rollup_money_columns, writer._COUNTABLE)
+        ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+        while not maintain():
+            pass
+        assert read() == expected
+
+
+def check_daily_rollup_publication_precedes_projection_maintenance():
+    """Hold the audit scheduler so only ordered publication can precede maintenance."""
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_receipt_est_rollup
+    with patch.object(ledger_daily_rollup, "schedule_rollup_fingerprint_audit"):
+        with daily_guard_fixture() as (writer, days):
+            assert budget.spent_all_time() == daily_guard_expected(writer)[0]
+            assert writer._conn.execute(
+                f"SELECT 1 FROM {DAILY_GUARD_FINGERPRINT_TABLE} WHERE day=?", (days[-1],)).fetchone()
+            context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+            boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+            ledger_receipt_est_rollup.maintain_receipt_est_rollup(
+                context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, 1)
+
+
+def check_daily_rollup_publication_precedes_dirty_day_probe():
+    """A later mutation must dirty the frontier established by the completed read."""
+    from spendguard.store.money_ledger import ledger_daily_rollup
+    with patch.object(ledger_daily_rollup, "schedule_rollup_fingerprint_audit"):
+        with daily_guard_fixture() as (writer, days):
+            assert budget.spent_all_time() == daily_guard_expected(writer)[0]
+            writer.record_event({"source": DAILY_GUARD_RACE_SOURCE, "day": days[-1],
+                                 "realtime_usd": DAILY_GUARD_MUTATION_AMOUNT})
+            assert writer._conn.execute(
+                f"SELECT 1 FROM {DAILY_GUARD_DIRTY_TABLE} WHERE day=?", (days[-1],)).fetchone()
+
+
+def check_daily_rollup_project_backfill_and_correction():
+    """Each project/day is exact after resumable, invalidation-aware maintenance."""
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_project_spend_rollup
+    with daily_guard_fixture(RECEIPT_ROLLUP_TEST_ROWS) as (writer, days):
+        writer._conn.execute("UPDATE spend_events SET project_primary='project-' || (CAST(id AS INTEGER) % 3)")
+        writer._conn.commit()
+        daily_guard_verified_cache(writer, None)
+        context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+        boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+        maintain = lambda: ledger_project_spend_rollup.maintain_project_spend_rollup(
+            context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, 1)
+        assert not maintain()
+        cursor = writer._conn.execute(
+            f"SELECT cursor FROM {ledger_project_spend_rollup.PROJECT_SPEND_STATE_TABLE}").fetchone()[0]
+        assert cursor is not None
+        ticks = 1
+        while not maintain():
+            ticks += 1
+        assert ticks >= DAILY_GUARD_CLOSED_DAYS
+        money = writer._daily_rollup_money_columns['realtime_usd']
+        for day in days[1:]:
+            for project in ('project-0', 'project-1', 'project-2'):
+                expected = writer._conn.execute(
+                    f"SELECT dec_sum({writer._daily_rollup_nano_expression('realtime_usd')}) "
+                    "FROM spend_events WHERE day=? AND project_primary=?", (day, project)).fetchone()[0]
+                actual = writer._conn.execute(
+                    f"SELECT dec_sum({money}) FROM {ledger_project_spend_rollup.PROJECT_SPEND_ROLLUP_TABLE} "
+                    "WHERE day=? AND project_primary=?", (day, project)).fetchone()[0]
+                assert int(actual or 0) == int(expected or 0)
+        before = ledger_daily_rollup.read_closed_day_change_counter(writer._conn)
+        writer._conn.execute("UPDATE spend_events SET realtime_usd_nano=7 WHERE day=?", (days[-1],))
+        writer._conn.commit()
+        while not maintain():
+            pass
+        assert ledger_daily_rollup.read_closed_day_change_counter(writer._conn) > before
+        actual = writer._conn.execute(
+            f"SELECT dec_sum({money}) FROM {ledger_project_spend_rollup.PROJECT_SPEND_ROLLUP_TABLE} WHERE day=?",
+            (days[-1],)).fetchone()[0]
+        expected = writer._conn.execute("SELECT dec_sum(realtime_usd_nano) FROM spend_events WHERE day=?",
+                                        (days[-1],)).fetchone()[0]
+        assert int(actual or 0) == int(expected or 0)
+        writer._conn.execute(f"DROP TABLE {ledger_project_spend_rollup.PROJECT_SPEND_ROLLUP_TABLE}")
+        writer._conn.commit()
+        try:
+            ledger_project_spend_rollup.require_project_spend_coverage(writer._conn, boundary, since=days[-1])
+        except ledger_project_spend_rollup.ReceiptRollupNotReady as error:
+            assert days[-1] in str(error)
+        else:
+            raise AssertionError("pruned project rollup did not defer")
+        assert not maintain()
+        while not maintain():
+            pass
+        actual = writer._conn.execute(
+            f"SELECT dec_sum({money}) FROM {ledger_project_spend_rollup.PROJECT_SPEND_ROLLUP_TABLE} WHERE day=?",
+            (days[-1],)).fetchone()[0]
+        assert int(actual or 0) == int(expected or 0)
+
+
+def check_daily_rollup_project_receipt_reads_closed_projection():
+    """Project cells defer until covered and combine each day without a closed heap query."""
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_project_spend_rollup, ledger_receipt_est_rollup
+    with daily_guard_fixture(RECEIPT_ROLLUP_TEST_ROWS) as (writer, days):
+        writer._conn.execute("UPDATE spend_events SET project_primary='project-' || (CAST(id AS INTEGER) % 3)")
+        writer._conn.commit()
+        daily_guard_verified_cache(writer, None)
+        context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+        boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+        with ledger_receipt_est_rollup.require_ready_receipt_rollups():
+            try:
+                writer._cat_dec(('realtime_usd',), writer._COUNTABLE, since=days[-1],
+                                where={'project_primary': 'project-0'})
+            except ledger_receipt_est_rollup.ReceiptRollupNotReady as error:
+                assert days[-1] in str(error)
+            else:
+                raise AssertionError("unbuilt project rollup did not defer")
+        maintain = lambda: ledger_project_spend_rollup.maintain_project_spend_rollup(
+            context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, 1)
+        while not maintain():
+            pass
+        visited_days = []
+
+        def observe_project_spend_event(day, amount):
+            visited_days.append(day)
+            return amount
+
+        writer._conn.create_function("observe_project_spend_event", 2, observe_project_spend_event)
+        columns = [row[1] for row in writer._conn.execute("PRAGMA main.table_info(spend_events)")]
+        observed_columns = [
+            'observe_project_spend_event(day, realtime_usd_nano) AS realtime_usd_nano'
+            if column == 'realtime_usd_nano' else '"' + column.replace('"', '""') + '"'
+            for column in columns
+        ]
+        writer._conn.execute("CREATE TEMP VIEW spend_events AS SELECT " + ','.join(observed_columns) +
+                             " FROM main.spend_events")
+        for day in days:
+            for project in ('project-0', 'project-1', 'project-2'):
+                visited_days.clear()
+                expected = writer._cat_dec(('realtime_usd',), writer._COUNTABLE, since=day, until=day,
+                                            where={'project_primary': project})
+                expected_visits = tuple(visited_days)
+                visited_days.clear()
+                queries = []
+                writer._conn.set_trace_callback(queries.append)
+                try:
+                    with ledger_receipt_est_rollup.require_ready_receipt_rollups():
+                        actual = writer._cat_dec(('realtime_usd',), writer._COUNTABLE, since=day, until=day,
+                                                 where={'project_primary': project})
+                finally:
+                    writer._conn.set_trace_callback(None)
+                assert Decimal(actual) == Decimal(expected)
+                assert not [visited for visited in visited_days if visited < boundary], visited_days
+                if day < boundary and Decimal(expected):
+                    assert expected_visits, (day, project)
+                heap = [query.lower() for query in queries if 'from spend_events' in query.lower()]
+                assert all('day >=' in query for query in heap), heap
+
+
+def check_daily_rollup_project_cells_match_full_ledger_at_scale():
+    """Every closed project/day cell matches an independent full-ledger read."""
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_project_spend_rollup
+    from spendguard.store.money_ledger.ledger_receipt_est_rollup import require_ready_receipt_rollups
+
+    row_count = 5000
+    project_count = 7
+    with daily_guard_fixture(row_count) as (writer, days):
+        writer._conn.execute("UPDATE spend_events SET project_primary='project-' || (CAST(id AS INTEGER) % ?)",
+                             (project_count,))
+        writer._conn.commit()
+        daily_guard_verified_cache(writer, None)
+        context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+        boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+        while not ledger_project_spend_rollup.maintain_project_spend_rollup(
+                context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, 1):
+            pass
+        for day in days:
+            if day >= boundary:
+                continue
+            for index in range(project_count):
+                project = f"project-{index}"
+                categories = (
+                    (ledger.LLM_USD_COLS, writer._COUNTABLE, {}),
+                    (("external_usd",), writer._LIVE_FILTER + " AND " + writer._NOT_UNPRICED, {"is_meta": 0}),
+                    (ledger.LLM_USD_COLS, "COALESCE(is_meta,0)=1 AND " + writer._NOT_VOID, {}),
+                )
+                for columns, category_filter, scope in categories:
+                    options = dict(since=day, until=day, where={"project_primary": project, **scope})
+                    direct = Decimal(writer._cat_dec(columns, category_filter, **options))
+                    with require_ready_receipt_rollups():
+                        projected = Decimal(writer._cat_dec(columns, category_filter, **options))
+                    assert projected == direct, (day, project, columns, projected, direct)
+
 
 def run_daily_rollup_guards():
     spendguard.require()

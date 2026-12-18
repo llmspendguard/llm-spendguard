@@ -15,11 +15,13 @@ Variants (compose freely, iterate to converge):
 The baseline cost is computed from the stored sample (no spend); only the variants make calls.
 CLI: `spendguard experiment --intent X [--model M]... [--instruction "..."]... [--n 20] [--run]`.
 """
+from spendguard.store.call_corpus import read_compressed_base_model, read_compressed_samples
 
 from ...capability_cli_parsing import add_registered_cli_argument
 import json
 from ... import calls, config, pricing
 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+from spendguard.store.call_corpus import decompress_retained_text
 from ...submit import _count_tokens
 
 META = "spendguard"
@@ -30,19 +32,28 @@ _TERSE = ("\n\nOutput ONLY the minimal result (e.g. the JSON / the codes) with N
 
 
 def _base_model(intent):
-    """The reference model with the most usable (prompt+output) samples — the baseline to compare against."""
+    """The reference model with the most usable (prompt+output) samples."""
+    counts = {}
     with config.ledger_op('callio', _call_corpus_accessors.resolve__ensure_callio_schema) as ledger_read_handle:
-        r = ledger_read_handle.execute(
-            "SELECT model, COUNT(*) FROM call_io WHERE COALESCE(intent,'(none)')=? AND prompt!='' "
-            "AND output!='' GROUP BY model ORDER BY 2 DESC LIMIT 1", (intent,)).fetchone()
-    return r[0] if r else None
+        cursor = read_compressed_base_model(ledger_read_handle, (intent, None if intent == '(none)' else intent))
+        for model, prompt, output in cursor:
+            if decompress_retained_text(prompt) and decompress_retained_text(output):
+                counts[model] = counts.get(model, 0) + 1
+    return max(counts, key=counts.get, default=None)
 
 
 def _samples(intent, base_model, k):
+    if k <= 0:
+        return []
+    rows = []
     with config.ledger_op('callio', _call_corpus_accessors.resolve__ensure_callio_schema) as ledger_read_handle:
-        rows = ledger_read_handle.execute(
-            "SELECT prompt, output, model FROM call_io WHERE COALESCE(intent,'(none)')=? AND model=? "
-            "AND prompt!='' AND output!='' LIMIT ?", (intent, base_model, k)).fetchall()
+        cursor = read_compressed_samples(ledger_read_handle, (intent, None if intent == '(none)' else intent, base_model))
+        for prompt, output, model in cursor:
+            prompt, output = decompress_retained_text(prompt), decompress_retained_text(output)
+            if prompt and output:
+                rows.append((prompt, output, model))
+                if len(rows) >= k:
+                    break
     return rows
 
 

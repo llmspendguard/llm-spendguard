@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; resolve service wrapper references and isolate arming refusals",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/distribution_service_targets.py": {
+      "old": {
+        "max_cc": 16,
+        "mi": 62.903257697053334
+      },
+      "new": {
+        "max_cc": 38,
+        "mi": 29.508657504405978
+      }
+    }
+  }
+}

@@ -95,18 +95,18 @@ def guard_distribution_success_commit_and_idempotent_apply():
         quarantine = root / 'quarantine'
         target = {'version': 'fixture', 'sha': 'fixture'}
         proof = {'confirmed': True, 'version': 'fixture', 'metadata_version': 'fixture',
-                 'sha': 'fixture', 'dirty': False, 'gate_enforcing': True}
+                 'sha': 'fixture', 'dirty': False, 'gate_enforcing': True, 'import_path': str(site / 'runtime' / '__init__.py')}
         plan = {'site': str(site), 'externally_managed': False}
         def artifacts(_site):
             return [old] if old.exists() else []
         with mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: 2 if key == distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING else str(quarantine)), \
                 mock.patch.object(distribution_user_site, 'recorded_distribution_user_artifacts', side_effect=artifacts), \
-                mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime'), \
+                mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime', return_value=site / 'runtime'), \
                 mock.patch.object(distribution, 'probe_distribution_interpreter', return_value=proof), \
                 mock.patch.object(distribution.fleet, '_refresh_editable_install'), \
-                mock.patch.object(distribution.setup, 'install_hook', return_value=0):
+                mock.patch.object(distribution_user_site, 'install_selected_distribution_user_hook', return_value=0):
             args = ('fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
-                    {'install_timeout_s': 1}, 'checkout')
+                    {'install_timeout_s': 1, 'probe_timeout_s': 1}, 'checkout')
             first = distribution.converge_editable_dev_venv_after_live_probe(*args)
             assert first[1] is None and len([path for path in quarantine.iterdir() if path.is_dir() and not path.is_symlink()]) == 1
             assert distribution.review_distribution_pending_restores(resume=False) == []
@@ -168,10 +168,10 @@ def guard_distribution_healthy_apply_retries_retention(mode):
             distribution_user_site.commit_distribution_user_quarantine(backup)
         target = {'version': 'fixture', 'sha': 'fixture'}
         proof = {'confirmed': True, 'version': 'fixture', 'metadata_version': 'fixture',
-                 'sha': 'fixture', 'dirty': False, 'gate_enforcing': True}
+                 'sha': 'fixture', 'dirty': False, 'gate_enforcing': True, 'import_path': str(site / 'runtime' / '__init__.py')}
         plan = {'site': str(site), 'externally_managed': False}
         args = ('fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
-                {'install_timeout_s': 1}, 'checkout')
+                {'install_timeout_s': 1, 'probe_timeout_s': 1}, 'checkout')
         prune = distribution_user_site.prune_distribution_user_site_backups
         calls = []
 
@@ -183,6 +183,8 @@ def guard_distribution_healthy_apply_retries_retention(mode):
 
         with mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: retained_count if key == distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING else str(quarantine_root)), \
                 mock.patch.object(distribution, 'probe_distribution_interpreter', return_value=proof), \
+                mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime', return_value=site / 'runtime'), \
+                mock.patch.object(distribution_user_site, 'install_selected_distribution_user_hook', return_value=0), \
                 mock.patch.object(distribution_user_site, 'prune_distribution_user_site_backups', side_effect=fail_retention_then_retry):
             first = distribution.converge_editable_dev_venv_after_live_probe(*args)
             if mode != 'interrupted':
@@ -221,7 +223,7 @@ def guard_distribution_restored_backup_retention():
 def pause_distribution_after_commit_before_prune(site, quarantine_root, persisted, pause_pipe):
     target = {'version': 'fixture', 'sha': 'fixture'}
     proof = {'confirmed': True, 'version': 'fixture', 'metadata_version': 'fixture',
-             'sha': 'fixture', 'dirty': False, 'gate_enforcing': True}
+             'sha': 'fixture', 'dirty': False, 'gate_enforcing': True, 'import_path': str(site / 'runtime' / '__init__.py')}
     plan = {'site': str(site), 'externally_managed': False}
     original_commit = distribution_user_site.commit_distribution_user_quarantine
 
@@ -233,14 +235,14 @@ def pause_distribution_after_commit_before_prune(site, quarantine_root, persiste
 
     with mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: 1 if key == distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING else str(quarantine_root)), \
             mock.patch.object(distribution_user_site, 'recorded_distribution_user_artifacts', return_value=[]), \
-            mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime'), \
+            mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime', return_value=site / 'runtime'), \
             mock.patch.object(distribution_user_site, 'commit_distribution_user_quarantine', side_effect=commit_then_pause), \
             mock.patch.object(distribution, 'probe_distribution_interpreter', side_effect=[{}, proof, proof]), \
             mock.patch.object(distribution.fleet, '_refresh_editable_install'), \
-            mock.patch.object(distribution.setup, 'install_hook', return_value=0):
+            mock.patch.object(distribution_user_site, 'install_selected_distribution_user_hook', return_value=0):
         distribution.converge_editable_dev_venv_after_live_probe(
             'fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
-            {'install_timeout_s': 1}, 'checkout')
+            {'install_timeout_s': 1, 'probe_timeout_s': 1}, 'checkout')
 
 
 def guard_distribution_killed_after_commit_recovers_retention():
@@ -273,13 +275,14 @@ def guard_distribution_killed_after_commit_recovers_retention():
         assert len([path for path in quarantine_root.iterdir() if path.is_dir() and not path.is_symlink()]) == 2
         target = {'version': 'fixture', 'sha': 'fixture'}
         proof = {'confirmed': True, 'version': 'fixture', 'metadata_version': 'fixture',
-                 'sha': 'fixture', 'dirty': False, 'gate_enforcing': True}
+                 'sha': 'fixture', 'dirty': False, 'gate_enforcing': True, 'import_path': str(site / 'runtime' / '__init__.py')}
         plan = {'site': str(site), 'externally_managed': False}
         with mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: 1 if key == distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING else str(quarantine_root)), \
+                mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime', return_value=site / 'runtime'), \
                 mock.patch.object(distribution, 'probe_distribution_interpreter', return_value=proof):
             result = distribution.converge_editable_dev_venv_after_live_probe(
                 'fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
-                {'install_timeout_s': 1}, 'checkout')
+                {'install_timeout_s': 1, 'probe_timeout_s': 1}, 'checkout')
         assert result[1] is None
         assert len([path for path in quarantine_root.iterdir() if path.is_dir() and not path.is_symlink()]) == 1
 
@@ -299,13 +302,13 @@ def guard_distribution_repeated_failed_applies_retain_verified_snapshots():
         plan = {'site': str(site), 'externally_managed': False}
         with mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: retained_count if key == distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING else str(quarantine_root)), \
                 mock.patch.object(distribution_user_site, 'recorded_distribution_user_artifacts', return_value=[metadata]), \
-                mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime'), \
+                mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime', return_value=site / 'runtime'), \
                 mock.patch.object(distribution, 'probe_distribution_interpreter', return_value={}), \
-                mock.patch.object(distribution.fleet, '_refresh_editable_install', side_effect=RuntimeError('fixture install failure')):
+                mock.patch.object(distribution_user_site, 'install_selected_distribution_user_hook', side_effect=RuntimeError('fixture install failure')):
             for _ in range(retained_count + 3):
                 result = distribution.converge_editable_dev_venv_after_live_probe(
                     'fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
-                    {'install_timeout_s': 1}, 'checkout')
+                    {'install_timeout_s': 1, 'probe_timeout_s': 1}, 'checkout')
                 assert result[1] and 'prior installation restored' in result[1], result
                 assert (metadata / 'METADATA').read_text() == 'Name: llm-spendguard\n'
                 assert len([path for path in quarantine_root.iterdir() if path.is_dir() and not path.is_symlink()]) <= retained_count
@@ -519,14 +522,14 @@ def guard_distribution_killed_before_first_quarantine_audit():
                           for path in quarantine_root.rglob('*')}
         target = {'version': 'fixture', 'sha': 'fixture'}
         proof = {'confirmed': True, 'version': 'fixture', 'metadata_version': 'fixture',
-                 'sha': 'fixture', 'dirty': False, 'gate_enforcing': True}
+                 'sha': 'fixture', 'dirty': False, 'gate_enforcing': True, 'import_path': str(site / 'runtime' / '__init__.py')}
         plan = {'site': str(site), 'externally_managed': False}
         with mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: 1 if key == distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING else str(quarantine_root)), \
                 mock.patch.object(distribution_user_site, 'recorded_distribution_user_artifacts', return_value=[]), \
                 mock.patch.object(distribution, 'probe_distribution_interpreter', return_value=proof):
             result = distribution.converge_editable_dev_venv_after_live_probe(
                 'fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
-                {'install_timeout_s': 1}, 'checkout')
+                {'install_timeout_s': 1, 'probe_timeout_s': 1}, 'checkout')
             assert 'staging audit ownership gap' in str(result), result
             assert staging[0].exists()
             assert before == {str(path.relative_to(quarantine_root)): (str(path.readlink()) if path.is_symlink() else path.read_bytes() if path.is_file() else None)

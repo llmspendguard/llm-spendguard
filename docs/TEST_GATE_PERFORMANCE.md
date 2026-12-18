@@ -6,6 +6,13 @@ per-file budget and its controller-measured runner scale are unchanged. Speedups
 come from caching the installed environment and distributing complete cases
 across jobs.
 
+Tests involving competing processes must use completion events and calibrated
+runner budgets, and report the phase that exceeded its budget. Fixtures must
+join their background audits and writers before removing their temporary homes.
+These contracts support the owner's 2026-12-15 13:02 direction to ship working
+behavior and simplify iteratively, and the 15:06 requirement to finish tests
+within their time bounds.
+
 ## Run the gate
 
 Use a gated repo virtualenv and point `PYTHONPATH` at the current worktree's `src`
@@ -30,17 +37,27 @@ raises `GateShardEvidenceError`; it never becomes a smaller passing gate.
 
 ## Stored timing and sharding
 
-`.test_durations.json` is the single configuration for shard count and measured
-case durations. Its `shard_count` is four. The planner orders complete cases by
-descending measured duration and assigns each to the least-loaded shard, using
-case count and shard index to break ties deterministically. Collection must match
-the entire stored inventory before any shard selection; adding/removing a case
-requires refreshing the manifest from a successful complete gate report:
+`.test_durations.json` holds measured case durations and a minimum shard count.
+The planner derives the actual count from the named 180-second work target,
+orders cases by descending duration, and assigns each to the least-loaded shard.
+It reports cases that exceed the target. The complete live collection is always
+partitioned; new, untimed cases receive the median weight. A currency test
+limits untimed files and the age of the latest complete refresh.
+
+Each CI shard publishes its per-file subprocess wall times in its coverage
+artifact. Download complete artifacts from recent successful runs and refresh:
 
 ```sh
-python tests/_gate_shard_plan.py refresh --junit full-gate.xml --shard-count 4 --output .test_durations.json
+python scripts/test/regenerate_gate_durations.py --manifest .test_durations.json --records <downloaded-artifact-directory> [<older-artifact-directory> ...]
 python tests/_gate_shard_plan.py matrix --timings .test_durations.json
 ```
+
+For a complete local two-mode gate log, use `--local-log <log>` in place of
+`--records`; the tool reports the median paired local-to-CI scale. CI records
+are preferred as they accumulate. The manifest stores the median of recent
+observations, and the guard directs maintainers to this regenerator. This keeps
+the full suite while addressing the owner's 2026-12-15 13:02 direction to ship
+working behavior and 15:06 direction to keep test execution within time bounds.
 
 For a local shard, set `SPENDGUARD_GATE_SHARD_INDEX` to an index emitted by
 `matrix`. `SPENDGUARD_GATE_TIMINGS` can select another complete timing manifest.
@@ -49,6 +66,15 @@ balancing total work cannot promise total wall-clock divided by shard count when
 one case dominates a shard.
 
 ## Local iteration tiers and deferred work
+
+Shadow observations run after the gate verdict in a bounded child. Writers use
+a separate lock and publish a complete log through a same-directory atomic
+replacement, preserving prior records even when publication is interrupted.
+The deadline enforcer waits for the log lock within that budget. If the lock
+remains held, it atomically publishes a uniquely named sibling timeout record;
+the summary reads those records as well as the log. This follows the owner's
+2026-12-15 12:45 record-retention rule, 13:02 instruction to ship working
+behavior and simplify iteratively, and 15:06 direction to meet time bounds.
 
 T2 is the complete gate above, retained on both Python versions. Until the
 in-process migration below is complete, use the existing isolated focused loop:

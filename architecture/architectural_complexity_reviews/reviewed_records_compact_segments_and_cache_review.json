@@ -1,0 +1,46 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; retain and compact audit records, identify unreviewed caches, and correctly age cache files",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim.py": {
+      "old": {
+        "max_cc": 22,
+        "mi": 36.63312574243071
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 36.30816896235564
+      }
+    },
+    "src/spendguard/platform/home_reclaim_abandoned_delegate_jobs.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 24.345912788730725
+      },
+      "new": {
+        "max_cc": 8,
+        "mi": 23.822131839130734
+      }
+    },
+    "src/spendguard/platform/home_reclaim_cli_render.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 59.96798813421785
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 58.64526574311513
+      }
+    },
+    "src/spendguard/platform/home_reclaim_scan.py": {
+      "old": {
+        "max_cc": 9,
+        "mi": 56.8464546523606
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 28.345059052221853
+      }
+    }
+  }
+}

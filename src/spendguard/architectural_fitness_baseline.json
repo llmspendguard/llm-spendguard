@@ -116,39 +116,34 @@
   },
   "dead_allowlist": [
     {
-      "line": 154,
-      "message": "unused variable 'cap_chars'",
-      "name": "cap_chars",
       "path": "src/spendguard/store/call_corpus/callio.py",
-      "reason": "record_io_sample keeps the historical cap_chars argument for API compatibility; evidence is never truncated."
+      "reason": "record_io_sample keeps the historical cap_chars argument for API compatibility; evidence is never truncated.",
+      "qualified_name": "record_io_sample.cap_chars",
+      "kind": "unused variable"
     },
     {
-      "line": 954,
-      "message": "unused variable 'current_prompt'",
-      "name": "current_prompt",
       "path": "src/spendguard/store/call_corpus/calls.py",
-      "reason": "_link_used preserves the documented compatibility argument; linkage no longer uses prompt text."
+      "reason": "_link_used preserves the documented compatibility argument; linkage no longer uses prompt text.",
+      "qualified_name": "_link_used.current_prompt",
+      "kind": "unused variable"
     },
     {
-      "line": 55,
-      "message": "unused variable 'start_time'",
-      "name": "start_time",
       "path": "src/spendguard/generate/spend_capture/litellm_adapter.py",
-      "reason": "record_litellm callback signature is required by the external LiteLLM callback protocol."
+      "reason": "record_litellm callback signature is required by the external LiteLLM callback protocol.",
+      "qualified_name": "record_litellm.start_time",
+      "kind": "unused variable"
     },
     {
-      "line": 55,
-      "message": "unused variable 'end_time'",
-      "name": "end_time",
       "path": "src/spendguard/generate/spend_capture/litellm_adapter.py",
-      "reason": "record_litellm callback signature is required by the external LiteLLM callback protocol."
+      "reason": "record_litellm callback signature is required by the external LiteLLM callback protocol.",
+      "qualified_name": "record_litellm.end_time",
+      "kind": "unused variable"
     },
     {
-      "line": 1117,
-      "message": "unused variable 'n_vendors'",
-      "name": "n_vendors",
       "path": "src/spendguard/generate/execution/vendor_call.py",
-      "reason": "Compatibility parameter retained by _fan_budget_tracker; existing callers pass vendor count but shared-budget reservation now operates on token allocation."
+      "reason": "Compatibility parameter retained by _fan_budget_tracker; existing callers pass vendor count but shared-budget reservation now operates on token allocation.",
+      "qualified_name": "_fan_budget_tracker.n_vendors",
+      "kind": "unused variable"
     }
   ],
   "dead_confidence": 100,

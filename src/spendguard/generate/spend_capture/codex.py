@@ -19,6 +19,7 @@ import os, json, glob, pathlib, datetime
 from ... import config, pricing
 
 _DEFAULT_MODEL = "gpt-5.5"          # only a fallback if a session somehow has no turn_context.model
+_RECEIPT_CODEX_SESSIONS_LIMIT = 64
 
 
 def _sessions_dir():
@@ -82,6 +83,7 @@ def _digest(path):
     agentic classification — the cwd is only a PRIOR)."""
     sid = os.path.basename(path)
     cwd = None; day = None; model = None; usage = None; plan = None; prompt = None
+    session_id = None; current_input = None; turn_ids = set(); anonymous_turns = 0
     try:
         with open(path, "r", errors="ignore") as f:
             for line in f:
@@ -94,15 +96,23 @@ def _digest(path):
                     continue
                 t = o.get("type"); p = o.get("payload") or {}
                 if t == "session_meta":
+                    session_id = p.get("id") or session_id
                     cwd = cwd or p.get("cwd")
                     day = day or (p.get("timestamp") or "")[:10]
                 elif t == "turn_context":
+                    if p.get("turn_id"):
+                        turn_ids.add(p["turn_id"])
+                    else:
+                        anonymous_turns += 1
                     if p.get("model"):
                         model = p["model"]              # last turn wins (model can change mid-session)
                     cwd = cwd or p.get("cwd")
                 elif t == "event_msg":
                     st = p.get("type")
                     if st == "token_count":
+                        latest = (p.get("info") or {}).get("last_token_usage") or {}
+                        if latest.get("input_tokens") is not None:
+                            current_input = int(latest["input_tokens"])
                         tot = (p.get("info") or {}).get("total_token_usage")
                         if tot:
                             usage = tot                 # cumulative → the LAST one is the session total
@@ -118,6 +128,7 @@ def _digest(path):
     if not usage:
         return None
     day = day or datetime.date.today().isoformat()
+    trajectory_model = model
     model = model or _DEFAULT_MODEL
     intok = int(usage.get("input_tokens") or 0)          # OpenAI semantics: input_tokens INCLUDES the cached subset
     cached = int(usage.get("cached_input_tokens") or 0)
@@ -127,7 +138,26 @@ def _digest(path):
     cost = pricing.cost_or_unpriced(model, intok, out, cached, batch=False)
     return {"sid": sid, "day": day, "model": model, "cwd": cwd, "project": _codex_project_of_cwd(cwd),
             "cost": round(cost, 6), "in_tok": intok, "out_tok": out, "cached_tok": cached,
-            "plan": plan, "prompt": prompt}
+            "plan": plan, "prompt": prompt, "session_id": session_id,
+            "receipt_trajectory": ({"turns": len(turn_ids) + anonymous_turns, "current": current_input,
+                                    "model": trajectory_model} if current_input is not None and session_id
+                                   and trajectory_model else None)}
+
+
+def receipt_codex_session_snapshots():
+    """Return recent trajectories already captured by the incremental Codex owner."""
+    state = config.load_state("codex", {"sessions": {}})
+    records = sorted((state.get("sessions") or {}).values(),
+                     key=lambda record: record.get("mtime", 0), reverse=True)
+    result = {}
+    for record in records:
+        digest = record.get("digest") or {}
+        session_id, trajectory = digest.get("session_id"), digest.get("receipt_trajectory")
+        if session_id and isinstance(trajectory, dict):
+            result[session_id] = trajectory
+            if len(result) >= _RECEIPT_CODEX_SESSIONS_LIMIT:
+                break
+    return result
 
 
 def update(st=None):

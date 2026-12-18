@@ -14,6 +14,8 @@ Source: INTENT.md:104–105.
 
 ## Functional Requirements
 
+Owner 2026-12-15 12:45 and 13:02: preserve records and ship working behavior; 15:06: complete efficiency work within time bounds. Comprehend must expose the existing bulk gate's separate estimate and sample/evaluation flow, and bind its reusable signature to the normalized question and prompt template.
+
 - **SAFE-003-FR-01**: Each paid batch has a separate zero-spend estimate and projections above the applicable cap are refused; prices come from the pricing authority.
 
 - **SAFE-003-FR-02**: Estimate execution dispatch cardinality and effective reasoning/output behavior (`INTENT.md:121–128`; owner confirmation, 2026-12-11).
@@ -136,4 +138,3 @@ Partial evidence: `tests/test_submit.py:29–46,63–70` covers estimates and ra
 - Old G33/G63/G105/G143/G357: stretched mappings; see scenario ownership and named entry points.
 - KNOWN GAP: reservation, effort, preflight and overshoot limitations omitted; see cited rows.
 - Traceability: partial tests, caller ceiling tension and cap override omitted; see Traceability.
-

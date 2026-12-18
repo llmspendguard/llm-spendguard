@@ -11,13 +11,14 @@ import threading
 import time
 import weakref
 from collections import deque
-from functools import lru_cache, partialmethod
+from functools import lru_cache, partial, partialmethod
 from pathlib import Path
 
 from spendguard.store.configuration.ledger_thread_pool_reaper import LedgerThreadPoolReaper
 from spendguard.store.configuration.ledger_transient_connection import (
     count_transient_raw_ledger_connections, open_transient_raw_ledger_connection,
     ledger_combined_high_water, update_ledger_combined_count,
+    compressed_read_debug_enabled,
 )
 
 from spendguard.store.configuration.config_store import (
@@ -390,6 +391,10 @@ class _CountedLedgerConnection(sqlite3.Connection):
         return sqlite3.Connection.set_progress_handler(self, progress_handler, n)
 
     def set_authorizer(self, authorizer_callback):
+        if getattr(self, "_compressed_read_guard_enabled", False):
+            from spendguard.store.call_corpus import authorize_compressed_text_read
+            authorizer_callback = partial(authorize_compressed_text_read, weakref.ref(self), authorizer_callback)
+            self._compressed_guard_authorizer = authorizer_callback
         self._ledger_authorizer = authorizer_callback
         parser_facts = getattr(self, "_ledger_statement_parser_facts", None)
         if parser_facts is not None:
@@ -397,7 +402,15 @@ class _CountedLedgerConnection(sqlite3.Connection):
                 return parser_facts.replace_managed_user_authorizer(authorizer_callback)
         return sqlite3.Connection.set_authorizer(self, authorizer_callback)
 
+    def _set_guarded_ledger_trace_callback(self, trace_callback):
+        self._compressed_user_trace_callback = trace_callback
+        if getattr(self, "_compressed_read_guard_enabled", False):
+            from spendguard.store.call_corpus import trace_compressed_statement_execution
+            trace_callback = partial(trace_compressed_statement_execution, weakref.ref(self), trace_callback)
+        return sqlite3.Connection.set_trace_callback(self, trace_callback)
+
     cursor = partialmethod(_create_home_aligned_ledger_cursor)
+    set_trace_callback = partialmethod(_set_guarded_ledger_trace_callback)
     execute = partialmethod(_dispatch_home_aligned_cursor_shortcut, sqlite3.Cursor.execute)
     executemany = partialmethod(_dispatch_home_aligned_cursor_shortcut, sqlite3.Cursor.executemany)
     executescript = partialmethod(_dispatch_home_aligned_cursor_shortcut, sqlite3.Cursor.executescript)
@@ -503,16 +516,21 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
             if remaining <= 0:
                 raise TimeoutError("Ledger connection setup deadline exceeded")
             timeout = min(timeout, remaining)
+        debug_compressed_reads = compressed_read_debug_enabled()
         options.setdefault("check_same_thread", False)
         try:
             c = sqlite3.connect(path, timeout=timeout, factory=_CountedLedgerConnection, **options)
         except OSError as exc:
             refuse_ledger_descriptor_exhaustion(exc)
-        from spendguard.content_compression import ledger_text_factory
-        c.text_factory = ledger_text_factory
         c._ledger_home_path = path
         c._ledger_opened_path_identity = opened_path_identity
         c._ledger_request_step_lock = threading.RLock()
+        if debug_compressed_reads:
+            c._compressed_read_guard_enabled = True
+            c._compressed_read_violations = []
+            c._compressed_guard_reauthorize = False
+            c.set_authorizer(None)
+            c.set_trace_callback(getattr(c, "_compressed_user_trace_callback", None))
         c._ledger_generation = generation
         c._ledger_released = False
         with generation.lock:
@@ -541,7 +559,7 @@ _LEDGER_SCHEMA_LOCK = threading.RLock()
 _LEDGER_JOURNAL_MODE_LOCK = threading.RLock()
 
 
-def ensure_ledger_schema(c, schema):
+def ensure_ledger_schema(c, schema, *, acquire_sqlite_writer=True, sqlite_busy_timeout_ms=None):
     """Run complete idempotent setup on every open, including same-file DDL repair.
 
     File identity cannot prove tables, additive columns or indexes still exist.
@@ -552,12 +570,22 @@ def ensure_ledger_schema(c, schema):
     native_connection = getattr(c, "_native_reconcile_connection", c)
     if database_path and owner_connection is not native_connection:
         return run_wired_ledger_write(lambda: ensure_ledger_schema(
-            resolve_active_ledger_writer_connection(database_path), schema), database_path)
+            resolve_active_ledger_writer_connection(database_path), schema,
+            acquire_sqlite_writer=acquire_sqlite_writer, sqlite_busy_timeout_ms=sqlite_busy_timeout_ms), database_path)
     with acquire_ledger_writer_deadline_lock(_LEDGER_SCHEMA_LOCK):
         preserve_transaction = native_connection.in_transaction or probe_ledger_connection_commit_deferred(native_connection)
         if owner_connection is native_connection:
-            with enter_isolated_nested_ledger_write(native_connection, sql_connection=c):
-                result = schema(c)
+            previous_timeout = c.execute("PRAGMA busy_timeout").fetchone()[0]
+            try:
+                if sqlite_busy_timeout_ms is not None:
+                    c.execute(f"PRAGMA busy_timeout={int(sqlite_busy_timeout_ms)}")
+                with enter_isolated_nested_ledger_write(native_connection, sql_connection=c,
+                                                         acquire_sqlite_writer=acquire_sqlite_writer,
+                                                         sqlite_busy_timeout_ms=sqlite_busy_timeout_ms):
+                    result = schema(c)
+            finally:
+                if sqlite_busy_timeout_ms is not None:
+                    c.execute(f"PRAGMA busy_timeout={previous_timeout}")
         else:
             result = schema(c)
         if not preserve_transaction:
@@ -693,12 +721,6 @@ def open_ledger_maintenance_connection(path=None, *, read_only=True, timeout=0, 
     mode = "ro" if read_only else "rw"
     connection = open_transient_raw_ledger_connection(f"{ledger.as_uri()}?mode={mode}", uri=True,
                                                       timeout=timeout, isolation_level=isolation_level)
-    try:
-        from spendguard.content_compression import ledger_text_factory
-        connection.text_factory = ledger_text_factory
-    except BaseException:
-        connection.close()
-        raise
     return connection
 
 
@@ -867,14 +889,14 @@ def with_ledger_read_lease(pool_key, schema_fn, *, path_provider=None):
     return decorate_ledger_read_entrypoint
 
 
-def fresh_ledger_conn(ensure_schema, path=None):
+def fresh_ledger_conn(ensure_schema, path=None, *, sqlite_busy_timeout_ms=None):
     """A FRESH, closeable connection to the ledger — for occasional EXTERNAL/one-off use (a test's manual setup, a CLI
     inspection) opened `with contextlib.closing(...)` and CLOSED. Deliberately NOT the pooled connection, so closing it
     can never corrupt the pool. `path` selects the file (default: the shared ledger, db_path())."""
     path = path or db_path()
     c = open_ledger_connection(path)
     try:
-        ensure_ledger_schema(c, ensure_schema)
+        ensure_ledger_schema(c, ensure_schema, sqlite_busy_timeout_ms=sqlite_busy_timeout_ms)
     except BaseException:
         c.close()
         raise

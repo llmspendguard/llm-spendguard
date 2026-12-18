@@ -258,7 +258,7 @@ def _budget_writer_is_initialized():
             and pathlib.Path(initialized_ledger.db_path).resolve() == pathlib.Path(config.db_path()).resolve())
 
 
-def _consumer_aggregate_snapshot(aggregate):
+def _consumer_aggregate_snapshot(aggregate, *, preserve_timeout=False):
     """Keep pure consumer aggregates off schema initialization and writer admission."""
     deadline_parameter = inspect.signature(aggregate).parameters.get("deadline_s")
 
@@ -293,6 +293,8 @@ def _consumer_aggregate_snapshot(aggregate):
                     LEDGER_CONSUMER_READ_BUDGET_OVERRIDE.reset(budget_token)
                     _LEDGER_TL.read_ledger = None
         except LedgerReadTimeout as aggregate_timeout:
+            if preserve_timeout:
+                raise
             raise LedgerQueryDeadline(aggregate_budget) from aggregate_timeout
     return invoke_consumer_budget_aggregate
 

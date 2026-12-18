@@ -1,5 +1,26 @@
 [
   {
+    "module": "spendguard.store.spend_search.ledger_read_accessors",
+    "qualname": "observe_reconcile_read",
+    "callee": "tempfile.NamedTemporaryFile",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling of the latest evidence snapshot is atomically published; append-only history is retained beside the ledger."
+  },
+  {
+    "module": "spendguard.manage.token_operations.lane_queue",
+    "qualname": "_bound_archive",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling of the queue archive is verified and durably published; the source remains until publication."
+  },
+  {
+    "module": "spendguard.platform.gate_audit_segment_index",
+    "qualname": "_compress_gate_audit_segments",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling of a gate segment is verified and durably published; the source remains until publication."
+  },
+  {
     "module": "spendguard.analyze.assurance.architectural_fitness",
     "qualname": "run_architectural_fitness_gate",
     "callee": "tempfile.TemporaryDirectory",
@@ -280,6 +301,13 @@
     "reason": "Adds OS temp to legacy process-retirement trust boundaries."
   },
   {
+    "module": "spendguard.platform.fleet",
+    "qualname": "interpreter_registration_refusal",
+    "callee": "tempfile.gettempdir",
+    "verdict": "ephemeral_by_design",
+    "reason": "Identifies the OS temporary root to refuse registration of transient interpreters; no data is stored there."
+  },
+  {
     "module": "spendguard.platform.lanes",
     "qualname": "_write_lane_fan_results_atomically",
     "callee": "tempfile.NamedTemporaryFile",
@@ -348,5 +376,33 @@
     "callee": "tempfile.NamedTemporaryFile",
     "verdict": "ephemeral_by_design",
     "reason": "Same-directory temporary file for atomic publication of the archive; not OS temp."
+  },
+  {
+    "module": "spendguard.manage.admission.true_down_restore_point_index",
+    "qualname": "persist_true_down_point",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Transient staging file is created beside the durable restore point under the configured state home, fsynced, and atomically renamed."
+  },
+  {
+    "module": "spendguard.manage.token_operations.delegate_archive_membership_index",
+    "qualname": "_write_delegate_archive_state",
+    "callee": "tempfile.NamedTemporaryFile",
+    "verdict": "ephemeral_by_design",
+    "reason": "Index, cursor, and repair-marker staging files are created beside their durable destinations and atomically published."
+  },
+  {
+    "module": "spendguard.manage.token_operations.lane_queue",
+    "qualname": "_queue_archive_index_build",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "The rebuild stages its index beside the archive under the configured home and publishes it atomically; the archive remains the durable source."
+  },
+  {
+    "module": "spendguard.store.configuration.compressed_segment",
+    "qualname": "publish_verified_gzip_segment",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "A compressed segment is staged beside its destination, verified and durably linked before its source can be removed."
   }
 ]

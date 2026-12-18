@@ -107,7 +107,9 @@ def test_receipt_unavailable_sections_signal_incomplete():
                     raise ValueError('failed')
                 return []
             stack.enter_context(contextlib.redirect_stdout(result))
-            output.emit_tree_receipt_sections('org', None, read_tree, receipt_render.render_tree, residency)
+            output.emit_tree_receipt_sections('org', None, read_tree,
+                lambda scope, project=None: receipt_render._render_tree_with_failures(
+                    scope, project, output._RECEIPT_SECTION_FAILURES.get()), residency)
         text = result.getvalue()
         assert 'unavailable' in text and 'Receipt incomplete:' in text, (section, text)
 

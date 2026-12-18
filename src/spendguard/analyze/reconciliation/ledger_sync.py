@@ -311,7 +311,9 @@ def true_down(since=None, billed_rows=None):
             by_model[f"{prov_name}:{jmodel}"] = round(delta, 2)
         # All reads/calculations finish before the snapshot and destructive clear.
         staged.commit()
-        from ...ledger import SpendLedger, ledger_posting_metadata
+        from ...ledger import SpendLedger, ledger_posting_metadata, live_dedup_key
+        from ...manage.admission import (capture_true_down_rows, persist_true_down_point,
+                                       planned_true_down_audit_ids, scoped_true_down_dedup_key)
         from .reconcile_maintenance_owner import owned_reconcile_maintenance_connection
         true_down_posting = ledger_posting_metadata()
         # Snapshot before SQLite's writer transaction; backup must never wait on our own uncommitted writes.
@@ -320,14 +322,30 @@ def true_down(since=None, billed_rows=None):
             correction_ledger = SpendLedger(owned_connection=correction_connection)
             with correction_ledger.bulk(commit_callback=correction_connection.commit_reconcile_maintenance_corrections):
                 correction_connection.execute("BEGIN IMMEDIATE")
+                providers = [p for p in billed_rows if p not in read_gaps]
+                corrections = [(proj, provider, model, day, share, live_dedup_key(day + "T00:00:00+00:00:td"))
+                               for proj, provider, model, day, share in staged.execute("SELECT * FROM corrections")]
+                point = {"version": 1, "since": since, "providers": providers,
+                         "columns": [r[1] for r in correction_connection.execute("PRAGMA table_info(spend_events)")],
+                         "before": capture_true_down_rows(correction_ledger, since, providers),
+                         "inserted_ids": [SpendLedger._evidence_id({"dedup_key": row[5]}) for row in corrections]}
+                point["inserted_audit_ids"] = planned_true_down_audit_ids(
+                    correction_ledger, len(point["before"]) + len(corrections))
+                point_path = persist_true_down_point(point)
                 budget.resolve_clear_readable_true_down(
-                    since, providers=[p for p in billed_rows if p not in read_gaps],
+                    since, providers=providers,
                     maintenance_ledger=correction_ledger)
-                for proj, prov_name, model, day, share in staged.execute("SELECT * FROM corrections"):
-                    budget.resolve_record_true_down(day, prov_name, model, share, project=proj,
-                                            maintenance_ledger=correction_ledger,
-                                            posting_metadata=true_down_posting)
+                for proj, prov_name, model, day, share, key in corrections:
+                    with scoped_true_down_dedup_key(key):
+                        budget.resolve_record_true_down(day, prov_name, model, share, project=proj,
+                                                maintenance_ledger=correction_ledger,
+                                                posting_metadata=true_down_posting)
+                point["after"] = capture_true_down_rows(correction_ledger, since, providers)
+                persist_true_down_point(point, point_path)
+        import logging
+        logging.getLogger(__name__).info("true-down restore point: %s", point_path)
     return dict(since=since, trued_down=round(trued, 2), by_model=by_model, skipped=skipped_providers,
+                restore_point=str(point_path),
                 read_gaps=read_gaps,
                 estimate_unpriced_incomplete=sorted("%s:%s" % k for k in estimate_incomplete),
                 unpriced_incomplete=sorted("%s:%s" % k for k in billed_incomplete))   # UNKNOWN billed, not $0 — never trued down
@@ -391,7 +409,11 @@ def reconcile_into_ledger(since=None):
     # `errors` — a partial fetch must be visible, never silently treated as $0 billed.
     from ... import backfill, conv
     _billed_rows = {}
-    for _prov_name, _fetch in (("openai", lambda: backfill._openai_rows(batches=batches) if batches is not None else None), ("anthropic", backfill._anthropic_rows)):
+    if "anthropic" not in errors and "cache" not in anthropic_evidence:
+        errors["anthropic"] = "Anthropic reconciliation cache snapshot unavailable"
+    for _prov_name, _fetch in (("openai", lambda: backfill._openai_rows(batches=batches) if batches is not None else None),
+                               ("anthropic", lambda: backfill._anthropic_rows(cache=anthropic_evidence["cache"])
+                                if "anthropic" not in errors else None)):
         try:
             _billed_rows[_prov_name] = _fetch()
         except Exception as e:
@@ -403,6 +425,8 @@ def reconcile_into_ledger(since=None):
                                    "anthropic_failures": anthropic_evidence.get("failures"),
                                    "anthropic_cache": anthropic_evidence.get("cache")}
                                   if "batches" in anthropic_evidence else {}))
+    if "legacy_in_period_remaining" in anthropic_evidence:
+        audit["anthropic"]["legacy_in_period_remaining"] = anthropic_evidence["legacy_in_period_remaining"]
     td = true_down(since=since, billed_rows=_billed_rows)       # estimates → billed actuals FIRST, so every
     if td.get("unpriced_incomplete"):
         return _mask_incomplete_reconciliation_totals(dict(since=since, period={"since": since, "until": None},
@@ -905,7 +929,10 @@ def _provider_total(since):
         err = True
     try:
         from . import reconcile_anthropic as anth
+        _unpriced_before = sum(pricing.UNPRICED_SEEN.values())
         an, _ = anth.cost_by_day(since=since)
+        if sum(pricing.UNPRICED_SEEN.values()) > _unpriced_before:
+            err = True
         total += sum(v for d, v in an.items() if d >= since)
     except Exception as e:
         if _g.resolve_is_deliberate_stop(e):

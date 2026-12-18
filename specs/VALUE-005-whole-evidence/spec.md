@@ -1,5 +1,7 @@
 # VALUE-005 — Whole Evidence
 
+Owner 2026-12-15 13:02 and 15:06: ship working behavior within time bounds. Bulk gate judging partitions complete samples against the evaluation model's declared context window, aggregates the verdicts, and names any individual sample that cannot fit as a gap; it never cuts evidence.
+
 **Status: DRAFT**
 
 ## Intent
@@ -17,6 +19,7 @@ No additional owner decision is recorded for this guarantee.
 - **VALUE-005-FR-01** VALUE-005-FR-01: Send all evidence needed by a judgment or embedding; stream or chunk it without dropping parts.
 
 ## Acceptance Scenarios
+
 
 All scenarios are UNPROVEN. The fixture strings below are complete input units; the oracle observes the production send boundary, reconstructing all chunks in order. A named gap replaces a result when a unit cannot be preserved; no head-only evidence is accepted.
 
@@ -142,4 +145,3 @@ For mining and reconstruction, selecting an explicitly declared input unit is di
 No end-to-end proving test is established. Source-inspected partial coverage, not executed here: `tests/test_eval_whole_sample_chunking.py:136`, `tests/test_embed_batch_ceiling.py:81`, `tests/test_llm_files.py:65`, `tests/test_audit_deep_evidence_whole.py:25`, `tests/test_lane_remediation.py:37`, `tests/test_chat_whole_evidence.py:19`, `tests/test_attribution.py:43`, and `tests/test_compaction_agentic_advise.py:27`. The latter covers short sessions; no inspected test establishes G237 or G270 end to end. Coverage of a boundary does not prove live semantic accuracy.
 
 ## Other Context
-

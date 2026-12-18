@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; handle vanished reaper process environments",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/lane_orphan_provenance.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 44.88559305416339
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 44.14602101416375
+      }
+    }
+  }
+}

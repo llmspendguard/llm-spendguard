@@ -2,13 +2,15 @@
 
 Timing zero is a legitimate rounded measurement. A test the manifest has NOT yet timed (a newly added
 one) is weighted at the median of the known durations and flagged loudly — it degrades shard BALANCE,
-it never blocks the gate. Forgetting to record a new test's duration used to raise mid-collection and,
+it never blocks collection. A separate currency guard limits accumulated gaps and age. Forgetting to
+record a new test's duration used to raise mid-collection and,
 under `pytest -n auto`, surface as an opaque xdist worker INTERNALERROR; balance is not correctness, and
 coverage completeness is enforced by the coverage gate, so an untimed test must never crash sharding.
 The default unsharded runner does not read this file.
 """
 import argparse
 from collections import Counter
+from datetime import datetime, timedelta
 import hashlib
 import json
 import math
@@ -26,8 +28,15 @@ GATE_SHARD_COVERAGE_PATTERN = ".coverage.*"
 GATE_SHARD_COVERAGE_INVENTORY = "gate-coverage-manifest.json"
 GATE_SHARD_MINIMUM_COUNT = 1
 GATE_SHARD_FIRST_INDEX = 0
-GATE_SHARD_TARGET_SECONDS = 150.0
+GATE_SHARD_TARGET_SECONDS = 180.0
+GATE_SHARD_MAX_UNTIMED_FILES = 25
+GATE_SHARD_MAX_MANIFEST_AGE = timedelta(days=30)
+GATE_SHARD_REFRESH_COMMAND = (
+    "python scripts/test/regenerate_gate_durations.py --manifest .test_durations.json "
+    "--records <downloaded-artifact-directory>"
+)
 GATE_SHARD_SUBPROCESS_NODEID_MARKER = "::test_script["
+GATE_SHARD_SCRIPT_NODEID_PREFIX = "tests/test_runner.py::test_script["
 GATE_SHARD_MANIFEST_FIELDS = frozenset(("schema_version", "shard_count", "durations"))
 GATE_SHARD_UNSUCCESSFUL_XML_TAGS = frozenset(("failure", "error", "skipped"))
 
@@ -46,7 +55,9 @@ def _gate_shard_unique_json_object(pairs):
 
 
 def validate_gate_shard_manifest(manifest):
-    if not isinstance(manifest, dict) or set(manifest) != GATE_SHARD_MANIFEST_FIELDS:
+    if not isinstance(manifest, dict) or set(manifest) not in (
+        GATE_SHARD_MANIFEST_FIELDS, GATE_SHARD_MANIFEST_FIELDS | {"updated_at"}
+    ):
         raise GateShardEvidenceError("invalid timing manifest fields")
     if type(manifest["schema_version"]) is not int or manifest["schema_version"] != GATE_SHARD_SCHEMA_VERSION:
         raise GateShardEvidenceError("unsupported timing manifest schema")
@@ -67,6 +78,23 @@ def validate_gate_shard_manifest(manifest):
         if not valid_duration:
             raise GateShardEvidenceError(f"invalid duration for {nodeid}: {duration!r}")
     return manifest
+
+
+def verify_gate_timing_currency(manifest, script_names, now):
+    """Keep the timing inventory useful without blocking each newly added test."""
+    validate_gate_shard_manifest(manifest)
+    try:
+        updated = datetime.fromisoformat(manifest["updated_at"])
+        if updated.tzinfo is None or updated > now or now - updated > GATE_SHARD_MAX_MANIFEST_AGE:
+            raise ValueError("timestamp outside permitted age")
+    except (KeyError, TypeError, ValueError) as error:
+        raise GateShardEvidenceError(f"timing manifest is stale; run {GATE_SHARD_REFRESH_COMMAND}") from error
+    untimed = sorted(name for name in script_names if
+                     f"tests/test_runner.py::test_script[{name}]" not in manifest["durations"])
+    if len(untimed) > GATE_SHARD_MAX_UNTIMED_FILES:
+        raise GateShardEvidenceError(
+            f"{len(untimed)} untimed test files exceed {GATE_SHARD_MAX_UNTIMED_FILES}; "
+            f"run {GATE_SHARD_REFRESH_COMMAND}: {untimed}")
 
 
 def read_gate_shard_manifest(path):
@@ -114,6 +142,10 @@ def gate_shard_effective_count(manifest):
     """Size the matrix from measured work while retaining the manifest count as a fail-safe minimum."""
     validate_gate_shard_manifest(manifest)
     total_seconds = math.fsum(gate_shard_duration_weights(manifest["durations"]).values())
+    oversized = {name: seconds for name, seconds in manifest["durations"].items()
+                 if seconds > GATE_SHARD_TARGET_SECONDS}
+    if oversized:
+        sys.stderr.write(f"[gate-shard] files exceeding target {GATE_SHARD_TARGET_SECONDS}s: {oversized}\n")
     target_derived_count = max(GATE_SHARD_MINIMUM_COUNT, math.ceil(total_seconds / GATE_SHARD_TARGET_SECONDS))
     return min(len(manifest["durations"]), max(manifest["shard_count"], target_derived_count))
 
@@ -132,7 +164,7 @@ def distribute_gate_shard_nodeids(nodeids, manifest):
         sys.stderr.write(
             f"[gate-shard] {len(untimed)} collected test(s) absent from {GATE_SHARD_MANIFEST_FILENAME}; "
             f"weighting each at the median {fallback:.3f}s for balance. Record real timings with "
-            f"`python tests/_gate_shard_plan.py refresh` so shards stay balanced: {untimed}\n")
+            f"`{GATE_SHARD_REFRESH_COMMAND}` so shards stay balanced: {untimed}\n")
     weight = lambda item: durations.get(item, fallback)  # noqa: E731 - local balance weight, not a decision
     partitions = [[] for _ in range(gate_shard_effective_count(manifest))]
     totals = [float(GATE_SHARD_FIRST_INDEX) for _ in partitions]
@@ -232,7 +264,8 @@ def read_gate_shard_junit(path):
     return durations
 
 
-def verify_gate_shard_artifacts(manifest, reports, artifact_prefix, inventory_name=GATE_SHARD_COVERAGE_INVENTORY):
+def verify_gate_shard_artifacts(manifest, reports, artifact_prefix, inventory_name=GATE_SHARD_COVERAGE_INVENTORY,
+                                selected_tests=None):
     """Prove every shard passed and supplied coverage before coverage combine.
 
     The complete collection is the UNION of the shards' own reports — the ground truth of what actually
@@ -257,6 +290,12 @@ def verify_gate_shard_artifacts(manifest, reports, artifact_prefix, inventory_na
         report = directory / GATE_SHARD_REPORT_PATTERN.format(index=index)
         shard_reports[index] = read_gate_shard_junit(report)
     collected = sorted({nodeid for report in shard_reports.values() for nodeid in report})
+    if selected_tests is not None:
+        expected_scripts = {GATE_SHARD_SCRIPT_NODEID_PREFIX + Path(path).name + "]" for path in selected_tests}
+        actual_scripts = {nodeid for nodeid in collected if nodeid.startswith(GATE_SHARD_SCRIPT_NODEID_PREFIX)}
+        if actual_scripts != expected_scripts or len(expected_scripts) != len(selected_tests):
+            raise GateShardEvidenceError(f"selected test reports differ: missing={sorted(expected_scripts - actual_scripts)} "
+                                         f"extra={sorted(actual_scripts - expected_scripts)}")
     partitions = distribute_gate_shard_nodeids(collected, manifest)
     observed = []
     for index, expected in enumerate(partitions):
@@ -282,6 +321,7 @@ def gate_shard_cli_main(argv=None):
     verify.add_argument("--reports", required=True, type=Path)
     verify.add_argument("--artifact-prefix", required=True)
     verify.add_argument("--inventory-name", default=GATE_SHARD_COVERAGE_INVENTORY)
+    verify.add_argument("--selection", type=Path)
     refresh = commands.add_parser("refresh")
     refresh.add_argument("--junit", required=True, type=Path)
     refresh.add_argument("--shard-count", required=True, type=int)
@@ -299,7 +339,9 @@ def gate_shard_cli_main(argv=None):
             if args.command == "matrix":
                 print(json.dumps(gate_shard_workflow_matrix(manifest)))
             else:
-                verify_gate_shard_artifacts(manifest, args.reports, args.artifact_prefix, args.inventory_name)
+                selected_tests = json.loads(args.selection.read_text())["tests"] if args.selection else None
+                verify_gate_shard_artifacts(manifest, args.reports, args.artifact_prefix, args.inventory_name,
+                                            selected_tests=selected_tests)
     except (GateShardEvidenceError, OSError) as error:
         parser.exit(status=GATE_SHARD_MINIMUM_COUNT, message=f"gate shard evidence gap: {error}\n")
 

@@ -1,0 +1,20 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; verified bounded queue and batch audit packing",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/submission_audit_packing.py": {
+      "old": null,
+      "new": {
+        "max_cc": 18,
+        "mi": 20.136890643095
+      }
+    },
+    "src/spendguard/store/configuration/compressed_segment.py": {
+      "old": null,
+      "new": {
+        "max_cc": 4,
+        "mi": 57.74068862575387
+      }
+    }
+  }
+}
