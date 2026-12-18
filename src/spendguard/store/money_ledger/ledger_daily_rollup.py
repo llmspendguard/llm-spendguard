@@ -19,13 +19,13 @@ from zoneinfo import ZoneInfo
 
 from spendguard.store.spend_search import (LedgerQueryDeadline, bind_ledger_time_bound, ledger_serialized_write_scope,
                                           normalize_ledger_time_bound)
+from .ledger_rollup_capture import ROLLUP_STATE_TABLE, advance_closed_day_change_counter
 
 SPEND_DAILY_ROLLUP_TABLE = "spend_daily_rollup"
 ROLLUP_DAY_FINGERPRINT_TABLE = "rollup_day_fingerprint"
 ROLLUP_DIRTY_DAY_TABLE = "rollup_dirty_day"
-ROLLUP_STATE_TABLE = "rollup_cache_state"
 ROLLUP_TRIGGER_SCHEMA_TABLE = "rollup_trigger_schema"
-ROLLUP_TRIGGER_SCHEMA_REVISION = 1
+ROLLUP_TRIGGER_SCHEMA_REVISION = 4
 _ROLLUP_AUDIT_ATTEMPTS = {}
 _ROLLUP_AUDIT_THREADS = set()
 _ROLLUP_AUDIT_CONTEXTS = {}
@@ -55,22 +55,49 @@ def initialize_spend_daily_rollup(connection, nano_columns):
                        "day TEXT PRIMARY KEY, revision INTEGER NOT NULL)")
     connection.execute(f"CREATE TABLE IF NOT EXISTS {ROLLUP_STATE_TABLE} ("
                        "singleton INTEGER PRIMARY KEY, open_day TEXT, timezone TEXT, publishing INTEGER NOT NULL)")
-    connection.execute(f"INSERT OR IGNORE INTO {ROLLUP_STATE_TABLE} VALUES (1,NULL,NULL,0)")
+    columns = {row[1] for row in connection.execute(f"PRAGMA table_info({ROLLUP_STATE_TABLE})")}
+    if "closed_day_change_counter" not in columns:
+        connection.execute(f"ALTER TABLE {ROLLUP_STATE_TABLE} ADD COLUMN "
+                           "closed_day_change_counter INTEGER NOT NULL DEFAULT 0")
+    connection.execute(f"INSERT OR IGNORE INTO {ROLLUP_STATE_TABLE} "
+                       "(singleton,open_day,timezone,publishing) VALUES (1,NULL,NULL,0)")
     if missing_memo:
         connection.execute(f"UPDATE {ROLLUP_STATE_TABLE} SET open_day=NULL,timezone=NULL WHERE singleton=1")
+
+
+def read_closed_day_change_counter(connection):
+    """Read the generation, distinguishing a calls-only database from an unready ledger."""
+    state_exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                      (ROLLUP_STATE_TABLE,)).fetchone()
+    if not state_exists and not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='spend_events'").fetchone():
+        return 0  # Same initial generation assigned when the empty ledger is initialized.
+    row = connection.execute(f"SELECT closed_day_change_counter FROM {ROLLUP_STATE_TABLE} WHERE singleton=1").fetchone()
+    if row is None:
+        raise sqlite3.DatabaseError("closed-day rollup state is not initialized")
+    return row[0]
 
 
 def _declared_rollup_dirty_trigger_statements():
     """Return the complete current trigger set, keyed by its schema name."""
     statements = {}
-    managed_tables = ("spend_events", SPEND_DAILY_ROLLUP_TABLE, ROLLUP_DAY_FINGERPRINT_TABLE)
+    managed_tables = ("spend_events", SPEND_DAILY_ROLLUP_TABLE, ROLLUP_DAY_FINGERPRINT_TABLE,
+                      ROLLUP_DIRTY_DAY_TABLE)
+    for action in ("INSERT", "UPDATE"):
+        trigger = f"rollup_dirty_counter_{action.lower()}"
+        statements[trigger] = (f"CREATE TRIGGER {trigger} AFTER {action} ON {ROLLUP_DIRTY_DAY_TABLE} "
+                               "WHEN NEW.day < date('now') BEGIN "
+                               f"UPDATE {ROLLUP_STATE_TABLE} SET closed_day_change_counter="
+                               "closed_day_change_counter+1 WHERE singleton=1; END")
     for action, references in (("INSERT", ("NEW",)), ("UPDATE", ("OLD", "NEW")), ("DELETE", ("OLD",))):
         trigger = f"rollup_dirty_event_{action.lower()}"
         body = " ".join(
             f"INSERT INTO {ROLLUP_DIRTY_DAY_TABLE}(day,revision) "
             f"SELECT {reference}.day,1 WHERE {reference}.day < "
             f"(SELECT open_day FROM {ROLLUP_STATE_TABLE} WHERE singleton=1) "
-            "ON CONFLICT(day) DO UPDATE SET revision=revision+1;" for reference in references)
+            "ON CONFLICT(day) DO UPDATE SET revision=revision+1; "
+            f"UPDATE {ROLLUP_STATE_TABLE} SET closed_day_change_counter=closed_day_change_counter+1 "
+            f"WHERE singleton=1 AND {reference}.day < date('now');" for reference in references)
         statements[trigger] = f"CREATE TRIGGER {trigger} AFTER {action} ON {managed_tables[0]} BEGIN {body} END"
     for table, label in ((managed_tables[1], "cache"), (managed_tables[2], "fingerprint")):
         for action, references in (("UPDATE", ("OLD", "NEW")), ("DELETE", ("OLD",)), ("INSERT", ("NEW",))):
@@ -96,7 +123,8 @@ def converge_rollup_dirty_trigger_schema(connection):
     placeholders = ",".join("?" for _ in managed_tables)
     stale_names = tuple(row[0] for row in connection.execute(
         f"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN ({placeholders}) "
-        "AND name NOT LIKE 'push_rollup_event_%' AND name NOT LIKE 'receipt_est_rollup_event_%'",
+        "AND name NOT LIKE 'push_rollup_event_%' AND name NOT LIKE 'receipt_est_rollup_event_%' "
+        "AND name NOT LIKE 'project_spend_rollup_event_%' AND name NOT LIKE 'receipt_settlement_event_%'",
         managed_tables))
     for trigger in stale_names:
         connection.execute(f'DROP TRIGGER IF EXISTS "{trigger.replace(chr(34), chr(34) * 2)}"')
@@ -205,6 +233,7 @@ def _apply_spend_daily_memo(ledger, grouped_rows, revisions, completed_boundary,
                                    f"VALUES ({','.join('?' for _ in columns)})", (day, grain_key, *row[1:]))
             connection.execute(f"INSERT OR REPLACE INTO {ROLLUP_DAY_FINGERPRINT_TABLE} VALUES (?,?)",
                                (day, spend_daily_rollup_digest(day_rows)))
+            advance_closed_day_change_counter(connection)
             if revision is not None:
                 connection.execute(f"DELETE FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=? AND revision=?",
                                    (day_bound, revision))
@@ -264,6 +293,16 @@ def _retry_stale_daily_memo(ledger, revisions, completed_boundary, deadline):
 def read_daily_rollup_category(ledger, cols, filt, since=None, until=None, where=None):
     """Trust unchanged closed days; recompute only transactionally dirty days."""
     settings = ledger._daily_rollup_settings
+    from .ledger_receipt_est_rollup import receipt_rollups_are_required, ReceiptRollupNotReady
+    if receipt_rollups_are_required() and (where or {}).get("project_primary") is not None:
+        from .ledger_project_spend_rollup import (PROJECT_SPEND_ROLLUP_TABLE, PROJECT_SPEND_DIMENSIONS,
+                                                 require_project_spend_coverage)
+        if set(where or {}) - set(PROJECT_SPEND_DIMENSIONS):
+            raise ReceiptRollupNotReady("project spend rollup cannot cover the requested scope")
+        open_day = reporting_rollup_open_day(settings.spend_daily_rollup_reporting_timezone())
+        require_project_spend_coverage(ledger._conn, open_day, since, until)
+        return _read_verified_daily_category(ledger, cols, filt, since, until, where, None, open_day,
+                                             rollup_table=PROJECT_SPEND_ROLLUP_TABLE, strict=True)
     if str(Path(ledger.db_path).resolve()) in _ROLLUP_AUDIT_UNTRUSTED:
         return None
     if (not getattr(ledger, "_budget_projection_snapshot", False)
@@ -330,7 +369,8 @@ def read_daily_rollup_category(ledger, cols, filt, since=None, until=None, where
         _DAILY_ROLLUP_LOG.info("daily rollup missing or stale; using authoritative heap: %s", failure)
         return None
 
-def _read_verified_daily_category(ledger, cols, filt, since, until, where, days, open_day, overlay_rows=None):
+def _read_verified_daily_category(ledger, cols, filt, since, until, where, days, open_day, overlay_rows=None,
+                                  *, rollup_table=SPEND_DAILY_ROLLUP_TABLE, strict=False):
     """Combine trusted closed rows, recomputed snapshot rows, and live today."""
     SPEND_EVENT_NANO_COLUMNS = ledger._daily_rollup_money_columns
     spend_event_nano_expression = ledger._daily_rollup_nano_expression
@@ -350,7 +390,7 @@ def _read_verified_daily_category(ledger, cols, filt, since, until, where, days,
             predicates.append(f"{column}=?")
             parameters.append(value)
         sums = ','.join(f"dec_sum({SPEND_EVENT_NANO_COLUMNS[column]})" for column in cols)
-        rollup_source = SPEND_DAILY_ROLLUP_TABLE
+        rollup_source = rollup_table
         prefix_sql = ""
         overlay_parameters = []
         if overlay_rows is not None:
@@ -374,8 +414,11 @@ def _read_verified_daily_category(ledger, cols, filt, since, until, where, days,
                 overlay_parameters = [value for row in overlay_rows for value in row] + overlay_parameters
             else:
                 prefix_sql = f"WITH {rollup_source}({source_columns}) AS (" + cache_select + ") "
-        closed = ledger._conn.execute(prefix_sql + f"SELECT {sums} FROM {rollup_source} WHERE " +
-                                      " AND ".join(predicates), [*overlay_parameters, *parameters]).fetchone()
+        if strict and since and str(since)[:10] >= open_day:
+            closed = (None,) * len(cols)
+        else:
+            closed = ledger._conn.execute(prefix_sql + f"SELECT {sums} FROM {rollup_source} WHERE " +
+                                          " AND ".join(predicates), [*overlay_parameters, *parameters]).fetchone()
         w, args = ledger._where(
             bind_ledger_time_bound(normalize_ledger_time_bound(since, "since", ">=", precision="day")),
             bind_ledger_time_bound(normalize_ledger_time_bound(until, "until", "<=", precision="day")),
@@ -392,6 +435,9 @@ def _read_verified_daily_category(ledger, cols, filt, since, until, where, days,
             raise ValueError("non-finite daily aggregate")
         return format(result, 'f')
     except (sqlite3.Error, ValueError, TypeError, ArithmeticError) as failure:
+        if strict:
+            from .ledger_receipt_est_rollup import ReceiptRollupNotReady
+            raise ReceiptRollupNotReady(f"project spend rollup unavailable: {failure}") from failure
         _DAILY_ROLLUP_LOG.warning("daily rollup degraded; using authoritative heap: %s", failure)
         return None
 
@@ -568,10 +614,13 @@ def receipt_closed_days_ready(ledger):
     from .ledger_receipt_est_rollup import (RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE,
                                            RECEIPT_EST_ROLLUP_TABLE, RECEIPT_ACTIVITY_ROLLUP_TABLE)
     boundary = reporting_rollup_open_day(ledger._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
-    for table in (RECEIPT_EST_ROLLUP_TABLE, RECEIPT_ACTIVITY_ROLLUP_TABLE):
-        if not ledger._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-            return False
-    return daily_projection_is_ready(ledger._conn, RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE, boundary)
+    connection = ledger._conn
+    tables_present = all(connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+                         for table in (RECEIPT_EST_ROLLUP_TABLE, RECEIPT_ACTIVITY_ROLLUP_TABLE))
+    if tables_present and daily_projection_is_ready(connection, RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE, boundary):
+        return True
+    bound = bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<"))
+    return connection.execute("SELECT 1 FROM spend_events WHERE day<? LIMIT 1", (bound,)).fetchone() is None
 
 
 def rebuild_dirty_daily_rollup_days(context, boundary, deadline_at, decimal_sum):
@@ -603,6 +652,7 @@ def rebuild_dirty_daily_rollup_days(context, boundary, deadline_at, decimal_sum)
                                    f"VALUES ({','.join('?' for _ in columns)})", (day, grain, *item[1:]))
             connection.execute(f'INSERT OR REPLACE INTO {ROLLUP_DAY_FINGERPRINT_TABLE} VALUES (?,?)',
                                (day, spend_daily_rollup_digest(rows)))
+            advance_closed_day_change_counter(connection)
             connection.execute(f'DELETE FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=? AND revision=?', (day_bound, revision))
             connection.execute(f'UPDATE {ROLLUP_STATE_TABLE} SET publishing=0 WHERE singleton=1')
             return False
@@ -622,6 +672,8 @@ def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, de
                                     PUSH_ROLLUP_STATE_TABLE, PUSH_ROLLUP_DIRTY_TABLE)
     from .ledger_receipt_est_rollup import (maintain_receipt_est_rollup, RECEIPT_EST_STATE_TABLE,
                                            RECEIPT_EST_DIRTY_TABLE)
+    from .ledger_project_spend_rollup import maintain_project_spend_rollup
+    from .ledger_receipt_settlement_rollup import maintain_receipt_settlement_rollup
     from spendguard.store.spend_search import resolve__ledger_read_connection
     started = time.monotonic()
     if not Path(path).exists():
@@ -666,7 +718,13 @@ def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, de
                     raise
     push_complete = False
     try:
+        project_complete = False
         if receipt_complete and time.monotonic() < deadline_at:
+            project_complete = maintain_project_spend_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK)
+        settlement_complete = False
+        if project_complete and time.monotonic() < deadline_at:
+            settlement_complete = maintain_receipt_settlement_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK)
+        if settlement_complete and time.monotonic() < deadline_at:
             push_complete = maintain_push_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK)
         if push_complete and time.monotonic() < deadline_at:
             rollup_fingerprint_audit(context, deadline_at=deadline_at)

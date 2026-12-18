@@ -38,7 +38,7 @@ def test_unattributable_lane_inspection_is_undetermined():
         assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}, lambda _: ("invalid JSON", None)) is None
         assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}, lambda _: (None, None)) is None
         assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT},
-            lambda _: (_ for _ in ()).throw(psutil.AccessDenied(TEST_ROOT))) is None
+            lambda _: (_ for _ in ()).throw(psutil.AccessDenied(TEST_ROOT)))[0] == "UNDETERMINED"
 
 
 def test_gone_lane_group_record_is_removed():
@@ -74,7 +74,7 @@ def test_lane_runner_sets_owner_marker():
 def test_unattributed_inventory_is_counted():
     from spendguard.manage.token_operations.mcp_orphan_inventory import scan_configured_mcp_orphans
     rows = {TEST_ROOT: {"pid": TEST_ROOT, "ppid": TEST_INIT, "sid": TEST_ROOT,
-                        "pgid": TEST_ROOT, "rss": 1, "argv": [], "argv_error": "unreadable"}}
+                        "pgid": TEST_ROOT, "rss": 1, "argv": ["unattributed"], "argv_error": None}}
     sections = []
     with patch.object(lane_orphan_provenance, "read_recorded_lane_group", return_value=None):
         result = scan_configured_mcp_orphans(snapshot_reader=lambda: rows, protected_reader=set,
@@ -97,7 +97,25 @@ def test_lane_spawn_boundaries_record_and_export_provenance():
     assert "record_owned_lane_group(" in shared and "LANE_OWNER_MARKER_ENV" in shared
 
 
+def test_lane_unreadable_environment_is_named_unknown():
+    from types import SimpleNamespace
+    rows = {TEST_ROOT: {"ppid": TEST_INIT, "sid": TEST_ROOT, "pgid": TEST_ROOT}}
+    chained = SystemError("psutil extension failed")
+    chained.__cause__ = PermissionError("environment denied")
+    for error in (psutil.AccessDenied(TEST_ROOT), psutil.NoSuchProcess(TEST_ROOT),
+                  PermissionError("environment denied"), chained):
+        process = SimpleNamespace(environ=lambda error=error: (_ for _ in ()).throw(error), cwd=lambda: None)
+        with patch.object(lane_orphan_provenance, "read_recorded_lane_group", return_value=None), \
+             patch.object(lane_orphan_provenance.psutil, "Process", return_value=process):
+            verdict = classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT})
+        if isinstance(error, psutil.NoSuchProcess):
+            assert verdict is None
+        else:
+            assert verdict[0] == "UNDETERMINED" and "environment" in verdict[3]
+
+
 if __name__ == "__main__":
+    test_lane_unreadable_environment_is_named_unknown()
     test_terminal_archives_are_not_opened_for_lane_ownership()
     test_lane_spawn_boundaries_record_and_export_provenance()
     test_unattributed_inventory_is_counted()

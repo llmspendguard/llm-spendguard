@@ -122,17 +122,25 @@ def reclaim_refusal_detail(error):
     return str(error)
 
 
-def capture_reclaim_open_paths(executable, *, deadline_at=None, roots=None, metrics=None):
+def capture_reclaim_open_paths(executable, *, deadline_at=None, roots=None, metrics=None, minimum_allowance=0.0):
     """Capture this user's open paths once; a failed listing makes every check unknown."""
     import subprocess
     from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
     from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
     try:
         timeout = {} if deadline_at is None else {"timeout": max(0.0, deadline_at - time.monotonic())}
+        if deadline_at is not None and timeout["timeout"] < minimum_allowance:
+            raise ReclaimTickDeferred("open-file listing reserve")
         if deadline_at is not None and not timeout["timeout"]:
             raise ReclaimTickDeferred("open-files snapshot exceeded its allowance")
         listing_started = time.monotonic()
         try:
+            if deadline_at is not None:
+                timeout["timeout"] = max(0.0, deadline_at - time.monotonic())
+                if timeout["timeout"] < minimum_allowance:
+                    raise ReclaimTickDeferred("open-file listing reserve")
+                if not timeout["timeout"]:
+                    raise ReclaimTickDeferred("open-files snapshot exceeded its allowance")
             completed = subprocess.run(
                 [executable, "-n", "-P", "-F0ntDi", "-u", str(os.getuid())],
                 capture_output=True, check=False, **timeout,
@@ -141,12 +149,19 @@ def capture_reclaim_open_paths(executable, *, deadline_at=None, roots=None, metr
             if metrics is not None:
                 metrics["lsof_duration_seconds"] = (metrics.get("lsof_duration_seconds", 0.0)
                                                     + time.monotonic() - listing_started)
+        if deadline_at is not None and time.monotonic() >= deadline_at:
+            raise ReclaimTickDeferred("open-files snapshot exceeded its allowance")
         if completed.returncode or completed.stderr or not completed.stdout:
             return ReclaimReferenceUnknown(f"open-file listing failed or unreadable: exit {completed.returncode}; "
                                            f"{os.fsdecode(completed.stderr)}")
-        return parse_reclaim_lsof_fields(completed.stdout, roots=roots)
+        paths = parse_reclaim_lsof_fields(completed.stdout, roots=roots)
+        if deadline_at is not None and time.monotonic() >= deadline_at:
+            raise ReclaimTickDeferred("open-files snapshot exceeded its allowance")
+        return paths
     except subprocess.TimeoutExpired as error:
         raise ReclaimTickDeferred("open-files snapshot exceeded its allowance") from error
+    except ReclaimTickDeferred:
+        raise
     except (OSError, UnicodeError, TypeError, AttributeError, ValueError) as error:
         return ReclaimReferenceUnknown(f"open-file listing unavailable: {error}")
 
@@ -165,6 +180,7 @@ def capture_reclaim_budgeted_open_paths(executable, policy):
         options = {"metrics": policy}
         if deadline is not None:
             options["deadline_at"] = deadline
+            options["minimum_allowance"] = reserve
         if policy.get("_reclaim_open_roots") is not None:
             options["roots"] = policy["_reclaim_open_roots"]
         return capture_reclaim_open_paths(executable, **options)

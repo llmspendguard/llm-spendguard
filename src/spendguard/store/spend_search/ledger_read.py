@@ -1138,6 +1138,17 @@ def _read_incomplete_settlement_totals(connection, since=None, project=None, int
     recoverable completeness information and are never backfilled here.
     """
     since = normalize_ledger_time_bound(since, "since")
+    if project is not None and since is not None and intent is None:
+        from spendguard.store.money_ledger import (receipt_rollups_are_required, read_receipt_settlement_rollup,
+                                                  reporting_rollup_open_day)
+        if receipt_rollups_are_required():
+            from spendguard.manage.admission.admission_accessors import resolve_normalize_ledger_project_id as normalize_ledger_project_id
+            projected = read_receipt_settlement_rollup(connection, bind_ledger_time_bound(since),
+                                                        normalize_ledger_project_id(project),
+                                                        reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone()))
+            available = {column[1] for column in connection.execute("PRAGMA table_info(calls)")}
+            return _attach_ledger_direct_call_time_disclosure(projected, connection, "since", ">=", since,
+                                                              bind_ledger_time_bound, available_columns=available)
     available = {column[1] for column in connection.execute("PRAGMA table_info(calls)")}
     input_cost_floor_column = _prefer_nano_else_legacy_column(
         available, CALL_INPUT_COST_FLOOR_NANO_COLUMN, CALL_INPUT_COST_FLOOR_COLUMN)

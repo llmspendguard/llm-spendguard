@@ -22,9 +22,41 @@ from spendguard.platform.home_reclaim_references import RECLAIM_REMOVING
 TREE_FILE_COUNT = 12
 UNIT_SECONDS = 0.04
 TICK_SECONDS = 0.12
-MAX_OVERRUN_SECONDS = 0.3
 BLOCK_BYTES = 512
 TREE_MOCK_LSOF_RESERVE_SECONDS = 0.0
+TREE_STAT_DEADLINE_SECONDS = 1.0
+TREE_EXPECTED_UNLINKS = 3
+
+
+def test_reclaim_does_not_unlink_after_slow_stat_exhausts_tick():
+    with tempfile.TemporaryDirectory() as directory:
+        parent = Path(directory)
+        target = parent / "candidate"
+        target.touch()
+        device = target.stat().st_dev
+        descriptor = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+        clock = [0.0]
+        original_stat = os.stat
+
+        def slow_stat(*args, **kwargs):
+            result = original_stat(*args, **kwargs)
+            clock[0] = TREE_STAT_DEADLINE_SECONDS
+            return result
+
+        try:
+            with patch.object(walk, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
+                    patch.object(walk.os, "stat", side_effect=slow_stat), \
+                    patch.object(walk.os, "unlink") as unlink:
+                try:
+                    walk.reclaim_handle_entry(descriptor, target.name, device,
+                                              True, [0], BLOCK_BYTES, deadline_at=TREE_STAT_DEADLINE_SECONDS)
+                except walk.ReclaimTickDeferred:
+                    pass
+                else:
+                    raise AssertionError("expired stat must defer before unlink")
+                unlink.assert_not_called()
+        finally:
+            os.close(descriptor)
 
 
 def test_reclaim_tree_stops_and_resumes_after_deadline():
@@ -36,17 +68,18 @@ def test_reclaim_tree_stops_and_resumes_after_deadline():
         journal = SimpleNamespace(entries=[{"pending": str(pending), "confirmed": True}])
         unlink = os.unlink
 
+        clock = [0.0]
+
         def slow_unlink(*args, **kwargs):
-            time.sleep(UNIT_SECONDS)
+            clock[0] += UNIT_SECONDS
             return unlink(*args, **kwargs)
 
-        started = time.monotonic()
-        with patch.object(walk.os, "unlink", side_effect=slow_unlink):
+        with patch.object(walk, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
+                patch.object(walk.os, "unlink", side_effect=slow_unlink):
             _, error = walk.reclaim_handle_tree(pending, True, BLOCK_BYTES, journal,
-                                                deadline_at=started + TICK_SECONDS)
-        elapsed = time.monotonic() - started
+                                                deadline_at=TICK_SECONDS)
         assert error is not None
-        assert elapsed <= TICK_SECONDS + MAX_OVERRUN_SECONDS
+        assert clock[0] == TREE_EXPECTED_UNLINKS * UNIT_SECONDS
         remaining = list(pending.iterdir())
         assert 0 < len(remaining) < TREE_FILE_COUNT
         for item in remaining:
@@ -132,6 +165,7 @@ def test_scheduled_reclaim_defers_and_resumes_slow_confirmed_tree():
 
 
 if __name__ == "__main__":
+    test_reclaim_does_not_unlink_after_slow_stat_exhausts_tick()
     test_reclaim_tree_stops_and_resumes_after_deadline()
     test_scheduled_reclaim_selects_confirmed_pending_tree()
     test_scheduled_reclaim_resumes_confirmed_pending_tree()

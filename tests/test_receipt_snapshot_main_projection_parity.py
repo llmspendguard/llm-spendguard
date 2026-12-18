@@ -52,7 +52,8 @@ def test_receipt_snapshot_matches_main_projection_cells():
     snapshot = refresh_receipt_render_snapshot()
     assert snapshot["tally"] == expected_tally
     assert expected_tallies.keys() <= snapshot["project_tallies"].keys()
-    assert snapshot["project_tallies"] == {project: main.tally(project=project) for project in snapshot["project_tallies"]}
+    expected_project_tallies = {project: main.tally(project=project) for project in snapshot["project_tallies"]}
+    assert snapshot["project_tallies"] == expected_project_tallies, (snapshot["project_tallies"], expected_project_tallies)
     assert snapshot["est_cells"] == expected_cells
     assert snapshot["basis"] == expected_basis
     for key, value in expected_diagnostics.items():

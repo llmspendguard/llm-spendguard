@@ -8,6 +8,7 @@ totals, and assert the diff / leak / coverage figures.
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-ledger-sync-")
+from _script_checks import capture_fake_anthropic_cache
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
@@ -69,7 +70,7 @@ print("-- _provider_batch_by_day: REAL fn, inner provider readers stubbed (no ne
 from spendguard import report
 from spendguard import reconcile_anthropic as _anth
 report.openai_by_day = lambda since=None, batches=None: ({DAYS[0]: 10.0, "2026-05-01": 99.0}, 5)   # incl. a pre-`since` day
-_anth.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({DAYS[1]: 20.0}, {})
+_anth.cost_by_day = lambda since=None, strict_fetch=False, until=None: capture_fake_anthropic_cache(({DAYS[1]: 20.0}, {}))
 pb, pend = LS._provider_batch_by_day(SINCE)
 check("merges openai+anthropic per day", abs(pb.get(DAYS[0], 0) - 10.0) < 1e-9 and abs(pb.get(DAYS[1], 0) - 20.0) < 1e-9)
 check("drops days before `since`", "2026-05-01" not in pb)
@@ -214,10 +215,10 @@ print("-- reconcile_into_ledger: fully stubbed providers → per-project gap row
 # stub every provider/network source the function reaches into
 from spendguard import report, backfill, conv, saas
 report.openai_by_day = lambda since=None, batches=None: ({DAYS[1]: 40.0}, 0)
-ra.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({DAYS[1]: 5.0}, {})
+ra.cost_by_day = lambda since=None, strict_fetch=False, until=None: capture_fake_anthropic_cache(({DAYS[1]: 5.0}, {}))
 # evidence rows (provider-billed) used for per-project attribution; no conversation links → fallback project
 backfill._openai_rows = lambda batches=None: [("openai", "gpt-5.5", 40.0, 1_000_000, 0, DAYS[1], "bx-oai")]
-backfill._anthropic_rows = lambda: [("anthropic", "claude-opus-4-8", 5.0, 100, 100, DAYS[1], "bx-anth")]
+backfill._anthropic_rows = lambda cache=None: [("anthropic", "claude-opus-4-8", 5.0, 100, 100, DAYS[1], "bx-anth")]
 conv.batch_project_map = lambda tdir=None: {}           # no conversation evidence → batches hit the fallback
 # owns_account is STATED. A connection that omits it is now refused rather than assumed to own the
 # account (reconcile.owner_ok) — absence is not permission, and this stub used to rely on it.
@@ -257,7 +258,7 @@ check("failed provider coverage is unknown", summ3["coverage"] is None and summ3
 
 print("-- reconcile_into_ledger: AGENTIC per-subconversation attribution, day<since skipped --")
 report.openai_by_day = lambda since=None, batches=None: ({DAYS[1]: 40.0}, 0)
-ra.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({}, {})
+ra.cost_by_day = lambda since=None, strict_fetch=False, until=None: capture_fake_anthropic_cache(({}, {}))
 backfill._openai_rows = lambda batches=None: [
     ("openai", "gpt-5.5", 40.0, 1_000_000, 0, DAYS[1], "bx-linked"),   # agentic → vision-pipeline
     ("openai", "gpt-5.5", 5.0, 100, 100, "2026-05-01", "bx-old"),       # day < since → skipped
@@ -266,7 +267,7 @@ backfill._openai_rows = lambda batches=None: [
     # realistic (provider_total ≥ gate_total) so the double-count cap is a no-op here — gate $30 + vision $49 = $79.
     ("openai", "gpt-5.5", 30.0, 1_000_000, 0, DAYS[1], "bx-nlp"),       # no segment evidence → fallback nlp-pipeline
 ]
-backfill._anthropic_rows = lambda: []
+backfill._anthropic_rows = lambda cache=None: []
 # the AGENTIC classifier (mocked) attributes bx-linked + bx-intent → vision-pipeline. Fixtures are NOT regex-shaped;
 # the resolver is the (mocked) per-subconversation classification, exactly as in prod. bx-nlp has no segment → fallback.
 conv.batch_project_map = lambda tdir=None: {
@@ -296,9 +297,9 @@ check("vision gap scaled toward 0 (account net = provider − gate = 0)", summ_c
 
 print("-- reconcile_into_ledger: multi-project saas → 'unattributed' fallback bucket --")
 report.openai_by_day = lambda since=None, batches=None: ({DAYS[1]: 40.0}, 0)
-ra.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({}, {})
+ra.cost_by_day = lambda since=None, strict_fetch=False, until=None: capture_fake_anthropic_cache(({}, {}))
 backfill._openai_rows = lambda batches=None: [("openai", "gpt-5.5", 40.0, 1_000_000, 0, DAYS[1], "bx-multi")]
-backfill._anthropic_rows = lambda: []
+backfill._anthropic_rows = lambda cache=None: []
 conv.batch_project_map = lambda tdir=None: {}                            # no conversation evidence at all
 saas.saas_connection = lambda: {"projects": ["nlp-pipeline", "vision-pipeline"],
                      "owns_account": True}   # >1 project → fallback = 'unattributed'
@@ -316,9 +317,9 @@ check("gap_by_project is a dict", isinstance(summ5["gap_by_project"], dict))
 
 print("-- reconcile_into_ledger: connected NON-owner (owns_account=false) skips the shared-account gap --")
 report.openai_by_day = lambda since=None, batches=None: ({DAYS[1]: 40.0}, 0)
-ra.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({}, {})
+ra.cost_by_day = lambda since=None, strict_fetch=False, until=None: capture_fake_anthropic_cache(({}, {}))
 backfill._openai_rows = lambda batches=None: [("openai", "gpt-5.5", 40.0, 1_000_000, 0, DAYS[1], "bx-shared")]
-backfill._anthropic_rows = lambda: []
+backfill._anthropic_rows = lambda cache=None: []
 conv.batch_project_map = lambda tdir=None: {}
 saas.saas_connection = lambda: {"enabled": True, "project": "vision-pipeline", "owns_account": False}
 summ_no = LS.reconcile_into_ledger(since=SINCE)

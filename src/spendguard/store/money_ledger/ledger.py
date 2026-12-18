@@ -293,7 +293,12 @@ BILLED_USD_COLS = ("batch_usd", "realtime_usd", "remote_compute_usd", "subscript
 #   sub      subscription          — the flat plan fee (real, but not per-call)
 #   external external              — non-token external cost: MCP/tool calls + external paid APIs (real $ out the door)
 #   est      est_chat              — est-VALUE of subscription-covered usage; NOT billed, NEVER in a real total
-LLM_USD_COLS = ("batch_usd", "realtime_usd")
+def __getattr__(name):
+    """Resolve shared aggregation exports only when a caller needs them."""
+    if name in ("LLM_USD_COLS", "_DecSum"):
+        from . import ledger_money_aggregation
+        return getattr(ledger_money_aggregation, name)
+    raise AttributeError(name)
 # Integer TOKEN columns sum_by may total alongside money (an allowlist — never an arbitrary caller string in the SQL).
 # These feed the SaaS roll-up so the server's unit-economics view ($/token, cache-hit rate) has the tokens it stores.
 SUMMABLE_INT_COLS = ("in_tok", "out_tok", "cache_read_tok", "cache_write_tok", "reasoning_tok")
@@ -373,24 +378,6 @@ def to_usd(s):
     return float(to_dec(s))
 
 
-class _DecSum:
-    """A SQLite aggregate that sums decimal-string money columns EXACTLY (Python Decimal), because SQL
-    SUM() on a TEXT column coerces to float and reintroduces the error we moved off micros to avoid.
-    Registered per-connection as `dec_sum`; returns a decimal string."""
-
-    def __init__(self):
-        self.acc = Decimal(0)
-
-    def step(self, value):
-        if value not in (None, ""):
-            try:
-                self.acc += Decimal(str(value))
-            except (InvalidOperation, ValueError):
-                pass
-
-    def finalize(self):
-        return str(self.acc)
-
 
 def spend_event_nano_expression(column):
     """The heap category reader's established rounded mirror fallback, shared verbatim."""
@@ -425,6 +412,7 @@ def serialize_spend_ledger_mutation(method):
                     return method(self, *args, **kwargs)
             return method(self, *args, **kwargs)
         def apply_spend_ledger_mutation():
+            from .ledger_money_aggregation import _DecSum
             facade = copy.copy(self)
             for attribute, value in self.__dict__.items():
                 if getattr(value, "__self__", None) is self:
@@ -519,6 +507,7 @@ def _stamp_spend_event_catalog_rates(ev):
 
 def maintain_closed_day_rollups(path, *, deadline_at):
     """Advance closed-day projections using the ledger's declared dependencies."""
+    from .ledger_money_aggregation import _DecSum
     from .ledger_daily_rollup import advance_closed_day_rollup_maintenance
     return advance_closed_day_rollup_maintenance(path, SpendLedger, _DecSum, deadline_at=deadline_at)
 
@@ -533,6 +522,7 @@ class SpendLedger:
     _daily_rollup_settings = config
 
     def __init__(self, db_path=None, *, owned_connection=None):
+        from .ledger_money_aggregation import _DecSum
         self.db_path = db_path or config.db_path()
         from .ledger_daily_rollup import register_rollup_audit_context
         from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection as _ledger_read_connection
@@ -603,6 +593,7 @@ class SpendLedger:
     @serialize_spend_ledger_mutation
     def _ensure_schema(self):
         def initialize_on_admitted_connection(connection):
+            from .ledger_money_aggregation import _DecSum
             facade = copy.copy(self)
             for attribute, value in self.__dict__.items():
                 if getattr(value, "__self__", None) is self:
@@ -1142,6 +1133,7 @@ class SpendLedger:
 
     def _restore_spend_aggregate_connection(self):
         """Install a fully tuned replacement; failed initialization never leaks admission."""
+        from .ledger_money_aggregation import _DecSum
         replacement = config.open_ledger_connection(
             self.db_path, timeout=config.LEDGER_WRITE_TIMEOUT_S)
         try:
@@ -1164,6 +1156,7 @@ class SpendLedger:
         ``deadline_s`` is a relative monotonic wall-clock duration. None preserves
         the legacy unbounded read. Plain pending writes use a separate committed
         snapshot; expiry raises LedgerQueryDeadline, never an incomplete aggregate."""
+        from .ledger_money_aggregation import LLM_USD_COLS
         if self._conn is None:
             self._restore_spend_aggregate_connection()
         if deadline_s is None:
@@ -1321,8 +1314,88 @@ class SpendLedger:
     # wants workload-only excludes them with this. (cost_basis is a controlled enum, set only by our writers.)
     _NOT_UNPRICED = "COALESCE(cost_basis,'') != 'unpriced'"
 
+    def _receipt_project_detail_rows(self, project, since):
+        """Read project detail from covered closed days and the bounded live day."""
+        from .ledger_money_aggregation import LLM_USD_COLS
+        if self._conn is None:
+            import copy
+            from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection
+            with resolve__ledger_read_connection(path=self.db_path) as connection:
+                snapshot = copy.copy(self)
+                snapshot._conn = connection
+                connection.execute("BEGIN")
+                return snapshot._receipt_project_detail_rows(project, since)
+        from .ledger_daily_rollup import reporting_rollup_open_day
+        from .ledger_project_spend_rollup import PROJECT_SPEND_ROLLUP_TABLE, require_project_spend_coverage
+        open_day = reporting_rollup_open_day(self._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        require_project_spend_coverage(self._conn, open_day, since=since)
+        money_columns = [SPEND_EVENT_NANO_COLUMNS[column] for column in LLM_USD_COLS]
+        token_columns = ("in_tok", "cache_read_tok", "cache_write_tok")
+        dimensions = "day,is_meta,reconciled,status,recon_marker,money_sign"
+        closed = self._conn.execute(
+            f"SELECT {dimensions},{','.join(money_columns)},{','.join(token_columns)},event_count "
+            f"FROM {PROJECT_SPEND_ROLLUP_TABLE} WHERE day>=? AND day<? AND project_primary=?",
+            (since or "", open_day, project)).fetchall()
+        money = "+".join(f"COALESCE({spend_event_nano_expression(column)},0)" for column in LLM_USD_COLS)
+        sign = f"CASE WHEN ({money})>0 THEN 1 WHEN ({money})<0 THEN -1 ELSE 0 END"
+        source_dimensions = "day,is_meta,reconciled,status,recon_marker," + sign
+        sums = ",".join(f"dec_sum({spend_event_nano_expression(column)})" for column in LLM_USD_COLS)
+        tokens = ",".join(f"CASE WHEN COUNT({column})=COUNT(*) THEN SUM({column}) END" for column in token_columns)
+        live = self._conn.execute(
+            f"SELECT {source_dimensions},{sums},{tokens},COUNT(*) FROM spend_events "
+            f"WHERE day>=? AND day>=? AND project_primary=? GROUP BY {source_dimensions}",
+            (since or "", open_day, project)).fetchall()
+        return [*closed, *live]
+
+    def receipt_external_daily_groups(self, since):
+        """Group external spend from covered days and the current ledger day."""
+        if self._conn is None:
+            import copy
+            from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection
+            with resolve__ledger_read_connection(path=self.db_path) as connection:
+                snapshot = copy.copy(self)
+                snapshot._conn = connection
+                connection.execute("BEGIN")
+                return snapshot.receipt_external_daily_groups(since)
+        from .ledger_daily_rollup import reporting_rollup_open_day
+        from .ledger_project_spend_rollup import PROJECT_SPEND_ROLLUP_TABLE, require_project_spend_coverage
+        open_day = reporting_rollup_open_day(self._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        require_project_spend_coverage(self._conn, open_day, since=since)
+        money_column = SPEND_EVENT_NANO_COLUMNS["external_usd"]
+        filters = f"is_meta=0 AND {self._NOT_VOID} AND {self._NOT_UNPRICED}"
+        closed = self._conn.execute(
+            f"SELECT day,dec_sum({money_column}),SUM(event_count) FROM {PROJECT_SPEND_ROLLUP_TABLE} "
+            f"WHERE day>=? AND day<? AND {filters} GROUP BY day", (since or "", open_day)).fetchall()
+        where, parameters = self._where(since, None, {"is_meta": 0})
+        live = self._conn.execute(
+            f"SELECT day,dec_sum({spend_event_nano_expression('external_usd')}),COUNT(*) FROM spend_events "
+            f"WHERE (day>=? OR day IS NULL){where} AND {self._NOT_VOID} AND {self._NOT_UNPRICED} GROUP BY day",
+            (open_day, *parameters)).fetchall()
+        return {day: {"usd": format(spend_event_nano_sum_to_decimal(int(amount or 0)), 'f'), "n": count}
+                for day, amount, count in (*closed, *live)}
+
+    def receipt_project_cache_groups(self, since, project):
+        """Preserve day-level missing-token semantics when combining project rows."""
+        from .ledger_money_aggregation import LLM_USD_COLS
+        rows = self._receipt_project_detail_rows(project, since)
+        groups = {}
+        for row in rows:
+            day, _meta, reconciled, status = row[:4]
+            if reconciled or status in ("void", "reversed"):
+                continue
+            token_columns = ("in_tok", "cache_read_tok", "cache_write_tok")
+            group = groups.setdefault(day, {**{column: 0 for column in token_columns}, "usd": "0", "n": 0})
+            amount = sum((spend_event_nano_sum_to_decimal(int(value)) if value is not None else Decimal(0)
+                          for value in row[6:6 + len(LLM_USD_COLS)]), Decimal(0))
+            group["usd"] = format(Decimal(group["usd"]) + amount, 'f')
+            group["n"] += row[-1]
+            for column, value in zip(token_columns, row[-4:-1]):
+                group[column] = None if group[column] is None or value is None else group[column] + value
+        return groups
+
     def receipt_reconciliation_totals(self, windows, gate_api, provider_marker, where=None, unattributed_project=None):
         """Aggregate signed reconciliation in one bounded read for all requested windows."""
+        from .ledger_money_aggregation import LLM_USD_COLS
         from spendguard.store.spend_search.ledger_read_contracts import LedgerReadRequest
         from spendguard.store.spend_search.ledger_read_accessors import (
             resolve_read_ledger_rows, resolve_require_ledger_time_bound,
@@ -1333,6 +1406,25 @@ class SpendLedger:
         for boundary in windows.values():
             resolve_require_ledger_time_bound(boundary, "since")
             validate_ledger_date_bounds(boundary)
+        from .ledger_receipt_est_rollup import receipt_rollups_are_required
+        if receipt_rollups_are_required() and set(where or {}) == {"project_primary"}:
+            rows = self._receipt_project_detail_rows(where["project_primary"], min(windows.values()))
+            output = {}
+            for window, boundary in windows.items():
+                selected = [row for row in rows if row[0] >= boundary and row[4] == provider_marker
+                            and row[2] == 1 and not row[1] and row[3] not in ("void", "reversed")]
+                positive = sum(sum(int(value or 0) for value in row[6:6 + len(LLM_USD_COLS)])
+                               for row in selected if row[5] > 0)
+                negative = sum(sum(int(value or 0) for value in row[6:6 + len(LLM_USD_COLS)])
+                               for row in selected if row[5] < 0)
+                provider = float(spend_event_nano_sum_to_decimal(positive))
+                over = float(abs(spend_event_nano_sum_to_decimal(negative)))
+                gate = gate_api[window]
+                output[window] = {"reconciled_provider": provider, "over_attribution": over,
+                                  "reconciliation_count": sum(row[-1] for row in selected),
+                                  "gate_recorded": gate,
+                                  "api_total": gate + provider - over if gate is not None else None}
+            return output
         money = " + ".join(f"COALESCE({SPEND_EVENT_NANO_COLUMNS[c]},0)" for c in LLM_USD_COLS)
         projections, parameters = [], []
         for boundary in windows.values():
@@ -1423,6 +1515,17 @@ class SpendLedger:
         returned per group, so a caller (by_dims → the SaaS roll-up) can carry tokens without a second query. Group
         values are returned RAW (None/'' as stored); the caller maps them (e.g. → 'unattributed'). The one grouped-sum
         primitive behind by_day / by_dims / by_key / by_*_day / by_basis."""
+        from .ledger_money_aggregation import LLM_USD_COLS
+        from .ledger_receipt_est_rollup import receipt_rollups_are_required
+        if (receipt_rollups_are_required() and group_cols == "day" and cols == ["external_usd"]
+                and filt == self._NOT_UNPRICED and until is None and not include_void
+                and where == {"is_meta": 0} and not int_cols):
+            return self.receipt_external_daily_groups(since)
+        if (receipt_rollups_are_required() and group_cols == "day" and cols == LLM_USD_COLS
+                and filt == "COALESCE(reconciled,0)=0" and until is None and not include_void
+                and set(where or {}) == {"project_primary"}
+                and int_cols == ["in_tok", "cache_read_tok", "cache_write_tok"]):
+            return self.receipt_project_cache_groups(since, where["project_primary"])
         gcols = [group_cols] if isinstance(group_cols, str) else list(group_cols)
         allcols = cols or USD_COLS
         icols = list(int_cols or [])
@@ -1511,6 +1614,7 @@ class SpendLedger:
 
     def meta_dec(self, since=None, until=None, where=None):
         """EXACT total of spendguard's OWN (meta) spend — the is_meta rows, kept on their own cap line."""
+        from .ledger_money_aggregation import LLM_USD_COLS
         return self._bounded_category_total(LLM_USD_COLS, "COALESCE(is_meta,0)=1 AND " + self._NOT_VOID,
                              since=since, until=until, where=where)
 

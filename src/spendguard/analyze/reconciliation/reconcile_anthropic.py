@@ -15,7 +15,7 @@ Opus judge running via ThreadPool) are NOT captured — that needs an Admin API 
 """
 
 from ...capability_cli_parsing import add_registered_cli_argument
-import os, json, argparse, socket
+import os, json, argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -28,7 +28,6 @@ CACHE_PATH = str(CACHE_PATH)
 ANTHROPIC_BATCH_ENDPOINT = "https://api.anthropic.com/v1/messages/batches"
 ANTHROPIC_LEGACY_REFRESH_LIMIT = 20
 _anthropic_legacy_refresh_limit = ContextVar("anthropic_legacy_refresh_limit", default=0)
-socket.setdefaulttimeout(60)
 
 
 def _anthropic_key():

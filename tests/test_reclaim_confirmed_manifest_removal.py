@@ -24,6 +24,47 @@ FILES_PER_DIRECTORY = 500
 TICK_SECONDS = 0.25
 MAX_TICKS = 1000
 UNIT_REGRESSION_FILES = 40
+MANIFEST_TICK_DEADLINE = 1.0
+MANIFEST_REMOVAL_STAT_COUNT = 2
+
+
+def test_manifest_slow_identity_check_defers_unlink():
+    from spendguard.platform import home_reclaim_manifest_removal as removal
+
+    with tempfile.TemporaryDirectory() as scratch:
+        home = Path(scratch).resolve()
+        root = home / "candidate"
+        root.mkdir()
+        (root / "entry").touch()
+        manifest = ReclaimWalkManifest.start(home, root)
+        try:
+            manifest.list_next_directory()
+            manifest.prepare_removal_accounting()
+            unit = manifest.deletion_units()
+            clock = [0.0]
+            calls = [0]
+            original_stat = os.stat
+
+            def slow_removal_stat(*args, **kwargs):
+                result = original_stat(*args, **kwargs)
+                if kwargs.get("dir_fd") is not None:
+                    calls[0] += 1
+                    if calls[0] == MANIFEST_REMOVAL_STAT_COUNT:
+                        clock[0] = MANIFEST_TICK_DEADLINE
+                return result
+
+            with patch.object(removal.time, "monotonic", side_effect=lambda: clock[0]), \
+                    patch.object(os, "stat", side_effect=slow_removal_stat), \
+                    patch.object(os, "unlink") as unlink:
+                try:
+                    removal.reclaim_manifest_remove_unit(home, manifest, unit, MANIFEST_TICK_DEADLINE)
+                except removal.ReclaimTickDeferred:
+                    pass
+                else:
+                    raise AssertionError("expired identity check must defer before unlink")
+                unlink.assert_not_called()
+        finally:
+            manifest.close_reclaim_walk_manifest()
 
 
 def test_manifest_directory_unit_commits_intent_and_completion_once():
@@ -438,6 +479,7 @@ def test_missing_confirmed_root_without_unlink_evidence_retains_journal():
 
 
 if __name__ == "__main__":
+    test_manifest_slow_identity_check_defers_unlink()
     test_manifest_directory_unit_commits_intent_and_completion_once()
     test_manifest_completes_removed_rows_after_deadline()
     test_confirmed_manifest_unknown_snapshot_is_reported_without_removal()

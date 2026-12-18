@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 sys.dont_write_bytecode = True
 import tempfile
 
@@ -18,6 +19,7 @@ RECORDING_REPO_ROOT = Path(__file__).resolve().parent.parent
 RECORDING_TEST_ROOT = RECORDING_REPO_ROOT / "tests"
 RECORDING_ENV_KEY = "SPENDGUARD_TEST_DEPENDENCY_MAP"
 RECORDING_FIXTURE_FILE_COUNT = 2
+RECORDING_SCALE_SOURCES_PER_TEST = 100
 RECORDING_EXEC_START_COUNT = 2
 RECORDING_LEGACY_TEST = "tests/test_a.py"
 RECORDING_LEGACY_SOURCE = "src/a.py"
@@ -53,13 +55,85 @@ def invoke_recording_probe(program, record_dir, enabled=True):
         from scripts.test.test_dependency_recording import dependency_recording_environment
         env = dependency_recording_environment(env, str(record_dir))
     result = subprocess.run([sys.executable, "-c", program], cwd=RECORDING_REPO_ROOT,
-                            env=env, text=True, capture_output=True, check=True)
+                            env=env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
 
 def collect_recording_probe(record_dir):
     from scripts.test.test_dependency_recording import merge_dependency_process_records
     return merge_dependency_process_records(str(record_dir))
+
+
+def check_recording_aggregation_reuses_source_scopes():
+    from unittest.mock import patch
+    from scripts.test.test_dependency_recording import merge_dependency_process_records
+
+    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+        source = Path(fixture) / 'scope_fixture.py'
+        source.write_text('def invoked():\n    return 1\n\ndef other():\n    return 2\n')
+        relative = str(source.relative_to(RECORDING_REPO_ROOT))
+        start = {'pid': 1, 'parent_pid': 0}
+        exit_record = {'pid': 1, 'paths': [relative], 'opened_paths': [], 'launches': [],
+                       'non_python_launches': [], 'gaps': [], 'executed_lines': {relative: [1, 2]},
+                       'startup_execution_gap': False}
+        directory = Path(records)
+        (directory / 'fixture.start.json').write_text(json.dumps(start))
+        (directory / 'fixture.exit.json').write_text(json.dumps(exit_record))
+        # This is the complete output of the pre-change merger on the same fixture.
+        expected = {
+            'paths': [relative], 'opened_paths': [],
+            'units': {relative: ['<module>', 'invoked']}, 'complete': True,
+            'reasons': [], 'reason_details': [], 'non_python_launches': 0,
+        }
+        assert merge_dependency_process_records(directory) == expected
+        original_read = Path.read_text
+        reads = []
+
+        def count_source_reads(path, *args, **kwargs):
+            if path == source:
+                reads.append(path)
+            return original_read(path, *args, **kwargs)
+
+        cache = {}
+        with patch.object(Path, 'read_text', count_source_reads):
+            for _ in range(RECORDING_FIXTURE_FILE_COUNT):
+                assert merge_dependency_process_records(directory, source_scope_cache=cache) == expected
+        assert len(reads) == 1, reads
+
+
+def check_recording_aggregation_full_suite_scale():
+    from scripts.test.chunked_suite import _test_files
+    from scripts.test.test_dependency_recording import merge_dependency_process_records
+
+    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+        root = Path(fixture)
+        paths = []
+        for index in range(RECORDING_SCALE_SOURCES_PER_TEST):
+            source = root / f'scope_{index}.py'
+            source.write_text(f'def scope_{index}():\n    return {index}\n')
+            paths.append(str(source.relative_to(RECORDING_REPO_ROOT)))
+        execution = {path: [1, 2] for path in paths}
+        directories = []
+        for index, _ in enumerate(_test_files()):
+            directory = Path(records) / str(index)
+            directory.mkdir()
+            pid = index + 1
+            (directory / 'process.start.json').write_text(json.dumps({'pid': pid, 'parent_pid': 0}))
+            (directory / 'process.exit.json').write_text(json.dumps({
+                'pid': pid, 'paths': paths, 'opened_paths': [], 'launches': [], 'non_python_launches': [],
+                'gaps': [], 'executed_lines': execution, 'startup_execution_gap': False,
+            }))
+            directories.append(directory)
+        cache = {}
+        started = time.perf_counter()
+        for directory in directories:
+            result = merge_dependency_process_records(directory, source_scope_cache=cache)
+            assert result['complete'] and len(result['units']) == len(paths), result
+        elapsed = time.perf_counter() - started
+        assert len(cache['sources']) == len(paths) and len(cache['scopes']) == len(paths)
+        print(f'aggregation scale: {len(directories)} records, {len(paths)} sources per record, '
+              f'{len(cache["scopes"])} source parses, {elapsed:.3f}s')
 
 
 def assert_recording_probe_has_no_unexpected_gaps(evidence):
@@ -923,6 +997,8 @@ def check_missing_or_broken_coverage_hook_refused():
 
 
 RECORDING_CONTRACT_CHECKS = (
+    check_recording_aggregation_reuses_source_scopes,
+    check_recording_aggregation_full_suite_scale,
     check_recorded_runner_preserves_interpreter_installation,
     check_missing_or_broken_coverage_hook_refused,
     check_recording_scope_retains_surviving_process,

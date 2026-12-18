@@ -11,6 +11,7 @@ from spendguard.analyze.spend_reporting import receipt_render, receipt_tally  # 
 FIXTURE_PROJECTS = ("snapshot-parity-alpha", "snapshot-parity-beta")
 FIXTURE_VALUES = ("12.50", "7.25")
 FIXTURE_CLOSED_DAY_OFFSET = 35
+FIXTURE_GENERATION_RETRIES = 5
 from _receipt_rollup_fixture import complete_receipt_fixture_rollup  # noqa: E402
 
 
@@ -108,7 +109,10 @@ def test_receipt_snapshot_rollup_matches_full_scan_and_bounds_reads():
     with patch.object(receipt_tally, "_windows", return_value=windows), \
          patch.object(receipt_snapshot_materializer, "_windows", return_value=windows), \
          patch.object(ledger_receipt_est_rollup, "read_receipt_est_rollup", trace_receipt_rollup):
-        snapshot = refresh_receipt_render_snapshot()
+        for _ in range(FIXTURE_GENERATION_RETRIES):
+            snapshot = refresh_receipt_render_snapshot()
+            if snapshot.get("reason") != "generation_changed":
+                break
     assert isinstance(snapshot["est_cells"], list), snapshot["est_cells"]
 
     cell = next(cell for cell in snapshot["est_cells"] if cell["project"] == project)

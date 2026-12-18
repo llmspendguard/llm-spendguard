@@ -59,8 +59,10 @@ def test_receipt_refresh_reports_interrupted_cell_timing():
 
 
 def test_receipt_refresh_reports_each_project_cell_timing():
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
     from spendguard.manage import admission
 
+    complete_receipt_fixture_rollup()
     with patch.object(admission, "receipt_snapshot_projects", return_value=list(RECEIPT_TIMING_PROJECTS)):
         result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
             deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)
@@ -119,6 +121,7 @@ def test_receipt_maintenance_obeys_interval_and_passes_remaining_budget():
          patch.object(spend_reporting, "refresh_receipt_render_snapshot", side_effect=lambda **kw: calls.append(kw)):
         lane_queue.run_queue_background_maintenance(deadline_at=time.monotonic() + RECEIPT_ADEQUATE_BUDGET_SECONDS)
     assert len(calls) == 1 and 0 < calls[0]["deadline_s"] <= RECEIPT_ADEQUATE_BUDGET_SECONDS
+    assert calls[0]["maintenance_interval_s"] > 0
     calls.clear()
     recent = {"latest": {"receipt_render_snapshot": {"timestamp": lane_queue._iso(lane_queue._utcnow())}}}
     with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
@@ -197,15 +200,23 @@ def test_receipt_publication_stages_and_syncs_before_replacement():
 
 if __name__ == "__main__":
     from spendguard.manage import admission
+    from spendguard.store.money_ledger.ledger import SpendLedger
 
+    SpendLedger()
+    tests = (
+        test_receipt_refresh_deadline_preserves_previous_snapshot,
+        test_receipt_refresh_interrupted_read_preserves_previous_snapshot,
+        test_receipt_refresh_reports_interrupted_cell_timing,
+        test_receipt_refresh_reports_each_project_cell_timing,
+        test_receipt_refresh_interrupts_active_ledger_query,
+        test_receipt_refresh_adequate_budget_publishes_complete_snapshot,
+        test_receipt_maintenance_obeys_interval_and_passes_remaining_budget,
+        test_receipt_maintenance_retries_recent_deferral,
+        test_receipt_maintenance_records_deadline_deferral,
+        test_receipt_publication_stages_and_syncs_before_replacement,
+    )
     with patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True):
-        test_receipt_refresh_deadline_preserves_previous_snapshot()
-        test_receipt_refresh_interrupted_read_preserves_previous_snapshot()
-        test_receipt_refresh_reports_interrupted_cell_timing()
-        test_receipt_refresh_reports_each_project_cell_timing()
-        test_receipt_refresh_interrupts_active_ledger_query()
-        test_receipt_refresh_adequate_budget_publishes_complete_snapshot()
-        test_receipt_maintenance_obeys_interval_and_passes_remaining_budget()
-        test_receipt_maintenance_retries_recent_deferral()
-        test_receipt_maintenance_records_deadline_deferral()
-        test_receipt_publication_stages_and_syncs_before_replacement()
+        for run_deadline_test in tests:
+            snapshot_path = Path(receipt_tally._receipt_aggregate_cache_path())
+            snapshot_path.with_name(snapshot_path.name + ".partial").unlink(missing_ok=True)
+            run_deadline_test()

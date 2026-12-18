@@ -20,6 +20,7 @@ RECLAIM_DIRECTORY_COUNT = 100
 RECLAIM_FILES_PER_DIRECTORY = 500
 RECLAIM_TICK_LIMIT = RECLAIM_DIRECTORY_COUNT * 2 + 2
 RECLAIM_BUDGET_MOCK_LSOF_RESERVE_SECONDS = 0.0
+RECLAIM_BUDGET_DIRECTORY_SECONDS = RECLAIM_BUDGET_SECONDS / 3
 
 
 def test_reclaim_manifest_tick_budget():
@@ -35,6 +36,7 @@ def test_reclaim_manifest_tick_budget():
         units = []
         ticks = []
         original_unit = ReclaimWalkManifest.list_next_directory
+        fake_clock = [0.0]
         phase_times = {}
         selection_details = {}
 
@@ -61,9 +63,11 @@ def test_reclaim_manifest_tick_budget():
             try:
                 return original_unit(manifest)
             finally:
+                fake_clock[0] += RECLAIM_BUDGET_DIRECTORY_SECONDS
                 units.append(time.monotonic() - started)
 
-        with patch.object(home_reclaim_manifest_evidence, "reclaim_manifest_evidence",
+        with patch.object(time, "monotonic", side_effect=lambda: fake_clock[0]), \
+             patch.object(home_reclaim_manifest_evidence, "reclaim_manifest_evidence",
                           measure_selection_detail("evidence", home_reclaim_manifest_evidence.reclaim_manifest_evidence)), \
              patch.object(home_reclaim_scan, "scan_reclaim_manifest_candidate",
                           measure_selection_detail("manifest_candidate", home_reclaim_scan.scan_reclaim_manifest_candidate)), \

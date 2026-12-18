@@ -49,8 +49,12 @@ def reclaim_handle_entry(parent_fd, name, device, remove, credit, block_bytes, e
             current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
             if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
                 raise OSError("could not evaluate: directory changed during removal")
+            if deadline_at is not None and time.monotonic() >= deadline_at:
+                raise ReclaimTickDeferred('reclaim deferred: tick deadline')
             os.rmdir(name, dir_fd=parent_fd)
     elif remove:
+        if deadline_at is not None and time.monotonic() >= deadline_at:
+            raise ReclaimTickDeferred('reclaim deferred: tick deadline')
         os.unlink(name, dir_fd=parent_fd)
         if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
             credit[0] += info.st_blocks * block_bytes

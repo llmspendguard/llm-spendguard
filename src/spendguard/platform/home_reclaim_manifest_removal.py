@@ -92,6 +92,7 @@ def reclaim_manifest_remove_unit(home, manifest, unit, deadline):
                 reclaim_manifest_verify_entry(row, info)
                 if (info.st_nlink, info.st_blocks) != (evidence.st_nlink, evidence.st_blocks):
                     raise OSError("reclaim manifest allocation evidence changed")
+                reclaim_manifest_check_deadline(deadline)
                 if stat.S_ISDIR(info.st_mode):
                     os.rmdir(name, dir_fd=descriptor)
                 else:

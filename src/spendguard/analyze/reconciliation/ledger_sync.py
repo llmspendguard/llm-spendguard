@@ -409,7 +409,11 @@ def reconcile_into_ledger(since=None):
     # `errors` — a partial fetch must be visible, never silently treated as $0 billed.
     from ... import backfill, conv
     _billed_rows = {}
-    for _prov_name, _fetch in (("openai", lambda: backfill._openai_rows(batches=batches) if batches is not None else None), ("anthropic", backfill._anthropic_rows)):
+    if "anthropic" not in errors and "cache" not in anthropic_evidence:
+        errors["anthropic"] = "Anthropic reconciliation cache snapshot unavailable"
+    for _prov_name, _fetch in (("openai", lambda: backfill._openai_rows(batches=batches) if batches is not None else None),
+                               ("anthropic", lambda: backfill._anthropic_rows(cache=anthropic_evidence["cache"])
+                                if "anthropic" not in errors else None)):
         try:
             _billed_rows[_prov_name] = _fetch()
         except Exception as e:

@@ -17,6 +17,40 @@ TICK_START = 10.0
 TICK_DEADLINE = 12.0
 EXECUTABLE = "lsof"
 SHORT_LISTING_RESERVE = 3.0
+LISTING_ADMISSION_STEP = 0.5
+
+
+def test_reclaim_rechecks_reserve_at_listing_admission():
+    clock = iter((TICK_START, TICK_START + LISTING_ADMISSION_STEP))
+    policy = {"_reclaim_deadline_at": TICK_DEADLINE,
+              "lsof_reserve_seconds": TICK_DEADLINE - TICK_START}
+    with patch.object(ownership, "time", SimpleNamespace(monotonic=lambda: next(clock, TICK_DEADLINE))), \
+            patch.object(ownership, "_reclaim_lsof_peak_seconds", 0.0), \
+            patch("subprocess.run") as run:
+        try:
+            ownership.capture_reclaim_budgeted_open_paths(EXECUTABLE, policy)
+        except ReclaimTickDeferred:
+            pass
+        else:
+            raise AssertionError("listing must defer when reserve is no longer available")
+        run.assert_not_called()
+
+
+def test_reclaim_successful_listing_after_deadline_defers():
+    clock = [TICK_START]
+
+    def slow_success(*args, **kwargs):
+        clock[0] = TICK_DEADLINE
+        return SimpleNamespace(returncode=0, stdout=b"n/fixture\0", stderr=b"")
+
+    with patch.object(ownership, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
+            patch("subprocess.run", side_effect=slow_success):
+        try:
+            ownership.capture_reclaim_open_paths(EXECUTABLE, deadline_at=TICK_DEADLINE)
+        except ReclaimTickDeferred:
+            pass
+        else:
+            raise AssertionError("late listing must defer despite successful subprocess exit")
 
 
 def test_reclaim_open_listing_uses_remaining_deadline():
@@ -109,6 +143,8 @@ def test_reclaim_recovery_propagates_listing_deferral():
 
 
 if __name__ == "__main__":
+    test_reclaim_rechecks_reserve_at_listing_admission()
+    test_reclaim_successful_listing_after_deadline_defers()
     test_reclaim_open_listing_uses_remaining_deadline()
     test_reclaim_timeout_restores_detached_candidate()
     test_reclaim_recovery_propagates_listing_deferral()

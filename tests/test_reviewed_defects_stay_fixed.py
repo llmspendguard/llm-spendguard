@@ -580,15 +580,16 @@ REVIEWED_TRANSPORT_TIMEOUT = 23
 with patch.object(_cfg, "api_get", return_value={"probe": True}) as _reviewed_get:
     _reviewed_result = _ra._anthropic_get(REVIEWED_TRANSPORT_URL, "probe")
 check("reconciliation uses shared transport", _reviewed_result == {"probe": True} and _reviewed_get.call_count == 1)
-import urllib.request as _reviewed_urlrequest
 from unittest.mock import MagicMock as _ReviewedMagicMock
+from spendguard.store.configuration import config_store as _reviewed_config_store
 _reviewed_context = _ReviewedMagicMock()
-_reviewed_context.__enter__.return_value.read.return_value = b"{}"
-_reviewed_context.read.return_value = b"{}"
-with patch.object(_reviewed_urlrequest, "urlopen", return_value=_reviewed_context) as _reviewed_open:
-    _cfg.api_get(REVIEWED_TRANSPORT_URL, {}, timeout=REVIEWED_TRANSPORT_TIMEOUT)
+_reviewed_context.__enter__.return_value.read1.side_effect = [b"{}", b""]
+with patch.object(_reviewed_config_store, "provider_get_open", return_value=_reviewed_context) as _reviewed_open:
+    _reviewed_transport_result = _cfg.api_get(REVIEWED_TRANSPORT_URL, {}, timeout=REVIEWED_TRANSPORT_TIMEOUT)
 check("shared transport forwards timeout and closes response",
-      _reviewed_open.call_args.kwargs["timeout"] == REVIEWED_TRANSPORT_TIMEOUT and _reviewed_context.__exit__.call_count == 1)
+      _reviewed_transport_result == {} and
+      0 < _reviewed_open.call_args.kwargs["per_operation"] <= REVIEWED_TRANSPORT_TIMEOUT and
+      _reviewed_context.__exit__.call_count == 1)
 
 # cachetest had a second, weaker system-prompt extractor whose regex truncated at an escaped quote — and the
 # truncated length feeds the "is this worth caching" threshold.

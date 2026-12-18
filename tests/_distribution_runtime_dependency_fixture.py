@@ -1,6 +1,7 @@
 """Shared real-venv fixtures for distribution dependency tests."""
 
 import contextlib
+import json
 import os
 import shutil
 from pathlib import Path
@@ -79,11 +80,27 @@ def distribution_proof_copy_interpreter(consumer, environment, old, dependency_p
 
 DISTRIBUTION_FLEET_SECOND_DEPENDENCY = 'spendguard-pin-second-dependency'
 DISTRIBUTION_FLEET_SECOND_MODULE = 'spendguard_pin_second_dependency'
+DISTRIBUTION_SHARED_VENV_REPLACED_SITE_INDEX = 0
+DISTRIBUTION_FLEET_WHEEL_DIRECTORY = None
+DISTRIBUTION_FLEET_RELEASE_WHEELS = {}
+
+
+def distribution_fleet_copy_release_wheel(python, environment, release, wheelhouse, shared_venv_site):
+    """Build each release manifest once and give each case a private wheel copy."""
+    global DISTRIBUTION_FLEET_WHEEL_DIRECTORY
+    if DISTRIBUTION_FLEET_WHEEL_DIRECTORY is None:
+        DISTRIBUTION_FLEET_WHEEL_DIRECTORY = tempfile.TemporaryDirectory()
+    if shared_venv_site not in DISTRIBUTION_FLEET_RELEASE_WHEELS:
+        cached_directory = Path(tempfile.mkdtemp(dir=DISTRIBUTION_FLEET_WHEEL_DIRECTORY.name))
+        apply_fixture_command(python, '-m', 'pip', 'wheel', '--no-index', '--no-deps',
+                              '--no-build-isolation', '--wheel-dir', cached_directory, release, env=environment)
+        DISTRIBUTION_FLEET_RELEASE_WHEELS[shared_venv_site] = next(cached_directory.glob('llm_spendguard-*.whl'))
+    return Path(shutil.copy2(DISTRIBUTION_FLEET_RELEASE_WHEELS[shared_venv_site], wheelhouse))
 
 
 def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_site=False, shared_venv_site=False,
                                       alias_venv=False, unproved_alias=False, consumer_restarts=False,
-                                      broken_import=False, broken_shared_site=False, cannot_start=False):
+                                      broken_import=False, broken_shared_site=False, cannot_start=False, arm_decisions=None):
     """Exercise real pip resolution and installation in independently provisioned venvs."""
     with guard_distribution_running_interpreter_site(), tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
@@ -133,7 +150,7 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
                 distribution_proof_copy_interpreter(consumer, environment, old, dependency_projects, available,
                                                      include_old=not shared_venv_site)
                 python = consumer / 'bin' / 'python'
-            if shared_venv_site:
+            if shared_venv_site and index != DISTRIBUTION_SHARED_VENV_REPLACED_SITE_INDEX:
                 apply_fixture_command(python, '-m', 'pip', 'install', '--no-index', '--no-deps',
                                       '--no-build-isolation', '-e', release, env=environment)
             if shared_framework_site:
@@ -161,9 +178,8 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
             sites[0].symlink_to(sites[1], target_is_directory=True)
             (sites[1] / 'fixture_extra.pth').write_text(
                 f'import sys; sys.path.append({str(extra_site)!r}) if sys.prefix == {str(consumers[0][0])!r} else None\n')
-        apply_fixture_command(consumers[0][1], '-m', 'pip', 'wheel', '--no-index', '--no-deps',
-                              '--no-build-isolation', '--wheel-dir', wheelhouse, release, env=environment)
-        wheel = next(wheelhouse.glob('llm_spendguard-*.whl'))
+        wheel = distribution_fleet_copy_release_wheel(consumers[0][1], environment, release, wheelhouse,
+                                                      shared_venv_site)
         if broken_import:
             broken, broken_python = consumers[-1]
             broken_site = Path(apply_fixture_command(broken_python, '-c', 'import site; print(site.getsitepackages()[0])',
@@ -207,6 +223,10 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
             probe = original_probe(python_path, probe_policy)
             probe['gate_enforcing'] = True
             return probe
+        def distribution_fleet_audit(*args, **kwargs):
+            if kwargs.get('auto_arm') and arm_decisions is not None:
+                arm_decisions.extend(kwargs['arm_allowed'](consumer) for consumer, _ in consumers)
+            return audit
         patches = [patch.dict(os.environ, environment, clear=True), patch.object(distribution.config, 'HOME', home),
              # These disposable venvs stand in for persistent deployment targets.
              patch.object(fleet, 'interpreter_registration_refusal', return_value=None),
@@ -217,7 +237,8 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
                  'interpreters': [{'python': str(python), 'venv': None if shared_framework_site else str(consumer),
                                    'kind': 'framework-python' if shared_framework_site else 'venv'}
                                   for consumer, python in consumers], 'gaps': []}),
-             patch.object(distribution.consumer_audit, 'audit_consumer_workspaces', return_value=audit),
+             patch.object(distribution.consumer_audit, 'audit_consumer_workspaces', side_effect=distribution_fleet_audit),
+             patch.object(distribution, 'distribution_consumer_arm_allowed', return_value=True),
              patch.object(distribution.setup._platform_accessors, 'resolve_discover_host_spendguard_installations', return_value=[]),
              patch.object(distribution, 'prepare_distribution_checkout', return_value=release),
              patch.object(distribution, 'ensure_distribution_wheel', return_value=wheel),
@@ -258,4 +279,96 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
         if alias_venv:
             return (*outcome, refresh.call_count)
         return (*outcome, restarts.call_args_list) if consumer_restarts else outcome
+
+
+def distribution_pin_run(dependency_available):
+    with guard_distribution_running_interpreter_site(), tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        home = root / 'home'
+        home.mkdir()
+        # The isolated runner owns the parent scratch directory, including its fleet database.
+        environment = dict(os.environ, HOME=str(home), SPENDGUARD_HOME=str(home), TMPDIR=str(root.parent),
+                           PYTHONNOUSERSITE='1', GATE_DISABLE='1', PIP_NO_INDEX='1')
+        environment.pop('PYTHONPATH', None)
+        old, release, dependency = root / 'old', root / 'release', root / 'dependency'
+        distribution_pin_project(old, DISTRIBUTION_PIN_PACKAGE, DISTRIBUTION_PIN_OLD_VERSION, 'spendguard')
+        distribution_pin_project(release, DISTRIBUTION_PIN_PACKAGE, DISTRIBUTION_PIN_NEW_VERSION,
+                                 'spendguard', DISTRIBUTION_PIN_DEPENDENCY)
+        distribution_pin_project(dependency, DISTRIBUTION_PIN_DEPENDENCY, DISTRIBUTION_PIN_DEPENDENCY_VERSION,
+                                 DISTRIBUTION_PIN_DEPENDENCY_MODULE)
+        apply_fixture_command('git', 'init', '-q', release, env=environment)
+        apply_fixture_command('git', '-C', release, 'add', '.', env=environment)
+        apply_fixture_command('git', '-C', release, '-c', f'user.name={DISTRIBUTION_PIN_GIT_NAME}', '-c',
+                              f'user.email={DISTRIBUTION_PIN_GIT_EMAIL}', 'commit', '-qm', 'fixture', env=environment)
+        sha = apply_fixture_command('git', '-C', release, 'rev-parse', 'HEAD', env=environment).stdout.strip()
+        consumer = root / 'consumer'
+        distribution_proof_copy_interpreter(consumer, environment, old, [], set())
+        python = consumer / 'bin' / 'python'
+        wheelhouse = root / 'wheels'
+        wheelhouse.mkdir()
+        for project in ([release, dependency] if dependency_available else [release]):
+            apply_fixture_command(python, '-m', 'pip', 'wheel', '--no-index', '--no-deps',
+                                  '--no-build-isolation', '--wheel-dir', wheelhouse, project, env=environment)
+        wheel = next(wheelhouse.glob('llm_spendguard-*.whl'))
+        def distribution_pin_git(*arguments):
+            return apply_fixture_command('git', '-C', release, *arguments, env=environment).stdout.strip()
+        def distribution_pin_version(name):
+            return apply_fixture_command(python, '-c',
+                'import importlib.metadata, sys; print(importlib.metadata.version(sys.argv[1]))',
+                name, env=environment).stdout.strip()
+        policy = {'probe_timeout_s': DISTRIBUTION_PIN_TIMEOUT, 'install_timeout_s': DISTRIBUTION_PIN_TIMEOUT}
+        audit = {'consumers': [], 'pruned_at_depth': []}
+        original_refresh = distribution.setup.refresh_consumer_wheel_package
+        original_probe = distribution.probe_distribution_interpreter
+        def distribution_pin_probe(python_path, probe_policy):
+            probe = original_probe(python_path, probe_policy)
+            # The fixture wheel is a minimal package, not the real gate implementation.
+            probe['gate_enforcing'] = True
+            return probe
+        patches = [patch.dict(os.environ, environment, clear=True), patch.object(distribution.config, 'HOME', home),
+             # This disposable venv stands in for a persistent deployment target.
+             patch.object(fleet, 'interpreter_registration_refusal', return_value=None),
+             patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'),
+             patch.object(distribution.release, '_git_src', side_effect=distribution_pin_git),
+             patch.object(distribution, 'distribution_policy', return_value=policy),
+             patch.object(distribution.setup, 'discover_distribution_interpreters', return_value={
+                 'interpreters': [{'python': str(python), 'venv': str(consumer), 'kind': 'venv'}], 'gaps': []}),
+             patch.object(distribution.consumer_audit, 'audit_consumer_workspaces', return_value=audit),
+             patch.object(distribution.setup._platform_accessors, 'resolve_discover_host_spendguard_installations', return_value=[]),
+             patch.object(distribution, 'prepare_distribution_checkout', return_value=release),
+             patch.object(distribution, 'ensure_distribution_wheel', return_value=wheel),
+             patch.object(distribution, 'distribution_wheel_cache_path', return_value=wheelhouse),
+             patch.object(distribution, 'attest_distribution_api_consumers', return_value=[]),
+             patch.object(distribution, 'attest_distribution_daemons', return_value=[]),
+             patch.object(distribution, 'attest_distribution_host', return_value=distribution.distribution_surface_row('host', 'host', True, True)),
+             patch.object(distribution, 'probe_distribution_interpreter', side_effect=distribution_pin_probe),
+             patch.object(distribution.setup, 'install_hook', return_value=0)]
+        with contextlib.ExitStack() as stack:
+            for fixture_patch in patches:
+                stack.enter_context(fixture_patch)
+            refresh = stack.enter_context(patch.object(distribution.setup, 'refresh_consumer_wheel_package', wraps=original_refresh))
+            distribution.release.promote_release(sha, allow_dirty=True)
+            with patch.object(sys, 'executable', str(python)), patch.object(sys, 'prefix', str(consumer)):
+                assert fleet.register_enforcing_interpreter(), fleet._registration_failure
+                result = distribution.distribute_fleet(settings={}, roots=[])
+        if dependency_available:
+            assert result['exit_code'] == 0, result
+            assert distribution_pin_version(DISTRIBUTION_PIN_PACKAGE) == DISTRIBUTION_PIN_NEW_VERSION
+            assert distribution_pin_version(DISTRIBUTION_PIN_DEPENDENCY) == DISTRIBUTION_PIN_DEPENDENCY_VERSION
+        else:
+            assert result['exit_code'] != 0, result
+            assert distribution_pin_version(DISTRIBUTION_PIN_PACKAGE) == DISTRIBUTION_PIN_OLD_VERSION
+            assert not refresh.called, 'distribution attempted a mutating consumer install before dependency preflight'
+            structured = json.dumps(result.get('preflight', result.get('surfaces', [])))
+            assert f'"{DISTRIBUTION_PIN_DEPENDENCY}"' in structured, result
+            assert 'No matching distribution' in json.dumps(result), result
+            def distribution_pin_has_pip_error_field(value):
+                if isinstance(value, dict):
+                    return any(('error' in key.lower() or 'stderr' in key.lower()) and isinstance(item, str)
+                               and 'No matching distribution' in item or distribution_pin_has_pip_error_field(item)
+                               for key, item in value.items())
+                if isinstance(value, list):
+                    return any(distribution_pin_has_pip_error_field(item) for item in value)
+                return False
+            assert distribution_pin_has_pip_error_field(result), result
 

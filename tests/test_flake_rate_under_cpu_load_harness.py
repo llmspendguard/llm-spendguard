@@ -12,11 +12,11 @@ import os
 from pathlib import Path
 import resource
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from unittest import mock
 
@@ -43,6 +43,8 @@ FLAKE_FD_DEEP_TREE_LIMIT = 16
 FLAKE_FD_DEEP_TREE_DEPTH = 24
 FLAKE_PROCESS_POLL_SECONDS = 0.05
 FLAKE_EVENT_BACKSTOP_SECONDS = 300
+FLAKE_READINESS_RELEASE = b'G'
+FLAKE_READINESS_PUBLISHED = b'R'
 
 
 class FlakeRateUnderCpuLoadHarnessTest(unittest.TestCase):
@@ -365,17 +367,41 @@ m.flake_require_descriptor_capacity()
                              str((outside_package / "__init__.py").resolve()))
             self.assertIn("WARNING: imported spendguard", completed.stdout)
 
+    def test_flake_sigterm_waits_for_published_child_pid(self):
+        original_directory = tempfile.TemporaryDirectory
+
+        def directory_with_empty_marker(*args, **kwargs):
+            directory = original_directory(*args, **kwargs)
+            (Path(directory.name) / "child-pid").touch()
+            return directory
+
+        with mock.patch.object(tempfile, "TemporaryDirectory", side_effect=directory_with_empty_marker):
+            self.test_flake_sigterm_stops_burner_and_child_group()
+
     def test_flake_sigterm_stops_burner_and_child_group(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, socket.socket() as readiness:
             root = Path(temporary)
             marker = root / "child-pid"
             fixture_pid_marker = root / "fixture-pid"
             fixture = root / "long_running.py"
+            readiness.bind((socket.inet_ntoa(socket.INADDR_LOOPBACK.to_bytes(4, 'big')), 0))
+            readiness.listen()
+            readiness.settimeout(FLAKE_EVENT_BACKSTOP_SECONDS)
             fixture.write_text(
-                "import os, pathlib, subprocess, sys, threading\n"
-                f"pathlib.Path({str(fixture_pid_marker)!r}).write_text(str(os.getpid()))\n"
+                "import os, pathlib, socket, subprocess, sys, threading\n"
+                f"connection = socket.create_connection({readiness.getsockname()!r}, {FLAKE_EVENT_BACKSTOP_SECONDS!r})\n"
+                f"assert connection.recv(1) == {FLAKE_READINESS_RELEASE!r}\n"
+                f"fixture_marker = pathlib.Path({str(fixture_pid_marker)!r})\n"
+                "fixture_temp = fixture_marker.with_suffix('.tmp')\n"
+                "fixture_temp.write_text(str(os.getpid()))\n"
+                "fixture_temp.replace(fixture_marker)\n"
                 "child = subprocess.Popen([sys.executable, '-c', 'import threading; threading.Event().wait()'])\n"
-                f"pathlib.Path({str(marker)!r}).write_text(str(child.pid))\n"
+                f"marker = pathlib.Path({str(marker)!r})\n"
+                "marker_temp = marker.with_suffix('.tmp')\n"
+                "marker_temp.write_text(str(child.pid))\n"
+                "marker_temp.replace(marker)\n"
+                f"connection.sendall({FLAKE_READINESS_PUBLISHED!r})\n"
+                "connection.close()\n"
                 "threading.Event().wait()\n"
             )
             harness = subprocess.Popen(
@@ -384,20 +410,26 @@ m.flake_require_descriptor_capacity()
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             try:
-                deadline = time.monotonic() + FLAKE_EVENT_BACKSTOP_SECONDS
-                while not marker.exists() and time.monotonic() < deadline:
-                    time.sleep(FLAKE_PROCESS_POLL_SECONDS)
-                self.assertTrue(marker.exists(), "fixture did not start")
+                try:
+                    connection, _ = readiness.accept()
+                    with connection:
+                        connection.settimeout(FLAKE_EVENT_BACKSTOP_SECONDS)
+                        self.assertFalse(marker.exists() and marker.read_text(), 'PID published before reader')
+                        connection.sendall(FLAKE_READINESS_RELEASE)
+                        self.assertEqual(connection.recv(1), FLAKE_READINESS_PUBLISHED, 'fixture readiness signal missing')
+                except TimeoutError as error:
+                    self.fail(f'fixture PID publication timed out: {error}')
+                fixture_pid = int(fixture_pid_marker.read_text())
+                grandchild = int(marker.read_text())
                 burners = json.loads((root / "output" / "burner_pids.json").read_text())
                 self.assertTrue(burners)
                 harness.send_signal(signal.SIGTERM)
                 harness.communicate(timeout=FLAKE_EVENT_BACKSTOP_SECONDS)
                 self.assertNotEqual(harness.returncode, 0)
-                for pid in [*burners, int(fixture_pid_marker.read_text())]:
+                for pid in [*burners, fixture_pid]:
                     with self.assertRaises(OSError) as stopped:
                         os.kill(pid, 0)
                     self.assertEqual(stopped.exception.errno, errno.ESRCH)
-                grandchild = int(marker.read_text())
                 with self.assertRaises(OSError) as stopped:
                     os.kill(grandchild, 0)
                 self.assertEqual(stopped.exception.errno, errno.ESRCH)
