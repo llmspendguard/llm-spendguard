@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bound offline reconciliation estimate reads",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/reconciliation/reconcile_estimate_stage.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 49.26014913391548
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 49.10841599103119
+      }
+    }
+  }
+}

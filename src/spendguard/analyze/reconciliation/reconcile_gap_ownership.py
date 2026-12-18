@@ -10,7 +10,7 @@ from types import MethodType
 
 from ... import pricing
 import spendguard.manage.admission.admission_accessors as budget
-from .reconcile_estimate_stage import _ledger_read_connection, _iter_reconcile_bulk_chunk_rows, observe_reconcile_read
+from .reconcile_estimate_stage import _ledger_read_connection, _iter_reconcile_bulk_chunk_rows, observe_reconcile_read, RECONCILE_BULK_READ_TIME_BUDGET_S
 from ...ledger_writer import serialize_ledger_function, current_ledger_writer_connection
 
 RECONCILE_GAP_UNOWNED_VALUES = frozenset((None, "", "?", "unknown", "unattributed", "(reconciled)"))
@@ -84,7 +84,7 @@ def apply_reconcile_gap_provider_ownership(source_ledger, since):
         condition += " AND day>=?"
         parameters.append(since)
     with observe_reconcile_read(source_ledger.db_path, "reconcile-ownership") as observation, \
-         _ledger_read_connection(source_ledger.db_path, bulk_chunked=True) as connection:
+         _ledger_read_connection(source_ledger.db_path, RECONCILE_BULK_READ_TIME_BUDGET_S, bulk_chunked=True) as connection:
         connection.row_factory = sqlite3.Row
         planning_ledger = copy.copy(source_ledger)
         planning_ledger._conn = connection
