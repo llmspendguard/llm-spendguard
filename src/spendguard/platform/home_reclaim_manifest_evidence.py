@@ -33,14 +33,16 @@ def reclaim_manifest_evidence(manifest, home, protection, protect_nested, cutoff
     root = manifest.root
     paths = sorted(str(item) for item in open_snapshot if isinstance(item, Path))
     identities = sorted(item for item in open_snapshot if isinstance(item, tuple))
-    signature = json.dumps([str(home), str(root), protection, protect_nested, cutoff, paths, identities], sort_keys=True)
+    signature = json.dumps([str(home), str(root), protection, protect_nested, paths, identities], sort_keys=True)
     connection = manifest.connection
     with connection:
         connection.execute("CREATE TABLE IF NOT EXISTS reclaim_evidence_progress "
                            "(signature TEXT NOT NULL, cursor TEXT NOT NULL, state TEXT NOT NULL)")
     stored = connection.execute("SELECT signature, cursor, state FROM reclaim_evidence_progress").fetchone()
     if stored is not None and stored[0] != signature:
-        raise ValueError("reclaim manifest evidence inputs changed")
+        with connection:
+            connection.execute("DELETE FROM reclaim_evidence_progress")
+        stored = None
     if stored:
         cursor, state = stored[1], json.loads(stored[2])
     else:

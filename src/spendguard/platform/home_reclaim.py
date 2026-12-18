@@ -200,18 +200,28 @@ def _check_reclaim_candidate(path: Path, category: str, home: Path, policy: dict
 
     if policy.get("_reclaim_privacy_error") is not None:
         raise policy["_reclaim_privacy_error"]
+    evidence = policy.get("_reclaim_manifest_evidence", {}).get(path)
     if not reclaim_pending_block_state(path, policy["_reclaim_journal"]):
-        check_reclaim_open_paths(path, policy["_reclaim_open_paths"])
+        from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
+        if evidence is None or isinstance(policy["_reclaim_open_paths"], ReclaimReferenceUnknown):
+            check_reclaim_open_paths(path, policy["_reclaim_open_paths"])
+        elif evidence.open_refusal:
+            from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal
+            raise ReclaimReferenceRefusal(evidence.open_refusal)
 
     snapshot_pattern = (str(policy["state_snapshots"]["pattern"]) if category == "state_snapshots"
                         else policy["ephemeral"].get(category, {}).get("file_pattern"))
-    size = _contained_tree_size(path, home, policy["protection"], allowed_live_state_pattern=snapshot_pattern,
-                                protect_nested=category in policy["caches"])
+    size = (evidence.size if evidence is not None else
+            _contained_tree_size(path, home, policy["protection"], allowed_live_state_pattern=snapshot_pattern,
+                                 protect_nested=category in policy["caches"]))
     if path.name.startswith(RECLAIM_PENDING_PREFIX):
         policy["_reclaim_journal"].verify_pending(path)
         return size
     inspect_reclaim_candidate(home, category, path, now)
-    check_reclaim_owner_and_age(path, category, home, policy, now, HomeReclaimRefusal)
+    if evidence is None:
+        check_reclaim_owner_and_age(path, category, home, policy, now, HomeReclaimRefusal)
+    else:
+        check_reclaim_owner_and_age(path, category, home, policy, now, HomeReclaimRefusal, evidence=evidence)
     return size
 
 
@@ -290,14 +300,9 @@ def reclaim_home_artifacts(
         policy["_reclaim_journal"] = ReclaimIntentJournal(reclaim_home, now, HomeReclaimRefusal)
         policy["_reclaim_journal"].capture_gate_context = (reclaim_home, policy, now, HomeReclaimRefusal)
         missing_completions, missing_failures = [], []
-        if apply and _scheduled:
-            from spendguard.platform.home_reclaim_manifest_removal import reclaim_manifest_check_deadline
+        if apply and _scheduled and _deadline_at is None:
             from spendguard.platform.home_reclaim_walk_manifest import sweep_orphan_reclaim_walk_manifests
-            try:
-                sweep_orphan_reclaim_walk_manifests(
-                    reclaim_home, policy["_reclaim_journal"], lambda: reclaim_manifest_check_deadline(_deadline_at))
-            except ReclaimTickDeferred:
-                return {"status": "deferred", "reason": "tick deadline", "audit_rows_moved": audit_rows_moved}
+            sweep_orphan_reclaim_walk_manifests(reclaim_home, policy["_reclaim_journal"], lambda: None)
         if apply and _scheduled and _deadline_at is not None:
             from spendguard.platform.home_reclaim_manifest_removal import reclaim_recover_missing_manifest_roots
             try:
@@ -353,6 +358,9 @@ def reclaim_home_artifacts(
         report_unfinished_reclaim_intents(policy["_reclaim_journal"], report)
         from spendguard.platform.home_reclaim_scan import report_reclaim_unreviewed_caches
         report_reclaim_unreviewed_caches(report, configured_home)
+        if _deadline_at is not None:
+            from spendguard.platform.home_reclaim_walk_manifest import sweep_orphan_reclaim_walk_manifests
+            sweep_orphan_reclaim_walk_manifests(reclaim_home, policy["_reclaim_journal"], lambda: None)
         return report
 
 
