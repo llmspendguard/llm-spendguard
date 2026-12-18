@@ -66,7 +66,12 @@ def initialize_spend_daily_rollup(connection, nano_columns):
 
 
 def read_closed_day_change_counter(connection):
-    """Read the transactional closed-day generation from an initialized ledger."""
+    """Read the generation, distinguishing a calls-only database from an unready ledger."""
+    state_exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                      (ROLLUP_STATE_TABLE,)).fetchone()
+    if not state_exists and not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='spend_events'").fetchone():
+        return 0  # Same initial generation assigned when the empty ledger is initialized.
     row = connection.execute(f"SELECT closed_day_change_counter FROM {ROLLUP_STATE_TABLE} WHERE singleton=1").fetchone()
     if row is None:
         raise sqlite3.DatabaseError("closed-day rollup state is not initialized")

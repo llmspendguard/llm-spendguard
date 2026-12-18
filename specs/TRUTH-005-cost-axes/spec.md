@@ -12,6 +12,8 @@ Owner decision, 2026-12-14: a receipt section shows its content or a visible una
 
 Owner decisions, 2026-12-15 12:45, 13:02 and 15:06: preserve past records, deliver working space and time improvements, and move bounded live-data maintenance off request paths. The daily rollup keeps exact dirty-day recomputation and compare-and-clear publication; the unused change journal is retired and drained in bounded background batches.
 
+A calls-only database has the same initial receipt generation as a newly initialized empty ledger, allowing lane visibility when initialization occurs during materialization. An existing ledger whose generation schema is unavailable defers publication rather than treating its history as empty (owner decisions 2026-12-15 13:02 and 15:06).
+
 Daily memo publication uses the admitted single ledger writer synchronously, within its writer deadline, before subsequent projection maintenance or dirty-day probes proceed. A held writer can therefore produce a deadline rather than an unordered background publication. This preserves the owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
 
 The existing queue owner's tick runs rollup backfill and audit without a new daemon. Each projection initialization, day repair, and audit-state write is admitted synchronously by the same ledger writer and uses the remaining tick deadline; completed day transactions retain resumable progress.

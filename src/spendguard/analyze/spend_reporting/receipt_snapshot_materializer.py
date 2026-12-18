@@ -28,14 +28,14 @@ from .receipt_tally import (
 
 def refresh_receipt_render_snapshot(*, deadline_s=None, maintenance_interval_s=None):
     """Build one complete snapshot within the caller's relative time budget."""
-    from ...store.spend_search import LedgerQueryDeadline, LedgerReadTimeout, LedgerReadOpenError, ledger_query_work_scope
+    from ...store.spend_search import LedgerQueryDeadline, LedgerReadTimeout, LedgerReadSchemaError, ledger_query_work_scope
     from ...store.money_ledger import ReceiptRollupNotReady, require_ready_receipt_rollups
     cell_seconds = {}
     progress = {"cells_done": 0, "cells_total": 0}
     try:
         with ledger_query_work_scope(deadline_s=deadline_s) as scope, require_ready_receipt_rollups():
             return _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s)
-    except (sqlite3.DatabaseError, LedgerReadOpenError):
+    except (sqlite3.DatabaseError, LedgerReadSchemaError):
         return {"status": "deferred", "reason": "rollup_generation_unavailable", "cell_seconds": cell_seconds,
                 **progress}
     except ReceiptRollupNotReady:

@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; recognize calls-only receipt generation and defer unavailable ledger schema",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 30,
+        "mi": 6.544562358844758
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 6.429440361954505
+      }
+    }
+  }
+}

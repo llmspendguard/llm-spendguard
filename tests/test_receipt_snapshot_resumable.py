@@ -5,6 +5,7 @@ align_test_startup_home(prefix="sg-test-receipt-resume-")
 
 import datetime  # noqa: E402
 import json  # noqa: E402
+import sqlite3  # noqa: E402
 import threading  # noqa: E402
 from contextlib import ExitStack, nullcontext  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -22,6 +23,26 @@ RESUME_COUNTER = 11
 WRITER_BLOCK_CHECK_SECONDS = 0.1
 WRITER_JOIN_SECONDS = 5
 PUBLICATION_CLOCK_START = datetime.datetime(2026, 12, 15, 23, 59, 59, tzinfo=datetime.timezone.utc)
+
+
+def test_receipt_generation_for_calls_only_and_uninitialized_ledger():
+    with sqlite3.connect(":memory:") as connection:
+        assert money_ledger.read_closed_day_change_counter(connection) == 0
+        connection.execute("CREATE TABLE spend_events (day TEXT)")
+        try:
+            money_ledger.read_closed_day_change_counter(connection)
+        except sqlite3.OperationalError:
+            pass
+        else:
+            raise AssertionError("an existing ledger without rollup state must not look empty")
+
+
+def test_receipt_generation_schema_failure_defers():
+    with patch.object(spend_search, "resolve__ledger_read_connection",
+                      side_effect=spend_search.LedgerReadSchemaError("generation unavailable")):
+        result = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS)
+    assert result["status"] == "deferred"
+    assert result["reason"] == "rollup_generation_unavailable"
 
 
 def exercise_receipt_resume_invalidation(change):
@@ -187,6 +208,8 @@ def test_receipt_resume_publishes_same_cells_as_uninterrupted():
 
 
 if __name__ == "__main__":
+    test_receipt_generation_for_calls_only_and_uninitialized_ledger()
+    test_receipt_generation_schema_failure_defers()
     test_receipt_resumes_completed_cells()
     test_receipt_discards_cells_after_counter_change()
     test_receipt_discards_cells_after_open_day_change()
