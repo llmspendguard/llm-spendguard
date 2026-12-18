@@ -25,7 +25,7 @@ _REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO_ROOT / "src"))
 
 from spendguard import cli, config, gate, release  # noqa: E402
-from spendguard.platform import setup  # noqa: E402
+from spendguard.platform import offline_python_build, setup  # noqa: E402
 
 failures = []
 
@@ -39,6 +39,7 @@ def check(label, condition):
 original_stale_check = gate._stale_editable_install
 original_subprocess = cli._deploy_execute_subprocess
 original_record_verifier = setup.verify_refreshed_editable_records
+original_pip_bootstrap = offline_python_build.ensure_python_build_pip
 try:
     drift_states = iter([(True, "current", "stale"), (False, "current", "current")])
     gate._stale_editable_install = lambda: next(drift_states)
@@ -49,6 +50,7 @@ try:
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     setup.verify_refreshed_editable_records = lambda *args, **kwargs: None
+    offline_python_build.ensure_python_build_pip = lambda **kwargs: False
     cli._deploy_execute_subprocess = repaired_install
     aligned, reason = cli._deploy_align_active_editable_install(_REPO_ROOT)
     check("version drift takes the self-heal path and re-verifies aligned", aligned and not reason)
@@ -102,6 +104,7 @@ finally:
     gate._stale_editable_install = original_stale_check
     cli._deploy_execute_subprocess = original_subprocess
     setup.verify_refreshed_editable_records = original_record_verifier
+    offline_python_build.ensure_python_build_pip = original_pip_bootstrap
 
 print(f"\n{'OK' if not failures else 'FAIL'} test_deploy_bulletproof: {len(failures)} failure(s)")
 raise SystemExit(1 if failures else 0)

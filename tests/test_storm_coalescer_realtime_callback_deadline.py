@@ -24,12 +24,13 @@ REALTIME_HORIZON_S = 0.1
 COORDINATOR_RETURN_MULTIPLIER = 4
 TRACEBACK_WATCHDOG_MULTIPLIER = 8
 SUBPROCESS_WATCHDOG_MULTIPLIER = 20
+STARTUP_WATCHDOG_SECONDS = 30
 CHILD_MODE_ENV = "SPENDGUARD_STORM_REALTIME_DEADLINE_CHILD"
 TEST_PROVIDER = "deadline-test-provider"
 EXPECTED_TIMEOUT_COUNT = 1
 CHILD_READY_MARKER = "READY"
-STARTUP_PROBE_DELAY_S = REALTIME_HORIZON_S * COORDINATOR_RETURN_MULTIPLIER
-STARTUP_PROBE_COORDINATOR_TIMEOUT_S = STARTUP_PROBE_DELAY_S / 2
+STARTUP_PROBE_DELAY_S = REALTIME_HORIZON_S * (SUBPROCESS_WATCHDOG_MULTIPLIER + COORDINATOR_RETURN_MULTIPLIER)
+STARTUP_PROBE_COORDINATOR_TIMEOUT_S = REALTIME_HORIZON_S * COORDINATOR_RETURN_MULTIPLIER / 2
 STARTUP_PROBE_CODE = (
     "import sys, time; time.sleep(float(sys.argv[1])); "
     "print(sys.argv[2], flush=True); print(sys.argv[3], flush=True)"
@@ -107,7 +108,7 @@ def verify_startup_readiness_excludes_coordinator_watchdog():
     runner_scale = effective_runner_budget_scale()
     command = [sys.executable, "-c", STARTUP_PROBE_CODE, str(STARTUP_PROBE_DELAY_S * runner_scale),
                CHILD_READY_MARKER, "PASS"]
-    startup_watchdog = REALTIME_HORIZON_S * SUBPROCESS_WATCHDOG_MULTIPLIER * runner_scale
+    startup_watchdog = STARTUP_WATCHDOG_SECONDS * runner_scale
     coordinator_watchdog = STARTUP_PROBE_COORDINATOR_TIMEOUT_S * runner_scale
     try:
         subprocess.run(command, capture_output=True, timeout=coordinator_watchdog, check=True)
@@ -127,8 +128,9 @@ def run_realtime_deadline_subprocess_watchdog():
     child_environment["PYTHONPATH"] = (repo_source + os.pathsep + existing_pythonpath
                                        if existing_pythonpath else repo_source)
     watchdog = REALTIME_HORIZON_S * SUBPROCESS_WATCHDOG_MULTIPLIER * effective_runner_budget_scale()
+    startup_watchdog = STARTUP_WATCHDOG_SECONDS * effective_runner_budget_scale()
     stdout = wait_for_ready_then_collect([sys.executable, os.path.abspath(__file__)], child_environment,
-                                        watchdog, watchdog)
+                                        startup_watchdog, watchdog)
     print(stdout.strip())
 
 

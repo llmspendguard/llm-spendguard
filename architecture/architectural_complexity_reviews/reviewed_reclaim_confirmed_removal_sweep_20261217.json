@@ -1,0 +1,43 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; resumable confirmed reclaim removal and orphan manifest sweep",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 29.955733399117282
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 26.18206504968212
+      }
+    },
+    "src/spendguard/platform/home_reclaim_journal_missing.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 58.54667175594419
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 56.05460481287161
+      }
+    },
+    "src/spendguard/platform/home_reclaim_manifest_removal.py": {
+      "old": null,
+      "new": {
+        "max_cc": 17,
+        "mi": 22.131903459690008
+      }
+    },
+    "src/spendguard/platform/home_reclaim_walk_manifest.py": {
+      "old": {
+        "max_cc": 11,
+        "mi": 31.874872394952945
+      },
+      "new": {
+        "max_cc": 11,
+        "mi": 25.241983886039797
+      }
+    }
+  }
+}

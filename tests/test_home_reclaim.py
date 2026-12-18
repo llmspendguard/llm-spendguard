@@ -48,7 +48,7 @@ def main() -> int:
     original_setting = home_reclaim._reclaim_setting
     with tempfile.TemporaryDirectory(prefix="spendguard-reclaim-test-") as temporary:
         reclaim_home = Path(temporary)
-        home_reclaim_allocation_ownership.capture_reclaim_open_paths = lambda executable: set()
+        home_reclaim_allocation_ownership.capture_reclaim_open_paths = lambda executable, **kwargs: set()
         try:
             old_execution = _write(reclaim_home / "delegate-executions" / "old" / "journal")
             _write(old_execution.parent / "state.json", json.dumps({"state": "success"}).encode())
@@ -134,7 +134,7 @@ def main() -> int:
             owned = _write(reclaim_home / "delegate-executions" / "owned" / "journal").parent
             _write(owned / "state.json", json.dumps({"state": "success"}).encode())
             _age_reclaim_tree(owned)
-            home_reclaim_allocation_ownership.capture_reclaim_open_paths = lambda executable: {(owned / "journal").resolve()}
+            home_reclaim_allocation_ownership.capture_reclaim_open_paths = lambda executable, **kwargs: {(owned / "journal").resolve()}
             blocked = home_reclaim.reclaim_home_artifacts(apply=True, home=str(reclaim_home), now_utc=NOW.isoformat())
             record_script_check(failures, "lsof output blocks a live-owned ephemeral unit",
                                 owned.exists() and blocked["categories"]["delegate_executions"]["count"] == 0 and

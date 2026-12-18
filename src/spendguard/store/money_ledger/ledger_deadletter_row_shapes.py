@@ -43,6 +43,8 @@ def spend_deadletter_row_shape_reason(payload):
         return "spool JSON value is not an object"
     if payload.get("realtime_log_gap"):
         return "realtime log capture gap requires review"
+    if payload.get("batch_calls_gap"):
+        return "batch calls capture gap requires review"
     event_reason = spend_deadletter_event_shape_reason(payload)
     if event_reason:
         return event_reason

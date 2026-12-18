@@ -140,7 +140,8 @@ def verify_architectural_review_transactions(complexity, transactions, *, ignore
                     for _, later in transactions:
                         if later["minor"] == minor and source in later["records"]:
                             successor = later["records"][source]
-                            if successor["old"] == candidate and successor["new"] not in reachable:
+                            if (candidate in [successor["old"], *successor.get("merge_parents", [])]
+                                    and successor["new"] not in reachable):
                                 reachable.append(successor["new"])
                 if files.get(source) not in reachable:
                     pending.append(source)
@@ -835,6 +836,33 @@ def write_architectural_complexity_review(package, path, value):
                 temporary.unlink()
 
 
+def architectural_complexity_fork_parents(transactions, minor, source, current):
+    """Find reviewed divergent branches that share an ancestor with the current fact."""
+    changes = [change for _, review in transactions if review["minor"] == minor
+               for name, change in review["records"].items() if name == source]
+
+    def reachable_architectural_metrics(start):
+        reached = [start]
+        for candidate in reached:
+            for change in changes:
+                if (candidate in [change["old"], *change.get("merge_parents", [])]
+                        and change["new"] not in reached):
+                    reached.append(change["new"])
+        return reached
+
+    parents = []
+    for change in changes:
+        branch = change["new"]
+        if branch == current or current in reachable_architectural_metrics(branch):
+            continue
+        if any(current in reachable_architectural_metrics(ancestor["old"])
+               and branch in reachable_architectural_metrics(ancestor["old"])
+               for ancestor in changes):
+            if branch not in parents:
+                parents.append(branch)
+    return parents
+
+
 def regenerate_architectural_complexity_baseline(root, justification=None, justification_key=None):
     """Record only this interpreter's measured regressions after explicit review."""
     root = Path(root).resolve()
@@ -862,8 +890,27 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
     transactions = [(path, json.loads(path.read_text())) for path in sorted(reviews.glob("*"))]
     transactions = [(path, value) for path, value in transactions if isinstance(value, dict)]
     review_path = reviews / (str(justification_key) + ARCHITECTURAL_JSON_SUFFIX)
-    verify_architectural_review_transactions(settings["complexity"], transactions, ignore_path=review_path)
     previous = next((value for path, value in transactions if path == review_path), None)
+    merge_parents = {}
+    if previous is None:
+        for source, current in recorded["files"].items():
+            parents = architectural_complexity_fork_parents(transactions, minor, source, current)
+            if parents and source in measured_files:
+                merge_parents[source] = parents
+                updated_files[source] = measured_files[source]
+    proposed = {source: {"old": recorded["files"].get(source), "new": metrics,
+                         **({"merge_parents": merge_parents[source]} if source in merge_parents else {})}
+                for source, metrics in updated_files.items()}
+    if merge_parents or (previous and any(change.get("merge_parents") for change in previous["records"].values())):
+        import copy
+        prospective = copy.deepcopy(settings["complexity"])
+        recovery = previous["records"] if previous else proposed
+        prospective["interpreters"][minor]["files"].update({source: change["new"] for source, change in recovery.items()})
+        verify_architectural_review_transactions(
+            prospective, transactions if previous else transactions + [(review_path, {"minor": minor, "records": proposed})]
+        )
+    else:
+        verify_architectural_review_transactions(settings["complexity"], transactions, ignore_path=review_path)
     if previous is not None:
         if (previous["minor"] != minor or set(updated_files) - set(previous["records"])
                 or any(measured_files.get(source) != change["new"] for source, change in previous["records"].items())):
@@ -884,10 +931,7 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
     if recorded_justification is not None and previous is None:
         raise ValueError(f"The justification key already records a different update: {justification_key}")
     if previous is None:
-        review = {"justification": justification, "minor": minor, "records": {
-            source: {"old": recorded["files"].get(source), "new": metrics}
-            for source, metrics in updated_files.items()
-        }}
+        review = {"justification": justification, "minor": minor, "records": proposed}
         write_architectural_complexity_review(package, review_path, review)
     for source, metrics in updated_files.items():
         path = architectural_complexity_record_path(facts, minor, source)

@@ -209,10 +209,17 @@ def test_launchd_generic_failure_reports_declared_log_and_check_command():
     assert check_command in result["detail"]
 
 
+def test_launchd_receipt_inventory_works_without_checkout_scripts():
+    with mock.patch.object(fleet, "load_protected_lane_tripwire_module", side_effect=FileNotFoundError):
+        result = fleet.launchd_receipt_health()
+    assert "check failed (FileNotFoundError)" not in result
+
+
 if __name__ == "__main__":
     exercise_launchd_health_read_boundary()
     exercise_launchd_host_health_inventory()
     test_tripwire_launchd_exit_meanings()
     test_missing_declared_refresh_is_red()
     test_launchd_generic_failure_reports_declared_log_and_check_command()
+    test_launchd_receipt_inventory_works_without_checkout_scripts()
     print("launchd host health inventory: PASS")

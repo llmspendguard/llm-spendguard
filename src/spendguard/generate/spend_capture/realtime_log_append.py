@@ -30,22 +30,26 @@ def append_realtime_records(log_path, pending, report_gap):
         report_gap(pending, error)
 
 
+def spool_capture_gap_diagnostic(payload, admission_accessors):
+    """Try diagnostic destinations in order, containing all spool failures."""
+    try:
+        for candidate in admission_accessors.resolve_spend_event_retry_paths():
+            try:
+                admission_accessors.resolve_append_admission_deadletter(candidate, payload)
+                return candidate
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+
 def record_realtime_log_gap(pending, error, admission_accessors):
     """Keep uncertain log writes as diagnostics, never replay them as ledger charges."""
     marker = {"capture_gap": True, "realtime_log_gap": True, "error": repr(error),
               "records": [{"day": day, "provider": provider, "model": model, "values": values}
                           for (day, provider, model), values in pending.items()]}
-    retry_path = None
-    try:
-        for candidate in admission_accessors.resolve_spend_event_retry_paths():
-            try:
-                admission_accessors.resolve_append_admission_deadletter(candidate, marker)
-                retry_path = candidate
-                break
-            except Exception:
-                continue
-    except Exception:
-        pass
+    retry_path = spool_capture_gap_diagnostic(marker, admission_accessors)
     try:
         description = admission_accessors.resolve_describe_spend_event_retry_spool(retry_path)
         if retry_path is None:

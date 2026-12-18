@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-subprocess-pipe-lifecycle-")
 import errno
+import itertools
 import os
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from spendguard.generate.execution import codex_exec
 from spendguard.platform import host_scheduler_boundary
 
 PIPE_TIMEOUT_SECONDS = 2
+PIPE_CLOCK_STEP_SECONDS = PIPE_TIMEOUT_SECONDS + 1
 SUCCESS_PROGRAM = "pass"
 BLOCKED_PIPE_PROGRAM = "import threading; threading.Event().wait()"
 
@@ -46,7 +48,8 @@ def exercise_subprocess_pipe_lifecycle(operation, outcome):
     def run_pipe_probe(_command, **kwargs):
         kwargs.pop("timeout", None)
         program = BLOCKED_PIPE_PROGRAM if outcome == "timeout" else SUCCESS_PROGRAM
-        return original_run([sys.executable, "-c", program], timeout=PIPE_TIMEOUT_SECONDS, **kwargs)
+        # Child exit or injected failures finish the probe; the per-file runner bounds hangs.
+        return original_run([sys.executable, "-c", program], **kwargs)
 
     with patch.object(subprocess, "Popen", PipeTrackedProcess), patch.object(subprocess, "run", run_pipe_probe):
         if operation == "auth":
@@ -79,6 +82,20 @@ def verify_pipe_lifecycle_guard_rejects_leak():
         process.stderr.close()
 
 
+def verify_success_survives_child_slower_than_any_deadline():
+    clock = itertools.count(step=PIPE_CLOCK_STEP_SECONDS)
+    with patch.object(subprocess, "_time", side_effect=clock):
+        try:
+            subprocess.run([sys.executable, "-c", SUCCESS_PROGRAM], capture_output=True, timeout=PIPE_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            print("PASS: a child slower than the deadline is simulated")
+        else:
+            raise AssertionError("the simulated clock did not trigger the deadline")
+        for operation in ("auth", "scheduler"):
+            exercise_subprocess_pipe_lifecycle(operation, "success")
+    print("PASS: success leg awaits the child's exit, not a deadline")
+
+
 def verify_auth_pipe_emfile_attribution():
     with patch.object(codex_exec, "_bin", return_value=sys.executable), patch.object(
         config, "lane_exec_env", return_value=os.environ.copy()), patch.object(
@@ -95,5 +112,6 @@ if __name__ == "__main__":
             exercise_subprocess_pipe_lifecycle(operation, outcome)
             print(f"PASS: {operation} {outcome} closes subprocess pipes")
     verify_pipe_lifecycle_guard_rejects_leak()
+    verify_success_survives_child_slower_than_any_deadline()
     verify_auth_pipe_emfile_attribution()
     print("PASS: auth pipe EMFILE is attributed")

@@ -54,7 +54,11 @@ python tests/_gate_shard_plan.py matrix --timings .test_durations.json
 
 For a complete local two-mode gate log, use `--local-log <log>` in place of
 `--records`; the tool reports the median paired local-to-CI scale. CI records
-are preferred as they accumulate. The manifest stores the median of recent
+are preferred as they accumulate. A passing hook-free selected `chunked_suite.py`
+log may also supplement `--records` by passing both options. It must cover every
+active file missing from the records and include the successful chaos stage;
+CI records win for overlaps. These supplemental measurements are unscaled local
+wall times because no paired calibration is required. The manifest stores the median of recent
 observations, and the guard directs maintainers to this regenerator. This keeps
 the full suite while addressing the owner's 2026-12-15 13:02 direction to ship
 working behavior and 15:06 direction to keep test execution within time bounds.

@@ -8,6 +8,8 @@ import subprocess
 import tarfile
 import uuid
 
+from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
+
 RECLAIM_SECONDS_PER_HOUR = 60 * 60
 RECLAIM_ARCHIVE_DIRECTORY = ".reclaim-archive"
 RECLAIM_ARCHIVE_TREE = "worktree.tar"
@@ -153,7 +155,7 @@ def reclaim_tree_under_age(path, cutoff):
         return True
     if not path.is_dir() or path.is_symlink():
         return False
-    for root, directories, files in os.walk(path, followlinks=False, onerror=raise_reclaim_age_walk_error):
+    for root, directories, files in reclaim_walk_entries(path, onerror=raise_reclaim_age_walk_error):
         if any((Path(root) / name).lstat().st_mtime >= cutoff for name in (*directories, *files)):
             return True
     return False

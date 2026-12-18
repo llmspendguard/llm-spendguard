@@ -1,5 +1,6 @@
 """Resolve versioned service targets from explicit launchd executable references."""
 import json
+import os
 import plistlib
 import shutil
 import subprocess
@@ -7,6 +8,11 @@ import shlex
 from pathlib import Path
 from string import Template
 from xml.parsers.expat import ExpatError
+
+from . import host_scheduler_boundary as host_scheduler
+
+DISTRIBUTION_LAUNCHD_PRINT_TIMEOUT_SECONDS = 5
+DISTRIBUTION_LAUNCHD_SERVICE_NOT_FOUND = 113
 
 
 def distribution_service_version_family(venv):
@@ -94,6 +100,34 @@ def distribution_service_read_declaration(declaration):
         return json.loads(result.stdout)
 
 
+def distribution_service_family_references(paths, family):
+    """Find existing family members named by declared or resolved paths."""
+    found = set()
+    for path in paths:
+        for candidate in distribution_service_reference_paths(path):
+            for ancestor in (candidate, *candidate.parents):
+                normalized = ancestor.parent.resolve() / ancestor.name
+                if distribution_service_version_family(normalized) == family and (ancestor / "pyvenv.cfg").is_file():
+                    found.add(normalized)
+    return found
+
+
+def distribution_service_loaded_state(document):
+    """Read the declaration's own launchd state; retain scheduler failures as unknown."""
+    label = document.get("Label")
+    if not isinstance(label, str) or not label:
+        return None
+    try:
+        result = host_scheduler.read_launchd_job_print(os.getuid(), label, DISTRIBUTION_LAUNCHD_PRINT_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired, host_scheduler.HostSchedulerExecutionRefused):
+        return None
+    if result.returncode == 0:
+        return True
+    if result.returncode == DISTRIBUTION_LAUNCHD_SERVICE_NOT_FOUND:
+        return False
+    return None
+
+
 def classify_versioned_service_target(venv, declarations):
     """Classify sibling versions referenced through launchd paths and simple wrappers.
 
@@ -105,6 +139,7 @@ def classify_versioned_service_target(venv, declarations):
     if family is None:
         return None, None
     referenced = {}
+    unloaded = {}
     for declaration in declarations:
         try:
             document = distribution_service_read_declaration(declaration)
@@ -117,42 +152,68 @@ def classify_versioned_service_target(venv, declarations):
             if any(not isinstance(key, str) or not isinstance(value, str) for key, value in environment.items()):
                 return "service_reference_unknown", str(declaration)
             program = document.get("Program")
-            values = ([program] if program else []) + arguments + [value for key, value in environment.items() if key != "PATH"]
+            working_directory = document.get("WorkingDirectory")
+            command_values = ([program] if program else []) + arguments + ([working_directory] if working_directory else [])
+            values = command_values + [value for key, value in environment.items() if key != "PATH"]
             if any(not isinstance(value, str) for value in values):
                 return "service_reference_unknown", str(declaration)
             paths = [Path(value) for value in values if Path(value).is_absolute()]
+            direct = distribution_service_family_references(paths, family)
+            command_references = distribution_service_family_references(
+                [Path(value) for value in command_values if Path(value).is_absolute()], family)
             executable = program or (arguments[0] if arguments else None)
-            if executable and not Path(executable).is_absolute():
-                search_path = environment.get("PATH")
-                executable = shutil.which(executable, path=search_path) if search_path else None
-                if not executable:
-                    raise ValueError("unresolved service executable")
-            shell_script = False
-            if executable and Path(executable).name in {"sh", "bash", "zsh"}:
-                if len(arguments) < 2 or not Path(arguments[1]).is_absolute():
-                    raise ValueError("unresolved shell invocation")
-                executable = arguments[1]
-                shell_script = True
-            visited = set()
-            while executable:
-                executable_path = Path(executable)
-                resolved = executable_path.resolve(strict=False)
-                if resolved in visited:
-                    raise ValueError("cyclic service wrapper")
-                visited.add(resolved)
-                paths.append(executable_path)
-                if not resolved.is_file():
-                    raise ValueError("service executable unavailable")
-                executable = distribution_service_wrapper_command(resolved, environment, shell_script=shell_script)
-                shell_script = False
-            for path in paths:
-                for candidate in distribution_service_reference_paths(path):
-                    for ancestor in (candidate, *candidate.parents):
-                        normalized = ancestor.parent.resolve() / ancestor.name
-                        if distribution_service_version_family(normalized) == family and (ancestor / "pyvenv.cfg").is_file():
-                            referenced.setdefault(normalized, str(declaration))
+            if not command_references:
+                try:
+                    if executable and not Path(executable).is_absolute():
+                        search_path = environment.get("PATH")
+                        executable = shutil.which(executable, path=search_path) if search_path else None
+                        if not executable:
+                            raise ValueError("unresolved service executable")
+                    shell_script = False
+                    if executable and Path(executable).name in {"sh", "bash", "zsh"}:
+                        if len(arguments) < 2 or not Path(arguments[1]).is_absolute():
+                            raise ValueError("unresolved shell invocation")
+                        executable = arguments[1]
+                        shell_script = True
+                    visited = set()
+                    while executable:
+                        executable_path = Path(executable)
+                        resolved = executable_path.resolve(strict=False)
+                        if resolved in visited:
+                            raise ValueError("cyclic service wrapper")
+                        visited.add(resolved)
+                        paths.append(executable_path)
+                        if not resolved.is_file():
+                            raise ValueError("service executable unavailable")
+                        executable = distribution_service_wrapper_command(resolved, environment, shell_script=shell_script)
+                        shell_script = False
+                except (OSError, ValueError, RuntimeError):
+                    search_paths = [Path(value) for value in environment.get("PATH", "").split(os.pathsep) if value]
+                    for argument in arguments[1:]:
+                        argument_path = Path(argument)
+                        if not argument_path.is_absolute() or not argument_path.is_file():
+                            continue
+                        try:
+                            wrapped = distribution_service_wrapper_command(argument_path, environment, shell_script=True)
+                            if wrapped is not None:
+                                search_paths.append(wrapped)
+                        except (OSError, ValueError):
+                            pass
+                    if direct or distribution_service_family_references(paths + search_paths, family):
+                        raise
+                    continue
+                direct = distribution_service_family_references(paths, family)
+            if direct:
+                state = distribution_service_loaded_state(document)
+                if state is None:
+                    return "service_reference_unknown", str(declaration)
+                destination = referenced if state else unloaded
+                for member in direct:
+                    destination.setdefault(member, str(declaration))
         except (OSError, ValueError, TypeError, RuntimeError, ExpatError, plistlib.InvalidFileException):
             return "service_reference_unknown", str(declaration)
+    if target in unloaded and target not in referenced:
+        return "not_loaded_service_venv", unloaded[target]
     if len(referenced) > 1:
         return "service_reference_unknown", ", ".join(sorted(referenced.values()))
     if not referenced:
