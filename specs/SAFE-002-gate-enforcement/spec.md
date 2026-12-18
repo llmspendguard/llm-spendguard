@@ -162,6 +162,8 @@ Partial evidence: `tests/test_lazy_sdk_enforcement.py:39–88,260–270` checks 
 
 ### Deployment and interpreter ownership
 
+Owner 2026-12-15 12:45, 13:02 and 15:06: resolving a restore conflict with keep-live preserves the live state even when the counterpart is absent, records the choice and applies the usual quarantine cleanup. Restore-quarantined retains its existing behavior. Conflict listing emits one JSON array, with each textual diff in its conflict's `diff` field.
+
 Interpreter distribution probes use a configurable finite production timeout and report a distinct `probe timed out` cause on expiry. Their read-only regression does not race a wall-clock deadline. The default accommodates measured CPU contention, consistent with owner 2026-12-15 13:02 (ship working behaviour, simplify iteratively) and 15:06 (time and space efficiency).
 
 Distribution dependency proofs reuse each offline release wheel for matching fixture manifests while giving each case its own wheelhouse and consumer environments. Shared-site proofs install the editable release only into the site that survives the fixture's site-sharing setup. These retain the end-to-end refusal checks under owner 2026-12-15 13:02 and 15:06's working-behavior and time-bound requirements.

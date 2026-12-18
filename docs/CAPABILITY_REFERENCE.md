@@ -6733,7 +6733,7 @@ Resolve one conflict with the explicit operator choice and record the resolution
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | conflict_id | string | yes | required | Identifier returned by conflict listing. |
-| choice | string {"alternatives": [], "enum": ["keep-live", "restore-quarantined"], "items": null, "properties": [], "python_annotation": null, "type": "string"} | yes | required | Explicit operator resolution choice. |
+| choice | string {"alternatives": [], "enum": ["keep-live", "restore-quarantined"], "items": null, "properties": [], "python_annotation": null, "type": "string"} | yes | required | Keep-live preserves the live state, including an absent counterpart; restore-quarantined restores the quarantined item. |
 | quarantine_root | string | no | None | Optional quarantine root; defaults to the configured root. |
 
 Returns: `Any`
