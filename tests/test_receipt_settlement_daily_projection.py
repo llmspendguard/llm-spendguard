@@ -6,6 +6,7 @@ align_test_startup_home(prefix=__name__)
 import sqlite3
 import time
 from datetime import datetime, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -19,6 +20,9 @@ SETTLEMENT_TEST_BOUNDARY = "2026-10-04"
 SETTLEMENT_TEST_DAYS = ("2026-10-01", "2026-10-02", "2026-10-03")
 SETTLEMENT_TEST_PROJECT = "settlement-fixture-project"
 SETTLEMENT_TEST_DEADLINE_SECONDS = 30
+SETTLEMENT_PARITY_CALL_COUNT = 5000
+SETTLEMENT_PARITY_PROJECT_COUNT = 7
+SETTLEMENT_PARITY_COMPLETE_PERIOD = 5
 
 
 def test_settlement_projection_resumes_and_repairs_calls_only_days():
@@ -91,6 +95,46 @@ def test_settlement_projection_resumes_and_repairs_calls_only_days():
     connection.close()
 
 
+def test_settlement_projection_matches_each_project_day_at_scale():
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE rollup_cache_state (singleton INTEGER PRIMARY KEY, closed_day_change_counter INTEGER)")
+    connection.execute("INSERT INTO rollup_cache_state VALUES (1, 0)")
+    connection.execute("CREATE TABLE calls (ts TEXT, project TEXT, settlement_complete INTEGER, input_cost_floor_nano INTEGER)")
+    connection.executemany(
+        "INSERT INTO calls VALUES (?, ?, ?, ?)",
+        ((SETTLEMENT_TEST_DAYS[index % len(SETTLEMENT_TEST_DAYS)],
+          f"project-{(index // len(SETTLEMENT_TEST_DAYS)) % SETTLEMENT_PARITY_PROJECT_COUNT}",
+          int(index % SETTLEMENT_PARITY_COMPLETE_PERIOD == 0), index)
+         for index in range(SETTLEMENT_PARITY_CALL_COUNT)))
+    connection.commit()
+    context = SimpleNamespace(db_path=":memory:", _daily_rollup_money_columns={})
+
+    def settlement_parity_write(operation, *args, **kwargs):
+        result = operation()
+        connection.commit()
+        return result
+
+    try:
+        with patch.object(ledger_writer_accessors, "resolve_active_ledger_writer_connection", return_value=connection), \
+                patch.object(ledger_writer_accessors, "run_wired_ledger_write", side_effect=settlement_parity_write):
+            deadline = time.monotonic() + SETTLEMENT_TEST_DEADLINE_SECONDS
+            while not settlement.maintain_receipt_settlement_rollup(context, SETTLEMENT_TEST_BOUNDARY, deadline, 1):
+                assert time.monotonic() < deadline
+        for day in SETTLEMENT_TEST_DAYS:
+            for index in range(SETTLEMENT_PARITY_PROJECT_COUNT):
+                project = f"project-{index}"
+                direct = connection.execute(
+                    "SELECT COUNT(*),SUM(COALESCE(input_cost_floor_nano,0)) FROM calls "
+                    "WHERE ts=? AND project=? AND settlement_complete=0", (day, project)).fetchone()
+                projected = connection.execute(
+                    f"SELECT SUM(n),SUM(floor) FROM {settlement.RECEIPT_SETTLEMENT_TABLE} WHERE day=? AND project=?",
+                    (day, project)).fetchone()
+                assert (projected[0] or 0) == direct[0]
+                assert Decimal(projected[1] or 0) / NANO_USD_PER_USD == Decimal(direct[1] or 0) / NANO_USD_PER_USD
+    finally:
+        connection.close()
+
+
 def test_settlement_projection_handles_missing_calls_table():
     connection = sqlite3.connect(":memory:")
     context = SimpleNamespace(db_path=":memory:", _daily_rollup_money_columns={})
@@ -134,5 +178,6 @@ def test_settlement_receipt_uses_owner_reporting_timezone():
 
 if __name__ == "__main__":
     test_settlement_projection_resumes_and_repairs_calls_only_days()
+    test_settlement_projection_matches_each_project_day_at_scale()
     test_settlement_projection_handles_missing_calls_table()
     test_settlement_receipt_uses_owner_reporting_timezone()

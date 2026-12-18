@@ -1,0 +1,4 @@
+2026-12-18, 900000 events / 930000 calls, 41 projects / 7 intents / 60 closed days, seed 42; archived trees.
+origin/main: median 1243.55 ms, max 1390.97 ms, render 113.11 s (2 attempts); backfill 1 timed-out tick + 3 completed ticks.
+archived HEAD: median 40.20 ms, max 57.24 ms, render 9.03 s (2 attempts); backfill 22 ticks / 24.38 s.
+Archived HEAD parity: 7380 spend and 2460 settlement project/day comparisons, zero mismatches; no incomplete calls or nonzero external/meta spend.

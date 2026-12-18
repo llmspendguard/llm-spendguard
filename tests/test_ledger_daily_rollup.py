@@ -1424,6 +1424,41 @@ def check_daily_rollup_project_receipt_reads_closed_projection():
                 assert all('day >=' in query for query in heap), heap
 
 
+def check_daily_rollup_project_cells_match_full_ledger_at_scale():
+    """Every closed project/day cell matches an independent full-ledger read."""
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_project_spend_rollup
+    from spendguard.store.money_ledger.ledger_receipt_est_rollup import require_ready_receipt_rollups
+
+    row_count = 5000
+    project_count = 7
+    with daily_guard_fixture(row_count) as (writer, days):
+        writer._conn.execute("UPDATE spend_events SET project_primary='project-' || (CAST(id AS INTEGER) % ?)",
+                             (project_count,))
+        writer._conn.commit()
+        daily_guard_verified_cache(writer, None)
+        context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+        boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+        while not ledger_project_spend_rollup.maintain_project_spend_rollup(
+                context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, 1):
+            pass
+        for day in days:
+            if day >= boundary:
+                continue
+            for index in range(project_count):
+                project = f"project-{index}"
+                categories = (
+                    (ledger.LLM_USD_COLS, writer._COUNTABLE, {}),
+                    (("external_usd",), writer._LIVE_FILTER + " AND " + writer._NOT_UNPRICED, {"is_meta": 0}),
+                    (ledger.LLM_USD_COLS, "COALESCE(is_meta,0)=1 AND " + writer._NOT_VOID, {}),
+                )
+                for columns, category_filter, scope in categories:
+                    options = dict(since=day, until=day, where={"project_primary": project, **scope})
+                    direct = Decimal(writer._cat_dec(columns, category_filter, **options))
+                    with require_ready_receipt_rollups():
+                        projected = Decimal(writer._cat_dec(columns, category_filter, **options))
+                    assert projected == direct, (day, project, columns, projected, direct)
+
+
 def run_daily_rollup_guards():
     spendguard.require()
     failures = []
