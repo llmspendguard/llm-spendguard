@@ -131,6 +131,8 @@ Table columns: | Architecture | Quoted status and gap |
 
 ## Traceability
 
+The recording-off intent-cap proof gives each queued scenario its own existing child timeout; queue wait does not consume another scenario's allowance. The isolated runner's file budget still applies. `tests/test_intent_cap_scenario_deadline.py` exercises this with synchronized workers. This supports the owner's 2026-12-15 13:02 instruction to ship working behavior and 15:06 instruction to keep tests within their time bounds.
+
 Partial evidence: `tests/test_budget_running_cap.py:38–46` permits six $0.10 calls against a $0.50 cap and cannot prove strict admission; `tests/test_fan_budget_and_resolver_parse.py:65–75` covers zero-budget first refusal only. `tests/test_effort_pin_honored_or_refused.py:79–108,121–127` and `tests/test_effort_path_independent.py:75–109` cover pins, translation and path parity; `tests/test_runaway_breaker.py:122–131` checks completed runaway recording. None establishes all scenarios. SAFE-001 uses the same reservation/incurred distinction. The at-least-one-patch assertion quoted at architecture line 143 is stale; see SAFE-002.
 
 ## Other Context
@@ -148,4 +150,3 @@ Partial evidence: `tests/test_budget_running_cap.py:38–46` permits six $0.10 c
 ### Documents to correct
 
 INTENT.md:126–127 was corrected to reflect the owner decision on effort translation and recording; estimation uses the effective effort (FR-02).
-

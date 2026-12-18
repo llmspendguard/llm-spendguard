@@ -299,9 +299,9 @@ runs. The estimate accounts for the extra cost as a ceiling; `adjudicator_model`
 (`config.advisor_adjudicator_model()`, default Opus 4.8).
 
 ## Call context & cost-per-good-result (opt-in)
-Beyond *cost*, spendguard can record per-call **context** to build a cost+**quality** corpus. Off by default
-(it can store prompts/outputs — privacy). Enable `calls.enabled` (+ `calls.store_prompts` for snippets and the
-implicit signal).
+Metered calls carrying an intent have cost-and-intent rows written for per-intent caps, unless `SPENDGUARD_NO_LEDGER=1` disables ledger rows.
+The cost+**quality** corpus features and prompt/output-derived content are opt-in: enable `calls.enabled`
+(+ `calls.store_prompts` for snippets and the implicit signal).
 - **Tag intent:** `with spendguard.context(intent="loinc-typing", chain="run-42"): ...`
 - **Quality is deferred** — you can't judge an output when it's made, but the *next* call reveals it:
   - *automatic ("used"):* a later call in the same chain that reuses an output marks it good.

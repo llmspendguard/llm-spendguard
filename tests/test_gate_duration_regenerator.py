@@ -82,8 +82,37 @@ def verify_gate_regenerator_refuses_incomplete_refresh():
             assert result.returncode != 0
             assert manifest.read_text() == original
 
+def verify_gate_regenerator_supplements_ci_with_passing_partial_log():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for name in ("test_example.py", "test_other.py"):
+            (root / name).touch()
+        manifest = root / "manifest.json"
+        original = json.dumps({"durations": {GATE_REGEN_NODE_A: 4}, "shard_count": 1, "schema_version": 1})
+        manifest.write_text(original)
+        records = root / "gate-duration-records"
+        records.mkdir()
+        (records / "first.json").write_text(json.dumps({"nodeid": GATE_REGEN_NODE_A,
+            "seconds": 8, "observed_at": "2026-12-01T00:00:00+00:00"}))
+        log = root / "run.log"
+        command = [sys.executable, str(GATE_REGEN_SCRIPT), "--manifest", str(manifest),
+                   "--tests-directory", str(root), "--records", str(root), "--local-log", str(log)]
+        for bad_log in ("[file] PASS: test_example.py (1.00s)\nOK: 2/2 files passed\n",
+                        "[file] PASS: test_other.py (2.00s)\nFAIL: 1/2 files passed\n",
+                        "[file] PASS: test_other.py (2.00s)\n"):
+            log.write_text(bad_log)
+            assert subprocess.run(command, capture_output=True).returncode != 0
+            assert manifest.read_text() == original
+        log.write_text("[file] PASS: test_example.py (1.00s)\n[file] PASS: test_other.py (2.00s)\n"
+                       "[chaos] PASS: tests/chaos\nOK: 3/3 files passed\n")
+        subprocess.run(command, check=True)
+        actual = json.loads(manifest.read_text())["durations"]
+        assert actual[GATE_REGEN_NODE_A] == 8
+        assert actual[GATE_REGEN_NODE_B] == 2
+
 
 if __name__ == "__main__":
     verify_gate_regenerator_recent_ci_median()
     verify_gate_regenerator_calibrates_local_log()
     verify_gate_regenerator_refuses_incomplete_refresh()
+    verify_gate_regenerator_supplements_ci_with_passing_partial_log()
