@@ -24,6 +24,7 @@ import json
 from pathlib import Path
 import sys
 import sysconfig
+from types import SimpleNamespace
 
 sys.path.insert(0, sys.argv[1])
 if json.loads(sys.argv[3]):
@@ -38,10 +39,11 @@ if json.loads(sys.argv[3]):
 
 import test_runner
 
-coverage_path = test_runner._enable_startup_coverage() if json.loads(sys.argv[4]) else test_runner._COV_PTH
+if json.loads(sys.argv[4]):
+    import conftest
+    conftest.pytest_configure(SimpleNamespace())
 print(json.dumps({
-    "cov_pth": coverage_path,
-    "exists_after_import": coverage_path is not None and Path(coverage_path).exists(),
+    "exists_after_import": (Path(sys.argv[2]) / sys.argv[5]).exists(),
 }))
 """
 
@@ -61,7 +63,7 @@ def runner_cov_pth_child_environment(isolated):
 def runner_cov_pth_run_child(purelib, isolated, patch_purelib, install_hook=False):
     result = subprocess.run(
         [sys.executable, "-c", RUNNER_COV_PTH_CHILD_CODE, str(RUNNER_COV_PTH_TESTS),
-         str(purelib), json.dumps(patch_purelib), json.dumps(install_hook)],
+         str(purelib), json.dumps(patch_purelib), json.dumps(install_hook), RUNNER_COV_PTH_FILENAME],
         cwd=RUNNER_COV_PTH_REPO, env=runner_cov_pth_child_environment(isolated),
         capture_output=True, text=True,
     )
@@ -76,7 +78,6 @@ def verify_isolated_runner_import_spares_temporary_purelib():
     with tempfile.TemporaryDirectory() as directory:
         purelib = Path(directory)
         report = runner_cov_pth_run_child(purelib, isolated=True, patch_purelib=True)
-        assert report["cov_pth"] is None, report
         assert report["exists_after_import"] is False, report
         assert list(purelib.iterdir()) == [], f"isolated import changed {purelib}"
 
@@ -89,14 +90,13 @@ def verify_controller_runner_import_installs_nothing():
         assert list(purelib.iterdir()) == [], f"controller import changed {purelib}"
 
 
-def verify_startup_coverage_hook_creator_removes_owned_hook():
+def verify_coverage_controller_spares_purelib():
     with tempfile.TemporaryDirectory() as directory:
         purelib = Path(directory)
         hook = purelib / RUNNER_COV_PTH_FILENAME
         report = runner_cov_pth_run_child(purelib, isolated=False, patch_purelib=True, install_hook=True)
-        assert report["cov_pth"] == str(hook), (report, hook)
-        assert report["exists_after_import"] is True, (report, hook)
-        assert not hook.exists(), f"controller-owned hook survived child exit: {hook}"
+        assert report["exists_after_import"] is False, report
+        assert not hook.exists(), f"controller created a hook: {hook}"
 
 
 def verify_startup_coverage_hook_preserves_existing_hook():
@@ -105,8 +105,7 @@ def verify_startup_coverage_hook_preserves_existing_hook():
         hook = purelib / RUNNER_COV_PTH_FILENAME
         hook.write_bytes(RUNNER_COV_PTH_SENTINEL)
         report = runner_cov_pth_run_child(purelib, isolated=False, patch_purelib=True, install_hook=True)
-        assert report["cov_pth"] == str(hook), (report, hook)
-        assert report["exists_after_import"] is True, (report, hook)
+        assert report["exists_after_import"] is True, report
         assert hook.read_bytes() == RUNNER_COV_PTH_SENTINEL, f"existing hook changed: {hook}"
 
 
@@ -115,7 +114,6 @@ def verify_isolated_runner_import_spares_real_purelib():
     before = sorted(entry.name for entry in purelib.iterdir())
     report = runner_cov_pth_run_child(purelib, isolated=True, patch_purelib=False)
     after = sorted(entry.name for entry in purelib.iterdir())
-    assert report["cov_pth"] is None, report
     assert report["exists_after_import"] is False, report
     assert after == before, (
         f"real purelib changed: {purelib}; added={sorted(set(after) - set(before))}; "
@@ -128,8 +126,8 @@ if __name__ == "__main__":
     print("[OK] isolated runner import spared temporary purelib")
     verify_controller_runner_import_installs_nothing()
     print("[OK] controller runner import installed no startup hook")
-    verify_startup_coverage_hook_creator_removes_owned_hook()
-    print("[OK] hook creator removed its own startup hook")
+    verify_coverage_controller_spares_purelib()
+    print("[OK] coverage controller spared purelib")
     verify_startup_coverage_hook_preserves_existing_hook()
     print("[OK] hook installer preserved a pre-existing startup hook")
     verify_isolated_runner_import_spares_real_purelib()

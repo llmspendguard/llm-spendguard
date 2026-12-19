@@ -66,6 +66,12 @@ sample run clears the outer shard index before selecting its own sample, so
 the outer partition cannot discard that sample. These contracts support the
 owner's 2026-12-15 13:02 and 15:06 directions above.
 
+Following the owner's 2026-12-15 13:02 and 15:06 directions, coverage startup
+must not create or remove files in an interpreter's
+site-packages, including in nested controllers. Recording uses coverage's
+installed startup support and verifies it before collecting dependency evidence;
+an unavailable startup hook must not silently produce a complete map.
+
 Aggregation reads each process START and EXIT record and unions evidence by
 test. It reads and parses each distinct source only once per aggregation;
 the source-scope cache is discarded when aggregation finishes. Missing exit

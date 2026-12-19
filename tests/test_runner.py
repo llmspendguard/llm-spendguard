@@ -10,9 +10,7 @@ import glob
 import hashlib
 import json
 import time
-import atexit
 import tempfile
-import sysconfig
 import subprocess
 import math
 import pathlib
@@ -89,13 +87,11 @@ if os.environ.get(RUNNER_SELECTION_ENV):
     SCRIPTS = [path for path in SCRIPTS if os.path.relpath(path, REPO) in selected_paths]
 
 # Optional coverage: SPENDGUARD_COVERAGE=1 measures each subprocess-isolated script. After pytest:
-# coverage combine && coverage report. We use coverage's startup hook (below) rather than `coverage run` so
+# coverage combine && coverage report. We use coverage's distribution startup hook rather than `coverage run` so
 # code imported DURING interpreter startup is counted too.
 COVERAGE_ENABLED = "1"
 COVERAGE = os.environ.get("SPENDGUARD_COVERAGE") == COVERAGE_ENABLED
-COVERAGE_HOOK_ENV = "SPENDGUARD_COVERAGE_HOOK"
 RCFILE = os.path.join(REPO, ".coveragerc")
-RUNNER_COVERAGE_STARTUP_PTH_FILENAME = "_spendguard_cov_subprocess.pth"
 RUNNER_DURATION_DIRECTORY_ENV = "SPENDGUARD_GATE_DURATION_DIRECTORY"
 RUNNER_DURATION_RECORD_SUFFIX = ".json"
 
@@ -125,32 +121,6 @@ def write_runner_duration_record(script, seconds):
             os.unlink(temporary_path)
 
 
-def _enable_startup_coverage():
-    """Install a controller-owned .pth that runs `coverage.process_startup()` at interpreter start.
-    Isolated children inherit the controller's hook and must not install one. .pth files execute BEFORE
-    sitecustomize, so on a gated venv (whose sitecustomize imports + install()s spendguard at startup) the
-    tracer is already attached — gate.py / pricing.py / __init__.py import-time lines get counted instead of
-    being missed by a later-attaching `coverage run`. Activated per-subprocess via COVERAGE_PROCESS_START.
-    An existing hook is left untouched; only a hook created here is removed at exit. Returns the .pth path,
-    or None if site-packages isn't writable (then we fall back to `coverage run`, which still works but
-    undercounts startup imports)."""
-    try:
-        pth = os.path.join(sysconfig.get_paths()["purelib"], RUNNER_COVERAGE_STARTUP_PTH_FILENAME)
-        with open(pth, "x") as f:
-            f.write("import coverage; coverage.process_startup()\n")
-        atexit.register(lambda: os.path.exists(pth) and os.remove(pth))
-        return pth
-    except FileExistsError:
-        return pth
-    except OSError:
-        return None
-
-
-# The pytest controller owns the hook for the entire session. Workers and
-# scripts importing this module must never rewrite or remove that shared file.
-_COV_PTH = os.environ.get(COVERAGE_HOOK_ENV) or None if COVERAGE else None
-
-
 @pytest.mark.parametrize("script", SCRIPTS, ids=[os.path.basename(s) for s in SCRIPTS])
 def test_script(script, runner_budget_scale):
     if not math.isfinite(runner_budget_scale) or not MIN_RUNNER_SCALE <= runner_budget_scale <= MAX_RUNNER_SCALE:
@@ -174,12 +144,7 @@ def test_script(script, runner_budget_scale):
             env = dependency_recording_environment(env, record_dir)
         if COVERAGE and not map_output:
             env.setdefault("COVERAGE_PROCESS_START", RCFILE)
-            # with the .pth hook → plain python (coverage starts at startup, traces sitecustomize imports);
-            # without it → `coverage run` (attaches after startup, misses those import-time lines).
-            cmd = ([sys.executable, script] if _COV_PTH
-                   else [sys.executable, "-m", "coverage", "run", "-p", "--rcfile", RCFILE, script])
-        else:
-            cmd = [sys.executable, script]
+        cmd = [sys.executable, script]
         with host_test_subprocess_slot(script) as (slot_fds, slot_name):
             set_host_test_slot_environment(env, slot_fds, slot_name)
             t0 = time.monotonic()
