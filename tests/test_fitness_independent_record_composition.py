@@ -6,10 +6,11 @@ align_test_startup_home(prefix="sg-test-fitness-independent-record-composition-"
 
 import json
 from pathlib import Path
+import runpy
 import shutil
 import sys
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from spendguard.analyze.assurance import architectural_fitness as fitness
 
@@ -313,6 +314,25 @@ def test_fitness_composition_later_review_supersedes_earlier():
         assert run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity").status == "PASS"
 
 
+def test_fitness_composition_regenerator_dispatches_reconciliation_modes():
+    generator = runpy.run_path(str(FITNESS_COMPOSITION_REPOSITORY / "scripts/test/regenerate_architectural_complexity_baseline.py"))
+    entry = generator["main"]
+    argv = ["regenerator", "--justification", FITNESS_COMPOSITION_REVIEW, "--justification-key",
+            FITNESS_COMPOSITION_REVIEW_PREFIX + "dispatch", "--reconcile-source", str(FITNESS_COMPOSITION_REPOSITORY),
+            "--reconcile-files", str(FITNESS_COMPOSITION_REPOSITORY / FITNESS_COMPOSITION_PACKAGE / FITNESS_COMPOSITION_MANIFEST)]
+    regenerate = Mock(return_value={"updated_files": []})
+    bridge = Mock()
+    with patch.dict(entry.__globals__, {"regenerate_architectural_complexity_baseline": regenerate,
+                                      "reconcile_architectural_review_fork": bridge}):
+        with patch.object(sys, "argv", argv):
+            assert entry() == 0
+            assert regenerate.call_args.kwargs["reconcile_source"] == FITNESS_COMPOSITION_REPOSITORY
+        with patch.object(sys, "argv", argv[:-2] + ["--reconcile-review", FITNESS_COMPOSITION_REVIEW_PREFIX + "fork"]):
+            assert entry() == 0
+            assert bridge.call_args.args[2] == str(FITNESS_COMPOSITION_REPOSITORY)
+            assert regenerate.call_count == 1
+
+
 def test_fitness_composition_reconciles_source_and_deleted_records():
     with tempfile.TemporaryDirectory() as directory:
         parent = Path(directory)
@@ -362,6 +382,48 @@ def test_fitness_composition_reconciles_source_and_deleted_records():
         )
         assert unselected.relative_to(source_tree).as_posix() not in review["records"]
         assert run_architectural_fitness_gate(context={"repo_root": branch}, invariant="complexity").status == "PASS"
+def test_fitness_composition_reconciles_divergent_reviews():
+    with tempfile.TemporaryDirectory() as directory:
+        parent = Path(directory)
+        original = parent / "original"
+        prepare_fitness_composition_tree(original)
+        source_path = FITNESS_COMPOSITION_PACKAGE / FITNESS_COMPOSITION_NAMES[0]
+        (original / source_path).write_text("")
+        regenerate_architectural_complexity_baseline(
+            original, justification=FITNESS_COMPOSITION_REVIEW,
+            justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "base")
+        branches = []
+        for index, content in enumerate((FITNESS_COMPOSITION_SOURCE, FITNESS_COMPOSITION_WORSE)):
+            branch = parent / str(index)
+            shutil.copytree(original, branch)
+            (branch / source_path).write_text(content)
+            regenerate_architectural_complexity_baseline(
+                branch, justification=FITNESS_COMPOSITION_REVIEW,
+                justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + str(index))
+            branches.append(branch)
+        merged = branches[1]
+        reviews = fitness.ARCHITECTURAL_FACT_RELATIVE_ROOT / fitness.ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY
+        key = FITNESS_COMPOSITION_REVIEW_PREFIX + "0"
+        shutil.copy2(branches[0] / reviews / (key + ARCHITECTURAL_JSON_SUFFIX), merged / reviews)
+        try:
+            load_architectural_fitness_baseline(merged)
+        except ValueError as error:
+            assert "Incomplete" in str(error)
+        else:
+            raise AssertionError("divergent review was accepted")
+        generator = runpy.run_path(str(FITNESS_COMPOSITION_REPOSITORY / "scripts/test/regenerate_architectural_complexity_baseline.py"))
+        source = source_path.as_posix()
+        try:
+            generator["reconcile_architectural_review_fork"](merged, FITNESS_COMPOSITION_REVIEW_PREFIX + "base", source,
+                                                              FITNESS_COMPOSITION_REVIEW, FITNESS_COMPOSITION_REVIEW_PREFIX + "invalid")
+        except ValueError as error:
+            assert "divergent" in str(error)
+        else:
+            raise AssertionError("unrelated reviews were reconciled")
+        generator["reconcile_architectural_review_fork"](merged, key, source, FITNESS_COMPOSITION_REVIEW,
+                                                          FITNESS_COMPOSITION_REVIEW_PREFIX + "merge")
+        load_architectural_fitness_baseline(merged)
+        assert run_architectural_fitness_gate(context={"repo_root": merged}, invariant="complexity").status == "PASS"
 
 
 def test_fitness_composition_concurrent_reviews_join_without_losing_history():
@@ -412,7 +474,10 @@ def test_fitness_composition_concurrent_reviews_join_without_losing_history():
 
 
 if __name__ == "__main__":
+    test_fitness_composition_regenerator_dispatches_reconciliation_modes()
     test_fitness_composition_reconciles_source_and_deleted_records()
+    test_fitness_composition_concurrent_reviews_join_without_losing_history()
+    test_fitness_composition_reconciles_divergent_reviews()
     test_fitness_composition_invalid_numeric_records()
     test_fitness_composition_missing_declared_records()
     test_fitness_abandoned_staging_rejected_then_cleaned()
@@ -420,7 +485,6 @@ if __name__ == "__main__":
     test_fitness_composition_review_key_collision_on_noop()
     test_fitness_composition_readiness_describes_record_storage()
     test_fitness_composition_later_review_supersedes_earlier()
-    test_fitness_composition_concurrent_reviews_join_without_losing_history()
     test_fitness_composition_shared_ceiling_and_ratchet()
     print("ratchet, stale record, loaded shape and shared ceiling: PASS")
     test_fitness_composition_independent_writer_merge()

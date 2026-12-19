@@ -47,6 +47,8 @@ from decimal import Decimal, localcontext
 import logging
 from ...ledger_writer import best_effort_ledger_function, current_ledger_writer_connection, serialize_ledger_function
 from ...money_scale import real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches
+from spendguard.store.money_ledger import (ensure_ledger_utc_ms_column,
+    LEDGER_TIMESTAMP_UTC_MS_COLUMN, COST_PREDICTIONS_TIMESTAMP_UTC_MS_INDEX)
 
 COST_PREDICTION_NANO_COLUMNS = {column: f"{column}_nano" for column in ("predicted_usd", "actual_usd",)}
 
@@ -146,6 +148,8 @@ def _initialize_cost_predictions_schema(c):
         actual_in INTEGER, actual_out INTEGER, actual_usd REAL, actual_calls INTEGER,
         paired_ts TEXT)""")
     c.execute("CREATE INDEX IF NOT EXISTS idx_cp_paired ON cost_predictions(paired_ts)")
+    ensure_ledger_utc_ms_column(c, "cost_predictions", "ts", LEDGER_TIMESTAMP_UTC_MS_COLUMN,
+                                COST_PREDICTIONS_TIMESTAMP_UTC_MS_INDEX)
     _initialize_cost_prediction_nano_schema(c)
 
 

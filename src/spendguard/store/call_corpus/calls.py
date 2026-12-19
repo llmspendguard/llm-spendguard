@@ -22,6 +22,8 @@ from ...ledger_fork_locks import new_fork_reset_ledger_state
 from ...schema_indexes import ensure_ordered_index_coverage
 from ...ledger_schema_migrations import (own_spend_ledger_schema_reads, nano_schema_migration_completed,
                      record_nano_schema_migration_completion, CALL_NANO_SCHEMA_MIGRATION)
+from spendguard.store.money_ledger import (ensure_ledger_utc_ms_column,
+    LEDGER_TIMESTAMP_UTC_MS_COLUMN, CALLS_TIMESTAMP_UTC_MS_INDEX)
 from ...money_scale import NANO_USD_PER_USD, real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches
 from . import call_corpus_accessors as _call_corpus_accessors
 CALL_OBSERVATION_NANO_COLUMNS = _call_corpus_accessors.CALL_OBSERVATION_NANO_COLUMNS
@@ -448,6 +450,7 @@ def _initialize_call_observation_nano_schema(c):
     c.execute("CREATE INDEX IF NOT EXISTS idx_calls_chain ON calls(chain)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_calls_intent ON calls(intent)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_calls_ts ON calls(ts)")  # as_of/since range reads (calibrate, advise)
+    ensure_ledger_utc_ms_column(c, "calls", "ts", LEDGER_TIMESTAMP_UTC_MS_COLUMN, CALLS_TIMESTAMP_UTC_MS_INDEX)
     # Migrate older dbs: add every column the schema gained after they were created. Column names are
     # fixed literals from this tuple (never caller input) — SQLite cannot parameterize a DDL identifier,
     # so the f-string is the only way and carries no injection surface. `executor` = which subscription

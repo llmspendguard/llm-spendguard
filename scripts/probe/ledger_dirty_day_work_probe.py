@@ -41,7 +41,7 @@ def run_dirty_day_work_probe(row_count, closed_days, dirty_days, deadline_second
         seed = writer.record_event({"source": PROBE_SOURCE, "day": days[-1],
                                     "realtime_usd": PROBE_EVENT_AMOUNT})
         template = dict(writer._conn.execute("SELECT * FROM spend_events WHERE id=?", (seed,)).fetchone())
-        columns = tuple(template)
+        columns = tuple(row[1] for row in writer._conn.execute('PRAGMA table_info(spend_events)'))
         insert = ("INSERT INTO spend_events (" + ",".join(columns) + ") VALUES ("
                   + ",".join("?" for _ in columns) + ")")
         writer._conn.execute("DELETE FROM spend_events")

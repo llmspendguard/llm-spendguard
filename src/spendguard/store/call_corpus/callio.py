@@ -23,6 +23,8 @@ from ...ledger_fork_locks import new_fork_reset_ledger_state
 from spendguard.store.money_ledger.ledger_write_decorators import best_effort_ledger_function, serialize_ledger_function
 from .content_compression import compress_retained_text, decompress_retained_text
 from . import call_corpus_accessors as _call_corpus_accessors
+from spendguard.store.money_ledger import (ensure_ledger_utc_ms_column,
+    LEDGER_TIMESTAMP_UTC_MS_COLUMN, CALL_IO_TIMESTAMP_UTC_MS_INDEX)
 
 _lock = new_fork_reset_ledger_state(globals(), "_lock", threading.RLock)
 _callio_logger = logging.getLogger(__name__)
@@ -94,6 +96,7 @@ def _ensure_callio_schema(c):
         in_tok INTEGER, out_tok INTEGER,
         quality TEXT, quality_src TEXT, quality_conf REAL, source TEXT,
         conv_id TEXT DEFAULT '', context TEXT DEFAULT '')""")
+    ensure_ledger_utc_ms_column(c, "call_io", "ts", LEDGER_TIMESTAMP_UTC_MS_COLUMN, CALL_IO_TIMESTAMP_UTC_MS_INDEX)
     cols = [r[1] for r in c.execute("PRAGMA table_info(call_io)").fetchall()]
     if "conv_id" not in cols:                  # link a recovered call back to its conversation
         c.execute("ALTER TABLE call_io ADD COLUMN conv_id TEXT DEFAULT ''")
