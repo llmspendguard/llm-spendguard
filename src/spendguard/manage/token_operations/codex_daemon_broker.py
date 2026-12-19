@@ -24,7 +24,11 @@ from .warm_stdio_daemon import _warm_owner_marker_env
 _PROTOCOL_VERSION = 1
 _FRAME_HEADER = struct.Struct("!I")
 _MAX_FRAME_BYTES = int(config._cfg_get("advisor", "codex_daemon_broker_max_frame_bytes", 16 * 1024 * 1024))
-_CONNECT_TIMEOUT_S = float(config._cfg_get("advisor", "codex_daemon_broker_connect_timeout_s", 2.0))
+_ATTACH_TIMEOUT_S = float(config._cfg_get("advisor", "codex_daemon_broker_attach_timeout_s",
+                                           config._cfg_get("advisor", "codex_daemon_broker_connect_timeout_s",
+                                                           config.CODEX_BROKER_ATTACH_TIMEOUT_DEFAULT_S)))
+_OWNER_START_TIMEOUT_S = float(config._cfg_get("advisor", "codex_daemon_broker_owner_start_timeout_s",
+                                               config.CODEX_BROKER_OWNER_START_TIMEOUT_DEFAULT_S))
 _CONNECT_ATTEMPT_CAP = max(1, int(config._cfg_get("advisor", "codex_daemon_broker_connect_attempt_cap", 4)))
 _CONNECT_BACKOFF_INITIAL_S = float(config._cfg_get("advisor", "codex_daemon_broker_connect_backoff_initial_s", 0.02))
 _CONNECT_BACKOFF_MULTIPLIER = 2
@@ -375,7 +379,7 @@ class _CodexDaemonBroker:
     # socket paths cannot succeed without a startup transition, so do not spin on ENOENT.
     # Other transport failures back off until the attempt cap or deadline is reached.
     def _call_owner(self, kwargs, method="run_warm", attempt_cap=None, deadline=None):
-        deadline = time.monotonic() + _CONNECT_TIMEOUT_S if deadline is None else deadline
+        deadline = time.monotonic() + _ATTACH_TIMEOUT_S if deadline is None else deadline
         attempt_cap = _CONNECT_ATTEMPT_CAP if attempt_cap is None else attempt_cap
         for attempt in range(attempt_cap):
             if time.monotonic() >= deadline:
@@ -424,17 +428,32 @@ class _CodexDaemonBroker:
                   "recycle_on_timeout": recycle_on_timeout}
         if self._become_owner_if_available():
             return self._local.run_warm(**kwargs)
-        deadline = time.monotonic() + _CONNECT_TIMEOUT_S
-        result = self._call_owner(kwargs, attempt_cap=1, deadline=deadline)
+        return self._attach_or_start_broker(kwargs)
+
+    def _broker_owner_lock_available(self):
+        """Probe the owner lock without waiting; inability to inspect fails closed."""
+        try:
+            with config.single_instance_lock(_LOCK_NAME) as available:
+                return bool(available)
+        except Exception:
+            return False
+
+    def _attach_or_start_broker(self, kwargs, *, method="run_warm"):
+        deadline = time.monotonic() + _ATTACH_TIMEOUT_S
+        result = self._call_owner(kwargs, method=method, attempt_cap=1, deadline=deadline)
         if isinstance(result, _BrokerAttachImportFailure):
             return _stale_consumer_attach_error(result.error)
-        if result is None:
-            from .codex_broker_owner import CodexBrokerOwnerNotInstalled, ensure_codex_broker_owner_running
-            try:
-                ensure_codex_broker_owner_running(deadline=deadline)
-            except CodexBrokerOwnerNotInstalled as exc:
-                return {"error": str(exc)}
-            result = self._call_owner(kwargs, attempt_cap=_CONNECT_ATTEMPT_CAP - 1, deadline=deadline)
+        if result is not None:
+            return result
+        if not self._broker_owner_lock_available():
+            return {"error": "codex broker attach timed out or broker busy"}
+        from .codex_broker_owner import CodexBrokerOwnerNotInstalled, ensure_codex_broker_owner_running
+        try:
+            ensure_codex_broker_owner_running(deadline=time.monotonic() + _OWNER_START_TIMEOUT_S)
+        except CodexBrokerOwnerNotInstalled as exc:
+            return {"error": str(exc)}
+        result = self._call_owner(kwargs, method=method, attempt_cap=_CONNECT_ATTEMPT_CAP - 1,
+                                  deadline=time.monotonic() + _ATTACH_TIMEOUT_S)
         if isinstance(result, _BrokerAttachImportFailure):
             return _stale_consumer_attach_error(result.error)
         return result if result is not None else {"error": "codex broker unreachable; uncounted local fallback refused"}
@@ -443,21 +462,10 @@ class _CodexDaemonBroker:
         kwargs = {"timeout": timeout}
         if self._become_owner_if_available():
             return self._local.read_rate_limits(**kwargs)
-        deadline = time.monotonic() + _CONNECT_TIMEOUT_S
-        result = self._call_owner(kwargs, method="read_rate_limits", attempt_cap=1, deadline=deadline)
-        if isinstance(result, _BrokerAttachImportFailure):
-            return {"rate_limits": None, "error": str(result.error)}
-        if result is None:
-            from .codex_broker_owner import CodexBrokerOwnerNotInstalled, ensure_codex_broker_owner_running
-            try:
-                ensure_codex_broker_owner_running(deadline=deadline)
-            except CodexBrokerOwnerNotInstalled as exc:
-                return {"rate_limits": None, "error": str(exc)}
-            result = self._call_owner(kwargs, method="read_rate_limits", attempt_cap=_CONNECT_ATTEMPT_CAP - 1, deadline=deadline)
-        if isinstance(result, _BrokerAttachImportFailure):
-            return {"rate_limits": None, "error": str(result.error)}
-        return result if result is not None else {
-            "rate_limits": None, "error": "codex warm-pool broker unavailable"}
+        result = self._attach_or_start_broker(kwargs, method="read_rate_limits")
+        if "error" in result and "rate_limits" not in result:
+            result["rate_limits"] = None
+        return result
 
     def broker_pool_lifecycle_status(self):
         """Read the current owner's bounded worker lifecycle evidence."""
@@ -471,9 +479,12 @@ class _CodexDaemonBroker:
             return self._local.ensure_running()
         if self.broker_running():
             return True
+        if not self._broker_owner_lock_available():
+            config.warn_once("[spendguard] codex broker busy or attach timed out")
+            return False
         from .codex_broker_owner import CodexBrokerOwnerNotInstalled, ensure_codex_broker_owner_running
         try:
-            ensure_codex_broker_owner_running()
+            ensure_codex_broker_owner_running(deadline=time.monotonic() + _OWNER_START_TIMEOUT_S)
         except CodexBrokerOwnerNotInstalled as exc:
             config.warn_once(str(exc))
             return False
@@ -504,7 +515,7 @@ class _CodexDaemonBroker:
             return self._local.running()
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            connection.settimeout(_CONNECT_TIMEOUT_S)
+            connection.settimeout(_ATTACH_TIMEOUT_S)
             connection.connect(str(_socket_path()))
             return True
         except Exception:

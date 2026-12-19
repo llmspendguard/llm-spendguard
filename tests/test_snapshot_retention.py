@@ -18,6 +18,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from spendguard import budget, config   # noqa: E402
 
+SNAPSHOT_OLD_ACCESS_TIME_NS = 1
+
 
 def report_check(name, cond):
     """Print one PASS/FAIL line and return [] on pass or [name] on fail, so the caller accumulates failures."""
@@ -48,6 +50,9 @@ _stale = SNAP / "spend-00000000T000000Z-stale.db"
 _stale.write_text("x")
 (SNAP / "spend-00000000T000000Z-stale.db-wal").write_text("x")
 (SNAP / "spend-00000000T000000Z-stale.db-shm").write_text("x")
+# A verification read may update an old access time without changing the backup.
+_newest = max(SNAP.glob("spend-*.db"), key=lambda path: (path.name.split("-", 2)[1], path.stat().st_mtime_ns))
+os.utime(_newest, ns=(SNAPSHOT_OLD_ACCESS_TIME_NS, _newest.stat().st_mtime_ns))
 while _n_snaps() > 1:
     budget.retain_verified_full_snapshots(SNAP)
 fails += report_check("verified retention keeps exactly one snapshot", _n_snaps() == 1)

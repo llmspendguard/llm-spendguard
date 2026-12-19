@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -15,7 +16,7 @@ if not os.environ.get("DEADLETTER_ONCE_TEST_HOME"):
 align_test_startup_home(prefix=__name__)
 
 from spendguard.store.money_ledger.ledger_deadletter import (
-    LEDGER_DEADLETTER_OUTCOME_SUFFIX, drain_spend_deadletter_events,
+    LEDGER_DEADLETTER_OUTCOME_SUFFIX, append_spend_deadletter_event, drain_spend_deadletter_events,
 )
 from spendguard.store.money_ledger.ledger_deadletter_outcomes import (
     LEDGER_RETAINED_EVIDENCE_DIGEST_FIELD, LEDGER_OUTCOME_TAIL_CHUNK_BYTES,
@@ -124,6 +125,45 @@ def test_deadletter_outcome_tail_chunk_boundaries():
                                (b"prefix\n" + b"x" * (chunk * 3) + b"\n", b"x" * (chunk * 3) + b"\n")):
         path.write_bytes(contents)
         assert read_spend_deadletter_outcome_tail(path) == expected
+
+
+def test_deadletter_append_separates_torn_tail(tmp_path):
+    spool = tmp_path / DEADLETTER_DAMAGED_SPOOL_NAME
+    spool.write_bytes(DEADLETTER_ONCE_PARTIAL)
+    append_spend_deadletter_event(spool, {"event": DEADLETTER_REPLAY_ROW})
+    lines = spool.read_bytes().splitlines()
+    assert lines[0] == DEADLETTER_ONCE_PARTIAL
+    assert json.loads(lines[1]) == {"event": DEADLETTER_REPLAY_ROW}
+
+
+def test_deadletter_lease_failure_retains_later_records(tmp_path):
+    spool = tmp_path / DEADLETTER_RECOVERED_SPOOL_NAME
+    first = {"codex_session_lease": {"action": "hold"}}
+    second = {"codex_session_lease": {"action": "settle"}}
+    append_spend_deadletter_event(spool, first)
+    append_spend_deadletter_event(spool, second)
+    with patch("spendguard.manage.token_operations.apply_codex_session_lease_event",
+               side_effect=RuntimeError("lease unavailable"), create=True) as apply_lease:
+        report = drain_spend_deadletter_events([spool])
+    assert report["errors"] and report["committed"] == 0
+    apply_lease.assert_called_once_with(first["codex_session_lease"])
+    assert [json.loads(line) for line in spool.read_text().splitlines()] == [first, second]
+
+
+def test_deadletter_unreadable_predecessor_blocks_lease_replay(tmp_path):
+    spool = tmp_path / DEADLETTER_DAMAGED_SPOOL_NAME
+    spool.write_bytes(DEADLETTER_ONCE_PARTIAL)
+    lease = {"codex_session_lease": {"action": "hold"}}
+    append_spend_deadletter_event(spool, lease)
+    original = spool.read_bytes()
+    with patch("spendguard.manage.token_operations.apply_codex_session_lease_event", create=True) as apply_lease:
+        report = drain_spend_deadletter_events([spool])
+        apply_lease.assert_not_called()
+        assert report["retained"] == 2
+        assert spool.read_bytes() == original
+        spool.write_text(json.dumps(lease) + "\n")
+        drain_spend_deadletter_events([spool])
+        apply_lease.assert_called_once_with(lease["codex_session_lease"])
 
 
 if __name__ == "__main__":

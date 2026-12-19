@@ -89,7 +89,7 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
                 patch.object(broker, "_become_owner_if_available", return_value=False), \
                 patch.object(codex_daemon_broker, "_socket_path", return_value=Path(directory) / "absent"), \
                 patch.object(codex_daemon_broker.socket, "socket", side_effect=count_missing_broker_socket), \
-                patch.object(codex_daemon_broker, "_CONNECT_TIMEOUT_S", ADMISSION_TEST_BROKER_DEADLINE_S), \
+                patch.object(codex_daemon_broker, "_ATTACH_TIMEOUT_S", ADMISSION_TEST_BROKER_DEADLINE_S), \
                 patch("spendguard.manage.token_operations.codex_broker_owner.ensure_codex_broker_owner_running"):
             started = time.monotonic()
             result = broker.broker_run_warm(ADMISSION_TEST_PROMPT)
@@ -143,7 +143,7 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
                 list(executor.map(lambda _: probe_missing_broker(), range(ADMISSION_TEST_BROKER_ATTEMPT_CAP)))
             self.assertEqual(connection.connect.call_count, 1)
 
-    def test_broker_owner_start_uses_remaining_connection_deadline(self):
+    def test_broker_owner_start_uses_separate_start_deadline(self):
         from spendguard.manage.token_operations import codex_broker_owner
         broker = codex_daemon_broker._CodexDaemonBroker(Mock())
 
@@ -155,7 +155,8 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(broker, "_become_owner_if_available", return_value=False), \
                 patch.object(codex_daemon_broker, "_socket_path", return_value=Path(directory) / "absent"), \
-                patch.object(codex_daemon_broker, "_CONNECT_TIMEOUT_S", ADMISSION_TEST_BROKER_DEADLINE_S), \
+                patch.object(codex_daemon_broker, "_ATTACH_TIMEOUT_S", ADMISSION_TEST_BROKER_DEADLINE_S), \
+                patch.object(codex_daemon_broker, "_OWNER_START_TIMEOUT_S", ADMISSION_TEST_BROKER_DEADLINE_S), \
                 patch.object(codex_broker_owner, "launchd_codex_broker_owner_supported", return_value=True), \
                 patch.object(codex_broker_owner, "codex_broker_owner_plist_path", return_value=Path(directory)), \
                 patch.object(Path, "is_file", return_value=True), \
