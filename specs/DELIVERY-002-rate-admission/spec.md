@@ -164,6 +164,13 @@ No additional owner decision is recorded for this guarantee.
   - Proving test: `tests/test_codex_daemon_worker_pool.py` (`test_pool_handshake_timeouts_back_off_and_reach_lane_health`); this is a deterministic simulation of existing retry behavior, not a real-process load test.
   - Owner 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
+- **DELIVERY-002-AS-health-read-unreviewed** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A health snapshot cannot be read, or a sweep's setup exceeds its warm-up deadline.
+  - When: A receipt or reliability sweep reports health.
+  - Then: The failure and its reason are reported as UNREVIEWED; a sweep does not declare all healthy or exit successfully. Existing records remain intact.
+  - Proving tests: `tests/test_reliability_unmeasured_health.py` (`test_health_read_failure_is_unreviewed_in_alert_and_sweep`, `test_reliability_empty_warmup_reports_actual_reason`).
+  - Owner 12:45: retain compact past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 ## Known Gaps
 
 Pool resilience (owner 2026-12-15 12:45, 13:02, 15:06): broker pool workers serve one-shot turns without MCP servers; interactive delegates retain their MCP policy. Failed pool spawns recover with bounded per-slot backoff rather than restarting the owner. Attach and owner-start budgets are independent, and a held owner lock prevents a redundant start. The pool monitor publishes degradation for lane health without a synchronous broker call. Serving must not wait for ledger bookkeeping; durable retry must preserve active-session exclusion against the reaper. That bookkeeping guarantee remains open until the complete recovery path is implemented and proved.

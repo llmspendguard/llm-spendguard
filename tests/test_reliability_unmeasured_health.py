@@ -121,6 +121,54 @@ def test_stale_healthy_snapshot_reads_only_old_successes():
     assert [row["resource"] for row in rows] == ["old-success"]
 
 
+def test_health_read_failure_is_unreviewed_in_alert_and_sweep():
+    import sqlite3
+    from spendguard.analyze.measurement import health_read_only
+    message = "health database unavailable"
+    healthy = {"lanes": {"fixture-lane": {"reachable": True}}, "metered": {}, "partial": False}
+    estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
+    with patch.object(reliability, "health_reds", return_value=[]), \
+         patch.object(health_read_only, "_route_health_reds_impl", side_effect=sqlite3.OperationalError(message)):
+        alert = reliability.health_alert()
+        assert "UNREVIEWED" in alert and message in alert
+        with patch.object(reliability, "sweep_estimate", return_value=estimate), \
+             patch.object(reliability, "sweep", return_value=healthy), \
+             patch.object(reliability, "remediate", return_value=[]), \
+             patch.object(reliability, "_persist_health"), \
+             patch("spendguard.analyze.measurement.measurement_accessors.resolve_refresh_lane_servability"), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            result = reliability.main(["--run", "--remediate"])
+        assert result != 0
+        assert "UNREVIEWED" in output.getvalue() and message in output.getvalue()
+        assert "ALL HEALTHY" not in output.getvalue()
+        import json
+        with patch.object(reliability, "sweep", return_value=healthy.copy()), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            assert reliability.main(["--run", "--json"]) != 0
+        result = json.loads(output.getvalue())
+        assert result["outcome"] == "UNREVIEWED" and message in result["health_read_error"]
+    with patch.object(reliability, "health_reds", return_value=[]), \
+         patch.object(health_read_only, "_route_health_reds_impl", return_value=[]), \
+         patch.object(health_read_only, "_read_stale_healthy_snapshot", side_effect=sqlite3.OperationalError(message)):
+        assert message in reliability.health_alert()
+
+
+def test_reliability_empty_warmup_reports_actual_reason():
+    import queue
+    with patch("threading.Thread.start"), patch("queue.Queue.get", side_effect=queue.Empty):
+        incomplete = reliability.sweep(run=True)
+    assert incomplete["partial"] and not incomplete["lanes"] and not incomplete["metered"]
+    estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
+    with patch.object(reliability, "sweep_estimate", return_value=estimate), \
+         patch.object(reliability, "sweep", return_value=incomplete), \
+         patch.object(reliability, "_persist_health"), \
+         contextlib.redirect_stdout(io.StringIO()) as output:
+        result = reliability.main(["--run"])
+    assert result != 0
+    assert "UNREVIEWED" in output.getvalue()
+    assert incomplete["partial_reason"] in output.getvalue()
+
+
 if __name__ == "__main__":
     test_reliability_empty_sweep_is_unreviewed()
     test_reliability_requests_disabled_lanes()
@@ -131,3 +179,5 @@ if __name__ == "__main__":
     test_sweep_deadline_and_stale_alert()
     test_stale_healthy_snapshot_is_reported()
     test_stale_healthy_snapshot_reads_only_old_successes()
+    test_health_read_failure_is_unreviewed_in_alert_and_sweep()
+    test_reliability_empty_warmup_reports_actual_reason()

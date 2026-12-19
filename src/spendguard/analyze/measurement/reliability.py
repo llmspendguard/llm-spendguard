@@ -680,21 +680,29 @@ from spendguard.platform import platform_accessors as _health_platform_accessors
 launchd_receipt_health = _health_platform_accessors.resolve_launchd_receipt_health
 
 
+def _read_health_alert_snapshot(stale_hours):
+    """Keep failed health reads distinct from an empty, successful snapshot."""
+    import sqlite3
+    import sys
+    from .health_read_only import _route_health_reds_impl, _read_stale_healthy_snapshot
+    from spendguard.platform import platform_accessors
+
+    try:
+        reds = _route_health_reds_impl(sys.modules[__name__], platform_accessors, None, read_only=True)
+        return reds, _read_stale_healthy_snapshot(float(stale_hours)), None
+    except (sqlite3.Error, OSError, ValueError, OverflowError) as error:
+        return [], [], f"{type(error).__name__}: {error}"
+
+
 def health_alert():
     """A ONE-LINE receipt alert when a lane/provider is down (from the last check), or None. Rides the receipt that
     already prints every turn, so 'which login do I fix' reaches every conversation without a new sweep. $0."""
     import datetime
-    import sys
-    from .health_read_only import _route_health_reds_impl, _read_stale_healthy_snapshot
-    from spendguard.platform import platform_accessors
     stale_hours = config._cfg_get("reliability", "health_stale_hours", HEALTH_STALE_DEFAULT_HOURS)
     reds = health_reds()
-    try:
-        all_reds = _route_health_reds_impl(sys.modules[__name__], platform_accessors, None, read_only=True)
-        stale_healthy = _read_stale_healthy_snapshot(float(stale_hours))
-    except Exception:
-        all_reds = []
-        stale_healthy = []
+    all_reds, stale_healthy, read_error = _read_health_alert_snapshot(stale_hours)
+    if read_error:
+        return f"⚠ spendguard: UNREVIEWED — health read failed: {read_error}"
     known = {r["resource"] for r in reds}
     reds += [r for r in all_reds if r["resource"] not in known]
     reds += [r for r in stale_healthy if r["resource"] not in known]
@@ -774,10 +782,14 @@ def main(argv=None):
     if registered_cli_option_token('reliability/--json') in argv:                                 # machine-readable status of every lane + metered provider
         import json as _json
         result = sweep(run=run)
+        stale_hours = config._cfg_get("reliability", "health_stale_hours", HEALTH_STALE_DEFAULT_HOURS)
+        read_error = _read_health_alert_snapshot(stale_hours)[2] if run else None
         incomplete = run and (result.get("partial") or not result["lanes"] or all(
-            d.get("reason") == "overall deadline exceeded" for d in result["lanes"].values()))
+            d.get("reason") == "overall deadline exceeded" for d in result["lanes"].values()) or bool(read_error))
         if incomplete:
             result["outcome"] = "UNREVIEWED"
+        if read_error:
+            result["health_read_error"] = read_error
         print(_json.dumps(result, indent=2))
         return int(incomplete)
     est = sweep_estimate()
@@ -790,13 +802,16 @@ def main(argv=None):
         return 0
     deadline = time.monotonic() + HEALTH_OVERALL_DEADLINE_S
     res = sweep(run=True, deadline=deadline)
+    stale_hours = config._cfg_get("reliability", "health_stale_hours", HEALTH_STALE_DEFAULT_HOURS)
+    read_error = _read_health_alert_snapshot(stale_hours)[2]
     if registered_cli_option_token('reliability/--remediate') in argv:
         from . import measurement_accessors
         measurement_accessors.resolve_refresh_lane_servability(reprobe=True)
     _print_reliability_sweep_results(res)
-    unreviewed = not res["lanes"] or all(d.get("reason") == "overall deadline exceeded" for d in res["lanes"].values())
+    unreviewed = bool(read_error) or not res["lanes"] or all(d.get("reason") == "overall deadline exceeded" for d in res["lanes"].values())
     if unreviewed:
-        print("\n  ⚠ UNREVIEWED — no lane probe completed.")
+        reason = f"health read failed: {read_error}" if read_error else res.get("partial_reason") or "no lane probe completed"
+        print(f"\n  ⚠ UNREVIEWED — {reason}.")
     elif res.get("partial"):
         print("\n  ⚠ UNREVIEWED — some probes did not complete.")
     acts = None
