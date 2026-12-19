@@ -29,9 +29,9 @@ def test_reliability_requests_disabled_lanes():
         recorded.append(kwargs)
         return [{"lane": "fixture-lane", "ok": True}]
     with patch.object(reliability, "plan", return_value={"lanes": [("fixture-lane", None)], "metered": []}), \
-         patch("spendguard.platform.platform_accessors.resolve__probe_all_registered_lanes", side_effect=fake_probe):
+         patch("spendguard.platform.platform_accessors.resolve_probe", side_effect=fake_probe):
         result = reliability.sweep(run=True)
-    assert recorded
+    assert recorded and recorded[0]["include_disabled"] is True
     assert result["lanes"]["fixture-lane"]["reachable"]
 
 
@@ -42,7 +42,7 @@ def test_reliability_probes_disabled_registered_lane():
          patch.object(lanes, "_lane_probe_scheduling_facts", return_value={"workers": 1}), \
          patch.object(lanes, "_scheduled_lane_probe", return_value={"lane": lane, "ok": True}), \
          patch.object(lanes, "_record_probe"):
-        result = lanes._probe_all_registered_lanes()
+        result = lanes.probe(include_disabled=True)
     assert result == [{"lane": lane, "ok": True}]
 
 
@@ -121,6 +121,23 @@ def test_stale_healthy_snapshot_reads_only_old_successes():
     assert [row["resource"] for row in rows] == ["old-success"]
 
 
+def test_stale_health_snapshot_uses_ledger_read_api():
+    import tempfile
+    from pathlib import Path
+    from spendguard.analyze.measurement import health_read_only
+    from spendguard.store import spend_search
+
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / "health.sqlite"
+        path.touch()
+        with patch("spendguard.store.configuration.db_path", return_value=path), \
+             patch.object(spend_search, "ledger_read_table_exists", return_value=True) as exists, \
+             patch.object(spend_search, "read_ledger_sql", return_value=()) as read:
+            assert health_read_only._read_stale_healthy_snapshot(48) == []
+        exists.assert_called_once_with("lane_health", path)
+        assert read.call_count == 1
+
+
 def test_health_read_failure_is_unreviewed_in_alert_and_sweep():
     import sqlite3
     from spendguard.analyze.measurement import health_read_only
@@ -179,5 +196,6 @@ if __name__ == "__main__":
     test_sweep_deadline_and_stale_alert()
     test_stale_healthy_snapshot_is_reported()
     test_stale_healthy_snapshot_reads_only_old_successes()
+    test_stale_health_snapshot_uses_ledger_read_api()
     test_health_read_failure_is_unreviewed_in_alert_and_sweep()
     test_reliability_empty_warmup_reports_actual_reason()

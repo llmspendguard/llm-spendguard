@@ -71,16 +71,17 @@ def _read_health_red_rows(cutoff, read_only, budget, reliability):
 def _read_stale_healthy_snapshot(stale_hours):
     """Read stale successes from the one-row-per-resource health snapshot."""
     import datetime
-    from contextlib import closing
     from pathlib import Path
-    from spendguard.store.configuration import db_path, open_ledger_connection
+    from spendguard.store.configuration import db_path
+    from spendguard.store.spend_search import LedgerSQLReadRequest, ledger_read_table_exists, read_ledger_sql
 
     path = Path(db_path()).resolve()
     if not path.exists():
         return []
     cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=stale_hours)).isoformat(timespec="seconds")
-    with closing(open_ledger_connection(path.as_uri() + "?mode=ro", uri=True, tune=False)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health'").fetchone():
-            return []
-        rows = db.execute("SELECT resource,kind,ts FROM lane_health WHERE reachable=1 AND ts<?", (cutoff,)).fetchall()
-    return [{"resource": resource, "kind": kind, "ts": ts, "healthy_snapshot": True} for resource, kind, ts in rows]
+    if not ledger_read_table_exists("lane_health", path):
+        return []
+    rows = read_ledger_sql(LedgerSQLReadRequest(
+        "SELECT resource,kind,ts FROM lane_health WHERE reachable=1 AND ts<?", (cutoff,)), path)
+    return [{"resource": row["resource"], "kind": row["kind"], "ts": row["ts"], "healthy_snapshot": True}
+            for row in rows]

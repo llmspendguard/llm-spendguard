@@ -15,6 +15,7 @@ from unittest.mock import patch
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+from spendguard.manage import token_operations
 from spendguard.manage.token_operations import lane_recovery
 from lane_failure_home_fixture import isolate_lane_failure_home
 
@@ -360,6 +361,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                                                                                   "unknown": None}[auth]}),
             (adapters.config, "_cfg_get", fixture_alert_config),
             (lane_recovery, "recovery_setting", fixture_recovery_setting),
+            (token_operations, "cool_until", lambda *a: LANE_GRID_ZERO_WAIT),
             (lane_health, "_lane_announce", announcement_throttle),
             (lane_health, "print", lambda *a, **k: alerts.append(a)),
             (reliability, "note_lane_auth_down", record_auth_down),

@@ -302,14 +302,9 @@ def _run_lane_probe(ln, mod, timeout_s):
                 status_code=r.get("status_code"), exit_status=r.get("exit_status"))
 
 
-def probe(timeout_s=None, deadline=None, scheduling=None):
-    """Probe enabled lanes concurrently."""
-    return _probe_lane_set(timeout_s, deadline, scheduling, include_disabled=False)
-
-
-def _probe_all_registered_lanes(timeout_s=None, deadline=None, scheduling=None):
-    """Probe every registered lane for a reliability sweep."""
-    return _probe_lane_set(timeout_s, deadline, scheduling, include_disabled=True)
+def probe(timeout_s=None, deadline=None, scheduling=None, include_disabled=False):
+    """Probe enabled lanes, or all registered lanes when requested, concurrently."""
+    return _probe_lane_set(timeout_s, deadline, scheduling, include_disabled=include_disabled)
 
 
 def _probe_lane_set(timeout_s, deadline, scheduling, include_disabled):
@@ -1102,7 +1097,6 @@ _platform_accessors.set_lane_summary_lines_resolver(lambda *args, **kwargs: lane
 _platform_accessors.set_lanes_status_resolver(lambda *args, **kwargs: lanes_status(*args, **kwargs))
 _platform_accessors.set_overage_nudge_line_resolver(lambda *args, **kwargs: overage_nudge_line(*args, **kwargs))
 _platform_accessors.set_probe_resolver(lambda *args, **kwargs: probe(*args, **kwargs))
-_platform_accessors.set__probe_all_registered_lanes_resolver(_probe_all_registered_lanes)
 _platform_accessors.set_refresh_headroom_if_stale_resolver(
     lambda *args, **kwargs: refresh_headroom_if_stale(*args, **kwargs)
 )

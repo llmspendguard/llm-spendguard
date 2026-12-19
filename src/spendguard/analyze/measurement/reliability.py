@@ -230,8 +230,8 @@ def sweep(run=False, timeout_s=20, deadline=None):
         # Do not start CPU-heavy CLIs while metered requests are in flight.
         if pl["lanes"] and not unfinished and time.monotonic() < deadline:
             started = time.monotonic()
-            lane_future = pool.submit(contextvars.copy_context().run, _platform_accessors.resolve__probe_all_registered_lanes, timeout_s=timeout_s, deadline=deadline,
-                                      scheduling=out["lane_scheduling"])
+            lane_future = pool.submit(contextvars.copy_context().run, _platform_accessors.resolve_probe, timeout_s=timeout_s, deadline=deadline,
+                                      scheduling=out["lane_scheduling"], include_disabled=True)
             futures[lane_future] = ("lanes", None, started)
             lane_done, lane_unfinished = wait([lane_future], timeout=max(0.0, deadline - time.monotonic()))
             done |= lane_done

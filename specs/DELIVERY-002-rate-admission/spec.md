@@ -171,6 +171,20 @@ No additional owner decision is recorded for this guarantee.
   - Proving tests: `tests/test_reliability_unmeasured_health.py` (`test_health_read_failure_is_unreviewed_in_alert_and_sweep`, `test_reliability_empty_warmup_reports_actual_reason`).
   - Owner 12:45: retain compact past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
+- **DELIVERY-002-AS-stale-health-ledger-read** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A health alert examines stale successful lane snapshots in the ledger.
+  - When: The ledger and health table exist, the reader uses the public deadline-bounded ledger-read API to select successful snapshots older than the configured cutoff; absent data produces no rows.
+  - Then: The read does not initialize or modify the ledger, and read failures remain visible as UNREVIEWED.
+  - Proving tests: `tests/test_reliability_unmeasured_health.py` (`test_stale_healthy_snapshot_reads_only_old_successes`, `test_stale_health_snapshot_uses_ledger_read_api`, `test_health_read_failure_is_unreviewed_in_alert_and_sweep`).
+  - Owner 12:45: retain past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+- **DELIVERY-002-AS-health-sweep-probe-seam** (owner 2026-12-15 13:02, 15:06)
+  - Given: A reliability sweep includes registered lanes, including disabled lanes.
+  - When: Metered probes finish and lane probing begins.
+  - Then: The sweep requests all registered lanes through the same injectable lane probe used elsewhere, preserving offline fixtures and deadline scheduling.
+  - Proving tests: `tests/test_reliability_unmeasured_health.py` (`test_reliability_requests_disabled_lanes`, `test_reliability_probes_disabled_registered_lane`); `tests/test_health_sweep_phase_contract.py`.
+  - Owner 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 ## Known Gaps
 
 Pool resilience (owner 2026-12-15 12:45, 13:02, 15:06): broker pool workers serve one-shot turns without MCP servers; interactive delegates retain their MCP policy. Failed pool spawns recover with bounded per-slot backoff rather than restarting the owner. Attach and owner-start budgets are independent, and a held owner lock prevents a redundant start. The pool monitor publishes degradation for lane health without a synchronous broker call. Serving must not wait for ledger bookkeeping; durable retry must preserve active-session exclusion against the reaper. That bookkeeping guarantee remains open until the complete recovery path is implemented and proved.

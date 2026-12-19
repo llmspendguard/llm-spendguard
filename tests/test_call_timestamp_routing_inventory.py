@@ -88,6 +88,7 @@ CALL_TIMESTAMP_REVIEW = {
     "reliability.note_lane_down": ("OTHER_TABLE", "lane_remediation"),
     "reliability.note_lane_ok": ("OTHER_TABLE", "lane_health"),
     "health_read_only._read_health_red_rows": ("OTHER_TABLE", "lane_health"),
+    "health_read_only._read_stale_healthy_snapshot": ("OTHER_TABLE", "lane_health"),
     "reliability.metered_key_ok": ("OTHER_TABLE", "lane_health"),
     "reliability.note_lane_model_ok": ("OTHER_TABLE", "lane_health"),
     "bulkgate.truncated_recently": ("OTHER_TABLE", "gate_calls"),

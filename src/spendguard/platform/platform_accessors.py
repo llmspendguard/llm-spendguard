@@ -110,7 +110,6 @@ _platform_resolver_providers = {"plan_quota_refusal": "spendguard.manage.admissi
                                 "served_sha": "spendguard.platform.release",
                                 "consumer_registered_here": "spendguard.platform.fleet",
                                 "register_consumer": "spendguard.platform.fleet",
-                                "_probe_all_registered_lanes": "spendguard.platform.lanes",
                                 "lock_distribution_user_site_processes": "spendguard.platform.setup"}
 
 
