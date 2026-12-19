@@ -126,6 +126,22 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.78] — 2026-12-19
+
+### Fixed
+- **A ledger write the caller is told was refused never commits.** Before this fix, a write could time out after its
+  callback had started. The caller was told it was refused while the row committed, so a caller that retried recorded
+  the spend twice. Each write now has a state:
+  - A deadline that passes while the write is still queued cancels it before it runs.
+  - Once it is running, the caller waits a configured in-flight outcome interval and reports the true result.
+  - If the outcome is still unknown after that interval, the caller gets the new `LedgerWriteOutcomeUnknown`, which
+    deadline-retry paths do not retry. (#599)
+- **Opening a brand-new ledger on a slow disk is no longer refused while healthy.** Writer start-up and first-time
+  schema creation run under their own configured start-up budget, and past it raise `LedgerStartupDeadline`. They are
+  no longer charged to the caller's 10 s per-write budget, which disk fsync stalls could use up even though the schema
+  work takes 20–35 ms. Reproduced on Linux under throttled disk writes. The lock-holder note no longer names a stale
+  holder. (#599)
+
 ## [0.16.77] — 2026-12-19
 
 ### Fixed
