@@ -173,7 +173,7 @@ def test_script(script, runner_budget_scale):
             record_dir = pathlib.Path(map_output + ".records") / hashlib.sha256(os.fsencode(test_key)).hexdigest()
             env = dependency_recording_environment(env, record_dir)
         if COVERAGE and not map_output:
-            env["COVERAGE_PROCESS_START"] = RCFILE
+            env.setdefault("COVERAGE_PROCESS_START", RCFILE)
             # with the .pth hook → plain python (coverage starts at startup, traces sitecustomize imports);
             # without it → `coverage run` (attaches after startup, misses those import-time lines).
             cmd = ([sys.executable, script] if _COV_PTH

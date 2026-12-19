@@ -32,12 +32,15 @@ def test_pytest_runner_without_recording_uses_run():
 
 
 def test_pytest_shard_records_selected_scripts_with_coverage():
-    with tempfile.TemporaryDirectory() as directory:
+    shard_index_env = shard_pytest_runner.conftest.GATE_SHARD_INDEX_ENV
+    nonfirst_shard = str(shard_pytest_runner.conftest.GATE_SHARD_FIRST_INDEX + 1)
+    with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {shard_index_env: nonfirst_shard}):
         root = Path(directory)
         selection = root / "selection.json"
         output = root / "dependency-map.json"
         selection.write_text(json.dumps({"tests": [PYTEST_SHARD_SAMPLE]}))
         env = os.environ.copy()
+        env.pop(shard_index_env, None)
         env.update({PYTEST_SHARD_SELECTION_ENV: str(selection), PYTEST_SHARD_MAP_ENV: str(output),
                     "SPENDGUARD_COVERAGE": "1"})
         result = subprocess.run(

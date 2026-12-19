@@ -60,6 +60,11 @@ directions of 2026-12-15 13:02 (ship working behavior and simplify) and 15:06
 The pytest runner uses its ordinary subprocess boundary when recording is off;
 only a recorded shard needs direct process management to capture the child PID.
 This preserves the isolation and budget tests' simulated child executions.
+An inherited coverage startup configuration remains in the child environment,
+including when it belongs to an outer dependency recorder. A nested pytest
+sample run clears the outer shard index before selecting its own sample, so
+the outer partition cannot discard that sample. These contracts support the
+owner's 2026-12-15 13:02 and 15:06 directions above.
 
 Aggregation reads each process START and EXIT record and unions evidence by
 test. It reads and parses each distinct source only once per aggregation;

@@ -122,7 +122,10 @@ def verify_gate_hermeticity_isolation_contract():
             with sqlite3.connect(coverage_data_path) as coverage_connection:
                 coverage_connection.execute(HERMETICITY_SQLITE_PROOF_DDL)
             assert coverage_data_path.is_file()
-        with patch.object(hermeticity_pytest_runner.tempfile, "mkdtemp",
+        environment["COVERAGE_PROCESS_START"] = str(Path(external_tool_home) / "inherited-coverage.ini")
+        with patch.dict(os.environ, {"COVERAGE_PROCESS_START": environment["COVERAGE_PROCESS_START"]}), \
+                patch.object(hermeticity_pytest_runner, "COVERAGE", True), \
+                patch.object(hermeticity_pytest_runner.tempfile, "mkdtemp",
                           side_effect=[scratch_home, scratch_tmpdir]), \
                 patch.object(hermeticity_pytest_runner.time, "monotonic", return_value=HERMETICITY_CLOCK_ORIGIN), \
                 patch.object(hermeticity_pytest_runner.subprocess, "run", return_value=SimpleNamespace(
