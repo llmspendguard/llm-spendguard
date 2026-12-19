@@ -9,6 +9,9 @@ from unittest.mock import patch
 from spendguard.generate.execution import adapters, execution_accessors, lane_health, vendor_call
 from spendguard.manage.token_operations import dispatch
 
+QUOTA_REFUSAL_RETRY_SECONDS = 1
+QUOTA_REFUSAL_OUTPUT_TOKENS = 1
+
 
 class TransitionObserved(Exception):
     pass
@@ -161,3 +164,39 @@ if __name__ == "__main__":
     test_failed_substitute_retries_original_free_lane()
     test_lane_failure_consults_decision_after_free_hold()
     print("PASS: schema, image, shed, unserved, direct, generation decisions")
+
+
+def test_guarded_quota_refusal_preserves_model_for_decision_and_remedy():
+    from datetime import datetime, timezone
+    from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal
+    from spendguard.manage.token_operations import lane_recovery
+
+    requested_model = "openai:example"
+    cooldown_time = datetime.now(timezone.utc).timestamp() + adapters._max_quota_cool_s()
+    lane = SimpleNamespace(run_prompt=lambda *args, **kwargs: {"error": "quota", "retry_after_s": QUOTA_REFUSAL_RETRY_SECONDS})
+    events = []
+    with (patch.object(adapters, "_lane_for", return_value=("codex", lane)),
+          patch.object(adapters, "_lane_too_big", return_value=False),
+          patch.object(adapters, "_lane_model_cooling", return_value=False),
+          patch.object(adapters, "_lane_cool"),
+          patch.object(adapters._sub_guard, "on", True, create=True),
+          patch.object(lane_recovery, "retry_free_lane", return_value={"error": "quota", "retry_after_s": QUOTA_REFUSAL_RETRY_SECONDS}),
+          patch("spendguard.analyze.measurement.record_decision", side_effect=lambda **event: events.append(event)),
+          patch("spendguard.manage.token_operations.lane_key", return_value="lane"),
+          patch("spendguard.manage.token_operations.lane_model_key", return_value="model") as model_key,
+          patch("spendguard.manage.token_operations.cool_until", side_effect=lambda key: cooldown_time if key == "model" else 0)):
+        try:
+            adapters._call_once(requested_model, "prompt", max_tokens=QUOTA_REFUSAL_OUTPUT_TOKENS, no_metered_fallback=True)
+        except LaneUnavailableRefusal as refusal:
+            assert refusal.model == requested_model
+            assert refusal.reason == "miss:quota"
+            assert datetime.fromtimestamp(cooldown_time, timezone.utc).isoformat() in refusal.fix
+        else:
+            raise AssertionError("guarded quota miss did not refuse metered fallback")
+    assert events[-1]["requested_model"] == requested_model
+    assert events[-1]["chosen_model"] == requested_model
+    model_key.assert_called_once_with("codex", "example")
+
+
+if __name__ == "__main__":
+    test_guarded_quota_refusal_preserves_model_for_decision_and_remedy()

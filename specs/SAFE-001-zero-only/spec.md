@@ -176,6 +176,8 @@ Table columns: | Architecture evidence | Expected scenario |
 
 ## Traceability
 
+The guarded lane-miss refusal carries the requested model into its decision record and remedy, including model-specific cooldowns. `tests/test_metered_transition_sites.py` covers this path. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 Related registry records include C009 ledger read and C031 ask; a registry declaration is not proof. `tests/test_lane_down_overrides_refuse_billed.py:32` exercises a private path and patched lane, not the public provider and ledger boundary. `tests/test_lane_metered_refusal_contract.py:33` patches routing/provider calls, not the complete CLI flow. Neither proves the new capped failover scenarios. An offline recorded provider boundary is a proposed way to prove sends without paid calls.
 
 Partial evidence: `tests/test_comprehend_p0_constraints.py:64–85`, `tests/test_strict_schema_honors_no_metered_fallback.py:85–94`, and `tests/test_lane_cli_refusal_estimate_regression.py:33–118` cover free-first, schema refusal and CLI resume respectively, not the complete contracts. `tests/test_lane_down_overrides_refuse_billed.py:49–66` and `tests/test_refuse_billed.py:75–86` assert infrastructure refusal with no configured cap; this is not conclusive against capped recovery. Shared reservation semantics are in SAFE-004.

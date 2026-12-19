@@ -4,6 +4,9 @@ align_test_startup_home(prefix="sg-deadline-preserves-")
 
 from spendguard import reliability
 
+CLIPPED_PROBE_TIMEOUT_S = 100
+CLIPPED_SWEEP_DEADLINE_S = 5
+
 
 def test_deadline_preserves_metered_measurement_and_alert():
     provider = "deadline-fixture-provider"
@@ -69,3 +72,57 @@ if __name__ == "__main__":
     test_deadline_preserves_metered_measurement_and_alert()
     test_deadline_with_failure_and_no_prior_measurement()
     test_deadline_sweep_displays_and_persists_prior_evidence_in_both_modes()
+
+
+def test_clipped_probe_timeout_preserves_previous_health():
+    import time
+    from unittest.mock import patch
+    provider, lane = "clipped-provider", "clipped-lane"
+    reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": True}}})
+    db = reliability._health_db()
+    before = db.execute("SELECT reachable, ts FROM lane_health WHERE resource=?", (provider,)).fetchone()
+    def timeout_probe(prov, mid, timeout_s):
+        return prov, {"model": mid, "reachable": False, "reason": "probe timed out", "timed_out": True}
+    with patch.object(reliability, "plan", return_value={"lanes": [(lane, None)], "metered": [(provider, "fixture")]}), \
+         patch.object(reliability, "_probe_metered_one", side_effect=timeout_probe), \
+         patch("spendguard.platform.platform_accessors.resolve_register_consumer"), \
+         patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[{"lane": lane, "ok": True}]):
+        result = reliability.sweep(run=True, timeout_s=CLIPPED_PROBE_TIMEOUT_S,
+                                   deadline=time.monotonic() + CLIPPED_SWEEP_DEADLINE_S)
+    assert result["partial"]
+    assert result["metered"][provider]["reason"] == "overall deadline exceeded"
+    reliability._attach_deadline_prior_results(result)
+    assert result["metered"][provider]["last_measurement"]["ts"] == before[1]
+    reliability._persist_health(result)
+    assert db.execute("SELECT reachable, ts FROM lane_health WHERE resource=?", (provider,)).fetchone() == before
+
+
+if __name__ == "__main__":
+    test_clipped_probe_timeout_preserves_previous_health()
+
+
+def test_lane_clipped_timeout_and_full_budget_timeout_are_distinct():
+    import time
+    from unittest.mock import patch
+    lane = "clipped-lane-result"
+    reliability._persist_health({"lanes": {lane: {"reachable": True}}, "metered": {}})
+    db = reliability._health_db()
+    before = db.execute("SELECT reachable, ts FROM lane_health WHERE resource=?", (lane,)).fetchone()
+    plan = {"lanes": [(lane, None)], "metered": []}
+    def run_probe(clipped):
+        row = {"lane": lane, "ok": False, "error": "probe timed out", "timed_out": True, "timeout_clipped": clipped}
+        with patch.object(reliability, "plan", return_value=plan), \
+             patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[row]):
+            return reliability.sweep(run=True, deadline=time.monotonic() + CLIPPED_SWEEP_DEADLINE_S)
+    clipped = run_probe(True)
+    assert clipped["partial"] and clipped["lanes"][lane]["reason"] == "overall deadline exceeded"
+    reliability._persist_health(clipped)
+    assert db.execute("SELECT reachable, ts FROM lane_health WHERE resource=?", (lane,)).fetchone() == before
+    full = run_probe(False)
+    assert full["lanes"][lane]["reason"] == "probe timed out"
+    reliability._persist_health(full)
+    assert db.execute("SELECT reachable FROM lane_health WHERE resource=?", (lane,)).fetchone()[0] == 0
+
+
+if __name__ == "__main__":
+    test_lane_clipped_timeout_and_full_budget_timeout_are_distinct()

@@ -171,6 +171,12 @@ No additional owner decision is recorded for this guarantee.
   - Proving tests: `tests/test_reliability_unmeasured_health.py` (`test_health_read_failure_is_unreviewed_in_alert_and_sweep`, `test_reliability_empty_warmup_reports_actual_reason`).
   - Owner 12:45: retain compact past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
+- **DELIVERY-002-AS-unmeasured-probe-target-and-timeout** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A keyed provider has no derivable probe target, or a probe times out with a budget clipped by the overall deadline.
+  - When: The reliability sweep reports and persists its results.
+  - Then: The resource is unmeasured, the sweep is UNREVIEWED and exits 1, and any previous measurement and its age remain intact. A timeout using the full probe budget remains a measurement.
+  - Proving tests: `tests/test_reliability_deadline_preserves_measurement.py`, `tests/test_reliability_unmeasured_health.py`.
+
 - **DELIVERY-002-AS-stale-health-ledger-read** (owner 2026-12-15 12:45, 13:02, 15:06)
   - Given: A health alert examines stale successful lane snapshots in the ledger.
   - When: The ledger and health table exist, the reader uses the public deadline-bounded ledger-read API to select successful snapshots older than the configured cutoff; absent data produces no rows.

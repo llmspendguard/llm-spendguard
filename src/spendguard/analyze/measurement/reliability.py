@@ -25,6 +25,7 @@ from ...ledger_writer import (best_effort_ledger_function,
 
 
 _PROBE_IN, _PROBE_OUT = 12, 8          # a one-line probe prompt + a one-word reply
+_HEALTH_NO_PROBE_TARGET = "no probe target"
 
 
 def _probe_default(provider):
@@ -41,7 +42,7 @@ def _probe_default(provider):
         if isinstance(caps, dict) and caps.get("mode") == "embedding":
             continue          # a CHAT reachability probe needs a CHAT model — an embedding model is priced out=0.0, so it
             #                   would always win "cheapest output" and then 404 on /chat/completions (voyage is embed-ONLY
-            #                   → this returns None → plan() correctly drops it from the metered CHAT slate).
+            #                   → this returns None → plan() reports it without a CHAT probe target).
         out = (rec.get("price") or {}).get("out")
         if out is not None and (best is None or out < best[0]):
             best = (out, rec.get("metered_id") or rid)
@@ -85,7 +86,7 @@ def _metered_target(provider):
 
 def plan():
     """{lanes: [(lane, model)], metered: [(provider, model)]} — every configured lane + every keyed metered
-    provider with a derivable probe target."""
+    provider, including those without a derivable probe target."""
     lane_models = config._cfg_get("advisor", "lane_models", {}) or {}
     lanes = [(lane, lane_models.get(lane)) for _p, (lane, _m) in sorted(_execution_accessors.resolve__LANES().items())]
     metered = []
@@ -93,8 +94,7 @@ def plan():
         if not config.api_key((_execution_accessors.PROVIDERS[prov].get("key_env") or "")):
             continue
         t = _metered_target(prov)
-        if t:
-            metered.append((prov, t))
+        metered.append((prov, t))
     return {"lanes": lanes, "metered": metered}
 
 
@@ -105,7 +105,7 @@ def sweep_estimate(pl=None):
     rows, total = [], 0.0
     for prov, mid in pl["metered"]:
         try:
-            c = pricing.realtime_cost(f"{prov}:{mid}", _PROBE_IN, _PROBE_OUT)
+            c = pricing.realtime_cost(f"{prov}:{mid}", _PROBE_IN, _PROBE_OUT) if mid else None
         except Exception:
             c = None
         rows.append((prov, mid, c))
@@ -198,7 +198,7 @@ def sweep(run=False, timeout_s=20, deadline=None):
         try:
             pl = plan()
             estimate = sweep_estimate(pl)
-            if pl["metered"]:
+            if any(mid for _, mid in pl["metered"]):
                 import importlib
                 for sdk in ("anthropic", "openai"):
                     try:
@@ -224,7 +224,14 @@ def sweep(run=False, timeout_s=20, deadline=None):
     pool = ThreadPoolExecutor(max_workers=HEALTH_PROBE_WORKERS)
     futures = {}
     for prov, mid in pl["metered"]:
-        futures[pool.submit(contextvars.copy_context().run, _probe_metered_one, prov, mid, min(timeout_s, max(0.0, deadline - time.monotonic())))] = ("metered", (prov, mid), time.monotonic())
+        if not mid:
+            out["metered"][prov] = {"model": None, "reachable": False, "cost": None,
+                                    "executor": None, "reason": _HEALTH_NO_PROBE_TARGET}
+            out["partial"] = True
+            continue
+        began = time.monotonic()
+        budget = min(timeout_s, max(0.0, deadline - began))
+        futures[pool.submit(contextvars.copy_context().run, _probe_metered_one, prov, mid, budget)] = ("metered", (prov, mid, budget < timeout_s), began)
     try:
         done, unfinished = wait(futures, timeout=max(0.0, deadline - time.monotonic()))
         # Do not start CPU-heavy CLIs while metered requests are in flight.
@@ -246,6 +253,8 @@ def sweep(run=False, timeout_s=20, deadline=None):
             if kind == "lanes":
                 for row in future.result():
                     if not row.get("skipped"):
+                        if row.get("timed_out") and row.get("timeout_clipped"):
+                            row = {**row, "error": "overall deadline exceeded"}
                         out["lanes"][row["lane"]] = {"reachable": bool(row.get("ok")), "cost": 0.0,
                             "reason": row.get("error"), "latency": row.get("latency_s"),
                             "latency_s": row.get("latency_s"), "timed_out": row.get("timed_out", False),
@@ -254,13 +263,16 @@ def sweep(run=False, timeout_s=20, deadline=None):
                         out["partial"] |= bool(row.get("timed_out"))
             else:
                 prov, result = future.result()
+                if result.get("timed_out") and futures[future][1][2]:
+                    result = {**result, "reason": "overall deadline exceeded", "timeout_clipped": True}
+                    out["partial"] = True
                 out["metered"][prov] = result
         for future in unfinished:
             kind, target, began = futures[future]
             elapsed = time.monotonic() - began
             out["partial"] = True
             if kind == "metered":
-                prov, mid = target
+                prov, mid, _ = target
                 out["metered"][prov] = {"model": mid, "reachable": False, "cost": None,
                     "executor": None, "reason": "overall deadline exceeded", "latency": elapsed,
                     "latency_s": elapsed, "timed_out": True}
@@ -405,7 +417,7 @@ def remediate(sweep_result, model=None, deadline=None):
 
     down = [(kind, name, fields) for kind, group in (("lane", "lanes"), ("metered", "metered"))
             for name, fields in (sweep_result.get(group) or {}).items()
-            if not fields.get("reachable") and fields.get("reason") != "overall deadline exceeded"]
+            if not fields.get("reachable") and fields.get("reason") not in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)]
     if not down:
         return []
     pool = ThreadPoolExecutor(max_workers=min(len(down), _REMEDIATION_WORKERS))
@@ -619,7 +631,7 @@ def _persist_health(sweep_result, acts=None):
     entries = [(resource, kind, data) for kind, group in (("lane", "lanes"), ("metered", "metered"))
                for resource, data in (sweep_result.get(group) or {}).items()]
     measured = [(resource, kind, data) for resource, kind, data in entries
-                if data.get("reason") != "overall deadline exceeded"]
+                if data.get("reason") not in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)]
     attempts = [(resource, kind, ts) for resource, kind, data in entries
                 if data.get("reason") == "overall deadline exceeded"]
     rows = [_health_row(resource, kind, data) for resource, kind, data in measured]
@@ -816,8 +828,8 @@ def _print_reliability_sweep_results(res):
     n_ok = 0
     for prov, d in sorted(res["metered"].items()):
         n_ok += 1 if d["reachable"] else 0
-        marker = "🟢" if d["reachable"] else "⚠ not measured (deadline)" + _deadline_prior_text(d) if d.get("reason") == "overall deadline exceeded" else "🔴"
-        print(f"    {prov:10} " + marker + f" {d['model']:26} "
+        marker = "🟢" if d["reachable"] else "⚠ not measured (deadline)" + _deadline_prior_text(d) if d.get("reason") == "overall deadline exceeded" else "⚠ not measured" if d.get("reason") == _HEALTH_NO_PROBE_TARGET else "🔴"
+        print(f"    {prov:10} " + marker + f" {str(d['model'] or ''):26} "
               + (f"cost=${(d.get('cost') or 0):.6f} exec={d.get('executor')}" if d["reachable"]
                  else f"reason={str(d.get('reason'))[:50]}"))
     print(f"\n  {sum(1 for d in res['lanes'].values() if d['reachable'])}/{len(res['lanes'])} lanes reachable + "
@@ -849,7 +861,8 @@ def main(argv=None):
     print(f"Reliability sweep — {est['n_lanes']} lanes ($0 probe) + {est['n_metered']} metered providers "
           f"(estimate ~${est['metered_cost']:.4f} total, tiny per-provider):")
     for prov, mid, c in est["rows"]:
-        print(f"  metered {prov:10} {mid:28} ~${(c or 0):.5f}")
+        cost = f"~${c:.5f}" if c is not None else "cost unknown"
+        print(f"  metered {prov:10} {str(mid or ''):28} {cost}")
     if not run:
         print("\n  estimate only — re-run `spendguard reliability --run` to execute the live sweep.")
         return 0

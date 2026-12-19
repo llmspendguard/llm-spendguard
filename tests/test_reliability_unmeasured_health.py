@@ -199,3 +199,28 @@ if __name__ == "__main__":
     test_stale_health_snapshot_uses_ledger_read_api()
     test_health_read_failure_is_unreviewed_in_alert_and_sweep()
     test_reliability_empty_warmup_reports_actual_reason()
+
+
+def test_keyed_provider_without_probe_target_is_unreviewed():
+    import json
+    provider, lane = "fixture-provider", "fixture-lane"
+    with patch.object(reliability._execution_accessors, "PROVIDERS", {provider: {"key_env": "FIXTURE_KEY"}}), \
+         patch.object(reliability._execution_accessors, "resolve__LANES", return_value={"fixture": (lane, None)}), \
+         patch.object(reliability.config, "api_key", return_value=object()), \
+         patch.object(reliability, "_metered_target", return_value=None), \
+         patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[{"lane": lane, "ok": True}]), \
+         patch.object(reliability, "_probe_metered_one") as probe:
+        result = reliability.sweep(run=True)
+        assert provider in result["metered"]
+        assert result["partial"] and result["metered"][provider]["model"] is None
+        probe.assert_not_called()
+        for json_mode in (False, True):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                assert reliability.main(["--run"] + (["--json"] if json_mode else [])) == 1
+            assert "UNREVIEWED" in output.getvalue()
+            if json_mode:
+                assert json.loads(output.getvalue())["metered"][provider]["model"] is None
+
+
+if __name__ == "__main__":
+    test_keyed_provider_without_probe_target_is_unreviewed()
