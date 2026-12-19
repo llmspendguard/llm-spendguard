@@ -348,6 +348,27 @@ _HEADROOM_PERCENT_MINIMUM = 0
 _HEADROOM_PERCENT_MAXIMUM = 100
 _HEADROOM_METADATA_UNKNOWN = "unknown"
 _HEADROOM_REFRESH_HOURS_DEFAULT = 0.5     # headroom moves with usage → refresh more often than the 6h balances cache
+_CODEX_POOL_HEALTH_FRESH_INTERVALS = 2
+
+
+def _merge_codex_pool_health_snapshot(rows):
+    """Attach recent owner-published pool health without contacting the broker."""
+    if not any(row.get("lane") == "codex" for row in rows):
+        return rows
+    health = config.load_state(config.CODEX_POOL_HEALTH_STATE_NAME, {})
+    health = health if isinstance(health, dict) else {}
+    stamp, interval = health.get("asof"), health.get("health_interval_s")
+    degraded, size = health.get("degraded_count"), health.get("effective_size")
+    valid_time = all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                     and math.isfinite(value) for value in (stamp, interval))
+    valid_counts = all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                       for value in (degraded, size))
+    fresh = (valid_time and interval > 0 and 0 <= time.time() - stamp
+             <= interval * _CODEX_POOL_HEALTH_FRESH_INTERVALS)
+    if not (fresh and valid_counts and degraded <= size):
+        degraded, size = None, None
+    return [dict(row, pool_degraded_count=degraded, pool_effective_size=size)
+            if row.get("lane") == "codex" else row for row in rows]
 
 
 def refresh_headroom_if_stale():
@@ -384,7 +405,7 @@ def lane_headroom(do_fetch=True):
     from .. import lane_quota
     if not do_fetch:
         snap = config.load_state(_HEADROOM_SNAPSHOT, {}) or {}
-        return list(snap.get("rows") or [])
+        return _merge_codex_pool_health_snapshot(list(snap.get("rows") or []))
     mods = _lane_mods()
     out = []
     for ln in lanes_status()["lanes"]:
@@ -442,7 +463,7 @@ def lane_headroom(do_fetch=True):
         config.save_state(_HEADROOM_SNAPSHOT, {"asof": time.time(), "rows": out}, loud=False)
     except Exception:
         pass                                                # persistence is a bonus; never fail the live read over it
-    return out
+    return _merge_codex_pool_health_snapshot(out)
 
 
 def lane_summary_lines():

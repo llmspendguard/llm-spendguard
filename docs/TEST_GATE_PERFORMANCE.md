@@ -153,3 +153,9 @@ shard projects to 471.6 seconds versus the baseline's 971.2 seconds, about a 51%
 wall-clock reduction before installation and aggregation overhead. This compares
 local measurements under different contention conditions; hosted parallel
 wall-clock and cache restoration still require the actual CI run.
+
+The missing-calls intent-budget proof gives each child its own calibrated timeout,
+starting with that child's process wait. Sizing, control, and scenario calls cannot
+consume one another's time; the runner still enforces its separate file budget.
+This supports the owner's 2026-12-15 13:02 direction to ship working behaviour and
+15:06 direction to keep tests within time bounds.
