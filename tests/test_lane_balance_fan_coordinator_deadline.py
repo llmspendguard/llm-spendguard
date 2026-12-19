@@ -8,7 +8,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 from _runner_budget_calibration import effective_runner_budget_scale
 
 
@@ -20,9 +19,8 @@ FAN_WORKER_COUNT = FAN_TASK_COUNT
 HEDGE_TASK_COUNT = 1
 HEDGE_WORKER_COUNT = HEDGE_TASK_COUNT
 SCENARIO_COUNT = 3
-# The adapter waits forever, so a seconds-wide promptness window still distinguishes
-# abandonment from a hang while allowing scheduler starvation after the return.
-# Keep the injected deadline short; derive both watchdogs from the wider window.
+# The adapters deliberately hang; real-time watchdogs bound failures in the test
+# harness, while coordinator deadlines themselves use the controlled clock.
 COORDINATOR_RETURN_MULTIPLIER = 50.0
 TRACEBACK_WATCHDOG_MULTIPLIER = 2.0
 SUBPROCESS_WATCHDOG_MULTIPLIER = 2.0
@@ -48,8 +46,10 @@ def _load_worktree_spendguard():
 
 
 def _run_child():
+    import concurrent.futures
     import faulthandler
     import threading
+    import types
 
     adapters, dispatch, lane_balance, lane_bandit, lane_catalog, lane_economics = _load_worktree_spendguard()
 
@@ -74,10 +74,66 @@ def _run_child():
     dispatch.release = lambda *args, **kwargs: None
 
     never_returns = threading.Event()
+    fan_hung_started = threading.Event()
     hung_prompts = set()
+    local_clock = threading.local()
+    worker_started = {}
+    hedge_wait_widths = []
+
+    def deadline_clock_monotonic():
+        return getattr(local_clock, "now", 0.0)
+
+    def deadline_clock_executor(*args, **kwargs):
+        executor = concurrent.futures.ThreadPoolExecutor(*args, **kwargs)
+        submit = executor.submit
+
+        def deadline_clock_submit(fn, *submit_args, **submit_kwargs):
+            started = threading.Event()
+
+            def deadline_clock_started_call():
+                local_clock.adapter_started = started
+                return fn(*submit_args, **submit_kwargs)
+
+            future = submit(deadline_clock_started_call)
+            worker_started[future] = started
+            return future
+
+        executor.submit = deadline_clock_submit
+        return executor
+
+    def deadline_clock_wait(futures, timeout, return_when):
+        hedge_wait_widths.append(len(futures))
+        for future in futures:
+            worker_started[future].wait()
+        done, pending = concurrent.futures.wait(futures, timeout=0, return_when=return_when)
+        if not done:
+            local_clock.now = deadline_clock_monotonic() + timeout
+        return done, pending
+
+    def deadline_clock_as_completed(futures, timeout):
+        assert timeout > 0
+        completed_count = len(futures) - 1 if len(futures) > HEDGE_TASK_COUNT else len(futures)
+        iterator = concurrent.futures.as_completed(futures)
+        for _ in range(completed_count):
+            yield next(iterator)
+        if completed_count < len(futures):
+            fan_hung_started.wait()
+            local_clock.now = deadline_clock_monotonic() + timeout
+            raise concurrent.futures.TimeoutError()
+
+    lane_balance._fan_runtime_dependencies = lambda: (
+        types.SimpleNamespace(monotonic=deadline_clock_monotonic),
+        types.SimpleNamespace(ThreadPoolExecutor=deadline_clock_executor,
+                              FIRST_COMPLETED=concurrent.futures.FIRST_COMPLETED,
+                              TimeoutError=concurrent.futures.TimeoutError,
+                              wait=deadline_clock_wait, as_completed=deadline_clock_as_completed))
 
     def injected_adapter_call(model, prompt, **kwargs):
-        if prompt in hung_prompts:
+        is_hung = prompt in hung_prompts
+        local_clock.adapter_started.set()
+        if prompt == "fan-hung":
+            fan_hung_started.set()
+        if is_hung:
             never_returns.wait()
         return {"text": "served:" + str(prompt), "cost": 0.0, "model": model.split(":", 1)[-1],
                 "provider": model.split(":", 1)[0], "executor": "lane"}
@@ -89,13 +145,11 @@ def _run_child():
     hung_prompts.clear()
     hung_prompts.add("fan-hung")
     settled_fan_rows = {}
-    fan_started = time.monotonic()
     fan_rows = lane_balance.bulk_delegate(
         ["fan-hung", "fan-ok-a", "fan-ok-b"], "fan-deadline-guard", max_workers=FAN_WORKER_COUNT,
         chunk_size=FAN_TASK_COUNT, deadline_s=INJECTED_DEADLINE_S,
         settled_result_callback=lambda index, row: settled_fan_rows.update({index: row}))
-    report["fan_wall_s"] = time.monotonic() - fan_started
-    assert report["fan_wall_s"] <= scenario_bound_s
+    report["fan_clock_s"] = deadline_clock_monotonic()
     assert fan_rows[0]["reason"] == "fan_coordinator_timeout"
     assert settled_fan_rows[0] == fan_rows[0]
     assert fan_rows[0]["text"] is None and fan_rows[0]["billed"] is False
@@ -104,24 +158,20 @@ def _run_child():
     dispatch.lane_free = lambda lane: 10 if lane == arms[0][0] else 0
     hung_prompts.clear()
     hung_prompts.add("hedge-no-spare")
-    no_spare_started = time.monotonic()
     no_spare_rows = lane_balance.bulk_delegate(
         ["hedge-no-spare"], "hedge-no-spare-guard", max_workers=HEDGE_WORKER_COUNT,
         deadline_s=INJECTED_DEADLINE_S, hedge_ms=HEDGE_WINDOW_MS)
-    report["hedge_no_spare_wall_s"] = time.monotonic() - no_spare_started
-    assert report["hedge_no_spare_wall_s"] <= scenario_bound_s
     assert no_spare_rows[0]["reason"] == "hedge_coordinator_timeout"
 
     dispatch.lane_free = lambda lane: 10 if lane == arms[0][0] else 5
     hung_prompts.clear()
     hung_prompts.add("hedge-both-hung")
-    both_hung_started = time.monotonic()
+    hedge_wait_widths.clear()
     both_hung_rows = lane_balance.bulk_delegate(
         ["hedge-both-hung"], "hedge-both-hung-guard", max_workers=HEDGE_WORKER_COUNT,
         deadline_s=INJECTED_DEADLINE_S, hedge_ms=HEDGE_WINDOW_MS)
-    report["hedge_both_wall_s"] = time.monotonic() - both_hung_started
-    assert report["hedge_both_wall_s"] <= scenario_bound_s
     assert both_hung_rows[0]["reason"] == "hedge_coordinator_timeout"
+    assert hedge_wait_widths == [HEDGE_WORKER_COUNT, len(arms)]
 
     faulthandler.cancel_dump_traceback_later()
     print(json.dumps(report, sort_keys=True, indent=JSON_INDENT), flush=True)
