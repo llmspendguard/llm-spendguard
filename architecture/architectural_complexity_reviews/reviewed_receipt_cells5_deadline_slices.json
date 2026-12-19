@@ -1,0 +1,33 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; interruptible adaptive receipt query slices and segmented checkpoint helper",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_checkpoint_segments.py": {
+      "old": null,
+      "new": {
+        "max_cc": 6,
+        "mi": 59.53182208445271
+      }
+    },
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py": {
+      "old": {
+        "max_cc": 40,
+        "mi": 24.1422798080248
+      },
+      "new": {
+        "max_cc": 38,
+        "mi": 21.367002944387455
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_receipt_settlement_rollup.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 28.515813994122723
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 26.80255139191339
+      }
+    }
+  }
+}

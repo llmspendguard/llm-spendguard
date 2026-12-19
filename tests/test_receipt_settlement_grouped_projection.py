@@ -72,7 +72,41 @@ def test_grouped_settlement_discloses_same_timestamp_evidence_as_legacy():
     connection.close()
 
 
+def test_grouped_settlement_project_ranges_preserve_raw_keys():
+    connection = grouped_settlement_fixture('input_cost_floor_nano')
+    connection.executemany('INSERT INTO calls VALUES (?,?,?,?)', [
+        ('2020-01-04', ' Alpha ', 0, 2), ('2020-01-04', 'Alpha', 0, 4),
+        ('2020-01-04', 'alpha ', 0, 8)])
+    expected = settlement.read_receipt_settlement_rollup_by_project(connection, SINCE, BOUNDARY)
+    combined = {}
+    for bounds in ((None, 'Alpha'), ('Alpha', 'alpha'), ('alpha', None)):
+        part = settlement.read_receipt_settlement_rollup_by_project(
+            connection, SINCE, BOUNDARY, project_bounds=bounds)
+        assert not combined.keys() & part.keys()
+        combined.update(part)
+    assert combined == expected
+    connection.close()
+
+
+def test_grouped_settlement_slice_json_preserves_disclosure():
+    import json
+    from spendguard.manage.admission import encode_receipt_settlement_slice, decode_receipt_settlement_slice
+    from spendguard.store.spend_search import get_call_time_disclosure
+    connection = grouped_settlement_fixture('input_cost_floor_nano')
+    original = settlement.read_receipt_settlement_rollup_by_project(connection, SINCE, BOUNDARY)
+    encoded = encode_receipt_settlement_slice({'window': original})
+    for checkpoint in (encoded, json.loads(json.dumps(encoded))):
+        restored = decode_receipt_settlement_slice(checkpoint)['window']
+        assert restored == original
+        assert get_call_time_disclosure(restored) == get_call_time_disclosure(original)
+        for project in original:
+            assert get_call_time_disclosure(restored[project]) == get_call_time_disclosure(original[project])
+    connection.close()
+
+
 if __name__ == '__main__':
     test_grouped_settlement_matches_project_reads()
     test_grouped_settlement_respects_readiness_and_missing_schema()
     test_grouped_settlement_discloses_same_timestamp_evidence_as_legacy()
+    test_grouped_settlement_project_ranges_preserve_raw_keys()
+    test_grouped_settlement_slice_json_preserves_disclosure()

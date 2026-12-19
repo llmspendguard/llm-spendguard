@@ -126,7 +126,7 @@ def read_receipt_settlement_rollup(connection, since, project, boundary):
 
 
 
-def read_receipt_settlement_rollup_by_project(connection, since, boundary):
+def read_receipt_settlement_rollup_by_project(connection, since, boundary, *, project_bounds=None):
     """Read all project settlement gaps with one grouped query per time segment."""
     columns = _settlement_source_columns(connection)
     floor = _settlement_floor_column(columns)
@@ -134,15 +134,26 @@ def read_receipt_settlement_rollup_by_project(connection, since, boundary):
         return attach_direct_call_time_disclosure({}, connection, "since", ">=",
             normalize_ledger_time_bound(since, "since"), bind_ledger_time_bound, available_columns=columns)
     _require_receipt_settlement_readable(connection, since, boundary)
+    project_predicate = ""
+    project_parameters = ()
+    if project_bounds is not None:
+        lower, upper = project_bounds
+        if lower is not None:
+            project_predicate += " AND project>=?"
+            project_parameters += (lower,)
+        if upper is not None:
+            project_predicate += " AND project<?"
+            project_parameters += (upper,)
     closed = connection.execute(f"SELECT project,SUM(n),SUM(floor) FROM {RECEIPT_SETTLEMENT_TABLE} "
-                                "WHERE day>=? AND day<? AND project IS NOT NULL GROUP BY project",
-                                (since, boundary)).fetchall()
+                                f"WHERE day>=? AND day<? AND project IS NOT NULL{project_predicate} GROUP BY project",
+                                (since, boundary, *project_parameters)).fetchall()
     expression = f"COALESCE({floor},0)" if floor == RECEIPT_SETTLEMENT_NANO_FLOOR else floor
     predicate, parameters = ledger_nullable_call_time_predicate(
         "ts", normalize_ledger_time_bound(since, "since"))
     live = connection.execute(f"SELECT project,COUNT(*),SUM({expression}) FROM calls "
                               f"WHERE ts>=? AND {predicate} AND project IS NOT NULL "
-                              "AND settlement_complete=0 GROUP BY project", (boundary, *parameters)).fetchall()
+                              f"AND settlement_complete=0{project_predicate} GROUP BY project",
+                              (boundary, *parameters, *project_parameters)).fetchall()
     result = {}
     for project, count, amount in (*closed, *live):
         entry = result.setdefault(project, {"n": 0, "input_cost_floor": None})

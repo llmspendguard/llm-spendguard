@@ -600,18 +600,63 @@ def input_cache_split(since=None, project=None, conv=None):
             "cache_write_share": (write / total if total else 0.0)}
 
 
-def receipt_grouped_project_spend_measures(projects, windows):
+def read_receipt_project_spend_slice(windows, *, project_bounds=None):
+    """Read a range of normalized project spend keys from the committed ledger."""
+    with budget_projection_reader() as ledger:
+        return ledger.receipt_all_project_detail_rows(min(windows.values()), project_bounds=project_bounds)
+
+
+def read_receipt_project_settlement_slice(windows, *, project_bounds=None):
+    """Read a range of raw project settlement keys from the committed ledger."""
+    from ...store.money_ledger import read_receipt_settlement_rollup_by_project, reporting_rollup_open_day
+    with budget_projection_reader() as ledger:
+        boundary = reporting_rollup_open_day(ledger._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        return {key: read_receipt_settlement_rollup_by_project(
+            ledger._conn, since, boundary, project_bounds=project_bounds) for key, since in windows.items()}
+
+
+def encode_receipt_settlement_slice(settlements):
+    """Keep call-time evidence when a slice is persisted as JSON."""
+    return {key: {"values": dict(values), "disclosure": (
+        values.call_time_disclosure.to_dict() if hasattr(values, "call_time_disclosure") else None)}
+        for key, values in settlements.items()}
+
+
+def decode_receipt_settlement_slice(encoded):
+    """Restore call-time evidence carried by a persisted settlement slice."""
+    from ...store.spend_search import CallTimeBoundDisclosure, CallTimeDisclosure, attach_call_time_disclosure
+    result = {}
+    for key, item in encoded.items():
+        values = item["values"]
+        evidence = item["disclosure"]
+        if evidence is not None:
+            disclosure = CallTimeDisclosure(evidence["rule_id"], tuple(
+                CallTimeBoundDisclosure(**bound) for bound in evidence["bounds"]))
+            values = attach_call_time_disclosure(
+                {project: attach_call_time_disclosure(dict(value), disclosure) for project, value in values.items()},
+                disclosure)
+        result[key] = values
+    return result
+
+
+def receipt_grouped_project_spend_measures(projects, windows, *, project_bounds=None, settlement_bounds=None):
     """Read per-project receipt spend, reconciliation, and cache measures in grouped passes."""
+    # Keep both reads in the same committed snapshot for the unsliced public path.
+    from ...store.money_ledger import read_receipt_settlement_rollup_by_project, reporting_rollup_open_day
+    with budget_projection_reader() as ledger:
+        project_rows = ledger.receipt_all_project_detail_rows(min(windows.values()), project_bounds=project_bounds)
+        boundary = reporting_rollup_open_day(ledger._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        settlements = {key: read_receipt_settlement_rollup_by_project(
+            ledger._conn, since, boundary, project_bounds=settlement_bounds) for key, since in windows.items()}
+    return assemble_receipt_project_spend_measures(projects, windows, project_rows, settlements)
+
+
+def assemble_receipt_project_spend_measures(projects, windows, project_rows, settlements):
+    """Assemble project measures from complete independently collected slices."""
     from decimal import Decimal
-    from ...store.money_ledger import (LLM_USD_COLS, read_receipt_settlement_rollup_by_project,
-                                      reporting_rollup_open_day)
+    from ...store.money_ledger import LLM_USD_COLS
     from ...store.reference_data import NANO_USD_PER_USD
 
-    with budget_projection_reader() as ledger:
-        project_rows = ledger.receipt_all_project_detail_rows(min(windows.values()))
-        boundary = reporting_rollup_open_day(ledger._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
-        settlements = {key: read_receipt_settlement_rollup_by_project(ledger._conn, since, boundary)
-                       for key, since in windows.items()}
     results = {}
     for project in projects:
         rows = project_rows.get(normalize_ledger_project_id(project), ())

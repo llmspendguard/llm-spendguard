@@ -93,6 +93,34 @@ def test_grouped_project_detail_matches_scoped_reads():
         assert sorted((row[:-1] for row in grouped[project]), key=str) == sorted(expected[project], key=str)
 
 
+def test_grouped_spend_ranges_preserve_normalized_project_keys():
+    import datetime
+    from spendguard import budget
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+
+    today = receipt_tally._windows()[0]
+    yesterday = (datetime.date.fromisoformat(today) - datetime.timedelta(days=1)).isoformat()
+    projects = ("  Range-Alpha  ", "range-alpha", " Range-Beta ", "RANGE-GAMMA")
+    for index, project in enumerate(projects):
+        for day in (yesterday, today):
+            budget._record_spend_event(provider="fixture", model=None, kind="realtime", cost="1.25",
+                                       source="fixture", dedup_key=f"range-normalized-{index}-{day}",
+                                       project=project, occurred_at=day + "T12:00:00+00:00")
+    complete_receipt_fixture_rollup()
+    with budget.budget_projection_reader() as ledger:
+        expected = ledger.receipt_all_project_detail_rows(yesterday)
+        combined = {}
+        for bounds in ((None, "range-beta"), ("range-beta", "range-gamma"), ("range-gamma", None)):
+            part = ledger.receipt_all_project_detail_rows(yesterday, project_bounds=bounds)
+            assert not combined.keys() & part.keys()
+            combined.update(part)
+        assert combined == expected
+        for key in ("range-alpha", "range-beta", "range-gamma"):
+            assert key in expected
+            assert sorted((row[:-1] for row in combined[key]), key=str) == sorted(
+                ledger._receipt_project_detail_rows(key, yesterday), key=str)
+
+
 
 def test_grouped_project_spend_measures_match_scoped_reads():
     from spendguard import budget
@@ -261,6 +289,7 @@ def test_raw_sql_oracle_matches_legacy_mixed_axes():
 
 if __name__ == "__main__":
     test_grouped_project_detail_matches_scoped_reads()
+    test_grouped_spend_ranges_preserve_normalized_project_keys()
     test_grouped_estimates_match_scoped_estimates()
     test_grouped_estimates_reuse_one_date_window()
     test_estimate_cells_reuse_one_date_window()

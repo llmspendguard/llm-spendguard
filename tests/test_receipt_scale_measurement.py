@@ -7,6 +7,40 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 
+def test_receipt_scale_probe_enforces_every_attempt_and_requires_publication():
+    import pytest
+    script = Path(__file__).resolve().parents[1] / 'scripts/probe/measure_receipt_grouped_scale.py'
+    spec = importlib.util.spec_from_file_location('receipt_scale_probe', script)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    budget = 5.0
+    with patch.object(probe.time, 'monotonic', side_effect=[0.0, budget + 1.0]):
+        with pytest.raises(AssertionError, match='receipt attempt took'):
+            probe.measure_receipt_publication_attempts(lambda **_: {'status': 'deferred'}, budget)
+    with patch.object(probe.time, 'monotonic', side_effect=[0.0, 1.0]):
+        with pytest.raises(AssertionError, match='did not publish'):
+            probe.measure_receipt_publication_attempts(lambda **_: {}, budget)
+    results = iter(({'status': 'deferred'}, {'as_of': 'published'}))
+    with patch.object(probe.time, 'monotonic', side_effect=[0.0, 1.0, 1.0, 3.0]):
+        snapshot, attempts = probe.measure_receipt_publication_attempts(lambda **_: next(results), budget)
+    assert snapshot['as_of'] == 'published'
+    assert attempts == [1.0, 2.0]
+
+
+def test_receipt_scale_timed_reader_forwards_project_bounds():
+    script = Path(__file__).resolve().parents[1] / 'scripts/probe/measure_receipt_grouped_scale.py'
+    spec = importlib.util.spec_from_file_location('receipt_scale_probe', script)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    original = Mock(return_value=['row'])
+    timings = []
+    reader = probe.make_timed_receipt_project_detail_reader(original, timings)
+    bounds = ('lower', 'upper')
+    assert reader('ledger', 'since', project_bounds=bounds) == ['row']
+    original.assert_called_once_with('ledger', 'since', project_bounds=bounds)
+    assert len(timings) == 1 and timings[0] >= 0
+
+
 def test_receipt_scale_profile_records_build_and_returns_snapshot(tmp_path):
     script = Path(__file__).resolve().parents[1] / 'scripts/probe/measure_receipt_grouped_scale.py'
     spec = importlib.util.spec_from_file_location('receipt_scale_probe', script)
@@ -116,6 +150,8 @@ def test_scale_parity_shards_cover_inventory_and_reject_missing_results():
 
 if __name__ == '__main__':
     import tempfile
+    test_receipt_scale_probe_enforces_every_attempt_and_requires_publication()
+    test_receipt_scale_timed_reader_forwards_project_bounds()
     with tempfile.TemporaryDirectory() as directory:
         test_receipt_scale_profile_records_build_and_returns_snapshot(Path(directory))
         test_receipt_scale_profile_only_stops_before_parity(Path(directory))

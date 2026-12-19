@@ -1314,7 +1314,7 @@ class SpendLedger:
     # wants workload-only excludes them with this. (cost_basis is a controlled enum, set only by our writers.)
     _NOT_UNPRICED = "COALESCE(cost_basis,'') != 'unpriced'"
 
-    def _receipt_project_detail_rows(self, project, since, *, all_projects=False):
+    def _receipt_project_detail_rows(self, project, since, *, all_projects=False, project_bounds=None):
         """Read project detail from covered closed days and the bounded live day."""
         from .ledger_money_aggregation import LLM_USD_COLS
         if self._conn is None:
@@ -1324,7 +1324,8 @@ class SpendLedger:
                 snapshot = copy.copy(self)
                 snapshot._conn = connection
                 connection.execute("BEGIN")
-                return snapshot._receipt_project_detail_rows(project, since, all_projects=all_projects)
+                return snapshot._receipt_project_detail_rows(project, since, all_projects=all_projects,
+                                                             project_bounds=project_bounds)
         from .ledger_daily_rollup import reporting_rollup_open_day
         from .ledger_project_spend_rollup import PROJECT_SPEND_ROLLUP_TABLE, require_project_spend_coverage
         open_day = reporting_rollup_open_day(self._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
@@ -1335,6 +1336,14 @@ class SpendLedger:
         basis_column = ",cost_basis" if all_projects else ""
         project_predicate = "" if all_projects else " AND project_primary=?"
         parameters = (since or "", open_day) if all_projects else (since or "", open_day, project)
+        if project_bounds is not None:
+            lower, upper = project_bounds
+            if lower is not None:
+                project_predicate += " AND project_primary>=?"
+                parameters += (lower,)
+            if upper is not None:
+                project_predicate += " AND project_primary<?"
+                parameters += (upper,)
         dimensions = "day,is_meta,reconciled,status,recon_marker,money_sign"
         closed = self._conn.execute(
             f"SELECT {project_column}{dimensions},{','.join(money_columns)},{','.join(token_columns)},event_count{basis_column} "
@@ -1351,10 +1360,10 @@ class SpendLedger:
             parameters).fetchall()
         return [*closed, *live]
 
-    def receipt_all_project_detail_rows(self, since):
+    def receipt_all_project_detail_rows(self, since, *, project_bounds=None):
         """Read every project in one closed-day and one live-day pass, retaining cost basis."""
         groups = {}
-        for project, *row in self._receipt_project_detail_rows(None, since, all_projects=True):
+        for project, *row in self._receipt_project_detail_rows(None, since, all_projects=True, project_bounds=project_bounds):
             if project is not None:
                 groups.setdefault(project, []).append(tuple(row))
         return groups

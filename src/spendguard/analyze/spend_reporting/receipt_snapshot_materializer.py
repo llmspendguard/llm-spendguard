@@ -9,6 +9,12 @@ from types import SimpleNamespace
 RECEIPT_PARTIAL_MAX_MAINTENANCE_INTERVALS = 3
 RECEIPT_PARTIAL_KEY = "receipt_render_partial"
 RECEIPT_DIAGNOSTIC_BATCH_SIZE = 64
+RECEIPT_SLICE_INITIAL_SIZE = 512
+RECEIPT_SLICE_BUDGET_FRACTION = 0.15
+RECEIPT_CHECKPOINT_RESERVE_FRACTION = 0.5
+RECEIPT_SLICE_GROWTH_LIMIT = 2
+RECEIPT_SLICE_MIN_SIZE = 1
+RECEIPT_SLICE_MIN_MEASURED_SECONDS = 0.000001
 RECEIPT_BASE_CELL_NAMES = (
     "project", "est_cells", "projects", "org", "tally", "intent_by_day", "intent_family_caps", "basis",
     "queue.depth", "queue.blocked", "queue.overload", "lane_failures", "residency_context", "codex_sessions",
@@ -24,7 +30,7 @@ from .receipt_tally import (
     _asof_label, _basis_line, _est_by_source, _est_cells, _lane_activity,
     _plan_label, _quarantine_lines, _receipt_aggregate_cache_path,
     _routed_lane_value, _truncated_lines, _unpriced_lines, _windows, tally,
-    receipt_grouped_project_tallies, receipt_project_failure_payload,
+    receipt_grouped_project_tallies, receipt_grouped_project_estimates, receipt_project_failure_payload,
 )
 
 
@@ -36,6 +42,8 @@ def refresh_receipt_render_snapshot(*, deadline_s=None, maintenance_interval_s=N
     progress = {"cells_done": 0, "cells_total": 0}
     try:
         with ledger_query_work_scope(deadline_s=deadline_s) as scope, require_ready_receipt_rollups():
+            # Checkpoint serialization and durable replacement run after interrupted reads.
+            scope.deadline_at -= scope.deadline_s * RECEIPT_CHECKPOINT_RESERVE_FRACTION
             return _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s)
     except (sqlite3.DatabaseError, LedgerReadSchemaError):
         return {"status": "deferred", "reason": "rollup_generation_unavailable", "cell_seconds": cell_seconds,
@@ -95,7 +103,7 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
         if not isinstance(cells, dict):
             raise ValueError("invalid receipt partial cells")
         cell_times = [_dt.datetime.fromisoformat(cell["computed_at"]) for cell in cells.values()]
-        last_progress = max(cell_times, default=created_at)
+        last_progress = max(cell_times + [_dt.datetime.fromisoformat(partial.get("slice_progress_at", partial["created_at"]))], default=created_at)
         valid = (partial and partial["generation"] == current_generation
                  and now - last_progress <= max_age
                  and now >= last_progress >= created_at
@@ -115,8 +123,9 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
     progress["cells_total"] = max(len(cached_cells), len(RECEIPT_BASE_CELL_NAMES))
 
     def persist_partial():
-        config.update_json(partial_path, lambda data: data.update({RECEIPT_PARTIAL_KEY: partial}),
-                           reason="receipt render partial", keep_backups=0, required=True, durable=True)
+        config.update_json(partial_path, lambda _data: {RECEIPT_PARTIAL_KEY: partial},
+                           reason="receipt render partial", keep_backups=0, required=True, durable=True,
+                           replace_existing=True, first_line_key=RECEIPT_PARTIAL_KEY)
 
     def flush_partial():
         if dirty_partial:
@@ -251,9 +260,81 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
         f"Spend tally unavailable: {tally_value['error']}"
         if isinstance(tally_value, dict) and tally_value.get("error")
         else render_line(tally_value, reliability_health=health if isinstance(health, str) else "")))
+    def sliced_project_tallies():
+        nonlocal dirty_partial
+        from ...manage.admission import (read_receipt_project_spend_slice, read_receipt_project_settlement_slice,
+                                        assemble_receipt_project_spend_measures, encode_receipt_settlement_slice,
+                                        decode_receipt_settlement_slice)
+        names = sorted(name for name in projects if name)
+        normalized_names = sorted({name.strip().lower() for name in names})
+        today, week, month = _windows()
+        windows = {"today": today, "week": week, "month": month}
+        state = partial.setdefault("project_tally_slices", {})
+        estimates = capture("project_estimates", lambda: receipt_grouped_project_estimates(names))
+
+        def collect_kind(kind, keys, reader):
+            nonlocal dirty_partial
+            item = state.setdefault(kind, {"cursor": 0, "size": RECEIPT_SLICE_INITIAL_SIZE, "values": {}})
+            while item["cursor"] < len(keys):
+                if time.monotonic() >= scope.deadline_at:
+                    raise LedgerQueryDeadline(scope.deadline_s)
+                start = item["cursor"]
+                end = min(len(keys), start + item["size"])
+                bounds = (keys[start] if start else None, keys[end] if end < len(keys) else None)
+                started = time.monotonic()
+                try:
+                    result = reader(windows, project_bounds=bounds)
+                except (sqlite3.OperationalError, LedgerQueryDeadline, LedgerReadTimeout) as error:
+                    if isinstance(error, sqlite3.OperationalError) and "interrupted" not in str(error).lower():
+                        raise
+                    item["size"] = max(RECEIPT_SLICE_MIN_SIZE, item["size"] // RECEIPT_SLICE_GROWTH_LIMIT)
+                    dirty_partial = True
+                    raise LedgerQueryDeadline(scope.deadline_s) from error
+                elapsed = max(time.monotonic() - started, RECEIPT_SLICE_MIN_MEASURED_SECONDS)
+                if kind == "settlements":
+                    for window, encoded in encode_receipt_settlement_slice(result).items():
+                        accumulated = item["values"].setdefault(window, {"values": {}, "disclosure": encoded["disclosure"]})
+                        accumulated["values"].update(encoded["values"])
+                else:
+                    item["values"].update(result)
+                item["cursor"] = end
+                target = scope.deadline_s * RECEIPT_SLICE_BUDGET_FRACTION
+                item["size"] = max(RECEIPT_SLICE_MIN_SIZE, min(item["size"] * RECEIPT_SLICE_GROWTH_LIMIT,
+                                  int(item["size"] * target / elapsed)))
+                partial["slice_progress_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+                dirty_partial = True
+            return item["values"]
+
+        rows = collect_kind("spend", normalized_names, read_receipt_project_spend_slice)
+        settlements = decode_receipt_settlement_slice(
+            collect_kind("settlements", names, read_receipt_project_settlement_slice))
+        item = state.setdefault("tallies", {"cursor": 0, "size": RECEIPT_SLICE_INITIAL_SIZE, "values": {}})
+        shared_batch = {}
+        while item["cursor"] < len(names):
+            if time.monotonic() >= scope.deadline_at:
+                raise LedgerQueryDeadline(scope.deadline_s)
+            start = item["cursor"]
+            end = min(len(names), start + item["size"])
+            selected = names[start:end]
+            started = time.monotonic()
+            measures = assemble_receipt_project_spend_measures(selected, windows, rows, settlements)
+            values = receipt_grouped_project_tallies(selected, estimates=estimates, measures=measures,
+                                                      shared_batch=shared_batch)
+            elapsed = max(time.monotonic() - started, RECEIPT_SLICE_MIN_MEASURED_SECONDS)
+            item["values"].update(values)
+            item["cursor"] = end
+            target = scope.deadline_s * RECEIPT_SLICE_BUDGET_FRACTION
+            item["size"] = max(RECEIPT_SLICE_MIN_SIZE, min(item["size"] * RECEIPT_SLICE_GROWTH_LIMIT,
+                              int(item["size"] * target / elapsed)))
+            partial["slice_progress_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+            dirty_partial = True
+        values = item["values"]
+        del partial["project_tally_slices"]
+        del cached_cells["project_estimates"]
+        return values
+
     try:
-        snapshot["project_tallies"] = capture(
-            "project_tallies", lambda: receipt_grouped_project_tallies([name for name in projects if name]))
+        snapshot["project_tallies"] = capture("project_tallies", sliced_project_tallies)
     except (LedgerQueryDeadline, LedgerReadTimeout, ReceiptRollupNotReady):
         raise
     except Exception as error:

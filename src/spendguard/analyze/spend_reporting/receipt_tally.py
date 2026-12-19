@@ -819,7 +819,7 @@ def receipt_project_failure_payload(error):
     return {"error": reason, "refused": refused}
 
 
-def receipt_grouped_project_tallies(projects):
+def receipt_grouped_project_tallies(projects, *, estimates=None, measures=None, shared_batch=None):
     """Compute every project's tally using bounded grouped ledger reads."""
     from ...manage.admission import receipt_grouped_project_spend_measures
     from ...store.spend_search import LedgerQueryDeadline, LedgerReadTimeout
@@ -827,23 +827,29 @@ def receipt_grouped_project_tallies(projects):
     import spendguard.manage.admission.admission_accessors as budget
     if not projects:
         return {}
-    today, week, month = _windows()
-    shared = (_remote_tally(), _external_tally(), *_plan_usd())
+    if shared_batch is None:
+        shared_batch = {}
+    if not shared_batch:
+        today, week, month = _windows()
+        shared = (_remote_tally(), _external_tally(), *_plan_usd())
+        try:
+            retry_paths = [str(path) for path in budget.resolve_spend_event_retry_paths()
+                           if path.exists() and path.stat().st_size]
+            retry_error = None
+        except Exception as error:
+            retry_paths, retry_error = [], error
+        shared_batch.update({"windows": (today, week, month), "global_estimate": _est_tally(), "shared": shared,
+                             "retry_paths": retry_paths, "retry_error": retry_error})
+    today, week, month = shared_batch["windows"]
     try:
-        retry_paths = [str(path) for path in budget.resolve_spend_event_retry_paths()
-                       if path.exists() and path.stat().st_size]
-        retry_error = None
-    except Exception as error:
-        retry_paths, retry_error = [], error
-    try:
-        measures = receipt_grouped_project_spend_measures(
-            projects, {"today": today, "week": week, "month": month})
-        estimates = receipt_grouped_project_estimates(projects)
+        if measures is None:
+            measures = receipt_grouped_project_spend_measures(
+                projects, {"today": today, "week": week, "month": month})
+        if estimates is None:
+            estimates = receipt_grouped_project_estimates(projects)
     except ReceiptRollupNotReady as error:
         return {project: receipt_project_failure_payload(error) for project in projects}
-    batch = {"windows": (today, week, month), "measures": measures, "estimates": estimates,
-             "global_estimate": _est_tally(), "shared": shared,
-             "retry_paths": retry_paths, "retry_error": retry_error}
+    batch = {**shared_batch, "measures": measures, "estimates": estimates}
     results = {}
     for project in projects:
         try:

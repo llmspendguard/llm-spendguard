@@ -18,6 +18,25 @@ import time
 PARITY_PROGRESS_INTERVAL = 100
 RECEIPT_PROFILE_TOP_FUNCTIONS = 15
 RECEIPT_WEEK_LOOKBACK_DAYS = 6
+RECEIPT_ATTEMPT_WALL_CLOCK_ALLOWANCE_SECONDS = 0.25
+
+
+def measure_receipt_publication_attempts(refresh, deadline):
+    """Require every real refresh attempt to meet the wall-clock budget."""
+    attempts = []
+    while True:
+        started = time.monotonic()
+        snapshot = refresh(deadline_s=deadline)
+        elapsed = time.monotonic() - started
+        attempts.append(elapsed)
+        if elapsed > deadline + RECEIPT_ATTEMPT_WALL_CLOCK_ALLOWANCE_SECONDS:
+            raise AssertionError(f'receipt attempt took {elapsed:.3f}s with a {deadline:.3f}s budget')
+        if snapshot.get('status') != 'deferred':
+            if not snapshot.get('as_of'):
+                raise AssertionError(f'receipt did not publish: {snapshot}')
+            return snapshot, attempts
+        if snapshot.get('reason') not in (None, 'generation_changed', 'deadline'):
+            raise RuntimeError(f'snapshot deferred unexpectedly: {snapshot}')
 
 
 def profile_receipt_scale_build(build, destination):
@@ -112,6 +131,17 @@ def aggregate_receipt_scale_shards(reports):
             'mismatches': [name for report in reports for name in report['mismatches']]}
 
 
+def make_timed_receipt_project_detail_reader(original, timings):
+    """Preserve the reader's complete call signature while timing each query."""
+    def timed_project_detail_read(*args, **kwargs):
+        started_read = time.monotonic()
+        try:
+            return original(*args, **kwargs)
+        finally:
+            timings.append(time.monotonic() - started_read)
+    return timed_project_detail_read
+
+
 def measure_receipt_grouped_scale(deadline, expected_projects, shard_count=1, shard_index=0, report_path=None,
                                   profile_path=None, profile_only=False):
     """Measure full publication, its grouped cells, and complete tally parity."""
@@ -145,30 +175,18 @@ def measure_receipt_grouped_scale(deadline, expected_projects, shard_count=1, sh
     project_detail_seconds = []
     original_detail_read = SpendLedger.receipt_all_project_detail_rows
 
-    def timed_project_detail_read(ledger, since):
-        started_read = time.monotonic()
-        try:
-            return original_detail_read(ledger, since)
-        finally:
-            project_detail_seconds.append(time.monotonic() - started_read)
-
-    SpendLedger.receipt_all_project_detail_rows = timed_project_detail_read
+    SpendLedger.receipt_all_project_detail_rows = make_timed_receipt_project_detail_reader(
+        original_detail_read, project_detail_seconds)
     started = time.monotonic()
-    attempt_seconds = []
     try:
         def build():
-            while True:
-                attempt_started = time.monotonic()
-                snapshot = refresh_receipt_render_snapshot(deadline_s=deadline)
-                attempt_seconds.append(time.monotonic() - attempt_started)
-                if snapshot.get('status') != 'deferred':
-                    return snapshot
-                if snapshot.get('reason') not in (None, 'generation_changed', 'deadline'):
-                    raise RuntimeError(f'snapshot deferred unexpectedly: {snapshot}')
-        result = profile_receipt_scale_build(build, profile_path) if profile_path else build()
+            return measure_receipt_publication_attempts(refresh_receipt_render_snapshot, deadline)
+        result, attempt_seconds = profile_receipt_scale_build(build, profile_path) if profile_path else build()
     finally:
         SpendLedger.receipt_all_project_detail_rows = original_detail_read
     build_seconds = time.monotonic() - started
+    print(f'wall-clock max_attempt={max(attempt_seconds):.3f}s ticks={len(attempt_seconds)} '
+          f'total_work={sum(attempt_seconds):.3f}s', flush=True)
     if result.get('status') == 'deferred':
         raise RuntimeError(f'snapshot did not finish: {result}')
     grouped = result['project_tallies']
