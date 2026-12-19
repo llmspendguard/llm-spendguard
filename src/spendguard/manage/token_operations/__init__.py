@@ -2,6 +2,7 @@ from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
     "RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT": "spendguard.manage.token_operations.lane_queue:RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT",
+    "apply_codex_session_lease_event": "spendguard.manage.token_operations.delegate_jobs:apply_codex_session_lease_event",
     "DELEGATE_JOBS_DATABASE_FILENAME": "spendguard.manage.token_operations.delegate_jobs:DELEGATE_JOBS_DATABASE_FILENAME",
     "DELEGATE_JOB_LOST_STATE": "spendguard.manage.token_operations.delegate_jobs:DELEGATE_JOB_LOST_STATE",
     "DELEGATE_JOB_TERMINAL_STATES": "spendguard.manage.token_operations.delegate_jobs:DELEGATE_JOB_TERMINAL_STATES",

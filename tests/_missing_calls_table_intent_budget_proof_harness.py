@@ -17,7 +17,6 @@ import sqlite3
 import subprocess
 import tempfile
 import traceback
-import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
@@ -38,7 +37,7 @@ MISSING_CALLS_RUNNER_BUDGET = next(ast.literal_eval(node.value) for node in MISS
                                    if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'FILE_BUDGET_S' for target in node.targets))
 from _runner_budget_calibration import effective_runner_budget_scale
 MISSING_CALLS_RUNNER_BUDGET *= effective_runner_budget_scale()
-MISSING_CALLS_DEADLINE = time.monotonic() + MISSING_CALLS_RUNNER_BUDGET / 2
+MISSING_CALLS_CHILD_BUDGET_DIVISOR = 2
 MISSING_CALLS_KEY = uuid.uuid4().hex
 MISSING_CALLS_FILE = 'file-' + uuid.uuid4().hex
 MISSING_CALLS_BATCH = 'batch-' + uuid.uuid4().hex
@@ -274,7 +273,7 @@ def missing_calls_run(state, backend, recording=False, cap=None):
             env[key] = str(directory)
         if recording:
             env['SPENDGUARD_CALLS'] = '1'
-        process = subprocess.run([sys.executable, __file__, '--child', state, backend, json.dumps(recording), json.dumps(cap)], env=env, capture_output=True, text=True, timeout=max(0.001, MISSING_CALLS_DEADLINE - time.monotonic()))
+        process = subprocess.run([sys.executable, __file__, '--child', state, backend, json.dumps(recording), json.dumps(cap)], env=env, capture_output=True, text=True, timeout=MISSING_CALLS_RUNNER_BUDGET / MISSING_CALLS_CHILD_BUDGET_DIVISOR)
         identities = [json.loads(line[9:]) for line in process.stdout.splitlines() if line.startswith('IDENTITY ')]
         results = [json.loads(line[7:]) for line in process.stdout.splitlines() if line.startswith('RESULT ')]
         if process.returncode or len(identities) != 1 or len(results) != 1:

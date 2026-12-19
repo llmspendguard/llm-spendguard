@@ -1,6 +1,14 @@
 """Coordinate hedged lane attempts and deadline settlement for bulk fans."""
 
 
+def _fan_runtime_dependencies():
+    """Supply the coordinator's clock and futures implementation."""
+    import concurrent.futures
+    import time
+
+    return time, concurrent.futures
+
+
 def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, refuse_billed,
                             attempt_on_lane, lane_deadline, coordinator_bound, execution,
                             dispatch, reference_data, futures, clock):

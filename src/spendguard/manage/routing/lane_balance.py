@@ -15,7 +15,7 @@ rather than being a parallel computation that could disagree.
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 from ... import config, bulk_resilience
-from .lane_fan_coordination import (fan_hedging_enabled, fan_lane_capacities,
+from .lane_fan_coordination import (_fan_runtime_dependencies, fan_hedging_enabled, fan_lane_capacities,
                                     run_hedged_lane_attempt, settle_expired_fan_futures)
 
 
@@ -667,8 +667,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     import os as _os
     import json as _json
     import threading as _th
-    import time as _time
-    import concurrent.futures as _cf
+    _time, _cf = _fan_runtime_dependencies()
     from ... import dispatch
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
 
@@ -1031,7 +1030,6 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             if _big:
                 return i, {**_b, "reason": _big[0], "outcome": _vc.PREFLIGHT_UNMET, "error": _big[1]}
         _prov = _execution_accessors.resolve_provider_for(_vm)
-        import time as _tmod
         # RE-ADMIT loop: the QUEUE/GOVERNOR absorbs a burst by making excess work WAIT under the dynamic connection window
         # until a slot frees — the whole point of admission. On ANY rate-limit 429/529 the window already backed off in
         # adapters._call_guarded (the single LOSS point; grow-on-ACK lives there too), so this task just RE-ADMITS under the
@@ -1040,10 +1038,10 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         # silent drop) so a truly-unservable burst is VISIBLE, per the SLO "queued-for-later, never a silent miss". The
         # serial _execution_accessors.resolve_call path runs the SAME re-admit loop by recursion — one unified mechanism.
         r = {}
-        _t_budget0 = _tmod.monotonic()
+        _t_budget0 = _time.monotonic()
         _cr = 0
         while True:
-            _remaining = deadline_s - (_tmod.monotonic() - _t_budget0)
+            _remaining = deadline_s - (_time.monotonic() - _t_budget0)
             if _remaining <= 0.0:
                 if (r.get("status_code") if isinstance(r, dict) else None) in (429, 529):
                     _bulk_notify(f"{_raw}: connection rate-limit NOT cleared within deadline {deadline_s:.0f}s after "
