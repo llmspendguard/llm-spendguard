@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; private fan runtime test seam preserves public capability signature",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/routing/lane_fan_coordination.py": {
+      "old": {
+        "max_cc": 24,
+        "mi": 46.74778092544031
+      },
+      "new": {
+        "max_cc": 24,
+        "mi": 45.86753861086356
+      }
+    }
+  }
+}
