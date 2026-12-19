@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; merged UTC schema and independently reviewed intent cap changes in calls.py.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/call_corpus/calls.py": {
+      "old": {
+        "max_cc": 69,
+        "mi": 3.7719892475846013
+      },
+      "new": {
+        "max_cc": 69,
+        "mi": 3.7083744819267164
+      }
+    }
+  }
+}

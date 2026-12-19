@@ -1,0 +1,36 @@
+{
+  "justification": "Owner-approved 2026-12-12: Phase A of the integer UTC-millisecond ledger column adds one shared generated-column expression and setup helper (ledger_schema_migrations.py), one schema call (callio.py) and generated-key stripping (estimate_divergence.py); maximum cyclomatic complexity unchanged in all three files.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/cost_estimation/estimate_divergence.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 69.00470814762058
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 68.68483418347584
+      }
+    },
+    "src/spendguard/store/call_corpus/callio.py": {
+      "old": {
+        "max_cc": 42,
+        "mi": 6.834202915344901
+      },
+      "new": {
+        "max_cc": 42,
+        "mi": 6.797201367704396
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_schema_migrations.py": {
+      "old": {
+        "max_cc": 2,
+        "mi": 83.39741664222444
+      },
+      "new": {
+        "max_cc": 2,
+        "mi": 69.36722270530859
+      }
+    }
+  }
+}

@@ -65,6 +65,12 @@ from spendguard.store.configuration.isolated_sqlite_audit import (
 # Dropping it leaves the hook defined but never armed; test_gate_hermeticity_isolation is the guard.
 sys.addaudithook(isolated_sqlite_connect_audit_hook)
 
+LEDGER_MINIMUM_SQLITE_VERSION = (3, 31, 0)
+
+
+class LedgerSQLiteVersionError(RuntimeError):
+    """SQLite is too old to safely open a ledger with generated columns."""
+
 
 def db_path():
     require_ledger_home_alignment(HOME)
@@ -466,6 +472,9 @@ def refuse_ledger_descriptor_exhaustion(error):
 
 def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=True, deadline_at=None, **options):
     """Atomically admit, open and tune a connection; callers own its close."""
+    # A database containing a generated column cannot be opened by older SQLite.
+    if sqlite3.sqlite_version_info < LEDGER_MINIMUM_SQLITE_VERSION:
+        raise LedgerSQLiteVersionError(f"Ledger requires SQLite {'.'.join(map(str, LEDGER_MINIMUM_SQLITE_VERSION))} or newer for generated columns")
     wait = float(_cfg_get("ledger", "admission_wait_s", LEDGER_ADMISSION_WAIT_DEFAULT_S))
     if not math.isfinite(wait) or wait <= 0:
         raise ValueError("ledger.admission_wait_s must be positive and finite")

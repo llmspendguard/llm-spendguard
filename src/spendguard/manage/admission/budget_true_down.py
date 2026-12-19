@@ -48,13 +48,15 @@ def lock_true_down_restore_transaction(ledger):
 
 def capture_true_down_rows(ledger, since, providers):
     """Read the complete correction rows while the ledger writer lock is held."""
+    columns = [row[1] for row in ledger._conn.execute("PRAGMA table_info(spend_events)")]
+    quoted = ",".join('"' + column.replace('"', '""') + '"' for column in columns)
     scopes = ([{"conv_id": _TRUE_DOWN_CONV}] if providers is None else
               [{"conv_id": _TRUE_DOWN_CONV, "provider": provider} for provider in dict.fromkeys(providers)])
     rows = []
     for scope in scopes:
         clause, args = ledger._where(since, None, scope)
         rows.extend(ledger._conn.execute(
-            f"SELECT * FROM spend_events WHERE 1=1{clause}", args).fetchall())
+            f"SELECT {quoted} FROM spend_events WHERE 1=1{clause}", args).fetchall())
     return [list(row) for row in rows]
 
 
@@ -87,12 +89,19 @@ def restore_true_down_point(path: str) -> dict:
         ledger = _admission_accessors.resolve__ledger()
         with ledger.bulk():
             lock_true_down_restore_transaction(ledger)
+            schema = list(ledger._conn.execute("PRAGMA table_xinfo(spend_events)"))
+            columns = [row[1] for row in schema if row[6] == 0]
+            if columns != point["columns"]:
+                raise RuntimeError("ledger schema differs from restore point")
+            # Early points captured SELECT * even though their column list omitted generated values.
+            stored_positions = [index for index, column in enumerate(schema) if column[6] == 0]
+            for field in ("before", "after"):
+                point[field] = [[row[index] for index in stored_positions]
+                                if len(row) == len(schema) and len(schema) != len(columns) else row
+                                for row in point[field]]
             current = capture_true_down_rows(ledger, point["since"], point["providers"])
             if sorted(current, key=lambda row: row[0]) != sorted(point["after"], key=lambda row: row[0]):
                 raise RuntimeError("true-down rows changed since this restore point; refusing restore")
-            columns = [row[1] for row in ledger._conn.execute("PRAGMA table_info(spend_events)")]
-            if columns != point["columns"]:
-                raise RuntimeError("ledger schema differs from restore point")
             for row in current:
                 ledger._conn.execute("DELETE FROM spend_events WHERE id=?", (row[0],))
             placeholders = ",".join("?" for _ in columns)

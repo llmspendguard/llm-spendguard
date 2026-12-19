@@ -1,0 +1,16 @@
+{
+  "justification": "Owner-approved 2026-12-13: Phase A of the integer UTC-millisecond ledger column adds one ensure_ledger_utc_ms_column setup call to calls.py; the maintainability-index drop surfaced only after merging main's #485 date-only ordering into the same file. Maximum cyclomatic complexity unchanged.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/call_corpus/calls.py": {
+      "old": {
+        "max_cc": 69,
+        "mi": 3.8220230795123133
+      },
+      "new": {
+        "max_cc": 69,
+        "mi": 3.7719892475846013
+      }
+    }
+  }
+}

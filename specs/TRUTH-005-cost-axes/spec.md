@@ -22,6 +22,8 @@ The existing queue owner's tick runs rollup backfill and audit without a new dae
 
 Owner decision, 2026-12-16 23:16: the time-binding guard follows receipt-refresh comparisons into the shared daily, push and receipt rollup readers. Their bounds use normalized SQL parameters, preserving stored legacy day labels for cursor comparisons.
 
+Owner decision, 2026-12-12: Phase A retains the source text and adds indexed VIRTUAL integer UTC-millisecond columns for the event-time query columns: `calls.ts`, `decisions.ts`, `call_io.ts`, `cost_predictions.ts`, and `spend_events.occurred_at`. Naive instants are UTC; day labels remain calendar days rather than instants. This phase does not add mirrors for every timestamp in the ledger. Project and settlement rollup days and their cursor/frontier metadata remain day labels. The owner decisions of 2026-12-15 12:45, 13:02 and 15:06 also require preserving historical records, shipping working behavior, and keeping live-data maintenance bounded and off host request paths.
+
 The timestamp-routing inventory examines every source module and every mutation while sharing unchanged parse and function analysis between checks. Changed functions and module constants are analyzed again. This supports the owner decisions of 2026-12-15 13:02 and 15:06 to ship working behavior and keep tests within time bounds.
 
 Owner requirement, 2026-12-12: the receipt is a glance and renders in milliseconds without ledger scans or writes. Its background owner materialises the receipt's aggregates in the existing cache. The 2026-12-15 decisions above also apply to snapshot maintenance: it belongs off the request path, and the historical ledger remains intact.
