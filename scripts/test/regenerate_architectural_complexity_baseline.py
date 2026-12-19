@@ -11,6 +11,8 @@ def parse_architectural_regeneration_arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--justification", required=True)
     parser.add_argument("--justification-key", required=True)
+    parser.add_argument("--reconcile-source", type=Path)
+    parser.add_argument("--reconcile-files", type=Path)
     return parser.parse_args()
 
 
@@ -21,6 +23,9 @@ def main():
         repository_root,
         justification=arguments.justification,
         justification_key=arguments.justification_key,
+        reconcile_source=arguments.reconcile_source,
+        reconcile_files=(arguments.reconcile_files.read_text().splitlines()
+                         if arguments.reconcile_files else None),
     )
     if regeneration["updated_files"]:
         print(

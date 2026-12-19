@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bulk fan health, hedging, deadlines and settlement",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/routing/lane_balance.py": {
+      "old": {
+        "max_cc": 130,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 144,
+        "mi": 0.0
+      }
+    }
+  }
+}

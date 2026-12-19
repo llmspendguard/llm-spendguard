@@ -1,0 +1,23 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bulk fan quota, lease ownership and settlement",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/routing/lane_fan_coordination.py": {
+      "old": null,
+      "new": {
+        "max_cc": 24,
+        "mi": 46.74778092544031
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_queue_collection.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 22.512837712128118
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 21.67567627076929
+      }
+    }
+  }
+}
