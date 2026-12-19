@@ -85,3 +85,59 @@ def test_lane_refusal_remedies_follow_the_cause():
 
 if __name__ == "__main__":
     test_lane_refusal_remedies_follow_the_cause()
+
+
+def test_lane_ineligible_refusal_remedies_match_the_cause():
+    from unittest.mock import patch
+    from spendguard.generate.execution import vendor_call
+
+    cases = {
+        "not-eligible: image calls are not supported by subscription lanes": ("image", "metered"),
+        "not-eligible: provider has no configured subscription lane": ("provider", "metered"),
+        "ambient-api: executor=api does not enable codex": ("executor", "enable"),
+    }
+    mismatches = []
+    with patch("spendguard.analyze.measurement.record_decision"):
+        for reason, expected in cases.items():
+            try:
+                vendor_call._record_lane_metering_transition("codex", reason, "example")
+            except LaneUnavailableRefusal as refusal:
+                if not all(word in refusal.fix for word in expected) or "reliability" in refusal.fix:
+                    mismatches.append((reason, refusal.fix))
+            else:
+                raise AssertionError("expected refusal")
+    assert not mismatches, mismatches
+
+
+def test_zero_only_calls_explain_ineligible_lane_causes():
+    from unittest.mock import patch
+
+    cases = (
+        ({"images": ["image"]}, "image", "remove the image"),
+        ({"executor": "api"}, "ambient-api", "enable the provider's subscription lane"),
+    )
+    with (patch("spendguard.analyze.measurement.record_decision"),
+          patch.object(adapters, "_executor", return_value="pool")):
+        for options, reason, remedy in cases:
+            try:
+                adapters._call_once("openai:gpt-5-mini", "prompt", max_tokens=10,
+                                    no_metered_fallback=True, **options)
+            except LaneUnavailableRefusal as refusal:
+                assert reason in refusal.reason
+                assert remedy in refusal.fix
+            else:
+                raise AssertionError("expected zero-only refusal")
+        with patch.dict(adapters._LANES, {}, clear=True):
+            try:
+                adapters._call_once("openai:gpt-5-mini", "prompt", max_tokens=10,
+                                    no_metered_fallback=True)
+            except LaneUnavailableRefusal as refusal:
+                assert "provider has no configured" in refusal.reason
+                assert "provider with a subscription lane" in refusal.fix
+            else:
+                raise AssertionError("expected zero-only refusal")
+
+
+if __name__ == "__main__":
+    test_lane_ineligible_refusal_remedies_match_the_cause()
+    test_zero_only_calls_explain_ineligible_lane_causes()

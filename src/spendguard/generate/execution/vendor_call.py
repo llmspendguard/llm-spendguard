@@ -1339,6 +1339,18 @@ def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allo
         fix = "routing decision: allow metered dispatch or remove generation knobs unsupported by the lane"
     elif refusal_reason == "lane admission shed":
         fix = "admission capacity unavailable: retry later or allow metered dispatch"
+    elif refusal_reason == "not-eligible: image calls are not supported by subscription lanes":
+        fix = "allow metered service for this call or remove the image"
+    elif refusal_reason == "not-eligible: provider has no configured subscription lane":
+        fix = "choose a provider with a subscription lane or allow metered service"
+    elif refusal_reason.partition(":")[0] == "ambient-api":
+        fix = "enable the provider's subscription lane in the executor or allow metered service"
+    elif refusal_reason == "miss:empty":
+        fix = "retry the lane or allow metered service after an empty response"
+    elif refusal_reason == "miss:shape_miss":
+        fix = "adjust the requested output shape or allow metered service"
+    elif refusal_reason in {"miss", "not-eligible"}:
+        fix = "choose an eligible subscription lane or allow metered service"
     elif refusal_reason in {"cooling", "miss:quota", "miss:rate_limit"}:
         from spendguard.manage.token_operations import cool_until, lane_key, lane_model_key
         raw_model = model.split(":", 1)[-1] if model else model

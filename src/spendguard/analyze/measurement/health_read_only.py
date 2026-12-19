@@ -85,3 +85,39 @@ def _read_stale_healthy_snapshot(stale_hours):
         "SELECT resource,kind,ts FROM lane_health WHERE reachable=1 AND ts<?", (cutoff,)), path)
     return [{"resource": row["resource"], "kind": row["kind"], "ts": row["ts"], "healthy_snapshot": True}
             for row in rows]
+
+
+def _read_deadline_attempts():
+    """Read unmeasured attempts alongside, but never instead of, real measurements."""
+    from contextlib import closing
+    from pathlib import Path
+    from spendguard.store.configuration import db_path, open_ledger_connection
+
+    path = Path(db_path()).resolve()
+    if not path.exists():
+        return []
+    with closing(open_ledger_connection(path.as_uri() + "?mode=ro", uri=True, tune=False)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health_unmeasured'").fetchone():
+            return []
+        rows = db.execute("SELECT a.resource,a.kind,h.reachable,h.ts FROM lane_health_unmeasured a "
+                          "LEFT JOIN lane_health h ON h.resource=a.resource").fetchall()
+    return [{"resource": resource, "kind": kind, "last_reachable": reachable, "ts": ts,
+             "deadline_attempt": True} for resource, kind, reachable, ts in rows]
+
+
+def _read_deadline_prior_measurements(resources):
+    """Read actual measurements for this sweep's deadline-aborted resources."""
+    from contextlib import closing
+    from pathlib import Path
+    from spendguard.store.configuration import db_path, open_ledger_connection
+
+    path = Path(db_path()).resolve()
+    if not resources or not path.exists():
+        return {}
+    with closing(open_ledger_connection(path.as_uri() + "?mode=ro", uri=True, tune=False)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health'").fetchone():
+            return {}
+        rows = [db.execute("SELECT reachable,reason,ts FROM lane_health WHERE resource=?", (resource,)).fetchone()
+                for resource in resources]
+    return {resource: {"reachable": bool(row[0]), "reason": row[1], "ts": row[2]}
+            for resource, row in zip(resources, rows) if row}

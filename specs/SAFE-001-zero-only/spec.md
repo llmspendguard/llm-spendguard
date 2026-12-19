@@ -27,8 +27,28 @@ The infrastructure-down exception in `INTENT.md:117-120` needs the correction be
 
 - **SAFE-001-FR-09**: A size refusal records the measured prompt in characters and estimated tokens, the catalog model window or an explicit unknown naming the model, and recommends a sufficiently large `advisor.lane_models` model or splitting the item. Never prescribe login for a size refusal (Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; 15:06: complete code and tests within time bounds).
 
-- **SAFE-001-FR-10**: A lane refusal identifies its structured cause and appropriate remedy; only an auth refusal suggests login. Preserve the complete lane error on the decision row, spilling oversized evidence rather than silently cutting it; display may use a preview. Strict-schema routing, lane errors, and cooling or quota each name their own remedy (Owner 2026-12-15 12:45: records kept compactly; 13:02: ship working behaviour; 15:06: code and tests within time bounds).
-- **SAFE-001-FR-11**: Reliability sweeps enumerate registered lanes even when ordinary dispatch is disabled. A sweep that measures no lanes or whose probes all exceed the overall deadline is UNREVIEWED with nonzero exit; an aborted probe is not an unreachable measurement. Status reports deadline-aborted probes as not measured with age and marks rows older than the configured health age stale. A valid Claude result is interpreted according to its structured response, including zero-token stop-sequence results (Owner 2026-12-15 13:02: ship working behaviour; 15:06: code and tests within time bounds).
+- **SAFE-001-FR-10**: A lane refusal identifies its structured cause and appropriate remedy; only an auth refusal suggests login. Preserve the complete lane error on the decision row, spilling oversized evidence rather than silently cutting it; display may use a preview. Strict-schema routing, lane errors, cooling or quota, unsupported providers, disabled executors, and image requests each name their own remedy (Owner 2026-12-15 12:45: records kept compactly; 13:02: ship working behaviour; 15:06: code and tests within time bounds).
+
+  Refusal-to-remedy inventory:
+
+  | Cause | Remedy |
+  | --- | --- |
+  | `too-big` | Select a lane model with a sufficient window or split the item. |
+  | Model marked unserved, with or without a substitute | Reprobe lane servability. |
+  | `miss:auth` | Authenticate the lane. |
+  | Strict schema | Allow metered dispatch or validate locally. |
+  | Unsupported generation knobs | Allow metered dispatch or remove the knobs. |
+  | Lane admission shed | Retry later or allow metered dispatch. |
+  | Image input | Allow metered service or remove the image. |
+  | Provider without a subscription lane | Choose a supported provider or allow metered service. |
+  | Executor does not enable the lane | Enable the lane in the executor or allow metered service. |
+  | `miss:empty` | Retry the lane or allow metered service. |
+  | `miss:shape_miss` | Adjust the output shape or allow metered service. |
+  | `miss`, `not-eligible` | Choose an eligible lane or allow metered service. |
+  | Cooling, `miss:quota`, `miss:rate_limit` | Retry after the cooldown or quota window clears. |
+  | `miss:lane_error` or an otherwise unrecognized cause | Run the reliability remediation. |
+
+- **SAFE-001-FR-11**: Reliability sweeps enumerate registered lanes even when ordinary dispatch is disabled. A sweep that measures no lanes or whose probes all exceed the overall deadline is UNREVIEWED with exit 1; a completed sweep with any failed resource exits 2 in both text and JSON modes. An aborted probe is recorded separately and does not replace the last real measurement or its timestamp. Status reports deadline-aborted probes as not measured with age and marks rows older than the configured health age stale. A valid Claude result is interpreted according to its structured response, including zero-token stop-sequence results (Owner 2026-12-15 13:02: ship working behaviour; 15:06: code and tests within time bounds).
 
 - **SAFE-001-FR-07**: Determine the split from the structured miss reason, never error prose (`INTENT.md:119–120`).
 - **SAFE-001-FR-08**: When a caller has requested never to be billed, refuse an image request that cannot use a subscription lane before any provider send, without a bill. The refusal explains why and tells the caller to allow billed service to proceed. This is the unsuitable-task rule, not infrastructure-down capped failover (Owner decision, 2026-12-11).

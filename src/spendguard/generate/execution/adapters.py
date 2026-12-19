@@ -1627,8 +1627,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             _lane_refusal_reason = "not-eligible: image calls are not supported by subscription lanes"
         elif _configured_lane is None:
             _lane_refusal_reason = "not-eligible: provider has no configured subscription lane"
-        elif _executor() not in ("pool", _configured_lane):
-            _lane_refusal_reason = f"ambient-api: executor={_executor()} does not enable {_configured_lane}"
+        elif _eff_executor not in ("pool", _configured_lane):
+            _lane_refusal_reason = f"ambient-api: executor={_eff_executor} does not enable {_configured_lane}"
         else:
             _lane_refusal_reason = "not-eligible"
     if _lane and _lane_too_big(_lane[0], prompt):

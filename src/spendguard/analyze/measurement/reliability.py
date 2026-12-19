@@ -616,9 +616,16 @@ def _persist_health(sweep_result, acts=None):
         return (res, kind, 1 if reachable else 0, d.get("reason"), fix, cmd, ts, "sweep", None,
                 d.get("failure_kind"))
 
-    rows = [_health_row(lane, "lane", d) for lane, d in (sweep_result.get("lanes") or {}).items()]
-    rows += [_health_row(prov, "metered", d) for prov, d in (sweep_result.get("metered") or {}).items()]
+    entries = [(resource, kind, data) for kind, group in (("lane", "lanes"), ("metered", "metered"))
+               for resource, data in (sweep_result.get(group) or {}).items()]
+    measured = [(resource, kind, data) for resource, kind, data in entries
+                if data.get("reason") != "overall deadline exceeded"]
+    attempts = [(resource, kind, ts) for resource, kind, data in entries
+                if data.get("reason") == "overall deadline exceeded"]
+    rows = [_health_row(resource, kind, data) for resource, kind, data in measured]
     with budget.resolve__lock():
+        db.executemany("INSERT OR REPLACE INTO lane_health_unmeasured (resource,kind,ts) VALUES (?,?,?)", attempts)
+        db.executemany("DELETE FROM lane_health_unmeasured WHERE resource=?", [(resource,) for resource, _, _ in measured])
         db.executemany("INSERT OR REPLACE INTO lane_health "
                        "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts,failure_kind) "
                        "VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
@@ -684,12 +691,12 @@ def _read_health_alert_snapshot(stale_hours):
     """Keep failed health reads distinct from an empty, successful snapshot."""
     import sqlite3
     import sys
-    from .health_read_only import _route_health_reds_impl, _read_stale_healthy_snapshot
+    from .health_read_only import _route_health_reds_impl, _read_stale_healthy_snapshot, _read_deadline_attempts
     from spendguard.platform import platform_accessors
 
     try:
         reds = _route_health_reds_impl(sys.modules[__name__], platform_accessors, None, read_only=True)
-        return reds, _read_stale_healthy_snapshot(float(stale_hours)), None
+        return reds, _read_stale_healthy_snapshot(float(stale_hours)) + _read_deadline_attempts(), None
     except (sqlite3.Error, OSError, ValueError, OverflowError) as error:
         return [], [], f"{type(error).__name__}: {error}"
 
@@ -705,10 +712,14 @@ def health_alert():
         return f"⚠ spendguard: UNREVIEWED — health read failed: {read_error}"
     known = {r["resource"] for r in reds}
     reds += [r for r in all_reds if r["resource"] not in known]
-    reds += [r for r in stale_healthy if r["resource"] not in known]
+    deadline_attempts = [r for r in stale_healthy if r.get("deadline_attempt")]
+    deadline_resources = {r["resource"] for r in deadline_attempts}
+    reds = [r for r in reds if r["resource"] not in deadline_resources]
+    reds += [r for r in stale_healthy if r.get("deadline_attempt") or
+             (r["resource"] not in known and r["resource"] not in deadline_resources)]
     if not reds:
         return None
-    unmeasured = [r for r in reds if r.get("reason") == "overall deadline exceeded"]
+    unmeasured = [r for r in reds if r.get("reason") == "overall deadline exceeded" or r.get("deadline_attempt")]
     stale = []
     for row in reds:
         try:
@@ -716,12 +727,16 @@ def health_alert():
             row["age_hours"] = max(0, int(age.total_seconds() / 3600))
             if age.total_seconds() > float(stale_hours) * 3600:
                 stale.append(row)
-        except (KeyError, TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError):
             pass
     if unmeasured or stale:
         parts = []
         for row in reds:
-            if row.get("healthy_snapshot"):
+            if row.get("deadline_attempt"):
+                label = "not measured (deadline)"
+                if row.get("last_reachable") is not None:
+                    label += "; last reported " + ("healthy" if row["last_reachable"] else "unreachable")
+            elif row.get("healthy_snapshot"):
                 label = "last reported healthy"
             elif row in unmeasured:
                 label = "not measured (deadline)"
@@ -756,11 +771,44 @@ def health_alert():
 
 
 
+def _attach_deadline_prior_results(result):
+    """Add previous real measurements to aborted sweep results, retaining their timestamps."""
+    import datetime
+    import sqlite3
+    from .health_read_only import _read_deadline_prior_measurements
+
+    pending = [(resource, row) for group in ("lanes", "metered") for resource, row in result[group].items()
+               if row.get("reason") == "overall deadline exceeded"]
+    try:
+        prior = _read_deadline_prior_measurements([resource for resource, _ in pending])
+    except (sqlite3.Error, OSError, ValueError, OverflowError) as error:
+        return f"{type(error).__name__}: {error}"
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for resource, row in pending:
+        if resource in prior:
+            measurement = prior[resource]
+            try:
+                measurement["age_hours"] = max(0, int((now - datetime.datetime.fromisoformat(
+                    measurement["ts"].replace("Z", "+00:00"))).total_seconds() / 3600))
+            except (AttributeError, TypeError, ValueError):
+                pass
+            row["last_measurement"] = measurement
+
+
+def _deadline_prior_text(row):
+    measurement = row.get("last_measurement")
+    if not measurement:
+        return ""
+    label = "healthy" if measurement["reachable"] else "unreachable"
+    age = f", {measurement['age_hours']}h old" if "age_hours" in measurement else ""
+    return f"; last reported {label}{age}"
+
+
 def _print_reliability_sweep_results(res):
     print("\n  LANE reachability ($0 subscription):")
     for lane, d in sorted(res["lanes"].items()):
         status = ("🟢 LIVE" if d["reachable"] else
-                  "⚠ not measured (deadline)" if d.get("reason") == "overall deadline exceeded" else
+                  "⚠ not measured (deadline)" + _deadline_prior_text(d) if d.get("reason") == "overall deadline exceeded" else
                   "🔴 " + str(d.get("reason"))[:60])
         print(f"    {lane:12} " + status
               + (f"  ({d.get('latency')}s)" if d.get("latency") else ""))
@@ -768,7 +816,7 @@ def _print_reliability_sweep_results(res):
     n_ok = 0
     for prov, d in sorted(res["metered"].items()):
         n_ok += 1 if d["reachable"] else 0
-        marker = "🟢" if d["reachable"] else "⚠ not measured (deadline)" if d.get("reason") == "overall deadline exceeded" else "🔴"
+        marker = "🟢" if d["reachable"] else "⚠ not measured (deadline)" + _deadline_prior_text(d) if d.get("reason") == "overall deadline exceeded" else "🔴"
         print(f"    {prov:10} " + marker + f" {d['model']:26} "
               + (f"cost=${(d.get('cost') or 0):.6f} exec={d.get('executor')}" if d["reachable"]
                  else f"reason={str(d.get('reason'))[:50]}"))
@@ -784,6 +832,10 @@ def main(argv=None):
         result = sweep(run=run)
         stale_hours = config._cfg_get("reliability", "health_stale_hours", HEALTH_STALE_DEFAULT_HOURS)
         read_error = _read_health_alert_snapshot(stale_hours)[2] if run else None
+        if run and not read_error:
+            read_error = _attach_deadline_prior_results(result)
+        if run:
+            _persist_health(result)
         incomplete = run and (result.get("partial") or not result["lanes"] or all(
             d.get("reason") == "overall deadline exceeded" for d in result["lanes"].values()) or bool(read_error))
         if incomplete:
@@ -791,7 +843,8 @@ def main(argv=None):
         if read_error:
             result["health_read_error"] = read_error
         print(_json.dumps(result, indent=2))
-        return int(incomplete)
+        failed = run and any(not d.get("reachable") for group in ("lanes", "metered") for d in result[group].values())
+        return 1 if incomplete else 2 if failed else 0
     est = sweep_estimate()
     print(f"Reliability sweep — {est['n_lanes']} lanes ($0 probe) + {est['n_metered']} metered providers "
           f"(estimate ~${est['metered_cost']:.4f} total, tiny per-provider):")
@@ -804,6 +857,8 @@ def main(argv=None):
     res = sweep(run=True, deadline=deadline)
     stale_hours = config._cfg_get("reliability", "health_stale_hours", HEALTH_STALE_DEFAULT_HOURS)
     read_error = _read_health_alert_snapshot(stale_hours)[2]
+    if not read_error:
+        read_error = _attach_deadline_prior_results(res)
     if registered_cli_option_token('reliability/--remediate') in argv:
         from . import measurement_accessors
         measurement_accessors.resolve_refresh_lane_servability(reprobe=True)
@@ -835,7 +890,8 @@ def main(argv=None):
             _notify_macos("spendguard: %d lane/API down" % len(reds),
                           (reds[0].get("fix") or "run: spendguard reliability --run --remediate")
                           + " — " + ", ".join(r["resource"] for r in reds[:5]))
-    return int(unreviewed or res.get("partial", False))
+    failed = any(not d.get("reachable") for group in ("lanes", "metered") for d in res[group].values())
+    return 1 if unreviewed or res.get("partial", False) else 2 if failed else 0
 
 
 
@@ -852,6 +908,8 @@ def _health_db():
         db.execute("CREATE TABLE IF NOT EXISTS lane_health "
                    "(resource TEXT PRIMARY KEY, kind TEXT, reachable INTEGER, reason TEXT, fix TEXT, command TEXT, "
                    "ts TEXT, source TEXT, notified_ts TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS lane_health_unmeasured "
+                   "(resource TEXT PRIMARY KEY, kind TEXT, ts TEXT)")
         cols = [r[1] for r in db.execute("PRAGMA table_info(lane_health)")]
         for c in ("source", "notified_ts", "failure_kind"):  # migrate tables created before typed health failures
             if c not in cols:
