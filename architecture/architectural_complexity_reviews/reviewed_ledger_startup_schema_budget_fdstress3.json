@@ -1,0 +1,46 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; separate ledger startup and schema budgets",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/configuration/config.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 36.24033820842389
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 36.22497610017528
+      }
+    },
+    "src/spendguard/store/configuration/ledger_connection.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 15.90926640766755
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 15.847509183335774
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_writer.py": {
+      "old": {
+        "max_cc": 44,
+        "mi": 11.03548789224116
+      },
+      "new": {
+        "max_cc": 45,
+        "mi": 7.585515862215623
+      }
+    },
+    "src/spendguard/store/spend_search/ledger_read_contracts.py": {
+      "old": {
+        "max_cc": 3,
+        "mi": 42.04500488668415
+      },
+      "new": {
+        "max_cc": 3,
+        "mi": 41.75644397367112
+      }
+    }
+  }
+}

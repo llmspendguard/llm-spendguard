@@ -42,6 +42,7 @@ getcontext().prec = 34   # ample for exact money arithmetic (28 is the default; 
 
 SCHEMA_VERSION = 6
 LEDGER_RATE_PROVENANCE_GAP = "ledger_rate_provenance_gap"
+_ledger_schema_test_hook = None
 
 
 class LedgerDateBoundaryError(ValueError):
@@ -537,7 +538,24 @@ class SpendLedger:
         self._defer = False                              # bulk(): defer per-row commits (still audits every row)
         self._total_memo = None                          # (freshness_token, decimal-str) for running_llm_total_dec — see below
         try:
-            self._cols = self._ensure_schema()
+            from spendguard.store.spend_search.ledger_read_contracts import (
+                LEDGER_SCHEMA_STARTUP_SCOPE, LedgerQueryDeadline, LedgerStartupDeadline)
+            from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope
+            parent_scope = resolve_current_ledger_request_scope()
+            startup_deadline = time.monotonic() + config.LEDGER_STARTUP_BUDGET_S
+            schema_token = LEDGER_SCHEMA_STARTUP_SCOPE.set(True)
+            try:
+                self._cols = self._ensure_schema()
+            except LedgerStartupDeadline:
+                raise
+            except LedgerQueryDeadline as exc:
+                if (exc.budget < config.LEDGER_STARTUP_BUDGET_S or
+                        (parent_scope is not None and parent_scope.ledger_operation_budget and
+                         parent_scope.deadline_at < startup_deadline)):
+                    raise
+                raise LedgerStartupDeadline(exc.budget) from exc
+            finally:
+                LEDGER_SCHEMA_STARTUP_SCOPE.reset(schema_token)
             if self._conn is not None:
                 # Refresh SQLite's per-connection schema cache after the writer's DDL.
                 self._conn.execute("SELECT name FROM sqlite_schema LIMIT 1").fetchone()
@@ -594,6 +612,8 @@ class SpendLedger:
 
     @serialize_spend_ledger_mutation
     def _ensure_schema(self):
+        if _ledger_schema_test_hook is not None:
+            _ledger_schema_test_hook()
         def initialize_on_admitted_connection(connection):
             from .ledger_money_aggregation import _DecSum
             facade = copy.copy(self)

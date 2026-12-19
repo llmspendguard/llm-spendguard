@@ -144,6 +144,7 @@ _ledger_writer_registry = {}
 _ledger_writer_registry_lock = threading.RLock()
 _ledger_writer_local = threading.local()
 _ledger_writer_registry_pid = os.getpid()
+_ledger_writer_startup_test_hook = None
 _ledger_bulk_scope_path = contextvars.ContextVar("ledger_bulk_scope_path", default=None)
 _ledger_nested_savepoint_sequence = itertools.count()
 LEDGER_NESTED_SAVEPOINT_PREFIX = "ledger_nested_write_"
@@ -329,7 +330,7 @@ def abort_current_ledger_writer_transaction(*, reset=False, path=None):
 
 
 class _LedgerWriteOwner:
-    def __init__(self, path):
+    def __init__(self, path, *, startup_parent_scope=None):
         self.path = path
         self.connection = None
         self.admission = threading.RLock()
@@ -349,14 +350,33 @@ class _LedgerWriteOwner:
         self.background_jobs = queue.Queue(maxsize=capacity)
         self.background_pending = set()
         self.background_pending_lock = threading.Lock()
-        startup_context = contextvars.copy_context()
-        self.thread = threading.Thread(target=lambda: startup_context.run(self._serve_ledger_write_jobs),
+        startup_context = contextvars.Context()
+        self.thread = threading.Thread(target=lambda: startup_context.run(
+            self._serve_with_ledger_startup_scope, startup_parent_scope),
                                        name=LEDGER_WRITER_THREAD_NAME, daemon=True)
+
+    def _serve_with_ledger_startup_scope(self, parent_scope):
+        from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_evidence_persistence_scope as ledger_evidence_persistence_scope
+        from spendguard.store.spend_search.ledger_read_contracts import LEDGER_SCHEMA_STARTUP_SCOPE
+        marker = LEDGER_SCHEMA_STARTUP_SCOPE.set(True)
+        try:
+            startup_budget = config.LEDGER_STARTUP_BUDGET_S
+            if parent_scope is not None:
+                startup_budget = min(startup_budget, parent_scope.deadline_s)
+            with ledger_evidence_persistence_scope(
+                    parent_scope=parent_scope, deadline_s=startup_budget) as startup_scope:
+                if parent_scope is not None and parent_scope.ledger_operation_budget:
+                    startup_scope.deadline_at = min(startup_scope.deadline_at, parent_scope.deadline_at)
+                self._serve_ledger_write_jobs()
+        finally:
+            LEDGER_SCHEMA_STARTUP_SCOPE.reset(marker)
 
     def _serve_ledger_write_jobs(self):
         _ledger_writer_local.owner = self
         deferred_background = None
         try:
+            if _ledger_writer_startup_test_hook is not None:
+                _ledger_writer_startup_test_hook()
             with self.cross_process_write_lease():
                 from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope
                 startup_scope = current_ledger_request_scope()
@@ -574,12 +594,15 @@ def admit_live_ledger_writer(ledger_path):
     """
     if _ledger_writer_registry_pid != os.getpid():
         reset_inherited_ledger_writer_owners()
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope
+    scope = current_ledger_request_scope()
+    startup_parent_scope = getattr(scope, "_ledger_writer_startup_parent", None)
     while True:
         require_ledger_writer_request_live()
         with deadline_ledger_writer_lock(_ledger_writer_registry_lock):
             owner = _ledger_writer_registry.get(ledger_path)
             if owner is None:
-                owner = _LedgerWriteOwner(ledger_path)
+                owner = _LedgerWriteOwner(ledger_path, startup_parent_scope=startup_parent_scope)
                 _ledger_writer_registry[ledger_path] = owner
                 owner.thread.start()
         if owner.stopping:
@@ -602,9 +625,7 @@ def admit_live_ledger_writer(ledger_path):
 
 def run_ledger_write(callback, path=None, *, deadline_at=None):
     """Apply evidence with an operation budget and transport cancellation."""
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_serialized_write_scope as ledger_serialized_write_scope
-    with ledger_serialized_write_scope(deadline_at=deadline_at):
-        return _run_admitted_ledger_write(callback, path)
+    return _run_admitted_ledger_write(callback, path, deadline_at=deadline_at)
 
 
 def enqueue_ledger_write(callback, on_failure, path=None):
@@ -649,57 +670,92 @@ def enqueue_ledger_write(callback, on_failure, path=None):
         _ledger_writer_registry_lock.release()
 
 
-def _run_admitted_ledger_write(callback, path=None):
+def _run_admitted_ledger_write(callback, path=None, *, deadline_at=None):
     """Synchronously apply one callback on the sole connection for this ledger."""
-    from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
+    from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline, LedgerStartupDeadline
     from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope
-    request_scope = current_ledger_request_scope()
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_evidence_persistence_scope as ledger_evidence_persistence_scope
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_serialized_write_scope as ledger_serialized_write_scope
 
     def remaining_writer_deadline():
+        request_scope = current_ledger_request_scope()
         request_scope.require_ledger_request_live()
         remaining = request_scope.deadline_at - time.monotonic()
         if remaining <= 0:
             raise LedgerQueryDeadline(request_scope.deadline_s)
         return remaining
 
-    remaining_writer_deadline()
     ledger_path = os.path.realpath(os.fspath(path or config.db_path()))
     if current_ledger_writer_connection(ledger_path) is not None:
-        with isolate_nested_ledger_write(current_ledger_writer_connection(ledger_path)):
-            return callback()
-    result = Future()
+        with ledger_serialized_write_scope(deadline_at=deadline_at):
+            with isolate_nested_ledger_write(current_ledger_writer_connection(ledger_path)):
+                return callback()
     # The caller's wait and the writer thread's lease poll race to raise this scope's
     # deadline; whichever wins, name the cross-process holder on the way out so a wedged
     # write says who held the lock. (The thread-side poll annotates too; the helper dedups.)
     writer_lock_path = pathlib.Path(ledger_path + LEDGER_WRITER_LOCK_SUFFIX)
     try:
-        with admit_live_ledger_writer(ledger_path) as owner:
-            if not owner.ready.wait(timeout=remaining_writer_deadline()):
-                raise LedgerQueryDeadline(request_scope.deadline_s)
-            if owner.failure is not None:
-                raise owner.failure
-            if not owner.thread.is_alive():
-                raise RuntimeError("ledger writer stopped before admission")
-            try:
-                owner.jobs.put((callback, contextvars.copy_context(), result),
-                               timeout=remaining_writer_deadline())
-            except queue.Full as exc:
-                raise LedgerQueryDeadline(request_scope.deadline_s) from exc
-            while True:
-                try:
-                    remaining = remaining_writer_deadline()
-                    value = result.result(timeout=remaining)
-                    remaining_writer_deadline()
-                    return value
-                except FutureTimeoutError:
-                    remaining_writer_deadline()
-                    if result.done():
-                        raise
-                    if not owner.thread.is_alive():
-                        raise owner.failure or RuntimeError("ledger writer stopped with an unresolved write")
+        parent_scope = current_ledger_request_scope()
+        with ledger_serialized_write_scope(deadline_at=deadline_at) as write_scope:
+            write_scope._ledger_writer_startup_parent = parent_scope
+            with admit_live_ledger_writer(ledger_path) as owner:
+                startup_budget = config.LEDGER_STARTUP_BUDGET_S
+                if parent_scope is not None:
+                    startup_budget = min(startup_budget, parent_scope.deadline_s)
+                with ledger_evidence_persistence_scope(
+                        parent_scope=parent_scope, deadline_s=startup_budget) as startup_scope:
+                    startup_deadline = startup_scope.deadline_at
+                    if parent_scope is not None and parent_scope.ledger_operation_budget:
+                        startup_deadline = min(startup_deadline, parent_scope.deadline_at)
+                    if deadline_at is not None:
+                        startup_deadline = min(startup_deadline, deadline_at)
+                    ready_started = time.monotonic()
+                    ready = owner.ready.wait(timeout=max(0, startup_deadline - ready_started))
+                    if not ready:
+                        if ((deadline_at is not None and deadline_at <= startup_scope.deadline_at) or
+                                (parent_scope is not None and
+                                 (parent_scope.deadline_s < config.LEDGER_STARTUP_BUDGET_S or
+                                  (parent_scope.ledger_operation_budget and
+                                   parent_scope.deadline_at <= startup_scope.deadline_at)))):
+                            raise LedgerQueryDeadline(write_scope.deadline_s)
+                        raise LedgerStartupDeadline(startup_budget)
+                    write_scope.deadline_at += time.monotonic() - ready_started
+                    if parent_scope is not None and parent_scope.ledger_operation_budget:
+                        write_scope.deadline_at = min(write_scope.deadline_at, parent_scope.deadline_at)
+                    if deadline_at is not None:
+                        write_scope.deadline_at = min(write_scope.deadline_at, deadline_at)
+                if owner.failure is not None:
+                    raise owner.failure
+                if not owner.thread.is_alive():
+                    raise RuntimeError("ledger writer stopped before admission")
+                return _dispatch_admitted_ledger_write(owner, callback, remaining_writer_deadline)
     except LedgerQueryDeadline as contended_write:
         annotate_ledger_writer_lock_holder(contended_write, writer_lock_path)
         raise
+
+
+def _dispatch_admitted_ledger_write(owner, callback, remaining_writer_deadline):
+    from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope
+    request_scope = current_ledger_request_scope()
+    result = Future()
+    try:
+        owner.jobs.put((callback, contextvars.copy_context(), result),
+                       timeout=remaining_writer_deadline())
+    except queue.Full as exc:
+        raise LedgerQueryDeadline(request_scope.deadline_s) from exc
+    while True:
+        try:
+            remaining = remaining_writer_deadline()
+            value = result.result(timeout=remaining)
+            remaining_writer_deadline()
+            return value
+        except FutureTimeoutError:
+            remaining_writer_deadline()
+            if result.done():
+                raise
+            if not owner.thread.is_alive():
+                raise owner.failure or RuntimeError("ledger writer stopped with an unresolved write")
 
 
 @contextlib.contextmanager

@@ -34,7 +34,7 @@ from .ledger_deadline_polling import LedgerDeadlinePolling
 from .ledger_read_accessors import set_ledger_read_accessors
 from .ledger_read_contracts import (
     LEDGER_CALLS_TABLE, LEDGER_EVENTS_TABLE, LEDGER_INSIGHTS_TABLE,
-    LEDGER_READ_DECIMAL_ARITY, LEDGER_READ_SQLITE_PRIMARY_CODE_MASK,
+    LEDGER_READ_DECIMAL_ARITY, LEDGER_READ_SQLITE_PRIMARY_CODE_MASK, LEDGER_SCHEMA_STARTUP_SCOPE,
     SPEND_EVENT_READ_COLUMNS, LedgerQueryDeadline, LedgerReadError,
     LedgerReadOpenError, LedgerReadCorruptDatabaseError, LedgerReadRequest, LedgerReadSchemaError,
     LedgerReadTableAbsent, LedgerReadTimeout, LedgerReadTooLarge,
@@ -832,7 +832,8 @@ def ledger_serialized_write_scope(*, deadline_at=None):
         yield active_write
         return
     parent = current_ledger_request_scope()
-    budget_s = config.LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S
+    budget_s = (config.LEDGER_STARTUP_BUDGET_S if LEDGER_SCHEMA_STARTUP_SCOPE.get()
+                else config.LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S)
     if parent is not None:
         parent.require_ledger_request_live()
         budget_s = min(budget_s, parent.deadline_s)

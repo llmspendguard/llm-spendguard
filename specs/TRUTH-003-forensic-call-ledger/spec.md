@@ -283,6 +283,11 @@ is introduced.
 
 ### Rollup audit writer admission
 
+Writer connection startup and the separately submitted schema initialization each use
+the configured ledger startup budget; other writes retain their own write budget.
+Startup expiry is reported as `LedgerStartupDeadline`. This preserves the existing
+write cancellation behavior (Owner 2026-12-15 13:02, 15:06).
+
 The background daily-rollup audit submits its cursor initialization, progress,
 and completion as bounded jobs to the ledger's single writer. Its day comparisons
 remain on short snapshots outside writer admission. Schema setup and audit state
