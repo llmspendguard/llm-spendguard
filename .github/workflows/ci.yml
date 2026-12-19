@@ -38,6 +38,7 @@ jobs:
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
       full: ${{ steps.plan.outputs.full }}
+      complete: ${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -126,7 +127,7 @@ jobs:
           name: selection-plan
           path: ${{ runner.temp }}/selection-plan
       - name: Enable dependency recording for complete runs
-        if: github.event_name == 'push' || github.event_name == 'schedule'
+        if: needs.gate-plan.outputs.complete == 'true'
         run: echo "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP=$RUNNER_TEMP/dependency-map.json" >> "$GITHUB_ENV"
       - name: Test suite + coverage (offline — ENFORCED by the runner's dead proxy + stripped keys)
         run: |
@@ -134,7 +135,7 @@ jobs:
           # embarrassingly parallel (one live-billing hog once made the serial suite read as 24 min).
           SPENDGUARD_TEST_SELECTION_FILE="$RUNNER_TEMP/selection-plan/selection.json" SPENDGUARD_GATE_TIMINGS="$RUNNER_TEMP/selection-plan/timings.json" SPENDGUARD_COVERAGE=1 pytest -n auto --junitxml="${CI_GATE_REPORT_PREFIX}-${{ matrix.shard-index }}.xml"
       - name: Upload shard dependency map
-        if: github.event_name == 'push' || github.event_name == 'schedule'
+        if: needs.gate-plan.outputs.complete == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dependency-map-${{ matrix.shard-index }}
@@ -215,25 +216,25 @@ jobs:
           fi
   tests-passed:
     if: always()
-    needs: [test, coverage, dependency-map]
+    needs: [gate-plan, test, coverage, dependency-map]
     runs-on: ubuntu-latest
     steps:
-      - name: Require test, coverage, and scheduled dependency map success
+      - name: Require test, coverage, and complete-run dependency map success
         env:
           TEST_RESULT: ${{ needs.test.result }}
           COVERAGE_RESULT: ${{ needs.coverage.result }}
           DEPENDENCY_MAP_RESULT: ${{ needs.dependency-map.result }}
-          CI_EVENT: ${{ github.event_name }}
+          CI_COMPLETE_RUN: ${{ needs.gate-plan.outputs.complete }}
         run: |
           test "$TEST_RESULT" = success
           test "$COVERAGE_RESULT" = success
-          if [ "$CI_EVENT" = push ] || [ "$CI_EVENT" = schedule ]; then
+          if [ "$CI_COMPLETE_RUN" = true ]; then
             test "$DEPENDENCY_MAP_RESULT" = success
           else
             test "$DEPENDENCY_MAP_RESULT" = skipped
           fi
   dependency-map:
-    if: github.event_name == 'push' || github.event_name == 'schedule'
+    if: needs.gate-plan.outputs.complete == 'true'
     needs: [gate-plan, test]
     runs-on: ubuntu-latest
     steps:
