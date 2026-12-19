@@ -29,6 +29,15 @@ CLOSED_UNIT_OLD = CLOSED_UNIT_CLOCK - timedelta(days=30)
 CLOSED_UNIT_PAYLOAD = b"closed-unit-test-payload"
 
 
+def closed_reclaim_diagnostic_check(label, conditions, evidence):
+    failed = [name for name, passed in conditions.items() if not passed]
+    if failed:
+        print(f"FAIL {label}: failed conditions: {', '.join(failed)}")
+        for name, value in evidence.items():
+            print(f"  {name}: {value!r}")
+    return not failed
+
+
 def make_closed_reclaim_unit(home, name, state, *, recent=False):
     unit = home / "delegate-executions" / name
     (unit / "nested").mkdir(parents=True)
@@ -102,14 +111,18 @@ def closed_reclaim_checks():
             }
             units = (old, dangling, recent, recent_again, late, pending, running, job_unit, unknown)
             unit_sizes = {unit: sum(entry.lstat().st_size for entry in [unit, *unit.rglob("*")]) for unit in units}
-            checks["H6 exact byte summary"] = (
-                category["held_bytes"] == sum(unit_sizes.values())
-                and category["eligible_bytes"] == unit_sizes[old] + unit_sizes[dangling]
-                and category["refused_bytes"] == sum(unit_sizes[unit] for unit in units if unit not in (old, dangling)))
-            checks["unknown owner is counted and preserved"] = (
-                category.get("could_not_evaluate", 0) >= 1
-                and any(entry["path"] == str(unknown) and "delegate reference evidence unavailable" in entry["reason"]
-                        for entry in preview["refusals"]))
+            label = "H6 exact byte summary"
+            checks[label] = closed_reclaim_diagnostic_check(label, {
+                "held bytes": category["held_bytes"] == sum(unit_sizes.values()),
+                "eligible bytes": category["eligible_bytes"] == unit_sizes[old] + unit_sizes[dangling],
+                "refused bytes": category["refused_bytes"] == sum(unit_sizes[unit] for unit in units if unit not in (old, dangling)),
+            }, {"category": category, "unit sizes": unit_sizes})
+            label = "unknown owner is counted and preserved"
+            checks[label] = closed_reclaim_diagnostic_check(label, {
+                "unknown owner counted": category.get("could_not_evaluate", 0) >= 1,
+                "unknown owner refusal": any(entry["path"] == str(unknown) and "delegate reference evidence unavailable" in entry["reason"]
+                                             for entry in preview["refusals"]),
+            }, {"category": category, "unknown path": unknown, "refusals": preview["refusals"]})
             protection_policy = home_reclaim._resolved_reclaim_policy(home)
             protection_policy["ephemeral"] = {}
             protection_policy["caches"] = {"selected_home": {"dirname": ".", "enabled": True}}
@@ -122,15 +135,27 @@ def closed_reclaim_checks():
             applied = closed_reclaim_report(home, apply=True)
             disk_after = sum(path.lstat().st_size for unit in (old, dangling) if unit.exists()
                              for path in [unit, *unit.rglob("*")])
-            checks["H1/H3 apply removes units and frees bytes"] = (
-                disk_before > disk_after and not old.exists() and not dangling.exists()
-                and applied["freed_bytes"] >= len(CLOSED_UNIT_PAYLOAD) * 2)
-            checks["unjournaled pending name is refused"] = (late.exists() and pending.exists() and any(
-                entry["path"] == str(pending) and "could not evaluate" in entry["reason"]
-                for entry in applied["refusals"]))
-            checks["H2 live state survives"] = (selected_protected <= protected
-                                                 and all(live.read_bytes() == protected_contents[live]
-                                                         for live in protected_paths))
+            label = "H1/H3 apply removes units and frees bytes"
+            checks[label] = closed_reclaim_diagnostic_check(label, {
+                "disk_before > disk_after": disk_before > disk_after,
+                "old removed": not old.exists(),
+                "dangling removed": not dangling.exists(),
+                "freed_bytes meets payload size": applied["freed_bytes"] >= len(CLOSED_UNIT_PAYLOAD) * 2,
+            }, {"disk_before": disk_before, "disk_after": disk_after,
+                "file existence": {str(unit): unit.exists() for unit in (old, dangling)},
+                "freed_bytes": applied["freed_bytes"], "apply report": applied})
+            label = "unjournaled pending name is refused"
+            checks[label] = closed_reclaim_diagnostic_check(label, {
+                "late survives": late.exists(), "pending survives": pending.exists(),
+                "pending refusal": any(entry["path"] == str(pending) and "could not evaluate" in entry["reason"]
+                                       for entry in applied["refusals"]),
+            }, {"file existence": {str(unit): unit.exists() for unit in (late, pending)}, "refusals": applied["refusals"]})
+            label = "H2 live state survives"
+            checks[label] = closed_reclaim_diagnostic_check(label, {
+                "protected paths refused": selected_protected <= protected,
+                "protected contents unchanged": all(live.read_bytes() == protected_contents[live] for live in protected_paths),
+            }, {"expected protected": selected_protected, "actual protected": protected,
+                "protected contents": protected_contents})
             checks["H4 referenced units survive"] = all(unit.exists() for unit in (running, job_unit, recent, unknown))
         return checks
 
@@ -152,14 +177,30 @@ def closed_reclaim_cli_failure_checks():
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch("os.unlink", fail_one_unlink), redirect_stdout(stdout), redirect_stderr(stderr):
             status = home_reclaim.run_home_reclaim_cli(apply=True, home=str(home))
-        checks = {"H5 failure exits nonzero and names path and reason on stderr":
-                  status != 0 and str(wheel) in stderr.getvalue() and "forced deletion failure" in stderr.getvalue()
-                  and not other.exists()}
+        byte_text = stdout.getvalue().partition("allocated bytes of removed files ")[2].partition(";")[0]
+        parsed_bytes = int(byte_text) if byte_text.isdecimal() else None
+        label = "H5 failure exits nonzero and names path and reason on stderr"
+        checks = {label: closed_reclaim_diagnostic_check(label, {
+            "exit code nonzero": status != 0,
+            "stderr names wheel": str(wheel) in stderr.getvalue(),
+            "stderr names deletion failure": "forced deletion failure" in stderr.getvalue(),
+            "other wheel removed": not other.exists(),
+        }, {"exit code": status, "file existence": {str(path): path.exists() for path in (wheel, other)},
+            "stderr": stderr.getvalue(), "stdout": stdout.getvalue(), "parsed freed bytes": parsed_bytes})}
         stdout, stderr = io.StringIO(), io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
             status = home_reclaim.run_home_reclaim_cli(apply=True, home=str(home))
-        checks["H5 successful apply exits zero and frees bytes"] = (
-            status == 0 and not wheel.exists() and not stderr.getvalue() and "allocated bytes of removed files 0" not in stdout.getvalue())
+        output = stdout.getvalue()
+        byte_text = output.partition("allocated bytes of removed files ")[2].partition(";")[0]
+        parsed_bytes = int(byte_text) if byte_text.isdecimal() else None
+        label = "H5 successful apply exits zero and frees bytes"
+        checks[label] = closed_reclaim_diagnostic_check(label, {
+            "exit code zero": status == 0,
+            "wheel removed": not wheel.exists(),
+            "stderr empty": not stderr.getvalue(),
+            "stdout does not report zero allocated bytes": "allocated bytes of removed files 0" not in output,
+        }, {"exit code": status, "file existence": {str(path): path.exists() for path in (wheel, other)},
+            "stderr": stderr.getvalue(), "stdout": output, "parsed freed bytes": parsed_bytes})
         checks["H6 CLI prints store byte summary"] = all(
             word in stdout.getvalue().lower() for word in ("distribution_wheels", "held", "eligible", "refused"))
         return checks
@@ -187,9 +228,12 @@ def closed_reclaim_dirty_worktree_check():
         os.utime(worktree, (CLOSED_UNIT_OLD.timestamp(), CLOSED_UNIT_OLD.timestamp()))
         with patch("spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths", return_value=set()):
             report = closed_reclaim_report(home, apply=True)
-        return {"H4 registered dirty worktree refused and survives": worktree.exists() and any(
-            entry["path"] == str(worktree) and "registered worktree has uncommitted work" in entry["reason"]
-            for entry in report["refusals"])}
+        label = "H4 registered dirty worktree refused and survives"
+        return {label: closed_reclaim_diagnostic_check(label, {
+            "worktree survives": worktree.exists(),
+            "dirty worktree refusal": any(entry["path"] == str(worktree) and "registered worktree has uncommitted work" in entry["reason"]
+                                          for entry in report["refusals"]),
+        }, {"worktree": worktree, "exists": worktree.exists(), "report": report})}
 
 
 def closed_reclaim_registered_pending_check():
@@ -229,9 +273,14 @@ def closed_reclaim_registered_pending_check():
         with patch("spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths", return_value={root}):
             credited, error, pruned = delete_reclaim_candidate("delegate_worktrees", pending, journal, home_reclaim.RECLAIM_LSOF_EXECUTABLE_DEFAULT)
         listing = git("worktree", "list", "--porcelain").stdout
-        return {"registered worktree pending removal recovers": interrupted and not pending.exists()
-                and error is None and pruned and credited == expected
-                and str(worktree) not in listing and str(pending) not in listing}
+        label = "registered worktree pending removal recovers"
+        return {label: closed_reclaim_diagnostic_check(label, {
+            "interrupted": interrupted, "pending removed": not pending.exists(), "no error": error is None,
+            "pruned": pruned, "credited equals expected": credited == expected,
+            "worktree absent from listing": str(worktree) not in listing,
+            "pending absent from listing": str(pending) not in listing,
+        }, {"interrupted": interrupted, "pending exists": pending.exists(), "error": error, "pruned": pruned,
+            "credited": credited, "expected": expected, "worktree": worktree, "pending": pending, "listing": listing})}
 
 
 def closed_reclaim_journal_recovery_check():
@@ -247,8 +296,12 @@ def closed_reclaim_journal_recovery_check():
             was_interrupted = bool(first["failures"]) and pending.exists()
             second = closed_reclaim_report(home, apply=True)
         journal = home_reclaim_intent_journal.ReclaimIntentJournal(home, CLOSED_UNIT_CLOCK, home_reclaim.HomeReclaimRefusal)
-        return {"journaled pending recovered by later run": was_interrupted and not pending.exists()
-                and not second["failures"] and not journal.entries}
+        label = "journaled pending recovered by later run"
+        return {label: closed_reclaim_diagnostic_check(label, {
+            "was interrupted": was_interrupted, "pending removed": not pending.exists(),
+            "no second failures": not second["failures"], "journal empty": not journal.entries,
+        }, {"was interrupted": was_interrupted, "pending": pending, "pending exists": pending.exists(),
+            "first report": first, "second report": second, "journal entries": journal.entries})}
 
 
 def closed_reclaim_run_lock_check():
@@ -275,7 +328,10 @@ def closed_reclaim_stale_intent_check():
         marker.write_text("preserve")
         with patch("spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths", return_value=set()):
             report = closed_reclaim_report(home, apply=True)
-        return {"stale journal intent refuses replacement": marker.exists() and bool(report["refusals"])}
+        label = "stale journal intent refuses replacement"
+        return {label: closed_reclaim_diagnostic_check(label, {
+            "marker survives": marker.exists(), "refusals present": bool(report["refusals"]),
+        }, {"marker": marker, "marker exists": marker.exists(), "report": report})}
 
 
 def main():
