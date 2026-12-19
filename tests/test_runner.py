@@ -82,6 +82,7 @@ RUNNER_DEPENDENCY_MAP_ENV = "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP"
 RUNNER_SELECTION_ENV = "SPENDGUARD_TEST_SELECTION_FILE"
 RUNNER_DEPENDENCY_STARTUP_MODULE = "spendguard_test_dependency_startup"
 RUNNER_DEPENDENCY_RECORDER_PATH = pathlib.Path(REPO) / "scripts" / "test" / "test_dependency_recording.py"
+RUNNER_DEPENDENCY_SOURCE_SCOPE_CACHE = {}
 if os.environ.get(RUNNER_SELECTION_ENV):
     selection = json.loads(pathlib.Path(os.environ[RUNNER_SELECTION_ENV]).read_text())
     selected_paths = set(selection["tests"])
@@ -194,7 +195,8 @@ def test_script(script, runner_budget_scale):
             took = time.monotonic() - t0
             if record_dir is not None:
                 from scripts.test.test_dependency_recording import merge_dependency_process_records
-                record = merge_dependency_process_records(record_dir, process.pid)
+                record = merge_dependency_process_records(
+                    record_dir, process.pid, source_scope_cache=RUNNER_DEPENDENCY_SOURCE_SCOPE_CACHE)
                 (record_dir / "result.json").write_text(json.dumps({test_key: record}, sort_keys=True))
                 if COVERAGE:
                     for data_file in record_dir.glob(".coverage.*"):

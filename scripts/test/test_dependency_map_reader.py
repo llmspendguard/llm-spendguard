@@ -79,6 +79,17 @@ def execution_units_for_lines(source_text, line_numbers, *, scope_cache=None):
                          for line in line_numbers))
 
 
+def all_execution_units_for_source(source_text, *, scope_cache=None):
+    """Return every executable scope for a conservatively recorded file."""
+    if scope_cache is None:
+        units_by_line = _scoped_execution_line_units(source_text, include_declarations=True)
+    else:
+        if source_text not in scope_cache:
+            scope_cache[source_text] = _scoped_execution_line_units(source_text, include_declarations=True)
+        units_by_line = scope_cache[source_text]
+    return {MODULE_EXECUTION_UNIT} | {unit for units in units_by_line.values() for unit in units}
+
+
 def _changed_line_units(old_source, new_source):
     from difflib import SequenceMatcher
 

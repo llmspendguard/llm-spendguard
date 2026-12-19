@@ -130,6 +130,8 @@ jobs:
         if: needs.gate-plan.outputs.complete == 'true'
         run: echo "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP=$RUNNER_TEMP/dependency-map.json" >> "$GITHUB_ENV"
       - name: Test suite + coverage (offline — ENFORCED by the runner's dead proxy + stripped keys)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
         run: |
           # -n auto: every test file is an isolated subprocess with its own temp home, so they are
           # embarrassingly parallel (one live-billing hog once made the serial suite read as 24 min).
@@ -210,7 +212,7 @@ jobs:
           # by design; the core is where correctness must be proven. Measured locally: package ~70%, core ~81%.
           if [ "$CI_GATE_FULL_SELECTION" = true ]; then
             coverage report --fail-under=40
-            coverage report --fail-under=78 --include="*/gate.py,*/guard.py,*/budget.py,*/reconcile.py,*/ledger_sync.py,*/pricing.py,*/attribution.py,*/adapters.py,*/tag.py,*/backfill.py,*/deid.py,*/litellm_adapter.py,*/bedrock_adapter.py"
+            coverage report --fail-under=78 --include="*/src/spendguard/**/gate.py,*/src/spendguard/**/guard.py,*/src/spendguard/**/budget.py,*/src/spendguard/**/reconcile.py,*/src/spendguard/**/ledger_sync.py,*/src/spendguard/**/pricing.py,*/src/spendguard/**/attribution.py,*/src/spendguard/**/adapters.py,*/src/spendguard/**/tag.py,*/src/spendguard/**/backfill.py,*/src/spendguard/**/deid.py,*/src/spendguard/**/litellm_adapter.py,*/src/spendguard/**/bedrock_adapter.py"
           else
             coverage report
           fi

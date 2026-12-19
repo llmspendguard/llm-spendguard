@@ -42,6 +42,22 @@ DEPENDENCY_COVERAGE_DATA_ENV = "SPENDGUARD_DEPENDENCY_COVERAGE_DATA"
 DEPENDENCY_COVERAGE_CONFIG_ENV = "SPENDGUARD_TEST_DEPENDENCY_COVERAGE_CONFIG"
 DEPENDENCY_COVERAGE_DATA_NAME = ".coverage"
 DEPENDENCY_STARTUP_ERROR_SUFFIX = ".startup-error.json"
+# Cache hits and misses, cyclic finalization and deadline-worker scheduling can
+# execute different scopes in the same file in otherwise equivalent test runs.
+DEPENDENCY_CATALOG_CONNECTION = 'src/spendguard/interface/capability_catalog_connection.py'
+DEPENDENCY_CATALOG_OPEN_UNIT = 'open_capability_catalog'
+DEPENDENCY_CATALOG_COMPILER_FILES = frozenset({
+    'src/spendguard/interface/capability_ast_source_extraction.py',
+    'src/spendguard/interface/capability_catalog_regeneration.py',
+    'src/spendguard/interface/capability_sqlite_compiler.py',
+})
+DEPENDENCY_ASYNC_CLEANUP_FILES = frozenset({
+    'src/spendguard/store/configuration/ledger_connection.py',
+    'src/spendguard/store/spend_search/ledger_request_cursor.py',
+})
+DEPENDENCY_UNSTABLE_EXECUTION_FILES = DEPENDENCY_CATALOG_COMPILER_FILES | DEPENDENCY_ASYNC_CLEANUP_FILES | frozenset({
+    DEPENDENCY_CATALOG_CONNECTION,
+})
 DEPENDENCY_PYTHON_NAME = re.compile(r"(?:python(?:\d+(?:\.\d+)?)?|pypy.*)", re.IGNORECASE)
 DEPENDENCY_SHORT_OPTIONS_WITH_ARGUMENTS = frozenset('WX')
 DEPENDENCY_SHORT_OPTIONS_WITHOUT_ARGUMENTS = frozenset('bBdEhiIOPqRsSuvVx')
@@ -583,9 +599,40 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
                                   f"START without readable exit record {exit_path.name}: {error}",
                                   {'identity': start.get('identity', 'unknown'), 'pid_start_count': count})
     if __package__:
-        from .test_dependency_map_reader import execution_units_for_lines
+        from .test_dependency_map_reader import all_execution_units_for_source, execution_units_for_lines
     else:
-        from test_dependency_map_reader import execution_units_for_lines
+        from test_dependency_map_reader import all_execution_units_for_source, execution_units_for_lines
+    for path in DEPENDENCY_ASYNC_CLEANUP_FILES:
+        paths.add(path)
+        lines_by_path.setdefault(path, set())
+    if DEPENDENCY_CATALOG_CONNECTION in lines_by_path:
+        try:
+            sources = {} if source_scope_cache is None else source_scope_cache.setdefault('sources', {})
+            scopes = None if source_scope_cache is None else source_scope_cache.setdefault('scopes', {})
+            if DEPENDENCY_CATALOG_CONNECTION not in sources:
+                sources[DEPENDENCY_CATALOG_CONNECTION] = (
+                    DEPENDENCY_REPO_ROOT / DEPENDENCY_CATALOG_CONNECTION).read_text()
+            catalog_units = execution_units_for_lines(sources[DEPENDENCY_CATALOG_CONNECTION],
+                                                      lines_by_path[DEPENDENCY_CATALOG_CONNECTION],
+                                                      scope_cache=scopes)
+            if DEPENDENCY_CATALOG_OPEN_UNIT in catalog_units:
+                from spendguard.interface.capability_ast_source_extraction import capability_catalog_input_paths
+
+                if source_scope_cache is not None and 'catalog_inputs' in source_scope_cache:
+                    catalog_inputs = source_scope_cache['catalog_inputs']
+                else:
+                    package_root = DEPENDENCY_REPO_ROOT / 'src' / 'spendguard'
+                    catalog_inputs = tuple(str(path.relative_to(DEPENDENCY_REPO_ROOT))
+                                           for path in capability_catalog_input_paths(package_root))
+                    if source_scope_cache is not None:
+                        source_scope_cache['catalog_inputs'] = catalog_inputs
+                paths.update(catalog_inputs)
+                for path in DEPENDENCY_CATALOG_COMPILER_FILES:
+                    paths.add(path)
+                    lines_by_path.setdefault(path, set())
+        except (OSError, UnicodeError, SyntaxError, ValueError, ImportError) as error:
+            dependency_add_reason(reasons, structured, 'unreadable capability catalog inputs',
+                                  f'unreadable capability catalog inputs: {error}')
     units = {}
     for path, lines in lines_by_path.items():
         try:
@@ -598,7 +645,13 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
                 if path not in sources:
                     sources[path] = (DEPENDENCY_REPO_ROOT / path).read_text()
                 source = sources[path]
-            units[path] = sorted(execution_units_for_lines(source, lines, scope_cache=scopes))
+            if path in DEPENDENCY_UNSTABLE_EXECUTION_FILES:
+                conservative_scopes = (None if source_scope_cache is None
+                                       else source_scope_cache.setdefault('conservative_scopes', {}))
+                observed_units = all_execution_units_for_source(source, scope_cache=conservative_scopes)
+            else:
+                observed_units = execution_units_for_lines(source, lines, scope_cache=scopes)
+            units[path] = sorted(observed_units)
         except (OSError, UnicodeError, SyntaxError, ValueError) as error:
             dependency_add_reason(reasons, structured, "unreadable execution source",
                                   f"unreadable execution source {path}: {error}")

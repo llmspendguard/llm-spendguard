@@ -56,6 +56,7 @@ SHARD_GUARD_TRANSFER_FIELDS = (
 SHARD_GUARD_EXECUTION_OVERRIDES = ("if", "continue-on-error", "defaults", "shell", "working-directory")
 SHARD_GUARD_EXECUTION_FAULTS = {"if": "false", "continue-on-error": "true"}
 SHARD_GUARD_TEST_JOB_ENV = {"SPENDGUARD_GATE_SHARD_INDEX": SHARD_GUARD_SHARD_INDEX}
+SHARD_GUARD_TEST_STEP_ENV = {"PYTHONPATH": "${{ github.workspace }}/src"}
 SHARD_GUARD_COVERAGE_STEP_ENV = {"CI_GATE_FULL_SELECTION": "${{ needs.gate-plan.outputs.full }}"}
 SHARD_GUARD_COMPLETE_EVENTS = "${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
 SHARD_GUARD_MAP_EVENTS = "needs.gate-plan.outputs.complete == 'true'"
@@ -73,7 +74,7 @@ SHARD_GUARD_REQUIRED_RUN_BLOCKS = {
         SHARD_GUARD_COMBINE_COMMAND,
         'if [ "$CI_GATE_FULL_SELECTION" = true ]; then',
         'coverage report --fail-under=40',
-        'coverage report --fail-under=78 --include="*/gate.py,*/guard.py,*/budget.py,*/reconcile.py,*/ledger_sync.py,*/pricing.py,*/attribution.py,*/adapters.py,*/tag.py,*/backfill.py,*/deid.py,*/litellm_adapter.py,*/bedrock_adapter.py"',
+        'coverage report --fail-under=78 --include="*/src/spendguard/**/gate.py,*/src/spendguard/**/guard.py,*/src/spendguard/**/budget.py,*/src/spendguard/**/reconcile.py,*/src/spendguard/**/ledger_sync.py,*/src/spendguard/**/pricing.py,*/src/spendguard/**/attribution.py,*/src/spendguard/**/adapters.py,*/src/spendguard/**/tag.py,*/src/spendguard/**/backfill.py,*/src/spendguard/**/deid.py,*/src/spendguard/**/litellm_adapter.py,*/src/spendguard/**/bedrock_adapter.py"',
         'else', 'coverage report', 'fi',
     ),),
 }
@@ -151,7 +152,10 @@ def verify_gate_shard_workflow_contract(workflow):
             if conditional_map_step:
                 assert step["if"] == SHARD_GUARD_MAP_EVENTS
             is_coverage_verification = job_name == "coverage" and SHARD_GUARD_VERIFY_COMMAND in step.get("run", "").splitlines()
-            expected_env = SHARD_GUARD_COVERAGE_STEP_ENV if is_coverage_verification else {}
+            is_test_execution = (job_name == "test" and
+                                 step.get("name") == "Test suite + coverage (offline — ENFORCED by the runner's dead proxy + stripped keys)")
+            expected_env = (SHARD_GUARD_COVERAGE_STEP_ENV if is_coverage_verification else
+                            SHARD_GUARD_TEST_STEP_ENV if is_test_execution else {})
             assert step.get("env", {}) == expected_env, "step environment overrides the gate contract"
     for job_name, required_blocks in SHARD_GUARD_REQUIRED_RUN_BLOCKS.items():
         run_blocks = [tuple(line.strip() for line in step["run"].splitlines()

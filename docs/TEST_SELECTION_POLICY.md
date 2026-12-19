@@ -79,9 +79,21 @@ installed startup support and verifies it before collecting dependency evidence;
 an unavailable startup hook must not silently produce a complete map.
 
 Aggregation reads each process START and EXIT record and unions evidence by
-test. It reads and parses each distinct source only once per aggregation;
-the source-scope cache is discarded when aggregation finishes. Missing exit
+test. Each pytest worker reuses its source-text and source-scope caches across
+test aggregations; the caches are discarded when the worker exits. Missing exit
 records use precomputed per-PID counts instead of rescanning all STARTs.
+The shard test step uses the same source import path as the serial recorder.
+The reusable dependency-map safety comparison reports every lost path and unit
+for shared tests, exempting only source paths changed between the clean map
+commits. These measures follow the owner's 2026-12-15 13:02 and 15:06
+directions to ship working behavior and keep testing within its time bounds.
+Catalog opens also retain the catalog compiler inputs and all scopes in the
+reviewed compiler files, so a warm cache does not omit the cold compile path.
+Recording any catalog connection line retains all its scopes. Every test also
+retains all scopes in the reviewed ledger cleanup files: garbage collection
+may execute them in a test that never otherwise touches the ledger. These
+expansions do not establish complete map equivalence; compare complete maps to
+detect other omissions.
 
 A synthetic full-inventory run on 2026-12-17 merged 1,342 process records
 with 100 source references each in 2.716 seconds. It read and parsed 100
