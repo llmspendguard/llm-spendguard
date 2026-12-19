@@ -633,11 +633,17 @@ def _persist_health(sweep_result, acts=None):
     measured = [(resource, kind, data) for resource, kind, data in entries
                 if data.get("reason") not in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)]
     attempts = [(resource, kind, ts) for resource, kind, data in entries
-                if data.get("reason") == "overall deadline exceeded"]
+                if data.get("reason") in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)]
+    attempt_reasons = [(resource, data.get("reason"), _HEALTH_NO_PROBE_TARGET) for resource, _, data in entries
+                       if data.get("reason") in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)]
     rows = [_health_row(resource, kind, data) for resource, kind, data in measured]
     with budget.resolve__lock():
         db.executemany("INSERT OR REPLACE INTO lane_health_unmeasured (resource,kind,ts) VALUES (?,?,?)", attempts)
+        db.executemany("INSERT INTO lane_health_unmeasured_reason (resource,reason) VALUES (?,?) "
+                       "ON CONFLICT(resource) DO UPDATE SET reason=excluded.reason "
+                       "WHERE lane_health_unmeasured_reason.reason != ?", attempt_reasons)
         db.executemany("DELETE FROM lane_health_unmeasured WHERE resource=?", [(resource,) for resource, _, _ in measured])
+        db.executemany("DELETE FROM lane_health_unmeasured_reason WHERE resource=?", [(resource,) for resource, _, _ in measured])
         db.executemany("INSERT OR REPLACE INTO lane_health "
                        "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts,failure_kind) "
                        "VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
@@ -689,7 +695,9 @@ def metered_key_ok(provider, since_hours=48):
         with config.ledger_op(budget.BUDGET_AUXILIARY_POOL_KEY,
                               budget.resolve__ensure_budget_auxiliary_read_schema) as db, budget.resolve__lock():
             row = db.execute("SELECT reachable FROM lane_health WHERE resource=? AND kind='metered' AND ts>=? "
-                             "ORDER BY ts DESC LIMIT 1", (provider, cutoff)).fetchone()
+                             "AND NOT EXISTS (SELECT 1 FROM lane_health_unmeasured_reason "
+                             "WHERE resource=? AND reason=?) ORDER BY ts DESC LIMIT 1",
+                             (provider, cutoff, provider, _HEALTH_NO_PROBE_TARGET)).fetchone()
         return bool(row[0]) if row else None
     except Exception:
         return None                                        # a health read must NEVER break a caller (fail to UNKNOWN)
@@ -703,12 +711,12 @@ def _read_health_alert_snapshot(stale_hours):
     """Keep failed health reads distinct from an empty, successful snapshot."""
     import sqlite3
     import sys
-    from .health_read_only import _route_health_reds_impl, _read_stale_healthy_snapshot, _read_deadline_attempts
+    from .health_read_only import _route_health_reds_impl, _read_stale_healthy_snapshot, _read_unmeasured_health_attempts
     from spendguard.platform import platform_accessors
 
     try:
         reds = _route_health_reds_impl(sys.modules[__name__], platform_accessors, None, read_only=True)
-        return reds, _read_stale_healthy_snapshot(float(stale_hours)) + _read_deadline_attempts(), None
+        return reds, _read_stale_healthy_snapshot(float(stale_hours)) + _read_unmeasured_health_attempts(), None
     except (sqlite3.Error, OSError, ValueError, OverflowError) as error:
         return [], [], f"{type(error).__name__}: {error}"
 
@@ -724,14 +732,14 @@ def health_alert():
         return f"⚠ spendguard: UNREVIEWED — health read failed: {read_error}"
     known = {r["resource"] for r in reds}
     reds += [r for r in all_reds if r["resource"] not in known]
-    deadline_attempts = [r for r in stale_healthy if r.get("deadline_attempt")]
-    deadline_resources = {r["resource"] for r in deadline_attempts}
-    reds = [r for r in reds if r["resource"] not in deadline_resources]
-    reds += [r for r in stale_healthy if r.get("deadline_attempt") or
-             (r["resource"] not in known and r["resource"] not in deadline_resources)]
+    unmeasured_attempts = [r for r in stale_healthy if r.get("unmeasured_attempt")]
+    unmeasured_resources = {r["resource"] for r in unmeasured_attempts}
+    reds = [r for r in reds if r["resource"] not in unmeasured_resources]
+    reds += [r for r in stale_healthy if r.get("unmeasured_attempt") or
+             (r["resource"] not in known and r["resource"] not in unmeasured_resources)]
     if not reds:
         return None
-    unmeasured = [r for r in reds if r.get("reason") == "overall deadline exceeded" or r.get("deadline_attempt")]
+    unmeasured = [r for r in reds if r.get("reason") == "overall deadline exceeded" or r.get("unmeasured_attempt")]
     stale = []
     for row in reds:
         try:
@@ -744,8 +752,8 @@ def health_alert():
     if unmeasured or stale:
         parts = []
         for row in reds:
-            if row.get("deadline_attempt"):
-                label = "not measured (deadline)"
+            if row.get("unmeasured_attempt"):
+                label = "not measured (no probe target)" if row.get("attempt_reason") == _HEALTH_NO_PROBE_TARGET else "not measured (deadline)"
                 if row.get("last_reachable") is not None:
                     label += "; last reported " + ("healthy" if row["last_reachable"] else "unreachable")
             elif row.get("healthy_snapshot"):
@@ -923,6 +931,8 @@ def _health_db():
                    "ts TEXT, source TEXT, notified_ts TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS lane_health_unmeasured "
                    "(resource TEXT PRIMARY KEY, kind TEXT, ts TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS lane_health_unmeasured_reason "
+                   "(resource TEXT PRIMARY KEY, reason TEXT)")
         cols = [r[1] for r in db.execute("PRAGMA table_info(lane_health)")]
         for c in ("source", "notified_ts", "failure_kind"):  # migrate tables created before typed health failures
             if c not in cols:

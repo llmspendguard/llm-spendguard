@@ -87,7 +87,7 @@ def _read_stale_healthy_snapshot(stale_hours):
             for row in rows]
 
 
-def _read_deadline_attempts():
+def _read_unmeasured_health_attempts():
     """Read unmeasured attempts alongside, but never instead of, real measurements."""
     from contextlib import closing
     from pathlib import Path
@@ -99,10 +99,13 @@ def _read_deadline_attempts():
     with closing(open_ledger_connection(path.as_uri() + "?mode=ro", uri=True, tune=False)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health_unmeasured'").fetchone():
             return []
-        rows = db.execute("SELECT a.resource,a.kind,h.reachable,h.ts FROM lane_health_unmeasured a "
-                          "LEFT JOIN lane_health h ON h.resource=a.resource").fetchall()
+        has_reason = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health_unmeasured_reason'").fetchone()
+        reason_select = "r.reason" if has_reason else "NULL"
+        reason_join = "LEFT JOIN lane_health_unmeasured_reason r ON r.resource=a.resource" if has_reason else ""
+        rows = db.execute(f"SELECT a.resource,a.kind,h.reachable,h.ts,{reason_select} FROM lane_health_unmeasured a "
+                          f"LEFT JOIN lane_health h ON h.resource=a.resource {reason_join}").fetchall()
     return [{"resource": resource, "kind": kind, "last_reachable": reachable, "ts": ts,
-             "deadline_attempt": True} for resource, kind, reachable, ts in rows]
+             "unmeasured_attempt": True, "attempt_reason": reason} for resource, kind, reachable, ts, reason in rows]
 
 
 def _read_deadline_prior_measurements(resources):

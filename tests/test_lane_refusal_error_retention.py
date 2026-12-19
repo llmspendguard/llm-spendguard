@@ -24,6 +24,15 @@ def test_lane_executor_error_is_recorded_on_refusal_and_fallback():
     assert LANE_GRID_FAILURE["error"] in outcome["recorded_reason"], outcome
 
 
+def test_raised_lane_error_retains_its_tail_in_decisions():
+    from test_lane_failure_decision_grid import observe_lane_failure_cell
+
+    error = "raised lane failure " * 12 + "DISTINCTIVE_EXCEPTION_TAIL"
+    for options in ({"refuse_billed": True}, {"allow_metered": True}):
+        outcome = observe_lane_failure_cell(raised_error=error, **options)
+        assert error in outcome["recorded_reason"], outcome
+
+
 def test_lane_refusal_error_detail_retains_oversized_payload():
     error = "multibyte λ and a detailed executor failure"
     payload = error.encode("utf-8")
@@ -75,6 +84,7 @@ def test_lane_routing_and_admission_refusals_describe_their_remedies():
 
 if __name__ == "__main__":
     test_lane_executor_error_is_recorded_on_refusal_and_fallback()
+    test_raised_lane_error_retains_its_tail_in_decisions()
     test_lane_refusal_error_detail_retains_oversized_payload()
     test_lane_refusal_error_detail_keeps_small_error_inline()
     test_lane_transition_records_oversized_error_copy()

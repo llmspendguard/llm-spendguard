@@ -224,3 +224,32 @@ def test_keyed_provider_without_probe_target_is_unreviewed():
 
 if __name__ == "__main__":
     test_keyed_provider_without_probe_target_is_unreviewed()
+
+
+def test_missing_probe_target_persists_until_real_measurement():
+    provider = "no-target-provider"
+    healthy = {"lanes": {}, "metered": {provider: {"reachable": True}}}
+    missing = {"lanes": {}, "metered": {provider: {"reachable": False, "reason": "no probe target"}}}
+    reliability._persist_health(healthy)
+    db = reliability._health_db()
+    before = db.execute("SELECT reachable, ts FROM lane_health WHERE resource=?", (provider,)).fetchone()
+    db.execute("DROP TABLE lane_health_unmeasured_reason")
+    db.commit()
+    assert reliability.metered_key_ok(provider) is True
+    reliability._persist_health(missing)
+    db = reliability._health_db()
+    assert db.execute("SELECT reachable, ts FROM lane_health WHERE resource=?", (provider,)).fetchone() == before
+    assert reliability.metered_key_ok(provider) is None
+    alert = reliability.health_alert()
+    assert provider in alert and "not measured (no probe target)" in alert
+    assert "last reported healthy" in alert
+    reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": False, "reason": "overall deadline exceeded"}}})
+    assert reliability.metered_key_ok(provider) is None
+    assert "not measured (no probe target)" in reliability.health_alert()
+    reliability._persist_health(healthy)
+    assert reliability.metered_key_ok(provider) is True
+    assert provider not in (reliability.health_alert() or "")
+
+
+if __name__ == "__main__":
+    test_missing_probe_target_persists_until_real_measurement()

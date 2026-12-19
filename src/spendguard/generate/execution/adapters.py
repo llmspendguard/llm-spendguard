@@ -1711,7 +1711,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     import spendguard.manage.admission.admission_accessors as _glane
                     if _glane.resolve_is_deliberate_stop(_le):     # a DELIBERATE stop (deadline / refusal / containment) HALTS —
                         raise                              # never swallowed into an error dict and then retried below
-                    _s = {"error": f"{lane_name} lane raised {type(_le).__name__}: {str(_le)[:120]}",
+                    _s = {"error": f"{lane_name} lane raised {type(_le).__name__}: {_le}",
                           "transport_error": isinstance(_le, (TimeoutError, ConnectionError))}
                 if not isinstance(_s, dict):               # a non-dict is also a broken contract → treat it as an error
                     _s = {"error": f"{lane_name} lane returned {type(_s).__name__}, not a result dict"}
