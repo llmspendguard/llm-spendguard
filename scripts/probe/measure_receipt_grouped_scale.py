@@ -9,6 +9,7 @@ import cProfile
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import pstats
@@ -19,6 +20,60 @@ PARITY_PROGRESS_INTERVAL = 100
 RECEIPT_PROFILE_TOP_FUNCTIONS = 15
 RECEIPT_WEEK_LOOKBACK_DAYS = 6
 RECEIPT_ATTEMPT_WALL_CLOCK_ALLOWANCE_SECONDS = 0.25
+RECEIPT_MEDIAN_PERCENTILE = 0.50
+RECEIPT_TAIL_PERCENTILE = 0.99
+
+
+def measure_receipt_single_tick(refresh, deadline):
+    """A fresh global snapshot must publish in one actual deadline-bound tick."""
+    started = time.monotonic()
+    snapshot = refresh(deadline_s=deadline)
+    elapsed = time.monotonic() - started
+    if elapsed > deadline:
+        raise AssertionError(f'receipt attempt took {elapsed:.3f}s with a {deadline:.3f}s budget')
+    if snapshot.get('status') == 'deferred' or not snapshot.get('as_of'):
+        raise AssertionError(f'receipt did not publish in one tick: {snapshot}')
+    return snapshot, [elapsed]
+
+
+def measure_receipt_render_project_cells(snapshot, projects, render_project):
+    """Time the same project calculation used by the receipt, once per project."""
+    cells, samples = {}, []
+    for project in projects:
+        started = time.monotonic()
+        cells[project] = render_project(snapshot, project)
+        samples.append(time.monotonic() - started)
+    return cells, samples
+
+
+def receipt_render_timing_percentiles(samples):
+    """Nearest-rank percentiles retain actual observed durations."""
+    if not samples:
+        raise ValueError('no render timings')
+    ordered = sorted(samples)
+    return {'p50': ordered[math.ceil(RECEIPT_MEDIAN_PERCENTILE * len(ordered)) - 1],
+            'p99': ordered[math.ceil(RECEIPT_TAIL_PERCENTILE * len(ordered)) - 1]}
+
+
+def measure_receipt_full_project_renders(snapshot, projects):
+    """Time full receipt text while retaining its actual project cells for parity."""
+    from unittest.mock import patch
+    from spendguard.analyze.spend_reporting import receipt_render
+
+    project_reader = receipt_render.receipt_render_project_tally
+    cells = {}
+
+    def capture_project_cell(receipt_snapshot, project):
+        cell = project_reader(receipt_snapshot, project)
+        cells[project] = cell
+        return cell
+
+    def render_project(receipt_snapshot, project):
+        receipt_render.render_materialised_receipt_tree(receipt_snapshot, project=project)
+        return cells[project]
+
+    with patch.object(receipt_render, 'receipt_render_project_tally', side_effect=capture_project_cell):
+        return measure_receipt_render_project_cells(snapshot, projects, render_project)
 
 
 def measure_receipt_publication_attempts(refresh, deadline):
@@ -126,8 +181,12 @@ def aggregate_receipt_scale_shards(reports):
     if any(report['parity_projects'] != len(range(report['shard_index'], count, first['shard_count']))
            for report in reports):
         raise ValueError('incorrect project count for shard')
+    samples = [sample for report in reports for sample in report['render_project_seconds']]
+    if len(samples) != count:
+        raise ValueError('render timings do not cover the project inventory')
     return {'parity_projects': count, 'fixture_projects': first['fixture_projects'],
             'project_digest': first['project_digest'],
+            'render_seconds': receipt_render_timing_percentiles(samples),
             'mismatches': [name for report in reports for name in report['mismatches']]}
 
 
@@ -147,8 +206,8 @@ def measure_receipt_grouped_scale(deadline, expected_projects, shard_count=1, sh
     """Measure full publication, its grouped cells, and complete tally parity."""
     from spendguard.store import configuration as config
     from spendguard.store.money_ledger import require_ready_receipt_rollups
-    from spendguard.store.money_ledger.ledger import SpendLedger
     from spendguard.analyze.spend_reporting.receipt_snapshot_materializer import refresh_receipt_render_snapshot
+    from spendguard.analyze.spend_reporting.receipt_render import render_materialised_receipt_tree
     from spendguard.analyze.spend_reporting.receipt_tally import (
         _receipt_aggregate_cache_path, _windows, receipt_grouped_project_tallies)
     from spendguard.store.money_ledger.ledger_project_spend_rollup import PROJECT_SPEND_ROLLUP_TABLE
@@ -172,40 +231,35 @@ def measure_receipt_grouped_scale(deadline, expected_projects, shard_count=1, sh
     partial_path = cache_path.with_name(cache_path.name + '.partial')
     if partial_path.exists():
         raise RuntimeError('remove the synthetic partial cache before measuring a full build')
-    project_detail_seconds = []
-    original_detail_read = SpendLedger.receipt_all_project_detail_rows
-
-    SpendLedger.receipt_all_project_detail_rows = make_timed_receipt_project_detail_reader(
-        original_detail_read, project_detail_seconds)
     started = time.monotonic()
-    try:
-        def build():
-            return measure_receipt_publication_attempts(refresh_receipt_render_snapshot, deadline)
-        result, attempt_seconds = profile_receipt_scale_build(build, profile_path) if profile_path else build()
-    finally:
-        SpendLedger.receipt_all_project_detail_rows = original_detail_read
+    def build():
+        return measure_receipt_single_tick(refresh_receipt_render_snapshot, deadline)
+    result, attempt_seconds = profile_receipt_scale_build(build, profile_path) if profile_path else build()
     build_seconds = time.monotonic() - started
     print(f'wall-clock max_attempt={max(attempt_seconds):.3f}s ticks={len(attempt_seconds)} '
           f'total_work={sum(attempt_seconds):.3f}s', flush=True)
     if result.get('status') == 'deferred':
         raise RuntimeError(f'snapshot did not finish: {result}')
-    grouped = result['project_tallies']
-    legacy_projects.update(cell.get('project') for cell in result['est_cells'] if cell.get('project'))
-    if isinstance(result['project'], str) and result['project']:
-        legacy_projects.add(result['project'])
-    if grouped.keys() != legacy_projects:
-        raise RuntimeError('snapshot project inventory differs from legacy receipt inventory')
     with require_ready_receipt_rollups():
-        parity_tallies = complete_receipt_scale_project_tallies(grouped, projects, receipt_grouped_project_tallies)
-    project_digest = hashlib.sha256(json.dumps(sorted(parity_tallies), ensure_ascii=False).encode()).hexdigest()
-    shard = receipt_scale_parity_shard(parity_tallies, shard_count, shard_index)
-    report = {'fixture_projects': len(projects), 'snapshot_projects': len(grouped),
+        grouped_started = time.monotonic()
+        grouped = receipt_grouped_project_tallies(projects)
+        grouped_render_seconds = time.monotonic() - grouped_started
+    if grouped.keys() != projects:
+        raise RuntimeError('grouped render omitted fixture projects')
+    all_started = time.monotonic()
+    render_materialised_receipt_tree(result, project=None)
+    all_render_seconds = time.monotonic() - all_started
+    project_digest = hashlib.sha256(json.dumps(sorted(projects), ensure_ascii=False).encode()).hexdigest()
+    shard = receipt_scale_parity_shard(dict.fromkeys(projects), shard_count, shard_index)
+    report = {'fixture_projects': len(projects), 'snapshot_projects': len(legacy_projects),
               'closed_days': len([day for day in days if day < today]),
               'active_days': len([day for day in days if day >= today]),
               'grouped_query_seconds': grouped_query_seconds, 'grouped_query_projects': len(grouped_rows),
+              'grouped_render_seconds': grouped_render_seconds,
+              'all_render_seconds': all_render_seconds,
               'build_seconds': build_seconds, 'attempt_seconds': attempt_seconds, 'cell_seconds': result['cell_seconds'],
-              'project_detail_pass_seconds': project_detail_seconds, 'project_digest': project_digest,
-              'parity_projects_total': len(parity_tallies), 'shard_count': shard_count,
+              'project_digest': project_digest,
+              'parity_projects_total': len(projects), 'shard_count': shard_count,
               'shard_index': shard_index, 'parity_projects': len(shard), 'status': 'parity_pending'}
     print(json.dumps(report, default=str), flush=True)
     if report_path:
@@ -213,13 +267,16 @@ def measure_receipt_grouped_scale(deadline, expected_projects, shard_count=1, sh
     if profile_only:
         return report
     start_parity = time.monotonic()
-    reference = receipt_raw_ledger_reference_tallies(parity_tallies.keys())
+    reference = receipt_raw_ledger_reference_tallies(projects)
     if not any((value['api']['month'] or 0) > 0 for value in reference.values()):
         raise RuntimeError('fixture has no nonzero API spend in the receipt window')
-    if any('error' in value for value in parity_tallies.values()):
+    with require_ready_receipt_rollups():
+        render_tallies, render_samples = measure_receipt_full_project_renders(result, shard)
+    if any('error' in value for value in render_tallies.values()):
         raise RuntimeError('fixture produced refused or failed project cells')
-    mismatches = compare_receipt_project_tallies(shard, reference.__getitem__)
-    report.update(parity_seconds=time.monotonic() - start_parity, mismatches=mismatches, status='complete')
+    mismatches = compare_receipt_project_tallies(render_tallies, reference.__getitem__)
+    report.update(parity_seconds=time.monotonic() - start_parity, mismatches=mismatches, status='complete',
+                  render_project_seconds=render_samples, render_seconds=receipt_render_timing_percentiles(render_samples))
     if report_path:
         report_path.write_text(json.dumps(report, default=str) + '\n')
     return report

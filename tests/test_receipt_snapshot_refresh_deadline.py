@@ -64,89 +64,12 @@ def test_receipt_refresh_reports_interrupted_cell_timing():
             deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)
     assert result["status"] == "deferred"
     assert result["cell_seconds"]["est_cells"] >= RECEIPT_TIMING_DELAY_SECONDS
-    assert result["cell_seconds"]["project"] >= 0
 
 
-def test_receipt_refresh_reports_each_project_cell_timing():
-    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
-    from spendguard.manage import admission
-
-    complete_receipt_fixture_rollup()
-    with patch.object(admission, "receipt_snapshot_projects", return_value=list(RECEIPT_TIMING_PROJECTS)):
-        result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
-            deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)
-    assert result["cell_seconds"]["project_tallies"] >= 0
-    assert result["cell_seconds"]["project_diagnostics"] >= 0
 
 
-def test_receipt_project_diagnostics_resume_completed_batches():
-    from tempfile import TemporaryDirectory
-    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
-    from spendguard.analyze.spend_reporting import receipt_render
-    from spendguard.manage import admission
-
-    complete_receipt_fixture_rollup()
-    projects = [f"diagnostic-batch-{index}" for index in range(RECEIPT_DIAGNOSTIC_TEST_PROJECT_COUNT)]
-    calls = []
-    interrupted = [False]
-    def savings(value):
-        name = value.get("diagnostic_test_project")
-        if name:
-            calls.append(name)
-            if len(calls) == RECEIPT_DIAGNOSTIC_TEST_BATCH_SIZE + 1 and not interrupted[0]:
-                interrupted[0] = True
-                raise LedgerQueryDeadline(RECEIPT_ADEQUATE_BUDGET_SECONDS)
-        return []
-    tallies = {name: {"diagnostic_test_project": name} for name in projects}
-    with TemporaryDirectory() as directory, \
-            patch.object(receipt_snapshot_materializer, "_receipt_aggregate_cache_path", return_value=Path(directory) / "receipt.json"), \
-            patch.object(receipt_snapshot_materializer, "RECEIPT_DIAGNOSTIC_BATCH_SIZE", RECEIPT_DIAGNOSTIC_TEST_BATCH_SIZE, create=True), \
-            patch.object(receipt_snapshot_materializer, "receipt_grouped_project_tallies", return_value=tallies), \
-            patch.object(admission, "receipt_snapshot_projects", return_value=projects), \
-            patch.object(receipt_render, "_saved_lines", side_effect=savings):
-        first = receipt_snapshot_materializer.refresh_receipt_render_snapshot(deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)
-        second = receipt_snapshot_materializer.refresh_receipt_render_snapshot(deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)
-    assert first["status"] == "deferred"
-    assert set(second["project_diagnostics"]) == set(projects)
-    assert all(calls.count(name) == 1 for name in projects[:RECEIPT_DIAGNOSTIC_TEST_BATCH_SIZE])
 
 
-def test_receipt_diagnostics_scale_resumes_under_injected_clock():
-    from tempfile import TemporaryDirectory
-    from types import SimpleNamespace
-    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
-    from spendguard.analyze.spend_reporting import receipt_render
-    from spendguard.manage import admission
-
-    complete_receipt_fixture_rollup()
-    projects = [f"clock-project-{index:05d}" for index in range(RECEIPT_DIAGNOSTIC_SCALE_PROJECT_COUNT)]
-    tallies = {name: {"diagnostic_test_project": name} for name in projects}
-    clock = SimpleNamespace(now=0.0)
-    fake_time = SimpleNamespace(monotonic=lambda: clock.now)
-    def savings(value):
-        if "diagnostic_test_project" in value:
-            clock.now += RECEIPT_DIAGNOSTIC_CLOCK_STEP_SECONDS
-        return []
-    durations = []
-    max_ticks = int(RECEIPT_DIAGNOSTIC_CLOCK_WORK_TICKS /
-                    (1 - receipt_snapshot_materializer.RECEIPT_CHECKPOINT_RESERVE_FRACTION)) + 1
-    with TemporaryDirectory() as directory, \
-            patch.object(receipt_snapshot_materializer, "_receipt_aggregate_cache_path", return_value=Path(directory) / "receipt.json"), \
-            patch.object(receipt_snapshot_materializer, "time", fake_time), \
-            patch.object(receipt_snapshot_materializer, "receipt_grouped_project_tallies", return_value=tallies), \
-            patch.object(admission, "receipt_snapshot_projects", return_value=projects), \
-            patch.object(receipt_render, "_saved_lines", side_effect=savings):
-        for _ in range(max_ticks):
-            clock.now = time.monotonic() + RECEIPT_DIAGNOSTIC_CLOCK_START_MARGIN_SECONDS
-            started = clock.now
-            result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
-                deadline_s=RECEIPT_DIAGNOSTIC_CLOCK_BUDGET_SECONDS)
-            durations.append(clock.now - started)
-            if "project_diagnostics" in result:
-                break
-    assert all(0 < duration <= RECEIPT_DIAGNOSTIC_CLOCK_BUDGET_SECONDS for duration in durations)
-    assert len(result["project_diagnostics"]) == RECEIPT_DIAGNOSTIC_SCALE_PROJECT_COUNT
-    assert 1 < len(durations) <= max_ticks
 
 
 def test_receipt_refresh_interrupts_active_ledger_query():
@@ -175,57 +98,6 @@ def test_receipt_refresh_interrupts_active_ledger_query():
     assert path.read_bytes() == RECEIPT_PREVIOUS_BYTES
 
 
-def test_receipt_interrupted_project_slice_retries_smaller_without_publishing():
-    from tempfile import TemporaryDirectory
-    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
-    from spendguard.manage import admission
-    from spendguard.store.spend_search import ledger_read
-
-    complete_receipt_fixture_rollup()
-    projects = [f'slice-retry-project-{index:05d}' for index in range(RECEIPT_SLICE_RETRY_PROJECT_COUNT)]
-    calls = []
-    with TemporaryDirectory() as directory:
-        path = Path(directory) / 'receipt.json'
-        path.write_bytes(RECEIPT_PREVIOUS_BYTES)
-        ledger_path = Path(directory) / RECEIPT_INTERRUPTIBLE_LEDGER_NAME
-        with sqlite3.connect(ledger_path):
-            pass
-
-        used_slice = [False]
-
-        def record_slice(names):
-            calls.append(sorted(names))
-            if len(calls) == 1:
-                with ledger_read._ledger_read_connection(path=ledger_path) as connection:
-                    connection.execute('WITH RECURSIVE counter(n) AS (VALUES(1) UNION ALL '
-                                       'SELECT n + 1 FROM counter) SELECT sum(n) FROM counter').fetchone()
-
-        def spend_slice(windows, *, project_bounds):
-            used_slice[0] = True
-            lower, upper = project_bounds
-            record_slice([name for name in projects if (lower is None or name >= lower)
-                          and (upper is None or name < upper)])
-            return {}
-
-        def grouped_slice(names, **kwargs):
-            if not used_slice[0]:
-                record_slice(names)
-            return {name: {} for name in names}
-
-        with patch.object(receipt_snapshot_materializer, '_receipt_aggregate_cache_path', return_value=path), \
-             patch.object(admission, 'receipt_snapshot_projects', return_value=projects), \
-             patch.object(admission, 'receipt_flow_project', return_value=None), \
-             patch.object(admission, 'read_receipt_project_spend_slice', side_effect=spend_slice, create=True), \
-             patch.object(receipt_snapshot_materializer, '_est_cells', return_value=[]), \
-             patch.object(receipt_snapshot_materializer, 'receipt_grouped_project_tallies', side_effect=grouped_slice):
-            first = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
-                deadline_s=RECEIPT_SLICE_RETRY_BUDGET_SECONDS)
-            assert first['status'] == 'deferred'
-            assert path.read_bytes() == RECEIPT_PREVIOUS_BYTES
-            receipt_snapshot_materializer.refresh_receipt_render_snapshot(deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)
-    assert len(calls) >= 2
-    assert calls[1][0] == calls[0][0]
-    assert len(calls[1]) < len(calls[0])
 
 
 def test_receipt_refresh_adequate_budget_publishes_complete_snapshot():
@@ -339,11 +211,7 @@ if __name__ == "__main__":
         test_receipt_refresh_deadline_preserves_previous_snapshot,
         test_receipt_refresh_interrupted_read_preserves_previous_snapshot,
         test_receipt_refresh_reports_interrupted_cell_timing,
-        test_receipt_refresh_reports_each_project_cell_timing,
-        test_receipt_project_diagnostics_resume_completed_batches,
-        test_receipt_diagnostics_scale_resumes_under_injected_clock,
         test_receipt_refresh_interrupts_active_ledger_query,
-        test_receipt_interrupted_project_slice_retries_smaller_without_publishing,
         test_receipt_refresh_adequate_budget_publishes_complete_snapshot,
         test_receipt_maintenance_obeys_interval_and_passes_remaining_budget,
         test_receipt_maintenance_retries_recent_deferral,

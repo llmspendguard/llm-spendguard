@@ -819,7 +819,8 @@ def receipt_project_failure_payload(error):
     return {"error": reason, "refused": refused}
 
 
-def receipt_grouped_project_tallies(projects, *, estimates=None, measures=None, shared_batch=None):
+def receipt_grouped_project_tallies(projects, *, estimates=None, measures=None, shared_batch=None,
+                                    selected_project=None):
     """Compute every project's tally using bounded grouped ledger reads."""
     from ...manage.admission import receipt_grouped_project_spend_measures
     from ...store.spend_search import LedgerQueryDeadline, LedgerReadTimeout
@@ -844,7 +845,7 @@ def receipt_grouped_project_tallies(projects, *, estimates=None, measures=None, 
     try:
         if measures is None:
             measures = receipt_grouped_project_spend_measures(
-                projects, {"today": today, "week": week, "month": month})
+                projects, {"today": today, "week": week, "month": month}, selected_project=selected_project)
         if estimates is None:
             estimates = receipt_grouped_project_estimates(projects)
     except ReceiptRollupNotReady as error:

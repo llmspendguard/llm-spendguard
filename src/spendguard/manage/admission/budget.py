@@ -639,15 +639,19 @@ def decode_receipt_settlement_slice(encoded):
     return result
 
 
-def receipt_grouped_project_spend_measures(projects, windows, *, project_bounds=None, settlement_bounds=None):
+def receipt_grouped_project_spend_measures(projects, windows, *, project_bounds=None, settlement_bounds=None,
+                                           selected_project=None):
     """Read per-project receipt spend, reconciliation, and cache measures in grouped passes."""
     # Keep both reads in the same committed snapshot for the unsliced public path.
     from ...store.money_ledger import read_receipt_settlement_rollup_by_project, reporting_rollup_open_day
     with budget_projection_reader() as ledger:
-        project_rows = ledger.receipt_all_project_detail_rows(min(windows.values()), project_bounds=project_bounds)
+        normalized_project = normalize_ledger_project_id(selected_project) if selected_project is not None else None
+        project_rows = ledger.receipt_all_project_detail_rows(min(windows.values()), project_bounds=project_bounds,
+                                                              selected_project=normalized_project)
         boundary = reporting_rollup_open_day(ledger._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
         settlements = {key: read_receipt_settlement_rollup_by_project(
-            ledger._conn, since, boundary, project_bounds=settlement_bounds) for key, since in windows.items()}
+            ledger._conn, since, boundary, project_bounds=settlement_bounds, selected_project=selected_project)
+            for key, since in windows.items()}
     return assemble_receipt_project_spend_measures(projects, windows, project_rows, settlements)
 
 

@@ -31,10 +31,10 @@ def test_receipt_snapshot_matches_live_ledger_cells():
     snapshot = refresh_receipt_render_snapshot()
     assert snapshot["est_cells"] == live_cells
     for project, live in live_tallies.items():
-        assert snapshot["project_tallies"][project]["est_value"] == live["est_value"]
-        assert snapshot["project_tallies"][project]["api"] == live["api"]
-    with patch("sqlite3.connect", side_effect=AssertionError("render opened database")), \
-         patch("subprocess.Popen", side_effect=AssertionError("render started subprocess")):
+        actual = receipt_render.receipt_render_project_tally(snapshot, project)
+        assert actual["est_value"] == live["est_value"]
+        assert actual["api"] == live["api"]
+    with patch("subprocess.Popen", side_effect=AssertionError("render started subprocess")):
         rendered = receipt_render.render_materialised_receipt_tree(snapshot, project=FIXTURE_PROJECTS[0])
     assert FIXTURE_PROJECTS[0] in rendered
     assert FIXTURE_PROJECTS[1] not in rendered
@@ -119,8 +119,10 @@ def test_receipt_snapshot_rollup_matches_full_scan_and_bounds_reads():
     assert cell["by_day"] == expected_days
     assert cell["month"] == sum(value for day, value in expected_days.items() if day >= windows[2])
     assert snapshot["basis"] == expected_basis, (snapshot["basis"], expected_basis)
-    assert snapshot["project_tallies"][project]["est_value"]["month"] == cell["month"]
-    assert snapshot["project_tallies"][project]["api"]["month"] == expected_api
+    with patch.object(receipt_tally, "_windows", return_value=windows):
+        actual = receipt_render.receipt_render_project_tally(snapshot, project)
+    assert actual["est_value"]["month"] == cell["month"]
+    assert actual["api"]["month"] == expected_api
     assert {basis for basis, _ in reads} == {False, True}
     event_reads = [sql.lower() for _, statements in reads for sql in statements
                    if "from spend_events" in sql.lower()]
@@ -145,7 +147,6 @@ def test_receipt_snapshot_all_ledger_reads_are_bounded_and_cells_match():
                                dedup_key="snapshot-complete-spy", occurred_at=day + "T12:00:00+00:00")
     complete_receipt_fixture_rollup()
     with budget.budget_projection_reader() as ledger:
-        expected_projects = set(ledger.distinct("project_primary", where={"is_meta": 0, "reconciled": 0}))
         raw_intents = ledger.sum_by(["day", "intent"], cols=LLM_USD_COLS, filt=ledger._COUNTABLE)
     expected_intents = {}
     for (intent_day, intent), value in raw_intents.items():
@@ -161,7 +162,7 @@ def test_receipt_snapshot_all_ledger_reads_are_bounded_and_cells_match():
 
     with patch.object(sqlite3, "connect", side_effect=trace_complete_snapshot_connect):
         snapshot = refresh_receipt_render_snapshot()
-    assert expected_projects <= set(snapshot["project_tallies"])
+    assert "project_tallies" not in snapshot
     assert snapshot["intent_by_day"] == expected_intents
     reads = [sql for sql in statements if re.search(
         r'\b(?:from|join)\s+(?:(?:"?\w+"?)\s*\.\s*)?["`\[]?(?:spend_events|calls)\b', sql, re.I)]

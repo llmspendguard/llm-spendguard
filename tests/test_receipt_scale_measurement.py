@@ -82,6 +82,49 @@ def test_receipt_scale_comparison_visits_all_projects():
     assert probe.compare_receipt_project_tallies({'a': {'total': 'wrong'}}, legacy) == ['a']
 
 
+def test_receipt_scale_measures_each_render_cell_and_percentiles():
+    script = Path(__file__).resolve().parents[1] / 'scripts/probe/measure_receipt_grouped_scale.py'
+    spec = importlib.util.spec_from_file_location('receipt_scale_probe', script)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    snapshot = {'as_of': 'published'}
+    render = Mock(side_effect=lambda snapshot, project: {'project': project, 'snapshot': snapshot})
+    with patch.object(probe.time, 'monotonic', side_effect=[0, 1, 2, 5, 6, 8]):
+        cells, samples = probe.measure_receipt_render_project_cells(snapshot, ['a', 'b', 'c'], render)
+    assert cells == {name: {'project': name, 'snapshot': snapshot} for name in ('a', 'b', 'c')}
+    assert samples == [1, 3, 2]
+    assert probe.receipt_render_timing_percentiles(samples) == {'p50': 2, 'p99': 3}
+    assert render.call_count == 3
+
+
+def test_receipt_scale_single_tick_rejects_deferred_publication():
+    import pytest
+    script = Path(__file__).resolve().parents[1] / 'scripts/probe/measure_receipt_grouped_scale.py'
+    spec = importlib.util.spec_from_file_location('receipt_scale_probe', script)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    with patch.object(probe.time, 'monotonic', side_effect=[0, 1]):
+        with pytest.raises(AssertionError, match='did not publish'):
+            probe.measure_receipt_single_tick(lambda **_: {'status': 'deferred'}, 5)
+
+
+def test_receipt_scale_measures_full_project_renderer():
+    from spendguard.analyze.spend_reporting import receipt_render
+    script = Path(__file__).resolve().parents[1] / 'scripts/probe/measure_receipt_grouped_scale.py'
+    spec = importlib.util.spec_from_file_location('receipt_scale_probe', script)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    project_reader = Mock(side_effect=lambda snapshot, project: {'project': project})
+    def tree(snapshot, project):
+        receipt_render.receipt_render_project_tally(snapshot, project)
+        return 'rendered receipt'
+    with patch.object(receipt_render, 'receipt_render_project_tally', project_reader), \
+         patch.object(receipt_render, 'render_materialised_receipt_tree', side_effect=tree) as render:
+        cells, samples = probe.measure_receipt_full_project_renders({}, ['one', 'two'])
+    assert cells == {'one': {'project': 'one'}, 'two': {'project': 'two'}}
+    assert len(samples) == 2 and render.call_count == 2 and project_reader.call_count == 2
+
+
 def test_scale_backfill_stops_after_receipt_projections_complete():
     script = Path(__file__).resolve().parents[1] / 'scripts/probe/measure_project_ledger_rollups.py'
     spec = importlib.util.spec_from_file_location('project_rollup_probe', script)
@@ -138,7 +181,8 @@ def test_scale_parity_shards_cover_inventory_and_reject_missing_results():
     assert sum(map(len, shards)) == len(projects)
     reports = [{'project_digest': 'same', 'fixture_projects': 5, 'parity_projects_total': 5,
                 'shard_count': 3, 'shard_index': index, 'parity_projects': len(shard),
-                'status': 'complete', 'mismatches': []} for index, shard in enumerate(shards)]
+                'status': 'complete', 'mismatches': [], 'render_project_seconds': [1] * len(shard)}
+               for index, shard in enumerate(shards)]
     assert probe.aggregate_receipt_scale_shards(reports)['parity_projects'] == 5
     with pytest.raises(ValueError):
         probe.aggregate_receipt_scale_shards(reports[:-1])
@@ -156,6 +200,9 @@ if __name__ == '__main__':
         test_receipt_scale_profile_records_build_and_returns_snapshot(Path(directory))
         test_receipt_scale_profile_only_stops_before_parity(Path(directory))
     test_receipt_scale_comparison_visits_all_projects()
+    test_receipt_scale_measures_each_render_cell_and_percentiles()
+    test_receipt_scale_single_tick_rejects_deferred_publication()
+    test_receipt_scale_measures_full_project_renderer()
     test_scale_backfill_stops_after_receipt_projections_complete()
     test_scale_parity_includes_projects_outside_receipt_inventory()
     test_scale_parity_compares_refusal_payloads_and_continues()

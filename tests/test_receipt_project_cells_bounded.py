@@ -209,18 +209,6 @@ def test_grouped_tallies_preserve_incomplete_settlement_gap():
     assert any("retry-marker inspection unavailable" in gap for gap in actual["gaps"])
 
 
-def test_grouped_projection_failure_defers_publication():
-    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
-
-    complete_receipt_fixture_rollup()
-    with TemporaryDirectory() as directory, \
-            patch.object(materializer, "_receipt_aggregate_cache_path", return_value=Path(directory) / "receipt.json"), \
-            patch.object(materializer, "receipt_grouped_project_tallies", side_effect=OSError("projection fixture")):
-        result = materializer.refresh_receipt_render_snapshot(deadline_s=REFRESH_BUDGET_SECONDS)
-        assert result["status"] == "deferred"
-        assert result["reason"] == "project_projection_unavailable"
-        assert "projection fixture" in result["detail"]
-        assert not (Path(directory) / "receipt.json").exists()
 
 
 
@@ -296,7 +284,6 @@ if __name__ == "__main__":
     test_grouped_project_spend_measures_match_scoped_reads()
     test_grouped_tallies_match_scoped_tallies()
     test_grouped_tallies_preserve_incomplete_settlement_gap()
-    test_grouped_projection_failure_defers_publication()
     test_project_inventory_does_not_multiply_snapshot_cells()
     test_raw_sql_oracle_matches_legacy_real_spend()
     test_raw_sql_oracle_matches_legacy_mixed_axes()

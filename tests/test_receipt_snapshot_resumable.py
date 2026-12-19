@@ -47,25 +47,25 @@ def test_receipt_generation_schema_failure_defers():
 
 
 def exercise_receipt_resume_invalidation(change):
-    """Interrupt twice; only invalidation should recompute the completed project cell."""
+    """Interrupt twice; only invalidation should recompute the completed global estimate cell."""
     counter = [RESUME_COUNTER]
-    project_calls = []
+    estimate_calls = []
     with TemporaryDirectory() as directory, ExitStack() as stack:
         path = Path(directory) / "receipt.json"
         stack.enter_context(patch.object(materializer.time, "monotonic", return_value=RESUME_MONOTONIC_START))
         stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
         stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
-        stack.enter_context(patch.object(admission, "receipt_flow_project", side_effect=lambda: project_calls.append(True)))
+        stack.enter_context(patch.object(materializer, "_est_cells", side_effect=lambda: estimate_calls.append(True) or []))
         stack.enter_context(patch.object(spend_search, "resolve__ledger_read_connection", return_value=nullcontext(None)))
         stack.enter_context(patch.object(money_ledger, "read_closed_day_change_counter", side_effect=lambda connection: counter[0]))
-        stack.enter_context(patch.object(materializer, "_est_cells", side_effect=LedgerQueryDeadline(RESUME_BUDGET_SECONDS)))
+        stack.enter_context(patch.object(materializer, "tally", side_effect=LedgerQueryDeadline(RESUME_BUDGET_SECONDS)))
         first = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS,
                                                               maintenance_interval_s=RESUME_MAINTENANCE_INTERVAL_SECONDS)
         assert first["status"] == "deferred" and first["cells_done"] > 0
         assert first["cells_total"] > first["cells_done"]
         partial_path = path.with_name(path.name + ".partial")
         partial = json.loads(partial_path.read_text())
-        assert partial[materializer.RECEIPT_PARTIAL_KEY]["cells"]["project"]["computed_at"]
+        assert partial[materializer.RECEIPT_PARTIAL_KEY]["cells"]["est_cells"]["computed_at"]
         if change == "counter":
             counter[0] += 1
         elif change == "day":
@@ -84,7 +84,7 @@ def exercise_receipt_resume_invalidation(change):
         second = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS,
                                                                maintenance_interval_s=RESUME_MAINTENANCE_INTERVAL_SECONDS)
         assert second["status"] == "deferred"
-        assert len(project_calls) == (1 if change in (None, "progress") else 2)
+        assert len(estimate_calls) == (1 if change in (None, "progress") else 2)
 
 
 def test_receipt_resumes_completed_cells():
@@ -161,7 +161,7 @@ def test_receipt_resume_publishes_same_cells_as_uninterrupted():
         stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
         stack.enter_context(patch.object(materializer.time, "monotonic", return_value=RESUME_MONOTONIC_START))
         stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
-        project_cell = stack.enter_context(patch.object(admission, "receipt_flow_project", return_value=None))
+        stack.enter_context(patch.object(admission, "receipt_flow_project", return_value=None))
         stack.enter_context(patch.object(admission, "receipt_snapshot_projects", return_value=[]))
         stack.enter_context(patch.object(spend_search, "resolve__ledger_read_connection", return_value=nullcontext(None)))
         stack.enter_context(patch.object(money_ledger, "read_closed_day_change_counter", return_value=RESUME_COUNTER))
@@ -210,7 +210,6 @@ def test_receipt_resume_publishes_same_cells_as_uninterrupted():
         cell.side_effect = None
         resumed = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS,
                                                                 maintenance_interval_s=RESUME_MAINTENANCE_INTERVAL_SECONDS)
-        assert project_cell.call_count == 2  # Once per generation, including the uninterrupted render.
         for snapshot in (whole, resumed):
             snapshot.pop("as_of")
         assert resumed == whole
@@ -225,7 +224,7 @@ def test_receipt_checkpoint_batches_completed_cells_on_deferral():
         stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
         stack.enter_context(patch.object(admission, "receipt_flow_project", return_value=None))
         stack.enter_context(patch.object(materializer, "_est_cells", return_value=[]))
-        stack.enter_context(patch.object(admission, "receipt_snapshot_projects", side_effect=LedgerQueryDeadline(RESUME_BUDGET_SECONDS)))
+        stack.enter_context(patch.object(materializer, "tally", side_effect=LedgerQueryDeadline(RESUME_BUDGET_SECONDS)))
         stack.enter_context(patch.object(spend_search, "resolve__ledger_read_connection", return_value=nullcontext(None)))
         stack.enter_context(patch.object(money_ledger, "read_closed_day_change_counter", return_value=RESUME_COUNTER))
         original = materializer.config.update_json
@@ -239,7 +238,7 @@ def test_receipt_checkpoint_batches_completed_cells_on_deferral():
         assert result["status"] == "deferred"
         assert len(writes) == 1
         saved = json.loads(path.with_name(path.name + ".partial").read_text())[materializer.RECEIPT_PARTIAL_KEY]
-        assert {"project", "est_cells"} <= saved["cells"].keys()
+        assert "est_cells" in saved["cells"]
 
 
 if __name__ == "__main__":

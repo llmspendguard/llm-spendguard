@@ -8,29 +8,22 @@ from types import SimpleNamespace
 
 RECEIPT_PARTIAL_MAX_MAINTENANCE_INTERVALS = 3
 RECEIPT_PARTIAL_KEY = "receipt_render_partial"
-RECEIPT_DIAGNOSTIC_BATCH_SIZE = 64
-RECEIPT_SLICE_INITIAL_SIZE = 512
-RECEIPT_SLICE_BUDGET_FRACTION = 0.15
 RECEIPT_CHECKPOINT_RESERVE_FRACTION = 0.5
-RECEIPT_SLICE_GROWTH_LIMIT = 2
-RECEIPT_SLICE_MIN_SIZE = 1
-RECEIPT_SLICE_MIN_MEASURED_SECONDS = 0.000001
 RECEIPT_BASE_CELL_NAMES = (
-    "project", "est_cells", "projects", "org", "tally", "intent_by_day", "intent_family_caps", "basis",
+    "est_cells", "org", "tally", "intent_by_day", "intent_family_caps", "basis",
     "queue.depth", "queue.blocked", "queue.overload", "lane_failures", "residency_context", "codex_sessions",
     "diagnostics.plan_label", "diagnostics.lane_activity", "diagnostics.routed_lane_value", "diagnostics.est_by_source",
     "diagnostics.basis_line", "diagnostics.unpriced_lines", "diagnostics.truncated_lines", "diagnostics.quarantine_lines",
     "diagnostics.tail", "diagnostics.savings", "diagnostics.estimate_caption", "diagnostics.intent_family_lines",
     "diagnostics.reliability_health", "stop_line",
 )
-RECEIPT_PROJECT_CELL_SUFFIXES = ("tally", "savings", "estimate_caption")
 
 from ...store import configuration as config
 from .receipt_tally import (
     _asof_label, _basis_line, _est_by_source, _est_cells, _lane_activity,
     _plan_label, _quarantine_lines, _receipt_aggregate_cache_path,
     _routed_lane_value, _truncated_lines, _unpriced_lines, _windows, tally,
-    receipt_grouped_project_tallies, receipt_grouped_project_estimates, receipt_project_failure_payload,
+    receipt_project_failure_payload,
 )
 
 
@@ -69,8 +62,8 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
     from ...store.spend_search import LedgerQueryDeadline, LedgerReadTimeout
     from ...store.money_ledger import ReceiptRollupNotReady
     from ...manage.admission import (intent_family_budget_lines, intent_family_budget_statuses,
-                                     receipt_flow_project, receipt_snapshot_basis, receipt_snapshot_closed_days_ready,
-                                     receipt_snapshot_intent_days, receipt_snapshot_projects)
+                                     receipt_snapshot_basis, receipt_snapshot_closed_days_ready,
+                                     receipt_snapshot_intent_days)
     from ...manage import token_operations as lane_queue
     from ...analyze.measurement import launchd_receipt_health
     from .receipt_render import _conv_org, _saved_lines, render_line
@@ -116,9 +109,12 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
     if not valid:
         partial = {"generation": current_generation, "created_at": now.isoformat(), "cells": {}}
     cached_cells = partial["cells"]
+    partial.pop("project_tally_slices", None)
+    for label in tuple(cached_cells):
+        if label not in RECEIPT_BASE_CELL_NAMES:
+            del cached_cells[label]
     dirty_partial = False
     failures = []
-    # The project-specific cells are added after the project inventory is known.
     progress["cells_done"] = len(cached_cells)
     progress["cells_total"] = max(len(cached_cells), len(RECEIPT_BASE_CELL_NAMES))
 
@@ -151,14 +147,6 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
                 failures.append(result.reason)
                 cell_failures.append(result.reason)
                 result = {"error": result.reason}
-            if label.startswith("project_diagnostics.") and isinstance(result, dict):
-                failures.extend(result["failures"])
-                cell_failures.extend(result["failures"])
-            if label == "project_tallies" and isinstance(result, dict):
-                project_failures = [value["error"] for value in result.values()
-                                    if isinstance(value, dict) and "error" in value]
-                failures.extend(project_failures)
-                cell_failures.extend(project_failures)
             cached_cells[label] = {"value": result, "computed_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
                                    "failures": cell_failures}
             dirty_partial = True
@@ -168,8 +156,6 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
             raise
         except Exception as error:
             if operation_finished:
-                raise
-            if label == "project_tallies":
                 raise
             result = receipt_project_failure_payload(error)
             reason = result["error"]
@@ -186,15 +172,8 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
     if ready is not True:
         return {"status": "deferred", "reason": "rollup_backfill_incomplete", "cell_seconds": cell_seconds,
                 **progress}
-    project = capture("project", receipt_flow_project)
     cells = capture("est_cells", _est_cells)
-    projects = {cell.get("project") for cell in cells} if isinstance(cells, list) else set()
-    ledger_projects = capture("projects", receipt_snapshot_projects)
-    if isinstance(ledger_projects, list):
-        projects.update(ledger_projects)
-    if isinstance(project, str):
-        projects.add(project)
-    progress["cells_total"] = len(RECEIPT_BASE_CELL_NAMES) + 2
+    progress["cells_total"] = len(RECEIPT_BASE_CELL_NAMES)
     def diagnostics_for_tally(value, label):
         available = isinstance(value, dict) and "error" not in value
         return {"savings": capture(f"{label}.savings", lambda: _saved_lines(value) if available
@@ -209,7 +188,6 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
 
     snapshot = {
         "as_of": _dt.datetime.now(_dt.timezone.utc).isoformat(),
-        "project": project,
         "org": capture("org", _conv_org),
         "tally": capture("tally", tally),
         "est_cells": cells,
@@ -260,121 +238,6 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
         f"Spend tally unavailable: {tally_value['error']}"
         if isinstance(tally_value, dict) and tally_value.get("error")
         else render_line(tally_value, reliability_health=health if isinstance(health, str) else "")))
-    def sliced_project_tallies():
-        nonlocal dirty_partial
-        from ...manage.admission import (read_receipt_project_spend_slice, read_receipt_project_settlement_slice,
-                                        assemble_receipt_project_spend_measures, encode_receipt_settlement_slice,
-                                        decode_receipt_settlement_slice)
-        names = sorted(name for name in projects if name)
-        normalized_names = sorted({name.strip().lower() for name in names})
-        today, week, month = _windows()
-        windows = {"today": today, "week": week, "month": month}
-        state = partial.setdefault("project_tally_slices", {})
-        estimates = capture("project_estimates", lambda: receipt_grouped_project_estimates(names))
-
-        def collect_kind(kind, keys, reader):
-            nonlocal dirty_partial
-            item = state.setdefault(kind, {"cursor": 0, "size": RECEIPT_SLICE_INITIAL_SIZE, "values": {}})
-            while item["cursor"] < len(keys):
-                if time.monotonic() >= scope.deadline_at:
-                    raise LedgerQueryDeadline(scope.deadline_s)
-                start = item["cursor"]
-                end = min(len(keys), start + item["size"])
-                bounds = (keys[start] if start else None, keys[end] if end < len(keys) else None)
-                started = time.monotonic()
-                try:
-                    result = reader(windows, project_bounds=bounds)
-                except (sqlite3.OperationalError, LedgerQueryDeadline, LedgerReadTimeout) as error:
-                    if isinstance(error, sqlite3.OperationalError) and "interrupted" not in str(error).lower():
-                        raise
-                    item["size"] = max(RECEIPT_SLICE_MIN_SIZE, item["size"] // RECEIPT_SLICE_GROWTH_LIMIT)
-                    dirty_partial = True
-                    raise LedgerQueryDeadline(scope.deadline_s) from error
-                elapsed = max(time.monotonic() - started, RECEIPT_SLICE_MIN_MEASURED_SECONDS)
-                if kind == "settlements":
-                    for window, encoded in encode_receipt_settlement_slice(result).items():
-                        accumulated = item["values"].setdefault(window, {"values": {}, "disclosure": encoded["disclosure"]})
-                        accumulated["values"].update(encoded["values"])
-                else:
-                    item["values"].update(result)
-                item["cursor"] = end
-                target = scope.deadline_s * RECEIPT_SLICE_BUDGET_FRACTION
-                item["size"] = max(RECEIPT_SLICE_MIN_SIZE, min(item["size"] * RECEIPT_SLICE_GROWTH_LIMIT,
-                                  int(item["size"] * target / elapsed)))
-                partial["slice_progress_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
-                dirty_partial = True
-            return item["values"]
-
-        rows = collect_kind("spend", normalized_names, read_receipt_project_spend_slice)
-        settlements = decode_receipt_settlement_slice(
-            collect_kind("settlements", names, read_receipt_project_settlement_slice))
-        item = state.setdefault("tallies", {"cursor": 0, "size": RECEIPT_SLICE_INITIAL_SIZE, "values": {}})
-        shared_batch = {}
-        while item["cursor"] < len(names):
-            if time.monotonic() >= scope.deadline_at:
-                raise LedgerQueryDeadline(scope.deadline_s)
-            start = item["cursor"]
-            end = min(len(names), start + item["size"])
-            selected = names[start:end]
-            started = time.monotonic()
-            measures = assemble_receipt_project_spend_measures(selected, windows, rows, settlements)
-            values = receipt_grouped_project_tallies(selected, estimates=estimates, measures=measures,
-                                                      shared_batch=shared_batch)
-            elapsed = max(time.monotonic() - started, RECEIPT_SLICE_MIN_MEASURED_SECONDS)
-            item["values"].update(values)
-            item["cursor"] = end
-            target = scope.deadline_s * RECEIPT_SLICE_BUDGET_FRACTION
-            item["size"] = max(RECEIPT_SLICE_MIN_SIZE, min(item["size"] * RECEIPT_SLICE_GROWTH_LIMIT,
-                              int(item["size"] * target / elapsed)))
-            partial["slice_progress_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
-            dirty_partial = True
-        values = item["values"]
-        del partial["project_tally_slices"]
-        del cached_cells["project_estimates"]
-        return values
-
-    try:
-        snapshot["project_tallies"] = capture("project_tallies", sliced_project_tallies)
-    except (LedgerQueryDeadline, LedgerReadTimeout, ReceiptRollupNotReady):
-        raise
-    except Exception as error:
-        return {"status": "deferred", "reason": "project_projection_unavailable",
-                "detail": ReceiptSectionUnavailable(error).reason, "cell_seconds": cell_seconds, **progress}
-    def project_diagnostics(items):
-        diagnostics = {}
-        diagnostic_failures = []
-        def evaluate(operation):
-            try:
-                value = operation()
-                if isinstance(value, ReceiptSectionUnavailable):
-                    diagnostic_failures.append(value.reason)
-                    return {"error": value.reason}
-                return value
-            except (LedgerQueryDeadline, LedgerReadTimeout, ReceiptRollupNotReady):
-                raise
-            except Exception as error:
-                result = receipt_project_failure_payload(error)
-                diagnostic_failures.append(result["error"])
-                return result
-        for name, value in items:
-            available = isinstance(value, dict) and "error" not in value
-            diagnostics[name] = {
-                "savings": evaluate(lambda value=value, available=available: _saved_lines(value) if available else {"error": "tally unavailable"}),
-                "estimate_caption": evaluate(lambda value=value, available=available: _asof_label(value.get("est_value") or {}) if available
-                                             else {"error": "tally unavailable"})}
-        return {"values": diagnostics, "failures": diagnostic_failures}
-    project_items = sorted(snapshot["project_tallies"].items())
-    batch_size = RECEIPT_DIAGNOSTIC_BATCH_SIZE
-    batch_count = (len(project_items) + batch_size - 1) // batch_size
-    progress["cells_total"] += batch_count - 1
-    project_values = {}
-    for batch_index in range(batch_count):
-        items = project_items[batch_index * batch_size:(batch_index + 1) * batch_size]
-        diagnostic_cell = capture(f"project_diagnostics.{batch_index}", lambda items=items: project_diagnostics(items))
-        project_values.update(diagnostic_cell.get("values", diagnostic_cell))
-    snapshot["project_diagnostics"] = project_values
-    cell_seconds["project_diagnostics"] = sum(
-        duration for label, duration in cell_seconds.items() if label.startswith("project_diagnostics."))
     snapshot["cell_seconds"] = cell_seconds
     snapshot["failures"] = failures + recorded_tail_failures
     snapshot["as_of"] = min(cell["computed_at"] for cell in cached_cells.values())

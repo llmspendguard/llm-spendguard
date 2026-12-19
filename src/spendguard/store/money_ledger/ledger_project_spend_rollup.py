@@ -27,6 +27,8 @@ def _initialize_project_spend_rollup(connection, money):
                        f"({dimensions},{measures},{tokens},event_count INTEGER)")
     connection.execute(f"CREATE INDEX IF NOT EXISTS {PROJECT_SPEND_ROLLUP_TABLE}_day_project "
                        f"ON {PROJECT_SPEND_ROLLUP_TABLE}(day,project_primary)")
+    connection.execute(f"CREATE INDEX IF NOT EXISTS {PROJECT_SPEND_ROLLUP_TABLE}_project_day "
+                       f"ON {PROJECT_SPEND_ROLLUP_TABLE}(project_primary,day)")
     initialize_daily_projection_state(connection, PROJECT_SPEND_DIRTY_TABLE, PROJECT_SPEND_STATE_TABLE,
                                       "project_spend_rollup_event")
     if missing:

@@ -42,6 +42,8 @@ def _initialize_receipt_settlement_rollup(connection, money):
     connection.execute(f"CREATE TABLE IF NOT EXISTS {RECEIPT_SETTLEMENT_TABLE} (day TEXT, project TEXT, n INTEGER, floor)")
     connection.execute(f"CREATE INDEX IF NOT EXISTS {RECEIPT_SETTLEMENT_TABLE}_day_project "
                        f"ON {RECEIPT_SETTLEMENT_TABLE}(day,project)")
+    connection.execute(f"CREATE INDEX IF NOT EXISTS {RECEIPT_SETTLEMENT_TABLE}_project_day "
+                       f"ON {RECEIPT_SETTLEMENT_TABLE}(project,day)")
     connection.execute(f"CREATE TABLE IF NOT EXISTS {RECEIPT_SETTLEMENT_SCHEMA_TABLE} (singleton INTEGER PRIMARY KEY, floor_column TEXT)")
     initialize_daily_projection_state(connection, RECEIPT_SETTLEMENT_DIRTY_TABLE, RECEIPT_SETTLEMENT_STATE_TABLE,
                                       "receipt_settlement_event", RECEIPT_SETTLEMENT_SOURCE_TABLE,
@@ -126,7 +128,7 @@ def read_receipt_settlement_rollup(connection, since, project, boundary):
 
 
 
-def read_receipt_settlement_rollup_by_project(connection, since, boundary, *, project_bounds=None):
+def read_receipt_settlement_rollup_by_project(connection, since, boundary, *, project_bounds=None, selected_project=None):
     """Read all project settlement gaps with one grouped query per time segment."""
     columns = _settlement_source_columns(connection)
     floor = _settlement_floor_column(columns)
@@ -134,8 +136,16 @@ def read_receipt_settlement_rollup_by_project(connection, since, boundary, *, pr
         return attach_direct_call_time_disclosure({}, connection, "since", ">=",
             normalize_ledger_time_bound(since, "since"), bind_ledger_time_bound, available_columns=columns)
     _require_receipt_settlement_readable(connection, since, boundary)
+    if selected_project is not None and not connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+        (RECEIPT_SETTLEMENT_TABLE + "_project_day",),
+    ).fetchone():
+        raise ReceiptRollupNotReady(f"project settlement index pending at boundary {boundary}")
     project_predicate = ""
     project_parameters = ()
+    if selected_project is not None:
+        project_predicate = " AND project=?"
+        project_parameters = (selected_project,)
     if project_bounds is not None:
         lower, upper = project_bounds
         if lower is not None:
