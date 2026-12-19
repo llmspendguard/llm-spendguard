@@ -206,6 +206,11 @@ system threat model: [THREAT-MODEL.md](https://github.com/llmspendguard/llm-spen
 - **Schedule:** `spendguard schedule [--daily]` wires the OS-native scheduler (macOS launchd / Linux crontab /
   Windows schtasks) to run `saas sync --if-due` — snapshot GPU every run, push the roll-up when due. Idempotent +
   removable, zero deps; credentials resolve from home-based config so it works in a minimal cron environment.
+- **Launchd health:** report failed, unknown, and observed-but-unverified jobs separately with their reasons.
+  A loaded KeepAlive job with a live PID is running unless its last exit reports failure. A zero exit without an
+  independent success marker is observed, not a verified fresh run; a shared marker is not independent evidence.
+  A launch count alone does not prove repeated failures. This follows the owner's 2026-12-15 13:02 direction to ship
+  working behavior and 15:06 direction to meet time bounds.
 - **Control:** `GATE_DISABLE=1` / `spendguard off` (kill switch); `GATE_CAP` and per-class caps via env/config.
 
 ## 12. Extensibility

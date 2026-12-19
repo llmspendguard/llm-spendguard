@@ -3,8 +3,12 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-snapshot-owner-")
 
 import sqlite3
+import tempfile
+import time
+from unittest.mock import patch
 from pathlib import Path
 from spendguard.manage.admission import budget
+from spendguard.platform import full_snapshot_retention
 
 
 def test_scheduled_snapshot_retention_verified_successor():
@@ -50,7 +54,48 @@ def test_snapshot_creation_never_prunes_unverified_successor():
     assert older.exists(), "creation deleted the prior snapshot without verifying its successor"
 
 
+def test_snapshot_verification_interrupt_defers_and_preserves_copies():
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        older = directory / "spend-20260101T000000Z-old.db"
+        newer = directory / "spend-20260102T000000Z-new.db"
+        for snapshot in (older, newer):
+            with sqlite3.connect(snapshot) as connection:
+                connection.execute("CREATE TABLE spend_events (id INTEGER)")
+        original_connect = sqlite3.connect
+        clock = [0.0]
+
+        class InterruptVerification:
+            def __init__(self, *args, **kwargs):
+                self.connection = original_connect(*args, **kwargs)
+
+            def __enter__(self):
+                def expire_verification():
+                    clock[0] = full_snapshot_retention.FULL_SNAPSHOT_VERIFY_SECONDS + 1
+                    return 1
+                self.connection.set_progress_handler(expire_verification, 1)
+                return self
+
+            def __exit__(self, *args):
+                self.connection.close()
+
+            def set_progress_handler(self, _handler, _operations):
+                pass
+
+            def execute(self, statement):
+                return self.connection.execute(statement)
+
+        with patch.object(sqlite3, "connect", side_effect=InterruptVerification), \
+                patch.object(time, "monotonic", side_effect=lambda: clock[0]):
+            outcome = budget.retain_verified_full_snapshots(directory)
+        assert outcome["status"] == "deferred"
+        assert older.exists() and newer.exists()
+        assert budget.retain_verified_full_snapshots(directory)["removed"] == 1
+        assert not older.exists() and newer.exists()
+
+
 if __name__ == "__main__":
     test_scheduled_snapshot_retention_verified_successor()
     test_snapshot_creation_never_prunes_unverified_successor()
+    test_snapshot_verification_interrupt_defers_and_preserves_copies()
     print("OK scheduled snapshot retention")

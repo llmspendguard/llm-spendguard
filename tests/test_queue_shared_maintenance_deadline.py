@@ -4,11 +4,16 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix=__name__)
 
 import tempfile
+import sqlite3
+import time
+import contextlib
+import io
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from spendguard.manage.token_operations import lane_queue
+from spendguard.interface.cli import manage_lane_queue_cli
 
 SHARED_TICK_SECONDS = 1.0
 BOUNDED_UNIT_SECONDS = 0.25
@@ -32,14 +37,15 @@ def test_queue_defers_all_steps_after_the_first_unit_spends_deadline():
             patch.object(lane_queue, "maintain_retired_ledger_storage", return_value={}) as ledger_work, \
             patch("spendguard.platform.run_scheduled_home_reclaim", return_value={}) as reclaim, \
             patch.object(lane_queue, "run_archive_index_maintenance_batches", return_value={}), \
-            patch("spendguard.manage.admission.retain_verified_full_snapshots", return_value={}), \
+            patch("spendguard.manage.admission.retain_verified_full_snapshots", return_value={}) as retention, \
             patch("spendguard.analyze.spend_reporting.refresh_receipt_render_snapshot", return_value={}):
         assert not lane_queue.run_queue_background_maintenance(deadline_at=deadline)
         latest = lane_queue.read_background_maintenance_status()["latest"]
     assert executed == ["ledger_space"]
     ledger_work.assert_not_called()
     reclaim.assert_not_called()
-    for name in ("ledger", "receipt_render_snapshot", "home_reclaim", "full_snapshot_retention",
+    retention.assert_called_once_with(budget_seconds=lane_queue.QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT)
+    for name in ("ledger", "receipt_render_snapshot", "home_reclaim",
                  "delegate_archive_index_backfill", "true_down_restore_index_backfill",
                  "gate_audit_index_backfill", "legacy_submission_archive_index", "queue_archive_index_backfill"):
         assert latest[name]["result"]["status"] == "deferred", (name, latest.get(name))
@@ -77,6 +83,88 @@ def test_scheduled_reclaim_receives_shared_tick_deadline():
     reclaim.assert_called_once_with(deadline_at=tick_deadline)
 
 
+def test_snapshot_verification_has_its_own_configured_budget_after_tick_expires():
+    tick_deadline = SHARED_TICK_SECONDS
+    snapshot_budget = SHARED_TICK_SECONDS * 3
+
+    def configured_budget(name, default):
+        return snapshot_budget if name == "full_snapshot_verification_budget_seconds" else default
+
+    def run_snapshot_step(name, operation):
+        if name == "full_snapshot_retention":
+            return operation()
+        return {}
+
+    with patch.object(lane_queue, "time", SimpleNamespace(monotonic=lambda: tick_deadline)), \
+            patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+            patch.object(lane_queue, "_release_drain_lock"), \
+            patch.object(lane_queue, "_qcfg", side_effect=configured_budget), \
+            patch.object(lane_queue, "read_background_maintenance_status", return_value={"latest": {}}), \
+            patch.object(lane_queue, "record_background_maintenance_outcome"), \
+            patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_snapshot_step), \
+            patch("spendguard.manage.admission.retain_verified_full_snapshots",
+                  return_value={"status": "deferred", "reason": "verification budget exhausted", "removed": 0}) as retention:
+        assert not lane_queue.run_queue_background_maintenance(deadline_at=tick_deadline)
+    retention.assert_called_once_with(budget_seconds=snapshot_budget)
+
+
+def test_interrupted_snapshot_is_recorded_as_deferral_and_cli_succeeds():
+    with tempfile.TemporaryDirectory() as temporary:
+        home = Path(temporary)
+        directory = home / "snapshots"
+        directory.mkdir()
+        snapshots = [directory / f"spend-2026010{day}T000000Z-fixture.db" for day in (1, 2)]
+        for snapshot in snapshots:
+            with sqlite3.connect(snapshot) as connection:
+                connection.execute("CREATE TABLE spend_events (id INTEGER)")
+        original_connect = sqlite3.connect
+        clock = [0.0]
+
+        class InterruptedSnapshotConnection:
+            def __init__(self, *args, **kwargs):
+                self.connection = original_connect(*args, **kwargs)
+
+            def __enter__(self):
+                def expire_snapshot_budget():
+                    clock[0] = SHARED_TICK_SECONDS * 2
+                    return 1
+                self.connection.set_progress_handler(expire_snapshot_budget, 1)
+                return self
+
+            def __exit__(self, *args):
+                self.connection.close()
+
+            def set_progress_handler(self, _handler, _operations):
+                pass
+
+            def execute(self, statement):
+                return self.connection.execute(statement)
+
+        def fixture_queue_config(name, default):
+            return {"full_snapshot_verification_budget_seconds": SHARED_TICK_SECONDS,
+                    "maintenance_tick_budget_seconds": 0.0}.get(name, default)
+
+        with patch.object(lane_queue, "time", SimpleNamespace(monotonic=lambda: SHARED_TICK_SECONDS)), \
+                patch.object(time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(sqlite3, "connect", side_effect=InterruptedSnapshotConnection), \
+                patch("spendguard.store.configuration.home_dir", return_value=home), \
+                patch.object(lane_queue, "_qcfg", side_effect=fixture_queue_config), \
+                patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+                patch.object(lane_queue, "_release_drain_lock"), \
+                patch.object(lane_queue, "queue_management_plan", return_value={"ready_pending": 0}), \
+                patch.object(lane_queue, "_overloaded", return_value=False), \
+                patch.object(lane_queue, "reclaim_expired_leases", return_value={}), \
+                patch.object(lane_queue, "purge", return_value={}), \
+                patch.object(lane_queue, "queue_depth", return_value={}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = manage_lane_queue_cli(["--execute", "--no-process", "--json"])
+            latest = lane_queue.read_background_maintenance_status()["latest"]
+        assert result == 0
+        assert clock[0] == SHARED_TICK_SECONDS * 2, "SQLite verification did not run and hit its budget"
+        assert latest["full_snapshot_retention"]["result"]["status"] == "deferred"
+        assert all(snapshot.exists() for snapshot in snapshots)
+
+
 def test_ledger_maintenance_stops_between_batches_at_shared_deadline():
     clock = SimpleNamespace(now=0.0)
     connection = MagicMock(in_transaction=False)
@@ -106,7 +194,9 @@ def test_ledger_maintenance_stops_between_batches_at_shared_deadline():
 
 
 if __name__ == "__main__":
+    test_interrupted_snapshot_is_recorded_as_deferral_and_cli_succeeds()
     test_queue_defers_all_steps_after_the_first_unit_spends_deadline()
     test_archive_batches_receive_the_shared_tick_deadline()
     test_scheduled_reclaim_receives_shared_tick_deadline()
+    test_snapshot_verification_has_its_own_configured_budget_after_tick_expires()
     test_ledger_maintenance_stops_between_batches_at_shared_deadline()

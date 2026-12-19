@@ -1515,6 +1515,7 @@ LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER = 2
 LAUNCHD_HEALTH_DIRECTORY_PARTS = ("Library", "LaunchAgents")
 LAUNCHD_HEALTH_PLIST_SUFFIX = ".plist"
 LAUNCHD_HEALTH_EXIT_FIELD = "last exit code"
+LAUNCHD_HEALTH_PID_FIELD = "pid"
 LAUNCHD_HEALTH_EX_CONFIG = 78
 LAUNCHD_HEALTH_SECONDS_PER_HOUR = 60 * 60
 LAUNCHD_HEALTH_SECONDS_PER_DAY = 24 * LAUNCHD_HEALTH_SECONDS_PER_HOUR
@@ -1545,22 +1546,29 @@ def launchd_health_interval(plist):
     return None
 
 
-def launchd_health_last_exit(label, uid, timeout):
-    """Ask launchd for a job's last exit, retaining failures as explicit gaps."""
+def launchd_health_exit_and_pid(label, uid, timeout):
+    """Read last exit and live PID from the same launchd observation."""
     try:
         result = host_scheduler.read_launchd_job_print(uid, label, timeout)
     except (OSError, subprocess.TimeoutExpired, host_scheduler.HostSchedulerExecutionRefused) as error:
-        return None, f"launchctl unavailable: {error}"
+        return None, f"launchctl unavailable: {error}", None
     if result.returncode:
-        return None, f"launchctl print failed: {result.stderr.strip() or result.returncode}"
+        return None, f"launchctl print failed: {result.stderr.strip() or result.returncode}", None
+    exit_code, error, pid = None, "last exit code absent from launchctl output", None
     for line in result.stdout.splitlines():
         key, separator, value = line.strip().partition(" = ")
         if separator and key == LAUNCHD_HEALTH_EXIT_FIELD:
             try:
-                return int(value), None
+                exit_code, error = int(value), None
             except ValueError:
-                return None, f"unrecognized last exit code: {value}"
-    return None, "last exit code absent from launchctl output"
+                error = f"unrecognized last exit code: {value}"
+        if separator and key == LAUNCHD_HEALTH_PID_FIELD:
+            try:
+                parsed_pid = int(value)
+                pid = parsed_pid if parsed_pid > 0 else None
+            except ValueError:
+                pass
+    return exit_code, error, pid
 
 
 def launchd_health_freshness_evidence(label, plist):
@@ -1611,9 +1619,12 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
     if not pathlib.Path(args[0]).exists():
         return {**result, "status": "RED", "detail": f"executable missing: {args[0]}",
                 "remediation": "repair the executable path and reinstall the launch agent"}
-    exit_code, error = launchd_health_last_exit(label, uid, timeout)
+    exit_code, error, pid = launchd_health_exit_and_pid(label, uid, timeout)
     result["last_exit_code"] = exit_code
     if error:
+        if error == "last exit code absent from launchctl output" and plist.get("KeepAlive"):
+            if pid is not None:
+                return {**result, "status": "OK", "detail": f"running (pid {pid}); no prior exit recorded"}
         return {**result, "detail": error}
     skip = launchd_health_recorded_skip(label, plist)
     if skip:
@@ -1635,10 +1646,12 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
             detail += f"; run {declaration['CheckCommand']}"
         return {**result, "status": "RED", "detail": detail,
                 "remediation": "inspect the job output and repair its configuration before restarting it"}
+    if plist.get("KeepAlive") and pid is not None:
+        return {**result, "status": "OK", "detail": f"running (pid {pid}); last exit 0"}
     success, gap = launchd_health_freshness_evidence(label, plist)
     result["last_success"] = success
     if gap or interval is None:
-        return {**result, "detail": gap or "job has no supported periodic schedule"}
+        return {**result, "status": "OBSERVED", "detail": f"last exit 0; {gap or 'job has no supported periodic schedule'}"}
     if now - success > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:
         return {**result, "status": "RED", "detail": "last successful run is stale",
                 "remediation": "inspect the job output and restart the launch agent"}
@@ -1700,8 +1713,8 @@ def launchd_host_health(agents_dir=None, uid=None, now=None, timeout=LAUNCHD_HEA
         if label not in present:
             jobs.append({"label": label, "status": "RED", "installed": False,
                          "detail": f"not installed — run `{declaration['InstallCommand']}`"})
-    status = "RED" if any(job["status"] == "RED" for job in jobs) else (
-        "UNKNOWN" if any(job["status"] == "UNKNOWN" for job in jobs) else "OK")
+    status = next((state for state in ("RED", "UNKNOWN", "OBSERVED")
+                   if any(job["status"] == state for job in jobs)), "OK")
     return {"status": status, "jobs": jobs}
 
 
@@ -1709,8 +1722,13 @@ def launchd_receipt_health():
     """Render the job inventory as a compact receipt status."""
     try:
         result = launchd_host_health()
-        affected = [job["label"] for job in result["jobs"] if job["status"] != "OK"]
-        suffix = f" — {', '.join(affected)}" if affected else ""
+        groups = []
+        for status in ("RED", "UNKNOWN", "OBSERVED"):
+            affected = [f"{job['label']} ({job.get('detail', 'no detail')})" for job in result["jobs"]
+                        if job["status"] == status]
+            if affected:
+                groups.append(f"{status}: {', '.join(affected)}")
+        suffix = f" — {'; '.join(groups)}" if groups else ""
         return f"launchd {result['status']}{suffix}"
     except Exception as error:
         return f"launchd UNKNOWN — check failed ({type(error).__name__})"

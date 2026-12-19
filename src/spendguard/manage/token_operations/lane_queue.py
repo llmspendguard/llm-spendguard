@@ -50,6 +50,7 @@ MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
 MAINTENANCE_MIGRATION_BUDGET_SECONDS = 20.0
 RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT = 300.0
 QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT = 20.0
+QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT = 60.0
 RECEIPT_MAINTENANCE_SHARE = 0.25
 MAINTENANCE_LOCK_RETRY_SECONDS = 0.05
 QUEUE_ARCHIVE_INDEX_PREFIX = "queue_archive_index_"
@@ -2554,7 +2555,6 @@ def run_queue_background_maintenance(*, deadline_at=None):
                                     deadline_s=max(0.0, deadline_at - time.monotonic()) * RECEIPT_MAINTENANCE_SHARE,
                                     maintenance_interval_s=interval)),
                                 ("home_reclaim", lambda: run_scheduled_home_reclaim(deadline_at=deadline_at)),
-                                ("full_snapshot_retention", lambda: retain_verified_full_snapshots(deadline_at=deadline_at)),
                                 ("delegate_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
                                     lambda: maintain_delegate_archive_index_batch(durable_execution_store_root()),
                                     status_name="delegate_archive_index_backfill", deadline_at=deadline_at)),
@@ -2566,7 +2566,10 @@ def run_queue_background_maintenance(*, deadline_at=None):
                                     lambda deadline: maintain_legacy_submission_archive(config.HOME, deadline=deadline),
                                     status_name="legacy_submission_archive_index", pass_deadline=True, deadline_at=deadline_at)),
                                 ("queue_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
-                                    maintain_queue_archive_index_batch, status_name="queue_archive_index_backfill", deadline_at=deadline_at))):
+                                    maintain_queue_archive_index_batch, status_name="queue_archive_index_backfill", deadline_at=deadline_at)),
+                                ("full_snapshot_retention", lambda: retain_verified_full_snapshots(
+                                    budget_seconds=float(_qcfg("full_snapshot_verification_budget_seconds",
+                                                               QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT))))):
             if name == "receipt_render_snapshot" and not receipt_due:
                 continue
             try:
@@ -2577,7 +2580,9 @@ def run_queue_background_maintenance(*, deadline_at=None):
                         "status": "deferred", "reason": "rollup_backfill_incomplete",
                         "frontier": backfill_result.get("frontier"), "cell_seconds": {}}, 0.0)
                     continue
-                if time.monotonic() >= deadline_at:
+                if name == "full_snapshot_retention":
+                    run_recorded_background_maintenance(name, operation)
+                elif time.monotonic() >= deadline_at:
                     deferred = {"status": "deferred", "reason": "tick deadline"}
                     if name == "receipt_render_snapshot":
                         deferred["cell_seconds"] = {}

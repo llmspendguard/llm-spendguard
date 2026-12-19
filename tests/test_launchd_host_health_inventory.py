@@ -142,7 +142,7 @@ def exercise_launchd_host_health_inventory():
                     launchd_host_health(agents_dir=agents, uid=FIXTURE_UID, now=now,
                                         timeout=FIXTURE_SPAWN_TIMEOUT_SECONDS)["jobs"]}
             assert {label, extra_label, schedule.LABEL} <= jobs.keys(), jobs
-            assert jobs[extra_label]["status"] == "UNKNOWN", jobs[extra_label]
+            assert jobs[extra_label]["status"] == "OBSERVED", jobs[extra_label]
             assert jobs[extra_label]["interval_seconds"] == 24 * 60 * 60, jobs[extra_label]
             assert jobs[schedule.LABEL].get("skip") == "not due", jobs[schedule.LABEL]
 
@@ -162,7 +162,7 @@ def _exercise_tripwire_launchd_exit_meanings(root):
         (root / (document['Label'] + '.plist')).write_bytes(plistlib.dumps(document))
         outcomes = []
         for code in (1, 2, 3):
-            with mock.patch.object(fleet, 'launchd_health_last_exit', return_value=(code, None)):
+            with mock.patch.object(fleet, 'launchd_health_exit_and_pid', return_value=(code, None, None)):
                 report = launchd_host_health(agents_dir=root, uid=FIXTURE_UID)
             outcomes.append(next(job for job in report['jobs'] if job['label'] == declaration['Label']))
         assert outcomes[0]['status'] == 'RED' and 'protected-lane leak found' in outcomes[0]['detail'], outcomes
@@ -201,7 +201,7 @@ def test_launchd_generic_failure_reports_declared_log_and_check_command():
     check_command = "fixture-check-command"
     declaration = {"LogPath": str(log_path), "CheckCommand": check_command}
     plist = {"ProgramArguments": [sys.executable], "StartInterval": FIXTURE_INTERVAL_SECONDS}
-    with mock.patch.object(fleet, "launchd_health_last_exit", return_value=(1, None)):
+    with mock.patch.object(fleet, "launchd_health_exit_and_pid", return_value=(1, None, None)):
         result = fleet.launchd_health_inspect_job(
             fleet.ORPHAN_REAP_LAUNCHD_LABEL, plist, FIXTURE_UID, time.time(),
             FIXTURE_SPAWN_TIMEOUT_SECONDS, declaration)
@@ -215,6 +215,37 @@ def test_launchd_receipt_inventory_works_without_checkout_scripts():
     assert "check failed (FileNotFoundError)" not in result
 
 
+def test_launchd_receipt_separates_statuses_and_reasons():
+    jobs = [{"label": "failed", "status": "RED", "detail": "exit 1"},
+            {"label": "uncertain", "status": "UNKNOWN", "detail": "not loaded"}]
+    with mock.patch.object(fleet, "launchd_host_health", return_value={"status": "RED", "jobs": jobs}):
+        receipt = fleet.launchd_receipt_health()
+    assert "RED: failed (exit 1)" in receipt, receipt
+    assert "UNKNOWN: uncertain (not loaded)" in receipt, receipt
+
+
+def test_launchd_live_keepalive_and_prior_failure():
+    plist = {"ProgramArguments": [sys.executable], "KeepAlive": True}
+    for output, expected in (("pid = 123\nruns = 1\n", "OK"),
+                             ("pid = 123\nruns = 2\nlast exit code = 0\n", "OK"),
+                             ("pid = 123\nruns = 4\nlast exit code = 1\n", "RED")):
+        completed = subprocess.CompletedProcess([], 0, output, "")
+        with mock.patch.object(host_scheduler_boundary, "read_launchd_job_print", return_value=completed):
+            result = fleet.launchd_health_inspect_job("fixture", plist, FIXTURE_UID, time.time(),
+                                                       FIXTURE_SPAWN_TIMEOUT_SECONDS)
+        assert result["status"] == expected, result
+    assert "last exit 1" in result["detail"], result
+
+
+def test_launchd_zero_exit_without_independent_marker_is_observed():
+    plist = {"ProgramArguments": [sys.executable], "StartInterval": FIXTURE_INTERVAL_SECONDS}
+    for label in (schedule.LABEL, fleet.LEAK_CACHE_REFRESH_LAUNCHD_LABEL):
+        with mock.patch.object(fleet, "launchd_health_exit_and_pid", return_value=(0, None, None)):
+            result = fleet.launchd_health_inspect_job(label, plist, FIXTURE_UID, time.time(),
+                                                       FIXTURE_SPAWN_TIMEOUT_SECONDS)
+        assert result["status"] == "OBSERVED" and "last exit 0" in result["detail"], result
+
+
 if __name__ == "__main__":
     exercise_launchd_health_read_boundary()
     exercise_launchd_host_health_inventory()
@@ -222,4 +253,7 @@ if __name__ == "__main__":
     test_missing_declared_refresh_is_red()
     test_launchd_generic_failure_reports_declared_log_and_check_command()
     test_launchd_receipt_inventory_works_without_checkout_scripts()
+    test_launchd_receipt_separates_statuses_and_reasons()
+    test_launchd_live_keepalive_and_prior_failure()
+    test_launchd_zero_exit_without_independent_marker_is_observed()
     print("launchd host health inventory: PASS")
