@@ -24,7 +24,8 @@ def _route_health_reds_impl(reliability, platform_accessors, since_hours=48, *, 
     import datetime
     from spendguard.manage import admission as budget
 
-    cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=since_hours)).isoformat(timespec="seconds")
+    cutoff = ((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=since_hours)).isoformat(timespec="seconds")
+              if since_hours is not None else "")
     try:
         rows = _read_health_red_rows(cutoff, read_only, budget, reliability)
         out = []
@@ -35,7 +36,7 @@ def _route_health_reds_impl(reliability, platform_accessors, since_hours=48, *, 
                 superseded[bucket].append(resource)
             else:
                 out.append({"resource": resource, "kind": kind, "reason": reason, "fix": fix,
-                            "command": command, "failure_kind": failure_kind})
+                            "command": command, "failure_kind": failure_kind, "ts": row_ts})
         if not read_only:
             reliability._prune_superseded_lane_health(superseded["recovered"], superseded["stale"],
                                                        superseded["stale_lanes"])
@@ -65,3 +66,21 @@ def _read_health_red_rows(cutoff, read_only, budget, reliability):
     with ledger_op(budget.BUDGET_AUXILIARY_POOL_KEY,
                           budget.resolve__ensure_budget_auxiliary_read_schema) as db, budget.resolve__lock():
         return db.execute(query, (cutoff,)).fetchall()
+
+
+def _read_stale_healthy_snapshot(stale_hours):
+    """Read stale successes from the one-row-per-resource health snapshot."""
+    import datetime
+    from contextlib import closing
+    from pathlib import Path
+    from spendguard.store.configuration import db_path, open_ledger_connection
+
+    path = Path(db_path()).resolve()
+    if not path.exists():
+        return []
+    cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=stale_hours)).isoformat(timespec="seconds")
+    with closing(open_ledger_connection(path.as_uri() + "?mode=ro", uri=True, tune=False)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health'").fetchone():
+            return []
+        rows = db.execute("SELECT resource,kind,ts FROM lane_health WHERE reachable=1 AND ts<?", (cutoff,)).fetchall()
+    return [{"resource": resource, "kind": kind, "ts": ts, "healthy_snapshot": True} for resource, kind, ts in rows]

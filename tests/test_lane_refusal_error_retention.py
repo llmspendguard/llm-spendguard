@@ -1,0 +1,82 @@
+"""Lane refusal errors retain their full evidence when the inline limit is exceeded."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-refusal-error-")
+
+import gzip
+import hashlib
+from pathlib import Path
+from unittest.mock import patch
+
+from spendguard.generate.execution import vendor_call
+
+
+def test_lane_executor_error_is_recorded_on_refusal_and_fallback():
+    from test_lane_failure_decision_grid import LANE_GRID_FAILURE, observe_lane_failure_cell
+    from spendguard.generate.execution import adapters
+
+    for options in ({"refuse_billed": True}, {"allow_metered": True}):
+        outcome = observe_lane_failure_cell(**options)
+        assert LANE_GRID_FAILURE["error"] in outcome["recorded_reason"], outcome
+    with patch.object(adapters._sub_guard, "on", True, create=True):
+        outcome = observe_lane_failure_cell(refuse_billed=True)
+    assert LANE_GRID_FAILURE["error"] in outcome["recorded_reason"], outcome
+
+
+def test_lane_refusal_error_detail_retains_oversized_payload():
+    error = "multibyte λ and a detailed executor failure"
+    payload = error.encode("utf-8")
+    with patch.object(vendor_call.config, "_cfg_get", return_value=12):
+        detail = vendor_call._lane_refusal_error_detail(error)
+    digest = hashlib.sha256(payload).hexdigest()
+    copy = Path(vendor_call.config.HOME) / "lane-refusal-oversized" / (digest + ".txt.gz")
+    assert digest in detail and str(copy) in detail
+    with gzip.open(copy, "rb") as saved:
+        assert saved.read() == payload
+    assert error not in detail
+
+
+def test_lane_refusal_error_detail_keeps_small_error_inline():
+    error = "executor failed"
+    with patch.object(vendor_call.config, "_cfg_get", return_value=1024):
+        assert vendor_call._lane_refusal_error_detail(error) == error
+
+
+def test_lane_transition_records_oversized_error_copy():
+    from spendguard.analyze.measurement import guard
+    from test_lane_failure_decision_grid import LANE_GRID_LANE
+
+    error = "executor detail λ " * 200
+    payload = error.encode("utf-8")
+    decisions = []
+    with (patch.object(vendor_call.config, "_cfg_get", return_value=12),
+          patch.object(guard, "record_decision", side_effect=lambda **row: decisions.append(row))):
+        vendor_call._record_lane_metering_transition(LANE_GRID_LANE, "miss:lane_error", allow_metered=True,
+                                                    lane_error=error)
+    digest = hashlib.sha256(payload).hexdigest()
+    copy = Path(vendor_call.config.HOME) / "lane-refusal-oversized" / (digest + ".txt.gz")
+    assert digest in decisions[0]["why"] and str(copy) in decisions[0]["why"]
+    with gzip.open(copy, "rb") as saved:
+        assert saved.read() == payload
+
+
+def test_lane_routing_and_admission_refusals_describe_their_remedies():
+    from test_lane_failure_decision_grid import LANE_GRID_LANE
+
+    decisions = []
+    with patch("spendguard.analyze.measurement.record_decision", side_effect=lambda **row: decisions.append(row)):
+        for reason in ("generation knobs require metered dispatch", "lane admission shed"):
+            vendor_call._record_lane_metering_transition(LANE_GRID_LANE, reason, allow_metered=True)
+    assert "routing decision" in decisions[0]["why"] and "generation" in decisions[0]["why"]
+    assert "admission" in decisions[1]["why"] and "retry" in decisions[1]["why"]
+    assert all("reliability" not in row["why"] for row in decisions)
+
+
+if __name__ == "__main__":
+    test_lane_executor_error_is_recorded_on_refusal_and_fallback()
+    test_lane_refusal_error_detail_retains_oversized_payload()
+    test_lane_refusal_error_detail_keeps_small_error_inline()
+    test_lane_transition_records_oversized_error_copy()
+    test_lane_routing_and_admission_refusals_describe_their_remedies()
+    print("PASS: lane refusal error evidence")

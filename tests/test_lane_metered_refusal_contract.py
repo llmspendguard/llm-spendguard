@@ -66,3 +66,22 @@ def test_public_pinned_unserved_requires_opt_in():
 if __name__ == "__main__":
     test_public_pinned_unserved_requires_opt_in()
     print("PASS: pinned unserved public call refuses without explicit opt-in")
+
+
+def test_lane_refusal_remedies_follow_the_cause():
+    from unittest.mock import patch
+    from spendguard.generate.execution import vendor_call
+
+    events = []
+    with patch("spendguard.analyze.measurement.record_decision", side_effect=lambda **event: events.append(event)):
+        for reason in ("miss:auth", "miss:lane_error", "strict schema requires metered dispatch", "cooling"):
+            vendor_call._record_lane_metering_transition("codex", reason, "example", True)
+    auth, error, schema, cooling = (event["why"] for event in events)
+    assert "codex login" in auth
+    assert "codex login" not in error and "reliability" in error
+    assert "codex login" not in schema and "routing" in schema
+    assert "codex login" not in cooling and "cool" in cooling
+
+
+if __name__ == "__main__":
+    test_lane_refusal_remedies_follow_the_cause()

@@ -432,7 +432,8 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
 
 
 def test_lane_failure_five_observed_cells(selected=None):
-    expected_reason = f"lane: {LANE_GRID_LANE}; miss:lane_error; fix: advisor.lane_models"
+    expected_reason = (f"lane: {LANE_GRID_LANE}; miss:lane_error; error: {LANE_GRID_FAILURE['error']}; "
+                       "fix: run: spendguard reliability --run --remediate")
     raw = LANE_GRID_MODEL.split(":", 1)[1]
     refusal = {"type": "LaneUnavailableRefusal", "reason": "miss:lane_error",
                "recorded_reason": expected_reason, "models": [raw], "dispatches": 17,

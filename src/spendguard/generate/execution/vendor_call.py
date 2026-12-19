@@ -1298,18 +1298,59 @@ def _refuse_shed_vendor_fallback(shed_metered, vendor, model):
 LANE_REFUSAL_CHARS_PER_ESTIMATED_TOKEN = 4.0
 
 
+LANE_REFUSAL_ERROR_INLINE_BYTES_DEFAULT = 1024
+
+
+def _lane_refusal_error_detail(error):
+    """Keep short errors inline and retain oversized evidence as a verified compressed copy."""
+    from pathlib import Path
+    from spendguard.store.configuration import publish_verified_gzip_segment
+
+    text = str(error)
+    payload = text.encode("utf-8")
+    limit = max(0, int(config._cfg_get("advisor", "lane_refusal_error_inline_bytes",
+                                       LANE_REFUSAL_ERROR_INLINE_BYTES_DEFAULT)))
+    if len(payload) <= limit:
+        return text
+    digest = hashlib.sha256(payload).hexdigest()
+    destination = Path(config.HOME) / "lane-refusal-oversized" / (digest + ".txt.gz")
+    publish_verified_gzip_segment(destination, payload)
+    preview = payload[:limit].decode("utf-8", errors="ignore")
+    return f"{preview} [full error sha256={digest}; copy={destination}]"
+
+
 def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allow_metered=False, *,
-                                    prompt_chars=None, lane_window_chars=None):
+                                    prompt_chars=None, lane_window_chars=None, lane_error=None):
     """Record and decide every transition from a lane to the metered provider."""
     from spendguard.manage.admission import LaneUnavailableRefusal
     from spendguard.store.reference_data import LANE_REPROBE_COMMAND, lane_spec
     from spendguard.analyze.measurement import record_decision
 
     spec = lane_spec(lane_name) or {}
-    fix = ("select a lane model with a large enough window via advisor.lane_models or split the item" if refusal_reason == "too-big" else
-           LANE_REPROBE_COMMAND if refusal_reason in {
-        "model marked unserved", "model marked unserved and no substitute"
-    } else spec.get("relogin_cmd") or spec.get("login") or "advisor.lane_models")
+    if refusal_reason == "too-big":
+        fix = "select a lane model with a large enough window via advisor.lane_models or split the item"
+    elif refusal_reason in {"model marked unserved", "model marked unserved and no substitute"}:
+        fix = LANE_REPROBE_COMMAND
+    elif refusal_reason == "miss:auth":
+        fix = spec.get("relogin_cmd") or spec.get("login") or "check lane authentication"
+    elif refusal_reason == "strict schema requires metered dispatch":
+        fix = "routing decision: allow metered dispatch or use the lane with local validation"
+    elif refusal_reason == "generation knobs require metered dispatch":
+        fix = "routing decision: allow metered dispatch or remove generation knobs unsupported by the lane"
+    elif refusal_reason == "lane admission shed":
+        fix = "admission capacity unavailable: retry later or allow metered dispatch"
+    elif refusal_reason in {"cooling", "miss:quota", "miss:rate_limit"}:
+        from spendguard.manage.token_operations import cool_until, lane_key, lane_model_key
+        raw_model = model.split(":", 1)[-1] if model else model
+        until = max(cool_until(lane_key(lane_name)),
+                    cool_until(lane_model_key(lane_name, raw_model)) if raw_model else 0)
+        if until:
+            from datetime import datetime, timezone
+            fix = f"retry after cooldown clears at {datetime.fromtimestamp(until, timezone.utc).isoformat()}"
+        else:
+            fix = "retry when the cooldown or quota window clears (reset time unavailable)"
+    else:
+        fix = "run: spendguard reliability --run --remediate"
     if isinstance(fix, (tuple, list)):
         fix = " ".join(fix)
     size = ""
@@ -1321,7 +1362,10 @@ def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allo
         window_text = f"model {model} window {window} tokens" if window is not None else f"window unknown for model {model}"
         estimated_tokens = round(prompt_chars / LANE_REFUSAL_CHARS_PER_ESTIMATED_TOKEN)
         size = f" (prompt {prompt_chars} chars, ~{estimated_tokens} estimated tokens; {window_text}; lane limit {lane_window_chars} chars)" if lane_window_chars is not None else f" (prompt {prompt_chars} chars, ~{estimated_tokens} estimated tokens; {window_text})"
-    why = f"lane: {lane_name}; {refusal_reason}{size}; fix: {fix}"
+    error_detail = ""
+    if lane_error:
+        error_detail = f"; error: {_lane_refusal_error_detail(lane_error)}"
+    why = f"lane: {lane_name}; {refusal_reason}{size}{error_detail}; fix: {fix}"
     record_decision(intent=None, requested_model=model, chosen_model=model,
                           counterfactual_usd=None, actual_usd=None, saved_usd=0,
                           basis="lane_metered_fallback" if allow_metered else "lane_refusal", why=why)

@@ -1,0 +1,133 @@
+"""Offline regressions for incomplete reliability measurements."""
+from _pytest_fixture_bridge import align_test_startup_home
+align_test_startup_home(prefix="sg-unmeasured-health-")
+
+import contextlib
+import io
+from unittest.mock import patch
+
+from spendguard import reliability, lanes
+
+
+def test_reliability_empty_sweep_is_unreviewed():
+    empty = {"lanes": {}, "metered": {}, "partial": False}
+    with patch.object(reliability, "sweep_estimate", return_value={"n_lanes": 0, "n_metered": 0, "metered_cost": 0, "rows": []}), \
+         patch.object(reliability, "sweep", return_value=empty), \
+         patch.object(reliability, "remediate", return_value=[]), \
+         patch.object(reliability, "_persist_health"), \
+         patch("spendguard.analyze.measurement.measurement_accessors.resolve_refresh_lane_servability"), \
+         contextlib.redirect_stdout(io.StringIO()) as output:
+        result = reliability.main(["--run", "--remediate"])
+    assert result != 0
+    assert "UNREVIEWED" in output.getvalue()
+    assert "ALL HEALTHY" not in output.getvalue()
+
+
+def test_reliability_requests_disabled_lanes():
+    recorded = []
+    def fake_probe(**kwargs):
+        recorded.append(kwargs)
+        return [{"lane": "fixture-lane", "ok": True}]
+    with patch.object(reliability, "plan", return_value={"lanes": [("fixture-lane", None)], "metered": []}), \
+         patch("spendguard.platform.platform_accessors.resolve__probe_all_registered_lanes", side_effect=fake_probe):
+        result = reliability.sweep(run=True)
+    assert recorded
+    assert result["lanes"]["fixture-lane"]["reachable"]
+
+
+def test_reliability_probes_disabled_registered_lane():
+    lane = "fixture-lane"
+    with patch.object(lanes, "_lane_mods", return_value={lane: object()}), \
+         patch.object(lanes, "lanes_status", return_value={"lanes": [{"lane": lane, "enabled": False}]}), \
+         patch.object(lanes, "_lane_probe_scheduling_facts", return_value={"workers": 1}), \
+         patch.object(lanes, "_scheduled_lane_probe", return_value={"lane": lane, "ok": True}), \
+         patch.object(lanes, "_record_probe"):
+        result = lanes._probe_all_registered_lanes()
+    assert result == [{"lane": lane, "ok": True}]
+
+
+def test_reliability_deadline_only_is_unreviewed():
+    deadline = {"lanes": {"fixture-lane": {"reachable": False, "reason": "overall deadline exceeded"}}, "metered": {}, "partial": True}
+    with patch.object(reliability, "sweep_estimate", return_value={"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}), \
+         patch.object(reliability, "sweep", return_value=deadline), \
+         patch.object(reliability, "remediate", return_value=[]), \
+         patch.object(reliability, "_persist_health"), \
+         patch("spendguard.analyze.measurement.measurement_accessors.resolve_refresh_lane_servability"), \
+         contextlib.redirect_stdout(io.StringIO()) as output:
+        result = reliability.main(["--run", "--remediate"])
+    assert result != 0
+    assert "UNREVIEWED" in output.getvalue()
+    assert "ALL HEALTHY" not in output.getvalue()
+
+
+def test_reliability_partial_sweep_fails_in_json_mode():
+    import json
+    partial = {"lanes": {"measured": {"reachable": True}, "pending": {"reachable": False, "reason": "overall deadline exceeded"}}, "metered": {}, "partial": True}
+    with patch.object(reliability, "sweep", return_value=partial), contextlib.redirect_stdout(io.StringIO()) as output:
+        assert reliability.main(["--run", "--json"]) != 0
+    assert json.loads(output.getvalue())["outcome"] == "UNREVIEWED"
+
+
+def test_reliability_deadline_is_not_notified_as_down():
+    deadline = {"lanes": {"fixture-lane": {"reachable": False, "reason": "overall deadline exceeded"}}, "metered": {}, "partial": True}
+    with patch.object(reliability, "sweep_estimate", return_value={"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}), \
+         patch.object(reliability, "sweep", return_value=deadline), \
+         patch.object(reliability, "_persist_health"), \
+         patch.object(reliability, "health_reds", return_value=[{"resource": "fixture-lane", "reason": "overall deadline exceeded"}]), \
+         patch.object(reliability, "_notify_macos") as notify, \
+         contextlib.redirect_stdout(io.StringIO()):
+        reliability.main(["--run", "--notify"])
+    notify.assert_not_called()
+
+
+def test_sweep_deadline_and_stale_alert():
+    import datetime
+    deadline_row = {"resource": "fixture-lane", "kind": "lane", "reason": "overall deadline exceeded", "fix": None, "command": None,
+                    "ts": (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=72)).isoformat(), "failure_kind": None}
+    with patch.object(reliability, "health_reds", return_value=[deadline_row]):
+        alert = reliability.health_alert()
+    assert "not measured (deadline)" in alert
+    assert "stale" in alert
+    assert "unreachable" not in alert
+
+
+def test_stale_healthy_snapshot_is_reported():
+    from spendguard.analyze.measurement import health_read_only
+    row = {"resource": "fixture-lane", "kind": "lane", "reason": None, "ts": "2020-01-01T00:00:00+00:00", "healthy_snapshot": True}
+    with patch.object(reliability, "health_reds", return_value=[]), \
+         patch.object(health_read_only, "_read_stale_healthy_snapshot", return_value=[row]):
+        alert = reliability.health_alert()
+    assert "fixture-lane" in alert
+    assert "stale" in alert
+    assert "unreachable" not in alert
+
+
+def test_stale_healthy_snapshot_reads_only_old_successes():
+    import sqlite3
+    import tempfile
+    from pathlib import Path
+    from spendguard.analyze.measurement import health_read_only
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / "health.sqlite"
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE lane_health (resource TEXT PRIMARY KEY, kind TEXT, ts TEXT, reachable INTEGER)")
+            db.executemany("INSERT INTO lane_health VALUES (?, ?, ?, ?)", [
+                ("old-success", "lane", "2000-01-01T00:00:00+00:00", 1),
+                ("old-failure", "lane", "2000-01-01T00:00:00+00:00", 0),
+                ("new-success", "lane", "9999-01-01T00:00:00+00:00", 1),
+            ])
+        with patch("spendguard.store.configuration.db_path", return_value=path):
+            rows = health_read_only._read_stale_healthy_snapshot(48)
+    assert [row["resource"] for row in rows] == ["old-success"]
+
+
+if __name__ == "__main__":
+    test_reliability_empty_sweep_is_unreviewed()
+    test_reliability_requests_disabled_lanes()
+    test_reliability_probes_disabled_registered_lane()
+    test_reliability_deadline_only_is_unreviewed()
+    test_reliability_partial_sweep_fails_in_json_mode()
+    test_reliability_deadline_is_not_notified_as_down()
+    test_sweep_deadline_and_stale_alert()
+    test_stale_healthy_snapshot_is_reported()
+    test_stale_healthy_snapshot_reads_only_old_successes()

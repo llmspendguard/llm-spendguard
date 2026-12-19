@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; lane refusal causes and measured health",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/measurement/health_read_only.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 41.86816212661251
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 38.19525656333156
+      }
+    },
+    "src/spendguard/analyze/measurement/reliability.py": {
+      "old": {
+        "max_cc": 24,
+        "mi": 9.594282370361125
+      },
+      "new": {
+        "max_cc": 33,
+        "mi": 5.057413893876069
+      }
+    },
+    "src/spendguard/generate/execution/vendor_call.py": {
+      "old": {
+        "max_cc": 43,
+        "mi": 5.548913231913586
+      },
+      "new": {
+        "max_cc": 43,
+        "mi": 3.662796244262542
+      }
+    }
+  }
+}

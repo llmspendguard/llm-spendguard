@@ -6,7 +6,6 @@ import time as _time_surface
 
 from ... import config, resource_state
 
-
 def _pool_cooldown_s():
     import os as _os
     try:
@@ -284,4 +283,3 @@ def _codex_auth_failure(exc):
     if isinstance(exc, OSError) and exc.errno in (errno.EMFILE, errno.ENFILE):
         return {"authed": None, "error": f"codex auth pipe descriptor exhaustion refused: {exc}"}
     return {"authed": None}
-

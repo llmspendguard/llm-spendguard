@@ -347,6 +347,9 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
     dict(section="reliability", key="lane_timeouts_s", store="config.json:reliability.lane_timeouts_s",
          env=None, default={}, kind="json", secret=False, merge_mapping=True,
          desc="Per-lane probe timeouts in seconds as a JSON object; entries merge by lane, with null removing an override."),
+    dict(section="reliability", key="health_stale_hours", store="config.json:reliability.health_stale_hours",
+         env="SPENDGUARD_RELIABILITY_HEALTH_STALE_HOURS", default=48, kind="float", secret=False,
+         desc="Age in hours after which a cached health result is labelled stale."),
     dict(section="reliability", key="probe_models", store="config.json:reliability.probe_models", default=None,
          kind="json|null", secret=False,
          desc="{provider: model} — pin the exact model `spendguard reliability --run` / the spendguard_health MCP "
@@ -680,6 +683,11 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
          default=900, kind="float", secret=False,
          desc="After a subscription lane fails (plan window exhausted, CLI missing), skip that lane for this many "
               "seconds (in-process) so bursts of meta prompts go straight to the API instead of hammering a dead lane."),
+    dict(section="advisor", key="lane_refusal_error_inline_bytes",
+         store="config.json:advisor.lane_refusal_error_inline_bytes", env=None,
+         default=1024, kind="int", secret=False,
+         desc="Maximum UTF-8 bytes of a lane error kept inline in a refusal decision; larger errors retain a verified "
+              "compressed full copy referenced by the decision."),
     dict(section="dispatch", key="lane_concurrency", store="config.json:dispatch.lane_concurrency",
          env="SPENDGUARD_DISPATCH_LANE_CONCURRENCY", default=3, kind="int", secret=False,
          desc="Max concurrent calls sharing ONE subscription lane (all anthropic vendors on claude-code, all "

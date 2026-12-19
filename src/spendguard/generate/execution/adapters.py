@@ -1811,7 +1811,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # outage. This is deliberately the rare exception to ensure-success; without this opt-in, the ladder below
             # exhausts quality-proven free lanes and then uses the metered twin. The structured reason is preserved so
             # a caller can distinguish task-unsuitable from infrastructure-down without parsing prose.
-            _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}")
+            _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", lane_error=s.get("error"))
         if _lane_reason == "lane_error" and not no_metered_fallback:
             _surface_lane_down(lane_name, s.get("error"))  # empty); the ladder below reroutes + cools via _learn_from_fallback
         # LANE FAILED. REACTIVE FAILOVER FIRST: before paying the metered API, exhaust every $0 arm whose measured
@@ -1921,7 +1921,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                         executor=lane_name, outcome="ok", disposition="served")
             return {**base, **_held, "cost": 0.0, "executor": lane_name, "lane_recovery": _recovery.events}
         _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
-                                           allow_metered_fallback and not no_metered_fallback)
+                                           allow_metered_fallback and not no_metered_fallback,
+                                           lane_error=s.get("error"))
         # No substitute (or it also failed) → fall back to the API on the SAME prompt (this recurses with the lane
         # disabled, so the existing API path runs once, unchanged) and let its OUTCOME settle whether the lane was
         # unsuitable for this prompt (keep it) or genuinely down (cool it).

@@ -117,6 +117,7 @@ def sweep_estimate(pl=None):
 HEALTH_OVERALL_DEADLINE_S = 45.0
 HEALTH_PROBE_WORKERS = 8
 HEALTH_WARMUP_DEADLINE_S = 20.0
+HEALTH_STALE_DEFAULT_HOURS = 48
 _PROBE_OUT_TOKENS = 64          # a reachability ping only needs room for "ok" — deliberately tiny so a reasoning model's probe stays fast
 
 _FAILURE_KIND_LABELS = {
@@ -229,7 +230,7 @@ def sweep(run=False, timeout_s=20, deadline=None):
         # Do not start CPU-heavy CLIs while metered requests are in flight.
         if pl["lanes"] and not unfinished and time.monotonic() < deadline:
             started = time.monotonic()
-            lane_future = pool.submit(contextvars.copy_context().run, _platform_accessors.resolve_probe, timeout_s=timeout_s, deadline=deadline,
+            lane_future = pool.submit(contextvars.copy_context().run, _platform_accessors.resolve__probe_all_registered_lanes, timeout_s=timeout_s, deadline=deadline,
                                       scheduling=out["lane_scheduling"])
             futures[lane_future] = ("lanes", None, started)
             lane_done, lane_unfinished = wait([lane_future], timeout=max(0.0, deadline - time.monotonic()))
@@ -403,7 +404,8 @@ def remediate(sweep_result, model=None, deadline=None):
     from concurrent.futures import ThreadPoolExecutor, wait
 
     down = [(kind, name, fields) for kind, group in (("lane", "lanes"), ("metered", "metered"))
-            for name, fields in (sweep_result.get(group) or {}).items() if not fields.get("reachable")]
+            for name, fields in (sweep_result.get(group) or {}).items()
+            if not fields.get("reachable") and fields.get("reason") != "overall deadline exceeded"]
     if not down:
         return []
     pool = ThreadPoolExecutor(max_workers=min(len(down), _REMEDIATION_WORKERS))
@@ -681,9 +683,50 @@ launchd_receipt_health = _health_platform_accessors.resolve_launchd_receipt_heal
 def health_alert():
     """A ONE-LINE receipt alert when a lane/provider is down (from the last check), or None. Rides the receipt that
     already prints every turn, so 'which login do I fix' reaches every conversation without a new sweep. $0."""
+    import datetime
+    import sys
+    from .health_read_only import _route_health_reds_impl, _read_stale_healthy_snapshot
+    from spendguard.platform import platform_accessors
+    stale_hours = config._cfg_get("reliability", "health_stale_hours", HEALTH_STALE_DEFAULT_HOURS)
     reds = health_reds()
+    try:
+        all_reds = _route_health_reds_impl(sys.modules[__name__], platform_accessors, None, read_only=True)
+        stale_healthy = _read_stale_healthy_snapshot(float(stale_hours))
+    except Exception:
+        all_reds = []
+        stale_healthy = []
+    known = {r["resource"] for r in reds}
+    reds += [r for r in all_reds if r["resource"] not in known]
+    reds += [r for r in stale_healthy if r["resource"] not in known]
     if not reds:
         return None
+    unmeasured = [r for r in reds if r.get("reason") == "overall deadline exceeded"]
+    stale = []
+    for row in reds:
+        try:
+            age = datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(row["ts"].replace("Z", "+00:00"))
+            row["age_hours"] = max(0, int(age.total_seconds() / 3600))
+            if age.total_seconds() > float(stale_hours) * 3600:
+                stale.append(row)
+        except (KeyError, TypeError, ValueError):
+            pass
+    if unmeasured or stale:
+        parts = []
+        for row in reds:
+            if row.get("healthy_snapshot"):
+                label = "last reported healthy"
+            elif row in unmeasured:
+                label = "not measured (deadline)"
+            elif row.get("failure_kind") in ("client_bug", "indeterminate"):
+                label = "not healthy"
+            else:
+                label = "last reported unreachable" if row in stale else "unreachable"
+            if row in stale:
+                label += ", stale"
+            if "age_hours" in row:
+                label += f", {row['age_hours']}h old"
+            parts.append(f"{row['resource']}: {label}")
+        return "⚠ spendguard: " + "; ".join(parts)
     tip = next((r for r in reds if r.get("fix")), None)
     client_bug_count = sum(r.get("failure_kind") == "client_bug" for r in reds)
     indeterminate_count = sum(r.get("failure_kind") == "indeterminate" for r in reds)
@@ -708,13 +751,17 @@ def health_alert():
 def _print_reliability_sweep_results(res):
     print("\n  LANE reachability ($0 subscription):")
     for lane, d in sorted(res["lanes"].items()):
-        print(f"    {lane:12} " + ("🟢 LIVE" if d["reachable"] else "🔴 " + str(d.get("reason"))[:60])
+        status = ("🟢 LIVE" if d["reachable"] else
+                  "⚠ not measured (deadline)" if d.get("reason") == "overall deadline exceeded" else
+                  "🔴 " + str(d.get("reason"))[:60])
+        print(f"    {lane:12} " + status
               + (f"  ({d.get('latency')}s)" if d.get("latency") else ""))
     print("\n  METERED raw-key liveness (metered_only — the KEY authenticates, never a lane):")
     n_ok = 0
     for prov, d in sorted(res["metered"].items()):
         n_ok += 1 if d["reachable"] else 0
-        print(f"    {prov:10} " + ("🟢" if d["reachable"] else "🔴") + f" {d['model']:26} "
+        marker = "🟢" if d["reachable"] else "⚠ not measured (deadline)" if d.get("reason") == "overall deadline exceeded" else "🔴"
+        print(f"    {prov:10} " + marker + f" {d['model']:26} "
               + (f"cost=${(d.get('cost') or 0):.6f} exec={d.get('executor')}" if d["reachable"]
                  else f"reason={str(d.get('reason'))[:50]}"))
     print(f"\n  {sum(1 for d in res['lanes'].values() if d['reachable'])}/{len(res['lanes'])} lanes reachable + "
@@ -726,8 +773,13 @@ def main(argv=None):
     run = registered_cli_option_token('reliability/--run') in argv
     if registered_cli_option_token('reliability/--json') in argv:                                 # machine-readable status of every lane + metered provider
         import json as _json
-        print(_json.dumps(sweep(run=run), indent=2))
-        return 0
+        result = sweep(run=run)
+        incomplete = run and (result.get("partial") or not result["lanes"] or all(
+            d.get("reason") == "overall deadline exceeded" for d in result["lanes"].values()))
+        if incomplete:
+            result["outcome"] = "UNREVIEWED"
+        print(_json.dumps(result, indent=2))
+        return int(incomplete)
     est = sweep_estimate()
     print(f"Reliability sweep — {est['n_lanes']} lanes ($0 probe) + {est['n_metered']} metered providers "
           f"(estimate ~${est['metered_cost']:.4f} total, tiny per-provider):")
@@ -742,24 +794,33 @@ def main(argv=None):
         from . import measurement_accessors
         measurement_accessors.resolve_refresh_lane_servability(reprobe=True)
     _print_reliability_sweep_results(res)
+    unreviewed = not res["lanes"] or all(d.get("reason") == "overall deadline exceeded" for d in res["lanes"].values())
+    if unreviewed:
+        print("\n  ⚠ UNREVIEWED — no lane probe completed.")
+    elif res.get("partial"):
+        print("\n  ⚠ UNREVIEWED — some probes did not complete.")
     acts = None
     if registered_cli_option_token('reliability/--remediate') in argv:                            # tell the user EXACTLY what to fix for each down resource
         acts = remediate(res, deadline=deadline)         # agentic + cached — $0 when all healthy, only pays for NEW failures
-        if not acts:
+        if not acts and not unreviewed and not res.get("partial") and all(
+            row.get("reachable") for group in ("lanes", "metered") for row in res[group].values()
+        ):
             print("\n  ✅ ALL HEALTHY — no action needed.")
-        else:
+        elif acts:
             print(f"\n  🔧 ACTION NEEDED ({len(acts)}):")
             for a in acts:
                 print(f"    [{a['kind']}] {a['resource']}: {a.get('issue')}")
                 print(f"        → {a.get('fix')}" + (f"    ·    run: {a['command']}" if a.get("command") else ""))
+        else:
+            print("\n  ⚠ UNREVIEWED — health or remediation did not complete.")
     _persist_health(res, acts)                           # cache the result so the RECEIPT + notifier read it for $0 later
     if registered_cli_option_token('reliability/--notify') in argv:                               # macOS push on any red (for the SCHEDULED, headless run)
-        reds = health_reds()
+        reds = [row for row in health_reds() if row.get("reason") != "overall deadline exceeded"]
         if reds:
             _notify_macos("spendguard: %d lane/API down" % len(reds),
                           (reds[0].get("fix") or "run: spendguard reliability --run --remediate")
                           + " — " + ", ".join(r["resource"] for r in reds[:5]))
-    return 0
+    return int(unreviewed or res.get("partial", False))
 
 
 

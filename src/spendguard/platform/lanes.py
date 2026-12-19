@@ -303,6 +303,16 @@ def _run_lane_probe(ln, mod, timeout_s):
 
 
 def probe(timeout_s=None, deadline=None, scheduling=None):
+    """Probe enabled lanes concurrently."""
+    return _probe_lane_set(timeout_s, deadline, scheduling, include_disabled=False)
+
+
+def _probe_all_registered_lanes(timeout_s=None, deadline=None, scheduling=None):
+    """Probe every registered lane for a reliability sweep."""
+    return _probe_lane_set(timeout_s, deadline, scheduling, include_disabled=True)
+
+
+def _probe_lane_set(timeout_s, deadline, scheduling, include_disabled):
     """Probe enabled lanes concurrently, returning explicit timeout rows at the deadline."""
     from concurrent.futures import ThreadPoolExecutor, wait
     import contextvars
@@ -316,7 +326,7 @@ def probe(timeout_s=None, deadline=None, scheduling=None):
     try:
         for ln in lanes_status()["lanes"]:
             name = ln["lane"]
-            if not ln["enabled"]:
+            if not ln["enabled"] and not include_disabled:
                 rows.append(dict(lane=name, skipped="not enabled by advisor.executor", latency_s=0.0, timed_out=False))
             elif name not in mods:
                 rows.append(dict(lane=name, ok=False, error="no probe runner for this lane", latency_s=0.0, timed_out=False))
@@ -836,6 +846,15 @@ def main(argv=None):
     # queue + drained lines below are the only output it needs.
     _operator_view = not any(registered_cli_option_token(flag) in argv for flag in
                              ('lanes/--drain', 'lanes/--gate', 'lanes/--jsonl', 'lanes/--json'))
+    if registered_cli_option_token('lanes/--probe') in argv:
+        print("probe (one tiny plan-billed prompt per enabled lane, $0):")
+        for r in probe():
+            if r.get("skipped"):
+                print(f"  {r['lane']:<12} skipped: {r['skipped']}")
+            elif r["ok"]:
+                print(f"  {r['lane']:<12} 🟢 LIVE — answered in {r['latency']}s at $0 billed")
+            else:
+                print(f"  {r['lane']:<12} 🔴 {r['error']}")
     if _operator_view:
         for line in (lane_summary_lines() or ["subscription lanes: none enabled (advisor.executor = api) — set "
                                          "advisor.executor to claude-code / codex / zai-coding / gemini / pool "
@@ -849,15 +868,6 @@ def main(argv=None):
                 print("ℹ " + _le_line)
         except Exception:
             pass
-    if registered_cli_option_token('lanes/--probe') in argv:
-        print("probe (one tiny plan-billed prompt per enabled lane, $0):")
-        for r in probe():
-            if r.get("skipped"):
-                print(f"  {r['lane']:<12} skipped: {r['skipped']}")
-            elif r["ok"]:
-                print(f"  {r['lane']:<12} 🟢 LIVE — answered in {r['latency']}s at $0 billed")
-            else:
-                print(f"  {r['lane']:<12} 🔴 {r['error']}")
     if registered_cli_option_token('lanes/--usage') in argv:                                 # per-lane PLAN QUOTA headroom (provider truth where exposed)
         import datetime
         from .. import lane_quota_cost
@@ -1092,6 +1102,7 @@ _platform_accessors.set_lane_summary_lines_resolver(lambda *args, **kwargs: lane
 _platform_accessors.set_lanes_status_resolver(lambda *args, **kwargs: lanes_status(*args, **kwargs))
 _platform_accessors.set_overage_nudge_line_resolver(lambda *args, **kwargs: overage_nudge_line(*args, **kwargs))
 _platform_accessors.set_probe_resolver(lambda *args, **kwargs: probe(*args, **kwargs))
+_platform_accessors.set__probe_all_registered_lanes_resolver(_probe_all_registered_lanes)
 _platform_accessors.set_refresh_headroom_if_stale_resolver(
     lambda *args, **kwargs: refresh_headroom_if_stale(*args, **kwargs)
 )
