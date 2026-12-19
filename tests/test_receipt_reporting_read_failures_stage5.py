@@ -69,6 +69,14 @@ def test_receipt_scope_lookup_failure_is_visible():
         assert 'Receipt incomplete' in output.getvalue()
         assert 'TOTAL' not in output.getvalue(), output.getvalue()
 
+    secret = str(Path.home()) + '\nsecond line'
+    output = io.StringIO()
+    with patch('spendguard.manage.admission.admission_accessors.resolve__project', side_effect=ValueError(secret)), \
+         contextlib.redirect_stdout(output):
+        receipt_cli.cli([])
+    assert secret not in output.getvalue() and str(Path.home()) not in output.getvalue()
+    assert 'Receipt incomplete' in output.getvalue()
+
 
 def test_receipt_installer_refuses_unreadable_existing_settings():
     from spendguard.analyze.spend_reporting import receipt_cli

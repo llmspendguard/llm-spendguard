@@ -413,22 +413,43 @@ def _receipt_lane_value_lines(by_lane, sources):
     return out
 
 
+def receipt_render_project_tally(snapshot, project):
+    """Read the current project cell from the maintained rollups."""
+    from ...store.money_ledger import ReceiptRollupNotReady, require_ready_receipt_rollups
+    from .receipt_tally import receipt_grouped_project_tallies, receipt_project_failure_payload
+    try:
+        with require_ready_receipt_rollups():
+            global_estimate = (snapshot.get("tally") or {}).get("est_value")
+            return receipt_grouped_project_tallies([project], selected_project=project,
+                                                  global_estimate=global_estimate)[project]
+    except ReceiptRollupNotReady as error:
+        return receipt_project_failure_payload(error)
+
+
 def render_materialised_receipt_tree(snapshot, scope_org=None, project=None):
     """Build the receipt from background aggregates without invoking live readers."""
     from .receipt_display_components import _receipt_reconciliation_lines
     from .receipt_section_output import _receipt_axis_header, _receipt_tree_attribution
     from .receipt_unavailable_components import _receipt_axis_exclusions, _receipt_component_unavailable_lines
 
-    tallies = snapshot.get("project_tallies") or {}
-    t = tallies.get(project) if project else snapshot.get("tally")
+    pending = None
+    t = receipt_render_project_tally(snapshot, project) if project else snapshot.get("tally")
+    if project and isinstance(t, dict) and "error" in t:
+        pending = f"Project {project} pending: {t['error']}"
+        t = snapshot.get("tally")
+        project = None
     parts = [_PREFIX + "spend this month" + (f" [{project}]" if project else "")]
+    if pending:
+        parts.append(_INDENT + pending)
     if not isinstance(t, dict) or "error" in t:
         reason = t.get("error") if isinstance(t, dict) else None
         parts.append(_INDENT + (f"Spend tally unavailable: {reason}" if reason else "Spend tally not yet computed"))
         return "\n".join(parts)
     diagnostics = snapshot.get("diagnostics") or {}
     if project:
-        diagnostics = {**diagnostics, **((snapshot.get("project_diagnostics") or {}).get(project) or {})}
+        from .receipt_tally import _asof_label
+        diagnostics = {**diagnostics, "savings": _saved_lines(t),
+                       "estimate_caption": _asof_label(t.get("est_value") or {})}
     label = diagnostics.get("plan_label")
     label = label if isinstance(label, str) else "subscription (not yet computed)"
     caption = diagnostics.get("estimate_caption")

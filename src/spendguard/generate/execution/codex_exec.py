@@ -111,7 +111,11 @@ def _captured_codex_stdio_is_reapable(proc, birth, policy):
     """
     import psutil
     signatures, ports = policy
-    argv = proc.cmdline()
+    try:
+        argv = proc.cmdline()
+    except SystemError:
+        # psutil on macOS can fail while reading an exiting process's procargs.
+        return False
     if proc.create_time() != birth or not argv:
         return False
     from ...manage.token_operations.mcp_launcher_identity import configured_mcp_argv_matches
@@ -420,10 +424,10 @@ def _plugin_disable_flags():
     return flags
 
 
-def _mcp_disable_flags():
-    """Disable discovered stdio servers, retaining HTTP servers and explicitly allowed names."""
+def _mcp_disable_flags(*, pool_worker=False):
+    """Disable all pool MCP servers; preserve HTTP and the allowlist for delegate sessions."""
     from ... import config
-    allowlist = config._cfg_get("advisor", CODEX_DELEGATE_MCP_ALLOWLIST_KEY, [])
+    allowlist = [] if pool_worker else config._cfg_get("advisor", CODEX_DELEGATE_MCP_ALLOWLIST_KEY, [])
     if not isinstance(allowlist, list) or any(not isinstance(name, str) for name in allowlist):
         raise ValueError(f"advisor.{CODEX_DELEGATE_MCP_ALLOWLIST_KEY} must be a list of server names")
     home = resolve_codex_configuration_home()
@@ -454,12 +458,13 @@ def _mcp_disable_flags():
                     servers[name] = parse_codex_mcp_entry(name, server)
     flags = []
     for name, server in servers.items():
-        if name not in allowlist and server.transport == "stdio":
+        if pool_worker or (name not in allowlist and server.transport == "stdio"):
             if "." in name:
                 raise ValueError(f"Codex cannot safely override MCP server name containing a dot: {name!r}")
-            transport = "command"
+            transport = "command" if server.transport == "stdio" else "url"
+            value = server.argv[0] if server.transport == "stdio" else server.url
             flags.extend(("-c", CODEX_MCP_SERVER_DISABLED_OVERRIDE.format(
-                server=name, transport=transport, value=json.dumps(server.argv[0]))))
+                server=name, transport=transport, value=json.dumps(value))))
     return flags
 
 
@@ -751,6 +756,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     try:
         if sandbox == "read-only":
             neutral_cwd = tempfile.mkdtemp(prefix=CODEX_EXEC_WORK_DIRECTORY_PREFIX)
+            from ...store.configuration import record_workspace_project_origin
+            record_workspace_project_origin(neutral_cwd, cwd or os.getcwd())
             resolved_cwd = neutral_cwd
         else:
             resolved_cwd = os.path.abspath(os.path.expanduser(os.fspath(cwd)))
@@ -782,6 +789,8 @@ def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="re
     try:
         if cwd is None:
             neutral_cwd = tempfile.mkdtemp(prefix=CODEX_EXEC_WORK_DIRECTORY_PREFIX)
+            from ...store.configuration import record_workspace_project_origin
+            record_workspace_project_origin(neutral_cwd, cwd or os.getcwd())
             resolved_cwd = neutral_cwd
         else:
             resolved_cwd = os.path.abspath(os.path.expanduser(os.fspath(cwd)))

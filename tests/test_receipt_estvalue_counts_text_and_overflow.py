@@ -61,6 +61,8 @@ def run_receipt_estvalue_checks(failures):
                 (f"invalid-est-{fixture_index}", CLAUDE_CODE_SOURCE, fixture_day,
                  invalid_value, "1.00", ESTVALUE_FIXTURE_REPO))
         fixture_conn.commit()
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+    complete_receipt_fixture_rollup()
     check_receipt_estvalue_fixture(
         "fixture money is TEXT", all(row[0] == "text" for row in storage_types), failures)
 

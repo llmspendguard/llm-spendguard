@@ -58,6 +58,22 @@ def test_codex_delegate_discovers_plugin_stdio_and_keeps_http(tmp_path, monkeypa
         assert servers["remote"]["enabled"]
 
 
+def test_pool_worker_disables_all_mcp_including_allowed_http(tmp_path, monkeypatch):
+    from spendguard import config, codex_daemon
+    (tmp_path / codex_exec.CODEX_CONFIG_FILENAME).write_text(
+        '[mcp_servers.local]\ncommand = "fixture-command"\n'
+        '[mcp_servers.remote]\nurl = "https://example.invalid"\n', encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(config, "_cfg_get", lambda *args: ["local", "remote"])
+    monkeypatch.setattr(codex_exec, "_bin", lambda: "fixture-codex")
+    worker = codex_daemon._CodexDaemon()
+    worker._pool_worker = True
+    command = worker._spawn_cmd()
+    assert 'mcp_servers.local={command="fixture-command",enabled=false}' in command
+    assert 'mcp_servers.remote={url="https://example.invalid",enabled=false}' in command
+    assert codex_exec._mcp_disable_flags() == []
+
+
 def test_installed_codex_accepts_disabled_server_override(tmp_path, monkeypatch):
     executable = codex_exec._bin()
     if not executable:
@@ -87,6 +103,9 @@ def run_codex_delegate_mcp_allowlist_cases():
     with tempfile.TemporaryDirectory() as directory, MonkeyPatch.context() as monkeypatch:
         test_codex_delegate_discovers_plugin_stdio_and_keeps_http(Path(directory), monkeypatch)
     print("PASS: test_codex_delegate_discovers_plugin_stdio_and_keeps_http")
+    with tempfile.TemporaryDirectory() as directory, MonkeyPatch.context() as monkeypatch:
+        test_pool_worker_disables_all_mcp_including_allowed_http(Path(directory), monkeypatch)
+    print("PASS: test_pool_worker_disables_all_mcp_including_allowed_http")
     with tempfile.TemporaryDirectory() as directory, MonkeyPatch.context() as monkeypatch:
         try:
             test_installed_codex_accepts_disabled_server_override(Path(directory), monkeypatch)

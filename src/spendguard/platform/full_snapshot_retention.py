@@ -7,6 +7,14 @@ FULL_SNAPSHOT_PROGRESS_OPERATIONS = 1000
 FULL_SNAPSHOT_REMOVALS_PER_TICK = 1
 
 
+def _full_snapshot_identity(path):
+    """Track replacement and writes without treating a read's atime as a change."""
+    status = path.stat()
+    return (status.st_dev, status.st_ino, status.st_mode, status.st_nlink,
+            status.st_uid, status.st_gid, status.st_size, status.st_mtime_ns,
+            status.st_ctime_ns)
+
+
 def retain_verified_full_snapshots(directory=None, *, deadline_at=None):
     """Prune one older copy only after a newer SQLite backup passes quick_check.
 
@@ -28,7 +36,7 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None):
     if len(candidates) < 2:
         return {"removed": 0}
     newest = candidates[0]
-    before = newest.stat()
+    before = _full_snapshot_identity(newest)
     with sqlite3.connect(newest.resolve().as_uri() + "?mode=ro", uri=True,
                          timeout=max(0.0, deadline - time.monotonic())) as connection:
         connection.set_progress_handler(lambda: int(time.monotonic() >= deadline),
@@ -38,11 +46,11 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None):
         ).fetchone()
         if not schema or connection.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise sqlite3.DatabaseError("newest full snapshot failed verification")
-    if newest.stat() != before:
+    if _full_snapshot_identity(newest) != before:
         raise RuntimeError("newest full snapshot changed during verification")
     removed = 0
     for old in candidates[1:FULL_SNAPSHOT_REMOVALS_PER_TICK + 1]:
-        if time.monotonic() >= deadline or newest.stat() != before:
+        if time.monotonic() >= deadline or _full_snapshot_identity(newest) != before:
             raise RuntimeError("snapshot verification expired or snapshot changed")
         old.unlink()
         for suffix in ("-wal", "-shm"):

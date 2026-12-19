@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "resolve_spend_event_retry_paths": "spendguard.manage.admission.admission_accessors:resolve_spend_event_retry_paths",
     "retain_verified_full_snapshots": "spendguard.manage.admission.budget:retain_verified_full_snapshots",
     "scoped_true_down_dedup_key": "spendguard.manage.admission.budget_true_down:scoped_true_down_dedup_key",
     "capture_true_down_rows": "spendguard.manage.admission.budget_true_down:capture_true_down_rows",
@@ -9,8 +10,15 @@ install_domain_context_surface(globals(), {
     "planned_true_down_audit_ids": "spendguard.manage.admission.budget_true_down:planned_true_down_audit_ids",
     "receipt_flow_spent_total": "spendguard.manage.admission.receipt_admission_access:receipt_flow_spent_total",
     "receipt_snapshot_closed_days_ready": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_closed_days_ready",
+    "read_receipt_project_spend_slice": "spendguard.manage.admission.budget:read_receipt_project_spend_slice",
+    "encode_receipt_settlement_slice": "spendguard.manage.admission.budget:encode_receipt_settlement_slice",
+    "decode_receipt_settlement_slice": "spendguard.manage.admission.budget:decode_receipt_settlement_slice",
+    "read_receipt_project_settlement_slice": "spendguard.manage.admission.budget:read_receipt_project_settlement_slice",
+    "assemble_receipt_project_spend_measures": "spendguard.manage.admission.budget:assemble_receipt_project_spend_measures",
+    "receipt_grouped_project_spend_measures": "spendguard.manage.admission.budget:receipt_grouped_project_spend_measures",
     "receipt_snapshot_projects": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_projects",
     "receipt_snapshot_est_records": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_est_records",
+    "receipt_project_estimate_records": "spendguard.manage.admission.receipt_admission_access:receipt_project_estimate_records",
     "receipt_snapshot_basis": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_basis",
     "receipt_snapshot_intent_days": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_intent_days",
     "receipt_flow_project": "spendguard.manage.admission.receipt_admission_access:receipt_flow_project",

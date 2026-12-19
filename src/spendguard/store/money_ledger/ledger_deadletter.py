@@ -90,6 +90,7 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
             retention_reasons = []
             spool_lines = read_spend_deadletter_lines(retry_path)
             rollback_lines = list(spool_lines)
+            unknown_predecessor = False
             for line_number, line in enumerate(spool_lines):
                 payload = None
                 retry_chargeable_failure = False
@@ -99,8 +100,24 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                     if retention_reason is None:
                         retention_reason = spend_deadletter_retention_reason(payload, retry_limit)
                     if retention_reason:
+                        if isinstance(payload, dict) and "codex_session_lease" in payload:
+                            retained.extend(enumerate(spool_lines[line_number:], start=line_number))
+                            retention_reasons.extend([retention_reason] * (len(spool_lines) - line_number))
+                            break
                         retained.append((line_number, line))
                         retention_reasons.append(retention_reason)
+                        unknown_predecessor = True
+                        continue
+                    if "codex_session_lease" in payload:
+                        if unknown_predecessor:
+                            retained.extend(enumerate(spool_lines[line_number:], start=line_number))
+                            retention_reasons.extend(["unreadable preceding journal record"] *
+                                                     (len(spool_lines) - line_number))
+                            break
+                        from spendguard.manage.token_operations import apply_codex_session_lease_event
+                        apply_codex_session_lease_event(payload["codex_session_lease"])
+                        recovered_events.append(payload)
+                        report["committed"] += 1
                         continue
                     failure = payload.get("billed_violation_delivery_failure")
                     if failure is not None:
@@ -134,9 +151,14 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                     retention_reasons.extend([repr(deadline_error)] * (len(spool_lines) - line_number))
                     retained.extend(enumerate(spool_lines[line_number:], start=line_number))
                     break
-                except Exception as retry_error:
+                except (Exception, config.LedgerConnectionLimitError) as retry_error:
                     report["errors"].append(repr(retry_error))
                     retention_reasons.append(repr(retry_error))
+                    if isinstance(payload, dict) and "codex_session_lease" in payload:
+                        retained.extend(enumerate(spool_lines[line_number:], start=line_number))
+                        retention_reasons.extend([repr(retry_error)] * (len(spool_lines) - line_number - 1))
+                        break
+                    unknown_predecessor = True
                     try:
                         if not retry_chargeable_failure:
                             retained.append((line_number, line))

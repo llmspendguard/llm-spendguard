@@ -53,6 +53,8 @@ STATE_WRITES_REVIEWED = {
     ("src/spendguard/manage/token_operations/lane_queue.py", "dedup_pending_against_done"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "settle"): 2,
     ("src/spendguard/manage/token_operations/lane_queue.py", "lease"): 2,
+    # Reviewed: extends only a matching worker's current leased token; no state transition.
+    ("src/spendguard/manage/token_operations/lane_queue.py", "renew_queue_claim_leases"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "_reclaim_locked"): 2,
     ("src/spendguard/manage/token_operations/lane_queue.py", "mark_batched"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "requeue_from_batch"): 1,

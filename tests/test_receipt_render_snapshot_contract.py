@@ -1,4 +1,4 @@
-"""The receipt reads only its already-materialised rendering, including when stale."""
+"""Receipt rendering reads maintained cells without writing, including when stale."""
 import contextlib
 import datetime
 import io
@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -31,7 +32,10 @@ _receipt_audit_events = []
 def audit_receipt_render_side_effects(event, args):
     if not _receipt_audit_active:
         return
-    if event in ("sqlite3.connect", "subprocess.Popen", "os.system", "os.remove", "os.rename", "os.mkdir"):
+    if event == "sqlite3.connect":
+        if not isinstance(args[0], str) or not args[0].endswith("?mode=ro"):
+            _receipt_audit_events.append((event, args))
+    elif event in ("subprocess.Popen", "os.system", "os.remove", "os.rename", "os.mkdir"):
         _receipt_audit_events.append((event, args))
     elif event == "open":
         mode = args[1]
@@ -52,7 +56,8 @@ def run_receipt_fixture_render(arguments):
     _receipt_audit_active = True
     started = time.perf_counter()
     try:
-        with contextlib.redirect_stdout(output):
+        with contextlib.redirect_stdout(output), patch(
+                "spendguard.manage.admission.admission_accessors.resolve__project", return_value="fixture-project"):
             result = receipt_cli.cli(arguments)
     finally:
         elapsed = time.perf_counter() - started
@@ -85,7 +90,7 @@ def test_receipt_missing_snapshot_is_read_only_and_explicit():
         assert "not yet computed" in output.lower(), output
 
 
-def test_receipt_snapshot_renders_without_database_subprocess_or_writes():
+def test_receipt_snapshot_renders_with_readonly_cells_and_no_writes():
     write_receipt_fixture_snapshot(datetime.datetime.now(datetime.timezone.utc).isoformat())
     for arguments, expected in (([], "12.50"), (["--all"], "12.50"),
                                 (["--footer"], "12.50"), (["--flow"], "12.50"),
@@ -124,7 +129,7 @@ if __name__ == "__main__":
 
     receipt_contract_failures = []
     for receipt_contract_test in (test_receipt_missing_snapshot_is_read_only_and_explicit,
-                                  test_receipt_snapshot_renders_without_database_subprocess_or_writes,
+                                  test_receipt_snapshot_renders_with_readonly_cells_and_no_writes,
                                   test_receipt_stale_snapshot_reports_its_as_of_time):
         try:
             receipt_contract_test()

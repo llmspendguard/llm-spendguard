@@ -1,15 +1,6 @@
 """A slow recovery snapshot must not consume the ledger writer deadline."""
-import os
-import sys
-import tempfile
 import time
 from unittest.mock import patch
-
-if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
-    os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
-    os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-gap-deadline-")
-    os.environ["SPENDGUARD_LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S"] = "0.1"
-    os.execv(sys.executable, [sys.executable] + sys.argv)
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -27,7 +18,8 @@ GAP_DEADLINE_SLEEP_S = config.LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S * 3
 def test_gap_snapshot_outside_writer_deadline():
     budget.record_reconciled(GAP_DEADLINE_DAY, GAP_DEADLINE_PROVIDER, GAP_DEADLINE_AMOUNT)
     connection = config.open_ledger_connection()
-    connection.execute("UPDATE spend_events SET provider=?", ("(reconciled)",))
+    connection.execute("UPDATE spend_events SET provider=? WHERE day=? AND provider=?",
+                       ("(reconciled)", GAP_DEADLINE_DAY, GAP_DEADLINE_PROVIDER))
     connection.commit()
     def slow_snapshot(_reason):
         assert connection.execute("SELECT provider FROM spend_events").fetchone()[0] == "(reconciled)"

@@ -45,6 +45,25 @@ def test_editable_freshness_uses_checkout_head_instead_of_pointer():
             raise AssertionError("stale editable process did not exit")
 
 
+def test_respawn_log_names_the_checkout_used_for_the_decision():
+    loaded = "loaded-commit"
+    checkout = "checkout-commit"
+    messages = []
+    with patch.object(manifest, "inspect_current_interpreter_install_kind",
+                      return_value={"install_kind": manifest.MANIFEST_EDITABLE_KIND}), \
+         patch.object(release, "served_sha", return_value={"sha": loaded, "short": loaded}), \
+         patch.object(release, "green_pointer", return_value={"sha": loaded, "short": loaded}), \
+         patch.object(release, "_git_src", return_value=checkout):
+        try:
+            release.exit_if_stale(messages.append)
+        except SystemExit as exc:
+            assert exc.code == 0
+        else:
+            raise AssertionError("stale editable process did not exit")
+    assert checkout in messages[0]
+    assert "checkout HEAD" in messages[0]
+
+
 def test_idle_stdio_rechecks_freshness_without_a_request(monkeypatch, partial_frame=b""):
     read_fd, write_fd = os.pipe()
     checked = threading.Event()
@@ -156,6 +175,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         test_tracked_dirty_excludes_untracked_and_detects_tracked_changes(Path(directory))
     test_editable_freshness_uses_checkout_head_instead_of_pointer()
+    test_respawn_log_names_the_checkout_used_for_the_decision()
     with MonkeyPatch.context() as patcher:
         test_idle_stdio_rechecks_freshness_without_a_request(patcher)
     with MonkeyPatch.context() as patcher:

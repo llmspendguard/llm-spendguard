@@ -14,17 +14,17 @@ align_test_startup_home(prefix="sg-test-lane-visibility-")
 import os
 import sys
 import json
-import tempfile
 import sqlite3
 import contextlib
+import time
 
-os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-lanevis-")
-os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 os.environ["SPENDGUARD_CALLS"] = "1"                    # the rich call log is opt-in; the lane fact lives on its rows
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from spendguard import calls, lane_value, receipt, pricing, config, lane_catalog        # noqa: E402
+from spendguard.store.money_ledger import ledger, maintain_closed_day_rollups  # noqa: E402
+from test_ledger_daily_rollup import DAILY_GUARD_HOT_READ_BOUND_SECONDS  # noqa: E402
 
 
 def ck(name, cond):
@@ -65,6 +65,13 @@ receipt.stamp_est_value([{"day": receipt._windows()[0], "spend_micros": 10_000_0
 receipt.stamp_est_value([{"day": receipt._windows()[0], "spend_micros": 20_000_000, "billed": False}],
                         source="codex")
 miner_before = json.loads(receipt._receipt_aggregate_cache_path().read_text())["est_value_by_source"]
+# The background owner prepares the closed-day projection before the receipt reads it.
+visibility_ledger = ledger.SpendLedger(config.db_path(), owned_connection=config.open_ledger_connection(config.db_path()))
+try:
+    maintain_closed_day_rollups(
+        visibility_ledger.db_path, deadline_at=time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS)
+finally:
+    visibility_ledger._conn.close()
 footer_before = next(line for line in receipt.render_tally(receipt.tally()).splitlines()
                      if "est sub value" in line)
 try:

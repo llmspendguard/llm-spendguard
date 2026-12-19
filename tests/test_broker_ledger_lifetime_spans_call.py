@@ -15,7 +15,7 @@ Two distinct, proven defects of the request-lifetime ledger scope (both observed
      ledger_evidence_persistence_scope() (a fresh, uncancellable budget), so the row records despite the expired
      ambient request scope. The central serialized writer now also gives direct booking its own operation budget.
 
-The central ambient-scope fix now permits ledger work after even the short broker scope ages out. Its negative
+The central ambient-scope fix now permits ledger work after the broker scope ages out. Its negative
 control therefore exhausts an actual ledger operation budget, preserving refusal of genuinely over-budget work.
 
 Offline only; no provider/network/paid call; isolated tmp ledger. The broker retains its explicit failure control;
@@ -31,7 +31,7 @@ import socket
 import sys
 import tempfile
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp(prefix="sg-broker-ledger-lifetime-"))
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
@@ -41,12 +41,22 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from spendguard import config, guard, delegate_router, codex_daemon_broker  # noqa: E402
 from spendguard.ledger_read import ledger_request_scope, ledger_query_work_scope, LedgerQueryDeadline  # noqa: E402
+from spendguard.store.spend_search import ledger_read as ledger_read_clock_owner  # noqa: E402
 
-# A warm/agentic turn's legitimate window dwarfs the 5s read default; the tests simulate it with a short
-# overrun against a short scope so no test actually sleeps for minutes.
-SHORT_SCOPE_S = 0.4
-OVERRUN_S = SHORT_SCOPE_S + 0.3
+# Advance the scope clock instead of waiting for a real deadline. The generous operation
+# budget also leaves admission independent of ordinary host scheduling delays.
+BROKER_SCOPE_BUDGET_S = 24 * 60 * 60
+BROKER_SCOPE_AGE_ADVANCE_S = BROKER_SCOPE_BUDGET_S + 0.3
 STRESS_ITERS = 25
+
+
+@contextlib.contextmanager
+def _controlled_broker_ledger_clock():
+    clock = Mock(wraps=time)
+    instant = [time.monotonic() - BROKER_SCOPE_AGE_ADVANCE_S]
+    clock.monotonic.side_effect = lambda: instant[0]
+    with patch.object(ledger_read_clock_owner, "time", clock):
+        yield instant
 
 
 class _CheckCollector:
@@ -91,12 +101,13 @@ def defect1_prove_it_can_fail(checks):
     pair_a, pair_b = socket.socketpair()
     try:
         raised = 0
-        with codex_daemon_broker._broker_request_ledger_lifetime(pair_a, deadline_s=SHORT_SCOPE_S):
-            time.sleep(OVERRUN_S)
+        with _controlled_broker_ledger_clock() as instant, \
+                codex_daemon_broker._broker_request_ledger_lifetime(pair_a, deadline_s=BROKER_SCOPE_BUDGET_S):
+            instant[0] += BROKER_SCOPE_AGE_ADVANCE_S
             checks.record("defect#1 central fix: aged broker scope permits the completed turn's ledger op",
                           not _raises_deadline(_open_pooled_conn))
-            with ledger_query_work_scope(deadline_s=SHORT_SCOPE_S):
-                time.sleep(OVERRUN_S)
+            with ledger_query_work_scope(deadline_s=BROKER_SCOPE_BUDGET_S):
+                instant[0] += BROKER_SCOPE_AGE_ADVANCE_S
                 for _ in range(STRESS_ITERS):
                     if _raises_deadline(_open_pooled_conn):
                         raised += 1
@@ -113,9 +124,10 @@ def defect1_fix_spans_call(checks):
     pair_a, pair_b = socket.socketpair()
     try:
         raised = 0
-        long_budget = OVERRUN_S + 30.0  # mirrors "call_timeout + grace + startup" spanning the whole turn
-        with codex_daemon_broker._broker_request_ledger_lifetime(pair_a, deadline_s=long_budget):
-            time.sleep(OVERRUN_S)  # well past the old 5s-equivalent window, but within the call budget
+        long_budget = BROKER_SCOPE_AGE_ADVANCE_S + 30.0  # mirrors "call_timeout + grace + startup" spanning the whole turn
+        with _controlled_broker_ledger_clock() as instant, \
+                codex_daemon_broker._broker_request_ledger_lifetime(pair_a, deadline_s=long_budget):
+            instant[0] += BROKER_SCOPE_AGE_ADVANCE_S  # past the old window, but within the call budget
             for _ in range(STRESS_ITERS):
                 if _raises_deadline(_open_pooled_conn):
                     raised += 1
@@ -191,7 +203,7 @@ def defect2_direct_booking_uses_central_persistence_budget(checks, *, force_cont
         stack.enter_context(patch.object(config, "warn_once", warnings.append))
         if force_contention:
             stack.enter_context(patch.object(ledger_writer, "deadline_ledger_writer_lock", _force_writer_admission_deadline))
-        scope = stack.enter_context(ledger_request_scope(deadline_s=SHORT_SCOPE_S))
+        scope = stack.enter_context(ledger_request_scope(deadline_s=BROKER_SCOPE_BUDGET_S))
         scope.deadline_at = time.monotonic() - scope.deadline_s
         guard.record_decision(intent="spendguard:delegate-task", requested_model="claude-overage",
                               chosen_model="test-model", counterfactual_usd=0.0, actual_usd=0.0,
@@ -221,7 +233,7 @@ def defect2_write_scope_budget_is_fresh_under_expired_ambient(checks):
     already-spent budget. The write scope opens a fresh (unexpired) persistence budget, so the only way the booking
     above may drop is genuine contention — which is why that check may accept a named drop without masking this."""
     from spendguard.ledger_read import ledger_serialized_write_scope
-    with ledger_request_scope(deadline_s=SHORT_SCOPE_S) as ambient:
+    with ledger_request_scope(deadline_s=BROKER_SCOPE_BUDGET_S) as ambient:
         ambient.deadline_at = time.monotonic() - ambient.deadline_s
         with ledger_serialized_write_scope() as write_scope:
             checks.record("defect#2 write scope under an expired ambient scope opens a fresh, unexpired budget",
@@ -238,8 +250,8 @@ def defect2_fix_records_through_persistence_scope(checks):
     from spendguard.ledger import SpendLedger
     SpendLedger()  # _ensure_schema() creates spend_events; the real _measured_claude_overage_ratio read needs it
     before = _decisions_count()
-    with ledger_request_scope(deadline_s=SHORT_SCOPE_S):
-        time.sleep(OVERRUN_S)
+    with _controlled_broker_ledger_clock() as instant, ledger_request_scope(deadline_s=BROKER_SCOPE_BUDGET_S):
+        instant[0] += BROKER_SCOPE_AGE_ADVANCE_S
         result = _assemble_stubbed()
     after = _decisions_count()
     checks.record("defect#2 fix: completed delegation returns status 'executed' despite the expired ambient scope",

@@ -759,6 +759,35 @@ def reclaim_expired_leases(connection=None, now=None):
         return {"reclaimed_to_pending": 0, "failed_exhausted": 0, "error": str(error)[:120]}
 
 
+def renew_queue_claim_leases(claims, lease_s=None):
+    """Extend owned leases atomically, updating the tokens used for settlement."""
+    duration = float(lease_s if lease_s is not None else _qcfg("queue_lease_s", LEASE_S_DEFAULT))
+    now_dt = _utcnow()
+    now = _iso(now_dt)
+    until = _iso(now_dt + datetime.timedelta(seconds=duration))
+    with _queue_op() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            renewed = []
+            for claim in claims:
+                old = claim["lease_until"]
+                cursor = connection.execute(
+                    "UPDATE lane_queue SET lease_until=?,updated_ts=? WHERE id=? AND state='leased' "
+                    "AND worker=? AND lease_utc_ms=" + QUEUE_BOUND_INSTANT_SQL,
+                    (until, now, claim["id"], claim["worker"], old, old))
+                if cursor.rowcount:
+                    renewed.append(claim)
+                else:
+                    report_queue_lease_loss(claim["id"])
+            connection.commit()
+            for claim in renewed:
+                claim["lease_until"] = until
+                claim["id"].lease_until = until
+        except BaseException:
+            connection.rollback()
+            raise
+
+
 def lease(n, worker=None, lease_s=None, row_ids=None):
     """Atomically claim up to `n` pending tasks of the MOST URGENT pending intent — SLA/priority order: highest
     priority, then REALTIME before batch, then the tightest SLA deadline (deadline_ts asc, nulls last), then oldest —
@@ -833,7 +862,7 @@ def lease(n, worker=None, lease_s=None, row_ids=None):
         return []
 
 
-def settle(row_id, result, *, worker=None, lease_until=None):
+def settle(row_id, result, *, worker=None, lease_until=None, owner_finished=False):
     """Record the outcome of one leased task from a bulk_delegate result dict {text,lane,use_name,billed,error,reason}.
     Success (text and no error) → `done`. A task that could NOT get a governor slot (reason='dispatch_saturated') never
     RAN — it is not a failure but a capacity block, so it is PARKED (Step 4): deferred PARK_BACKOFF_S and retried when
@@ -901,7 +930,7 @@ def settle(row_id, result, *, worker=None, lease_until=None):
                 # pre-class behavior for a row a runner didn't classify, e.g. a governor/dispatch hiccup).
                 from ... import vendor_call as _vc
                 oc = result.get("outcome")
-                hold_owner_finished = bool(result.get("_free_hold_owner_finished"))
+                hold_owner_finished = owner_finished or bool(result.get("_free_hold_owner_finished"))
                 deterministic_failure = (
                     hold_owner_finished
                     or
@@ -1326,14 +1355,16 @@ def submit(intent, tasks, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime"
     return {"queued": ids, "results": results, "durable": durable}
 
 
-def record_open(intent, task, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime", sla_s=None):
+def record_open(intent, task, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime", sla_s=None, lease_s=None):
     """Open a durable record for ONE synchronous call about to run via its NORMAL path (the adapters
     route_through_queue front door): a leased row = observability + crash-recovery + priority/SLA metadata. Returns
     the row id, or None when the durable store is (non-deliberately) unavailable — the caller then runs UNRECORDED
     rather than blocked (the queue is an ENHANCEMENT, never a gate on the caller's result). A DELIBERATE stop (ledger
     lock / spend refusal) from the durable write PROPAGATES (never a silent None). Pair with record_close(rid, res)."""
+    if lease_s is not None:
+        lease_s = max(float(lease_s), float(_qcfg("queue_lease_s", LEASE_S_DEFAULT)))
     ids = _enqueue_leased(intent, [task], priority=priority, sla_class=sla_class, deadline_ts=_deadline_iso(sla_s),
-                          bookkeeping=True)
+                          bookkeeping=True, lease_s=lease_s)
     return ids[0] if ids else None
 
 
@@ -2512,6 +2543,7 @@ def run_queue_background_maintenance(*, deadline_at=None):
         receipt_deferred = (latest.get("result") or {}).get("status") == "deferred"
         receipt_due = (receipt_deferred or not last_refresh
                        or (_utcnow() - datetime.datetime.fromisoformat(last_refresh)).total_seconds() >= interval)
+        backfill_result = {"status": "deferred"}
         for name, operation in (("ledger_space", lambda: maintain_ledger_space_report(
                                     budget_seconds=max(0.0, deadline_at - time.monotonic()),
                                     full_tick_available=True)),
@@ -2538,6 +2570,13 @@ def run_queue_background_maintenance(*, deadline_at=None):
             if name == "receipt_render_snapshot" and not receipt_due:
                 continue
             try:
+                if (name == "receipt_render_snapshot" and isinstance(backfill_result, dict)
+                        and backfill_result.get("status") != "complete"
+                        and not backfill_result.get("receipt_backfill_complete")):
+                    record_background_maintenance_outcome(name, {
+                        "status": "deferred", "reason": "rollup_backfill_incomplete",
+                        "frontier": backfill_result.get("frontier"), "cell_seconds": {}}, 0.0)
+                    continue
                 if time.monotonic() >= deadline_at:
                     deferred = {"status": "deferred", "reason": "tick deadline"}
                     if name == "receipt_render_snapshot":
@@ -2546,7 +2585,9 @@ def run_queue_background_maintenance(*, deadline_at=None):
                 elif name == "ledger_space":
                     operation()
                 else:
-                    run_recorded_background_maintenance(name, operation)
+                    result = run_recorded_background_maintenance(name, operation)
+                    if name == "closed_day_rollup_backfill":
+                        backfill_result = result
             except Exception as error:
                 errors.append({"class": type(error).__name__, "message": str(error)})
                 logging.getLogger(__name__).exception("Background maintenance failed: %s", name)

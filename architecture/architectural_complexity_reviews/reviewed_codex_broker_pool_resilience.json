@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; codex broker pool resilience",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/codex_exec.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 8.030329754047223
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 7.925041679764669
+      }
+    },
+    "src/spendguard/manage/token_operations/codex_daemon_broker.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 21.026037017456613
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 20.724423871605666
+      }
+    }
+  }
+}

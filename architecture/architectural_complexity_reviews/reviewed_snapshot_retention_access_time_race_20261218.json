@@ -1,0 +1,16 @@
+{
+  "justification": "full_snapshot_retention.py reads a snapshot's access time with a retry against the concurrent toucher instead of a single racy stat; the added branch lowers maintainability slightly (fix carried from PR #592, which records the same change).",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/full_snapshot_retention.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 58.400284917830035
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 57.02346805818614
+      }
+    }
+  }
+}

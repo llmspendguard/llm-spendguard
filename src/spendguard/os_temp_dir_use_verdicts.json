@@ -343,6 +343,13 @@
     "reason": "Rebuildable distribution probe cache defaults to the OS temporary directory."
   },
   {
+    "module": "spendguard.store.configuration.config_store",
+    "qualname": "_legacy_codex_workspace_project",
+    "callee": "tempfile.gettempdir",
+    "verdict": "legacy_read_only_or_last_resort",
+    "reason": "Read-only recognition of legacy Codex workspace paths under the current temporary root; provenance records persist separately under the configured home."
+  },
+  {
     "module": "spendguard.store.configuration.isolated_sqlite_audit",
     "qualname": "isolated_sqlite_allowed_roots",
     "callee": "os.environ.get",

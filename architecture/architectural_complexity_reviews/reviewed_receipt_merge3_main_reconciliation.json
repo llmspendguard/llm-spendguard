@@ -1,0 +1,183 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; receipt cells changes reconciled with origin/main",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/assurance/architectural_fitness.py": {
+      "old": {
+        "max_cc": 48,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 83,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/analyze/spend_reporting/receipt_cli.py": {
+      "old": {
+        "max_cc": 48,
+        "mi": 9.019420152985605
+      },
+      "new": {
+        "max_cc": 49,
+        "mi": 8.558131611924074
+      }
+    },
+    "src/spendguard/analyze/spend_reporting/receipt_render.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 6.039646070077114
+      },
+      "new": {
+        "max_cc": 36,
+        "mi": 4.840915191763036
+      }
+    },
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py": {
+      "old": {
+        "max_cc": 36,
+        "mi": 29.636151621527485
+      },
+      "new": {
+        "max_cc": 33,
+        "mi": 28.391805025802448
+      }
+    },
+    "src/spendguard/analyze/spend_reporting/receipt_tally.py": {
+      "old": {
+        "max_cc": 37,
+        "mi": 6.690660119088493
+      },
+      "new": {
+        "max_cc": 45,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/generate/execution/codex_exec.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 7.772614345614458
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 7.369916515468788
+      }
+    },
+    "src/spendguard/manage/admission/budget.py": {
+      "old": {
+        "max_cc": 35,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 31,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/admission/receipt_admission_access.py": {
+      "old": {
+        "max_cc": 3,
+        "mi": 63.98896859201538
+      },
+      "new": {
+        "max_cc": 3,
+        "mi": 58.05698648516262
+      }
+    },
+    "src/spendguard/manage/token_operations/delegate_worktrees.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 44.48664130864728
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 44.57781801314421
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_queue.py": {
+      "old": {
+        "max_cc": 56,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 50,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/store/configuration/config.py": {
+      "old": {
+        "max_cc": 23,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 36.24033820842389
+      }
+    },
+    "src/spendguard/store/configuration/config_store.py": {
+      "old": {
+        "max_cc": 26,
+        "mi": 0.4035198729634532
+      },
+      "new": {
+        "max_cc": 26,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger.py": {
+      "old": {
+        "max_cc": 49,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 44,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 3.788648411789785
+      },
+      "new": {
+        "max_cc": 35,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_project_est_rollup.py": {
+      "old": null,
+      "new": {
+        "max_cc": 7,
+        "mi": 42.54929377726079
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_push_rollup.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 26.433346074599616
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 26.256262709221332
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_receipt_est_rollup.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 25.30757792039916
+      },
+      "new": {
+        "max_cc": 26,
+        "mi": 24.917171078389934
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_receipt_settlement_rollup.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 33.60164334464213
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 25.646015850850898
+      }
+    }
+  }
+}

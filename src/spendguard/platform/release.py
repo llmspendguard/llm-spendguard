@@ -193,14 +193,17 @@ def current_respawn_decision():
     if install.get("install_kind") == MANIFEST_EDITABLE_KIND:
         verdict = live_matches_current_source(mode=MANIFEST_EDITABLE_KIND)
         return {"should_respawn": verdict["fresh"] is False, "install_kind": MANIFEST_EDITABLE_KIND,
-                "reason": verdict["reason"]}
+                "reason": verdict["reason"], "running_identity": verdict["loaded_sha"],
+                "target_identity": verdict["source_sha"], "target_label": "checkout HEAD"}
     if install.get("install_kind") == MANIFEST_WHEEL_KIND:
         installed_version = install.get("wheel_version")
         differs = bool(installed_version and installed_version != __version__)
         return {"should_respawn": differs, "install_kind": MANIFEST_WHEEL_KIND,
                 "reason": ("installed wheel differs from the running package" if differs else
                            "running package already matches the installed wheel"),
-                "running_version": __version__, "installed_version": installed_version}
+                "running_version": __version__, "installed_version": installed_version,
+                "running_identity": __version__, "target_identity": installed_version,
+                "target_label": "installed wheel"}
     return {"should_respawn": False, "install_kind": install.get("install_kind", "unknown"),
             "reason": install.get("verification_error") or "install kind is unresolved"}
 
@@ -211,25 +214,28 @@ def should_respawn():
 
 
 def exit_if_stale(log=None):
-    """SELF-HEAL for any long-lived spendguard consumer: if this process is running code older than the green pointer
-    AND exiting would land a fresh process on green (should_respawn), EXIT so the process's supervisor (launchd
-    KeepAlive, an MCP client, a run loop) respawns it onto the latest code. The one-liner that generalises the MCP
+    """SELF-HEAL for a supervised consumer when its install-aware source has changed.
+
+    Exit so the supervisor (launchd KeepAlive, an MCP client, a run loop) respawns it on the current source.
+    The one-liner that generalises the MCP
     fleet's auto-respawn to any daemon — call it periodically or between units of work. Returns False when NOT stale
     (so a caller can `if release.exit_if_stale(): ...` defensively); never returns True (it exits first). A daemon that
     is NOT supervised should NOT call this (nothing would restart it); it appears in `fleet.restart_stale`'s warn list
     instead. $0, never raises except the deliberate SystemExit."""
     try:
-        if not should_respawn():
+        decision = current_respawn_decision()
+        if not decision["should_respawn"]:
             return False
         if log:
             try:
-                log("[spendguard] exit_if_stale: running %s, green is %s — exiting to respawn on the latest code"
-                    % ((served_sha() or {}).get("short"), (green_pointer() or {}).get("short")))
+                log("[spendguard] exit_if_stale: running %s, %s is %s — exiting to respawn"
+                    % (decision.get("running_identity"), decision.get("target_label"),
+                       decision.get("target_identity")))
             except Exception:
                 pass
     except Exception:
         return False
-    raise SystemExit(0)                               # supervisor respawns → fresh process serves the green commit
+    raise SystemExit(0)                               # supervisor respawns on the current source
 
 
 def promote_release(sha=None, *, describe=None, gate="", actor="deploy", allow_dirty=False):

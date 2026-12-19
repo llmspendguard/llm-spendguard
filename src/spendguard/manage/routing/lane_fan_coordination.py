@@ -1,0 +1,103 @@
+"""Coordinate hedged lane attempts and deadline settlement for bulk fans."""
+
+
+def _fan_runtime_dependencies():
+    """Supply the coordinator's clock and futures implementation."""
+    import concurrent.futures
+    import time
+
+    return time, concurrent.futures
+
+
+def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, refuse_billed,
+                            attempt_on_lane, lane_deadline, coordinator_bound, execution,
+                            dispatch, reference_data, futures, clock):
+    import contextvars
+    from spendguard.analyze.measurement import record_decision
+
+    ordered = [(lane, use_name)] + [arm for arm in arms if arm != (lane, use_name)]
+    pool = futures.ThreadPoolExecutor(max_workers=len(ordered))
+    window = max(0.0, float(hedge_ms) / 1000.0)
+    started = clock.monotonic()
+    ceiling = started + window * (len(ordered) - 1) + coordinator_bound(
+        max(lane_deadline(task, ln, model) for ln, model in ordered))
+    pending = {}
+    fallback = None
+    next_arm = 0
+    launched = 0
+    next_launch = started
+    try:
+        while pending or next_arm < len(ordered):
+            now = clock.monotonic()
+            if next_arm < len(ordered) and (not pending or now >= next_launch):
+                ln, model = ordered[next_arm]
+                if next_arm and (execution.resolve__lane_cooling(ln) or dispatch.lane_free(ln) <= 0):
+                    next_arm += 1
+                    continue
+                if next_arm:
+                    record_decision(intent=intent, requested_model=f"{lane}:{use_name}",
+                                    chosen_model=f"{ln}:{model}", counterfactual_usd=None,
+                                    actual_usd=None, saved_usd=0, basis="hedge", why="free lane hedge")
+                future = pool.submit(contextvars.copy_context().run, attempt_on_lane,
+                                     i, task, ln, model, True if next_arm else refuse_billed)
+                pending[future] = ln
+                launched += 1
+                next_arm += 1
+                next_launch = clock.monotonic() + window
+            if not pending:
+                continue
+            now = clock.monotonic()
+            wait_until = min(ceiling, next_launch) if next_arm < len(ordered) else ceiling
+            done, _ = futures.wait(pending, timeout=max(0.0, wait_until - now),
+                               return_when=futures.FIRST_COMPLETED)
+            for future in done:
+                completed_lane = pending.pop(future)
+                result = future.result()
+                if (result[1] or {}).get("text"):
+                    if launched > 1:
+                        row = dict(result[1])
+                        row["hedged"] = True
+                        row["hedge_peer"] = lane if completed_lane != lane else ordered[1][0]
+                        return result[0], row
+                    return result
+                fallback = fallback or result
+            if clock.monotonic() >= ceiling:
+                break
+        if fallback is not None:
+            return fallback
+        return i, {"text": None, "lane": lane, "use_name": use_name,
+                   "model": f"{reference_data.resolve_lane_provider(lane)}:{use_name}",
+                   "billed": False, "reason": "hedge_coordinator_timeout",
+                   "error": "hedge coordinator exceeded derived %.3fs ceiling" % (ceiling - started)}
+    finally:
+        pool.shutdown(wait=False)
+
+
+def settle_expired_fan_futures(future_indices, ceiling_s, settle_future, results, checkpoint, callback):
+    # Preserve a result that crossed the deadline concurrently; only genuinely unfinished tasks become
+    # coordinator-timeout rows. Every row is checkpointed exactly like an ordinary runner result.
+    for fut, i in future_indices.items():
+        if results[i] is not None:
+            continue
+        if fut.done():
+            settle_future(fut)
+            continue
+        fut.cancel()  # Only an unstarted task can be cancelled; running calls still settle independently.
+        res = {"text": None, "lane": None, "use_name": None, "model": None, "billed": False,
+               "reason": "fan_coordinator_timeout",
+               "error": "fan coordinator exceeded derived %.3fs ceiling" % ceiling_s}
+        results[i] = res
+        checkpoint(i, res)
+        if callback is not None:
+            callback(i, res)
+
+
+
+def fan_hedging_enabled(hedge_ms, arms):
+    """Whether the configured delay and lane count allow hedging."""
+    return hedge_ms > 0 and len(arms) > 1
+
+
+def fan_lane_capacities(arms, dispatch):
+    """Read each selected lane's configured dispatch capacity."""
+    return {lane: dispatch._configured_lane_capacity(lane) for lane, _ in arms}

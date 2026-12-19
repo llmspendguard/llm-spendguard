@@ -33,7 +33,9 @@ from .schema_indexes import ensure_ordered_indexes_coverage
 from decimal import Decimal, InvalidOperation, getcontext
 from ... import config
 from .ledger_schema_migrations import (own_spend_ledger_schema_reads, nano_schema_migration_completed,
-                                      record_nano_schema_migration_completion, SPEND_NANO_SCHEMA_MIGRATION)
+                                      record_nano_schema_migration_completion, SPEND_NANO_SCHEMA_MIGRATION,
+                                      ensure_ledger_utc_ms_column, LEDGER_OCCURRED_AT_UTC_MS_COLUMN,
+                                      SPEND_EVENTS_OCCURRED_AT_UTC_MS_INDEX)
 from ...money_scale import NANO_USD_PER_USD, usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches, real_usd_to_nano_usd
 
 getcontext().prec = 34   # ample for exact money arithmetic (28 is the default; money never needs more than this)
@@ -626,6 +628,8 @@ class SpendLedger:
         initialize_spend_daily_rollup(self._conn, SPEND_EVENT_NANO_COLUMNS)
         for ddl in (_DDL_EVENTS, _DDL_AUDIT, _DDL_LOCKS):
             self._conn.execute(ddl)
+        ensure_ledger_utc_ms_column(self._conn, "spend_events", "occurred_at", LEDGER_OCCURRED_AT_UTC_MS_COLUMN,
+                                    SPEND_EVENTS_OCCURRED_AT_UTC_MS_INDEX)
         # Forward-only additive migration: CREATE TABLE IF NOT EXISTS leaves an existing table's columns as
         # they were, so a column added after v5 must be ALTER-ADDed here or record_event() silently drops it (it
         # only writes columns present in self._cols). Idempotent — skips a column that already exists.
@@ -914,7 +918,7 @@ class SpendLedger:
         row = self._conn.execute("SELECT * FROM spend_events WHERE id=?", (eid,)).fetchone()
         if not row:
             raise ValueError(f"no spend event {eid!r}")
-        ev = {k: row[k] for k in row.keys()}
+        ev = {k: row[k] for k in self._cols}
         for jc in _JSON_COLS:                                 # deserialise so record_event() re-serialises cleanly
             if ev.get(jc):
                 try:
@@ -1014,6 +1018,7 @@ class SpendLedger:
     @staticmethod
     def _row(r):
         d = {k: r[k] for k in r.keys()}
+        d.pop(LEDGER_OCCURRED_AT_UTC_MS_COLUMN, None)
         for jc in _JSON_COLS:
             if d.get(jc):
                 try:
@@ -1314,7 +1319,8 @@ class SpendLedger:
     # wants workload-only excludes them with this. (cost_basis is a controlled enum, set only by our writers.)
     _NOT_UNPRICED = "COALESCE(cost_basis,'') != 'unpriced'"
 
-    def _receipt_project_detail_rows(self, project, since):
+    def _receipt_project_detail_rows(self, project, since, *, all_projects=False, project_bounds=None,
+                                     selected_project=None):
         """Read project detail from covered closed days and the bounded live day."""
         from .ledger_money_aggregation import LLM_USD_COLS
         if self._conn is None:
@@ -1324,28 +1330,89 @@ class SpendLedger:
                 snapshot = copy.copy(self)
                 snapshot._conn = connection
                 connection.execute("BEGIN")
-                return snapshot._receipt_project_detail_rows(project, since)
+                return snapshot._receipt_project_detail_rows(project, since, all_projects=all_projects,
+                                                             project_bounds=project_bounds, selected_project=selected_project)
         from .ledger_daily_rollup import reporting_rollup_open_day
         from .ledger_project_spend_rollup import PROJECT_SPEND_ROLLUP_TABLE, require_project_spend_coverage
         open_day = reporting_rollup_open_day(self._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
         require_project_spend_coverage(self._conn, open_day, since=since)
+        if selected_project is not None and not self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+            (PROJECT_SPEND_ROLLUP_TABLE + "_project_day",),
+        ).fetchone():
+            from .ledger_receipt_est_rollup import ReceiptRollupNotReady
+            raise ReceiptRollupNotReady(f"project spend index pending at boundary {open_day}")
         money_columns = [SPEND_EVENT_NANO_COLUMNS[column] for column in LLM_USD_COLS]
         token_columns = ("in_tok", "cache_read_tok", "cache_write_tok")
+        project_column = "project_primary," if all_projects else ""
+        basis_column = ",cost_basis" if all_projects else ""
+        project_predicate = "" if all_projects else " AND project_primary=?"
+        parameters = (since or "", open_day) if all_projects else (since or "", open_day, project)
+        if selected_project is not None:
+            project_predicate += " AND project_primary=?"
+            parameters += (selected_project,)
+        if project_bounds is not None:
+            lower, upper = project_bounds
+            if lower is not None:
+                project_predicate += " AND project_primary>=?"
+                parameters += (lower,)
+            if upper is not None:
+                project_predicate += " AND project_primary<?"
+                parameters += (upper,)
         dimensions = "day,is_meta,reconciled,status,recon_marker,money_sign"
         closed = self._conn.execute(
-            f"SELECT {dimensions},{','.join(money_columns)},{','.join(token_columns)},event_count "
-            f"FROM {PROJECT_SPEND_ROLLUP_TABLE} WHERE day>=? AND day<? AND project_primary=?",
-            (since or "", open_day, project)).fetchall()
+            f"SELECT {project_column}{dimensions},{','.join(money_columns)},{','.join(token_columns)},event_count{basis_column} "
+            f"FROM {PROJECT_SPEND_ROLLUP_TABLE} WHERE day>=? AND day<?{project_predicate}",
+            parameters).fetchall()
         money = "+".join(f"COALESCE({spend_event_nano_expression(column)},0)" for column in LLM_USD_COLS)
         sign = f"CASE WHEN ({money})>0 THEN 1 WHEN ({money})<0 THEN -1 ELSE 0 END"
         source_dimensions = "day,is_meta,reconciled,status,recon_marker," + sign
         sums = ",".join(f"dec_sum({spend_event_nano_expression(column)})" for column in LLM_USD_COLS)
         tokens = ",".join(f"CASE WHEN COUNT({column})=COUNT(*) THEN SUM({column}) END" for column in token_columns)
         live = self._conn.execute(
-            f"SELECT {source_dimensions},{sums},{tokens},COUNT(*) FROM spend_events "
-            f"WHERE day>=? AND day>=? AND project_primary=? GROUP BY {source_dimensions}",
-            (since or "", open_day, project)).fetchall()
+            f"SELECT {project_column}{source_dimensions},{sums},{tokens},COUNT(*){basis_column} FROM spend_events "
+            f"WHERE day>=? AND day>=?{project_predicate} GROUP BY {project_column}{source_dimensions}{basis_column}",
+            parameters).fetchall()
         return [*closed, *live]
+
+    def receipt_project_estimate_rows(self, since, until, project=None):
+        """Read project estimate cells from covered days and the current UTC day."""
+        if self._conn is None:
+            import copy
+            from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection
+            with resolve__ledger_read_connection(path=self.db_path) as connection:
+                snapshot = copy.copy(self)
+                snapshot._conn = connection
+                connection.execute("BEGIN")
+                return snapshot.receipt_project_estimate_rows(since, until, project)
+        from .ledger_daily_rollup import reporting_rollup_open_day
+        from .ledger_project_est_rollup import read_project_est_rollup
+        boundary = reporting_rollup_open_day(self._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        return read_project_est_rollup(self._conn, since, until, boundary, project)
+
+    def receipt_project_estimate_sources(self, since, until):
+        """Read the authoritative estimate sources represented in a time window."""
+        if self._conn is None:
+            import copy
+            from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection
+            with resolve__ledger_read_connection(path=self.db_path) as connection:
+                snapshot = copy.copy(self)
+                snapshot._conn = connection
+                connection.execute("BEGIN")
+                return snapshot.receipt_project_estimate_sources(since, until)
+        from .ledger_daily_rollup import reporting_rollup_open_day
+        from .ledger_project_est_rollup import read_project_estimate_sources
+        boundary = reporting_rollup_open_day(self._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        return read_project_estimate_sources(self._conn, since, until, boundary)
+
+    def receipt_all_project_detail_rows(self, since, *, project_bounds=None, selected_project=None):
+        """Read every project in one closed-day and one live-day pass, retaining cost basis."""
+        groups = {}
+        for project, *row in self._receipt_project_detail_rows(None, since, all_projects=True, project_bounds=project_bounds,
+                                                              selected_project=selected_project):
+            if project is not None:
+                groups.setdefault(project, []).append(tuple(row))
+        return groups
 
     def receipt_external_daily_groups(self, since):
         """Group external spend from covered days and the current ledger day."""

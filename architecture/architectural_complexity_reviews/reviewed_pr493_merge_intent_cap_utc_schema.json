@@ -1,0 +1,16 @@
+{
+  "justification": "Reconcile independently reviewed intent cap and UTC schema changes after merge.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/call_corpus/calls.py": {
+      "old": {
+        "max_cc": 69,
+        "mi": 3.7581418393799733
+      },
+      "new": {
+        "max_cc": 69,
+        "mi": 3.7719892475846013
+      }
+    }
+  }
+}

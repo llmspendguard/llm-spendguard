@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; snapshot verification tracks identity and modifications without treating read access time as a change, preventing safe retention from failing on reads; Codex pool workers disable every MCP transport to prevent worker server startup while delegate sessions retain their allowlist and HTTP behavior.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/codex_exec.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 7.925041679764669
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 7.772614345614458
+      }
+    },
+    "src/spendguard/platform/full_snapshot_retention.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 58.400284917830035
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 57.02346805818614
+      }
+    }
+  }
+}

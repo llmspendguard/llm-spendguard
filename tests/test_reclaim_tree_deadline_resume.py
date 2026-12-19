@@ -7,7 +7,6 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
-import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -26,6 +25,7 @@ BLOCK_BYTES = 512
 TREE_MOCK_LSOF_RESERVE_SECONDS = 0.0
 TREE_STAT_DEADLINE_SECONDS = 1.0
 TREE_EXPECTED_UNLINKS = 3
+TREE_CLOCK_TICK = 1
 
 
 def test_reclaim_does_not_unlink_after_slow_stat_exhausts_tick():
@@ -141,23 +141,36 @@ def test_scheduled_reclaim_defers_and_resumes_slow_confirmed_tree():
         journal.set_reclaim_state(pending, RECLAIM_REMOVING)
         unlink = os.unlink
 
-        def slow_unlink(*args, **kwargs):
-            time.sleep(UNIT_SECONDS)
-            return unlink(*args, **kwargs)
+        clock = [0]
+        controlled_time = SimpleNamespace(monotonic=lambda: clock[0])
+
+        def advance_tree_clock(*args, **kwargs):
+            result = unlink(*args, **kwargs)
+            if kwargs.get("dir_fd") is not None:
+                clock[0] += TREE_CLOCK_TICK
+            return result
 
         with patch("spendguard.store.configuration.home_dir", return_value=home), \
                 patch.object(home_reclaim, "RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT", TREE_MOCK_LSOF_RESERVE_SECONDS), \
-             patch.object(home_reclaim_allocation_ownership, "_reclaim_lsof_peak_seconds", TREE_MOCK_LSOF_RESERVE_SECONDS), \
+                patch.object(home_reclaim_allocation_ownership, "_reclaim_lsof_peak_seconds", TREE_MOCK_LSOF_RESERVE_SECONDS), \
                 patch.object(home_reclaim_allocation_ownership, "capture_reclaim_open_paths", return_value=set()), \
-                patch.object(walk.os, "unlink", side_effect=slow_unlink):
+                patch.object(home_reclaim, "time", controlled_time), \
+                patch.object(home_reclaim_allocation_ownership, "time", controlled_time), \
+                patch.object(walk, "time", controlled_time), \
+                patch("spendguard.platform.home_reclaim_scan.time", controlled_time), \
+                patch("spendguard.platform.home_reclaim_manifest_evidence.time", controlled_time), \
+                patch("spendguard.platform.home_reclaim_manifest_removal.time", controlled_time), \
+                patch.object(walk.os, "unlink", side_effect=advance_tree_clock):
             report = lane_queue.run_recorded_background_maintenance(
                 "home_reclaim", lambda: home_reclaim.run_scheduled_home_reclaim(
-                    home=home, deadline_at=time.monotonic() + TICK_SECONDS))
+                    home=home, deadline_at=TREE_EXPECTED_UNLINKS * TREE_CLOCK_TICK))
             outcome = lane_queue.read_background_maintenance_status()["latest"]["home_reclaim"]
             assert report["status"] == "deferred"
             assert outcome["result"]["status"] == "deferred" and outcome["error"] is None
             assert ReclaimIntentJournal(home, now, home_reclaim.HomeReclaimRefusal).entries[0]["state"] == RECLAIM_REMOVING
+            assert clock[0] == TREE_EXPECTED_UNLINKS * TREE_CLOCK_TICK, clock[0]
             assert 0 < len(list(pending.iterdir())) < TREE_FILE_COUNT
+            assert len(list(pending.iterdir())) == TREE_FILE_COUNT - TREE_EXPECTED_UNLINKS
         with patch.object(home_reclaim_allocation_ownership, "capture_reclaim_open_paths", return_value=set()):
             home_reclaim.run_scheduled_home_reclaim(home=home)
         assert not pending.exists()

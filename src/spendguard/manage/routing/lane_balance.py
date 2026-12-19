@@ -15,6 +15,8 @@ rather than being a parallel computation that could disagree.
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 from ... import config, bulk_resilience
+from .lane_fan_coordination import (_fan_runtime_dependencies, fan_hedging_enabled, fan_lane_capacities,
+                                    run_hedged_lane_attempt, settle_expired_fan_futures)
 
 
 BulkResilienceRefused = bulk_resilience.BulkResilienceRefused
@@ -476,7 +478,7 @@ def _bulk_notify(msg):
     print(f"[spendguard] bulk_delegate: {msg}", file=_s.stderr)
 
 
-def _least_loaded_arm(arms, start, free_of, cooling_of):
+def _least_loaded_arm(arms, start, free_of, cooling_of, unhealthy_of=lambda lane: False):
     """Pick the (lane, use_name) arm with the MOST free dispatch capacity right now — DYNAMIC least-loaded dispatch,
     the fix for static round-robin's head-of-line blocking (one slow lane queued its whole share while fast lanes
     idled). Scans arms in round-robin order FROM `start` so equal-load ties (the start of a run, every lane empty)
@@ -486,14 +488,14 @@ def _least_loaded_arm(arms, start, free_of, cooling_of):
     MEASURED (A/B, bandit pinned off): faster AND tighter wall-clock than static, spectrum preserved (weighted to
     the fast lanes, never collapsed to one) — scripts/probe/dispatch_ab.py."""
     n = len(arms)
-    pick, best_free = arms[start % n], -1
+    pick, best_rank = arms[start % n], None
     for off in range(n):
         a = arms[(start + off) % n]
         if cooling_of(a[0]):
             continue
-        f = free_of(a[0])
-        if f > best_free:                             # strictly-greater keeps the FIRST (round-robin-ordered) tie → spread
-            best_free, pick = f, a
+        rank = (not unhealthy_of(a[0]), free_of(a[0]))
+        if best_rank is None or rank > best_rank:
+            best_rank, pick = rank, a
     return pick
 
 
@@ -665,8 +667,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     import os as _os
     import json as _json
     import threading as _th
-    import time as _time
-    import concurrent.futures as _cf
+    _time, _cf = _fan_runtime_dependencies()
     from ... import dispatch
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
 
@@ -868,9 +869,10 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         allowed_names = _lane_quota_cost.apply_anthropic_avoidance(
             [arm[0] for arm in arms], auth_over_quota=auth_over_quota)
         arms = [arm for arm in arms if arm[0] in allowed_names]
+        _lane_capacities = fan_lane_capacities(arms, dispatch)
         _lane_quota_cost.quota_preflight(
-            _lane_quota_cost.planned_round_robin_lane_calls(len(tasks), [arm[0] for arm in arms]),
-            intent=intent, auth_over_quota=auth_over_quota, emit=_bulk_notify)
+            _lane_quota_cost.planned_round_robin_lane_calls(len(tasks), [arm[0] for arm in arms], _lane_capacities),
+            intent=intent, auth_over_quota=auth_over_quota, emit=_bulk_notify, lane_capacities=_lane_capacities)
 
     import hashlib as _hl
 
@@ -1028,7 +1030,6 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             if _big:
                 return i, {**_b, "reason": _big[0], "outcome": _vc.PREFLIGHT_UNMET, "error": _big[1]}
         _prov = _execution_accessors.resolve_provider_for(_vm)
-        import time as _tmod
         # RE-ADMIT loop: the QUEUE/GOVERNOR absorbs a burst by making excess work WAIT under the dynamic connection window
         # until a slot frees — the whole point of admission. On ANY rate-limit 429/529 the window already backed off in
         # adapters._call_guarded (the single LOSS point; grow-on-ACK lives there too), so this task just RE-ADMITS under the
@@ -1037,10 +1038,10 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         # silent drop) so a truly-unservable burst is VISIBLE, per the SLO "queued-for-later, never a silent miss". The
         # serial _execution_accessors.resolve_call path runs the SAME re-admit loop by recursion — one unified mechanism.
         r = {}
-        _t_budget0 = _tmod.monotonic()
+        _t_budget0 = _time.monotonic()
         _cr = 0
         while True:
-            _remaining = deadline_s - (_tmod.monotonic() - _t_budget0)
+            _remaining = deadline_s - (_time.monotonic() - _t_budget0)
             if _remaining <= 0.0:
                 if (r.get("status_code") if isinstance(r, dict) else None) in (429, 529):
                     _bulk_notify(f"{_raw}: connection rate-limit NOT cleared within deadline {deadline_s:.0f}s after "
@@ -1102,6 +1103,22 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             row["fallback_notice"] = r["fallback_notice"]
         return i, _arity_checked(row, task, expect_ids)
 
+    # Read the keyed health table once per fan, without maintenance on the request path.
+    from contextlib import closing as _closing
+    from pathlib import Path as _Path
+    from spendguard.store.configuration import db_path as _db_path, open_ledger_connection as _open_ledger
+    _unhealthy = set()
+    try:
+        _health_path = _Path(_db_path())
+        if _health_path.exists():
+            with _closing(_open_ledger(_health_path.resolve().as_uri() + "?mode=ro", uri=True, tune=False)) as _health_db:
+                for _health_lane, _ in (arms or []):
+                    _health_row = _health_db.execute("SELECT reachable FROM lane_health WHERE resource=?", (_health_lane,)).fetchone()
+                    if _health_row and not _health_row[0]:
+                        _unhealthy.add(_health_lane)
+    except Exception:
+        pass
+
     def _pick_arm(i):
         # DYNAMIC LEAST-LOADED dispatch (replaces static round-robin arms[i % n], which HEAD-OF-LINE-BLOCKS: a task
         # was bound to lane i%n before the run, so one momentarily-slow lane queued its whole share while the fast
@@ -1122,7 +1139,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                         lane, use_name = _al, _au
                         break
             return lane, use_name
-        return _least_loaded_arm(arms, i, dispatch.lane_free, _execution_accessors.resolve__lane_cooling)
+        return _least_loaded_arm(arms, i, dispatch.lane_free, _execution_accessors.resolve__lane_cooling, _unhealthy.__contains__)
 
     def _bulk_task_lane_deadline(task, lane, use_name):
         if deadline_s != BULK_DELEGATE_DEFAULT_DEADLINE_S:
@@ -1247,85 +1264,18 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         # never a $0 success with items lost. One shared contract with the vision runner (_arity_checked).
         return i, _arity_checked(row, task, expect_ids)
 
-    def _hedged_attempt(i, task, lane, use_name):
-        import contextvars
-        # TAIL-HEDGING (opt-in via _hedge_ms): run the PRIMARY; if it hasn't returned a SERVED row within _hedge_ms,
-        # fire a DUPLICATE on the most-free OTHER lane and take whichever yields text FIRST. Kills the per-CALL tail
-        # (one stalled request stretching the whole batch wall) that dynamic dispatch alone can't — dispatch balances
-        # LANES, hedging rescues a single slow CALL. CONTAINED to the per-task runner: the chunk loop, its per-chunk
-        # pool, and _checkpoint are UNTOUCHED (the durability rule — branch inside the runner, never the chunk loop).
-        # $0: the hedge always runs no_fallback=True, so it can only ever cost a free lane miss. DIVERSITY: the hedge
-        # lands on a DIFFERENT vendor and ONLY on the tail; the winner records hedged=True + the peer lane, so any
-        # skew toward fast vendors is VISIBLE/measurable, never silent. The loser is NOT joined (that would re-add the
-        # tail) — pool.shutdown(wait=False); its dispatch slot releases in _attempt_on_lane's own finally when it ends.
-        pool = _cf.ThreadPoolExecutor(max_workers=2)
-        _hedge_started_at = _time.monotonic()
-        _hedge_window_s = max(0.0, float(_hedge_ms) / 1000.0)
-        # The hedge may start only after its configured window, then legitimately consume the full acquire+call
-        # bound. Use one wall-clock deadline so repeated wait calls cannot each restart that allowance.
-        _hedge_coordinator_deadline = (
-            _hedge_started_at + _hedge_window_s + _bulk_task_coordinator_bound_s(
-                max(_bulk_task_lane_deadline(task, ln, model) for ln, model in arms))
-        )
-
-        def _hedge_timeout_result():
-            return i, {"text": None, "lane": lane, "use_name": use_name,
-                "model": f"{_reference_data_accessors.resolve_lane_provider(lane)}:{use_name}", "billed": False,
-                       "reason": "hedge_coordinator_timeout",
-                       "error": "hedge coordinator exceeded derived %.3fs ceiling" %
-                                (_hedge_coordinator_deadline - _hedge_started_at)}
-
-        try:
-            primary = pool.submit(contextvars.copy_context().run, _attempt_on_lane, i, task, lane, use_name, refuse_billed)
-            try:
-                res = primary.result(timeout=_hedge_ms / 1000.0)   # a deliberate stop re-raises here → halts the fan
-            except _cf.TimeoutError:
-                res = None
-            if res is not None and (res[1] or {}).get("text"):
-                return res                                    # primary SERVED within the window — the common case, no hedge
-            # primary is SLOW (still running) or MISSED — hedge on the most-free OTHER non-cooling lane. The lambda
-            # forces the primary's own free to -1 so _least_loaded_arm can never re-pick it (it prefers strictly-more).
-            hlane, hname = _least_loaded_arm(
-                arms, i, lambda l: -1.0 if l == lane else float(dispatch.lane_free(l)), _execution_accessors.resolve__lane_cooling)
-            # SPARE-CAPACITY GATE — this is what makes hedging SAFE on any fan size. Only hedge if the chosen OTHER
-            # lane has a genuinely free dispatch slot RIGHT NOW (lane_free>0, a pure read of the governor). On a
-            # SATURATED bulk fan every lane's free is 0, so no hedge fires and the duplicate never piles onto busy
-            # slots — auto-avoiding the measured N=96/hedge_ms=3000 → 2.3x-SLOWER trap without the caller tuning
-            # anything. On a small fan with spare capacity a free lane exists, so a straggler still gets raced.
-            # (A bound on a real quantity — free slots — not a meaning-judgement; deliberately arithmetic.)
-            if hlane == lane or _execution_accessors.resolve__lane_cooling(hlane) or dispatch.lane_free(hlane) <= 0:
-                if res is not None:
-                    return res
-                try:
-                    return primary.result(timeout=max(0.0, _hedge_coordinator_deadline - _time.monotonic()))
-                except _cf.TimeoutError:
-                    return _hedge_timeout_result()
-            hedge = pool.submit(contextvars.copy_context().run, _attempt_on_lane, i, task, hlane, hname, True)
-            pending = {hedge} if res is not None else {primary, hedge}
-            fallback = res                                    # a primary miss we already hold; returned iff the hedge misses too
-            while pending:
-                done, pending = _cf.wait(
-                    pending, timeout=max(0.0, _hedge_coordinator_deadline - _time.monotonic()),
-                    return_when=_cf.FIRST_COMPLETED)
-                if not done:
-                    return fallback if fallback is not None else _hedge_timeout_result()
-                for f in done:
-                    fr = f.result()                           # a deliberate stop from either side re-raises → halts the fan
-                    if (fr[1] or {}).get("text"):
-                        row = dict(fr[1])
-                        row["hedged"] = True                  # this row was RACED; row["lane"] already names who actually served
-                        row["hedge_peer"] = lane if f is hedge else hlane
-                        return fr[0], row
-                    fallback = fallback or fr                 # keep the first miss as the fallback if BOTH sides miss
-            return fallback if fallback is not None else res
-        finally:
-            pool.shutdown(wait=False)                         # NON-BLOCKING — never join the loser (that re-adds the tail)
-
     def _run_task_on_lane(i, task):
         if _vision or _pinned:                         # VISION or a PINNED per-task-model matrix (text) → the governed,
             return _run_task_on_api(i, task)           # no-substitution metered runner; hedging/bandit are lane-only
         lane, use_name = _pick_arm(i)                  # DYNAMIC least-loaded (or static under SPENDGUARD_LANE_STATIC_DISPATCH)
         if refuse_billed:
+            if fan_hedging_enabled(_hedge_ms, arms):
+                return run_hedged_lane_attempt(
+                    i, task, lane, use_name, arms=arms, hedge_ms=_hedge_ms, intent=intent,
+                    refuse_billed=refuse_billed, attempt_on_lane=_attempt_on_lane,
+                    lane_deadline=_bulk_task_lane_deadline, coordinator_bound=_bulk_task_coordinator_bound_s,
+                    execution=_execution_accessors, dispatch=dispatch, reference_data=_reference_data_accessors,
+                    futures=_cf, clock=_time)
             _ordered_arms = [(lane, use_name)] + [arm for arm in arms if arm != (lane, use_name)]
             _last_free_miss = None
             for _free_lane, _free_model in _ordered_arms:
@@ -1333,9 +1283,14 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                 if (_last_free_miss[1] or {}).get("text"):
                     return _last_free_miss
             return _last_free_miss
-        if _hedge_ms <= 0 or len(arms) < 2:            # hedging off, or only one lane → the plain single attempt (unchanged path)
+        if not fan_hedging_enabled(_hedge_ms, arms):            # hedging off, or only one lane → the plain single attempt (unchanged path)
             return _attempt_on_lane(i, task, lane, use_name, refuse_billed)
-        return _hedged_attempt(i, task, lane, use_name)
+        return run_hedged_lane_attempt(
+                    i, task, lane, use_name, arms=arms, hedge_ms=_hedge_ms, intent=intent,
+                    refuse_billed=refuse_billed, attempt_on_lane=_attempt_on_lane,
+                    lane_deadline=_bulk_task_lane_deadline, coordinator_bound=_bulk_task_coordinator_bound_s,
+                    execution=_execution_accessors, dispatch=dispatch, reference_data=_reference_data_accessors,
+                    futures=_cf, clock=_time)
 
     # GUARDRAIL D — budget_usd is a REAL RUNNING CAP, not an upfront estimate-gate: accumulate the ACTUAL cost of each
     # settled result and STOP SUBMITTING once the cap is committed, so a mis-estimated fan (the gpt-5.5 15x overspend)
@@ -1357,7 +1312,12 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             if not (_vision or _pinned) and deadline_s == BULK_DELEGATE_DEFAULT_DEADLINE_S:
                 _chunk_deadline_s = max(_bulk_task_lane_deadline(tasks[i], ln, model)
                                         for i in chunk for ln, model in arms)
-            _fan_ceiling_s = _bulk_fan_coordinator_bound_s(_chunk_deadline_s, len(chunk), _fan_worker_count)
+            _hedged_plan = not (_vision or _pinned) and _hedge_ms > 0 and len(arms) > 1
+            _attempt_count = len(arms) if refuse_billed and not (_vision or _pinned or _hedged_plan) else 1
+            # Serial: arms × acquire-and-call; hedged: launch delays + one acquire-and-call.
+            _launch_delay_s = max(0.0, _hedge_ms / 1000.0) * (len(arms) - 1) if _hedged_plan else 0
+            _plan_deadline_s = _chunk_deadline_s * _attempt_count + _launch_delay_s / BULK_TASK_DEADLINE_PHASE_COUNT
+            _fan_ceiling_s = _bulk_fan_coordinator_bound_s(_plan_deadline_s, len(chunk), _fan_worker_count)
             ex = _cf.ThreadPoolExecutor(max_workers=_fan_worker_count)
             _fan_timed_out = False
             _fan_deliberate_stop = None
@@ -1383,23 +1343,6 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                 if settled_result_callback is not None:
                     settled_result_callback(i, res)
 
-            def _settle_fan_deadline_futures(future_indices, ceiling_s, settle_future):
-                # Preserve a result that crossed the deadline concurrently; only genuinely unfinished tasks become
-                # coordinator-timeout rows. Every row is checkpointed exactly like an ordinary runner result.
-                for fut, i in future_indices.items():
-                    if i in results:
-                        continue
-                    if fut.done():
-                        settle_future(fut)
-                        continue
-                    res = {"text": None, "lane": None, "use_name": None, "model": None, "billed": False,
-                           "reason": "fan_coordinator_timeout",
-                           "error": "fan coordinator exceeded derived %.3fs ceiling" % ceiling_s}
-                    results[i] = res
-                    _checkpoint(i, res)
-                    if settled_result_callback is not None:
-                        settled_result_callback(i, res)
-
             try:
                 for fut in _cf.as_completed(_fut_idx, timeout=_fan_ceiling_s):
                     try:
@@ -1409,7 +1352,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                             _fan_deliberate_stop = _deliberate_stop
             except _cf.TimeoutError:
                 _fan_timed_out = True
-                _settle_fan_deadline_futures(_fut_idx, _fan_ceiling_s, _settle_fan_future)
+                settle_expired_fan_futures(_fut_idx, _fan_ceiling_s, _settle_fan_future,
+                                           results, _checkpoint, settled_result_callback)
             finally:
                 # Normal chunks still drain completely. A timed-out chunk never joins a wedged worker; Python cannot
                 # preempt it, and admitted calls remain uncancelled so any eventual billing is recorded by the ledger.
@@ -1584,10 +1528,11 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
     est, unpriced_models, priced_models = _bulk_most_expensive_arm_estimate(distinct_tasks, ceiling_arms, _sys, out_tok)
     estimate_basis = (f"Each distinct task uses its most expensive priced arm: {', '.join(priced_models) or 'none'}. "
                       f"Output size is estimated at {out_tok} tokens ({out_basis}); it is not a generation limit.")
-    from ... import lane_quota_cost
+    from ... import dispatch, lane_quota_cost
+    lane_capacities = fan_lane_capacities(arms, dispatch)
     quota = lane_quota_cost.quota_preflight(
-        lane_quota_cost.planned_round_robin_lane_calls(n_distinct, [arm[0] for arm in arms]),
-        intent=intent, auth_over_quota=True)
+        lane_quota_cost.planned_round_robin_lane_calls(n_distinct, [arm[0] for arm in arms], lane_capacities),
+        intent=intent, auth_over_quota=True, lane_capacities=lane_capacities)
     return {"viable": True, "reason": None, "intent": intent, "n_tasks": n_tasks, "n_distinct": n_distinct,
             "lanes": [ln for ln, _ in arms],
             "arms": [f"{_reference_data_accessors.resolve_lane_provider(ln)}:{m}" for ln, m in arms],

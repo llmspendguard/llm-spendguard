@@ -1,7 +1,7 @@
 """Shared lane working-directory identities for execution and orphan recovery."""
 
 ANTIGRAVITY_WORK_DIRECTORY_PREFIX = "spendguard-antigravity-"
-CODEX_EXEC_WORK_DIRECTORY_PREFIX = "spendguard-codex-"
+from spendguard.store.configuration import CODEX_EXEC_WORK_DIRECTORY_PREFIX as CODEX_EXEC_WORK_DIRECTORY_PREFIX
 GROK_WORK_DIRECTORY_PREFIX = "spendguard-grok-"
 KIMI_WORK_DIRECTORY_PREFIX = "spendguard-kimi-"
 SUBSCRIPTION_WORK_DIRECTORY_PREFIX = "spendguard-subscription-"

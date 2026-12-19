@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; guard ledger connections for generated-column SQLite support",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/configuration/ledger_connection.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 16.092988926531195
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 15.90926640766755
+      }
+    }
+  }
+}

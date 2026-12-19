@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -863,10 +864,49 @@ def architectural_complexity_fork_parents(transactions, minor, source, current):
     return parents
 
 
-def regenerate_architectural_complexity_baseline(root, justification=None, justification_key=None):
+def regenerate_architectural_complexity_baseline(root, justification=None, justification_key=None, *, reconcile_source=None,
+                                                reconcile_files=None):
     """Record only this interpreter's measured regressions after explicit review."""
     root = Path(root).resolve()
     facts = root / ARCHITECTURAL_FACT_RELATIVE_ROOT
+    if reconcile_source is not None and reconcile_files is None:
+        raise ValueError("Reconciliation requires an explicit file selection")
+    if reconcile_files is not None:
+        if reconcile_source is None:
+            raise ValueError("A reconciliation file selection requires a source")
+        reconcile_files = set(reconcile_files)
+        for source in reconcile_files:
+            validate_architectural_source_identity(source)
+    if reconcile_source is not None:
+        if not isinstance(justification, str) or not justification.strip():
+            raise ValueError("A non-empty justification is required for reconciliation")
+        if (not isinstance(justification_key, str)
+                or not justification_key.startswith(ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX)
+                or justification_key == ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX
+                or Path(justification_key).name != justification_key):
+            raise ValueError("The justification key must start with 'reviewed_'")
+        source_root = Path(reconcile_source).resolve()
+        if source_root == root:
+            raise ValueError("Reconciliation source must differ from the target")
+        source_settings = load_architectural_fitness_baseline(source_root)
+        source_facts = source_root / ARCHITECTURAL_FACT_RELATIVE_ROOT
+        directories = (ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY, ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY)
+        if any(not (source_facts / name).is_dir() for name in directories):
+            raise ValueError("Reconciliation source is missing complexity fact directories")
+        source_recorded = select_architectural_interpreter_baseline(source_settings)
+        source_measured = measure_architectural_complexity(root, source_settings)
+        minor = ".".join(map(str, sys.version_info[:2]))
+        for source in source_recorded["files"].keys() - source_measured.keys():
+            if reconcile_files is not None and source not in reconcile_files:
+                continue
+            if not architectural_complexity_record_path(source_facts, minor, source).is_file():
+                raise ValueError(f"Cannot remove inline architectural complexity record: {source}")
+        for name in directories:
+            source_directory = source_facts / name
+            target_directory = facts / name
+            if target_directory.exists():
+                shutil.rmtree(target_directory)
+            shutil.copytree(source_directory, target_directory)
     for name in ARCHITECTURAL_FACT_DIRECTORIES:
         fact_directory = facts / name
         if fact_directory.exists():
@@ -878,8 +918,18 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
     updated_files = {
         name: metrics
         for name, metrics in measured_files.items()
-        if architectural_complexity_metrics_regress(metrics, recorded["files"].get(name))
+        if (metrics != recorded["files"].get(name) if reconcile_source is not None
+            else architectural_complexity_metrics_regress(metrics, recorded["files"].get(name)))
     }
+    if reconcile_source is not None:
+        updated_files.update({name: None for name in recorded["files"] if name not in measured_files})
+    if reconcile_files is not None:
+        updated_files = {name: metrics for name, metrics in updated_files.items() if name in reconcile_files}
+    for source, metrics in updated_files.items():
+        if metrics is None and not architectural_complexity_record_path(
+            facts, ".".join(map(str, sys.version_info[:2])), source
+        ).is_file():
+            raise ValueError(f"Cannot remove inline architectural complexity record: {source}")
     recorded_justification = settings["complexity"].get(justification_key)
     if recorded_justification is not None and recorded_justification != justification:
         raise ValueError(f"The justification key already records a different review: {justification_key}")
@@ -894,6 +944,8 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
     merge_parents = {}
     if previous is None:
         for source, current in recorded["files"].items():
+            if reconcile_files is not None and source not in reconcile_files:
+                continue
             parents = architectural_complexity_fork_parents(transactions, minor, source, current)
             if parents and source in measured_files:
                 merge_parents[source] = parents
@@ -905,7 +957,12 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
         import copy
         prospective = copy.deepcopy(settings["complexity"])
         recovery = previous["records"] if previous else proposed
-        prospective["interpreters"][minor]["files"].update({source: change["new"] for source, change in recovery.items()})
+        prospective_files = prospective["interpreters"][minor]["files"]
+        for source, change in recovery.items():
+            if change["new"] is None:
+                prospective_files.pop(source, None)
+            else:
+                prospective_files[source] = change["new"]
         verify_architectural_review_transactions(
             prospective, transactions if previous else transactions + [(review_path, {"minor": minor, "records": proposed})]
         )
@@ -935,8 +992,12 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
         write_architectural_complexity_review(package, review_path, review)
     for source, metrics in updated_files.items():
         path = architectural_complexity_record_path(facts, minor, source)
-        write_architectural_complexity_fact(package, path, metrics)
-    recorded["files"].update(updated_files)
+        if metrics is None:
+            path.unlink(missing_ok=True)
+            recorded["files"].pop(source, None)
+        else:
+            write_architectural_complexity_fact(package, path, metrics)
+            recorded["files"][source] = metrics
     regenerated_extremes = {
         "max_cc": max(metrics["max_cc"] for metrics in recorded["files"].values()),
         "mi": min(metrics["mi"] for metrics in recorded["files"].values()),

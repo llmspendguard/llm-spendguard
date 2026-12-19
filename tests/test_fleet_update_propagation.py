@@ -246,9 +246,9 @@ ck("an unsupervised stale consumer is WARNed, never killed",
    any("not supervised" in w.get("why", "") for w in res2["warn"]))
 
 # ── 6. exit_if_stale: exits when should_respawn, returns False when not ──
-release.should_respawn = lambda: False
+release.current_respawn_decision = lambda: {"should_respawn": False}
 ck("exit_if_stale returns False when not stale (no exit)", release.exit_if_stale() is False)
-release.should_respawn = lambda: True
+release.current_respawn_decision = lambda: {"should_respawn": True}
 _exited = False
 try:
     release.exit_if_stale()

@@ -6,10 +6,11 @@ align_test_startup_home(prefix="sg-test-fitness-independent-record-composition-"
 
 import json
 from pathlib import Path
+import runpy
 import shutil
 import sys
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from spendguard.analyze.assurance import architectural_fitness as fitness
 
@@ -29,12 +30,15 @@ FITNESS_COMPOSITION_BASELINE = "architectural_fitness_baseline.json"
 FITNESS_COMPOSITION_BACKUP_SUFFIX = "~"
 FITNESS_COMPOSITION_BACKUP_SENTINEL = "prior backup remains untouched"
 FITNESS_COMPOSITION_NAMES = ("composition_alpha.py", "composition_beta.py")
+FITNESS_COMPOSITION_IMPROVED_NAME = "composition_improved.py"
+FITNESS_COMPOSITION_UNSELECTED_NAME = "composition_unselected.py"
 FITNESS_COMPOSITION_LINE_COUNT = 20
 FITNESS_COMPOSITION_SIMILARITY_LINES = 4
 FITNESS_COMPOSITION_SOURCE = "def composition_example(value):\n" + "".join(
     f"    value += {number}\n" for number in range(1, FITNESS_COMPOSITION_LINE_COUNT + 1)
 ) + "    return value\n"
 FITNESS_COMPOSITION_WORSE = "def composition_initial(value):\n    if value:\n        return 1\n    return 0\n"
+FITNESS_COMPOSITION_BETTER = "def composition_initial(value):\n    return value\n"
 FITNESS_COMPOSITION_REVIEW = "Reviewed independent fixture addition"
 FITNESS_COMPOSITION_REVIEW_PREFIX = "reviewed_composition_"
 FITNESS_COMPOSITION_LONG_COMPONENT = "deep_source_component_" * 5
@@ -310,6 +314,118 @@ def test_fitness_composition_later_review_supersedes_earlier():
         assert run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity").status == "PASS"
 
 
+def test_fitness_composition_regenerator_dispatches_reconciliation_modes():
+    generator = runpy.run_path(str(FITNESS_COMPOSITION_REPOSITORY / "scripts/test/regenerate_architectural_complexity_baseline.py"))
+    entry = generator["main"]
+    argv = ["regenerator", "--justification", FITNESS_COMPOSITION_REVIEW, "--justification-key",
+            FITNESS_COMPOSITION_REVIEW_PREFIX + "dispatch", "--reconcile-source", str(FITNESS_COMPOSITION_REPOSITORY),
+            "--reconcile-files", str(FITNESS_COMPOSITION_REPOSITORY / FITNESS_COMPOSITION_PACKAGE / FITNESS_COMPOSITION_MANIFEST)]
+    regenerate = Mock(return_value={"updated_files": []})
+    bridge = Mock()
+    with patch.dict(entry.__globals__, {"regenerate_architectural_complexity_baseline": regenerate,
+                                      "reconcile_architectural_review_fork": bridge}):
+        with patch.object(sys, "argv", argv):
+            assert entry() == 0
+            assert regenerate.call_args.kwargs["reconcile_source"] == FITNESS_COMPOSITION_REPOSITORY
+        with patch.object(sys, "argv", argv[:-2] + ["--reconcile-review", FITNESS_COMPOSITION_REVIEW_PREFIX + "fork"]):
+            assert entry() == 0
+            assert bridge.call_args.args[2] == str(FITNESS_COMPOSITION_REPOSITORY)
+            assert regenerate.call_count == 1
+
+
+def test_fitness_composition_reconciles_source_and_deleted_records():
+    with tempfile.TemporaryDirectory() as directory:
+        parent = Path(directory)
+        source_tree = parent / "source"
+        package = prepare_fitness_composition_tree(source_tree)
+        removed = package / FITNESS_COMPOSITION_NAMES[0]
+        removed.write_text(FITNESS_COMPOSITION_SOURCE)
+        improved = package / FITNESS_COMPOSITION_IMPROVED_NAME
+        improved.write_text(FITNESS_COMPOSITION_WORSE)
+        unselected = package / FITNESS_COMPOSITION_UNSELECTED_NAME
+        unselected.write_text(FITNESS_COMPOSITION_WORSE)
+        regenerate_architectural_complexity_baseline(
+            source_tree, justification=FITNESS_COMPOSITION_REVIEW,
+            justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "source",
+        )
+        branch = parent / "branch"
+        shutil.copytree(source_tree, branch)
+        (branch / FITNESS_COMPOSITION_PACKAGE / removed.name).unlink()
+        (branch / FITNESS_COMPOSITION_PACKAGE / improved.name).write_text(FITNESS_COMPOSITION_BETTER)
+        (branch / FITNESS_COMPOSITION_PACKAGE / unselected.name).write_text(FITNESS_COMPOSITION_BETTER)
+        added = branch / FITNESS_COMPOSITION_PACKAGE / FITNESS_COMPOSITION_NAMES[1]
+        added.write_text(FITNESS_COMPOSITION_SOURCE)
+        regenerate_architectural_complexity_baseline(
+            branch, justification=FITNESS_COMPOSITION_REVIEW,
+            justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "intermediate",
+        )
+        minor = ".".join(map(str, sys.version_info[:2]))
+        removed_source = removed.relative_to(source_tree).as_posix()
+        facts = branch / fitness.ARCHITECTURAL_FACT_RELATIVE_ROOT
+        added_source = added.relative_to(branch).as_posix()
+        improved_source = improved.relative_to(source_tree).as_posix()
+        result = regenerate_architectural_complexity_baseline(
+            branch, justification=FITNESS_COMPOSITION_REVIEW,
+            justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "reconciled",
+            reconcile_source=source_tree,
+            reconcile_files=[removed_source, added_source, improved_source],
+        )
+        assert set(result["updated_files"]) == {removed_source, added_source, improved_source}
+        assert not architectural_complexity_record_path(facts, minor, removed_source).exists()
+        review_dir = facts / fitness.ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY
+        assert not (review_dir / (FITNESS_COMPOSITION_REVIEW_PREFIX + "intermediate.json")).exists()
+        review = json.loads((review_dir / (FITNESS_COMPOSITION_REVIEW_PREFIX + "reconciled.json")).read_text())
+        assert review["records"][removed_source]["new"] is None
+        assert review["records"][improved_source]["new"] != review["records"][improved_source]["old"]
+        assert not fitness.architectural_complexity_metrics_regress(
+            review["records"][improved_source]["new"], review["records"][improved_source]["old"]
+        )
+        assert unselected.relative_to(source_tree).as_posix() not in review["records"]
+        assert run_architectural_fitness_gate(context={"repo_root": branch}, invariant="complexity").status == "PASS"
+def test_fitness_composition_reconciles_divergent_reviews():
+    with tempfile.TemporaryDirectory() as directory:
+        parent = Path(directory)
+        original = parent / "original"
+        prepare_fitness_composition_tree(original)
+        source_path = FITNESS_COMPOSITION_PACKAGE / FITNESS_COMPOSITION_NAMES[0]
+        (original / source_path).write_text("")
+        regenerate_architectural_complexity_baseline(
+            original, justification=FITNESS_COMPOSITION_REVIEW,
+            justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "base")
+        branches = []
+        for index, content in enumerate((FITNESS_COMPOSITION_SOURCE, FITNESS_COMPOSITION_WORSE)):
+            branch = parent / str(index)
+            shutil.copytree(original, branch)
+            (branch / source_path).write_text(content)
+            regenerate_architectural_complexity_baseline(
+                branch, justification=FITNESS_COMPOSITION_REVIEW,
+                justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + str(index))
+            branches.append(branch)
+        merged = branches[1]
+        reviews = fitness.ARCHITECTURAL_FACT_RELATIVE_ROOT / fitness.ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY
+        key = FITNESS_COMPOSITION_REVIEW_PREFIX + "0"
+        shutil.copy2(branches[0] / reviews / (key + ARCHITECTURAL_JSON_SUFFIX), merged / reviews)
+        try:
+            load_architectural_fitness_baseline(merged)
+        except ValueError as error:
+            assert "Incomplete" in str(error)
+        else:
+            raise AssertionError("divergent review was accepted")
+        generator = runpy.run_path(str(FITNESS_COMPOSITION_REPOSITORY / "scripts/test/regenerate_architectural_complexity_baseline.py"))
+        source = source_path.as_posix()
+        try:
+            generator["reconcile_architectural_review_fork"](merged, FITNESS_COMPOSITION_REVIEW_PREFIX + "base", source,
+                                                              FITNESS_COMPOSITION_REVIEW, FITNESS_COMPOSITION_REVIEW_PREFIX + "invalid")
+        except ValueError as error:
+            assert "divergent" in str(error)
+        else:
+            raise AssertionError("unrelated reviews were reconciled")
+        generator["reconcile_architectural_review_fork"](merged, key, source, FITNESS_COMPOSITION_REVIEW,
+                                                          FITNESS_COMPOSITION_REVIEW_PREFIX + "merge")
+        load_architectural_fitness_baseline(merged)
+        assert run_architectural_fitness_gate(context={"repo_root": merged}, invariant="complexity").status == "PASS"
+
+
 def test_fitness_composition_concurrent_reviews_join_without_losing_history():
     with tempfile.TemporaryDirectory() as directory:
         parent = Path(directory)
@@ -358,6 +474,10 @@ def test_fitness_composition_concurrent_reviews_join_without_losing_history():
 
 
 if __name__ == "__main__":
+    test_fitness_composition_regenerator_dispatches_reconciliation_modes()
+    test_fitness_composition_reconciles_source_and_deleted_records()
+    test_fitness_composition_concurrent_reviews_join_without_losing_history()
+    test_fitness_composition_reconciles_divergent_reviews()
     test_fitness_composition_invalid_numeric_records()
     test_fitness_composition_missing_declared_records()
     test_fitness_abandoned_staging_rejected_then_cleaned()
@@ -365,7 +485,6 @@ if __name__ == "__main__":
     test_fitness_composition_review_key_collision_on_noop()
     test_fitness_composition_readiness_describes_record_storage()
     test_fitness_composition_later_review_supersedes_earlier()
-    test_fitness_composition_concurrent_reviews_join_without_losing_history()
     test_fitness_composition_shared_ceiling_and_ratchet()
     print("ratchet, stale record, loaded shape and shared ceiling: PASS")
     test_fitness_composition_independent_writer_merge()

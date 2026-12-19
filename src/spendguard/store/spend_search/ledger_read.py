@@ -5,6 +5,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from decimal import Decimal
+from fractions import Fraction
 import re
 import sqlite3
 import time
@@ -92,6 +93,12 @@ class LedgerTimeBoundRequired(LedgerTimeBoundError):
 
 
 _LEDGER_TIME_BOUND_TOKEN = object()
+LEDGER_BOUND_MILLISECONDS_PER_SECOND = 1000
+LEDGER_BOUND_MICROSECONDS_PER_SECOND = 1000000
+LEDGER_BOUND_MICROSECOND_DIGITS = 6
+LEDGER_BOUND_DECIMAL_BASE = 10
+LEDGER_BOUND_SECONDS_PER_DAY = 86400
+LEDGER_BOUND_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 
 
 class _LedgerNormalizedTimeBound(str):
@@ -113,8 +120,15 @@ def bind_ledger_time_bound(bound, precision="second"):
         return None
     if not isinstance(bound, _LedgerNormalizedTimeBound):
         raise TypeError("time comparison requires a normalized ledger time bound")
-    if precision not in ("second", "fractional"):
+    if precision not in ("second", "fractional", "utc_ms"):
         raise ValueError("unsupported ledger column precision")
+    if precision == "utc_ms":
+        if not bound or bound.operator == "=":
+            raise ValueError("empty bound or day-label equality has no instant; omit the predicate or keep it on the label")
+        if not hasattr(bound, "utc_seconds"):
+            raise ValueError("calendar-day bound has no instant; keep the predicate on the label")
+        milliseconds = bound.utc_seconds * LEDGER_BOUND_MILLISECONDS_PER_SECOND
+        return math.ceil(milliseconds) if bound.operator in (">=", "<") else math.floor(milliseconds)
     if precision == "fractional":
         return getattr(bound, "fractional_text", str(bound))
     return str(bound)
@@ -146,6 +160,37 @@ def ledger_utc_instant(value, *, assume_naive_utc=False):
     return parsed.astimezone(datetime.timezone.utc)
 
 
+def ledger_bound_fractional_remainder(fragment):
+    """Recover sub-microsecond digits discarded by datetime.fromisoformat."""
+    for marker in (".", ","):
+        if marker in fragment:
+            digits = fragment.split(marker, 1)[1]
+            digits = ''.join(character for character in digits if character.isdigit())
+            if digits:
+                fraction = Fraction(int(digits), LEDGER_BOUND_DECIMAL_BASE ** len(digits))
+                retained = Fraction(int(digits[:LEDGER_BOUND_MICROSECOND_DIGITS].ljust(
+                    LEDGER_BOUND_MICROSECOND_DIGITS, '0')), LEDGER_BOUND_MICROSECONDS_PER_SECOND)
+                return fraction - retained
+    return Fraction(0)
+
+
+def ledger_bound_exact_seconds(value, instant):
+    """Preserve all fractional input digits for millisecond predicate rounding."""
+    if isinstance(value, (int, float)):
+        return Fraction(value)
+    delta = instant - LEDGER_BOUND_EPOCH
+    seconds = Fraction(delta.days * LEDGER_BOUND_SECONDS_PER_DAY + delta.seconds)
+    seconds += Fraction(delta.microseconds, LEDGER_BOUND_MICROSECONDS_PER_SECOND)
+    if isinstance(value, str):
+        time_part = next((value.split(separator, 1)[1] for separator in ('T', 't', ' ') if separator in value), '')
+        offset_position = next((i for i, character in enumerate(time_part) if character in '+-'), len(time_part))
+        seconds += ledger_bound_fractional_remainder(time_part[:offset_position])
+        if offset_position < len(time_part):
+            sign = 1 if time_part[offset_position] == '+' else -1
+            seconds -= sign * ledger_bound_fractional_remainder(time_part[offset_position + 1:])
+    return seconds
+
+
 def normalize_ledger_time_bound(value, parameter, operator=">=", precision="second"):
     """Normalize a bound for a second-precision timestamp or canonical calendar-day column.
 
@@ -153,6 +198,7 @@ def normalize_ledger_time_bound(value, parameter, operator=">=", precision="seco
     numeric and aware datetime bounds are converted. Day bounds use the ledger's
     canonical date validation. Stored day labels retain their original lexical
     spelling, including legacy labels. None and empty strings retain their usual meanings.
+    Timestamp bounds also carry an exact UTC instant for millisecond binding.
     """
     if operator not in (">=", ">", "<=", "<", "="):
         raise ValueError("unsupported time comparison operator")
@@ -178,7 +224,7 @@ def normalize_ledger_time_bound(value, parameter, operator=">=", precision="seco
             if not value:
                 return _LedgerNormalizedTimeBound(value, operator, _LEDGER_TIME_BOUND_TOKEN)
             try:
-                datetime.date.fromisoformat(value)
+                day = datetime.date.fromisoformat(value)
             except ValueError:
                 date_part = value
                 for separator in ("T", "t", " "):
@@ -186,8 +232,14 @@ def normalize_ledger_time_bound(value, parameter, operator=">=", precision="seco
                         date_part = value.split(separator, 1)[0]
                         break
                 datetime.date.fromisoformat(date_part)
-                datetime.datetime.fromisoformat(value)
-            return _LedgerNormalizedTimeBound(value, operator, _LEDGER_TIME_BOUND_TOKEN)
+                parsed = datetime.datetime.fromisoformat(value)
+            else:
+                parsed = datetime.datetime.combine(day, datetime.time())
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+            bound = _LedgerNormalizedTimeBound(value, operator, _LEDGER_TIME_BOUND_TOKEN)
+            bound.utc_seconds = ledger_bound_exact_seconds(value, parsed.astimezone(datetime.timezone.utc))
+            return bound
         if operator == "=":
             raise ValueError("day equality requires a calendar date string")
         if not isinstance(value, (int, float, _LEDGER_DATETIME_TYPE)) or isinstance(value, bool):
@@ -202,6 +254,7 @@ def normalize_ledger_time_bound(value, parameter, operator=">=", precision="seco
                 instant += datetime.timedelta(seconds=1)
         bound = _LedgerNormalizedTimeBound(instant.isoformat(timespec="seconds"), operator, _LEDGER_TIME_BOUND_TOKEN)
         bound.fractional_text = exact.isoformat()
+        bound.utc_seconds = ledger_bound_exact_seconds(value, exact)
         return bound
     except (TypeError, ValueError, OverflowError, OSError) as exc:
         raise LedgerTimeBoundError(
@@ -2332,6 +2385,7 @@ def _read_complete_grouped_report(sql, parameters=(), path=None):
 
 def read_untyped_money_axis_candidates(model=None, path=None):
     """Read every unambiguous legacy money-axis candidate in bounded pages."""
+    from spendguard.store.money_ledger import LEDGER_OCCURRED_AT_UTC_MS_COLUMN
     from ...ledger import USD_COLS
     other_columns = (column for column in USD_COLS if column not in ("realtime_usd", "batch_usd"))
     predicates = ["cost_type IS NULL", *(f"{column} IS NULL" for column in other_columns),
@@ -2343,7 +2397,11 @@ def read_untyped_money_axis_candidates(model=None, path=None):
         predicates.append("model = ?")
         parameters = (model,)
     sql = "SELECT * FROM spend_events WHERE " + " AND ".join(predicates) + " ORDER BY day, id"
-    return _read_complete_grouped_report(sql, parameters, path)
+    rows = _read_complete_grouped_report(sql, parameters, path)
+    return tuple(LedgerReadRow(
+        tuple(column for column in row.columns if column != LEDGER_OCCURRED_AT_UTC_MS_COLUMN),
+        tuple(row[column] for column in row.columns if column != LEDGER_OCCURRED_AT_UTC_MS_COLUMN),
+    ) for row in rows)
 
 
 def read_cc_overage_tally_rows(path=None):

@@ -43,6 +43,11 @@ orders cases by descending duration, and assigns each to the least-loaded shard.
 It reports cases that exceed the target. The complete live collection is always
 partitioned; new, untimed cases receive the median weight. A currency test
 limits untimed files and the age of the latest complete refresh.
+The planner refuses counts above GitHub's matrix limit, and a final always-run
+check requires both the test matrix and coverage to succeed. Fault-injection
+tests must suppress duration recording so synthetic clocks cannot contaminate
+CI observations. These guards support the owner's 2026-12-15 13:02 and 15:06
+directions to ship working behavior and complete tests within their time bounds.
 
 Each CI shard publishes its per-file subprocess wall times in its coverage
 artifact. Download complete artifacts from recent successful runs and refresh:
@@ -52,10 +57,10 @@ python scripts/test/regenerate_gate_durations.py --manifest .test_durations.json
 python tests/_gate_shard_plan.py matrix --timings .test_durations.json
 ```
 
-For a complete local two-mode gate log, use `--local-log <log>` in place of
-`--records`; the tool reports the median paired local-to-CI scale. CI records
+For complete local two-mode gate logs, use `--local-log <log> [<log> ...]` in place of
+`--records`; the tool uses the median of the per-file observations. CI records
 are preferred as they accumulate. A passing hook-free selected `chunked_suite.py`
-log may also supplement `--records` by passing both options. It must cover every
+log or passing two-mode logs may also supplement `--records` by passing both options. Together they must cover every
 active file missing from the records and include the successful chaos stage;
 CI records win for overlaps. These supplemental measurements are unscaled local
 wall times because no paired calibration is required. The manifest stores the median of recent
@@ -153,3 +158,9 @@ shard projects to 471.6 seconds versus the baseline's 971.2 seconds, about a 51%
 wall-clock reduction before installation and aggregation overhead. This compares
 local measurements under different contention conditions; hosted parallel
 wall-clock and cache restoration still require the actual CI run.
+
+The missing-calls intent-budget proof gives each child its own calibrated timeout,
+starting with that child's process wait. Sizing, control, and scenario calls cannot
+consume one another's time; the runner still enforces its separate file budget.
+This supports the owner's 2026-12-15 13:02 direction to ship working behaviour and
+15:06 direction to keep tests within time bounds.

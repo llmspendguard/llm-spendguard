@@ -1,0 +1,109 @@
+"""Offline regressions for free-arm health, hedging, and fallback deadlines."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-bulk-free-arm-regression-")
+
+import concurrent.futures
+from contextlib import ExitStack
+from threading import Event
+from unittest.mock import patch
+
+from spendguard import adapters, dispatch, lane_bandit, lane_catalog, lane_economics, reliability, guard
+from spendguard.manage.routing import lane_balance
+
+FREE_FAN_ARMS = [("slow-lane", "slow-model"), ("fast-lane", "fast-model"), ("third-lane", "third-model")]
+FREE_FAN_INTENT = "offline-free-fan-regression"
+FREE_FAN_DEADLINE = 0.1
+FREE_FAN_WAIT = 5.0
+FREE_FAN_HEDGE_MS = 10
+FREE_FAN_PRIMARY_SLOTS = 50
+FREE_FAN_OTHER_SLOTS = 8
+
+
+def free_fan_patches(stack, call, arms=FREE_FAN_ARMS):
+    stack.enter_context(patch.object(lane_catalog, "arms", return_value=arms))
+    stack.enter_context(patch.object(lane_catalog, "lane_provider", side_effect=lambda lane: lane))
+    stack.enter_context(patch.object(lane_bandit, "arm_stats", return_value={}))
+    stack.enter_context(patch.object(lane_bandit, "_arm_cooling", return_value=False))
+    stack.enter_context(patch.object(lane_economics, "prompt_lane_reserved", return_value=False))
+    stack.enter_context(patch.object(adapters, "_lane_cooling", return_value=False))
+    stack.enter_context(patch.object(adapters, "call", side_effect=call))
+    stack.enter_context(patch.object(dispatch, "lane_free", side_effect=lambda lane: FREE_FAN_PRIMARY_SLOTS if lane == arms[0][0] else FREE_FAN_OTHER_SLOTS))
+    stack.enter_context(patch.object(dispatch, "acquire_or_none", return_value=0))
+    stack.enter_context(patch.object(dispatch, "release"))
+
+
+def test_free_fan_health_outweighs_free_slots():
+    calls = []
+    def call(model, prompt, **kwargs):
+        calls.append(model)
+        return {"text": "served", "cost": 0, "model": model}
+
+    try:
+        with ExitStack() as stack:
+            free_fan_patches(stack, call)
+            reliability.note_lane_down(FREE_FAN_ARMS[0][0], "broker startup failed")
+            rows = lane_balance.bulk_delegate(["task"], FREE_FAN_INTENT, refuse_billed=True, hedge_ms=0)
+        assert rows[0]["text"] == "served"
+        assert calls and not calls[0].startswith(FREE_FAN_ARMS[0][0] + ":")
+    finally:
+        reliability.note_lane_ok(FREE_FAN_ARMS[0][0])
+
+
+def test_free_fan_hedges_without_metered_fallback():
+    release = Event()
+    primary_done = Event()
+    calls = []
+    def call(model, prompt, **kwargs):
+        calls.append((model, kwargs.get("no_metered_fallback")))
+        if model.startswith(FREE_FAN_ARMS[0][0] + ":"):
+            release.wait(FREE_FAN_WAIT)
+            primary_done.set()
+            return {"text": None, "error": "failed", "cost": 0, "model": model}
+        return {"text": "served", "cost": 0, "model": model}
+
+    try:
+        before = len([row for row in guard.decisions_since() if row.get("intent") == FREE_FAN_INTENT])
+        with ExitStack() as stack:
+            free_fan_patches(stack, call)
+            rows = lane_balance.bulk_delegate(["task"], FREE_FAN_INTENT, refuse_billed=True,
+                                              hedge_ms=FREE_FAN_HEDGE_MS, deadline_s=FREE_FAN_DEADLINE)
+        assert rows[0]["text"] == "served"
+        assert not primary_done.is_set()
+        assert len(calls) >= 2 and all(no_fallback for _, no_fallback in calls)
+        assert rows[0].get("hedged")
+        after = [row for row in guard.decisions_since() if row.get("intent") == FREE_FAN_INTENT]
+        assert len(after) > before, "hedge was not recorded in decisions ledger"
+    finally:
+        release.set()
+        assert primary_done.wait(FREE_FAN_WAIT)
+
+
+def test_free_fan_serial_ceiling_covers_all_arms():
+    # Capture the coordinator's actual timeout and compare it with the plan; no wall-clock delays.
+    observed = []
+    original_as_completed = concurrent.futures.as_completed
+    def capture_timeout(futures, timeout=None):
+        observed.append(timeout)
+        return original_as_completed(futures, timeout=timeout)
+
+    def call(model, prompt, **kwargs):
+        return {"text": "served", "cost": 0, "model": model}
+
+    with ExitStack() as stack:
+        free_fan_patches(stack, call)
+        stack.enter_context(patch.object(concurrent.futures, "as_completed", side_effect=capture_timeout))
+        rows = lane_balance.bulk_delegate(["task"], FREE_FAN_INTENT, refuse_billed=True,
+                                          hedge_ms=0, deadline_s=FREE_FAN_DEADLINE)
+    assert rows[0]["text"] == "served", rows
+    per_attempt = lane_balance._bulk_task_coordinator_bound_s(FREE_FAN_DEADLINE)
+    expected = len(FREE_FAN_ARMS) * per_attempt * lane_balance.BULK_COORDINATOR_SCHEDULING_MARGIN
+    assert observed and observed[0] >= expected, (observed, expected)
+
+
+
+if __name__ == "__main__":
+    test_free_fan_health_outweighs_free_slots()
+    test_free_fan_hedges_without_metered_fallback()
+    test_free_fan_serial_ceiling_covers_all_arms()
+    print("OK test_bulk_fan_free_arm_regressions")

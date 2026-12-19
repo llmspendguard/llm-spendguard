@@ -7,6 +7,8 @@ from unittest.mock import patch
 from datetime import datetime, timezone
 import os
 import sqlite3
+import gzip
+import json
 
 from spendguard import budget, config
 from spendguard.analyze.reconciliation.ledger_sync import true_down
@@ -25,6 +27,9 @@ def correction_rows():
 
 td.record_true_down("2026-01-01", "restore-test-provider", "restore-test-model", 1, "restore-test-project")
 before = correction_rows()
+stored_columns = run_ledger_write(lambda: list(budget._ledger()._conn.execute("PRAGMA table_info(spend_events)")))
+assert all(len(row) == len(stored_columns) for row in before)
+full_rows = run_ledger_write(lambda: budget._ledger()._conn.execute("SELECT * FROM spend_events").fetchall())
 actual_capture = td.capture_true_down_rows
 lock_probes = []
 
@@ -52,6 +57,18 @@ with patch.object(td, "capture_true_down_rows", side_effect=capture_while_compet
 assert lock_probes
 assert correction_rows() == before
 assert budget._ledger().verify_audit_chain()[0]
+
+# Restore points produced before the projection fix include generated values in their rows.
+existing_points = set((config.HOME / "true-down-restore-points").glob("*.json.gz"))
+td.clear_true_down()
+legacy_point, = set((config.HOME / "true-down-restore-points").glob("*.json.gz")) - existing_points
+with gzip.open(legacy_point, "rt", encoding="utf-8") as source:
+    legacy_payload = json.load(source)
+legacy_payload["before"] = [list(row) for row in full_rows]
+with gzip.open(legacy_point, "wt", encoding="utf-8") as target:
+    json.dump(legacy_payload, target)
+assert td.restore_true_down_point(str(legacy_point))["restored"] == len(before)
+assert correction_rows() == before
 
 seed_test_spend_event("2026-01-01", "restore-test-provider", "restore-test-model", "batch", 10,
                       "restore-test-project", conv="restore-test-conv", timestamp_suffix="T00:00:00+00:00",

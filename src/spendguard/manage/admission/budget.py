@@ -600,6 +600,119 @@ def input_cache_split(since=None, project=None, conv=None):
             "cache_write_share": (write / total if total else 0.0)}
 
 
+def read_receipt_project_spend_slice(windows, *, project_bounds=None):
+    """Read a range of normalized project spend keys from the committed ledger."""
+    with budget_projection_reader() as ledger:
+        return ledger.receipt_all_project_detail_rows(min(windows.values()), project_bounds=project_bounds)
+
+
+def read_receipt_project_settlement_slice(windows, *, project_bounds=None):
+    """Read a range of raw project settlement keys from the committed ledger."""
+    from ...store.money_ledger import read_receipt_settlement_rollup_by_project, reporting_rollup_open_day
+    with budget_projection_reader() as ledger:
+        boundary = reporting_rollup_open_day(ledger._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        return {key: read_receipt_settlement_rollup_by_project(
+            ledger._conn, since, boundary, project_bounds=project_bounds) for key, since in windows.items()}
+
+
+def encode_receipt_settlement_slice(settlements):
+    """Keep call-time evidence when a slice is persisted as JSON."""
+    return {key: {"values": dict(values), "disclosure": (
+        values.call_time_disclosure.to_dict() if hasattr(values, "call_time_disclosure") else None)}
+        for key, values in settlements.items()}
+
+
+def decode_receipt_settlement_slice(encoded):
+    """Restore call-time evidence carried by a persisted settlement slice."""
+    from ...store.spend_search import CallTimeBoundDisclosure, CallTimeDisclosure, attach_call_time_disclosure
+    result = {}
+    for key, item in encoded.items():
+        values = item["values"]
+        evidence = item["disclosure"]
+        if evidence is not None:
+            disclosure = CallTimeDisclosure(evidence["rule_id"], tuple(
+                CallTimeBoundDisclosure(**bound) for bound in evidence["bounds"]))
+            values = attach_call_time_disclosure(
+                {project: attach_call_time_disclosure(dict(value), disclosure) for project, value in values.items()},
+                disclosure)
+        result[key] = values
+    return result
+
+
+def receipt_grouped_project_spend_measures(projects, windows, *, project_bounds=None, settlement_bounds=None,
+                                           selected_project=None):
+    """Read per-project receipt spend, reconciliation, and cache measures in grouped passes."""
+    # Keep both reads in the same committed snapshot for the unsliced public path.
+    from ...store.money_ledger import read_receipt_settlement_rollup_by_project, reporting_rollup_open_day
+    with budget_projection_reader() as ledger:
+        normalized_project = normalize_ledger_project_id(selected_project) if selected_project is not None else None
+        project_rows = ledger.receipt_all_project_detail_rows(min(windows.values()), project_bounds=project_bounds,
+                                                              selected_project=normalized_project)
+        boundary = reporting_rollup_open_day(ledger._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        settlements = {key: read_receipt_settlement_rollup_by_project(
+            ledger._conn, since, boundary, project_bounds=settlement_bounds, selected_project=selected_project)
+            for key, since in windows.items()}
+    return assemble_receipt_project_spend_measures(projects, windows, project_rows, settlements)
+
+
+def assemble_receipt_project_spend_measures(projects, windows, project_rows, settlements):
+    """Assemble project measures from complete independently collected slices."""
+    from decimal import Decimal
+    from ...store.money_ledger import LLM_USD_COLS
+    from ...store.reference_data import NANO_USD_PER_USD
+
+    results = {}
+    for project in projects:
+        rows = project_rows.get(normalize_ledger_project_id(project), ())
+        api_nano = dict.fromkeys(windows, 0)
+        positive = dict.fromkeys(windows, 0)
+        negative = dict.fromkeys(windows, 0)
+        counts = dict.fromkeys(windows, 0)
+        token_days = {}
+        for row in rows:
+            day, meta, reconciled, status, marker, sign = row[:6]
+            amount = sum(int(value or 0) for value in row[6:6 + len(LLM_USD_COLS)])
+            event_count, basis = row[-2:]
+            active = status not in ("void", "reversed")
+            for window, boundary in windows.items():
+                if day < boundary or not active:
+                    continue
+                if not meta and not reconciled and basis != "reconstructed":
+                    api_nano[window] += amount
+                if not meta and reconciled == 1 and marker == _RECONCILED:
+                    if sign > 0:
+                        positive[window] += amount
+                    elif sign < 0:
+                        negative[window] += amount
+                    counts[window] += event_count
+            if day >= windows["month"] and active and not reconciled:
+                token_values = row[-5:-2]
+                token_day = token_days.setdefault(day, [0, 0, 0])
+                for index, value in enumerate(token_values):
+                    token_day[index] = (None if token_day[index] is None or value is None
+                                        else token_day[index] + value)
+        api = {window: float(Decimal(value) / Decimal(NANO_USD_PER_USD)) for window, value in api_nano.items()}
+        splits = {}
+        for window in windows:
+            provider = float(Decimal(positive[window]) / Decimal(NANO_USD_PER_USD))
+            over = float(Decimal(abs(negative[window])) / Decimal(NANO_USD_PER_USD))
+            splits[window] = {"reconciled_provider": provider, "over_attribution": over,
+                              "reconciliation_count": counts[window], "gate_recorded": api[window],
+                              "api_total": api[window] + provider - over}
+        provenance = {"api_provenance": splits} if any(counts.values()) else {}
+        tokens = [sum(int(values[index] or 0) for values in token_days.values()) for index in range(3)]
+        read, write = tokens[1:]
+        total = sum(tokens)
+        cache = {"cache_read_tok": read, "cache_write_tok": write, "input_tok": total,
+                 "cache_read_share": read / total if total else 0.0,
+                 "cache_write_share": write / total if total else 0.0}
+        coverage = {key: values.get(project, {"n": 0, "input_cost_floor": None})
+                    for key, values in settlements.items()}
+        results[project] = {"api": api, "provenance": provenance, "input_cache": cache,
+                            "settlements": coverage}
+    return results
+
+
 @bind_ledger_query_deadline
 @budget_projection_snapshot
 def spent_by_job(job, since=None, *, deadline_s=config.LEDGER_QUERY_DEADLINE_S):

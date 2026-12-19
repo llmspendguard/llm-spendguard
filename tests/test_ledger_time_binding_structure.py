@@ -48,7 +48,8 @@ TIME_BINDING_INVENTORY = {
     "_retry_stale_daily_memo": 1,
     "read_daily_rollup_category": 2, "_read_verified_daily_category": 7,
     "_next_rollup_audit_day": 4, "_persist_rollup_audit_progress": 1,
-    "rebuild_dirty_daily_rollup_days": 2, "advance_closed_day_rollup_maintenance": 2,
+    "rebuild_dirty_daily_rollup_days": 2, "summarize_closed_day_projection_frontiers": 2,
+    "first_closed_day_projection_frontier": 2,
 }
 TIME_COMPARISON_PATTERN = re.compile(
     r"(?:(?:\b(?:ts|day|occurred_at|adopted_ts)|COALESCE\s*\(\s*(?:ts|day|occurred_at|adopted_ts)\s*,\s*''\s*\))\s*(?:(?:>=|<=|>|<|=)\s*\?|BETWEEN\s+\?)"
@@ -75,7 +76,8 @@ TIME_COMPARISON_INVENTORY = {
     "_retry_stale_daily_memo": 4,
     "read_daily_rollup_category": 6, "_read_verified_daily_category": 4,
     "_next_rollup_audit_day": 4, "_persist_rollup_audit_progress": 1,
-    "rebuild_dirty_daily_rollup_days": 3, "advance_closed_day_rollup_maintenance": 2,
+    "rebuild_dirty_daily_rollup_days": 3, "summarize_closed_day_projection_frontiers": 1,
+    "first_closed_day_projection_frontier": 1,
 }
 DYNAMIC_SQL_INVENTORY = {
     "read_intent_day_token_costs": 1, "read_intent_routing_calls": 1,
@@ -95,7 +97,8 @@ DYNAMIC_SQL_INVENTORY = {
     "_retry_stale_daily_memo": 2,
     "read_daily_rollup_category": 2, "_read_verified_daily_category": 3,
     "_next_rollup_audit_day": 3, "_persist_rollup_audit_progress": 3,
-    "rebuild_dirty_daily_rollup_days": 5, "advance_closed_day_rollup_maintenance": 1,
+    "rebuild_dirty_daily_rollup_days": 5, "summarize_closed_day_projection_frontiers": 2,
+    "first_closed_day_projection_frontier": 2,
     "_git_commits": 1, "cmd": 1,
 }
 SQL_PARAMETER_ARGUMENTS = {

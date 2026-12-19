@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import datetime as _dt
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 import pathlib
@@ -21,6 +23,17 @@ class ReceiptPlanAllocationRefused(ValueError):
 
 LEVELS = ("off", "footer", "flow", "verbose")
 _CACHE = "receipt_cache.json"          # under SPENDGUARD_HOME — est-value windows stamped by cc/chat/sync
+_RECEIPT_ESTIMATE_READ_SCOPE = ContextVar("receipt_estimate_read_scope", default=None)
+
+
+@contextmanager
+def receipt_estimate_read_scope():
+    """Share one grouped estimate read across a snapshot collection."""
+    token = _RECEIPT_ESTIMATE_READ_SCOPE.set({})
+    try:
+        yield
+    finally:
+        _RECEIPT_ESTIMATE_READ_SCOPE.reset(token)
 
 
 # ── verbosity ────────────────────────────────────────────────────────────────
@@ -78,13 +91,13 @@ def _receipt_aggregate_cache_path():
     return config.HOME / _CACHE
 
 
-def _rewindow(rec):
+def _rewindow(rec, windows=None):
     """Re-bucket a stamped record against TODAY's windows using its per-day detail, and report whether it could.
 
     Returns (windows, fresh). A record is fresh only when its coverage reaches today; earlier stamps cannot
     establish that missing later days have zero usage. Older frozen records follow the same rule."""
     by_day = rec.get("by_day") or {}
-    today, week, month = _windows()
+    today, week, month = windows if windows is not None else _windows()
     if by_day:
         w = {"today": 0.0, "week": 0.0, "month": 0.0}
         for day, usd in by_day.items():
@@ -138,14 +151,24 @@ def stamp_est_value(rows, source: str = CLAUDE_CODE_SOURCE, *, strict=False) -> 
         raise
 
 
-def _receipt_est_records():
+def _receipt_est_records(project=None):
+    cache = _RECEIPT_ESTIMATE_READ_SCOPE.get()
+    if cache is not None and project is None and "records" in cache:
+        return cache["records"]
+    records = _read_receipt_est_records(project)
+    if cache is not None and project is None:
+        cache["records"] = records
+    return records
+
+
+def _read_receipt_est_records(project=None):
     """Ledger values supersede cached miners for each source family; caches cover unmined lanes.
 
     Open the ledger read-only: receipt rendering must never create, migrate, or checkpoint it.
     Estimates are independent of every real-dollar column.
     """
     import sqlite3
-    from ...manage.admission import receipt_snapshot_est_records
+    from ...manage.admission import receipt_project_estimate_records
     from ...sources import receipt_source_family
     from .receipt_section_output import ReceiptSectionUnavailable
 
@@ -168,7 +191,10 @@ def _receipt_est_records():
     ledger_records = {}
     today, week, month = _windows()
     try:
-        rows = receipt_snapshot_est_records(min(week, month), _dt.date.max.isoformat())
+        rows, sources = receipt_project_estimate_records(min(week, month), _dt.date.max.isoformat(), project)
+        for source in sources:
+            family = receipt_source_family(source)
+            ledger_records.setdefault(family, {"asof": today, "by_day": {}, "cells": {}})
         for source, day, org, team, project, usd in rows:
             family = receipt_source_family(source)
             rec = ledger_records.setdefault(family, {"asof": today, "by_day": {}, "cells": {}})
@@ -184,17 +210,19 @@ def _receipt_est_records():
                if receipt_source_family(key) not in ledger_records}, **ledger_records}
 
 
-def _est_cells():
+def _est_cells(records=None):
     """All est-value cells across sources: [{org, team, project, today, week, month}]. The flat store the tree is
     built from."""
     from .receipt_section_output import ReceiptSectionUnavailable
-    records = _receipt_est_records()
+    if records is None:
+        records = _receipt_est_records()
     if isinstance(records, ReceiptSectionUnavailable):
         return records
     out = []
+    windows = _windows()
     for s in records.values():
         for c in (s.get("cells") or {}).values():
-            w, _fresh = _rewindow(c)
+            w, _fresh = _rewindow(c, windows)
             out.append(dict(c, **w))
     return out
 
@@ -226,7 +254,7 @@ def _est_tally(org=None, team=None, project=None, repo=None):
             pl = None if project is None else project.strip().lower()
             rl = None if repo is None else repo.strip().lower()
             agg = {"today": 0.0, "week": 0.0, "month": 0.0}
-            cells = _est_cells()
+            cells = _est_cells(srcs)
             if isinstance(cells, ReceiptSectionUnavailable):
                 return cells
             for c in cells:
@@ -259,6 +287,38 @@ def _est_tally(org=None, team=None, project=None, repo=None):
     except Exception as error:
         return ReceiptSectionUnavailable(error)
     return None
+
+
+def receipt_grouped_project_estimates(projects, *, selected_project=None):
+    """Compute the scoped estimate for every requested project in one cell pass."""
+    from .receipt_section_output import ReceiptSectionUnavailable
+    from ...generate.spend_capture.plan_usage_basis import classify_receipt_basis_freshness
+    try:
+        sources = (_receipt_est_records(selected_project) if selected_project is not None
+                   else _receipt_est_records())
+        if isinstance(sources, ReceiptSectionUnavailable):
+            return {project: sources for project in projects}
+        if not sources:
+            return dict.fromkeys(projects)
+        windows = _windows()
+        rew = [(key, source, _rewindow(source, windows)) for key, source in sources.items()]
+        stale, asof, names, no_writer = classify_receipt_basis_freshness(sources, rew)
+        normalized = {project: project.strip().lower() for project in projects}
+        totals = {key: {"today": 0.0, "week": 0.0, "month": 0.0} for key in normalized.values()}
+        for source in sources.values():
+            for cell in (source.get("cells") or {}).values():
+                cell_windows, _fresh = _rewindow(cell, windows)
+                for key in {cell.get("team"), cell.get("project")}:
+                    if key in totals:
+                        for window in totals[key]:
+                            totals[key][window] += cell_windows[window]
+        return {project: dict(totals[key], asof=asof, stale=stale, stale_sources=names, no_writer=no_writer)
+                for project, key in normalized.items()}
+    except (ReceiptPlanAllocationRefused, LedgerReadError):
+        raise
+    except Exception as error:
+        unavailable = ReceiptSectionUnavailable(error)
+        return {project: unavailable for project in projects}
 
 
 def _est_by_source():
@@ -327,14 +387,14 @@ _SOURCE_REFRESH = {CLAUDE_CODE_SOURCE: "spendguard cc", CODEX_SOURCE: "spendguar
                    CLAUDE_CHAT_SOURCE: "spendguard chat"}
 
 
-def _basis_line():
+def _basis_line(basis=None):
     """What KIND of number the Actual-$ column is. A total that mixes a provider bill with a max_tokens
     ceiling is not wrong, but reading it as money already spent IS — and nothing on the receipt used to say
     which was which. Unlabelled legacy rows are shown as unlabelled, never quietly counted as billed."""
     from .receipt_section_output import ReceiptSectionUnavailable
     try:
         import spendguard.manage.admission.admission_accessors as budget
-        b = budget.resolve_by_basis(_windows()[2])
+        b = basis if basis is not None else budget.resolve_by_basis(_windows()[2])
     except Exception as error:
         return ReceiptSectionUnavailable(error)
     tot = sum(v["cost"] for v in b.values())
@@ -649,9 +709,9 @@ def _external_tally():
     try:
         import spendguard.manage.admission.admission_accessors as budget
         today, week, month = _windows()
-        w = {}
-        for k, since in (("today", today), ("week", week), ("month", month)):
-            w[k] = round(sum(budget.resolve_by_day(kind="external", since=since).values()), 6)
+        daily = budget.resolve_by_day(kind="external", since=min(today, week, month))
+        w = {k: round(sum(value for day, value in daily.items() if day >= since), 6)
+             for k, since in (("today", today), ("week", week), ("month", month))}
         return w if any(w.values()) else None          # None when there's no external spend → receipt stays clean
     except ReceiptRollupNotReady:
         raise
@@ -669,11 +729,15 @@ def tally(project=None, conv=None) -> dict:
     `real_month` = api.month + subscription + remote.month + external.month. `actual` is an alias of `api`.
     With `project`, global real-dollar components use its proportional plan-usage share (per window;
     subscription uses month). Missing/stale usage refuses allocation rather than inventing a share."""
+    return _receipt_tally_with_project_batch(project, conv, None)
+
+
+def _receipt_tally_with_project_batch(project, conv, project_batch):
     from .receipt_section_output import (ReceiptSectionUnavailable, _record_receipt_ledger_absence,
                                          _receipt_ledger_is_absent, _receipt_scoped_global_components)
     from ...store.money_ledger import ReceiptRollupNotReady
     _record_receipt_ledger_absence(False)
-    today, week, month = _windows()
+    today, week, month = _windows() if project_batch is None else project_batch["windows"]
     api = {"today": None, "week": None, "month": None}
     gaps = []
     provenance = {}
@@ -683,11 +747,20 @@ def tally(project=None, conv=None) -> dict:
         # budget.resolve_spent_since has supported both all along — so `tally(project=repo)`, which is how the
         # per-repo receipt is built, returned the GLOBAL total under a per-repo heading. The number the
         # receipt exists to make honest was the one number in it that was not.
-        api = {"today": budget.resolve_spent_since(today, project=project, conv=conv, read_only=True),
-               "week": budget.resolve_spent_since(week, project=project, conv=conv, read_only=True),
-               "month": budget.resolve_spent_since(month, project=project, conv=conv, read_only=True)}
-        provenance = budget.resolve_receipt_reconciliation(
-            {"today": today, "week": week, "month": month}, api, gaps, project=project, conv=conv)
+        if project_batch is None:
+            api = {"today": budget.resolve_spent_since(today, project=project, conv=conv, read_only=True),
+                   "week": budget.resolve_spent_since(week, project=project, conv=conv, read_only=True),
+                   "month": budget.resolve_spent_since(month, project=project, conv=conv, read_only=True)}
+            provenance = budget.resolve_receipt_reconciliation(
+                {"today": today, "week": week, "month": month}, api, gaps, project=project, conv=conv)
+        else:
+            from ...store.spend_search import LedgerSettlementIncomplete
+            measures = project_batch["measures"][project]
+            for coverage in measures["settlements"].values():
+                if coverage["n"]:
+                    raise LedgerSettlementIncomplete(coverage["n"], coverage["input_cost_floor"])
+            api = measures["api"]
+            provenance = measures["provenance"]
     except ReceiptRollupNotReady:
         raise
     except Exception as error:
@@ -695,7 +768,8 @@ def tally(project=None, conv=None) -> dict:
         gaps.append(f"CAPTURE GAP: ledger read unavailable: {unavailable.reason}")
     try:
         from spendguard.store.spend_search.ledger_read_accessors import resolve_read_incomplete_call_settlements as read_incomplete_call_settlements
-        pending_settlements = read_incomplete_call_settlements(month, project=project)
+        pending_settlements = (read_incomplete_call_settlements(month, project=project) if project_batch is None
+                               else project_batch["measures"][project]["settlements"]["month"])
         if pending_settlements["n"]:
             gaps.append(f"INCOMPLETE SETTLEMENT: {pending_settlements['n']} calls have unreported output usage; "
                         f"known input-cost floor {_money(pending_settlements['input_cost_floor'])}; "
@@ -705,11 +779,17 @@ def tally(project=None, conv=None) -> dict:
     except Exception as error:
         unavailable = ReceiptSectionUnavailable(error)
         gaps.append(f"CAPTURE GAP: settlement completeness unavailable: {unavailable.reason}")
-    remote = _remote_tally()                       # billed GPU/remote compute (None until resources.sync stamps it)
-    external = _external_tally()                    # billed MCP/tool + external-API cost (None when there's none)
-    sub, sub_assumed = _plan_usd()                 # flat monthly subscription fee — a REAL cost (out the door)
+    if project_batch is None:
+        remote = _remote_tally()
+        external = _external_tally()
+        sub, sub_assumed = _plan_usd()
+        estimate_reader = _est_tally
+    else:
+        remote, external, sub, sub_assumed = project_batch["shared"]
+        estimate_reader = lambda repo=None: (project_batch["estimates"][project] if repo is not None
+                                              else project_batch["global_estimate"])
     from ...generate.spend_capture.plan_usage_basis import receipt_plan_values_with_gaps
-    est_value, global_value = receipt_plan_values_with_gaps(project, gaps, _est_tally, ReceiptPlanAllocationRefused)
+    est_value, global_value = receipt_plan_values_with_gaps(project, gaps, estimate_reader, ReceiptPlanAllocationRefused)
     if project:
         remote, external, sub = _receipt_scoped_global_components(
             project, api, remote, external, sub, sub_assumed, est_value, global_value, ReceiptPlanAllocationRefused)
@@ -721,8 +801,11 @@ def tally(project=None, conv=None) -> dict:
     out.update(provenance)
     try:
         import spendguard.manage.admission.admission_accessors as _budget
-        pending = [str(path) for path in _budget.resolve_spend_event_retry_paths()
-                   if path.exists() and path.stat().st_size]
+        if project_batch is not None and project_batch["retry_error"] is not None:
+            raise project_batch["retry_error"]
+        pending = ([str(path) for path in _budget.resolve_spend_event_retry_paths()
+                    if path.exists() and path.stat().st_size] if project_batch is None
+                   else project_batch["retry_paths"])
         if pending:
             gaps.append("CAPTURE GAP: unposted spend queued for retry: " + ", ".join(pending))
     except Exception as error:
@@ -730,7 +813,8 @@ def tally(project=None, conv=None) -> dict:
         gaps.append(f"CAPTURE GAP: retry-marker inspection unavailable: {unavailable.reason}")
     out["gaps"] = gaps
     try:
-        out["input_cache"] = budget.resolve_input_cache_split(month, project=project, conv=conv)
+        out["input_cache"] = (budget.resolve_input_cache_split(month, project=project, conv=conv)
+                              if project_batch is None else project_batch["measures"][project]["input_cache"])
     except ReceiptRollupNotReady:
         raise
     except Exception as error:
@@ -756,6 +840,59 @@ def tally(project=None, conv=None) -> dict:
         except Exception as error:
             out["lanes"] = ReceiptSectionUnavailable(error)
     return out
+
+
+def receipt_project_failure_payload(error):
+    """Represent a project failure consistently in snapshot cells."""
+    from .receipt_section_output import ReceiptSectionUnavailable
+    refused = isinstance(error, ReceiptPlanAllocationRefused)
+    reason = ReceiptSectionUnavailable(ValueError(str(error)) if refused else error).reason
+    return {"error": reason, "refused": refused}
+
+
+def receipt_grouped_project_tallies(projects, *, estimates=None, measures=None, shared_batch=None,
+                                    selected_project=None, global_estimate=None):
+    """Compute every project's tally using bounded grouped ledger reads."""
+    from ...manage.admission import receipt_grouped_project_spend_measures
+    from ...store.spend_search import LedgerQueryDeadline, LedgerReadTimeout
+    from ...store.money_ledger import ReceiptRollupNotReady
+    import spendguard.manage.admission.admission_accessors as budget
+    if not projects:
+        return {}
+    if shared_batch is None:
+        shared_batch = {}
+    if not shared_batch:
+        today, week, month = _windows()
+        shared = (_remote_tally(), _external_tally(), *_plan_usd())
+        try:
+            retry_paths = [str(path) for path in budget.resolve_spend_event_retry_paths()
+                           if path.exists() and path.stat().st_size]
+            retry_error = None
+        except Exception as error:
+            retry_paths, retry_error = [], error
+        shared_batch.update({"windows": (today, week, month), "global_estimate": (
+            _est_tally() if selected_project is None else global_estimate), "shared": shared,
+                             "retry_paths": retry_paths, "retry_error": retry_error})
+    today, week, month = shared_batch["windows"]
+    try:
+        if measures is None:
+            measures = receipt_grouped_project_spend_measures(
+                projects, {"today": today, "week": week, "month": month}, selected_project=selected_project)
+        if estimates is None:
+            estimates = (receipt_grouped_project_estimates(projects, selected_project=selected_project)
+                         if selected_project is not None else receipt_grouped_project_estimates(projects))
+    except ReceiptRollupNotReady as error:
+        return {project: receipt_project_failure_payload(error) for project in projects}
+    batch = {**shared_batch, "measures": measures, "estimates": estimates}
+    results = {}
+    for project in projects:
+        try:
+            results[project] = _receipt_tally_with_project_batch(project, None, batch)
+        except (LedgerQueryDeadline, LedgerReadTimeout, ReceiptRollupNotReady):
+            raise
+        except Exception as error:
+            results[project] = receipt_project_failure_payload(error)
+    return results
 
 
 # Default subscription mix — MIRRORS the server's ASSUMED (app/page.tsx): Anthropic Max (20×) + an OpenAI/ChatGPT

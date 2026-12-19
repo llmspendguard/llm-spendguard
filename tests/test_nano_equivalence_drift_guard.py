@@ -11,6 +11,7 @@ align_test_startup_home(prefix="sg-test-nano-equivalence-drift-guard-")
 import contextlib
 import itertools
 import sqlite3
+import time
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -21,6 +22,9 @@ import pytest
 
 from spendguard import ledger, ledger_read, calls, guard, reliability, calibrate, effort_titration, measurement
 from spendguard.analyze.spend_reporting import receipt_tally
+from spendguard.store.money_ledger import maintain_closed_day_rollups
+from test_ledger_daily_rollup import DAILY_GUARD_HOT_READ_BOUND_SECONDS
+from test_receipt_project_est_indexed_rollup import PROJECT_EST_OWNER_TICKS
 from spendguard.money_scale import (
     assert_nano_total_matches, nano_usd_to_usd, real_usd_to_nano_usd, usd_to_nano_usd, NANO_USD_PER_USD,
 )
@@ -354,6 +358,13 @@ def assert_stage7c_reader_text_equivalence(database, database_path):
                      (__name__, __name__, __name__, __name__))
     database.execute('UPDATE calls SET fell_from=?', (__name__,))
     database.commit()
+    for _ in range(PROJECT_EST_OWNER_TICKS):
+        progress = maintain_closed_day_rollups(
+            database_path, deadline_at=time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS)
+        if progress.get('receipt_backfill_complete'):
+            break
+    else:
+        raise AssertionError(f'receipt backfill did not finish: {progress}')
     raw_est_total = raw_text_ledger_decimal_reference(
         database, ('est_chat_usd',),
         f'day>=? AND est_chat_usd IS NOT NULL AND billed=0 AND {ledger.SpendLedger._LIVE_FILTER}',

@@ -99,6 +99,7 @@ CALL_TIMESTAMP_REVIEW = {
     "call_time_boundary.ledger_nullable_call_time_predicate": ("NO_DISCLOSURE", "Pure predicate builder."),
     "ledger_receipt_settlement_rollup._rebuild_receipt_settlement_day": ("INTERNAL", "maintain_receipt_settlement_rollup"),
     "ledger_receipt_settlement_rollup.read_receipt_settlement_rollup": ("INTERNAL", "ledger_read._read_incomplete_settlement_totals"),
+    "ledger_receipt_settlement_rollup.read_receipt_settlement_rollup_by_project": ("DISCLOSED", "Grouped reads attach the same since-bound disclosure as the project reader."),
 }
 
 
@@ -331,6 +332,8 @@ def inspect_call_timestamp_inventory(trees, review, facts_cache=None):
                                             for node in call_timestamp_owned_nodes(target[0])))
                 if owner.startswith("ledger_read."):
                     valid = valid and bool(call_timestamp_calls(target[0]) & disclosure)
+            if kind == "DISCLOSED":
+                valid = bool(detail and calls & disclosure)
             if valid:
                 if kind != "DAY_GRANULAR":
                     counts[kind] += 1

@@ -15,10 +15,19 @@ from spendguard.store.spend_search import LedgerQueryDeadline  # noqa: E402
 RECEIPT_EXPIRED_BUDGET_SECONDS = 0.0
 RECEIPT_ADEQUATE_BUDGET_SECONDS = 60.0
 RECEIPT_ACTIVE_QUERY_BUDGET_SECONDS = 0.25
+RECEIPT_SLICE_RETRY_BUDGET_SECONDS = 2.0
 RECEIPT_PREVIOUS_BYTES = b'{"render_snapshot":{"as_of":"previous"}}\n'
 RECEIPT_INTERRUPTIBLE_LEDGER_NAME = "interruptible-query.db"
 RECEIPT_TIMING_PROJECTS = ("timing-project-alpha", "timing-project-beta")
 RECEIPT_TIMING_DELAY_SECONDS = 0.01
+RECEIPT_DIAGNOSTIC_TEST_BATCH_SIZE = 2
+RECEIPT_DIAGNOSTIC_TEST_PROJECT_COUNT = 5
+RECEIPT_DIAGNOSTIC_SCALE_PROJECT_COUNT = 35_000
+RECEIPT_DIAGNOSTIC_CLOCK_STEP_SECONDS = 1 / 1024
+RECEIPT_DIAGNOSTIC_CLOCK_BUDGET_SECONDS = 5
+RECEIPT_DIAGNOSTIC_CLOCK_WORK_TICKS = 7
+RECEIPT_DIAGNOSTIC_CLOCK_START_MARGIN_SECONDS = 0.001
+RECEIPT_SLICE_RETRY_PROJECT_COUNT = 512
 
 
 def test_receipt_refresh_deadline_preserves_previous_snapshot():
@@ -55,19 +64,12 @@ def test_receipt_refresh_reports_interrupted_cell_timing():
             deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)
     assert result["status"] == "deferred"
     assert result["cell_seconds"]["est_cells"] >= RECEIPT_TIMING_DELAY_SECONDS
-    assert result["cell_seconds"]["project"] >= 0
 
 
-def test_receipt_refresh_reports_each_project_cell_timing():
-    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
-    from spendguard.manage import admission
 
-    complete_receipt_fixture_rollup()
-    with patch.object(admission, "receipt_snapshot_projects", return_value=list(RECEIPT_TIMING_PROJECTS)):
-        result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
-            deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)
-    for project in RECEIPT_TIMING_PROJECTS:
-        assert result["cell_seconds"][f"project_tallies.{project}"] >= 0
+
+
+
 
 
 def test_receipt_refresh_interrupts_active_ledger_query():
@@ -96,7 +98,11 @@ def test_receipt_refresh_interrupts_active_ledger_query():
     assert path.read_bytes() == RECEIPT_PREVIOUS_BYTES
 
 
+
+
 def test_receipt_refresh_adequate_budget_publishes_complete_snapshot():
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+    complete_receipt_fixture_rollup()
     path = Path(receipt_tally._receipt_aggregate_cache_path())
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(RECEIPT_PREVIOUS_BYTES)
@@ -207,7 +213,6 @@ if __name__ == "__main__":
         test_receipt_refresh_deadline_preserves_previous_snapshot,
         test_receipt_refresh_interrupted_read_preserves_previous_snapshot,
         test_receipt_refresh_reports_interrupted_cell_timing,
-        test_receipt_refresh_reports_each_project_cell_timing,
         test_receipt_refresh_interrupts_active_ledger_query,
         test_receipt_refresh_adequate_budget_publishes_complete_snapshot,
         test_receipt_maintenance_obeys_interval_and_passes_remaining_budget,

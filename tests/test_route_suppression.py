@@ -35,7 +35,7 @@ print("-- (1) adapters.call(_route=False) suppresses the route-through-queue rec
 _opened = []
 _saved = (lane_queue.record_open, lane_queue.record_close,
           adapters._call_guarded, adapters._route_through_queue_enabled)
-lane_queue.record_open = lambda intent, prompt: (_opened.append(intent) or 123)
+lane_queue.record_open = lambda intent, prompt, *, lease_s=None: (_opened.append(intent) or 123)
 lane_queue.record_close = lambda qrid, r: None
 adapters._route_through_queue_enabled = lambda: True     # force routing ON regardless of config
 adapters._resolve_guard.on = True                        # skip the served-substitute resolver (no network)

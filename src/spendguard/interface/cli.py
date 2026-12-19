@@ -824,7 +824,8 @@ def cli_release_conflict_review(arguments):
     resolve.add_argument('conflict_id', help=capability.variants[1].parameters[0].help)
     choices = resolve.add_mutually_exclusive_group(required=True)
     for choice in capability.variants[1].parameters[1].schema.enum:
-        choices.add_argument('--' + choice, dest='choice', action='store_const', const=choice)
+        choices.add_argument('--' + choice, dest='choice', action='store_const', const=choice,
+                             help=capability.variants[1].parameters[1].help)
     parsed = vars(parser.parse_args(arguments))
     listing = parsed.pop('verb') == 'list'
     variant = capability.variants[0 if listing else 1]
@@ -833,10 +834,6 @@ def cli_release_conflict_review(arguments):
     except (ValueError, OSError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
     print(json.dumps(result, indent=2, ensure_ascii=False))
-    if listing:
-        for conflict in result:
-            if conflict.get('diff'):
-                print(conflict['diff'], end='')
     return 0
 
 

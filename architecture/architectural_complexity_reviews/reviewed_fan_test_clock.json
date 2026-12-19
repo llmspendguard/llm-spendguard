@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; inject fan clock and future coordination for deterministic hedge proofs",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/routing/lane_balance.py": {
+      "old": {
+        "max_cc": 144,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 146,
+        "mi": 0.0
+      }
+    }
+  }
+}

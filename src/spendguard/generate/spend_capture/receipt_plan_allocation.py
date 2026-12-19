@@ -9,7 +9,7 @@ def receipt_plan_values_with_gaps(project, gaps, tally_estimate, allocation_refu
         est_value = tally_estimate(repo=project) if project else tally_estimate()
         global_value = tally_estimate() if project else est_value
     except LedgerReadError as error:
-        detail = (f"ledger read timed out after {error.budget}s: {receipt_error_display(error)}"
+        detail = (f"ledger read timed out after {error.budget:g}s: {receipt_error_display(error)}"
                   if isinstance(error, LedgerReadTimeout) else f"ledger read unavailable: {receipt_error_display(error)}")
         if project:
             raise allocation_refused(detail) from error

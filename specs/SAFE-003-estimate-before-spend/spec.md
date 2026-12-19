@@ -20,6 +20,8 @@ Owner 2026-12-15 12:45 and 13:02: preserve records and ship working behavior; 15
 
 - **SAFE-003-FR-02**: Estimate execution dispatch cardinality and effective reasoning/output behavior (`INTENT.md:121–128`; owner confirmation, 2026-12-11).
 
+- **SAFE-003-FR-03**: Project bulk lane calls using configured concurrency; unknown quota headroom alone does not refuse admission, regardless of fan size. Runtime completion and health can change the eventual allocation, so this projection is not a guarantee. Owner 2026-12-15 12:45, 13:02, and 15:06: retain records, ship working behavior, and complete efficiency work within time bounds. Regression: `tests/test_unknown_quota_fan_capacity.py`.
+
 ## Acceptance Scenarios
 
 All scenarios are **UNPROVEN**. Fixture rates below are injected into the authoritative pricing source, not product prices; all estimate stages perform zero provider sends.
@@ -138,3 +140,7 @@ Partial evidence: `tests/test_submit.py:29–46,63–70` covers estimates and ra
 - Old G33/G63/G105/G143/G357: stretched mappings; see scenario ownership and named entry points.
 - KNOWN GAP: reservation, effort, preflight and overshoot limitations omitted; see cited rows.
 - Traceability: partial tests, caller ceiling tension and cap override omitted; see Traceability.
+
+### Fan queue ownership (Owner 2026-12-15 12:45, 13:02, 15:06)
+
+A live fan renews its owned queue leases until its coordinator ends. On completion, timeout, or submission failure, it settles or releases every row it claimed; completed results retain the existing checkpoint and partial-results formats. Queue cleanup stays with the existing queue owner and does not perform ledger scans or WAL maintenance on the request path.
