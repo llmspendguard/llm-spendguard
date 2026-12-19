@@ -18,7 +18,7 @@ QUEUE_FUNCTIONS = frozenset(('_queue_op', '_ensure_queue_schema', 'queue_depth',
 JUSTIFIED_HANDLERS = {
     ('stop_receipt_renderer.py', 'render_stop_receipt_cached', '(ValueError, OSError)', 1):
         'Invalid or unreadable hook input uses an empty payload and session identifier.',
-    ('receipt_tally.py', '_receipt_est_records', 'FileNotFoundError', 1):
+    ('receipt_tally.py', '_read_receipt_est_records', 'FileNotFoundError', 1):
         'A cache that has never been built is absent; ledger records remain available.',
     ('receipt_tally.py', '_est_tally', 'FileNotFoundError', 1):
         'Only the legacy aggregate cache itself being absent means no prior stamp; other failures propagate.',
@@ -28,6 +28,14 @@ JUSTIFIED_HANDLERS = {
         'A cache that has never been built has no routed records.',
     ('receipt_tally.py', '_remote_tally', 'FileNotFoundError', 1):
         'No remote cache means no prior remote stamp.',
+    ('receipt_render.py', 'receipt_render_project_tally', 'ReceiptRollupNotReady', 1):
+        'Returns the structured project failure payload, which the renderer reports as pending.',
+    ('receipt_tally.py', 'receipt_grouped_project_tallies', 'Exception', 1):
+        'Retry-marker inspection failure is passed to each project tally as a named gap.',
+    ('receipt_tally.py', 'receipt_grouped_project_tallies', 'Exception', 2):
+        'Each project failure is retained as a structured unavailable or refusal result.',
+    ('receipt_tally.py', 'receipt_grouped_project_tallies', 'ReceiptRollupNotReady', 1):
+        'A missing project rollup is reported for each project while the global snapshot remains available.',
     ('receipt_tally.py', '_unpriced_lines', 'pricing.PriceUnknownError', 1):
         'An unknown price is counted and explicitly excluded from the total.',
     ('lane_queue.py', 'queue_depth', 'Exception', 1):

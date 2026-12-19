@@ -23,6 +23,7 @@ def parse_architectural_regeneration_arguments():
     parser.add_argument("--justification-key", required=True)
     parser.add_argument("--reconcile-review")
     parser.add_argument("--reconcile-source")
+    parser.add_argument("--reconcile-files", type=Path)
     return parser.parse_args()
 
 
@@ -58,9 +59,9 @@ def reconcile_architectural_review_fork(root, review_key, source, justification,
 def main():
     arguments = parse_architectural_regeneration_arguments()
     repository_root = Path(__file__).resolve().parents[2]
-    if arguments.reconcile_review or arguments.reconcile_source:
-        if not (arguments.reconcile_review and arguments.reconcile_source):
-            raise ValueError("Both reconciliation arguments are required")
+    if arguments.reconcile_review:
+        if not arguments.reconcile_source or arguments.reconcile_files:
+            raise ValueError("Review reconciliation requires a source and no file list")
         reconcile_architectural_review_fork(repository_root, arguments.reconcile_review, arguments.reconcile_source,
                                             arguments.justification, arguments.justification_key)
         print(f"Reconciled reviewed fork for {arguments.reconcile_source}")
@@ -69,6 +70,9 @@ def main():
         repository_root,
         justification=arguments.justification,
         justification_key=arguments.justification_key,
+        reconcile_source=Path(arguments.reconcile_source) if arguments.reconcile_source else None,
+        reconcile_files=(arguments.reconcile_files.read_text().splitlines()
+                         if arguments.reconcile_files else None),
     )
     if regeneration["updated_files"]:
         print(

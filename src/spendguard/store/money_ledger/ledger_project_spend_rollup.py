@@ -4,8 +4,7 @@ import sqlite3
 
 from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
 from .ledger_money_aggregation import LLM_USD_COLS, _DecSum
-from .ledger_push_rollup import initialize_daily_projection_state, maintain_daily_projection
-from .ledger_receipt_est_rollup import ReceiptRollupNotReady
+from .ledger_push_rollup import ReceiptRollupNotReady, initialize_daily_projection_state, maintain_daily_projection
 
 PROJECT_SPEND_ROLLUP_TABLE = "spend_daily_project_rollup"
 PROJECT_SPEND_STATE_TABLE = "spend_daily_project_state"
@@ -27,6 +26,8 @@ def _initialize_project_spend_rollup(connection, money):
                        f"({dimensions},{measures},{tokens},event_count INTEGER)")
     connection.execute(f"CREATE INDEX IF NOT EXISTS {PROJECT_SPEND_ROLLUP_TABLE}_day_project "
                        f"ON {PROJECT_SPEND_ROLLUP_TABLE}(day,project_primary)")
+    connection.execute(f"CREATE INDEX IF NOT EXISTS {PROJECT_SPEND_ROLLUP_TABLE}_project_day "
+                       f"ON {PROJECT_SPEND_ROLLUP_TABLE}(project_primary,day)")
     initialize_daily_projection_state(connection, PROJECT_SPEND_DIRTY_TABLE, PROJECT_SPEND_STATE_TABLE,
                                       "project_spend_rollup_event")
     if missing:
@@ -55,7 +56,9 @@ def maintain_project_spend_rollup(context, boundary, deadline, day_limit, progre
                                      PROJECT_SPEND_STATE_TABLE, PROJECT_SPEND_DIRTY_TABLE, progress)
 
 
-def require_project_spend_coverage(connection, boundary, since=None, until=None):
+def require_project_spend_coverage(connection, boundary, since=None, until=None, *,
+                                   table=PROJECT_SPEND_ROLLUP_TABLE, state_table=PROJECT_SPEND_STATE_TABLE,
+                                   dirty_table=PROJECT_SPEND_DIRTY_TABLE, label="project spend"):
     """Refuse unbuilt or dirty requested days without reading closed ledger rows."""
     last = (datetime.date.fromisoformat(boundary) - datetime.timedelta(days=1)).isoformat()
     if until:
@@ -66,20 +69,20 @@ def require_project_spend_coverage(connection, boundary, since=None, until=None)
     try:
         exists = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-            (PROJECT_SPEND_ROLLUP_TABLE,),
+            (table,),
         ).fetchone()
         if not exists:
-            raise ReceiptRollupNotReady(f"project spend rollup awaiting closed day {first or last}")
-        state = connection.execute(f"SELECT cursor,frontier FROM {PROJECT_SPEND_STATE_TABLE} WHERE singleton=1").fetchone()
+            raise ReceiptRollupNotReady(f"{label} rollup awaiting closed day {first or last}")
+        state = connection.execute(f"SELECT cursor,frontier FROM {state_table} WHERE singleton=1").fetchone()
         predicates = ["day<=?"]
         args = [last]
         if first:
             predicates.append("day>=?")
             args.append(first)
-        dirty = connection.execute(f"SELECT day FROM {PROJECT_SPEND_DIRTY_TABLE} WHERE " +
+        dirty = connection.execute(f"SELECT day FROM {dirty_table} WHERE " +
                                    ' AND '.join(predicates) + " ORDER BY day LIMIT 1", args).fetchone()
         if dirty:
-            raise ReceiptRollupNotReady(f"project spend rollup awaiting closed day {dirty[0]}")
+            raise ReceiptRollupNotReady(f"{label} rollup awaiting closed day {dirty[0]}")
         if state:
             cursor, frontier = state
             if (cursor is not None and cursor >= last) or (frontier is not None and frontier > last):
@@ -90,4 +93,4 @@ def require_project_spend_coverage(connection, boundary, since=None, until=None)
     except sqlite3.OperationalError:
         missing = None
     missing = max(first, missing) if first and missing else (first or missing or last)
-    raise ReceiptRollupNotReady(f"project spend rollup awaiting closed day {missing}")
+    raise ReceiptRollupNotReady(f"{label} rollup awaiting closed day {missing}")

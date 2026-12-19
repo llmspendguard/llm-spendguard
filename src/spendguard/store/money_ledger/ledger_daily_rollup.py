@@ -17,7 +17,7 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from spendguard.store.spend_search import (LedgerQueryDeadline, bind_ledger_time_bound, ledger_serialized_write_scope,
+from spendguard.store.spend_search import (LedgerReadTimeout, bind_ledger_time_bound, ledger_serialized_write_scope,
                                           normalize_ledger_time_bound)
 from .ledger_rollup_capture import ROLLUP_STATE_TABLE, advance_closed_day_change_counter
 
@@ -124,7 +124,8 @@ def converge_rollup_dirty_trigger_schema(connection):
     stale_names = tuple(row[0] for row in connection.execute(
         f"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN ({placeholders}) "
         "AND name NOT LIKE 'push_rollup_event_%' AND name NOT LIKE 'receipt_est_rollup_event_%' "
-        "AND name NOT LIKE 'project_spend_rollup_event_%' AND name NOT LIKE 'receipt_settlement_event_%'",
+        "AND name NOT LIKE 'project_spend_rollup_event_%' AND name NOT LIKE 'project_est_rollup_event_%' "
+        "AND name NOT LIKE 'receipt_settlement_event_%'",
         managed_tables))
     for trigger in stale_names:
         connection.execute(f'DROP TRIGGER IF EXISTS "{trigger.replace(chr(34), chr(34) * 2)}"')
@@ -666,14 +667,105 @@ def rebuild_dirty_daily_rollup_days(context, boundary, deadline_at, decimal_sum)
     return False
 
 
+def summarize_closed_day_projection_frontiers(connection, boundary, projections):
+    """Count pending source and dirty days for each independently maintained projection."""
+    rollups = {}
+    boundary_bound = bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<"))
+    for kind, state_table, dirty_table, source_table, time_column in projections:
+        source_exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                           (source_table,)).fetchone()
+        if not source_exists:
+            rollups[kind] = {"days_remaining": 0, "day": None}
+            continue
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN (?,?)",
+                                                       (state_table, dirty_table))}
+        state = (connection.execute(f"SELECT cursor,frontier FROM {state_table} WHERE singleton=1").fetchone()
+                 if state_table in tables else None)
+        cursor, frontier = state if state else (None, None)
+        start = cursor or frontier or ''
+        operator = '>' if cursor else '>='
+        if time_column != 'day' and cursor:
+            start = (datetime.date.fromisoformat(cursor) + datetime.timedelta(days=1)).isoformat()
+            operator = '>='
+        start_bound = bind_ledger_time_bound(normalize_ledger_time_bound(start, "start", operator, precision="day_label"))
+        day_expression = time_column if time_column == 'day' else f"substr({time_column},1,10)"
+        dirty = f" UNION SELECT day FROM {dirty_table} WHERE day<?" if dirty_table in tables else ''
+        args = (start_bound, boundary_bound, boundary_bound) if dirty else (start_bound, boundary_bound)
+        count, first = connection.execute(
+            f"SELECT COUNT(*),MIN(day) FROM (SELECT DISTINCT {day_expression} AS day FROM {source_table} "
+            f"WHERE {time_column}{operator}? AND {time_column}<?{dirty})", args).fetchone()
+        rollups[kind] = {"days_remaining": count, "day": first}
+    first = next(({"kind": kind, "day": item["day"]} for kind, item in rollups.items()
+                  if item["days_remaining"]), None)
+    return {"days_remaining": sum(item["days_remaining"] for item in rollups.values()),
+            "frontier": first, "rollups": rollups}
+
+
+def closed_day_backfill_contention(error):
+    """Expose contention in the recorded maintenance result."""
+    return {"status": "deferred", "reason": "sqlite_contention", "detail": str(error)}
+
+
+
+CLOSED_DAY_FRONTIER_INITIAL_BUDGET_SHARE = 0.05
+
+def first_closed_day_projection_frontier(connection, boundary, projections):
+    """Find the first pending day using ordered source and dirty indexes."""
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    boundary_bound = bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<"))
+    for kind, state_table, dirty_table, source_table, time_column in projections:
+        if source_table not in tables:
+            continue
+        state = (connection.execute(f'SELECT cursor,frontier FROM {state_table} WHERE singleton=1').fetchone()
+                 if state_table in tables else None)
+        cursor, frontier = state if state else (None, None)
+        start = cursor or frontier or ''
+        operator = '>' if cursor else '>='
+        if time_column != 'day' and cursor:
+            start = (datetime.date.fromisoformat(cursor) + datetime.timedelta(days=1)).isoformat()
+            operator = '>='
+        start_bound = bind_ledger_time_bound(normalize_ledger_time_bound(start, "start", operator, precision="day_label"))
+        source = connection.execute(f'SELECT {time_column} FROM {source_table} WHERE {time_column}{operator}? '
+                                    f'AND {time_column}<? ORDER BY {time_column} LIMIT 1', (start_bound, boundary_bound)).fetchone()
+        dirty = (connection.execute(f'SELECT day FROM {dirty_table} WHERE day<? ORDER BY day LIMIT 1',
+                                    (boundary_bound,)).fetchone() if dirty_table in tables else None)
+        days = [row[0][:10] for row in (source, dirty) if row and row[0]]
+        if days:
+            return {'kind': kind, 'day': min(days)}
+    return None
+
+def capture_closed_day_frontier(context, path, boundary, deadline_at, projections, progress, steps):
+    """Keep the last known frontier and record interrupted status reads."""
+    try:
+        with closing(context._daily_rollup_settings.open_ledger_maintenance_connection(
+                path, read_only=True, timeout=max(0.0, deadline_at - time.monotonic()))) as connection:
+            connection.set_progress_handler(lambda: int(time.monotonic() >= deadline_at), steps)
+            progress['frontier'] = first_closed_day_projection_frontier(connection, boundary, projections)
+            progress.update(summarize_closed_day_projection_frontiers(connection, boundary, projections))
+            return True
+    except BlockingIOError as failure:
+        progress.update({"status": "deferred", "reason": "writer_lease_contention", "detail": str(failure)})
+    except sqlite3.OperationalError as failure:
+        if getattr(failure, 'sqlite_errorcode', None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            progress.update(closed_day_backfill_contention(failure))
+        elif time.monotonic() >= deadline_at:
+            progress.update({"status": "deferred", "reason": "deadline", "detail": str(failure)})
+        else:
+            raise
+
+
 def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, deadline_at):
     """Advance receipt, push and fingerprint projections in the queue owner's tick."""
     from .ledger_push_rollup import (maintain_push_rollup, PUSH_ROLLUP_PROGRESS_STEPS, daily_projection_is_ready,
                                     PUSH_ROLLUP_STATE_TABLE, PUSH_ROLLUP_DIRTY_TABLE)
     from .ledger_receipt_est_rollup import (maintain_receipt_est_rollup, RECEIPT_EST_STATE_TABLE,
                                            RECEIPT_EST_DIRTY_TABLE)
-    from .ledger_project_spend_rollup import maintain_project_spend_rollup
-    from .ledger_receipt_settlement_rollup import maintain_receipt_settlement_rollup
+    from .ledger_project_spend_rollup import (maintain_project_spend_rollup, PROJECT_SPEND_STATE_TABLE,
+                                               PROJECT_SPEND_DIRTY_TABLE)
+    from .ledger_project_est_rollup import (maintain_project_est_rollup, PROJECT_EST_STATE_TABLE,
+                                             PROJECT_EST_DIRTY_TABLE)
+    from .ledger_receipt_settlement_rollup import (maintain_receipt_settlement_rollup, RECEIPT_SETTLEMENT_STATE_TABLE,
+                                                    RECEIPT_SETTLEMENT_DIRTY_TABLE)
     from spendguard.store.spend_search import resolve__ledger_read_connection
     started = time.monotonic()
     if not Path(path).exists():
@@ -686,48 +778,55 @@ def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, de
     register_rollup_audit_context(context, resolve__ledger_read_connection)
     boundary = reporting_rollup_open_day(context._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
     progress = {"days_backfilled": 0, "days_remaining": None, "status": "deferred"}
+    projections = (
+        ("receipt_est", RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE, "spend_events", "day"),
+        ("project_spend", PROJECT_SPEND_STATE_TABLE, PROJECT_SPEND_DIRTY_TABLE, "spend_events", "day"),
+        ("project_est", PROJECT_EST_STATE_TABLE, PROJECT_EST_DIRTY_TABLE, "spend_events", "day"),
+        ("settlement", RECEIPT_SETTLEMENT_STATE_TABLE, RECEIPT_SETTLEMENT_DIRTY_TABLE, "calls", "ts"),
+    )
+    if time.monotonic() < deadline_at:
+        frontier_deadline = min(deadline_at, started + (deadline_at - started) * CLOSED_DAY_FRONTIER_INITIAL_BUDGET_SHARE)
+        capture_closed_day_frontier(context, path, boundary, frontier_deadline, projections, progress,
+                                    PUSH_ROLLUP_PROGRESS_STEPS)
     if time.monotonic() >= deadline_at:
+        progress["reason"] = "deadline"
         progress["seconds"] = time.monotonic() - started
         return progress
     try:
         receipt_complete = maintain_receipt_est_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK, progress)
-    except LedgerQueryDeadline:
+    except LedgerReadTimeout as failure:
+        progress.update({"reason": "deadline", "detail": str(failure)})
+        progress['seconds'] = time.monotonic() - started
+        return progress
+    except BlockingIOError as failure:
+        progress.update({"reason": "writer_lease_contention", "detail": str(failure)})
         progress['seconds'] = time.monotonic() - started
         return progress
     except sqlite3.OperationalError as failure:
         if time.monotonic() < deadline_at and getattr(failure, 'sqlite_errorcode', None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise
+        progress.update(closed_day_backfill_contention(failure))
         progress['seconds'] = time.monotonic() - started
         return progress
-    if time.monotonic() < deadline_at:
-        with closing(context._daily_rollup_settings.open_ledger_maintenance_connection(
-                path, read_only=True, timeout=max(0.0, deadline_at - time.monotonic()))) as connection:
-            connection.set_progress_handler(lambda: int(time.monotonic() >= deadline_at), PUSH_ROLLUP_PROGRESS_STEPS)
-            try:
-                cursor, frontier = connection.execute(f"SELECT cursor,frontier FROM {RECEIPT_EST_STATE_TABLE} WHERE singleton=1").fetchone()
-                start = cursor if cursor is not None else frontier
-                operator = '>' if cursor is not None or start is None else '>='
-                start_bound = bind_ledger_time_bound(normalize_ledger_time_bound(start or '', "start", operator, precision="day_label"))
-                boundary_bound = bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<"))
-                progress["days_remaining"] = connection.execute(
-                    f"SELECT COUNT(*) FROM (SELECT day FROM spend_events WHERE day{operator}? AND day<? "
-                    f"UNION SELECT day FROM {RECEIPT_EST_DIRTY_TABLE} WHERE day<?)",
-                    (start_bound, boundary_bound, boundary_bound)).fetchone()[0]
-            except sqlite3.OperationalError:
-                if time.monotonic() < deadline_at:
-                    raise
     push_complete = False
+    settlement_complete = False
+    maintenance_operation = 'receipt_projection_backfill'
     try:
         project_complete = False
         if receipt_complete and time.monotonic() < deadline_at:
-            project_complete = maintain_project_spend_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK)
-        settlement_complete = False
+            project_complete = maintain_project_spend_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK, progress)
+        project_est_complete = False
         if project_complete and time.monotonic() < deadline_at:
-            settlement_complete = maintain_receipt_settlement_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK)
+            project_est_complete = maintain_project_est_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK, progress)
+        if project_est_complete and time.monotonic() < deadline_at:
+            settlement_complete = maintain_receipt_settlement_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK, progress)
         if settlement_complete and time.monotonic() < deadline_at:
+            maintenance_operation = 'push_rollup_backfill'
             push_complete = maintain_push_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK)
         if push_complete and time.monotonic() < deadline_at:
+            maintenance_operation = 'rollup_fingerprint_audit'
             rollup_fingerprint_audit(context, deadline_at=deadline_at)
+            maintenance_operation = 'daily_rollup_rebuild'
             daily_complete = rebuild_dirty_daily_rollup_days(context, boundary, deadline_at, decimal_sum)
             with closing(context._daily_rollup_settings.open_ledger_maintenance_connection(
                     path, read_only=True, timeout=max(0.0, deadline_at - time.monotonic()))) as connection:
@@ -736,14 +835,21 @@ def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, de
                         SimpleNamespace(_conn=connection, _daily_rollup_settings=context._daily_rollup_settings))
                         and daily_projection_is_ready(connection, PUSH_ROLLUP_STATE_TABLE, PUSH_ROLLUP_DIRTY_TABLE, boundary)):
                     progress['status'] = 'complete'
-    except LedgerQueryDeadline:
-        pass
+    except LedgerReadTimeout as failure:
+        progress.update({"reason": "deadline", "detail": str(failure), "operation": maintenance_operation})
     except sqlite3.OperationalError as failure:
         if time.monotonic() < deadline_at and getattr(failure, 'sqlite_errorcode', None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise
+        progress.update(closed_day_backfill_contention(failure))
+    except BlockingIOError as failure:
+        progress.update({"reason": "writer_lease_contention", "detail": str(failure)})
     except RuntimeError as failure:
         # Snapshot readers wrap an interrupted SQLite operation in RuntimeError.
         if time.monotonic() < deadline_at or not isinstance(failure.__cause__, sqlite3.OperationalError):
             raise
+    if time.monotonic() < deadline_at:
+        captured = capture_closed_day_frontier(context, path, boundary, deadline_at, projections, progress,
+                                               PUSH_ROLLUP_PROGRESS_STEPS)
+        progress['receipt_backfill_complete'] = bool(captured and settlement_complete and progress['days_remaining'] == 0)
     progress["seconds"] = time.monotonic() - started
     return progress

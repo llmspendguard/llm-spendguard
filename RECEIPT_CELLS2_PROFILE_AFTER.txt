@@ -1,0 +1,23 @@
+         36741777 function calls (24213203 primitive calls) in 25.274 seconds
+
+   Ordered by: cumulative time
+   List reduced from 1188 to 15 due to restriction <15>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.000    0.000   25.274   25.274 /Users/ashdamle/code/.wt-sg-receipt-cells/scripts/probe/measure_receipt_grouped_scale.py:133(build)
+        1    0.001    0.001   25.274   25.274 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py:30(refresh_receipt_render_snapshot)
+        1    0.000    0.000   25.273   25.273 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py:49(_materialize_receipt_snapshot)
+       30    0.001    0.000   24.759    0.825 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py:110(capture)
+        1    0.013    0.013    9.380    9.380 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py:238(<lambda>)
+        1    0.085    0.085    9.363    9.363 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_tally.py:818(receipt_grouped_project_tallies)
+   355699    1.852    0.000    9.189    0.000 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/store/configuration/ledger_connection.py:331(_dispatch_home_aligned_cursor_operation)
+       19    0.000    0.000    8.055    0.424 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/manage/admission/budget_ledger_access.py:265(invoke_consumer_budget_aggregate)
+       30    0.000    0.000    7.165    0.239 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py:106(persist_partial)
+       30    0.003    0.000    7.164    0.239 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/store/configuration/config_store.py:152(update_json)
+        8    0.019    0.002    6.733    0.842 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/store/money_ledger/ledger.py:1491(receipt_rollup_groups)
+        8    0.117    0.015    6.704    0.838 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/store/money_ledger/ledger_receipt_est_rollup.py:120(read_receipt_est_rollup)
+        5    0.061    0.012    5.324    1.065 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_tally.py:141(_receipt_est_records)
+      311    5.087    0.016    5.202    0.017 {method 'execute' of 'sqlite3.Cursor' objects}
+      237    0.000    0.000    5.180    0.022 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/store/configuration/ledger_connection.py:373(_dispatch_home_aligned_cursor_shortcut)
+
+

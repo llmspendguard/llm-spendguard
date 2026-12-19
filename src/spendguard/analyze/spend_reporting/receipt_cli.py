@@ -408,7 +408,17 @@ def _render_receipt_snapshot_cli(args):
     scope = None if has("--all") else snapshot.get("org")
     if org_flag in args and args.index(org_flag) + 1 < len(args):
         scope = args[args.index(org_flag) + 1]
-    project = None if has("--all") else snapshot.get("project")
+    if has("--all"):
+        project = None
+    else:
+        from ...manage.admission import receipt_flow_project
+        try:
+            project = receipt_flow_project()
+        except Exception as error:
+            from .receipt_section_output import ReceiptSectionUnavailable
+            unavailable = ReceiptSectionUnavailable(error)
+            print(f"Receipt project scope unavailable: {unavailable.reason}\nReceipt incomplete\n{marker}")
+            return 0
     cells = snapshot.get("est_cells")
     if scope and isinstance(cells, list) and not _est_tree(scope, cells=cells):
         scope = None

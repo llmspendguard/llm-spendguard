@@ -1,6 +1,7 @@
 """Materialize receipt data for the background refresh owner."""
 
 import datetime as _dt
+from functools import cache
 import io
 import sqlite3
 import time
@@ -8,21 +9,22 @@ from types import SimpleNamespace
 
 RECEIPT_PARTIAL_MAX_MAINTENANCE_INTERVALS = 3
 RECEIPT_PARTIAL_KEY = "receipt_render_partial"
+RECEIPT_CHECKPOINT_RESERVE_FRACTION = 0.5
 RECEIPT_BASE_CELL_NAMES = (
-    "project", "est_cells", "projects", "org", "tally", "intent_by_day", "intent_family_caps", "basis",
+    "est_cells", "org", "tally", "intent_by_day", "intent_family_caps", "basis",
     "queue.depth", "queue.blocked", "queue.overload", "lane_failures", "residency_context", "codex_sessions",
     "diagnostics.plan_label", "diagnostics.lane_activity", "diagnostics.routed_lane_value", "diagnostics.est_by_source",
     "diagnostics.basis_line", "diagnostics.unpriced_lines", "diagnostics.truncated_lines", "diagnostics.quarantine_lines",
     "diagnostics.tail", "diagnostics.savings", "diagnostics.estimate_caption", "diagnostics.intent_family_lines",
     "diagnostics.reliability_health", "stop_line",
 )
-RECEIPT_PROJECT_CELL_SUFFIXES = ("tally", "savings", "estimate_caption")
 
 from ...store import configuration as config
 from .receipt_tally import (
     _asof_label, _basis_line, _est_by_source, _est_cells, _lane_activity,
     _plan_label, _quarantine_lines, _receipt_aggregate_cache_path,
-    _routed_lane_value, _truncated_lines, _unpriced_lines, _windows, tally, ReceiptPlanAllocationRefused,
+    _routed_lane_value, _truncated_lines, _unpriced_lines, _windows, tally,
+    receipt_estimate_read_scope, receipt_project_failure_payload,
 )
 
 
@@ -34,6 +36,8 @@ def refresh_receipt_render_snapshot(*, deadline_s=None, maintenance_interval_s=N
     progress = {"cells_done": 0, "cells_total": 0}
     try:
         with ledger_query_work_scope(deadline_s=deadline_s) as scope, require_ready_receipt_rollups():
+            # Checkpoint serialization and durable replacement run after interrupted reads.
+            scope.deadline_at -= scope.deadline_s * RECEIPT_CHECKPOINT_RESERVE_FRACTION
             return _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s)
     except (sqlite3.DatabaseError, LedgerReadSchemaError):
         return {"status": "deferred", "reason": "rollup_generation_unavailable", "cell_seconds": cell_seconds,
@@ -46,12 +50,22 @@ def refresh_receipt_render_snapshot(*, deadline_s=None, maintenance_interval_s=N
 
 
 def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s):
+    flush = []
+    try:
+        with receipt_estimate_read_scope():
+            return _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s, flush)
+    finally:
+        if flush:
+            flush[0]()
+
+
+def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s, flush):
     """Collect receipt projections under one interruptible ledger budget."""
     from ...store.spend_search import LedgerQueryDeadline, LedgerReadTimeout
     from ...store.money_ledger import ReceiptRollupNotReady
     from ...manage.admission import (intent_family_budget_lines, intent_family_budget_statuses,
-                                     receipt_flow_project, receipt_snapshot_basis, receipt_snapshot_closed_days_ready,
-                                     receipt_snapshot_intent_days, receipt_snapshot_projects)
+                                     receipt_snapshot_basis, receipt_snapshot_closed_days_ready,
+                                     receipt_snapshot_intent_days)
     from ...manage import token_operations as lane_queue
     from ...analyze.measurement import launchd_receipt_health
     from .receipt_render import _conv_org, _saved_lines, render_line
@@ -79,10 +93,15 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
     max_age = _dt.timedelta(seconds=maintenance_interval_s * RECEIPT_PARTIAL_MAX_MAINTENANCE_INTERVALS)
     partial = config.read_json_cache_entry(partial_path, RECEIPT_PARTIAL_KEY)
     try:
+        created_at = _dt.datetime.fromisoformat(partial["created_at"])
+        cells = partial["cells"]
+        if not isinstance(cells, dict):
+            raise ValueError("invalid receipt partial cells")
+        cell_times = [_dt.datetime.fromisoformat(cell["computed_at"]) for cell in cells.values()]
+        last_progress = max(cell_times + [_dt.datetime.fromisoformat(partial.get("slice_progress_at", partial["created_at"]))], default=created_at)
         valid = (partial and partial["generation"] == current_generation
-                 and now - _dt.datetime.fromisoformat(partial["created_at"]) <= max_age
-                 and now >= _dt.datetime.fromisoformat(partial["created_at"])
-                 and isinstance(partial["cells"], dict)
+                 and now - last_progress <= max_age
+                 and now >= last_progress >= created_at
                  and all(isinstance(cell, dict) and "value" in cell and "computed_at" in cell
                          and isinstance(cell.get("failures", []), list)
                          and _dt.datetime.fromisoformat(cell["computed_at"]).tzinfo is not None
@@ -92,16 +111,28 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
     if not valid:
         partial = {"generation": current_generation, "created_at": now.isoformat(), "cells": {}}
     cached_cells = partial["cells"]
+    partial.pop("project_tally_slices", None)
+    for label in tuple(cached_cells):
+        if label not in RECEIPT_BASE_CELL_NAMES:
+            del cached_cells[label]
+    dirty_partial = False
     failures = []
-    # The project-specific cells are added after the project inventory is known.
     progress["cells_done"] = len(cached_cells)
     progress["cells_total"] = max(len(cached_cells), len(RECEIPT_BASE_CELL_NAMES))
 
     def persist_partial():
-        config.update_json(partial_path, lambda data: data.update({RECEIPT_PARTIAL_KEY: partial}),
-                           reason="receipt render partial", keep_backups=0, required=True, durable=True)
+        config.update_json(partial_path, lambda _data: {RECEIPT_PARTIAL_KEY: partial},
+                           reason="receipt render partial", keep_backups=0, required=True, durable=True,
+                           replace_existing=True, first_line_key=RECEIPT_PARTIAL_KEY)
+
+    def flush_partial():
+        if dirty_partial:
+            persist_partial()
+
+    flush.append(flush_partial)
 
     def capture(label, operation):
+        nonlocal dirty_partial
         started = time.monotonic()
         operation_finished = False
         try:
@@ -120,7 +151,7 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
                 result = {"error": result.reason}
             cached_cells[label] = {"value": result, "computed_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
                                    "failures": cell_failures}
-            persist_partial()
+            dirty_partial = True
             progress["cells_done"] = len(cached_cells)
             return result
         except (LedgerQueryDeadline, LedgerReadTimeout, ReceiptRollupNotReady):
@@ -128,13 +159,12 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
         except Exception as error:
             if operation_finished:
                 raise
-            refused = isinstance(error, ReceiptPlanAllocationRefused)
-            reason = ReceiptSectionUnavailable(ValueError(str(error)) if refused else error).reason
+            result = receipt_project_failure_payload(error)
+            reason = result["error"]
             failures.append(reason)
-            result = {"error": reason, "refused": refused}
             cached_cells[label] = {"value": result, "computed_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
                                    "failures": [reason]}
-            persist_partial()
+            dirty_partial = True
             progress["cells_done"] = len(cached_cells)
             return result
         finally:
@@ -144,16 +174,8 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
     if ready is not True:
         return {"status": "deferred", "reason": "rollup_backfill_incomplete", "cell_seconds": cell_seconds,
                 **progress}
-    project = capture("project", receipt_flow_project)
     cells = capture("est_cells", _est_cells)
-    projects = {cell.get("project") for cell in cells} if isinstance(cells, list) else set()
-    ledger_projects = capture("projects", receipt_snapshot_projects)
-    if isinstance(ledger_projects, list):
-        projects.update(ledger_projects)
-    if isinstance(project, str):
-        projects.add(project)
-    progress["cells_total"] = (len(RECEIPT_BASE_CELL_NAMES)
-                               + len(RECEIPT_PROJECT_CELL_SUFFIXES) * sum(bool(name) for name in projects))
+    progress["cells_total"] = len(RECEIPT_BASE_CELL_NAMES)
     def diagnostics_for_tally(value, label):
         available = isinstance(value, dict) and "error" not in value
         return {"savings": capture(f"{label}.savings", lambda: _saved_lines(value) if available
@@ -166,22 +188,20 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
         print_lane_failure_visibility(output=output)
         return output.getvalue().splitlines()
 
-    def project_tally_or_unavailable(name):
-        try:
-            return tally(project=name)
-        except ReceiptRollupNotReady as error:
-            return ReceiptSectionUnavailable(error)
+    basis = capture("basis", lambda: receipt_snapshot_basis(_windows()[2]))
+    basis_reader = cache(lambda: _basis_line(basis) if isinstance(basis, dict) and "error" not in basis
+                         else _basis_line())
+    unpriced_reader, truncated_reader, quarantine_reader = map(cache, (_unpriced_lines, _truncated_lines,
+                                                                       _quarantine_lines))
 
     snapshot = {
         "as_of": _dt.datetime.now(_dt.timezone.utc).isoformat(),
-        "project": project,
         "org": capture("org", _conv_org),
         "tally": capture("tally", tally),
-        "project_tallies": {name: capture(f"project_tallies.{name}", lambda name=name: project_tally_or_unavailable(name)) for name in projects if name},
         "est_cells": cells,
         "intent_by_day": capture("intent_by_day", receipt_snapshot_intent_days),
         "intent_family_caps": capture("intent_family_caps", intent_family_budget_statuses),
-        "basis": capture("basis", lambda: receipt_snapshot_basis(_windows()[2])),
+        "basis": basis,
         "queue": {"depth": capture("queue.depth", lane_queue.queue_depth),
                   "blocked": capture("queue.blocked", lane_queue.queue_gate_blocked_summary),
                   "overload": capture("queue.overload", lane_queue.read_overload_skip)},
@@ -194,10 +214,10 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
             "lane_activity": capture("diagnostics.lane_activity", _lane_activity),
             "routed_lane_value": capture("diagnostics.routed_lane_value", _routed_lane_value),
             "est_by_source": capture("diagnostics.est_by_source", _est_by_source),
-            "basis_lines": capture("diagnostics.basis_line", _basis_line),
-            "unpriced": capture("diagnostics.unpriced_lines", _unpriced_lines),
-            "truncated": capture("diagnostics.truncated_lines", _truncated_lines),
-            "quarantine": capture("diagnostics.quarantine_lines", _quarantine_lines),
+            "basis_lines": capture("diagnostics.basis_line", basis_reader),
+            "unpriced": capture("diagnostics.unpriced_lines", unpriced_reader),
+            "truncated": capture("diagnostics.truncated_lines", truncated_reader),
+            "quarantine": capture("diagnostics.quarantine_lines", quarantine_reader),
         },
     }
     residency_context = snapshot["residency_context"]
@@ -208,7 +228,7 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
     tail_failures = []
     def collect_tail():
         result = _receipt_tail_components(
-            queue_display, tail_failures, (_basis_line, _unpriced_lines, _truncated_lines, _quarantine_lines))
+            queue_display, tail_failures, (basis_reader, unpriced_reader, truncated_reader, quarantine_reader))
         return {"result": result, "failures": [failure.reason for failure in tail_failures]}
     tail_cell = capture("diagnostics.tail", collect_tail)
     tail = tail_cell.get("result") if isinstance(tail_cell, dict) and "result" in tail_cell else tail_cell
@@ -226,24 +246,24 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
         f"Spend tally unavailable: {tally_value['error']}"
         if isinstance(tally_value, dict) and tally_value.get("error")
         else render_line(tally_value, reliability_health=health if isinstance(health, str) else "")))
-    snapshot["project_diagnostics"] = {
-        name: diagnostics_for_tally(value, f"project_diagnostics.{name}") for name, value in snapshot["project_tallies"].items()}
     snapshot["cell_seconds"] = cell_seconds
     snapshot["failures"] = failures + recorded_tail_failures
     snapshot["as_of"] = min(cell["computed_at"] for cell in cached_cells.values())
     if receipt_snapshot_generation() != current_generation:
+        dirty_partial = False
         partial_path.unlink(missing_ok=True)
         return {"status": "deferred", "reason": "generation_changed", "cell_seconds": cell_seconds,
                 **progress}
     generation_changed_at_publication = False
     def require_receipt_publication_budget():
-        nonlocal generation_changed_at_publication
+        nonlocal generation_changed_at_publication, dirty_partial
         if time.monotonic() >= scope.deadline_at:
             raise LedgerQueryDeadline(scope.deadline_s)
         counter = read_closed_day_change_counter(current_ledger_writer_connection(config.db_path()))
         generation_at_replace = [_dt.datetime.now(_dt.timezone.utc).date().isoformat(), counter]
         if generation_at_replace != current_generation:
             generation_changed_at_publication = True
+            dirty_partial = False
             partial_path.unlink(missing_ok=True)
             raise ReceiptRollupNotReady()
 
@@ -259,5 +279,6 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
         if not generation_changed_at_publication:
             raise
         return {"status": "deferred", "reason": "generation_changed", "cell_seconds": cell_seconds, **progress}
+    dirty_partial = False
     partial_path.unlink(missing_ok=True)
     return snapshot

@@ -1346,6 +1346,61 @@ def warn_once(msg, prefix=""):
         _sys.stderr.write(line + "\n")
 
 
+CODEX_EXEC_WORK_DIRECTORY_PREFIX = "spendguard-codex-"
+TEMPFILE_RANDOM_NAME_LENGTH = 8
+TEMPFILE_RANDOM_NAME_CHARACTERS = "abcdefghijklmnopqrstuvwxyz0123456789_"
+WORKSPACE_ORIGIN_DATABASE = "workspace-project-origins.sqlite"
+WORKSPACE_UNKNOWN_PROJECT = "spendguard-workspaces"
+
+
+def record_workspace_project_origin(workspace, origin_cwd):
+    """Persist a workspace's project before a session can refer to its cwd."""
+    import sqlite3
+    project = project_of_cwd(origin_cwd, WORKSPACE_UNKNOWN_PROJECT) if origin_cwd else WORKSPACE_UNKNOWN_PROJECT
+    identity = os.path.abspath(os.path.expanduser(os.fspath(workspace)))
+    HOME.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(HOME / WORKSPACE_ORIGIN_DATABASE)) as connection:
+        with connection:
+            connection.execute("CREATE TABLE IF NOT EXISTS workspace_origins (path TEXT PRIMARY KEY, project TEXT NOT NULL)")
+            connection.execute("INSERT OR REPLACE INTO workspace_origins VALUES (?, ?)", (identity, project))
+
+
+def _workspace_origin_project(cwd):
+    import sqlite3
+    database = HOME / WORKSPACE_ORIGIN_DATABASE
+    if not database.is_file():
+        return None
+    path = Path(os.path.abspath(os.path.expanduser(os.fspath(cwd))))
+    with contextlib.closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+        for ancestor in (path, *path.parents):
+            row = connection.execute("SELECT project FROM workspace_origins WHERE path = ?", (str(ancestor),)).fetchone()
+            if row:
+                return row[0]
+    return None
+
+
+def _legacy_codex_workspace_project(cwd):
+    """Recognize the fixed tempfile path created by earlier Codex executions."""
+    import tempfile
+    root = Path(tempfile.gettempdir()).resolve()
+    path = Path(cwd).resolve()
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return None
+    if not parts:
+        return None
+    name = parts[0]
+    if not name.startswith(CODEX_EXEC_WORK_DIRECTORY_PREFIX):
+        return None
+    suffix = name[len(CODEX_EXEC_WORK_DIRECTORY_PREFIX):]
+    if (len(suffix) != TEMPFILE_RANDOM_NAME_LENGTH
+            or any(character not in TEMPFILE_RANDOM_NAME_CHARACTERS for character in suffix)
+            or (root / name / ".git").exists()):
+        return None
+    return WORKSPACE_UNKNOWN_PROJECT
+
+
 def project_of_cwd(cwd, default):
     """Bucket a session cwd to its REPO (git-root basename) so subdirs collapse to the repo and match how
     actual-$ is tagged, instead of fragmenting est-value across dozens of cwd names. `default` is the
@@ -1353,7 +1408,7 @@ def project_of_cwd(cwd, default):
     import os as _os
     if not cwd:
         return default
-    return git_root_project(cwd) or _os.path.basename(str(cwd).rstrip("/")).lower() or default
+    return _workspace_origin_project(cwd) or _legacy_codex_workspace_project(cwd) or git_root_project(cwd) or _os.path.basename(str(cwd).rstrip("/")).lower() or default
 
 
 # Keep a filesystem reserve before bulk writes. Bytes only: no ambiguous size suffixes.

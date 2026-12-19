@@ -8,6 +8,13 @@ from decimal import Decimal
 from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
 from .ledger_rollup_capture import ROLLUP_STATE_TABLE, advance_closed_day_change_counter
 
+RECEIPT_EST_FILTER = "est_chat_usd IS NOT NULL AND billed = 0 AND COALESCE(is_meta,0)=0 AND COALESCE(status,'') NOT IN ('void','reversed')"
+
+
+class ReceiptRollupNotReady(RuntimeError):
+    """Closed-day projections became incomplete during receipt materialization."""
+
+
 PUSH_ROLLUP_TABLE = "spend_daily_push_rollup"
 PUSH_ROLLUP_DIRTY_TABLE = "spend_daily_push_dirty"
 PUSH_ROLLUP_STATE_TABLE = "spend_daily_push_state"

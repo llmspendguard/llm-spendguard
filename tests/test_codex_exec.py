@@ -63,7 +63,7 @@ with patch.object(codex_exec.subprocess, "Popen") as spawn, \
         assert "refused" in codex_exec.run_prompt(CODEX_ENTRY_PROMPT)["error"]
         warm.assert_not_called()
     spawn.assert_not_called()
-    cold_run.assert_not_called()
+    assert all(call.args[0][0] == "git" for call in cold_run.call_args_list)
 
 assert "unsupported" in codex_exec.run_prompt(CODEX_ENTRY_PROMPT, sandbox="invalid")["error"]
 assert "explicit trusted cwd" in codex_exec.run_prompt(CODEX_ENTRY_PROMPT, sandbox="workspace-write")["error"]
