@@ -1,14 +1,10 @@
 """Dependency-free resolver bridge for cross-domain token-operations consumers."""
 
+import threading
+
 import functools
 import sys
-import threading
 import types
-
-_token_operations_accessor_lock = threading.Lock()
-_token_operations_resolvers = {}
-_token_operations_loader_lock = threading.Lock()
-_pending_loaders = {}   # insertion-ordered loader -> None; removed only after it returned
 
 
 def _late_bind_token_operations_module_function(resolver):
@@ -35,6 +31,14 @@ def _late_bind_token_operations_module_function(resolver):
         return current_resolver(*args, **kwargs)
 
     return call_current_token_operations_module_function
+
+
+_token_operations_accessor_lock = threading.Lock()
+_token_operations_resolvers = {}
+_token_operations_loader_lock = threading.Lock()
+_pending_loaders = {}   # insertion-ordered loader -> None; removed only after it returned
+
+
 
 
 def register_lazy_loader(loader):

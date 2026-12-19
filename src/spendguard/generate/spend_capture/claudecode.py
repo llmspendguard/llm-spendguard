@@ -1584,38 +1584,11 @@ def day_totals(member_ref, org_label=None):
     """Per-(team, project, model, day) CC rows → server (channel=claude-code, billed=false). Each session maps to its
     CLASSIFIED org→team×project (state.cls); `team` rides along for org→team scope attribution. org_label keeps only
     sessions whose classified org matches (or are unclassified) — for org-routed push."""
+    from .session_spend_day_aggregation import aggregate_session_spend_days
+
     st = config.load_state("claudecode", {"sessions": {}, "ledger": {}})
-    cls = st.get("cls", {})
-    agg = {}
-    for d in _session_digests():
-        if d["cost"] <= 0:
-            continue
-        a = cls.get(d["sid"])
-        if a is None:
-            if org_label:                                  # org-routed push: skip unclassified (avoid cross-org pollution)
-                continue
-            a = {}                                         # local view: include with cwd fallback (no team)
-        org = a.get("org", "")
-        # A RECORD WITH NO ORG IS NOT A RECORD FOR THIS ORG. The `and org` made the comparison run only when
-        # org was truthy, so a session classified with an empty org passed the filter into an ORG-ROUTED
-        # push — the cross-org pollution the branch above declines to risk for an UNCLASSIFIED session, let
-        # through for a classified one whose org happens to be blank.
-        if org_label and (org or "").lower() != org_label.lower():
-            continue
-        team = (a.get("team") or "").lower()
-        proj = (a.get("project") or d["project"] or "claude-code").lower()
-        model = d.get("model") or ""
-        key = f"{team}|{proj}|{model}|{d['day']}"
-        e = agg.setdefault(key, {"team": team, "project": proj, "model": model, "day": d["day"],
-                                 "cost": 0.0, "in": 0, "out": 0, "cached": 0, "n": 0})
-        e["cost"] += d["cost"]; e["in"] += d.get("in_tok", 0); e["out"] += d.get("out_tok", 0)
-        e["cached"] += d.get("cached_tok", 0); e["n"] += 1
-    return [{"day": e["day"], "provider": "anthropic", "model": e["model"], "kind": "workload",
-             "channel": "claude-code", "billed": False, "spend_micros": round(e["cost"] * 1_000_000),
-             "calls": e["n"], "in_tokens": e["in"], "out_tokens": e["out"], "cached_in_tokens": e["cached"],
-             "member_ref": member_ref, "project": e["project"], "team": e["team"],
-             "tags": ("team:" + e["team"]) if e["team"] else ""}
-            for e in agg.values() if e["day"]]
+    return aggregate_session_spend_days((d for d in _session_digests() if not (d["cost"] <= 0)), st.get("cls", {}), member_ref, org_label,
+                                        "anthropic", "claude-code")
 
 
 def sync(dry=False):

@@ -1,0 +1,13 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; share session spend aggregation",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/spend_capture/session_spend_day_aggregation.py": {
+      "old": null,
+      "new": {
+        "max_cc": 14,
+        "mi": 66.42862034981894
+      }
+    }
+  }
+}
