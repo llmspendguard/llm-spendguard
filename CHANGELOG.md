@@ -126,6 +126,43 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.77] — 2026-12-19
+
+### Fixed
+- **The receipt shows figures again.** On 0.16.76, a large ledger printed "Receipt not yet computed" because the
+  background owner tried to precompute about 35,000 per-project cells and never finished a pass. The owner now
+  precomputes only the global cells. The current project's cell is read at render from indexed daily rollups: spend,
+  plus a new project-dimensioned daily estimate rollup on the same lease, backfill and change-counter pattern.
+  `receipt --all` uses one grouped read per axis. At 35,000 projects: about 2.1 s to publish, CLI render p50 0.90 s,
+  `--all` about 17 ms. The independent oracle found zero mismatches on every project and every axis. A temporary
+  codex workspace is attributed to the project it came from. (#597)
+- **The codex broker survives load.** Pool workers start without MCP. Attaching to a busy broker and starting the
+  owner have separate budgets, so a busy broker reports "broker busy" instead of "startup deadline expired". Slot
+  backoff and a DEGRADED state feed lane health. Lease bookkeeping rides the ledger dead-letter journal. (#592)
+- **Bulk fan no longer exits 26 on a healthy plan.** The first arm is health-aware. $0 lanes hedge under
+  `refuse_billed`. The ceiling derives from the plan. A timeout writes completed rows to the existing partial-results
+  file, and abandoned rows are recorded as failed. Unknown quota never refuses by itself. The exit statuses, the
+  `gate_not_satisfied` refusal shape and the checkpoint format are unchanged. A deadline-rounding stall in the
+  coordinator is fixed. (#593, #595)
+- **Ledger time comparisons use an integer UTC-ms column**, and restore and projections read stored columns
+  only. (#493)
+- A test run can no longer open the account's own ledger. (#523)
+- `delegate --status` survives a torn phase sidecar, and finished warm codex jobs keep their result. (#524)
+- A per-intent cap reads zero spend, rather than refusing, on an install that never created the `calls` table. (#526)
+- Distribute proves service venv references before refusing. (#590)
+- `release conflicts resolve --keep-live` resolves a restore conflict whose live copy is missing.
+  **Output format change:** `release conflicts list` now prints one JSON document. (#591)
+- Bounded offline reconcile reads. The codex_exec reaper skips processes whose command line cannot be read. (#594)
+- Clean-up runs inside its cap (#589). A pipe-read flake is fixed (#576).
+
+### CI
+- **CI ran no tests between #526 and #596.** A duration-regenerator bug inflated per-file timings about 870×. The
+  shard plan then exceeded GitHub's 256-job matrix limit, and the test matrix was silently never created. Durations
+  are now taken per file. The shard planner refuses past the limit. A new `tests-passed` check fails whenever the
+  tests did not run. Every change listed here passed the full suite locally in both pre-push modes, and then the full
+  CI suite on `main`. (#596)
+- pylint 4.2.0, with duplication re-baselined after a shared-resolver refactor. (#518)
+
 ## [0.16.76] — 2026-12-18
 
 ### Fixed
