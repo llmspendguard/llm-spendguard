@@ -14,6 +14,7 @@ from _pytest_fixture_bridge import run_pytest_style
 
 
 from spendguard import config, ledger, ledger_read, ledger_writer
+from spendguard.store.spend_search.ledger_read_contracts import LedgerWriteOutcomeUnknown
 
 IDLE_REPRO_PATH_COUNT = 5
 IDLE_REPRO_SECONDS = 0.1
@@ -125,7 +126,8 @@ def test_retirement_retries_concurrent_stale_admission(monkeypatch, tmp_path):
         ledger_writer.close_ledger_writers()
 
 
-def test_idle_retirement_preserves_timed_out_inflight_work(tmp_path):
+def test_idle_retirement_preserves_timed_out_inflight_work(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "LEDGER_WRITE_IN_FLIGHT_OUTCOME_BUDGET_S", IDLE_REPRO_SECONDS)
     ledger_writer.close_ledger_writers()
     path = tmp_path / f"{__name__}{IDLE_REPRO_EXTENSION}"
     ledger.SpendLedger(path)
@@ -143,12 +145,12 @@ def test_idle_retirement_preserves_timed_out_inflight_work(tmp_path):
         try:
             with ledger_read.ledger_request_scope(deadline_s=IDLE_REPRO_SECONDS):
                 ledger_writer.run_ledger_write(hold_idle_retirement_callback, path)
-        except ledger_read.LedgerQueryDeadline:
+        except LedgerWriteOutcomeUnknown:
             pass
         except BaseException as exc:
             failures.append(exc)
         else:
-            failures.append(AssertionError("held callback must outlast caller deadline"))
+            failures.append(AssertionError("held callback must report its unknown outcome"))
 
     expired_caller = threading.Thread(target=expire_idle_retirement_caller)
     expired_caller.start()

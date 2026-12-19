@@ -20,6 +20,7 @@ from _runner_budget_calibration import measure_isolated_runner_budget_scale
 _, runner_budget_scale = measure_isolated_runner_budget_scale()
 
 from spendguard import config, ledger, ledger_read, ledger_writer
+from spendguard.store.spend_search.ledger_read_contracts import LedgerWriteOutcomeUnknown
 
 
 SHUTDOWN_DRAIN_PROBE_ARGUMENT = "--shutdown-drain-probe"
@@ -48,7 +49,8 @@ def exercise_stuck_admitted_write_shutdown_drain():
         return read_pool_cap, configured_shutdown_timeout_s
 
     with tempfile.TemporaryDirectory() as isolated_directory, \
-            patch.object(config, "ledger_read_pool_settings", shutdown_drain_probe_pool_settings):
+            patch.object(config, "ledger_read_pool_settings", shutdown_drain_probe_pool_settings), \
+            patch.object(config, "LEDGER_WRITE_IN_FLIGHT_OUTCOME_BUDGET_S", configured_shutdown_timeout_s):
         stuck_owner_path = Path(isolated_directory) / f"{__name__}{SHUTDOWN_DRAIN_DATABASE_EXTENSION}"
         ledger.SpendLedger(stuck_owner_path)
         callback_started = threading.Event()
@@ -64,7 +66,7 @@ def exercise_stuck_admitted_write_shutdown_drain():
             try:
                 with ledger_read.ledger_request_scope(deadline_s=configured_shutdown_timeout_s):
                     ledger_writer.run_ledger_write(block_admitted_shutdown_write_forever, stuck_owner_path)
-            except ledger_read.LedgerQueryDeadline:
+            except LedgerWriteOutcomeUnknown:
                 pass
             except BaseException as error:
                 admitted_write_failures.append(error)

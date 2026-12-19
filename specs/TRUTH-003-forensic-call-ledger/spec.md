@@ -8,6 +8,12 @@
 
 Source: INTENT.md:106–108.
 
+Writer lease diagnostics are removed before releasing the exclusive lease, so
+ordinary release does not leave a former holder in the diagnostic sidecar.
+The descriptor-pressure test scales its persistence and wait budgets with the
+runner's measured scale, consistent with the owner's 2026-12-15 13:02 direction
+to ship working behavior and 15:06 direction to keep tests within time bounds.
+
 ## Decision
 
 Owner decision, 2026-12-10, as narrowed by the 2026-12-11 capped-failover decision: an unsuitable-task lane miss is an error row and never bills; infrastructure-down failover may bill only within caps. The earlier owner statement calls for SQLite SSOT and one core behind API, MCP and CLI. The gate-internal-error rule in AS-G143 is **PROPOSED**, delegated by the owner; it is not an owner decision.
@@ -276,6 +282,14 @@ work; no new daemon, request-path ledger scan, or request-path WAL maintenance
 is introduced.
 
 ### Rollup audit writer admission
+
+Writer connection startup and the separately submitted schema initialization each use
+the configured ledger startup budget; other writes retain their own write budget.
+Startup expiry is reported as `LedgerStartupDeadline`. A queued write can be cancelled
+at its deadline and its callback will never run. Once its callback starts, the caller
+waits for its true result for the configured in-flight outcome budget; if that budget
+expires, `LedgerWriteOutcomeUnknown` reports that the write may have committed. This
+follows Owner 2026-12-15 13:02 and 15:06 on working behaviour and bounded time.
 
 The background daily-rollup audit submits its cursor initialization, progress,
 and completion as bounded jobs to the ledger's single writer. Its day comparisons

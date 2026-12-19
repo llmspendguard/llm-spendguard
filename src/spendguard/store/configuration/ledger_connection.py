@@ -95,8 +95,12 @@ LEDGER_MMAP_BUDGET_BYTES = 512 * 1024 * 1024
 # Connect/write/busy/WAL/read-busy/disconnect knobs measure independent operations by design.
 LEDGER_CONNECT_TIMEOUT_S = 5
 LEDGER_WRITE_TIMEOUT_S = 10
+LEDGER_WRITE_IN_FLIGHT_OUTCOME_BUDGET_S = float(os.getenv(
+    "SPENDGUARD_LEDGER_WRITE_IN_FLIGHT_OUTCOME_BUDGET_S", str(LEDGER_WRITE_TIMEOUT_S)))
 LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S = float(os.getenv(
     "SPENDGUARD_LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S", str(LEDGER_WRITE_TIMEOUT_S)))
+LEDGER_STARTUP_BUDGET_S = float(os.getenv(
+    "SPENDGUARD_LEDGER_STARTUP_BUDGET_S", str(LEDGER_WRITE_TIMEOUT_S + LEDGER_CONNECT_TIMEOUT_S)))
 # Poll deadlines every two thousand SQLite VM instructions, rather than every
 # hundred: Python callbacks are especially expensive under coverage tracing.
 # Wall-clock deadlines and transport interrupts remain authoritative; this is

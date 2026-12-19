@@ -14,6 +14,7 @@ LEDGER_READ_SQLITE_PRIMARY_CODE_MASK = 0xFF
 SPEND_EVENT_READ_COLUMNS = tuple("""id dedup_key source content_hash schema_version ts_utc occurred_at recorded_at tz local_datetime day period eligibility_window window_start window_end currency batch_usd realtime_usd est_chat_usd remote_compute_usd subscription_usd external_usd cost_type billed is_meta cost_basis amount_confidence rate_in rate_out cache_read_rate cache_write_rate fx_rate base_usd provider model model_kind finish in_tok out_tok cache_read_tok cache_write_tok reasoning_tok num_calls num_items latency org team projects project_primary member_ref key_fp account_id customer_id cost_center engagement billable invoice_id conv_id seg_id call_id cwd batch_id from_message_ids prior_message_ids post_message_ids script repo host prompt_hash prompt_snip output_snip evidence_uri intent actor chain attr_what attr_why attr_how attr_reason attr_confidence attr_source attr_model attr_ts attr_version recorded_by ingest_version status revision locked locked_at lock_reason reverses_id adjusts_id superseded_by reconciled reconciled_vs reconciled_at reconciliation_id gap_flag period_closed recon_marker quality quality_src quality_conf cache_hit savings_cv tags""".split())
 
 LEDGER_CONSUMER_READ_BUDGET_OVERRIDE = ContextVar("ledger_consumer_read_budget_override", default=None)
+LEDGER_SCHEMA_STARTUP_SCOPE = ContextVar("ledger_schema_startup_scope", default=False)
 
 def ledger_sqlite_error_is_transient(error):
     """Identify SQLite lock contention and interrupted operations by primary result code."""
@@ -84,6 +85,18 @@ class LedgerQueryDeadline(LedgerReadTimeout):
     """A request-path spend aggregate could not finish within its caller deadline."""
 
 
+class LedgerWriteOutcomeUnknown(LedgerReadTimeout):
+    """The in-flight write may have committed, but its outcome is unknown."""
+
+    def __init__(self, budget):
+        self.budget = budget
+        LedgerReadError.__init__(self, f"Ledger write outcome unknown after {budget} seconds; the write may have committed")
+
+
+class LedgerStartupDeadline(LedgerQueryDeadline):
+    """The ledger writer or its schema exceeded the startup budget."""
+
+
 class LedgerRequestAbandoned(LedgerReadError):
     """The serving transport abandoned its request; no complete answer exists."""
 
@@ -126,4 +139,3 @@ class LedgerSQLReadRequest:
     time_budget: float = field(default_factory=_default_ledger_read_time_budget)
     discard_overflow_probe: bool = False
     required_tables: tuple[str, ...] = ()
-

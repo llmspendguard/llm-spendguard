@@ -1,0 +1,46 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; decide ledger write cancellation before callback start and bound in-flight outcomes",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/configuration/config.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 36.22497610017528
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 36.20966944782835
+      }
+    },
+    "src/spendguard/store/configuration/ledger_connection.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 15.847509183335774
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 15.808671227517245
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_writer.py": {
+      "old": {
+        "max_cc": 45,
+        "mi": 6.855355715972558
+      },
+      "new": {
+        "max_cc": 45,
+        "mi": 6.169240435308533
+      }
+    },
+    "src/spendguard/store/spend_search/ledger_read_contracts.py": {
+      "old": {
+        "max_cc": 3,
+        "mi": 41.75644397367112
+      },
+      "new": {
+        "max_cc": 3,
+        "mi": 41.159718441773585
+      }
+    }
+  }
+}
