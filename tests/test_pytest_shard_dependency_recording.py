@@ -10,15 +10,20 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import pytest
 import test_runner as shard_pytest_runner
 
 PYTEST_SHARD_ROOT = Path(__file__).resolve().parent.parent
 PYTEST_SHARD_SAMPLE = "tests/test_dependency_dynamic_code_scope.py"
 PYTEST_SHARD_MAP_ENV = "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP"
 PYTEST_SHARD_SELECTION_ENV = "SPENDGUARD_TEST_SELECTION_FILE"
+PYTEST_SHARD_DESCENDANT_LIFETIME_S = 8
+PYTEST_SHARD_TIMEOUT_S = 2
+PYTEST_SHARD_CLEANUP_LIMIT_S = 6
 
 
 def test_pytest_runner_without_recording_uses_run():
@@ -54,7 +59,47 @@ def test_pytest_shard_records_selected_scripts_with_coverage():
         assert records[PYTEST_SHARD_SAMPLE]["complete"]
 
 
+def test_recording_timeout_reaps_descendant_holding_pipes():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        script = root / "child.py"
+        marker = root / "descendant-started"
+        script.write_text(
+            "import pathlib, subprocess, sys, time\n"
+            f"subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({PYTEST_SHARD_DESCENDANT_LIFETIME_S})'])\n"
+            f"pathlib.Path({str(marker)!r}).touch()\n"
+            f"time.sleep({PYTEST_SHARD_DESCENDANT_LIFETIME_S})\n"
+        )
+        with patch.dict(os.environ, {PYTEST_SHARD_MAP_ENV: str(root / "map.json")}), \
+                patch.object(shard_pytest_runner, "SCRIPTS", [str(script)]), \
+                patch.object(shard_pytest_runner, "RUNNER_SUBPROCESS_TIMEOUT_S", PYTEST_SHARD_TIMEOUT_S):
+            started = time.monotonic()
+            with pytest.raises(subprocess.TimeoutExpired):
+                shard_pytest_runner.test_script(str(script), shard_pytest_runner.MIN_RUNNER_SCALE)
+            elapsed = time.monotonic() - started
+        assert marker.exists(), "the descendant was not started before the timeout"
+        assert elapsed < PYTEST_SHARD_CLEANUP_LIMIT_S, f"pipe collection hung for {elapsed:.1f}s"
+
+
+def test_recording_timeout_bounds_pipe_collection():
+    child = MagicMock(pid=os.getpid())
+    child.communicate.side_effect = subprocess.TimeoutExpired("child", PYTEST_SHARD_TIMEOUT_S)
+    with tempfile.TemporaryDirectory() as directory, \
+            patch.dict(os.environ, {PYTEST_SHARD_MAP_ENV: str(Path(directory) / "map.json")}), \
+            patch.object(shard_pytest_runner, "SCRIPTS", [__file__]), \
+            patch.object(shard_pytest_runner, "_child_env", return_value=os.environ.copy()), \
+            patch.object(shard_pytest_runner.subprocess, "Popen", return_value=child), \
+            patch.object(shard_pytest_runner.os, "killpg"):
+        with pytest.raises(subprocess.TimeoutExpired):
+            shard_pytest_runner.test_script(__file__, shard_pytest_runner.MIN_RUNNER_SCALE)
+    assert child.communicate.call_args_list[-1].kwargs["timeout"] == shard_pytest_runner.RUNNER_TIMEOUT_PIPE_COLLECTION_S
+    child.stdout.close.assert_called_once()
+    child.stderr.close.assert_called_once()
+
+
 if __name__ == "__main__":
     test_pytest_runner_without_recording_uses_run()
     test_pytest_shard_records_selected_scripts_with_coverage()
+    test_recording_timeout_reaps_descendant_holding_pipes()
+    test_recording_timeout_bounds_pipe_collection()
     print("pytest shard dependency recording: PASS")

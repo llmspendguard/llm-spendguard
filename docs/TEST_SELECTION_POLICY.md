@@ -57,6 +57,11 @@ map before merge. This implements the owner
 directions of 2026-12-15 13:02 (ship working behavior and simplify) and 15:06
 (keep testing within its time bounds).
 
+Each shard captures its commit and dirty status at pytest session start, before
+duration records or the JUnit report are generated. The aggregate still rejects
+a map whose source tree was dirty at that point. This snapshot supports the
+owner's 2026-12-15 13:02 and 15:06 directions above.
+
 The pytest runner uses its ordinary subprocess boundary when recording is off;
 only a recorded shard needs direct process management to capture the child PID.
 This preserves the isolation and budget tests' simulated child executions.

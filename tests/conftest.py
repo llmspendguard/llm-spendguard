@@ -180,6 +180,16 @@ def pytest_collectstart(collector):
         )
 
 
+def pytest_sessionstart(session):
+    """Capture the source state before tests generate their own CI evidence."""
+    if hasattr(session.config, "workerinput") or not os.environ.get("SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP"):
+        return
+    from scripts.test.chunked_suite import REPO
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+    dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=REPO, text=True))
+    session.config._spendguard_dependency_source_state = (commit, dirty)
+
+
 def pytest_sessionfinish(session, exitstatus):
     """Publish one dependency map after all shard workers have finished."""
     if hasattr(session.config, "workerinput"):
@@ -187,7 +197,7 @@ def pytest_sessionfinish(session, exitstatus):
     output = os.environ.get("SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP")
     if not output:
         return
-    from scripts.test.chunked_suite import (REPO, _chunked_atomic_json, chunked_dependency_map_envelope,
+    from scripts.test.chunked_suite import (_chunked_atomic_json, chunked_dependency_map_envelope,
                                             chunked_recording_survivors)
     directory = Path(output + ".records")
     if exitstatus:
@@ -200,8 +210,7 @@ def pytest_sessionfinish(session, exitstatus):
         records.update(entry)
     if not records or len(records) != len(list(directory.iterdir())):
         raise RuntimeError("missing shard dependency record")
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
-    dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=REPO, text=True))
+    commit, dirty = session.config._spendguard_dependency_source_state
     _chunked_atomic_json(os.path.abspath(output), chunked_dependency_map_envelope(records, commit, dirty))
     survivors = chunked_recording_survivors({name: str(path) for name, path in
                                             ((path.name, path) for path in directory.iterdir())})

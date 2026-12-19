@@ -15,6 +15,7 @@ import subprocess
 import math
 import pathlib
 import shutil
+import signal
 from datetime import datetime, timezone
 
 import conftest
@@ -36,6 +37,7 @@ from _runner_budget_calibration import (
 # Reference-machine seconds; runner compute calibration scales this tight budget.
 FILE_BUDGET_S = 120
 RUNNER_SUBPROCESS_TIMEOUT_S = 600
+RUNNER_TIMEOUT_PIPE_COLLECTION_S = 5
 RUNNER_ORDINARY_FILE_MULTIPLIER = 1.0
 # Perf tier: unchanged full-ledger containment proof (120k+ rows). Coverage
 # -n auto measured 176.465s versus 92.029s focused (1.918x contention).
@@ -154,12 +156,20 @@ def test_script(script, runner_budget_scale):
                                    pass_fds=slot_fds)
             else:
                 process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                           env=env, cwd=REPO, pass_fds=slot_fds)
+                                           env=env, cwd=REPO, pass_fds=slot_fds, start_new_session=True)
                 try:
                     stdout, stderr = process.communicate(timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale)
                 except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.communicate()
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        process.communicate(timeout=RUNNER_TIMEOUT_PIPE_COLLECTION_S)
+                    except subprocess.TimeoutExpired:
+                        process.stdout.close()
+                        process.stderr.close()
+                        process.poll()
                     raise
                 r = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
             took = time.monotonic() - t0
