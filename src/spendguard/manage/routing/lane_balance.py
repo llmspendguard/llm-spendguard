@@ -15,7 +15,7 @@ rather than being a parallel computation that could disagree.
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 from ... import config, bulk_resilience
-from .lane_fan_coordination import (fan_hedging_enabled, fan_lane_capacities,
+from .lane_fan_coordination import (_fan_runtime_dependencies, fan_hedging_enabled, fan_lane_capacities,
                                     run_hedged_lane_attempt, settle_expired_fan_futures)
 
 
@@ -543,8 +543,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                   on_miss=None, batch_submit=None, batch_model=None, batch_cap=None,
                   hedge_ms=None, strategy=None, metered_only=False, sla_class=None, record_route=True,
                   budget_usd=None, auth_over_quota=False, executor=None, lanes_or_default=False,
-                  pinned_model=None, settled_result_callback=None, template_id=None, template_version=None,
-                  clock=None, futures=None):
+                  pinned_model=None, settled_result_callback=None, template_id=None, template_version=None):
     """Fan a LIST of similar tasks across ALL viable idle lanes CONCURRENTLY — the right shape for a BULK job (e.g.
     symgrep's ~6k one-sentence symbol descriptions) that the per-call bandit would trickle one at a time. Each task
     runs on a lane (round-robin across the lanes the bandit rates GOOD for this intent), each admission BOUNDED by
@@ -561,7 +560,6 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     capability atomic pair (lane first, same-provider metered fallback). Applies to the pinned/vision runner only.
 
     `executor=` is a thread-safe per-call override of the ambient executor selection; None leaves current behavior unchanged.
-    `clock` and `futures` allow coordinated deadline testing; None uses the standard real-time implementations.
 
     `record_route=True` (default): with advisor.route_through_queue ON, each per-task _execution_accessors.resolve_call records its OWN
     durable queue row (observability + crash-recovery) as usual. `record_route=False` SUPPRESSES that per-task record
@@ -669,10 +667,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     import os as _os
     import json as _json
     import threading as _th
-    import time as _time
-    import concurrent.futures as _cf
-    _time = clock if clock is not None else _time
-    _cf = futures if futures is not None else _cf
+    _time, _cf = _fan_runtime_dependencies()
     from ... import dispatch
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
 
