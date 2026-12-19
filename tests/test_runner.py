@@ -7,6 +7,7 @@ and guarantees none touch the real ~/.spendguard. `pytest` from the repo root ru
 import os
 import sys
 import glob
+import hashlib
 import json
 import time
 import atexit
@@ -77,6 +78,7 @@ SCRIPTS = sorted(
     if os.path.basename(f) != "test_runner.py"
 )
 
+RUNNER_DEPENDENCY_MAP_ENV = "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP"
 RUNNER_SELECTION_ENV = "SPENDGUARD_TEST_SELECTION_FILE"
 if os.environ.get(RUNNER_SELECTION_ENV):
     selection = json.loads(pathlib.Path(os.environ[RUNNER_SELECTION_ENV]).read_text())
@@ -159,8 +161,18 @@ def test_script(script, runner_budget_scale):
         scratch_tmpdir = tempfile.mkdtemp(prefix=RUNNER_SCRATCH_TMPDIR_PREFIX, dir=GATE_SHORT_TMPDIR_BASE)
         validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir)
         env = _child_env(scratch_home, scratch_tmpdir, runner_budget_scale)
+        # Only the pytest controller owns the shard output; nested pytest sessions
+        # inside a test script must not attempt to initialize the same directory.
+        env.pop(RUNNER_DEPENDENCY_MAP_ENV, None)
         audit_path = pathlib.Path(scratch_tmpdir) / RUNNER_COMPRESSED_READ_AUDIT_NAME
-        if COVERAGE:
+        map_output = os.environ.get(RUNNER_DEPENDENCY_MAP_ENV) if script in SCRIPTS else None
+        record_dir = None
+        if map_output:
+            from scripts.test.test_dependency_recording import dependency_recording_environment
+            test_key = os.path.relpath(script, REPO)
+            record_dir = pathlib.Path(map_output + ".records") / hashlib.sha256(os.fsencode(test_key)).hexdigest()
+            env = dependency_recording_environment(env, record_dir)
+        if COVERAGE and not map_output:
             env["COVERAGE_PROCESS_START"] = RCFILE
             # with the .pth hook → plain python (coverage starts at startup, traces sitecustomize imports);
             # without it → `coverage run` (attaches after startup, misses those import-time lines).
@@ -171,10 +183,23 @@ def test_script(script, runner_budget_scale):
         with host_test_subprocess_slot(script) as (slot_fds, slot_name):
             set_host_test_slot_environment(env, slot_fds, slot_name)
             t0 = time.monotonic()
-            r = subprocess.run(cmd, capture_output=True, text=True, env=env,
-                               timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale, cwd=REPO,
-                               pass_fds=slot_fds)
+            process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                       env=env, cwd=REPO, pass_fds=slot_fds)
+            try:
+                stdout, stderr = process.communicate(timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+            r = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
             took = time.monotonic() - t0
+            if record_dir is not None:
+                from scripts.test.test_dependency_recording import merge_dependency_process_records
+                record = merge_dependency_process_records(record_dir, process.pid)
+                (record_dir / "result.json").write_text(json.dumps({test_key: record}, sort_keys=True))
+                if COVERAGE:
+                    for data_file in record_dir.glob(".coverage.*"):
+                        shutil.copyfile(data_file, pathlib.Path(REPO) / data_file.name)
             write_runner_duration_record(script, took)
         compressed_read_violations = audit_path.read_text() if audit_path.exists() else ""
     finally:

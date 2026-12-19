@@ -47,6 +47,13 @@ The former always-full test included `scripts/catalog/build_catalog_db.py` in
 its global-path tuple. That assertion encoded the old broad `scripts/catalog/*`
 rule; the test now verifies selection through recorded dependencies instead.
 
+On push and schedule, CI records dependency evidence during the existing test
+shards, then checks every expected shard before publishing the same exact-commit
+map. A missing shard or conflicting evidence refuses publication. The aggregate
+job is required by tests-passed on those events. This implements the owner
+directions of 2026-12-15 13:02 (ship working behavior and simplify) and 15:06
+(keep testing within its time bounds).
+
 Aggregation reads each process START and EXIT record and unions evidence by
 test. It reads and parses each distinct source only once per aggregation;
 the source-scope cache is discarded when aggregation finishes. Missing exit

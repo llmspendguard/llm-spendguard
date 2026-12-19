@@ -685,6 +685,24 @@ def chunked_recording_survivors(test_directories):
     return survivors
 
 
+def chunked_dependency_map_envelope(records, commit, dirty):
+    """Build the shared serial and shard map format."""
+    dynamic_calls, scan_failures = dependency_dynamic_code_scope(os.path.join(REPO, "src"))
+    return {
+        "commit": commit, "dirty": dirty,
+        "scope": ("Python processes only; non-Python children are outside this map's claim. "
+                  "Launches through non-Python intermediaries, other interpreter images, "
+                  "or a child-specific PATH may escape launch accounting. "
+                  "Process creation by native code that bypasses the interpreter's own launch functions "
+                  "(ctypes, extension modules) is not observable and is outside launch accounting. Dynamic exec/eval "
+                  "strings and generated code are outside the line-execution claim; aliases "
+                  "and indirect calls are not counted by the static scan."),
+        "dynamic_code_direct_call_sites": dynamic_calls,
+        "dynamic_code_scan_failures": scan_failures,
+        "tests": records,
+    }
+
+
 def chunked_dependency_recording_scope(run_suite):
     """Collect one map after the run, without changing ordinary child startup."""
     from functools import wraps
@@ -715,20 +733,7 @@ def chunked_dependency_recording_scope(run_suite):
                                    path, DEPENDENCY_RUN_STATE["roots"].get(key),
                                    source_scope_cache=source_scope_cache)
                                for key, path in sorted(DEPENDENCY_RUN_STATE["tests"].items())}
-                    dynamic_calls, scan_failures = dependency_dynamic_code_scope(os.path.join(REPO, "src"))
-                    _chunked_atomic_json(os.path.abspath(output), {
-                        "commit": commit, "dirty": dirty,
-                        "scope": ("Python processes only; non-Python children are outside this map's claim. "
-                                  "Launches through non-Python intermediaries, other interpreter images, "
-                                  "or a child-specific PATH may escape launch accounting. "
-                                  "Process creation by native code that bypasses the interpreter's own launch functions "
-                                  "(ctypes, extension modules) is not observable and is outside launch accounting. Dynamic exec/eval "
-                                  "strings and generated code are outside the line-execution claim; aliases "
-                                  "and indirect calls are not counted by the static scan."),
-                        "dynamic_code_direct_call_sites": dynamic_calls,
-                        "dynamic_code_scan_failures": scan_failures,
-                        "tests": records,
-                    })
+                    _chunked_atomic_json(os.path.abspath(output), chunked_dependency_map_envelope(records, commit, dirty))
                 finally:
                     DEPENDENCY_RUN_STATE = previous
         finally:

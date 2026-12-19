@@ -125,11 +125,21 @@ jobs:
         with:
           name: selection-plan
           path: ${{ runner.temp }}/selection-plan
+      - name: Enable dependency recording for complete runs
+        if: github.event_name == 'push' || github.event_name == 'schedule'
+        run: echo "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP=$RUNNER_TEMP/dependency-map.json" >> "$GITHUB_ENV"
       - name: Test suite + coverage (offline — ENFORCED by the runner's dead proxy + stripped keys)
         run: |
           # -n auto: every test file is an isolated subprocess with its own temp home, so they are
           # embarrassingly parallel (one live-billing hog once made the serial suite read as 24 min).
           SPENDGUARD_TEST_SELECTION_FILE="$RUNNER_TEMP/selection-plan/selection.json" SPENDGUARD_GATE_TIMINGS="$RUNNER_TEMP/selection-plan/timings.json" SPENDGUARD_COVERAGE=1 pytest -n auto --junitxml="${CI_GATE_REPORT_PREFIX}-${{ matrix.shard-index }}.xml"
+      - name: Upload shard dependency map
+        if: github.event_name == 'push' || github.event_name == 'schedule'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dependency-map-${{ matrix.shard-index }}
+          path: ${{ runner.temp }}/dependency-map.json
+          if-no-files-found: error
       - name: Snapshot every coverage input before transport
         run: python tests/_gate_shard_plan.py snapshot-coverage --directory "$GITHUB_WORKSPACE" --inventory-name "$CI_GATE_COVERAGE_INVENTORY"
       - name: Upload complete shard coverage and case report
@@ -205,40 +215,46 @@ jobs:
           fi
   tests-passed:
     if: always()
-    needs: [test, coverage]
+    needs: [test, coverage, dependency-map]
     runs-on: ubuntu-latest
     steps:
-      - name: Require test and coverage success
+      - name: Require test, coverage, and scheduled dependency map success
         env:
           TEST_RESULT: ${{ needs.test.result }}
           COVERAGE_RESULT: ${{ needs.coverage.result }}
-        run: test "$TEST_RESULT" = success && test "$COVERAGE_RESULT" = success
+          DEPENDENCY_MAP_RESULT: ${{ needs.dependency-map.result }}
+          CI_EVENT: ${{ github.event_name }}
+        run: |
+          test "$TEST_RESULT" = success
+          test "$COVERAGE_RESULT" = success
+          if [ "$CI_EVENT" = push ] || [ "$CI_EVENT" = schedule ]; then
+            test "$DEPENDENCY_MAP_RESULT" = success
+          else
+            test "$DEPENDENCY_MAP_RESULT" = skipped
+          fi
   dependency-map:
     if: github.event_name == 'push' || github.event_name == 'schedule'
+    needs: [gate-plan, test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - name: Install test environment
+      - name: Download shard dependency maps
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: dependency-map-*
+          path: ${{ runner.temp }}/dependency-map-artifacts
+          merge-multiple: false
+      - name: Download the shared test plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: selection-plan
+          path: ${{ runner.temp }}/selection-plan
+      - name: Merge and verify the complete dependency map
         run: |
-          uv venv "$CI_TEST_VENV"
-          echo "${PWD}/${CI_TEST_VENV}/bin" >> "$GITHUB_PATH"
-          uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"
-          mapfile -t declared_build_requirements < <(python -c \
-            "import pathlib, tomllib; print(*tomllib.loads(pathlib.Path('pyproject.toml').read_text())['build-system']['requires'], sep='\n')")
-          uv pip install --python "$(python -c 'import sys; print(sys.base_prefix + "/bin/python")')" "${declared_build_requirements[@]}"
-      - name: Warm tokenizer cache
-        run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache
-      - name: Record the complete isolated suite
-        run: |
-          unset SPENDGUARD_TEST_SELECTION_FILE
-          export HTTP_PROXY="$CI_OFFLINE_PROXY" HTTPS_PROXY="$CI_OFFLINE_PROXY" ALL_PROXY="$CI_OFFLINE_PROXY"
-          export http_proxy="$CI_OFFLINE_PROXY" https_proxy="$CI_OFFLINE_PROXY" all_proxy="$CI_OFFLINE_PROXY"
-          export NO_PROXY= no_proxy= PIP_NO_INDEX=1
-          SPENDGUARD_TEST_DEPENDENCY_MAP="$RUNNER_TEMP/dependency-map.json" PYTHONPATH="$PWD/src" python scripts/test/chunked_suite.py
+          python -m scripts.test.dependency_shard_aggregation --timings "$RUNNER_TEMP/selection-plan/timings.json" --artifacts "$RUNNER_TEMP/dependency-map-artifacts" --prefix dependency-map --map-name dependency-map.json --output "$RUNNER_TEMP/dependency-map.json"
           python -m scripts.test.test_selection_plan --verify-map "$RUNNER_TEMP/dependency-map.json"
       - name: Publish exact-commit dependency map
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

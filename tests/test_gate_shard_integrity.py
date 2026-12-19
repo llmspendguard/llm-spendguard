@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import statistics
+import subprocess
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -56,6 +57,9 @@ SHARD_GUARD_EXECUTION_OVERRIDES = ("if", "continue-on-error", "defaults", "shell
 SHARD_GUARD_EXECUTION_FAULTS = {"if": "false", "continue-on-error": "true"}
 SHARD_GUARD_TEST_JOB_ENV = {"SPENDGUARD_GATE_SHARD_INDEX": SHARD_GUARD_SHARD_INDEX}
 SHARD_GUARD_COVERAGE_STEP_ENV = {"CI_GATE_FULL_SELECTION": "${{ needs.gate-plan.outputs.full }}"}
+SHARD_GUARD_MAP_EVENTS = "github.event_name == 'push' || github.event_name == 'schedule'"
+SHARD_GUARD_MAP_STEP_NAMES = ("Enable dependency recording for complete runs", "Upload shard dependency map")
+SHARD_GUARD_MAP_MERGE = 'python -m scripts.test.dependency_shard_aggregation --timings "$RUNNER_TEMP/selection-plan/timings.json" --artifacts "$RUNNER_TEMP/dependency-map-artifacts" --prefix dependency-map --map-name dependency-map.json --output "$RUNNER_TEMP/dependency-map.json"'
 SHARD_GUARD_NOOP_COMMAND = "true"
 SHARD_GUARD_REQUIRED_RUN_BLOCKS = {
     "test": (
@@ -140,7 +144,11 @@ def verify_gate_shard_workflow_contract(workflow):
         assert not set(SHARD_GUARD_EXECUTION_OVERRIDES).intersection(job)
         assert job.get("env", {}) == (SHARD_GUARD_TEST_JOB_ENV if job_name == "test" else {})
         for step in job["steps"]:
-            assert not set(SHARD_GUARD_EXECUTION_OVERRIDES).intersection(step)
+            conditional_map_step = job_name == "test" and step.get("name") in SHARD_GUARD_MAP_STEP_NAMES
+            overrides = set(SHARD_GUARD_EXECUTION_OVERRIDES).intersection(step)
+            assert overrides == ({"if"} if conditional_map_step else set())
+            if conditional_map_step:
+                assert step["if"] == SHARD_GUARD_MAP_EVENTS
             is_coverage_verification = job_name == "coverage" and SHARD_GUARD_VERIFY_COMMAND in step.get("run", "").splitlines()
             expected_env = SHARD_GUARD_COVERAGE_STEP_ENV if is_coverage_verification else {}
             assert step.get("env", {}) == expected_env, "step environment overrides the gate contract"
@@ -180,9 +188,49 @@ def verify_gate_shard_workflow_contract(workflow):
                for line in plan_steps[SHARD_GUARD_ZERO]["run"].splitlines())
     aggregate = jobs["tests-passed"]
     assert aggregate["if"] == "always()"
-    assert aggregate["needs"] == ["test", "coverage"]
-    assert aggregate["steps"][0]["env"] == {"TEST_RESULT": "${{ needs.test.result }}", "COVERAGE_RESULT": "${{ needs.coverage.result }}"}
-    assert aggregate["steps"][0]["run"] == 'test "$TEST_RESULT" = success && test "$COVERAGE_RESULT" = success'
+    assert aggregate["needs"] == ["test", "coverage", "dependency-map"]
+    assert aggregate["steps"][0]["env"] == {
+        "TEST_RESULT": "${{ needs.test.result }}", "COVERAGE_RESULT": "${{ needs.coverage.result }}",
+        "DEPENDENCY_MAP_RESULT": "${{ needs.dependency-map.result }}", "CI_EVENT": "${{ github.event_name }}",
+    }
+    assert aggregate["steps"][0]["run"] == ('test "$TEST_RESULT" = success\n'
+        'test "$COVERAGE_RESULT" = success\n'
+        'if [ "$CI_EVENT" = push ] || [ "$CI_EVENT" = schedule ]; then\n'
+        '  test "$DEPENDENCY_MAP_RESULT" = success\nelse\n'
+        '  test "$DEPENDENCY_MAP_RESULT" = skipped\nfi\n')
+    gate_command = aggregate["steps"][0]["run"]
+    for event, test_result, coverage_result, map_result, accepted in (
+        ("push", "success", "success", "success", True),
+        ("schedule", "success", "success", "success", True),
+        ("pull_request", "success", "success", "skipped", True),
+        ("workflow_dispatch", "success", "success", "skipped", True),
+        ("push", "failure", "success", "success", False),
+        ("push", "success", "failure", "success", False),
+        ("push", "success", "success", "failure", False),
+        ("schedule", "success", "success", "skipped", False),
+        ("pull_request", "success", "success", "failure", False),
+    ):
+        gate_environment = dict(os.environ, CI_EVENT=event, TEST_RESULT=test_result,
+                                COVERAGE_RESULT=coverage_result, DEPENDENCY_MAP_RESULT=map_result)
+        gate_result = subprocess.run(["bash", "-e", "-c", gate_command], env=gate_environment, check=False)
+        assert (gate_result.returncode == 0) == accepted
+    map_steps = {step.get("name"): step for step in jobs["test"]["steps"] if step.get("name") in SHARD_GUARD_MAP_STEP_NAMES}
+    assert set(map_steps) == set(SHARD_GUARD_MAP_STEP_NAMES)
+    assert map_steps[SHARD_GUARD_MAP_STEP_NAMES[0]]["run"] == 'echo "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP=$RUNNER_TEMP/dependency-map.json" >> "$GITHUB_ENV"'
+    assert map_steps[SHARD_GUARD_MAP_STEP_NAMES[1]]["with"] == {
+        "name": "dependency-map-${{ matrix.shard-index }}", "path": "${{ runner.temp }}/dependency-map.json", "if-no-files-found": "error"}
+    dependency_job = jobs["dependency-map"]
+    assert dependency_job["if"] == SHARD_GUARD_MAP_EVENTS
+    assert dependency_job["needs"] == ["gate-plan", "test"]
+    dependency_steps = {step.get("name"): step for step in dependency_job["steps"]}
+    assert dependency_steps["Download shard dependency maps"]["with"] == {
+        "pattern": "dependency-map-*", "path": "${{ runner.temp }}/dependency-map-artifacts", "merge-multiple": "false"}
+    assert dependency_steps["Download the shared test plan"]["with"] == {
+        "name": "selection-plan", "path": "${{ runner.temp }}/selection-plan"}
+    assert dependency_steps["Merge and verify the complete dependency map"]["run"].splitlines() == [
+        SHARD_GUARD_MAP_MERGE, 'python -m scripts.test.test_selection_plan --verify-map "$RUNNER_TEMP/dependency-map.json"']
+    assert dependency_steps["Publish exact-commit dependency map"]["with"] == {
+        "name": "test-dependencies-${{ github.sha }}", "path": "${{ runner.temp }}/dependency-map.json", "if-no-files-found": "error"}
     # The exact command protocol must appear in executable run fields in order.
     commands = [line.strip() for step in jobs["coverage"]["steps"]
                 for line in step.get("run", "").splitlines()]
