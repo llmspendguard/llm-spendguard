@@ -193,20 +193,14 @@ def test_writer_startup_outlasts_operation_budget():
                 close_ledger_writers()
 
 
-def test_ordinary_writer_keeps_operation_budget():
+def test_running_ordinary_writer_reports_its_result():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "ordinary.sqlite"
         with patch.object(config, "LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S", WRITER_TEST_OPERATION_BUDGET_S), \
              patch.object(config, "LEDGER_STARTUP_BUDGET_S", WRITER_TEST_STARTUP_BUDGET_S, create=True):
             try:
                 run_ledger_write(lambda: None, path)
-                try:
-                    run_ledger_write(lambda: time.sleep(WRITER_TEST_DELAY_S), path)
-                except Exception as error:
-                    from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
-                    assert type(error) is LedgerQueryDeadline
-                else:
-                    raise AssertionError("ordinary write exceeded its budget without refusal")
+                assert run_ledger_write(lambda: time.sleep(WRITER_TEST_DELAY_S), path) is None
             finally:
                 close_ledger_writers()
 
@@ -234,5 +228,5 @@ if __name__ == "__main__":
     test_schema_preserves_shorter_request_deadline()
     test_writer_startup_preserves_shorter_request_deadline()
     test_writer_startup_outlasts_operation_budget()
-    test_ordinary_writer_keeps_operation_budget()
+    test_running_ordinary_writer_reports_its_result()
     test_writer_startup_and_schema_private_hooks()

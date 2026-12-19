@@ -285,8 +285,11 @@ is introduced.
 
 Writer connection startup and the separately submitted schema initialization each use
 the configured ledger startup budget; other writes retain their own write budget.
-Startup expiry is reported as `LedgerStartupDeadline`. This preserves the existing
-write cancellation behavior (Owner 2026-12-15 13:02, 15:06).
+Startup expiry is reported as `LedgerStartupDeadline`. A queued write can be cancelled
+at its deadline and its callback will never run. Once its callback starts, the caller
+waits for its true result for the configured in-flight outcome budget; if that budget
+expires, `LedgerWriteOutcomeUnknown` reports that the write may have committed. This
+follows Owner 2026-12-15 13:02 and 15:06 on working behaviour and bounded time.
 
 The background daily-rollup audit submits its cursor initialization, progress,
 and completion as bounded jobs to the ledger's single writer. Its day comparisons

@@ -85,6 +85,14 @@ class LedgerQueryDeadline(LedgerReadTimeout):
     """A request-path spend aggregate could not finish within its caller deadline."""
 
 
+class LedgerWriteOutcomeUnknown(LedgerReadTimeout):
+    """The in-flight write may have committed, but its outcome is unknown."""
+
+    def __init__(self, budget):
+        self.budget = budget
+        LedgerReadError.__init__(self, f"Ledger write outcome unknown after {budget} seconds; the write may have committed")
+
+
 class LedgerStartupDeadline(LedgerQueryDeadline):
     """The ledger writer or its schema exceeded the startup budget."""
 

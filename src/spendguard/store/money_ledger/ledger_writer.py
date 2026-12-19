@@ -428,7 +428,7 @@ class _LedgerWriteOwner:
                         continue
                 callback, context, result = job
                 callback_error = None
-                def execute_deadline_write_job(callback=callback, background_admitted=background_admitted):
+                def execute_deadline_write_job(callback=callback, background_admitted=background_admitted, result=result):
                     previous_timeout = None
                     _ledger_writer_local.background = background_admitted
                     try:
@@ -446,8 +446,9 @@ class _LedgerWriteOwner:
                                 self.connection.execute("PRAGMA busy_timeout=0")
                             if not self.defer_commit:
                                 self.connection._ledger_writer_transaction_aborted = False
+                            if not background_admitted and not result.set_running_or_notify_cancel():
+                                return None
                             value = callback()
-                            require_ledger_writer_request_live()
                             if getattr(self.connection, "_ledger_writer_transaction_aborted", False):
                                 abort_current_ledger_writer_transaction()
                             elif not self.defer_commit and self.connection.in_transaction:
@@ -744,14 +745,26 @@ def _dispatch_admitted_ledger_write(owner, callback, remaining_writer_deadline):
                        timeout=remaining_writer_deadline())
     except queue.Full as exc:
         raise LedgerQueryDeadline(request_scope.deadline_s) from exc
+
+    def resolve_expired_ledger_write(deadline_error):
+        if result.cancel():
+            raise deadline_error
+        try:
+            return result.result(timeout=config.LEDGER_WRITE_IN_FLIGHT_OUTCOME_BUDGET_S)
+        except FutureTimeoutError as outcome_error:
+            if result.done():
+                raise
+            from spendguard.store.spend_search.ledger_read_contracts import LedgerWriteOutcomeUnknown
+            raise LedgerWriteOutcomeUnknown(config.LEDGER_WRITE_IN_FLIGHT_OUTCOME_BUDGET_S) from outcome_error
+
     while True:
         try:
             remaining = remaining_writer_deadline()
-            value = result.result(timeout=remaining)
-            remaining_writer_deadline()
-            return value
+        except BaseException as deadline_error:
+            return resolve_expired_ledger_write(deadline_error)
+        try:
+            return result.result(timeout=remaining)
         except FutureTimeoutError:
-            remaining_writer_deadline()
             if result.done():
                 raise
             if not owner.thread.is_alive():
