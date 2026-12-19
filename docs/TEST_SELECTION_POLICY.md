@@ -57,6 +57,10 @@ map before merge. This implements the owner
 directions of 2026-12-15 13:02 (ship working behavior and simplify) and 15:06
 (keep testing within its time bounds).
 
+The pytest runner uses its ordinary subprocess boundary when recording is off;
+only a recorded shard needs direct process management to capture the child PID.
+This preserves the isolation and budget tests' simulated child executions.
+
 Aggregation reads each process START and EXIT record and unions evidence by
 test. It reads and parses each distinct source only once per aggregation;
 the source-scope cache is discarded when aggregation finishes. Missing exit

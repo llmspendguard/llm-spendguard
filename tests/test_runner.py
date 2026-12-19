@@ -183,15 +183,20 @@ def test_script(script, runner_budget_scale):
         with host_test_subprocess_slot(script) as (slot_fds, slot_name):
             set_host_test_slot_environment(env, slot_fds, slot_name)
             t0 = time.monotonic()
-            process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                       env=env, cwd=REPO, pass_fds=slot_fds)
-            try:
-                stdout, stderr = process.communicate(timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
-                raise
-            r = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
+            if record_dir is None:
+                r = subprocess.run(cmd, capture_output=True, text=True, env=env,
+                                   timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale, cwd=REPO,
+                                   pass_fds=slot_fds)
+            else:
+                process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                           env=env, cwd=REPO, pass_fds=slot_fds)
+                try:
+                    stdout, stderr = process.communicate(timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+                    raise
+                r = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
             took = time.monotonic() - t0
             if record_dir is not None:
                 from scripts.test.test_dependency_recording import merge_dependency_process_records
