@@ -18,7 +18,7 @@ QUEUE_FUNCTIONS = frozenset(('_queue_op', '_ensure_queue_schema', 'queue_depth',
 JUSTIFIED_HANDLERS = {
     ('stop_receipt_renderer.py', 'render_stop_receipt_cached', '(ValueError, OSError)', 1):
         'Invalid or unreadable hook input uses an empty payload and session identifier.',
-    ('receipt_tally.py', '_receipt_est_records', 'FileNotFoundError', 1):
+    ('receipt_tally.py', '_read_receipt_est_records', 'FileNotFoundError', 1):
         'A cache that has never been built is absent; ledger records remain available.',
     ('receipt_tally.py', '_est_tally', 'FileNotFoundError', 1):
         'Only the legacy aggregate cache itself being absent means no prior stamp; other failures propagate.',

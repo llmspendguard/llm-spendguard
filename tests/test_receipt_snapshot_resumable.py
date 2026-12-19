@@ -129,6 +129,7 @@ def test_receipt_discards_generation_when_midnight_arrives_at_publication():
         stack.enter_context(patch.object(spend_search, "resolve__ledger_read_connection", return_value=nullcontext(None)))
         stack.enter_context(patch.object(money_ledger, "read_closed_day_change_counter", return_value=RESUME_COUNTER))
         stack.enter_context(patch.object(materializer, "_est_cells", return_value=[]))
+        stack.enter_context(patch.object(materializer, "_est_by_source", return_value={}))
         stack.enter_context(patch.object(materializer, "tally", return_value={}))
         stack.enter_context(patch.object(receipt_render, "_saved_lines", return_value=[]))
         stack.enter_context(patch.object(materializer, "_asof_label", return_value=""))
@@ -170,6 +171,7 @@ def test_receipt_resume_publishes_same_cells_as_uninterrupted():
         stack.enter_context(patch.object(materializer, "_asof_label", return_value=""))
         stack.enter_context(patch.object(receipt_render, "render_line", return_value=""))
         cell = stack.enter_context(patch.object(materializer, "_est_cells", return_value=[]))
+        stack.enter_context(patch.object(materializer, "_est_by_source", return_value={}))
         update_json = materializer.config.update_json
         writer_started = threading.Event()
         writer_finished = threading.Event()

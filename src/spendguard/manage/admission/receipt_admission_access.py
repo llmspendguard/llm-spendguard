@@ -26,6 +26,16 @@ def receipt_snapshot_est_records(month_start, month_end):
     return budget._receipt_snapshot_rollup(month_start, month_end)
 
 
+def receipt_project_estimate_records(month_start, month_end, project=None):
+    """Read estimate cells using the maintained project projection."""
+    from . import budget
+    with budget.budget_projection_reader() as ledger:
+        rows = ledger.receipt_project_estimate_rows(month_start, month_end, project)
+        sources = (ledger.receipt_project_estimate_sources(month_start, month_end)
+                   if project is not None else {row[0] for row in rows})
+        return rows, sources
+
+
 def receipt_snapshot_intent_days():
     from . import budget
     return budget._ledger().receipt_activity_groups()[1]

@@ -54,7 +54,11 @@ def test_gate_and_empty_receipt_omit_provenance():
         assert "api_provenance" not in data
         assert data.keys() == reference.keys(), (data, reference)
         assert receipt.render_tally(data) == main_render.render_tally(reference)
+        if project is None:
+            from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+            complete_receipt_fixture_rollup()
     budget.record_charge(PROOF_PROVIDER, "proof-model", "batch", PROOF_PROVIDER_AMOUNT, project=PROOF_PROJECT)
+    complete_receipt_fixture_rollup()
     data = receipt.tally(project=PROOF_PROJECT)
     assert "api_provenance" not in data
     reference = main_tally.tally(project=PROOF_PROJECT)

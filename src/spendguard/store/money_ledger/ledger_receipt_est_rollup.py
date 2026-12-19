@@ -8,7 +8,8 @@ import sqlite3
 
 from spendguard.store.reference_data import NANO_USD_PER_USD
 from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
-from .ledger_push_rollup import daily_projection_is_ready, initialize_daily_projection_state, maintain_daily_projection
+from .ledger_push_rollup import (RECEIPT_EST_FILTER, ReceiptRollupNotReady, daily_projection_is_ready,
+                                 initialize_daily_projection_state, maintain_daily_projection)
 
 RECEIPT_EST_ROLLUP_TABLE = "spend_daily_receipt_est_rollup"
 RECEIPT_ACTIVITY_ROLLUP_TABLE = "spend_daily_receipt_activity_rollup"
@@ -16,15 +17,10 @@ RECEIPT_EST_DIRTY_TABLE = "spend_daily_receipt_est_dirty"
 RECEIPT_EST_STATE_TABLE = "spend_daily_receipt_est_state"
 RECEIPT_EST_DIMENSIONS = ("source", "day", "org", "team", "project_primary", "cost_basis")
 RECEIPT_EST_MONEY = ("batch_usd", "realtime_usd", "est_chat_usd", "remote_compute_usd", "subscription_usd", "external_usd")
-RECEIPT_EST_FILTER = "est_chat_usd IS NOT NULL AND billed = 0 AND COALESCE(is_meta,0)=0 AND COALESCE(status,'') NOT IN ('void','reversed')"
 RECEIPT_BASIS_FILTER = "is_meta=0 AND reconciled=0 AND COALESCE(status,'') NOT IN ('void','reversed') AND COALESCE(cost_basis,'') != 'unpriced'"
 
 
 _receipt_rollups_required = ContextVar("receipt_rollups_required", default=False)
-
-
-class ReceiptRollupNotReady(RuntimeError):
-    """Closed-day projections became incomplete during receipt materialization."""
 
 
 def receipt_rollups_are_required():
@@ -117,9 +113,12 @@ def maintain_receipt_est_rollup(context, boundary, deadline, day_limit, progress
                                      RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE, progress)
 
 
-def read_receipt_est_rollup(ledger, month_start, month_end, boundary, request_maintenance, *, basis=False):
+def read_receipt_est_rollup(ledger, month_start, month_end, boundary, request_maintenance, *, basis=False, selected_project=None):
     """Read receipt groups on a pinned snapshot, bounding unready closed days individually."""
     connection = ledger._conn
+    if selected_project is not None and not basis:
+        from .ledger_project_est_rollup import read_project_est_rollup
+        return read_project_est_rollup(connection, month_start, month_end, boundary, selected_project.strip().lower())
     ready = daily_projection_is_ready(connection, RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE, boundary)
     if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (RECEIPT_EST_ROLLUP_TABLE,)).fetchone() is None:
         ready = False

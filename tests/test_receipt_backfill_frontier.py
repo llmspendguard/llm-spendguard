@@ -192,7 +192,7 @@ def test_frontier_read_failure_does_not_starve_backfill():
 
 
 def test_rollup_audit_read_timeout_is_recorded():
-    from spendguard.store.money_ledger import ledger_receipt_est_rollup, ledger_project_spend_rollup
+    from spendguard.store.money_ledger import ledger_receipt_est_rollup, ledger_project_spend_rollup, ledger_project_est_rollup
     from spendguard.store.money_ledger import ledger_receipt_settlement_rollup, ledger_push_rollup
     from spendguard.store.spend_search import LedgerReadTimeout
     settings = SimpleNamespace(spend_daily_rollup_reporting_timezone=lambda: 'UTC')
@@ -205,6 +205,7 @@ def test_rollup_audit_read_timeout_is_recorded():
          patch.object(ledger_daily_rollup, 'capture_closed_day_frontier', side_effect=completed_frontier), \
          patch.object(ledger_receipt_est_rollup, 'maintain_receipt_est_rollup', return_value=True), \
          patch.object(ledger_project_spend_rollup, 'maintain_project_spend_rollup', return_value=True), \
+         patch.object(ledger_project_est_rollup, 'maintain_project_est_rollup', return_value=True), \
          patch.object(ledger_receipt_settlement_rollup, 'maintain_receipt_settlement_rollup', return_value=True), \
          patch.object(ledger_push_rollup, 'maintain_push_rollup', return_value=True), \
          patch.object(ledger_daily_rollup, 'rollup_fingerprint_audit', side_effect=LedgerReadTimeout(1)):

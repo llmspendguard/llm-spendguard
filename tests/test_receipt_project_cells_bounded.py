@@ -72,6 +72,24 @@ def test_estimate_cells_reuse_one_date_window():
     assert all(cell["today"] == 1.0 for cell in result)
 
 
+def test_snapshot_estimate_consumers_share_one_grouped_read():
+    today = receipt_tally._windows()[0]
+    projects = [f"snapshot-project-{index}" for index in range(PROJECT_COUNT)]
+    cells = {project: {"project": project, "by_day": {today: float(index + 1)}}
+             for index, project in enumerate(projects)}
+    records = {"fixture": {"asof": today, "by_day": {today: sum(range(1, PROJECT_COUNT + 1))}, "cells": cells}}
+    with patch.object(receipt_tally, "_read_receipt_est_records", return_value=records) as read:
+        with receipt_tally.receipt_estimate_read_scope():
+            grouped = receipt_tally.receipt_grouped_project_estimates(projects)
+            tally = receipt_tally._est_tally()
+            rendered_cells = receipt_tally._est_cells()
+            receipt_tally._est_by_source()
+        assert read.call_count == 1
+    assert tally["today"] == sum(range(1, PROJECT_COUNT + 1))
+    assert len(rendered_cells) == PROJECT_COUNT
+    assert [grouped[project]["today"] for project in projects] == list(range(1, PROJECT_COUNT + 1))
+
+
 def test_grouped_project_detail_matches_scoped_reads():
     import datetime
     from spendguard import budget
@@ -281,6 +299,7 @@ if __name__ == "__main__":
     test_grouped_estimates_match_scoped_estimates()
     test_grouped_estimates_reuse_one_date_window()
     test_estimate_cells_reuse_one_date_window()
+    test_snapshot_estimate_consumers_share_one_grouped_read()
     test_grouped_project_spend_measures_match_scoped_reads()
     test_grouped_tallies_match_scoped_tallies()
     test_grouped_tallies_preserve_incomplete_settlement_gap()

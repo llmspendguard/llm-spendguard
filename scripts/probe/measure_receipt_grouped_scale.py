@@ -146,6 +146,20 @@ def compare_receipt_project_tallies(grouped, legacy_tally):
     return mismatches
 
 
+def compare_receipt_rendered_text(snapshot, actual, reference):
+    """Compare each complete project receipt against the independent tally oracle."""
+    from unittest.mock import patch
+    from spendguard.analyze.spend_reporting import receipt_render
+    mismatches = []
+    for project in actual:
+        observed = receipt_render.render_materialised_receipt_tree(snapshot, project=project).encode()
+        with patch.object(receipt_render, 'receipt_render_project_tally', return_value=reference[project]):
+            expected = receipt_render.render_materialised_receipt_tree(snapshot, project=project).encode()
+        if observed != expected:
+            mismatches.append(project)
+    return mismatches
+
+
 def complete_receipt_scale_project_tallies(grouped, projects, grouped_tally):
     """Include fixture projects outside the receipt inventory in parity checks."""
     extra = projects - grouped.keys()
@@ -275,7 +289,11 @@ def measure_receipt_grouped_scale(deadline, expected_projects, shard_count=1, sh
     if any('error' in value for value in render_tallies.values()):
         raise RuntimeError('fixture produced refused or failed project cells')
     mismatches = compare_receipt_project_tallies(render_tallies, reference.__getitem__)
+    with require_ready_receipt_rollups():
+        text_mismatches = compare_receipt_rendered_text(result, render_tallies, reference)
+    mismatches = sorted(set(mismatches) | set(text_mismatches))
     report.update(parity_seconds=time.monotonic() - start_parity, mismatches=mismatches, status='complete',
+                  text_mismatches=text_mismatches,
                   render_project_seconds=render_samples, render_seconds=receipt_render_timing_percentiles(render_samples))
     if report_path:
         report_path.write_text(json.dumps(report, default=str) + '\n')

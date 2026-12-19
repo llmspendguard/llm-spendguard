@@ -1370,6 +1370,36 @@ class SpendLedger:
             parameters).fetchall()
         return [*closed, *live]
 
+    def receipt_project_estimate_rows(self, since, until, project=None):
+        """Read project estimate cells from covered days and the current UTC day."""
+        if self._conn is None:
+            import copy
+            from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection
+            with resolve__ledger_read_connection(path=self.db_path) as connection:
+                snapshot = copy.copy(self)
+                snapshot._conn = connection
+                connection.execute("BEGIN")
+                return snapshot.receipt_project_estimate_rows(since, until, project)
+        from .ledger_daily_rollup import reporting_rollup_open_day
+        from .ledger_project_est_rollup import read_project_est_rollup
+        boundary = reporting_rollup_open_day(self._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        return read_project_est_rollup(self._conn, since, until, boundary, project)
+
+    def receipt_project_estimate_sources(self, since, until):
+        """Read the authoritative estimate sources represented in a time window."""
+        if self._conn is None:
+            import copy
+            from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection
+            with resolve__ledger_read_connection(path=self.db_path) as connection:
+                snapshot = copy.copy(self)
+                snapshot._conn = connection
+                connection.execute("BEGIN")
+                return snapshot.receipt_project_estimate_sources(since, until)
+        from .ledger_daily_rollup import reporting_rollup_open_day
+        from .ledger_project_est_rollup import read_project_estimate_sources
+        boundary = reporting_rollup_open_day(self._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        return read_project_estimate_sources(self._conn, since, until, boundary)
+
     def receipt_all_project_detail_rows(self, since, *, project_bounds=None, selected_project=None):
         """Read every project in one closed-day and one live-day pass, retaining cost basis."""
         groups = {}

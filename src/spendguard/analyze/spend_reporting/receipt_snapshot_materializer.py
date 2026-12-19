@@ -1,6 +1,7 @@
 """Materialize receipt data for the background refresh owner."""
 
 import datetime as _dt
+from functools import cache
 import io
 import sqlite3
 import time
@@ -23,7 +24,7 @@ from .receipt_tally import (
     _asof_label, _basis_line, _est_by_source, _est_cells, _lane_activity,
     _plan_label, _quarantine_lines, _receipt_aggregate_cache_path,
     _routed_lane_value, _truncated_lines, _unpriced_lines, _windows, tally,
-    receipt_project_failure_payload,
+    receipt_estimate_read_scope, receipt_project_failure_payload,
 )
 
 
@@ -51,7 +52,8 @@ def refresh_receipt_render_snapshot(*, deadline_s=None, maintenance_interval_s=N
 def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s):
     flush = []
     try:
-        return _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s, flush)
+        with receipt_estimate_read_scope():
+            return _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s, flush)
     finally:
         if flush:
             flush[0]()
@@ -186,6 +188,12 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
         print_lane_failure_visibility(output=output)
         return output.getvalue().splitlines()
 
+    basis = capture("basis", lambda: receipt_snapshot_basis(_windows()[2]))
+    basis_reader = cache(lambda: _basis_line(basis) if isinstance(basis, dict) and "error" not in basis
+                         else _basis_line())
+    unpriced_reader, truncated_reader, quarantine_reader = map(cache, (_unpriced_lines, _truncated_lines,
+                                                                       _quarantine_lines))
+
     snapshot = {
         "as_of": _dt.datetime.now(_dt.timezone.utc).isoformat(),
         "org": capture("org", _conv_org),
@@ -193,7 +201,7 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
         "est_cells": cells,
         "intent_by_day": capture("intent_by_day", receipt_snapshot_intent_days),
         "intent_family_caps": capture("intent_family_caps", intent_family_budget_statuses),
-        "basis": capture("basis", lambda: receipt_snapshot_basis(_windows()[2])),
+        "basis": basis,
         "queue": {"depth": capture("queue.depth", lane_queue.queue_depth),
                   "blocked": capture("queue.blocked", lane_queue.queue_gate_blocked_summary),
                   "overload": capture("queue.overload", lane_queue.read_overload_skip)},
@@ -206,10 +214,10 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
             "lane_activity": capture("diagnostics.lane_activity", _lane_activity),
             "routed_lane_value": capture("diagnostics.routed_lane_value", _routed_lane_value),
             "est_by_source": capture("diagnostics.est_by_source", _est_by_source),
-            "basis_lines": capture("diagnostics.basis_line", _basis_line),
-            "unpriced": capture("diagnostics.unpriced_lines", _unpriced_lines),
-            "truncated": capture("diagnostics.truncated_lines", _truncated_lines),
-            "quarantine": capture("diagnostics.quarantine_lines", _quarantine_lines),
+            "basis_lines": capture("diagnostics.basis_line", basis_reader),
+            "unpriced": capture("diagnostics.unpriced_lines", unpriced_reader),
+            "truncated": capture("diagnostics.truncated_lines", truncated_reader),
+            "quarantine": capture("diagnostics.quarantine_lines", quarantine_reader),
         },
     }
     residency_context = snapshot["residency_context"]
@@ -220,7 +228,7 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
     tail_failures = []
     def collect_tail():
         result = _receipt_tail_components(
-            queue_display, tail_failures, (_basis_line, _unpriced_lines, _truncated_lines, _quarantine_lines))
+            queue_display, tail_failures, (basis_reader, unpriced_reader, truncated_reader, quarantine_reader))
         return {"result": result, "failures": [failure.reason for failure in tail_failures]}
     tail_cell = capture("diagnostics.tail", collect_tail)
     tail = tail_cell.get("result") if isinstance(tail_cell, dict) and "result" in tail_cell else tail_cell

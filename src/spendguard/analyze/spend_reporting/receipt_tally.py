@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import datetime as _dt
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 import pathlib
@@ -21,6 +23,17 @@ class ReceiptPlanAllocationRefused(ValueError):
 
 LEVELS = ("off", "footer", "flow", "verbose")
 _CACHE = "receipt_cache.json"          # under SPENDGUARD_HOME — est-value windows stamped by cc/chat/sync
+_RECEIPT_ESTIMATE_READ_SCOPE = ContextVar("receipt_estimate_read_scope", default=None)
+
+
+@contextmanager
+def receipt_estimate_read_scope():
+    """Share one grouped estimate read across a snapshot collection."""
+    token = _RECEIPT_ESTIMATE_READ_SCOPE.set({})
+    try:
+        yield
+    finally:
+        _RECEIPT_ESTIMATE_READ_SCOPE.reset(token)
 
 
 # ── verbosity ────────────────────────────────────────────────────────────────
@@ -138,14 +151,24 @@ def stamp_est_value(rows, source: str = CLAUDE_CODE_SOURCE, *, strict=False) -> 
         raise
 
 
-def _receipt_est_records():
+def _receipt_est_records(project=None):
+    cache = _RECEIPT_ESTIMATE_READ_SCOPE.get()
+    if cache is not None and project is None and "records" in cache:
+        return cache["records"]
+    records = _read_receipt_est_records(project)
+    if cache is not None and project is None:
+        cache["records"] = records
+    return records
+
+
+def _read_receipt_est_records(project=None):
     """Ledger values supersede cached miners for each source family; caches cover unmined lanes.
 
     Open the ledger read-only: receipt rendering must never create, migrate, or checkpoint it.
     Estimates are independent of every real-dollar column.
     """
     import sqlite3
-    from ...manage.admission import receipt_snapshot_est_records
+    from ...manage.admission import receipt_project_estimate_records
     from ...sources import receipt_source_family
     from .receipt_section_output import ReceiptSectionUnavailable
 
@@ -168,7 +191,10 @@ def _receipt_est_records():
     ledger_records = {}
     today, week, month = _windows()
     try:
-        rows = receipt_snapshot_est_records(min(week, month), _dt.date.max.isoformat())
+        rows, sources = receipt_project_estimate_records(min(week, month), _dt.date.max.isoformat(), project)
+        for source in sources:
+            family = receipt_source_family(source)
+            ledger_records.setdefault(family, {"asof": today, "by_day": {}, "cells": {}})
         for source, day, org, team, project, usd in rows:
             family = receipt_source_family(source)
             rec = ledger_records.setdefault(family, {"asof": today, "by_day": {}, "cells": {}})
@@ -263,12 +289,13 @@ def _est_tally(org=None, team=None, project=None, repo=None):
     return None
 
 
-def receipt_grouped_project_estimates(projects):
+def receipt_grouped_project_estimates(projects, *, selected_project=None):
     """Compute the scoped estimate for every requested project in one cell pass."""
     from .receipt_section_output import ReceiptSectionUnavailable
     from ...generate.spend_capture.plan_usage_basis import classify_receipt_basis_freshness
     try:
-        sources = _receipt_est_records()
+        sources = (_receipt_est_records(selected_project) if selected_project is not None
+                   else _receipt_est_records())
         if isinstance(sources, ReceiptSectionUnavailable):
             return {project: sources for project in projects}
         if not sources:
@@ -360,14 +387,14 @@ _SOURCE_REFRESH = {CLAUDE_CODE_SOURCE: "spendguard cc", CODEX_SOURCE: "spendguar
                    CLAUDE_CHAT_SOURCE: "spendguard chat"}
 
 
-def _basis_line():
+def _basis_line(basis=None):
     """What KIND of number the Actual-$ column is. A total that mixes a provider bill with a max_tokens
     ceiling is not wrong, but reading it as money already spent IS — and nothing on the receipt used to say
     which was which. Unlabelled legacy rows are shown as unlabelled, never quietly counted as billed."""
     from .receipt_section_output import ReceiptSectionUnavailable
     try:
         import spendguard.manage.admission.admission_accessors as budget
-        b = budget.resolve_by_basis(_windows()[2])
+        b = basis if basis is not None else budget.resolve_by_basis(_windows()[2])
     except Exception as error:
         return ReceiptSectionUnavailable(error)
     tot = sum(v["cost"] for v in b.values())
@@ -820,7 +847,7 @@ def receipt_project_failure_payload(error):
 
 
 def receipt_grouped_project_tallies(projects, *, estimates=None, measures=None, shared_batch=None,
-                                    selected_project=None):
+                                    selected_project=None, global_estimate=None):
     """Compute every project's tally using bounded grouped ledger reads."""
     from ...manage.admission import receipt_grouped_project_spend_measures
     from ...store.spend_search import LedgerQueryDeadline, LedgerReadTimeout
@@ -839,7 +866,8 @@ def receipt_grouped_project_tallies(projects, *, estimates=None, measures=None, 
             retry_error = None
         except Exception as error:
             retry_paths, retry_error = [], error
-        shared_batch.update({"windows": (today, week, month), "global_estimate": _est_tally(), "shared": shared,
+        shared_batch.update({"windows": (today, week, month), "global_estimate": (
+            _est_tally() if selected_project is None else global_estimate), "shared": shared,
                              "retry_paths": retry_paths, "retry_error": retry_error})
     today, week, month = shared_batch["windows"]
     try:
@@ -847,7 +875,8 @@ def receipt_grouped_project_tallies(projects, *, estimates=None, measures=None, 
             measures = receipt_grouped_project_spend_measures(
                 projects, {"today": today, "week": week, "month": month}, selected_project=selected_project)
         if estimates is None:
-            estimates = receipt_grouped_project_estimates(projects)
+            estimates = (receipt_grouped_project_estimates(projects, selected_project=selected_project)
+                         if selected_project is not None else receipt_grouped_project_estimates(projects))
     except ReceiptRollupNotReady as error:
         return {project: receipt_project_failure_payload(error) for project in projects}
     batch = {**shared_batch, "measures": measures, "estimates": estimates}

@@ -17,6 +17,7 @@ install_domain_context_surface(globals(), {
     "receipt_grouped_project_spend_measures": "spendguard.manage.admission.budget:receipt_grouped_project_spend_measures",
     "receipt_snapshot_projects": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_projects",
     "receipt_snapshot_est_records": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_est_records",
+    "receipt_project_estimate_records": "spendguard.manage.admission.receipt_admission_access:receipt_project_estimate_records",
     "receipt_snapshot_basis": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_basis",
     "receipt_snapshot_intent_days": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_intent_days",
     "receipt_flow_project": "spendguard.manage.admission.receipt_admission_access:receipt_flow_project",

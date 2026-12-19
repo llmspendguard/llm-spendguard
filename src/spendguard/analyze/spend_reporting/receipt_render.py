@@ -419,7 +419,9 @@ def receipt_render_project_tally(snapshot, project):
     from .receipt_tally import receipt_grouped_project_tallies, receipt_project_failure_payload
     try:
         with require_ready_receipt_rollups():
-            return receipt_grouped_project_tallies([project], selected_project=project)[project]
+            global_estimate = (snapshot.get("tally") or {}).get("est_value")
+            return receipt_grouped_project_tallies([project], selected_project=project,
+                                                  global_estimate=global_estimate)[project]
     except ReceiptRollupNotReady as error:
         return receipt_project_failure_payload(error)
 

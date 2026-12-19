@@ -465,6 +465,7 @@
         "receipt_flow_project",
         "receipt_flow_spent_total",
         "receipt_grouped_project_spend_measures",
+        "receipt_project_estimate_records",
         "receipt_snapshot_basis",
         "receipt_snapshot_closed_days_ready",
         "receipt_snapshot_est_records",

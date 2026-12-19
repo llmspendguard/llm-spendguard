@@ -101,6 +101,8 @@ def test_receipt_refresh_interrupts_active_ledger_query():
 
 
 def test_receipt_refresh_adequate_budget_publishes_complete_snapshot():
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+    complete_receipt_fixture_rollup()
     path = Path(receipt_tally._receipt_aggregate_cache_path())
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(RECEIPT_PREVIOUS_BYTES)

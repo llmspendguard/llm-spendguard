@@ -124,7 +124,8 @@ def converge_rollup_dirty_trigger_schema(connection):
     stale_names = tuple(row[0] for row in connection.execute(
         f"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN ({placeholders}) "
         "AND name NOT LIKE 'push_rollup_event_%' AND name NOT LIKE 'receipt_est_rollup_event_%' "
-        "AND name NOT LIKE 'project_spend_rollup_event_%' AND name NOT LIKE 'receipt_settlement_event_%'",
+        "AND name NOT LIKE 'project_spend_rollup_event_%' AND name NOT LIKE 'project_est_rollup_event_%' "
+        "AND name NOT LIKE 'receipt_settlement_event_%'",
         managed_tables))
     for trigger in stale_names:
         connection.execute(f'DROP TRIGGER IF EXISTS "{trigger.replace(chr(34), chr(34) * 2)}"')
@@ -761,6 +762,8 @@ def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, de
                                            RECEIPT_EST_DIRTY_TABLE)
     from .ledger_project_spend_rollup import (maintain_project_spend_rollup, PROJECT_SPEND_STATE_TABLE,
                                                PROJECT_SPEND_DIRTY_TABLE)
+    from .ledger_project_est_rollup import (maintain_project_est_rollup, PROJECT_EST_STATE_TABLE,
+                                             PROJECT_EST_DIRTY_TABLE)
     from .ledger_receipt_settlement_rollup import (maintain_receipt_settlement_rollup, RECEIPT_SETTLEMENT_STATE_TABLE,
                                                     RECEIPT_SETTLEMENT_DIRTY_TABLE)
     from spendguard.store.spend_search import resolve__ledger_read_connection
@@ -778,6 +781,7 @@ def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, de
     projections = (
         ("receipt_est", RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE, "spend_events", "day"),
         ("project_spend", PROJECT_SPEND_STATE_TABLE, PROJECT_SPEND_DIRTY_TABLE, "spend_events", "day"),
+        ("project_est", PROJECT_EST_STATE_TABLE, PROJECT_EST_DIRTY_TABLE, "spend_events", "day"),
         ("settlement", RECEIPT_SETTLEMENT_STATE_TABLE, RECEIPT_SETTLEMENT_DIRTY_TABLE, "calls", "ts"),
     )
     if time.monotonic() < deadline_at:
@@ -811,7 +815,10 @@ def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, de
         project_complete = False
         if receipt_complete and time.monotonic() < deadline_at:
             project_complete = maintain_project_spend_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK, progress)
+        project_est_complete = False
         if project_complete and time.monotonic() < deadline_at:
+            project_est_complete = maintain_project_est_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK, progress)
+        if project_est_complete and time.monotonic() < deadline_at:
             settlement_complete = maintain_receipt_settlement_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK, progress)
         if settlement_complete and time.monotonic() < deadline_at:
             maintenance_operation = 'push_rollup_backfill'

@@ -125,6 +125,21 @@ def test_receipt_scale_measures_full_project_renderer():
     assert len(samples) == 2 and render.call_count == 2 and project_reader.call_count == 2
 
 
+def test_receipt_scale_compares_complete_rendered_text():
+    from spendguard.analyze.spend_reporting import receipt_render
+    script = Path(__file__).resolve().parents[1] / 'scripts/probe/measure_receipt_grouped_scale.py'
+    spec = importlib.util.spec_from_file_location('receipt_scale_probe', script)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    actual = {'a': {'value': 'same'}, 'b': {'value': 'different'}}
+    expected = {'a': {'value': 'same'}, 'b': {'value': 'oracle'}}
+    def tree(snapshot, project):
+        return receipt_render.receipt_render_project_tally(snapshot, project)['value']
+    with patch.object(receipt_render, 'receipt_render_project_tally', side_effect=lambda _, p: actual[p]), \
+         patch.object(receipt_render, 'render_materialised_receipt_tree', side_effect=tree):
+        assert probe.compare_receipt_rendered_text({}, actual, expected) == ['b']
+
+
 def test_scale_backfill_stops_after_receipt_projections_complete():
     script = Path(__file__).resolve().parents[1] / 'scripts/probe/measure_project_ledger_rollups.py'
     spec = importlib.util.spec_from_file_location('project_rollup_probe', script)
@@ -203,6 +218,7 @@ if __name__ == '__main__':
     test_receipt_scale_measures_each_render_cell_and_percentiles()
     test_receipt_scale_single_tick_rejects_deferred_publication()
     test_receipt_scale_measures_full_project_renderer()
+    test_receipt_scale_compares_complete_rendered_text()
     test_scale_backfill_stops_after_receipt_projections_complete()
     test_scale_parity_includes_projects_outside_receipt_inventory()
     test_scale_parity_compares_refusal_payloads_and_continues()

@@ -71,6 +71,8 @@ budget.spent_since = lambda day, project=None, conv=None, **kwargs: {TODAY: 4.20
 budget._record_spend_event("anthropic", "claude-test", "realtime", 0.01, occurred_at=TODAY + "T12:00:00+00:00",
                            in_tok=200, out_tok=10, cache_read_tok=400, cache_write_tok=300,
                            source="receipt-cache-test", dedup_key="receipt-cache-split")
+from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+complete_receipt_fixture_rollup()
 t = receipt.tally()
 # Each window's actual-$ is spent_since(that window start). Assert against the stub as the ORACLE rather than hardcoded
 # 4.20/212.40 — on a month/week boundary the window starts COINCIDE (e.g. the 1st: today-start == month-start), so

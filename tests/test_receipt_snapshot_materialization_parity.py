@@ -66,7 +66,7 @@ def test_queue_background_owner_refreshes_receipt_snapshot():
 def test_receipt_snapshot_rollup_matches_full_scan_and_bounds_reads():
     """The actual refresh preserves estimate and basis cells across closed days."""
     import datetime
-    from spendguard.store.money_ledger import ledger_receipt_est_rollup
+    from spendguard.store.money_ledger import ledger_project_est_rollup, ledger_receipt_est_rollup
     from spendguard.analyze.spend_reporting import refresh_receipt_render_snapshot, receipt_snapshot_materializer
 
     closed_days = 25
@@ -96,6 +96,16 @@ def test_receipt_snapshot_rollup_matches_full_scan_and_bounds_reads():
                       for key, value in raw_basis.items()}
     reads = []
     original = ledger_receipt_est_rollup.read_receipt_est_rollup
+    original_project = ledger_project_est_rollup.read_project_est_rollup
+
+    def trace_project_est_rollup(connection, *args, **kwargs):
+        statements = []
+        connection.set_trace_callback(statements.append)
+        try:
+            return original_project(connection, *args, **kwargs)
+        finally:
+            connection.set_trace_callback(None)
+            reads.append((False, statements))
 
     def trace_receipt_rollup(instance, since, until, boundary, request_maintenance, *, basis=False):
         statements = []
@@ -108,6 +118,7 @@ def test_receipt_snapshot_rollup_matches_full_scan_and_bounds_reads():
 
     with patch.object(receipt_tally, "_windows", return_value=windows), \
          patch.object(receipt_snapshot_materializer, "_windows", return_value=windows), \
+         patch.object(ledger_project_est_rollup, "read_project_est_rollup", trace_project_est_rollup), \
          patch.object(ledger_receipt_est_rollup, "read_receipt_est_rollup", trace_receipt_rollup):
         for _ in range(FIXTURE_GENERATION_RETRIES):
             snapshot = refresh_receipt_render_snapshot()

@@ -78,6 +78,8 @@ for repo_est_billed in REPO_EST_LEDGER_BILLED_FLAGS:
 budget._ledger().record_event({"source": receipt.CLAUDE_CODE_SOURCE, "day": today,
     "dedup_key": uuid.uuid4().hex,
     "project_primary": REPO_EST_LEDGER_PROJECT, "est_chat_usd": REPO_EST_LEDGER_BILLED_AMOUNT})
+from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+complete_receipt_fixture_rollup()
 repo_est_ledger_view = receipt._est_tally(repo=REPO_EST_LEDGER_PROJECT)
 fails += ck("ledger est excludes billed rows and preserves its as-of date",
     repo_est_ledger_view and repo_est_ledger_view["today"] == REPO_EST_LEDGER_COVERED_AMOUNT
