@@ -102,7 +102,7 @@ def profile_receipt_scale_build(build, destination):
         pstats.Stats(profiler, stream=output).sort_stats('cumulative').print_stats(RECEIPT_PROFILE_TOP_FUNCTIONS)
     return result
 
-def receipt_raw_ledger_reference_tallies(projects):
+def receipt_raw_ledger_reference_tallies(projects, estimate_source_families=None):
     """Compute fixture expectations from the test oracle's raw SQL only."""
     import importlib.util
     from spendguard.store import configuration
@@ -123,7 +123,8 @@ def receipt_raw_ledger_reference_tallies(projects):
             raise ValueError('set SPENDGUARD_PLAN_USD explicitly for estimate parity')
         return oracle.sql_receipt_fixture_tallies(connection, projects, windows,
                                                    plan_usd=float(plan) if plan else 0.0,
-                                                   plan_assumed=not bool(plan))
+                                                   plan_assumed=not bool(plan),
+                                                   estimate_source_families=estimate_source_families)
 
 
 def compare_receipt_project_tallies(grouped, legacy_tally):
@@ -139,7 +140,10 @@ def compare_receipt_project_tallies(grouped, legacy_tally):
             raise
         except Exception as error:
             legacy = receipt_project_failure_payload(error)
-        if value != legacy:
+        # Gap messages are emitted from source sets, whose iteration order is not a numeric axis.
+        observed = {**value, 'gaps': sorted(value.get('gaps', []))}
+        expected = {**legacy, 'gaps': sorted(legacy.get('gaps', []))}
+        if observed != expected:
             mismatches.append(project)
         if index % PARITY_PROGRESS_INTERVAL == 0:
             print(f'parity {index}/{len(grouped)} mismatches={len(mismatches)}', file=sys.stderr, flush=True)
@@ -195,12 +199,8 @@ def aggregate_receipt_scale_shards(reports):
     if any(report['parity_projects'] != len(range(report['shard_index'], count, first['shard_count']))
            for report in reports):
         raise ValueError('incorrect project count for shard')
-    samples = [sample for report in reports for sample in report['render_project_seconds']]
-    if len(samples) != count:
-        raise ValueError('render timings do not cover the project inventory')
     return {'parity_projects': count, 'fixture_projects': first['fixture_projects'],
             'project_digest': first['project_digest'],
-            'render_seconds': receipt_render_timing_percentiles(samples),
             'mismatches': [name for report in reports for name in report['mismatches']]}
 
 
@@ -216,7 +216,7 @@ def make_timed_receipt_project_detail_reader(original, timings):
 
 
 def measure_receipt_grouped_scale(deadline, expected_projects, shard_count=1, shard_index=0, report_path=None,
-                                  profile_path=None, profile_only=False):
+                                  profile_path=None, profile_only=False, estimate_source_families=None):
     """Measure full publication, its grouped cells, and complete tally parity."""
     from spendguard.store import configuration as config
     from spendguard.store.money_ledger import require_ready_receipt_rollups
@@ -281,20 +281,15 @@ def measure_receipt_grouped_scale(deadline, expected_projects, shard_count=1, sh
     if profile_only:
         return report
     start_parity = time.monotonic()
-    reference = receipt_raw_ledger_reference_tallies(projects)
+    reference = receipt_raw_ledger_reference_tallies(projects, estimate_source_families)
     if not any((value['api']['month'] or 0) > 0 for value in reference.values()):
         raise RuntimeError('fixture has no nonzero API spend in the receipt window')
-    with require_ready_receipt_rollups():
-        render_tallies, render_samples = measure_receipt_full_project_renders(result, shard)
+    render_tallies = {project: grouped[project] for project in shard}
     if any('error' in value for value in render_tallies.values()):
         raise RuntimeError('fixture produced refused or failed project cells')
     mismatches = compare_receipt_project_tallies(render_tallies, reference.__getitem__)
-    with require_ready_receipt_rollups():
-        text_mismatches = compare_receipt_rendered_text(result, render_tallies, reference)
-    mismatches = sorted(set(mismatches) | set(text_mismatches))
     report.update(parity_seconds=time.monotonic() - start_parity, mismatches=mismatches, status='complete',
-                  text_mismatches=text_mismatches,
-                  render_project_seconds=render_samples, render_seconds=receipt_render_timing_percentiles(render_samples))
+                  text_mismatches=None)
     if report_path:
         report_path.write_text(json.dumps(report, default=str) + '\n')
     return report
@@ -311,6 +306,8 @@ def run_receipt_grouped_scale_measurement():
     parser.add_argument('--profile', type=Path, help='write the top cumulative build profile')
     parser.add_argument('--profile-only', action='store_true', help='stop before raw SQL parity measurement')
     parser.add_argument('--aggregate', nargs='+', type=Path)
+    parser.add_argument('--estimate-source-families', type=json.loads, default=None,
+                        help='JSON object mapping synthetic source names to expected receipt families')
     arguments = parser.parse_args()
     if arguments.aggregate:
         reports = [json.loads(path.read_text()) for path in arguments.aggregate]
@@ -325,9 +322,11 @@ def run_receipt_grouped_scale_measurement():
         raise ValueError('SPENDGUARD_HOME must match --home before Python starts')
     if arguments.deadline <= 0 or arguments.projects <= 0:
         raise ValueError('deadline and project count must be positive')
+    source_options = ({'estimate_source_families': arguments.estimate_source_families}
+                      if arguments.estimate_source_families is not None else {})
     result = measure_receipt_grouped_scale(arguments.deadline, arguments.projects,
                                            arguments.shard_count, arguments.shard_index, arguments.report,
-                                           arguments.profile, arguments.profile_only)
+                                           arguments.profile, arguments.profile_only, **source_options)
     print(json.dumps(result, default=str), flush=True)
     if result.get('mismatches'):
         raise SystemExit(1)

@@ -28,6 +28,8 @@ JUSTIFIED_HANDLERS = {
         'A cache that has never been built has no routed records.',
     ('receipt_tally.py', '_remote_tally', 'FileNotFoundError', 1):
         'No remote cache means no prior remote stamp.',
+    ('receipt_render.py', 'receipt_render_project_tally', 'ReceiptRollupNotReady', 1):
+        'Returns the structured project failure payload, which the renderer reports as pending.',
     ('receipt_tally.py', 'receipt_grouped_project_tallies', 'Exception', 1):
         'Retry-marker inspection failure is passed to each project tally as a named gap.',
     ('receipt_tally.py', 'receipt_grouped_project_tallies', 'Exception', 2):

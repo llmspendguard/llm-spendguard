@@ -1,0 +1,83 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; receipt cells indexed rollups, snapshot materialization and scope failure handling",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_cli.py": {
+      "old": {
+        "max_cc": 48,
+        "mi": 9.019420152985605
+      },
+      "new": {
+        "max_cc": 49,
+        "mi": 8.558131611924074
+      }
+    },
+    "src/spendguard/analyze/spend_reporting/receipt_render.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 6.039646070077114
+      },
+      "new": {
+        "max_cc": 36,
+        "mi": 4.840915191763036
+      }
+    },
+    "src/spendguard/manage/admission/receipt_admission_access.py": {
+      "old": {
+        "max_cc": 3,
+        "mi": 63.98896859201538
+      },
+      "new": {
+        "max_cc": 3,
+        "mi": 58.05698648516262
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 33,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 35,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_project_est_rollup.py": {
+      "old": null,
+      "new": {
+        "max_cc": 7,
+        "mi": 42.54929377726079
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_push_rollup.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 26.433346074599616
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 26.256262709221332
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_receipt_est_rollup.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 25.30757792039916
+      },
+      "new": {
+        "max_cc": 26,
+        "mi": 24.917171078389934
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_receipt_settlement_rollup.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 26.80255139191339
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 25.646015850850898
+      }
+    }
+  }
+}

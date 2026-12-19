@@ -51,9 +51,10 @@ def test_receipt_snapshot_matches_main_projection_cells():
     complete_receipt_fixture_rollup()
     snapshot = refresh_receipt_render_snapshot()
     assert snapshot["tally"] == expected_tally
-    assert expected_tallies.keys() <= snapshot["project_tallies"].keys()
-    expected_project_tallies = {project: main.tally(project=project) for project in snapshot["project_tallies"]}
-    assert snapshot["project_tallies"] == expected_project_tallies, (snapshot["project_tallies"], expected_project_tallies)
+    from spendguard.analyze.spend_reporting.receipt_render import receipt_render_project_tally
+    assert "project_tallies" not in snapshot
+    for project, expected in expected_tallies.items():
+        assert receipt_render_project_tally(snapshot, project) == expected
     assert snapshot["est_cells"] == expected_cells
     assert snapshot["basis"] == expected_basis
     for key, value in expected_diagnostics.items():

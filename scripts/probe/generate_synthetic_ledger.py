@@ -20,6 +20,7 @@ SYNTHETIC_SOURCE = "synthetic-ledger-probe"
 SYNTHETIC_PROVIDER = "synthetic"
 SYNTHETIC_MODEL = "synthetic"
 SYNTHETIC_CALL_BATCH_SIZE = 500
+SYNTHETIC_RECONCILIATION_MARKER = "(provider-batch)"
 
 
 def synthetic_project_schedule(rng, projects, *, skew):
@@ -33,7 +34,8 @@ def synthetic_project_schedule(rng, projects, *, skew):
 
 def populate_synthetic_ledger(home, event_count, call_count, project_count, intent_count,
                               day_count, seed, end_day, incomplete_share=0, external_share=0, meta_share=0,
-                              project_skew=0, estimate_per_project=0, zero_spend_project=False):
+                              project_skew=0, estimate_per_project=0, zero_spend_project=False,
+                              estimate_sources=None, reconciliation_per_project=0):
     """Populate a new ledger using production schema and batched writes on one connection."""
     if min(event_count, call_count) < 0 or min(project_count, intent_count, day_count) < 1:
         raise ValueError("counts must be nonnegative; dimensions must be positive")
@@ -42,7 +44,7 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
     if not (0 <= incomplete_share <= 1 and 0 <= external_share <= 1 and 0 <= meta_share <= 1
             and external_share + meta_share <= 1):
         raise ValueError("shares must be between zero and one; external and meta shares must sum to at most one")
-    if estimate_per_project < 0 or (zero_spend_project and project_count < 2):
+    if estimate_per_project < 0 or reconciliation_per_project < 0 or (zero_spend_project and project_count < 2):
         raise ValueError("estimate must be nonnegative and a zero-spend project needs another project")
     home = Path(home).resolve()
     if Path(os.environ["SPENDGUARD_HOME"]).resolve() != home:
@@ -61,6 +63,7 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
         days = tuple((end_day - datetime.timedelta(days=offset)).isoformat()
                      for offset in range(day_count))
         projects = tuple(f"project-{index}" for index in range(project_count))
+        estimate_sources = tuple(estimate_sources or (SYNTHETIC_SOURCE,))
         active_projects = projects[:-1] if zero_spend_project else projects
         intents = tuple(f"intent-{index}" for index in range(intent_count))
         rng = random.Random(seed)
@@ -97,16 +100,23 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
             for event in synthetic_ledger_events():
                 writer.record_event(event)
             timestamp = end_day.isoformat() + "T00:00:00+00:00"
-            for project in projects:
+            for index, project in enumerate(projects):
                 zero_project = zero_spend_project and project == projects[-1]
                 if estimate_per_project or zero_project:
                     amount = ({"realtime_usd": str(Decimal(1) / SYNTHETIC_NANODOLLARS_PER_DOLLAR),
                                "is_meta": 1} if zero_project else
                               {"est_chat_usd": str(estimate_per_project), "billed": 0})
-                    writer.record_event({"id": f"estimate-{project}", "source": SYNTHETIC_SOURCE,
+                    writer.record_event({"id": f"estimate-{project}", "source": estimate_sources[index % len(estimate_sources)],
                         "occurred_at": timestamp, "ts_utc": timestamp, "recorded_at": timestamp,
                         "tz": "UTC", "local_datetime": timestamp, "day": end_day.isoformat(),
                         "period": end_day.isoformat()[:7], "project_primary": project, **amount})
+                if reconciliation_per_project and not zero_project:
+                    writer.record_event({"id": f"reconciliation-{project}", "source": SYNTHETIC_SOURCE,
+                        "occurred_at": timestamp, "ts_utc": timestamp, "recorded_at": timestamp,
+                        "tz": "UTC", "local_datetime": timestamp, "day": end_day.isoformat(),
+                        "period": end_day.isoformat()[:7], "project_primary": project,
+                        "reconciled": 1, "recon_marker": SYNTHETIC_RECONCILIATION_MARKER,
+                        "batch_usd": str(reconciliation_per_project)})
         class SyntheticProbeClock:
             current = None
 
@@ -154,6 +164,8 @@ def parse_synthetic_ledger_arguments():
     parser.add_argument("--project-skew", type=float, default=0)
     parser.add_argument("--estimate-per-project", type=float, default=0)
     parser.add_argument("--zero-spend-project", action="store_true")
+    parser.add_argument("--estimate-sources", nargs="+")
+    parser.add_argument("--reconciliation-per-project", type=float, default=0)
     return parser.parse_args()
 
 
@@ -164,4 +176,5 @@ if __name__ == "__main__":
                                                 arguments.seed, arguments.end_day, arguments.incomplete_share,
                                                 arguments.external_share, arguments.meta_share,
                                                 arguments.project_skew, arguments.estimate_per_project,
-                                                arguments.zero_spend_project)))
+                                                arguments.zero_spend_project, arguments.estimate_sources,
+                                                arguments.reconciliation_per_project)))

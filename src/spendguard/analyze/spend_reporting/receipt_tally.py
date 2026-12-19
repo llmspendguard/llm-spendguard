@@ -709,9 +709,9 @@ def _external_tally():
     try:
         import spendguard.manage.admission.admission_accessors as budget
         today, week, month = _windows()
-        w = {}
-        for k, since in (("today", today), ("week", week), ("month", month)):
-            w[k] = round(sum(budget.resolve_by_day(kind="external", since=since).values()), 6)
+        daily = budget.resolve_by_day(kind="external", since=min(today, week, month))
+        w = {k: round(sum(value for day, value in daily.items() if day >= since), 6)
+             for k, since in (("today", today), ("week", week), ("month", month))}
         return w if any(w.values()) else None          # None when there's no external spend → receipt stays clean
     except ReceiptRollupNotReady:
         raise
