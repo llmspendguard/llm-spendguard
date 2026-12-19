@@ -29,6 +29,8 @@ GATE_SHARD_COVERAGE_INVENTORY = "gate-coverage-manifest.json"
 GATE_SHARD_MINIMUM_COUNT = 1
 GATE_SHARD_FIRST_INDEX = 0
 GATE_SHARD_TARGET_SECONDS = 180.0
+# https://docs.github.com/en/actions/reference/limits#existing-system-limits
+GATE_SHARD_MATRIX_LIMIT = 256
 GATE_SHARD_MAX_UNTIMED_FILES = 25
 GATE_SHARD_MAX_MANIFEST_AGE = timedelta(days=30)
 GATE_SHARD_REFRESH_COMMAND = (
@@ -142,12 +144,15 @@ def gate_shard_effective_count(manifest):
     """Size the matrix from measured work while retaining the manifest count as a fail-safe minimum."""
     validate_gate_shard_manifest(manifest)
     total_seconds = math.fsum(gate_shard_duration_weights(manifest["durations"]).values())
+    target_derived_count = max(GATE_SHARD_MINIMUM_COUNT, math.ceil(total_seconds / GATE_SHARD_TARGET_SECONDS))
+    count = min(len(manifest["durations"]), max(manifest["shard_count"], target_derived_count))
+    if count > GATE_SHARD_MATRIX_LIMIT:
+        raise GateShardEvidenceError(f"planned {count} shards exceed GitHub matrix limit {GATE_SHARD_MATRIX_LIMIT}")
     oversized = {name: seconds for name, seconds in manifest["durations"].items()
                  if seconds > GATE_SHARD_TARGET_SECONDS}
     if oversized:
         sys.stderr.write(f"[gate-shard] files exceeding target {GATE_SHARD_TARGET_SECONDS}s: {oversized}\n")
-    target_derived_count = max(GATE_SHARD_MINIMUM_COUNT, math.ceil(total_seconds / GATE_SHARD_TARGET_SECONDS))
-    return min(len(manifest["durations"]), max(manifest["shard_count"], target_derived_count))
+    return count
 
 
 def distribute_gate_shard_nodeids(nodeids, manifest):

@@ -55,7 +55,8 @@ jobs:
           force=()
           if [ "$CI_EVENT" != pull_request ]; then force+=(--force-full); fi
           python -m scripts.test.test_selection_plan --output "$RUNNER_TEMP/selection-plan/selection.json" --timings "$CI_GATE_TIMINGS" --timings-output "$RUNNER_TEMP/selection-plan/timings.json" "${force[@]}"
-          echo "shards=$(python tests/_gate_shard_plan.py matrix --timings "$RUNNER_TEMP/selection-plan/timings.json")" >> "$GITHUB_OUTPUT"
+          shards=$(python tests/_gate_shard_plan.py matrix --timings "$RUNNER_TEMP/selection-plan/timings.json")
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
           echo "full=$(python -c 'import json,sys; print(str(json.load(open(sys.argv[1]))["full"]).lower())' "$RUNNER_TEMP/selection-plan/selection.json")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -202,6 +203,16 @@ jobs:
           else
             coverage report
           fi
+  tests-passed:
+    if: always()
+    needs: [test, coverage]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require test and coverage success
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+          COVERAGE_RESULT: ${{ needs.coverage.result }}
+        run: test "$TEST_RESULT" = success && test "$COVERAGE_RESULT" = success
   dependency-map:
     if: github.event_name == 'push' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
