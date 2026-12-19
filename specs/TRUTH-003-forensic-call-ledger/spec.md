@@ -8,6 +8,12 @@
 
 Source: INTENT.md:106–108.
 
+Writer lease diagnostics are removed before releasing the exclusive lease, so
+ordinary release does not leave a former holder in the diagnostic sidecar.
+The descriptor-pressure test scales its persistence and wait budgets with the
+runner's measured scale, consistent with the owner's 2026-12-15 13:02 direction
+to ship working behavior and 15:06 direction to keep tests within time bounds.
+
 ## Decision
 
 Owner decision, 2026-12-10, as narrowed by the 2026-12-11 capped-failover decision: an unsuitable-task lane miss is an error row and never bills; infrastructure-down failover may bill only within caps. The earlier owner statement calls for SQLite SSOT and one core behind API, MCP and CLI. The gate-internal-error rule in AS-G143 is **PROPOSED**, delegated by the owner; it is not an owner decision.

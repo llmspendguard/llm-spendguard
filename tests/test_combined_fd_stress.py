@@ -17,6 +17,7 @@ import threading
 import uuid
 from pathlib import Path
 from unittest.mock import Mock, patch
+from _runner_budget_calibration import effective_runner_budget_scale
 
 from spendguard import config
 from spendguard.ledger import SpendLedger
@@ -29,7 +30,7 @@ from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadl
 STRESS_LIMITS = (256, 64)
 STRESS_WORKERS = 8
 STRESS_ROUNDS = 4
-STRESS_WAIT_S = 10
+STRESS_WAIT_S = 10 * effective_runner_budget_scale()
 STRESS_SAMPLE_S = 0.002
 STRESS_SLOT_LIMIT = 2
 STRESS_SQLITE_FDS_PER_CONNECTION = 3
@@ -232,7 +233,9 @@ def combined_child(limit, mutate):
 
 def run_combined_subprocess(limit, mutate):
     with tempfile.TemporaryDirectory() as home:
-        env = dict(os.environ, SPENDGUARD_HOME=home, SPENDGUARD_TEST_ISOLATED='1')
+        env = dict(os.environ, SPENDGUARD_HOME=home, SPENDGUARD_TEST_ISOLATED='1',
+                   SPENDGUARD_LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S=str(
+                       config.LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S * effective_runner_budget_scale()))
         return subprocess.run([sys.executable, __file__, str(limit), str(int(mutate))], env=env,
                               text=True, capture_output=True, timeout=STRESS_WAIT_S * STRESS_ROUNDS * STRESS_WORKERS)
 

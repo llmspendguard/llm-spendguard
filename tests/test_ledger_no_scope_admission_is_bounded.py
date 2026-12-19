@@ -112,9 +112,8 @@ class NoScopeLedgerWriteLeaseIntegrationGuard(unittest.TestCase):
         retry_evidence = self.lease_spool.read_bytes()
         ledger_writer.run_ledger_write(lambda: None, self.lease_path)
         lock_path = pathlib.Path(str(self.lease_path) + ledger_writer.LEDGER_WRITER_LOCK_SUFFIX)
-        # The real acquire path stamped this process as the holder for a future waiter to read.
-        self.assertIn(f"pid {os.getpid()}",
-                      ledger_writer.read_ledger_writer_lock_holder(lock_path) or "")
+        # A released lease must not leave its former owner as a diagnostic holder.
+        self.assertIsNone(ledger_writer.read_ledger_writer_lock_holder(lock_path))
         with lock_path.open("a") as cross_process_lease_blocker:
             fcntl.flock(cross_process_lease_blocker.fileno(), fcntl.LOCK_EX)  # hold the OS lease
             try:
@@ -158,6 +157,16 @@ class NoScopeLedgerWriteLeaseIntegrationGuard(unittest.TestCase):
         ledger_writer.stamp_ledger_writer_lock_holder(stamp_lock_path)
         self.assertIn(f"pid {os.getpid()}",
                       ledger_writer.read_ledger_writer_lock_holder(stamp_lock_path) or "")
+
+    def test_writer_lease_clears_holder_when_scope_raises(self):
+        owner = ledger_writer._LedgerWriteOwner(str(self.lease_path))
+        lock_path = pathlib.Path(str(self.lease_path) + ledger_writer.LEDGER_WRITER_LOCK_SUFFIX)
+        with self.assertRaisesRegex(RuntimeError, "lease probe"):
+            with owner.cross_process_write_lease():
+                self.assertIn(f"pid {os.getpid()}",
+                              ledger_writer.read_ledger_writer_lock_holder(lock_path) or "")
+                raise RuntimeError("lease probe")
+        self.assertIsNone(ledger_writer.read_ledger_writer_lock_holder(lock_path))
 
 
 if __name__ == "__main__":

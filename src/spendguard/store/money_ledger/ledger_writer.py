@@ -555,6 +555,10 @@ class _LedgerWriteOwner:
             if self.write_lock_depth == 0:
                 handle, self.write_lock_handle = self.write_lock_handle, None
                 try:
+                    try:
+                        _ledger_writer_lock_holder_path(pathlib.Path(self.path + LEDGER_WRITER_LOCK_SUFFIX)).unlink(missing_ok=True)
+                    except OSError:
+                        pass  # Diagnostic cleanup must never prevent lease release.
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
                 finally:
                     handle.close()
