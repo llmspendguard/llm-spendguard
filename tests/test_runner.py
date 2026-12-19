@@ -80,6 +80,8 @@ SCRIPTS = sorted(
 
 RUNNER_DEPENDENCY_MAP_ENV = "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP"
 RUNNER_SELECTION_ENV = "SPENDGUARD_TEST_SELECTION_FILE"
+RUNNER_DEPENDENCY_STARTUP_MODULE = "spendguard_test_dependency_startup"
+RUNNER_DEPENDENCY_RECORDER_PATH = pathlib.Path(REPO) / "scripts" / "test" / "test_dependency_recording.py"
 if os.environ.get(RUNNER_SELECTION_ENV):
     selection = json.loads(pathlib.Path(os.environ[RUNNER_SELECTION_ENV]).read_text())
     selected_paths = set(selection["tests"])
@@ -96,6 +98,22 @@ COVERAGE = os.environ.get("SPENDGUARD_COVERAGE") == COVERAGE_ENABLED
 RCFILE = os.path.join(REPO, ".coveragerc")
 RUNNER_DURATION_DIRECTORY_ENV = "SPENDGUARD_GATE_DURATION_DIRECTORY"
 RUNNER_DURATION_RECORD_SUFFIX = ".json"
+
+
+def runner_has_verified_dependency_recorder(env):
+    """Preserve coverage only when this process actually started the repository recorder."""
+    recorder = sys.modules.get(RUNNER_DEPENDENCY_STARTUP_MODULE)
+    coverage_module = sys.modules.get("coverage")
+    if recorder is None or coverage_module is None or coverage_module.Coverage.current() is None:
+        return False
+    config_path = RUNNER_DEPENDENCY_RECORDER_PATH.with_name(recorder.DEPENDENCY_COVERAGE_CONFIG_NAME)
+    return (
+        pathlib.Path(recorder.__file__).resolve() == RUNNER_DEPENDENCY_RECORDER_PATH.resolve()
+        and env.get("COVERAGE_PROCESS_START") == str(config_path)
+        and env.get(recorder.DEPENDENCY_COVERAGE_CONFIG_ENV) == str(config_path)
+        and bool(env.get(recorder.DEPENDENCY_PROCESS_DIR_ENV))
+        and bool(env.get(recorder.DEPENDENCY_COVERAGE_DATA_ENV))
+    )
 
 
 def write_runner_duration_record(script, seconds):
@@ -145,7 +163,8 @@ def test_script(script, runner_budget_scale):
             record_dir = pathlib.Path(map_output + ".records") / hashlib.sha256(os.fsencode(test_key)).hexdigest()
             env = dependency_recording_environment(env, record_dir)
         if COVERAGE and not map_output:
-            env.setdefault("COVERAGE_PROCESS_START", RCFILE)
+            if not runner_has_verified_dependency_recorder(env):
+                env["COVERAGE_PROCESS_START"] = RCFILE
         cmd = [sys.executable, script]
         with host_test_subprocess_slot(script) as (slot_fds, slot_name):
             set_host_test_slot_environment(env, slot_fds, slot_name)

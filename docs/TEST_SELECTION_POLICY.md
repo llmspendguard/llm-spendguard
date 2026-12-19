@@ -65,8 +65,9 @@ owner's 2026-12-15 13:02 and 15:06 directions above.
 The pytest runner uses its ordinary subprocess boundary when recording is off;
 only a recorded shard needs direct process management to capture the child PID.
 This preserves the isolation and budget tests' simulated child executions.
-An inherited coverage startup configuration remains in the child environment,
-including when it belongs to an outer dependency recorder. A nested pytest
+With coverage enabled, the runner uses the repository coverage configuration;
+an inherited configuration is retained only for an active outer dependency
+recorder whose startup module and configuration match this repository. A nested pytest
 sample run clears the outer shard index before selecting its own sample, so
 the outer partition cannot discard that sample. These contracts support the
 owner's 2026-12-15 13:02 and 15:06 directions above.

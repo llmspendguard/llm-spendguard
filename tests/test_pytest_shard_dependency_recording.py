@@ -10,7 +10,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -23,7 +22,6 @@ PYTEST_SHARD_MAP_ENV = "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP"
 PYTEST_SHARD_SELECTION_ENV = "SPENDGUARD_TEST_SELECTION_FILE"
 PYTEST_SHARD_DESCENDANT_LIFETIME_S = 8
 PYTEST_SHARD_TIMEOUT_S = 2
-PYTEST_SHARD_CLEANUP_LIMIT_S = 6
 
 
 def test_pytest_runner_without_recording_uses_run():
@@ -66,19 +64,29 @@ def test_recording_timeout_reaps_descendant_holding_pipes():
         marker = root / "descendant-started"
         script.write_text(
             "import pathlib, subprocess, sys, time\n"
-            f"subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({PYTEST_SHARD_DESCENDANT_LIFETIME_S})'])\n"
-            f"pathlib.Path({str(marker)!r}).touch()\n"
+            f"descendant = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({PYTEST_SHARD_DESCENDANT_LIFETIME_S})'])\n"
+            f"pathlib.Path({str(marker)!r}).write_text(str(descendant.pid))\n"
             f"time.sleep({PYTEST_SHARD_DESCENDANT_LIFETIME_S})\n"
         )
+        real_kill_group = os.killpg
+        descendant_groups = []
+
+        def kill_recorded_descendant_group(group, sig):
+            try:
+                descendant_groups.append(os.getpgid(int(marker.read_text())))
+            finally:
+                real_kill_group(group, sig)
+
         with patch.dict(os.environ, {PYTEST_SHARD_MAP_ENV: str(root / "map.json")}), \
                 patch.object(shard_pytest_runner, "SCRIPTS", [str(script)]), \
-                patch.object(shard_pytest_runner, "RUNNER_SUBPROCESS_TIMEOUT_S", PYTEST_SHARD_TIMEOUT_S):
-            started = time.monotonic()
+                patch.object(shard_pytest_runner, "RUNNER_SUBPROCESS_TIMEOUT_S", PYTEST_SHARD_TIMEOUT_S), \
+                patch.object(shard_pytest_runner.os, "killpg", side_effect=kill_recorded_descendant_group) as kill_group:
             with pytest.raises(subprocess.TimeoutExpired):
                 shard_pytest_runner.test_script(str(script), shard_pytest_runner.MIN_RUNNER_SCALE)
-            elapsed = time.monotonic() - started
         assert marker.exists(), "the descendant was not started before the timeout"
-        assert elapsed < PYTEST_SHARD_CLEANUP_LIMIT_S, f"pipe collection hung for {elapsed:.1f}s"
+        kill_group.assert_called_once()
+        assert descendant_groups == [kill_group.call_args.args[0]]
+        assert kill_group.call_args.args[1] == shard_pytest_runner.signal.SIGKILL
 
 
 def test_recording_timeout_bounds_pipe_collection():

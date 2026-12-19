@@ -29,6 +29,7 @@ HERMETICITY_SQLITE_PROOF_DDL = "CREATE TABLE isolation_proof (proof_value INTEGE
 HERMETICITY_COVERAGE_PARALLEL_SUFFIX = "host.pid.random"
 sys.path.insert(0, str(HERMETICITY_REPO_ROOT))
 from scripts.test import chunked_suite  # noqa: E402
+from scripts.test import test_dependency_recording as hermeticity_dependency_recording  # noqa: E402
 from spendguard import config, conv  # noqa: E402
 from spendguard.store.configuration import isolated_sqlite_audit, ledger_connection  # noqa: E402
 from spendguard.platform.host_scheduler_boundary import HOST_SCHEDULER_REDIRECT_ENV  # noqa: E402
@@ -135,6 +136,7 @@ def verify_gate_hermeticity_isolation_contract():
         # The pytest runner intentionally replaces the standalone runner's locally measured
         # scale with the controller fixture value passed to test_script.
         expected_runner_environment = dict(environment)
+        expected_runner_environment["COVERAGE_PROCESS_START"] = hermeticity_pytest_runner.RCFILE
         expected_runner_environment[chunked_suite.RUNNER_BUDGET_SCALE_ENV] = str(
             hermeticity_pytest_runner.MIN_RUNNER_SCALE)
         assert expected_runner_environment.items() <= runner_child.call_args.kwargs["env"].items()
@@ -174,6 +176,25 @@ def verify_gate_hermeticity_isolation_contract():
     print("[OK] shared gate isolation, transcript HOME root, and CLI barrier")
 
 
+def verify_runner_preserves_verified_outer_dependency_coverage():
+    with tempfile.TemporaryDirectory(dir=chunked_suite.GATE_SHORT_TMPDIR_BASE) as record_dir:
+        recorded_env = hermeticity_dependency_recording.dependency_recording_environment(os.environ, record_dir)
+        coverage_module = SimpleNamespace(Coverage=SimpleNamespace(current=lambda: object()))
+        with patch.dict(os.environ, recorded_env, clear=True), patch.dict(sys.modules, {
+                hermeticity_dependency_recording.DEPENDENCY_MODULE_NAME: hermeticity_dependency_recording,
+                "coverage": coverage_module,
+        }), patch.object(hermeticity_pytest_runner, "COVERAGE", True), \
+                patch.object(hermeticity_pytest_runner.time, "monotonic", return_value=HERMETICITY_CLOCK_ORIGIN), \
+                patch.object(hermeticity_pytest_runner.subprocess, "run", return_value=SimpleNamespace(
+                    returncode=HERMETICITY_SUCCESS_RETURN_CODE, stdout="", stderr="")) as runner_child:
+            hermeticity_pytest_runner.test_script(__file__, hermeticity_pytest_runner.MIN_RUNNER_SCALE)
+            assert runner_child.call_args.kwargs["env"]["COVERAGE_PROCESS_START"] == recorded_env[
+                "COVERAGE_PROCESS_START"]
+            changed_env = dict(recorded_env, COVERAGE_PROCESS_START=hermeticity_pytest_runner.RCFILE)
+            assert not hermeticity_pytest_runner.runner_has_verified_dependency_recorder(changed_env)
+
+
 if __name__ == "__main__":
     verify_chunked_child_home_and_scheduler_roots()
     verify_gate_hermeticity_isolation_contract()
+    verify_runner_preserves_verified_outer_dependency_coverage()
