@@ -1,0 +1,42 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; receipt merge and lane queue review reconciliation",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/codex_exec.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 8.139867803382886
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 7.98774435920459
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_queue.py": {
+      "old": {
+        "max_cc": 49,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 50,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_queue_collection.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 21.67567627076929
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 21.67567627076929
+      },
+      "merge_parents": [
+        {
+          "max_cc": 12,
+          "mi": 24.965509527834964
+        }
+      ]
+    }
+  }
+}

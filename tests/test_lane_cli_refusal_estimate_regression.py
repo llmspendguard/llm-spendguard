@@ -75,6 +75,28 @@ def check_cli_refusal_rows():
             assert code == LANE_REFUSAL_EXIT_CODES[BILLED_CALL_REFUSED] and "first" not in calls
 
 
+
+def check_timeout_partial_results_preserve_completed_rows():
+    with tempfile.TemporaryDirectory() as directory:
+        task_path, out_path = Path(directory) / "tasks", Path(directory) / "out"
+        tasks = ["first", "stalled", "third"]
+        task_path.write_text("".join(json.dumps(task) + "\n" for task in tasks))
+        completed = [{"text": "first result", "lane": "first lane", "error": None},
+                     {"text": "third result", "lane": "second lane", "error": None}]
+        timed_out = {"text": None, "reason": "fan_coordinator_timeout", "error": "timeout"}
+        rows = [completed[0], timed_out, completed[1]]
+        args = ["--bulk", "intent", "--jsonl", "--file", str(task_path), "--out", str(out_path)]
+        with patch.object(lane_balance, "bulk_delegate", return_value=rows):
+            code, output, errors = invoke_refusal_estimate_cli(args)
+        record = json.loads(output)
+        assert code != 0, (code, output, errors)
+        assert record["completed_rows"] == len(completed)
+        saved = [json.loads(line) for line in Path(record["partial_results_path"]).read_text().splitlines()]
+        assert saved == [{"i": 0, "task": tasks[0], **completed[0]},
+                         {"i": 2, "task": tasks[2], **completed[1]}]
+        assert not out_path.exists()
+
+
 def check_refused_fan_preserves_existing_output():
     with tempfile.TemporaryDirectory() as directory:
         task_path, out_path = Path(directory) / "tasks", Path(directory) / "out"
@@ -177,7 +199,8 @@ def check_cli_gate_estimate_no_calls():
 if __name__ == "__main__":
     cases = {"refusal": check_cli_refusal_rows, "estimate": check_cli_gate_estimate_no_calls,
              "preserve": check_refused_fan_preserves_existing_output,
-             "write_failure": check_fan_partial_write_failure_preserves_refusal}
+             "write_failure": check_fan_partial_write_failure_preserves_refusal,
+             "timeout_partial": check_timeout_partial_results_preserve_completed_rows}
     for case in ([cases[sys.argv[1]]] if len(sys.argv) > 1 else cases.values()):
         case()
     print("lane CLI regression: PASS")

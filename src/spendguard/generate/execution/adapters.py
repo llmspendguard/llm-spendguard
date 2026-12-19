@@ -1041,7 +1041,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     try:
         if _routed:
             from ... import lane_queue as _route_lq
-            _qrid = _route_lq.record_open(intent or sig, prompt)
+            _qrid = _route_lq.record_open(intent or sig, prompt, lease_s=timeout_s)
         try:
             if _storm_deadline_at is not None:
                 timeout_s = _storm_deadline_at - time.monotonic()
