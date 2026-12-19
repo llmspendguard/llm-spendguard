@@ -6,6 +6,8 @@
 
 ## Decision
 
+Owner decisions, 2026-12-15 12:45, 13:02 and 15:06: retain completed records compactly, ship working behaviour and keep reads bounded. Receipt project batching is internal reuse; the public C226 tally signature remains identical to main.
+
 Owner 2026-12-15 12:45 and 13:02: retain past work and ship working behavior while simplifying iteratively. To consolidate superseded branch-only complexity reviews, the sanctioned regenerator's `--reconcile-source` starts from the specified source tree's records and reviews, then records every difference from the current measured files under one justified review for the active Python minor. A deleted file receives a null new value in the review and its separate fact file is removed; an inline record cannot be removed this way and fails closed.
 
 Owner decision, 2026-12-11: legacy rows over the ceiling without cache evidence are unknown, with the gap named.

@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-receipt-main-projection-parity-")
 
 import importlib.util  # noqa: E402
+import inspect  # noqa: E402
 import io  # noqa: E402
 import json  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -24,6 +25,16 @@ DIAGNOSTIC_MAIN_FUNCTIONS = {
     "est_by_source": "_est_by_source", "basis_lines": "_basis_line", "unpriced": "_unpriced_lines",
     "truncated": "_truncated_lines", "quarantine": "_quarantine_lines",
 }
+
+
+def test_receipt_tally_signature_matches_main():
+    from spendguard.analyze.spend_reporting import receipt_tally
+
+    spec = importlib.util.spec_from_file_location(
+        "spendguard.analyze.spend_reporting.receipt_main_signature_reference", MAIN_RECEIPT_TALLY)
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    assert inspect.signature(receipt_tally.tally) == inspect.signature(main.tally)
 
 
 def test_receipt_snapshot_matches_main_projection_cells():
@@ -72,5 +83,6 @@ def test_receipt_snapshot_matches_main_projection_cells():
 
 
 if __name__ == "__main__":
+    test_receipt_tally_signature_matches_main()
     test_receipt_snapshot_matches_main_projection_cells()
     print("PASS receipt snapshot main projection cells")

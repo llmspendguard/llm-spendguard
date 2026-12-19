@@ -14,13 +14,10 @@ align_test_startup_home(prefix="sg-test-lane-visibility-")
 import os
 import sys
 import json
-import tempfile
 import sqlite3
 import contextlib
 import time
 
-os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-lanevis-")
-os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 os.environ["SPENDGUARD_CALLS"] = "1"                    # the rich call log is opt-in; the lane fact lives on its rows
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
