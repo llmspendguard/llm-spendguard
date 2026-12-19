@@ -6,6 +6,7 @@ align_test_startup_home(prefix="sg-test-reviewed-file-budget-isolation-")
 import importlib.util
 import os
 from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -37,6 +38,7 @@ def exercise_reviewed_budget_elapsed_fault(script, elapsed_s, scale, child_retur
     """Exercise the production child checks and elapsed assertion without waiting."""
     reviewed_budget_child = SimpleNamespace(returncode=child_returncode, stdout="", stderr="")
     with patch.object(reviewed_budget_runner.subprocess, "run", return_value=reviewed_budget_child), \
+            patch.dict(os.environ, {reviewed_budget_runner.RUNNER_DURATION_DIRECTORY_ENV: ""}), \
             patch.object(reviewed_budget_runner.time, "monotonic",
                          side_effect=(REVIEWED_BUDGET_CLOCK_ORIGIN_S, elapsed_s)), \
             patch.object(reviewed_budget_runner.tempfile, "mkdtemp", return_value=os.environ["SPENDGUARD_HOME"]):
@@ -73,6 +75,11 @@ for reviewed_budget_script in reviewed_budget_runner.SCRIPTS:
         raise AssertionError(f"max-scale hog escaped for {reviewed_budget_script}")
 
 reviewed_budget_probe_script = str(reviewed_budget_runner_path)
+with tempfile.TemporaryDirectory() as reviewed_budget_record_directory:
+    with patch.dict(os.environ, {reviewed_budget_runner.RUNNER_DURATION_DIRECTORY_ENV: reviewed_budget_record_directory}):
+        exercise_reviewed_budget_elapsed_fault(reviewed_budget_probe_script, REVIEWED_BUDGET_CLOCK_ORIGIN_S,
+                                              REVIEWED_BUDGET_SLOW_SCALE)
+    assert not list(Path(reviewed_budget_record_directory).iterdir()), "synthetic timing escaped into CI artifacts"
 try:
     exercise_reviewed_budget_elapsed_fault(
         reviewed_budget_probe_script, REVIEWED_BUDGET_EXPECTED_GLOBAL_S,

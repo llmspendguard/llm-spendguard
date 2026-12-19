@@ -36,13 +36,14 @@ def verify_gate_regenerator_recent_ci_median():
         assert actual["updated_at"] == "2026-12-12T00:00:00+00:00"
 
 
-def verify_gate_regenerator_calibrates_local_log():
+def verify_gate_regenerator_uses_local_file_medians():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         manifest = root / "manifest.json"
         manifest.write_text(json.dumps({"durations": {GATE_REGEN_NODE_A: 4, GATE_REGEN_OTHER_CASE: 7},
                                         "shard_count": 1, "schema_version": 1}))
         (root / "test_example.py").touch()
+        (root / "test_other.py").touch()
         log = root / "run.log"
         log.write_text("[hook-less CI] starting\n[file] PASS: test_example.py (1.00s)\n"
                        "[file] PASS: test_other.py (5.00s)\n[hook-less CI] PASS: all files passed\n"
@@ -52,9 +53,9 @@ def verify_gate_regenerator_calibrates_local_log():
                                  "--tests-directory", str(root), "--local-log", str(log)],
                                 check=True, capture_output=True, text=True)
         actual = json.loads(manifest.read_text())
-        assert "2.000000 (1 files)" in result.stdout
-        assert actual["durations"][GATE_REGEN_NODE_A] == 4
-        assert actual["durations"][GATE_REGEN_NODE_B] == 10
+        assert result.returncode == 0
+        assert actual["durations"][GATE_REGEN_NODE_A] == 2
+        assert actual["durations"][GATE_REGEN_NODE_B] == 5
         assert actual["durations"][GATE_REGEN_OTHER_CASE] == 7
 
 
@@ -111,8 +112,37 @@ def verify_gate_regenerator_supplements_ci_with_passing_partial_log():
         assert actual[GATE_REGEN_NODE_B] == 2
 
 
+def verify_gate_regenerator_supplements_multiple_two_mode_logs():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for name in ("test_example.py", "test_other.py"):
+            (root / name).touch()
+        manifest = root / "manifest.json"
+        manifest.write_text(json.dumps({"durations": {GATE_REGEN_NODE_A: 400, GATE_REGEN_NODE_B: 500},
+                                        "shard_count": 1, "schema_version": 1}))
+        records = root / "gate-duration-records"
+        records.mkdir()
+        (records / "first.json").write_text(json.dumps({"nodeid": GATE_REGEN_NODE_A,
+            "seconds": 8, "observed_at": "2026-12-01T00:00:00+00:00"}))
+        logs = []
+        for index, seconds in enumerate((2, 4)):
+            log = root / f"run-{index}.log"
+            log.write_text("".join(f"[{mode}] starting\n[file] PASS: test_example.py (99.00s)\n"
+                                   f"[file] PASS: test_other.py ({seconds}.00s)\n"
+                                   f"[{mode}] PASS: all files passed\n"
+                                   for mode in ("hook-less CI", "hooked development")))
+            logs.append(log)
+        subprocess.run([sys.executable, str(GATE_REGEN_SCRIPT), "--manifest", str(manifest),
+                        "--tests-directory", str(root), "--records", str(root), "--local-log",
+                        *(str(log) for log in logs)], check=True)
+        actual = json.loads(manifest.read_text())["durations"]
+        assert actual[GATE_REGEN_NODE_A] == 8
+        assert actual[GATE_REGEN_NODE_B] == 3
+
+
 if __name__ == "__main__":
     verify_gate_regenerator_recent_ci_median()
-    verify_gate_regenerator_calibrates_local_log()
+    verify_gate_regenerator_uses_local_file_medians()
     verify_gate_regenerator_refuses_incomplete_refresh()
     verify_gate_regenerator_supplements_ci_with_passing_partial_log()
+    verify_gate_regenerator_supplements_multiple_two_mode_logs()

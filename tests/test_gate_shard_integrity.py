@@ -176,6 +176,13 @@ def verify_gate_shard_workflow_contract(workflow):
     assert len(plan_steps) == SHARD_GUARD_ONE
     assert 'python -m scripts.test.test_selection_plan' in plan_steps[SHARD_GUARD_ZERO]["run"]
     assert 'matrix --timings "$RUNNER_TEMP/selection-plan/timings.json"' in plan_steps[SHARD_GUARD_ZERO]["run"]
+    assert any(line.strip().startswith('shards=$(python tests/_gate_shard_plan.py matrix ')
+               for line in plan_steps[SHARD_GUARD_ZERO]["run"].splitlines())
+    aggregate = jobs["tests-passed"]
+    assert aggregate["if"] == "always()"
+    assert aggregate["needs"] == ["test", "coverage"]
+    assert aggregate["steps"][0]["env"] == {"TEST_RESULT": "${{ needs.test.result }}", "COVERAGE_RESULT": "${{ needs.coverage.result }}"}
+    assert aggregate["steps"][0]["run"] == 'test "$TEST_RESULT" = success && test "$COVERAGE_RESULT" = success'
     # The exact command protocol must appear in executable run fields in order.
     commands = [line.strip() for step in jobs["coverage"]["steps"]
                 for line in step.get("run", "").splitlines()]
