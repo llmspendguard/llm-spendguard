@@ -291,3 +291,5 @@ Measure reuse to test the belief that it is rare. Resubmissions after collection
 ### Bulk fan execution, 2026-12-18
 
 Owner decisions 2026-12-15 12:45, 13:02 and 15:06 retain historical records, drop unfinished work after 24 hours, and require efficient working behavior. A free-only fan may hedge across eligible free lanes; its coordinator budget accounts for the fallback schedule, and completed results are checkpointed at a timeout. Queue leases can be sized to a requested call timeout. The open lease-expiry issue above remains: a call can outlive that timeout, so this does not yet guarantee live ownership.
+
+The fan accepts a clock and future coordination implementation for deterministic deadline tests; the defaults retain real-time behavior. The fifty-row hedge proof freezes the outer coordinator clock while runnable workers finish and advances each hedge to its launch deadline without depending on scheduler speed.

@@ -543,7 +543,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                   on_miss=None, batch_submit=None, batch_model=None, batch_cap=None,
                   hedge_ms=None, strategy=None, metered_only=False, sla_class=None, record_route=True,
                   budget_usd=None, auth_over_quota=False, executor=None, lanes_or_default=False,
-                  pinned_model=None, settled_result_callback=None, template_id=None, template_version=None):
+                  pinned_model=None, settled_result_callback=None, template_id=None, template_version=None,
+                  clock=None, futures=None):
     """Fan a LIST of similar tasks across ALL viable idle lanes CONCURRENTLY — the right shape for a BULK job (e.g.
     symgrep's ~6k one-sentence symbol descriptions) that the per-call bandit would trickle one at a time. Each task
     runs on a lane (round-robin across the lanes the bandit rates GOOD for this intent), each admission BOUNDED by
@@ -560,6 +561,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     capability atomic pair (lane first, same-provider metered fallback). Applies to the pinned/vision runner only.
 
     `executor=` is a thread-safe per-call override of the ambient executor selection; None leaves current behavior unchanged.
+    `clock` and `futures` allow coordinated deadline testing; None uses the standard real-time implementations.
 
     `record_route=True` (default): with advisor.route_through_queue ON, each per-task _execution_accessors.resolve_call records its OWN
     durable queue row (observability + crash-recovery) as usual. `record_route=False` SUPPRESSES that per-task record
@@ -669,6 +671,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     import threading as _th
     import time as _time
     import concurrent.futures as _cf
+    _time = clock if clock is not None else _time
+    _cf = futures if futures is not None else _cf
     from ... import dispatch
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
 
@@ -1031,7 +1035,6 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             if _big:
                 return i, {**_b, "reason": _big[0], "outcome": _vc.PREFLIGHT_UNMET, "error": _big[1]}
         _prov = _execution_accessors.resolve_provider_for(_vm)
-        import time as _tmod
         # RE-ADMIT loop: the QUEUE/GOVERNOR absorbs a burst by making excess work WAIT under the dynamic connection window
         # until a slot frees — the whole point of admission. On ANY rate-limit 429/529 the window already backed off in
         # adapters._call_guarded (the single LOSS point; grow-on-ACK lives there too), so this task just RE-ADMITS under the
@@ -1040,10 +1043,10 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         # silent drop) so a truly-unservable burst is VISIBLE, per the SLO "queued-for-later, never a silent miss". The
         # serial _execution_accessors.resolve_call path runs the SAME re-admit loop by recursion — one unified mechanism.
         r = {}
-        _t_budget0 = _tmod.monotonic()
+        _t_budget0 = _time.monotonic()
         _cr = 0
         while True:
-            _remaining = deadline_s - (_tmod.monotonic() - _t_budget0)
+            _remaining = deadline_s - (_time.monotonic() - _t_budget0)
             if _remaining <= 0.0:
                 if (r.get("status_code") if isinstance(r, dict) else None) in (429, 529):
                     _bulk_notify(f"{_raw}: connection rate-limit NOT cleared within deadline {deadline_s:.0f}s after "
