@@ -16,12 +16,12 @@ def test_dependency_map_safety_reports_losses_and_exempts_changed_sources():
                           'removed': {'paths': ['gone'], 'units': {}, 'complete': True}}}
     candidate = {'tests': {'test': {'paths': ['a.py'], 'units': {'a.py': ['one']}, 'complete': True},
                            'added': {'paths': [], 'units': {}, 'complete': True}}}
-    assert compare_dependency_map_safety(baseline, candidate, set()) == {
+    assert compare_dependency_map_safety(baseline, candidate, set(), candidate['tests']) == {
         'test': {'missing_paths': ['b.py'], 'missing_units': {'a.py': ['two'], 'b.py': ['old']},
                  'candidate_complete': True}}
-    assert compare_dependency_map_safety(baseline, candidate, {'a.py', 'b.py'}) == {}
+    assert compare_dependency_map_safety(baseline, candidate, {'a.py', 'b.py'}, candidate['tests']) == {}
     candidate['tests']['test']['complete'] = False
-    assert not compare_dependency_map_safety(baseline, candidate, set())['test']['candidate_complete']
+    assert not compare_dependency_map_safety(baseline, candidate, set(), candidate['tests'])['test']['candidate_complete']
 
 
 def test_dependency_map_safety_ignores_reviewed_test_artifacts():
@@ -30,10 +30,78 @@ def test_dependency_map_safety_ignores_reviewed_test_artifacts():
                  'src/spendguard/__pycache__/example.cpython-311.pyc']
     baseline = {'tests': {'test': {'paths': artifacts + ['tests/test_real.py'], 'units': {}, 'complete': True}}}
     candidate = {'tests': {'test': {'paths': [], 'units': {}, 'complete': True}}}
-    assert compare_dependency_map_safety(baseline, candidate, set())['test']['missing_paths'] == ['tests/test_real.py']
+    assert compare_dependency_map_safety(baseline, candidate, set(), candidate['tests'])['test']['missing_paths'] == ['tests/test_real.py']
     from scripts.test.test_dependency_map_reader import dependency_is_reviewed_test_artifact
     assert not dependency_is_reviewed_test_artifact('tests/tmp_util.py')
     assert not dependency_is_reviewed_test_artifact('tests/tmp_package/source.py', {'tests/tmp_package/source.py'})
+
+
+def test_dependency_map_safety_rejects_empty_candidate():
+    record = {'paths': [], 'units': {}, 'complete': True}
+    first, second = 'tests/test_first.py', 'tests/test_second.py'
+    baseline = {'tests': {first: record, second: record}}
+    inventory = {first, second}
+    empty_losses = compare_dependency_map_safety(baseline, {'tests': {}}, set(), inventory)
+    assert set(empty_losses) == inventory
+
+
+def test_dependency_map_safety_names_missing_existing_test():
+    record = {'paths': [], 'units': {}, 'complete': True}
+    first, second = 'tests/test_first.py', 'tests/test_second.py'
+    baseline = {'tests': {first: record, second: record}}
+    losses = compare_dependency_map_safety(baseline, {'tests': {first: record}}, set(), {first, second})
+    assert set(losses) == {second}
+
+
+def test_dependency_map_safety_exempts_deleted_test():
+    record = {'paths': [], 'units': {}, 'complete': True}
+    first, second = 'tests/test_first.py', 'tests/test_second.py'
+    baseline = {'tests': {first: record, second: record}}
+    assert not compare_dependency_map_safety(baseline, {'tests': {first: record}}, set(), {first})
+
+
+def test_dependency_map_safety_cli_reports_new_tests_without_failure():
+    import json
+    import tempfile
+    from unittest.mock import patch
+    from scripts.test.dependency_map_safety_comparison import dependency_map_safety_cli
+
+    old, new = 'tests/test_first.py', 'tests/test_new.py'
+    record = {'paths': [], 'units': {}, 'complete': True}
+    baseline = {'tests': {old: record}, 'dirty': False, 'commit': 'baseline'}
+    candidate = {'tests': {old: record, new: record}, 'dirty': False, 'commit': 'candidate'}
+    with tempfile.TemporaryDirectory() as directory:
+        baseline_path, candidate_path = Path(directory, 'baseline.json'), Path(directory, 'candidate.json')
+        baseline_path.write_text(json.dumps(baseline))
+        candidate_path.write_text(json.dumps(candidate))
+        with patch('scripts.test.dependency_map_safety_comparison.subprocess.run') as run, \
+                patch('builtins.print') as output:
+            run.side_effect = lambda command, **kwargs: type('Result', (), {
+                'stdout': (old + '\0' + new + '\0').encode() if 'ls-tree' in command else b''})()
+            assert dependency_map_safety_cli([str(baseline_path), str(candidate_path)]) == 0
+    assert new in ' '.join(str(call) for call in output.call_args_list)
+
+
+def test_dependency_map_safety_cli_fails_for_inventory_omission():
+    import json
+    import tempfile
+    from unittest.mock import patch
+    from scripts.test.dependency_map_safety_comparison import dependency_map_safety_cli
+
+    test_path = 'tests/test_existing.py'
+    record = {'paths': [], 'units': {}, 'complete': True}
+    baseline = {'tests': {test_path: record}, 'dirty': False, 'commit': 'baseline'}
+    candidate = {'tests': {}, 'dirty': False, 'commit': 'candidate'}
+    with tempfile.TemporaryDirectory() as directory:
+        baseline_path, candidate_path = Path(directory, 'baseline.json'), Path(directory, 'candidate.json')
+        baseline_path.write_text(json.dumps(baseline))
+        candidate_path.write_text(json.dumps(candidate))
+        with patch('scripts.test.dependency_map_safety_comparison.subprocess.run') as run, \
+                patch('builtins.print') as output:
+            run.side_effect = lambda command, **kwargs: type('Result', (), {
+                'stdout': (test_path + '\0').encode() if 'ls-tree' in command else b''})()
+            assert dependency_map_safety_cli([str(baseline_path), str(candidate_path)]) == 1
+    assert test_path in ' '.join(str(call) for call in output.call_args_list)
 
 
 def test_dependency_recording_keeps_state_dependent_scopes():
@@ -98,12 +166,17 @@ def test_generated_install_metadata_maps_to_always_full_configuration():
     assert dependency_install_source_paths(metadata, set(metadata)) == set(metadata)
     baseline = {'tests': {'test': {'paths': metadata, 'units': {}, 'complete': True}}}
     candidate = {'tests': {'test': dict(result, complete=True)}}
-    assert compare_dependency_map_safety(baseline, candidate, set()) == {}
+    assert compare_dependency_map_safety(baseline, candidate, set(), candidate['tests']) == {}
 
 
 if __name__ == '__main__':
     test_dependency_map_safety_reports_losses_and_exempts_changed_sources()
     test_dependency_map_safety_ignores_reviewed_test_artifacts()
+    test_dependency_map_safety_rejects_empty_candidate()
+    test_dependency_map_safety_names_missing_existing_test()
+    test_dependency_map_safety_exempts_deleted_test()
+    test_dependency_map_safety_cli_reports_new_tests_without_failure()
+    test_dependency_map_safety_cli_fails_for_inventory_omission()
     test_dependency_recording_keeps_state_dependent_scopes()
     test_shared_dependency_envelope_excludes_artifacts()
     test_generated_install_metadata_maps_to_always_full_configuration()

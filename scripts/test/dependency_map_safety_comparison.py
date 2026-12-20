@@ -7,16 +7,19 @@ import subprocess
 if __package__:
     from .test_dependency_map_reader import (dependency_install_source_paths, dependency_is_reviewed_test_artifact,
                                              dependency_tracked_source_paths)
+    from .test_selection_plan import selection_test_inventory
 else:
     from test_dependency_map_reader import (dependency_install_source_paths, dependency_is_reviewed_test_artifact,
                                             dependency_tracked_source_paths)
+    from test_selection_plan import selection_test_inventory
 
 
-def compare_dependency_map_safety(baseline, candidate, changed_paths):
-    """Return all lost paths and units for tests present in both maps."""
-    losses = {}
+def compare_dependency_map_safety(baseline, candidate, changed_paths, candidate_inventory):
+    """Return missing existing tests and lost evidence for shared tests."""
     baseline_tests = baseline['tests']
     candidate_tests = candidate['tests']
+    missing_tests = baseline_tests.keys() - candidate_tests.keys()
+    losses = {test: {'missing_test': True} for test in sorted(missing_tests & set(candidate_inventory))}
     tracked_paths = dependency_tracked_source_paths()
     for test in sorted(baseline_tests.keys() & candidate_tests.keys()):
         old, new = baseline_tests[test], candidate_tests[test]
@@ -49,11 +52,17 @@ def dependency_map_safety_cli(argv=None):
         changed = subprocess.run(['git', 'diff', '--no-renames', '--name-only', '-z',
                                   baseline['commit'], candidate['commit'], '--'],
                                  check=True, capture_output=True).stdout.decode().split('\0')
-        losses = compare_dependency_map_safety(baseline, candidate, set(changed))
+        tree = subprocess.run(['git', 'ls-tree', '-r', '--name-only', '-z', candidate['commit']],
+                              check=True, capture_output=True).stdout.decode().split('\0')
+        inventory = selection_test_inventory(tree)
+        losses = compare_dependency_map_safety(baseline, candidate, set(changed), inventory)
+        new_tests = sorted(candidate['tests'].keys() - baseline['tests'].keys())
+        if new_tests:
+            print(json.dumps({'new_tests': new_tests}, indent=2))
         if losses:
             print(json.dumps(losses, indent=2, sort_keys=True))
             return 1
-        print('Candidate retains all unchanged baseline dependencies for shared tests.')
+        print('Candidate retains all existing baseline tests and unchanged dependencies for shared tests.')
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         parser.exit(2, f'dependency map comparison failed: {error}\n')
