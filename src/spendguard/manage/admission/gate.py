@@ -2808,7 +2808,8 @@ def _report_doctor_eval_judge_policy():
     from spendguard import lane_balance
     try:
         judge, basis = lane_balance.resolve_lane_gate_judge(read_only=True)
-        lane, state, timestamp, candidates = lane_balance.recorded_lane_gate_judge_state(judge)
+        lane, state, timestamp, candidates, recorded = lane_balance.recorded_lane_gate_judge_state(
+            judge, include_details=True)
         age = "age unavailable"
         if timestamp:
             try:
@@ -2816,10 +2817,19 @@ def _report_doctor_eval_judge_policy():
                 age = f"{max(0, int((datetime.now(timezone.utc) - observed).total_seconds()))}s ago"
             except (AttributeError, TypeError, ValueError):
                 pass
-        label = ("READY" if state is True else
-                 "NOT READY: failure, time unknown" if state is False and age == "age unavailable" else
-                 "NOT READY" if state is False else
-                 "not checked: stale/malformed record" if timestamp else "not checked: no recorded state")
+        if state is True:
+            label = "READY"
+        elif state is False:
+            label = (f"NOT READY: last check failed at {timestamp}" + (" (stale)" if not recorded.get("fresh") else "")
+                     if age != "age unavailable" else "NOT READY: failure, time unknown")
+            if recorded.get("reason"):
+                label += f": {recorded['reason']}"
+        elif timestamp and recorded.get("status") is True and not recorded.get("fresh"):
+            label = f"NOT READY: last success at {timestamp} is stale"
+        elif timestamp or recorded.get("recorded"):
+            label = "NOT READY: malformed recorded state"
+        else:
+            label = "not checked: no recorded state"
         marker = "🟢" if state is True else "🔴"
         detail = f"  {marker} eval judge {judge} ({basis}), lane {lane or 'none'}: {label} ({age})"
         if state is not True:
@@ -2827,7 +2837,7 @@ def _report_doctor_eval_judge_policy():
                        "pin with --eval-model or gate.eval_model")
         print(detail)
     except Exception as exc:
-        print(f"  🔴 require_eval on, recorded eval judge state not checked: {exc}")
+        print(f"  🔴 require_eval on, eval judge NOT READY: recorded state unavailable: {exc}")
 
 
 def _doctor_leak_refresh_hint(stale_label, refresh_missing):

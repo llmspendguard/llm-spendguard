@@ -1910,7 +1910,7 @@ def resolve_lane_gate_judge(eval_model=None, *, read_only=False):
     return model, "effective"
 
 
-def recorded_lane_gate_judge_state(model):
+def recorded_lane_gate_judge_state(model, *, include_details=False):
     """Read recorded lane observations and candidate models without probing."""
     from datetime import datetime, timedelta, timezone
     from spendguard.analyze.measurement import LANE_HEALTH_FRESHNESS_HOURS, health_reds
@@ -1924,7 +1924,7 @@ def recorded_lane_gate_judge_state(model):
         provider = None
     judge_lane = None
     candidates = []
-    state, timestamp = None, ""
+    state, timestamp, details = None, "", {}
     for lane in lanes:
         ok, observed = platform_accessors.resolve__last_probe_ok(lane, strict=True)
         lane_provider = _reference_data_accessors.resolve_lane_provider(lane)
@@ -1941,6 +1941,7 @@ def recorded_lane_gate_judge_state(model):
         event_failure = event and event.get("reachable", 0) == 0
         if event_failure and event_time is None:
             ready, recorded_at = False, event.get("ts")
+            status, fresh, use_event = False, False, True
         else:
             use_event = event_time is not None and (probe_time is None or event_time >= probe_time)
             recorded_at = event.get("ts") if use_event else observed
@@ -1948,9 +1949,11 @@ def recorded_lane_gate_judge_state(model):
             fresh = latest_time is not None and timedelta(0) <= now - latest_time <= timedelta(hours=LANE_HEALTH_FRESHNESS_HOURS)
             event_reachable = event.get("reachable") if use_event else None
             status = (bool(event_reachable) if event_reachable in (0, 1) else None) if use_event else ok
-            ready = status if fresh and type(status) is bool else None
+            ready = status if type(status) is bool and (fresh or status is False) else None
         if lane_provider == provider:
             judge_lane, state, timestamp = lane, ready, recorded_at
+            details = {"status": status, "fresh": fresh, "recorded": event is not None or ok is not None or bool(observed),
+                       "reason": event.get("reason") if use_event and event_failure else None}
         if ready:
             models = set(_reference_data_accessors.resolve_lane_model_ids(lane) or [])
             base = _reference_data_accessors.resolve_configured_base(lane)
@@ -1961,7 +1964,8 @@ def recorded_lane_gate_judge_state(model):
                         if m in unserved or _execution_accessors.resolve__lane_model_cooling(lane, m)]
             available = sorted(models - {m for m, _ in excluded})
             candidates.append((lane, available, excluded) if excluded else (lane, available))
-    return judge_lane, state, timestamp, candidates
+    result = (judge_lane, state, timestamp, candidates)
+    return (*result, details) if include_details else result
 
 
 def format_recorded_judge_candidates(candidates):

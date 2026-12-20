@@ -16,6 +16,8 @@ Source: INTENT.md:104–105.
 
 Owner 2026-12-15 12:45 and 13:02: preserve records and ship working behavior; 15:06: complete efficiency work within time bounds. Comprehend must expose the existing bulk gate's separate estimate and sample/evaluation flow, and bind its reusable signature to the normalized question and prompt template.
 The judge selected for a comprehend evaluation must also be forwarded to the subsequent dispatch, so the same judge-bound signature can authorize that run.
+
+Owner 2026-12-15 12:45, 13:02 and 15:06: doctor reads bounded recorded lane observations, retaining the latest event regardless of age. A latest failure is NOT READY with its recorded reason and timestamp (or an unknown-time label); stale failures are marked stale. A stale success is NOT READY and identified as stale. Only an absent observation is reported as not checked; an unavailable store is reported as unavailable.
 The advisor judge's shipped default is read from the model catalog for configuration help and compaction advice, while configured overrides retain precedence.
 
 - **SAFE-003-FR-01**: Each paid batch has a separate zero-spend estimate and projections above the applicable cap are refused; prices come from the pricing authority.

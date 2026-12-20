@@ -50,7 +50,7 @@ def test_judge_unknown_health_failure_time_is_never_discarded():
         with (patch.object(bulkgate, "require_eval", return_value=True),
               patch.object(lane_balance, "resolve_lane_gate_judge", return_value=(HEALTH_ORDER_JUDGE, "test")),
               patch.object(lane_balance, "recorded_lane_gate_judge_state",
-                           return_value=(HEALTH_ORDER_LANE, state, recorded, [])),
+                           return_value=(HEALTH_ORDER_LANE, state, recorded, [], {})),
               contextlib.redirect_stdout(output)):
             gate._report_doctor_eval_judge_policy()
         assert "NOT READY: failure, time unknown" in output.getvalue()

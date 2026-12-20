@@ -23,7 +23,7 @@ def _doctor_recorded_output(state, timestamp):
     output = io.StringIO()
     with (patch.object(bulkgate, "require_eval", return_value=True),
           patch.object(lane_balance, "resolve_lane_gate_judge", return_value=(JUDGE, "pinned")),
-          patch.object(lane_balance, "recorded_lane_gate_judge_state", return_value=("judge-lane", state, timestamp, [(READY_LANE, [READY_MODEL])]), create=True),
+          patch.object(lane_balance, "recorded_lane_gate_judge_state", return_value=("judge-lane", state, timestamp, [(READY_LANE, [READY_MODEL])], {"status": True, "fresh": False}), create=True),
           patch.object(lane_balance, "_preflight_lane_gate_judge", side_effect=AssertionError("writes")),
           contextlib.redirect_stdout(output)):
         gate._report_doctor_eval_judge_policy()
@@ -54,13 +54,13 @@ def test_doctor_judge_lane_no_record():
 
 
 def test_recorded_judge_state_uses_cache_and_health():
-    from spendguard import reliability
     from spendguard.platform import platform_accessors
     rows = [{"kind": "lane", "resource": "bad-lane", "ts": "2026-12-01T00:00:00+00:00"},
             {"kind": "metered", "resource": READY_LANE, "ts": "2026-12-01T00:00:00+00:00"}]
     fresh = datetime.datetime.now(datetime.timezone.utc).isoformat()
     observations = {"bad-lane": (True, fresh), READY_LANE: (True, fresh)}
-    with (patch.object(reliability, "health_reds", return_value=rows) as health,
+    from spendguard.analyze import measurement
+    with (patch.object(measurement, "health_reds", return_value=rows) as health,
           patch.object(platform_accessors, "resolve__last_probe_ok", side_effect=lambda lane, **kw: observations[lane]),
           patch.object(lane_balance._reference_data_accessors, "resolve_lanes", return_value=list(observations)),
           patch.object(lane_balance._reference_data_accessors, "resolve_lane_provider", side_effect=lambda lane: lane),
@@ -83,7 +83,8 @@ def check_eval_judge_recorded_freshness_and_candidates(case):
     fresh = now.isoformat()
     observations = {"stale": (True, stale), "malformed": ("false", fresh),
                     "ready": (True, fresh), "failed": (True, stale)}
-    with (patch.object(reliability, "health_reds", return_value=[]),
+    from spendguard.analyze import measurement
+    with (patch.object(measurement, "health_reds", return_value=[]),
           patch.object(platform_accessors, "resolve__last_probe_ok", side_effect=lambda lane, **kw: observations[lane]),
           patch.object(lane_balance._reference_data_accessors, "resolve_lanes", return_value=list(observations)),
           patch.object(lane_balance._reference_data_accessors, "resolve_lane_provider", side_effect=lambda lane: lane),
@@ -104,7 +105,7 @@ def check_eval_judge_recorded_freshness_and_candidates(case):
         path.write_text(json.dumps({"lane": {"ok": "false", "ts": fresh}}))
         with patch.object(lanes, "_probe_cache_path", return_value=path):
             assert lanes._last_probe_ok("lane", strict=True)[0] is not True
-    assert "not checked: stale/malformed record" in _doctor_recorded_output(None, stale)
+    assert "last success" in _doctor_recorded_output(None, stale) and "stale" in _doctor_recorded_output(None, stale)
 
 
 def test_eval_judge_stale_success():
@@ -119,6 +120,7 @@ def test_eval_judge_expired_failure():
     import sqlite3
     from spendguard import reliability
     from spendguard.platform import lanes
+    from spendguard.analyze import measurement
     from spendguard.store import configuration
 
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -135,14 +137,45 @@ def test_eval_judge_expired_failure():
                                "reason TEXT, fix TEXT, command TEXT, source TEXT, ts TEXT, failure_kind TEXT)")
             connection.execute("INSERT INTO lane_health VALUES (?,?,?,?,?,?,?,?,?)",
                                (lane, "lane", 0, "failed", None, None, "sweep", failure_time.isoformat(), None))
-        with (patch.object(configuration, "db_path", return_value=database),
+        with (patch.object(measurement, "health_reds", reliability.health_reds),
+              patch.object(configuration, "db_path", return_value=database),
               patch.object(lanes, "_probe_cache_path", return_value=probe),
               patch.object(lane_balance._reference_data_accessors, "resolve_lanes", return_value=[lane]),
               patch.object(lane_balance._reference_data_accessors, "resolve_lane_provider", return_value=lane),
               patch.object(lane_balance._execution_accessors, "resolve_provider_for", return_value=lane)):
             assert reliability.health_reds(read_only=True) == []
             actual_lane, state, timestamp, candidates = lane_balance.recorded_lane_gate_judge_state(JUDGE)
-        assert (actual_lane, state, timestamp, candidates) == (lane, None, success_time.isoformat(), [])
+        assert (actual_lane, state, timestamp, candidates) == (lane, False, failure_time.isoformat(), [])
+
+
+def check_eval_judge_failure_detail(timestamp, expected):
+    from spendguard.analyze import measurement
+    from spendguard.platform import platform_accessors
+    row = {"kind": "lane", "resource": READY_LANE, "ts": timestamp,
+           "reachable": 0, "reason": "authentication failed"}
+    output = io.StringIO()
+    with (patch.object(measurement, "health_reds", return_value=[row]),
+          patch.object(platform_accessors, "resolve__last_probe_ok", return_value=(None, "")),
+          patch.object(lane_balance._reference_data_accessors, "resolve_lanes", return_value=[READY_LANE]),
+          patch.object(lane_balance._reference_data_accessors, "resolve_lane_provider", return_value=READY_LANE),
+          patch.object(lane_balance._execution_accessors, "resolve_provider_for", return_value=READY_LANE),
+          patch.object(bulkgate, "require_eval", return_value=True),
+          patch.object(lane_balance, "resolve_lane_gate_judge", return_value=(JUDGE, "pinned")),
+          contextlib.redirect_stdout(output)):
+        gate._report_doctor_eval_judge_policy()
+    assert expected in output.getvalue() and "authentication failed" in output.getvalue()
+    if timestamp:
+        assert "(stale)" in output.getvalue()
+
+def test_eval_judge_stale_failure_detail():
+    from spendguard.analyze import measurement
+    freshness = inspect.signature(measurement.health_reds).parameters["since_hours"].default
+    stale = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=freshness + 1)).isoformat()
+    check_eval_judge_failure_detail(stale, "last check failed at")
+
+
+def test_eval_judge_undated_failure_detail():
+    check_eval_judge_failure_detail(None, "failure, time unknown")
 
 
 def test_eval_judge_candidate_exclusions():
@@ -182,7 +215,7 @@ def test_eval_judge_newer_failure_survives_cooldown():
         assert (actual_lane, state, timestamp, candidates) == (lane, False, failure, []), (actual_lane, state, timestamp, candidates)
 
 
-def test_eval_judge_missing_health_store_is_not_checked():
+def test_eval_judge_missing_health_store_reports_unavailable():
     import sqlite3
     from spendguard import reliability
     from spendguard.analyze import measurement
@@ -209,7 +242,7 @@ def test_eval_judge_missing_health_store_is_not_checked():
                                return_value=(True, datetime.datetime.now(datetime.timezone.utc).isoformat())),
                   contextlib.redirect_stdout(output)):
                 gate._report_doctor_eval_judge_policy()
-            assert "not checked:" in output.getvalue()
+            assert "NOT READY: recorded state unavailable" in output.getvalue()
             assert "🟢" not in output.getvalue()
 
 
@@ -222,6 +255,8 @@ if __name__ == "__main__":
     test_eval_judge_stale_success()
     test_eval_judge_malformed_success()
     test_eval_judge_expired_failure()
+    test_eval_judge_stale_failure_detail()
+    test_eval_judge_undated_failure_detail()
     test_eval_judge_candidate_exclusions()
     test_eval_judge_newer_failure_survives_cooldown()
-    test_eval_judge_missing_health_store_is_not_checked()
+    test_eval_judge_missing_health_store_reports_unavailable()
