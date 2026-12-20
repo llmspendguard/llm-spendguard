@@ -1,5 +1,24 @@
 """Read recorded test dependencies without imposing a test-selection policy."""
 
+DEPENDENCY_INSTALL_CONFIGURATION = frozenset({'pyproject.toml', 'setup.py'})
+# These two untracked files are produced by editable installation; direct_url
+# describes installer provenance rather than pyproject content. Both package
+# configuration and CI/install changes must therefore select the whole suite.
+DEPENDENCY_GENERATED_INSTALL_METADATA = frozenset({
+    'src/llm_spendguard.egg-info/entry_points.txt',
+    'src/llm_spendguard.egg-info/direct_url.json',
+})
+
+
+def dependency_install_source_paths(paths, tracked_paths=()):
+    """Replace reviewed untracked install metadata with its configuration."""
+    paths = set(paths)
+    generated = DEPENDENCY_GENERATED_INSTALL_METADATA.intersection(paths).difference(tracked_paths)
+    if generated:
+        paths.difference_update(generated)
+        paths.update(DEPENDENCY_INSTALL_CONFIGURATION)
+    return paths
+
 
 def dependency_is_reviewed_test_artifact(path, tracked_paths=()):
     """Recognize repository-local runtime artifact locations, not source files."""

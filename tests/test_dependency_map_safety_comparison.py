@@ -64,7 +64,8 @@ def test_shared_dependency_envelope_excludes_artifacts():
                         'units': {artifact: ['<module>'], source: ['<module>']}}}
     with patch.object(chunked_suite, 'dependency_dynamic_code_scope', return_value=([], [])):
         result = chunked_suite.chunked_dependency_map_envelope(records, 'commit', False)['tests']['test']
-    assert result['paths'] == result['opened_paths'] == [source]
+    assert result['paths'] == ['pyproject.toml', 'setup.py', source]
+    assert result['opened_paths'] == [source]
     assert result['units'] == {source: ['<module>']}
 
     temporary_test = 'tests/tmpabcdefgh/test_fixture.py'
@@ -72,9 +73,32 @@ def test_shared_dependency_envelope_excludes_artifacts():
                                 'units': {temporary_test: ['<module>'], artifact: ['<module>']}}}
     with patch.object(chunked_suite, 'dependency_dynamic_code_scope', return_value=([], [])):
         result = chunked_suite.chunked_dependency_map_envelope(records, 'commit', False)['tests'][temporary_test]
-    assert result['paths'] == [temporary_test, artifact]
+    assert result['paths'] == ['pyproject.toml', 'setup.py', artifact, temporary_test]
     assert result['opened_paths'] == [artifact]
     assert set(result['units']) == {temporary_test, artifact}
+
+
+def test_generated_install_metadata_maps_to_always_full_configuration():
+    from unittest.mock import patch
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts' / 'test'))
+    from scripts.test import chunked_suite
+    from scripts.test.test_dependency_map_reader import dependency_install_source_paths
+    from scripts.test.test_selection_policy import choose_test_selection
+
+    metadata = ['src/llm_spendguard.egg-info/entry_points.txt',
+                'src/llm_spendguard.egg-info/direct_url.json']
+    records = {'test': {'paths': metadata, 'opened_paths': metadata, 'units': {}}}
+    with patch.object(chunked_suite, 'dependency_dynamic_code_scope', return_value=([], [])):
+        result = chunked_suite.chunked_dependency_map_envelope(records, 'commit', False)['tests']['test']
+    assert result['paths'] == ['pyproject.toml', 'setup.py']
+    assert result['opened_paths'] == []
+    for configuration in ('pyproject.toml', 'setup.py'):
+        selection = choose_test_selection(None, {'tests/example.py'}, {configuration: 'M'}, None)
+        assert selection['full'] and selection['tests'] == ['tests/example.py']
+    assert dependency_install_source_paths(metadata, set(metadata)) == set(metadata)
+    baseline = {'tests': {'test': {'paths': metadata, 'units': {}, 'complete': True}}}
+    candidate = {'tests': {'test': dict(result, complete=True)}}
+    assert compare_dependency_map_safety(baseline, candidate, set()) == {}
 
 
 if __name__ == '__main__':
@@ -82,3 +106,4 @@ if __name__ == '__main__':
     test_dependency_map_safety_ignores_reviewed_test_artifacts()
     test_dependency_recording_keeps_state_dependent_scopes()
     test_shared_dependency_envelope_excludes_artifacts()
+    test_generated_install_metadata_maps_to_always_full_configuration()

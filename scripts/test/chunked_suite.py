@@ -687,7 +687,9 @@ def chunked_recording_survivors(test_directories):
 
 def chunked_dependency_map_envelope(records, commit, dirty):
     """Build the shared serial and shard map format."""
-    from test_dependency_map_reader import dependency_is_reviewed_test_artifact, dependency_tracked_source_paths
+    from test_dependency_map_reader import (DEPENDENCY_GENERATED_INSTALL_METADATA, DEPENDENCY_INSTALL_CONFIGURATION,
+                                            dependency_install_source_paths, dependency_is_reviewed_test_artifact,
+                                            dependency_tracked_source_paths)
 
     tracked_paths = dependency_tracked_source_paths()
     for test_path, record in records.items():
@@ -697,6 +699,10 @@ def chunked_dependency_map_envelope(records, commit, dirty):
             record[field] = [path for path in record[field]
                              if (test_is_artifact and path.startswith(test_directory + '/'))
                              or not dependency_is_reviewed_test_artifact(path, tracked_paths)]
+        record['paths'] = sorted(dependency_install_source_paths(record['paths'], tracked_paths)
+                                 | DEPENDENCY_INSTALL_CONFIGURATION)
+        record['opened_paths'] = [path for path in record['opened_paths']
+                                  if path not in DEPENDENCY_GENERATED_INSTALL_METADATA or path in tracked_paths]
         record['units'] = {path: units for path, units in record['units'].items()
                            if (test_is_artifact and path.startswith(test_directory + '/'))
                            or not dependency_is_reviewed_test_artifact(path, tracked_paths)}

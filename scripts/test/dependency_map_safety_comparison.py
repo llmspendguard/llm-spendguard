@@ -5,9 +5,11 @@ from pathlib import Path
 import subprocess
 
 if __package__:
-    from .test_dependency_map_reader import dependency_is_reviewed_test_artifact, dependency_tracked_source_paths
+    from .test_dependency_map_reader import (dependency_install_source_paths, dependency_is_reviewed_test_artifact,
+                                             dependency_tracked_source_paths)
 else:
-    from test_dependency_map_reader import dependency_is_reviewed_test_artifact, dependency_tracked_source_paths
+    from test_dependency_map_reader import (dependency_install_source_paths, dependency_is_reviewed_test_artifact,
+                                            dependency_tracked_source_paths)
 
 
 def compare_dependency_map_safety(baseline, candidate, changed_paths):
@@ -18,7 +20,9 @@ def compare_dependency_map_safety(baseline, candidate, changed_paths):
     tracked_paths = dependency_tracked_source_paths()
     for test in sorted(baseline_tests.keys() & candidate_tests.keys()):
         old, new = baseline_tests[test], candidate_tests[test]
-        missing_paths = sorted(path for path in set(old['paths']) - set(new['paths']) - changed_paths
+        old_paths = dependency_install_source_paths(old['paths'], tracked_paths)
+        new_paths = dependency_install_source_paths(new['paths'], tracked_paths)
+        missing_paths = sorted(path for path in old_paths - new_paths - changed_paths
                                if not dependency_is_reviewed_test_artifact(path, tracked_paths))
         missing_units = {}
         for path, names in old['units'].items():

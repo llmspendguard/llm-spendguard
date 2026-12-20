@@ -19,6 +19,33 @@ UNSTABLE_UNIT_CASES = {
         'ManagedRequestCursorState.release_idle_managed_request_cursor',
 }
 
+STATE_DEPENDENT_UNIT_CASES = {
+    'src/spendguard/platform/setup.py': {'manifest_egg_link_exists', 'manifest_origin_install_kind'},
+    'src/spendguard/store/spend_search/ledger_read.py': {
+        '_ledger_bounded_read_handle', '_ledger_bounded_read_handle.ledger_read_progress'},
+    'src/spendguard/manage/token_operations/owner_liveness.py': {'classify_recorded_owner_liveness'},
+    'src/spendguard/analyze/cost_estimation/expected_output.py': {'_discard_if_contaminated', '_model_ceiling'},
+}
+
+
+def check_recording_retains_state_dependent_execution_units():
+    missing = {}
+    for source, expected in STATE_DEPENDENT_UNIT_CASES.items():
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / 'process.start.json').write_text(json.dumps({'pid': 1, 'parent_pid': 0}))
+            (directory / 'process.exit.json').write_text(json.dumps({
+                'pid': 1, 'paths': [source], 'opened_paths': [], 'launches': [],
+                'non_python_launches': [], 'gaps': [], 'executed_lines': {source: []},
+                'startup_execution_gap': False,
+            }))
+            record = merge_dependency_process_records(directory)
+            assert record['complete'], record
+            absent = expected - set(record['units'].get(source, []))
+            if absent:
+                missing[source] = sorted(absent)
+    assert not missing, missing
+
 
 def check_recording_retains_cache_and_cleanup_units():
     with tempfile.TemporaryDirectory() as temporary:
@@ -76,6 +103,7 @@ def check_recording_retains_cleanup_without_observation():
 
 
 if __name__ == '__main__':
+    check_recording_retains_state_dependent_execution_units()
     check_recording_retains_cache_and_cleanup_units()
     check_recording_retains_cold_catalog_inputs_after_warm_open()
     check_recording_retains_cleanup_without_observation()

@@ -70,6 +70,12 @@ DEPENDENCY_UNSTABLE_EXECUTION_FILES = DEPENDENCY_CATALOG_COMPILER_FILES | DEPEND
     'src/spendguard/platform/fleet.py',
     'src/spendguard/manage/token_operations/delegate_jobs.py',
     'src/spendguard/manage/token_operations/execution_journal.py',
+    # Metadata fallback, SQLite progress callbacks, observer scheduling, and
+    # learned-output history vary across otherwise equivalent test runs.
+    'src/spendguard/platform/setup.py',
+    'src/spendguard/store/spend_search/ledger_read.py',
+    'src/spendguard/manage/token_operations/owner_liveness.py',
+    'src/spendguard/analyze/cost_estimation/expected_output.py',
 }) | DEPENDENCY_TOKEN_OPERATION_IMPORT_FILES
 DEPENDENCY_PYTHON_NAME = re.compile(r"(?:python(?:\d+(?:\.\d+)?)?|pypy.*)", re.IGNORECASE)
 DEPENDENCY_SHORT_OPTIONS_WITH_ARGUMENTS = frozenset('WX')

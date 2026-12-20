@@ -33,7 +33,7 @@ The always-full paths and their reasons are:
 | Paths | Reason |
 | --- | --- |
 | `.github/*` | CI configuration changes the suite or its execution environment. |
-| `pyproject.toml`, `**/pyproject.toml`, `requirements*.txt`, `**/requirements*.txt`, `*.lock`, `**/*.lock`, `Pipfile`, `Pipfile.lock` | Packaging and dependency changes can affect every test. |
+| `pyproject.toml`, `**/pyproject.toml`, `setup.py`, `requirements*.txt`, `**/requirements*.txt`, `*.lock`, `**/*.lock`, `Pipfile`, `Pipfile.lock` | Packaging and dependency changes can affect every test. |
 | `tests/conftest*`, `tests/test_runner.py`, `tests/_gate_*` | Shared test setup and gate contracts affect suite execution globally. |
 | `scripts/test/chunked_suite.py`, `scripts/test/prepush_ci_parity_gate.py` | These run the suite and its pre-push legs. |
 | `scripts/test/shadow_test_selection.py`, `scripts/test/test_selection_plan.py`, `scripts/test/test_selection_policy.py`, `scripts/test/test_dependency_recording.py`, `scripts/test/test_dependency_map_reader.py`, `scripts/test/dependency_execution_coverage.ini` | These select tests or define and interpret dependency evidence. |
@@ -94,6 +94,17 @@ retains all scopes in the reviewed ledger cleanup files: garbage collection
 may execute them in a test that never otherwise touches the ledger. These
 expansions do not establish complete map equivalence; compare complete maps to
 detect other omissions.
+
+Untracked editable-install `entry_points.txt` and `direct_url.json` metadata
+are represented by the packaging configuration paths in both map envelopes
+and safety comparisons; tracked files retain their identity. Every test retains
+those configuration paths, which both force full selection. This accounts for
+generated entry points and installer provenance even when metadata is absent or
+removed between tests. Observing the setup, bounded ledger read, owner liveness,
+or expected-output execution files retains all scopes in the observed file:
+their branches depend respectively on install state, read progress, observer
+scheduling, and prior history. These conservative rules follow the owner's
+2026-12-15 13:02 and 15:06 directions above.
 
 Following the owner's 2026-12-15 13:02 and 15:06 directions, test shards create
 fresh editable installations, matching the serial recorder's install mode.
