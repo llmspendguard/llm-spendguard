@@ -7,8 +7,8 @@ HARD-STOPS a single batch projected over the cap — then, if interactive, asks
 whether to allow it anyway (so you can override and "find a better way" next time).
 
 Design for safety on a live submit path:
-  * FAIL-OPEN on any internal/estimation error — never breaks a job by accident.
-  * Only the deliberate over-cap stop blocks (raises SpendGateRefused).
+  * Batch estimate and cap-check errors refuse the submission, unless explicitly forced.
+  * SQLite busy/locked errors in accepted-batch recording alone fail open.
   * Env knobs (read per-call, so tunable per process):
       GATE_CAP=<dollars>   per-batch cap (default 75)
       GATE_DISABLE=1       skip the gate entirely
@@ -23,11 +23,13 @@ from . import admission_accessors as _admission_accessors
 import io
 import contextvars
 import math
+import sqlite3
 import os, sys, json, functools, datetime, time, threading
 
 from ... import pricing
 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
 _calls = None
+_BATCH_RECORDING_TRANSIENT_SQLITE_CODES = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
 def _set_gate_calls_module_contract(calls_module_contract):
@@ -413,10 +415,7 @@ def _estimate_anthropic_requests(requests, intent=None, declared_out=None):
         n += 1
         params = r.get("params") if isinstance(r, dict) else getattr(r, "params", None)
         if params is None:
-            # a request with no params contributes zero tokens; COUNT it so the estimate is not silently short
-            # (n still counts it, but in_tok would understate the batch with no trace) — surfaced, not dropped.
-            skipped += 1
-            continue
+            raise ValueError("batch request missing params")
         g = (params.get if isinstance(params, dict) else (lambda k, d=None, _p=params: getattr(_p, k, d)))
         model = model or g("model")
         row_model = g("model")
@@ -443,9 +442,6 @@ def _estimate_anthropic_requests(requests, intent=None, declared_out=None):
     # THE ESTIMATE BASIS (what the job will PLAUSIBLY emit) — measured(intent) → measured(model) → declared → ceiling,
     # per request × count. This is DISTINCT from the ceiling we SEND: using the ceiling as the estimate over-stated by
     # ~100x and made a $ cap unusable for authorization. out_basis names the basis honestly (no more 'caller-cap' lie).
-    if skipped:
-        _gate_warn_once(f"[spendguard] anthropic batch estimate: {skipped} of {n} request(s) had no params and were "
-                   f"counted as zero tokens — the estimate may understate this batch.")
     cost = sum(pricing.batch_cost(m, counts[0], counts[1], provider="anthropic") for m, counts in by_model.items())
     # WORST CASE — every request runs to its SEND ceiling. Priced for the SEPARATE ceiling guard (_worst_case_check), a
     # backstop that still catches a genuinely runaway request set; NEVER the authorization estimate.
@@ -470,6 +466,10 @@ def estimate_message_batch(requests, intent=None, declared_out=None):
 
 class GateLogWriteRefusal(BaseException):
     """Refuse a submission when its gate audit record cannot be written."""
+
+
+class BatchEstimateUnavailable(SpendGateRefused):
+    """A batch cannot be admitted because its cost check failed."""
 
 
 def _log(rec):
@@ -816,7 +816,7 @@ def _bulkgate_check(est):
     For a bulk batch (> preview_max requests), require a FRESH estimate + verified test for its call-class sig, else
     block. Sig = the consumer's stamped est['sg_sig'] if present, else a fallback from model + intent. Default mode is
     `warn` (logs would-block, allows) so it doesn't break consumers on day one; SPENDGUARD_ENFORCE=block to enforce.
-    Fail-OPEN on any internal error (never break a legit job because the gate itself hiccuped)."""
+    An internal check failure propagates to the batch admission guard."""
     from . import bulkgate
     try:
         n = int(est.get("requests", 0) or 0)
@@ -834,8 +834,6 @@ def _bulkgate_check(est):
         bulkgate.check_bulk(s, model, n, float(est.get("cost", 0) or 0))  # warn→log+allow; block→raise GateBlocked
     except bulkgate.GateBlocked:
         raise                                                            # a real block — propagate (stops the batch)
-    except Exception as e:
-        print(f"[spend_gate] WARN bulkgate check failed ({e}); allowing (fail-open)", file=sys.stderr)
 
 
 def _decide_and_account(est):
@@ -848,7 +846,12 @@ def _decide_and_account(est):
     _worst_case_check(est)                                                        # SEPARATE ceiling guard: runaway worst-case (may raise)
     if _call_corpus_accessors.resolve_calls_current().get("defer_batch_booking"):
         return                                                        # submitter books only after provider acceptance
-    record_accepted_batch_estimate(est)
+    try:
+        record_accepted_batch_estimate(est)
+    except sqlite3.OperationalError as error:
+        if getattr(error, "sqlite_errorcode", None) not in _BATCH_RECORDING_TRANSIENT_SQLITE_CODES:
+            raise
+        print(f"[spend_gate] WARN batch recording unavailable ({error}); allowing (fail-open)", file=sys.stderr)
 
 
 def record_metered_success_for_intent_caps(*args, intent=None, on_calls_failure=None, **kwargs):
@@ -916,14 +919,11 @@ def _gate_openai_files(kw, args=()):
         if getattr(error, "unknown_dimensions", False):
             est = _warn_unknown_image_fallback(_estimate_openai_jsonl, data, intent=_intent, declared_out=_declared)
             if est is None:
-                return
+                raise error
         else:
-            return
+            raise
     except deliberate_stop_types():        # a spend refusal / deadline / refusal-to-ground must HALT, never fail-open
         raise
-    except Exception as e:
-        print(f"[spend_gate] WARN openai estimate failed ({e}); allowing (fail-open)", file=sys.stderr)
-        return
     if _intent:
         _intent_door_gate(_intent, est["cost"], est.get("provider"), est.get("model"))
     _decide_and_account(est)  # per-batch cap + daily/monthly + the separate worst-case ceiling guard
@@ -953,14 +953,11 @@ def _gate_anthropic(kw, args=()):
         if getattr(error, "unknown_dimensions", False):
             est = _warn_unknown_image_fallback(_estimate_anthropic_requests, requests, intent=_intent, declared_out=_declared)
             if est is None:
-                return
+                raise error
         else:
-            return
+            raise
     except deliberate_stop_types():       # a spend refusal / deadline / refusal-to-ground must HALT, never be swallowed
         raise                              # into a fail-open 'allow' (DELIBERATE REFUSAL never fail-open)
-    except Exception as e:
-        print(f"[spend_gate] WARN anthropic estimate failed ({e}); allowing (fail-open)", file=sys.stderr)
-        return
     if _intent:
         _intent_door_gate(_intent, est["cost"], est.get("provider"), est.get("model"))
     _decide_and_account(est)  # per-batch cap + daily/monthly + the separate worst-case ceiling guard
@@ -1861,8 +1858,7 @@ def _wrap_gated(orig, is_async, pre=None, post=None):
     """The ONE spend-gate method wrapper — the shared structure every gated SDK method uses: check the kill-switch,
     run the real call (sync or async), and time it. Each surface supplies only its own two hooks, so _gate_wrap /
     _wrap_rt / _wrap_rt_units cannot drift on that structure (there is one copy of it):
-      pre(self, a, kw)       — pre-call. Only a DELIBERATE SpendGateRefused may propagate to block the call; each
-                               hook owns its OWN fail-open for every other error, so a gate bug never breaks the call.
+      pre(self, a, kw)       — pre-call. Each hook owns its error and refusal policy.
       post(kw, r, t0) -> r   — post-call accounting; returns the (possibly-adjusted) result and never raises.
     Either hook may be None. _disabled() (the kill-switch) is re-checked before each hook, exactly as the three
     hand-written wrappers did. Invariants pinned by tests/test_gate_properties.py + tests/test_gate_consolidation.py."""
@@ -2345,36 +2341,45 @@ INTERCEPTORS = [
 _EXTRA = []
 
 
-def register(module_path: str, class_name: str, method: str, gate_fn, is_async: bool = False) -> None:
-    """Register a new SDK surface to gate (e.g. a future provider). gate_fn(kw, args) -> None|raise."""
-    _EXTRA.append((module_path, class_name, method, gate_fn, is_async))
+def register(module_path: str, class_name: str, method: str, gate_fn, is_async: bool = False,
+             *, cost_estimate: bool = False) -> None:
+    """Register an SDK callback; mark cost-estimating callbacks to fail closed on errors."""
+    _EXTRA.append((module_path, class_name, method, gate_fn, is_async, cost_estimate))
 
 
-def _guard(gate_fn, kw, a):
-    """Run a gate_fn fail-OPEN: only a DELIBERATE refusal blocks; any other error (e.g. a `database is locked`
-    under fleet concurrency, or a third-party register()'d fn) logs and lets the call proceed — the gate must
-    never break a legitimate job by accident. `except SpendGateRefused` names the CONCEPT: it catches every
-    deliberate refusal — SpendGateRefused itself AND its subclasses (bulkgate.GateBlocked, the estimate+test-first
-    lifecycle block) — so a refusal is NEVER mistaken for a malfunction and let through. This is the single
-    chokepoint every gated SDK call passes; a deliberate refusal leaking into the `except Exception` fail-open
-    arm here silently stops the gate from gating (see tests/test_deliberate_refusal_is_never_failopen.py)."""
+def _guard(gate_fn, kw, a, *, cost_estimate=False, force=False):
+    """Refuse failed batch cost checks and record the cause or explicit force override.
+
+    Non-cost third-party callbacks retain fail-open behavior. Only SQLite busy/locked errors from
+    accepted-batch recording are allowed by that recording operation, never from a cost check.
+    Deliberate stops always propagate.
+    """
     try:
         gate_fn(kw, a)
-    except SpendGateRefused:                 # the CONCEPT — incl. every refusal subclass; NEVER an enumerated list
+    except deliberate_stop_types():
         raise
     except Exception as e:
-        print(f"[spend_gate] WARN gate error ({e}); allowing (fail-open)", file=sys.stderr)
+        if not (cost_estimate or gate_fn in (_gate_openai_files, _gate_anthropic)):
+            print(f"[spend_gate] WARN non-cost gate error ({e}); allowing (fail-open)", file=sys.stderr)
+            return
+        cause = f"{type(e).__name__}: {e}"
+        forced = force or os.getenv("GATE_FORCE") == "1"
+        _log({"decision": "estimate_unavailable_override" if forced else "estimate_unavailable_refused",
+              "cause": cause})
+        if not forced:
+            raise BatchEstimateUnavailable(f"batch estimate unavailable: {cause}") from e
+        print(f"[spend_gate] WARN estimate unavailable ({cause}); forced override", file=sys.stderr)
 
 
-def _gate_wrap(orig, gate_fn, is_async):
-    # Batch surfaces: a single pre-call guard (only SpendGateRefused propagates; all else fails open), no accounting.
+def _gate_wrap(orig, gate_fn, is_async, cost_estimate=False):
+    # Batch surfaces: a single pre-call guard, no post-call accounting.
     # Structure shared via _wrap_gated.
     return _wrap_gated(_deferred_scoped_gate_orig(orig, is_async, False), is_async,
-                       pre=lambda self, a, kw: _guard(gate_fn, kw, a))
+                       pre=lambda self, a, kw: _guard(gate_fn, kw, a, cost_estimate=cost_estimate))
 
 
-def _apply(module_path, class_name, method, gate_fn, is_async):
-    _patch_method(module_path, class_name, method, lambda cur: _gate_wrap(cur, gate_fn, is_async))
+def _apply(module_path, class_name, method, gate_fn, is_async, cost_estimate=False):
+    _patch_method(module_path, class_name, method, lambda cur: _gate_wrap(cur, gate_fn, is_async, cost_estimate))
 
 
 def _apply_rt(module_path, class_name, method, est_fn, act_fn, is_async):

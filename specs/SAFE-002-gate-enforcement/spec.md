@@ -16,6 +16,7 @@ Source: INTENT.md:103.
 
 - **SAFE-002-FR-01**: Required enforcement refuses execution if the gate is not enforcing in the actual interpreter. Successful governed calls preserve their provider result.
 - **SAFE-002-FR-02**: Block gate errors when `require()` made enforcement mandatory; otherwise warn and proceed.
+- **SAFE-002-FR-03**: Batch spend admission must refuse and record an unavailable estimate or cap check, including its exception class and message; an explicit force override must be recorded. Only explicitly identified infrastructure failures outside the cost check may fail open. This applies to batch-purpose uploads and batch creation for both providers. Owner 2026-12-20 15:42: fix all we can; every spend control must be real when it matters or fail loud. Coverage of direct OpenAI batch creation remains unproven.
 
 ## Acceptance Scenarios
 
