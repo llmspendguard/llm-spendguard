@@ -22,8 +22,8 @@ class LaneGateBindingRegressions(unittest.TestCase):
               patch.object(lane_balance._lane_gate_accessors, "resolve_preview_max", return_value=1),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
               patch.object(lane_balance._lane_gate_accessors, "resolve__log_block"),
-              patch.object(lane_balance._lane_gate_accessors, "resolve_gate_eval_model",
-                           side_effect=lambda model: model or automatic[0])):
+              patch.object(lane_balance, "resolve_lane_gate_judge",
+                           side_effect=lambda model: (model or automatic[0], "fixture"))):
             first = lane_balance.lane_bulk_work_signature("intent", refuse_billed=True, eval_model="first")
             second = lane_balance.lane_bulk_work_signature("intent", refuse_billed=True, eval_model="second")
             self.assertNotEqual(first, second)
@@ -50,6 +50,7 @@ class LaneGateBindingRegressions(unittest.TestCase):
 
     def test_actual_dispatch_arguments_are_recomputed(self):
         with (patch.object(lane_balance._lane_gate_accessors, "resolve_mode", return_value="block"),
+              patch.object(lane_balance, "resolve_lane_gate_judge", return_value=(None, "fixture")),
               patch.object(lane_balance._lane_gate_accessors, "resolve_preview_max", return_value=1),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
               patch.object(lane_balance._lane_gate_accessors, "resolve__log_block")):
@@ -76,6 +77,7 @@ class LaneGateBindingRegressions(unittest.TestCase):
     def test_fan_recomputes_signature_from_dispatch_reasoning(self):
         arms = [("lane", "model")]
         with (patch.object(lane_balance, "_bulk_arms", return_value=arms),
+              patch.object(lane_balance, "resolve_lane_gate_judge", return_value=(None, "fixture")),
               patch.object(lane_balance.bulk_resilience, "require_resilient"),
               patch.object(lane_balance._lane_gate_accessors, "resolve_mode", return_value="block"),
               patch.object(lane_balance._lane_gate_accessors, "resolve_preview_max", return_value=1),
@@ -90,6 +92,7 @@ class LaneGateBindingRegressions(unittest.TestCase):
         configured = ["first"]
         with (patch.object(lane_balance.config, "_cfg_get", side_effect=lambda *args: configured
                            if args[:2] == ("advisor", "delegate_lanes") else None),
+              patch.object(lane_balance, "resolve_lane_gate_judge", return_value=(None, "fixture")),
               patch.object(lane_balance, "_bulk_arms", side_effect=lambda intent, lanes=None:
                            [(lane, "model") for lane in (lanes or configured)]),
               patch.object(lane_balance.bulk_resilience, "require_resilient"),
@@ -122,7 +125,7 @@ class LaneGateBindingRegressions(unittest.TestCase):
             dispatched.extend(kwargs["prompt_for"](item) for item in tasks)
             return [output]
         with (patch.object(lane_balance, "_preflight_lane_gate_judge"),
-              patch.object(lane_balance._lane_gate_accessors, "resolve_gate_eval_model", return_value="judge"),
+              patch.object(lane_balance, "resolve_lane_gate_judge", return_value=("judge", "fixture")),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gated_batch", return_value=CaptureLaneGateJob()),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
               patch.object(routing_accessors, "resolve_lane_fan_estimate", return_value=estimate),

@@ -2799,6 +2799,18 @@ def _report_doctor_pending_user_site_restores():
         return True
 
 
+def _report_doctor_eval_judge_policy():
+    """Report whether the required lane eval has an admissible judge."""
+    from . import bulkgate
+    if not bulkgate.require_eval():
+        return
+    from spendguard import lane_balance
+    try:
+        lane_balance.resolve_lane_gate_judge()
+    except bulkgate.SpendGateRefused as exc:
+        print(f"  🔴 require_eval on, no admissible eval judge: {exc}")
+
+
 def _doctor_leak_refresh_hint(stale_label, refresh_missing):
     return refresh_missing['detail'] if stale_label and refresh_missing else '`spendguard doctor --live` refreshes'
 
@@ -2865,6 +2877,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
         elif _code_v:
             print(f"  version   : 🟢 {_code_v}")
         if cmd == "doctor":
+            _report_doctor_eval_judge_policy()
             from spendguard.store.spend_search import print_lane_failure_visibility
             print_lane_failure_visibility(indent="  ")
             from .intent_family_visibility import print_doctor_intent_family_budgets

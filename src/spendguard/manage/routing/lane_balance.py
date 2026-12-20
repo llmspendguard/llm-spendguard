@@ -1903,6 +1903,33 @@ def _lane_gate_effective_pool(lanes):
     return list(lanes or config._cfg_get("advisor", "delegate_lanes", None) or reference_data_accessors.resolve_lanes())
 
 
+def resolve_lane_gate_judge(eval_model=None):
+    """Resolve an explicitly pinned judge; refuse when judge-quality evidence is unavailable."""
+    import os
+    from spendguard.store.configuration import reclaim_config_value
+    from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal
+
+    configured = os.getenv("SPENDGUARD_EVAL_MODEL")
+    if configured is None:
+        configured = reclaim_config_value("gate", "eval_model", None)
+    pinned = eval_model or configured
+    if pinned:
+        return pinned, "pinned"
+    candidates = []
+    for lane in _reference_data_accessors.resolve_lanes():
+        model = _reference_data_accessors.resolve_configured_base(lane)
+        candidates.append(f"{lane}: {model or 'no configured model'}, readiness and judge quality unknown "
+                          "(evidence unavailable)")
+    details = "; ".join(candidates) if candidates else "no configured subscription lanes"
+    refusal = LaneUnavailableRefusal(
+        "No admissible eval judge: " + details + ". Choose --eval-model or gate.eval_model; "
+        "gate.eval_judge_quality_bar enables automatic choice only when verified judge-quality evidence is available.")
+    refusal.blocked_party = "eval_judge"
+    refusal.remedy_config_key = "gate.eval_model"
+    refusal.remedy_cli_option = "--eval-model"
+    raise refusal
+
+
 def lane_bulk_work_signature(intent, system=None, lanes=None, tier=None, refuse_billed=False, schema=None,
                              reasoning=None, metered_only=False, images=False, template_id=None,
                              template_version=None, vision_model=None, pinned_model=None, effective_arms=None,
@@ -1938,7 +1965,7 @@ def require_lane_bulk_gate(intent, count, system, lanes, tier, refuse_billed, sc
     if (_lane_gate_test_active.get() and count <= _lane_gate_accessors.resolve_preview_max()
             or _lane_gate_accessors.resolve_mode() == "off" or count < _lane_gate_accessors.resolve_preview_max()):
         return
-    judge = _lane_gate_accessors.resolve_gate_eval_model(eval_model)
+    judge, _basis = resolve_lane_gate_judge(eval_model)
     expected = lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
                                         metered_only, images, template_id, template_version, vision_model, pinned_model,
                                         effective_arms, judge)
@@ -2025,7 +2052,7 @@ def lane_bulk_gate_plan(tasks, intent, system=None, lanes=None, tier=None, refus
     if refuse_billed and metered_only:
         raise LaneBulkInputError("refuse_billed conflicts with metered_only")
     from spendguard.manage.routing import routing_accessors
-    judge = _lane_gate_accessors.resolve_gate_eval_model(eval_model)
+    judge, _basis = resolve_lane_gate_judge(eval_model)
     estimate = routing_accessors.resolve_lane_fan_estimate(tasks, intent, system=system, lanes=lanes, tier=tier)
     if not estimate.get("viable"):
         raise LaneUnavailableRefusal(f"Lane fan estimate is not viable: {estimate.get('reason')}")

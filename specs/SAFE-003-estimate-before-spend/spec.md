@@ -22,6 +22,8 @@ Owner 2026-12-15 12:45 and 13:02: preserve records and ship working behavior; 15
 
 - **SAFE-003-FR-03**: Project bulk lane calls using configured concurrency; unknown quota headroom alone does not refuse admission, regardless of fan size. Runtime completion and health can change the eventual allocation, so this projection is not a guarantee. Owner 2026-12-15 12:45, 13:02, and 15:06: retain records, ship working behavior, and complete efficiency work within time bounds. Regression: `tests/test_unknown_quota_fan_capacity.py`.
 
+- **SAFE-003-FR-04** (UNPROVEN): An unpinned lane eval judge requires an owner-set `gate.eval_judge_quality_bar` and sufficient recorded judge-quality samples. Select the highest quality admissible ready judge, using plan headroom only for ties; bind the selection and its evidence basis to the gate signature. Otherwise refuse with candidate evidence and remedies; doctor reports the refusal when eval is required. Pinned judges remain exact. Owner 2026-12-15 12:45, 13:02, and 15:06: retain records, ship working behavior, and complete efficiency work within time bounds. Existing generic call labels do not by themselves establish judge accuracy.
+
 ## Acceptance Scenarios
 
 All scenarios are **UNPROVEN**. Fixture rates below are injected into the authoritative pricing source, not product prices; all estimate stages perform zero provider sends.
