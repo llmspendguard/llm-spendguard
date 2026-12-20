@@ -11,7 +11,7 @@ BLOCKED_SWEEP_DEADLINE_S = 1
 
 def test_deadline_preserves_metered_measurement_and_alert():
     provider = "deadline-fixture-provider"
-    healthy = {"lanes": {}, "metered": {provider: {"reachable": True}}}
+    healthy = {"lanes": {}, "metered": {provider: {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}}
     aborted = {"lanes": {}, "metered": {provider: {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}}}
     reliability._persist_health(healthy, None)
     db = reliability._health_db()
@@ -30,7 +30,7 @@ def test_deadline_preserves_metered_measurement_and_alert():
 def test_deadline_with_failure_and_no_prior_measurement():
     from unittest.mock import patch
     failed, unknown = "deadline-failed-provider", "deadline-unknown-provider"
-    reliability._persist_health({"lanes": {}, "metered": {failed: {"reachable": False, "reason": "authentication failed"}}}, None)
+    reliability._persist_health({"lanes": {}, "metered": {failed: {"reachable": False, "reason": "authentication failed", "causes": [{"kind": "failure", "source": "fixture", "reason": "authentication failed"}]}}}, None)
     db = reliability._health_db()
     before = db.execute("SELECT reachable, reason, ts FROM lane_health WHERE resource=?", (failed,)).fetchone()
     reliability._persist_health({"lanes": {}, "metered": {name: {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}
@@ -50,7 +50,7 @@ def test_deadline_sweep_displays_and_persists_prior_evidence_in_both_modes():
     import json
     from unittest.mock import patch
     lane = "deadline-cli-lane"
-    reliability._persist_health({"lanes": {lane: {"reachable": True}}, "metered": {}}, None)
+    reliability._persist_health({"lanes": {lane: {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}}, None)
     estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
     def aborted():
         return {"lanes": {lane: {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}}, "metered": {}, "partial": True}
@@ -79,7 +79,7 @@ def test_early_clipped_metered_timeout_preserves_health():
     import time
     from unittest.mock import patch
     provider, lane = "clipped-provider", "clipped-lane"
-    reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": True}}})
+    reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}})
     db = reliability._health_db()
     def timeout_probe(prov, mid, timeout_s):
         return prov, {"model": mid, "reachable": False, "reason": "probe timed out", "timed_out": True}
@@ -103,7 +103,7 @@ def test_lane_clipped_timeout_and_full_budget_timeout_are_distinct():
     import time
     from unittest.mock import patch
     lane = "clipped-lane-result"
-    reliability._persist_health({"lanes": {lane: {"reachable": True}}, "metered": {}})
+    reliability._persist_health({"lanes": {lane: {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}})
     db = reliability._health_db()
     plan = {"lanes": [(lane, None)], "metered": []}
     def run_probe(clipped):
@@ -178,7 +178,7 @@ def test_missing_target_receipt_preserves_measured_failure():
     from unittest.mock import patch
     from spendguard import receipt
     provider = "missing-target-fixture-provider"
-    reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": False, "reason": "measured failure"}}})
+    reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": False, "reason": "measured failure", "causes": [{"kind": "failure", "source": "fixture", "reason": "measured failure"}]}}})
     db = reliability._health_db()
     before = db.execute("SELECT reachable, reason, ts FROM lane_health WHERE resource=?", (provider,)).fetchone()
     reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": False, "reason": "no probe target", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "no probe target"}]}}})
@@ -270,8 +270,8 @@ if __name__ == "__main__":
 
 def test_changed_failure_discards_prior_remedy():
     lane = "remedy-current-reason-fixture"
-    auth = {"lanes": {lane: {"reachable": False, "reason": "authentication failed"}}, "metered": {}}
-    failure = {"lanes": {lane: {"reachable": False, "reason": "service refused"}}, "metered": {}}
+    auth = {"lanes": {lane: {"reachable": False, "reason": "authentication failed", "causes": [{"kind": "failure", "source": "fixture", "reason": "authentication failed"}]}}, "metered": {}}
+    failure = {"lanes": {lane: {"reachable": False, "reason": "service refused", "causes": [{"kind": "failure", "source": "fixture", "reason": "service refused"}]}}, "metered": {}}
     acts = [{"kind": "lane", "resource": lane, "fix": "log in", "command": "login"}]
     reliability._persist_health(auth, acts)
     reliability._persist_health(auth)

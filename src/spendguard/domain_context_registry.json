@@ -584,6 +584,7 @@
       "layer": "L2",
       "published_names": [
         "LANE_HEALTH_FRESHNESS_HOURS",
+        "derive_health_outcome",
         "format_retired_successor_line",
         "health_reds",
         "item_id",

@@ -86,7 +86,7 @@ CALL_TIMESTAMP_REVIEW = {
     "calibrate._in_ratio_obs": ("OTHER_TABLE", "cost_predictions"),
     "reliability._classify_remediation": ("OTHER_TABLE", "lane_remediation"),
     "reliability.note_lane_down": ("OTHER_TABLE", "lane_remediation"),
-    "health_read_only._read_health_red_rows": ("OTHER_TABLE", "lane_health"),
+    "health_read_only._read_health_red_rows.fetch_requested_health_red_rows": ("OTHER_TABLE", "lane_health"),
     "health_read_only._read_stale_healthy_snapshot": ("OTHER_TABLE", "lane_health"),
     "reliability.metered_key_ok": ("OTHER_TABLE", "lane_health"),
     "bulkgate.truncated_recently": ("OTHER_TABLE", "gate_calls"),

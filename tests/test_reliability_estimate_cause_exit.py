@@ -44,14 +44,14 @@ class ReliabilityEstimateCauseExitTests(unittest.TestCase):
         self.assertEqual(result["label"], "UNREVIEWED")
         self.assertTrue(any(cause["kind"] == "unreviewed" for cause in result["metered"][provider]["causes"]))
 
-    def test_probe_reason_cannot_reclassify_a_failure(self):
+    def test_legacy_probe_reason_is_unreviewed(self):
         row = {"reachable": False, "reason": reliability._HEALTH_NO_PROBE_TARGET}
         cause = reliability._health_probe_cause("metered", "provider", row)
-        self.assertEqual(cause["kind"], "failure")
+        self.assertEqual(cause["kind"], "unreviewed")
 
 
 if __name__ == "__main__":
     cases = ("test_json_estimate_returns_derived_exit_code", "test_estimate_sweep_exposes_outcome",
-             "test_missing_probe_target_is_a_typed_unreviewed_observation", "test_probe_reason_cannot_reclassify_a_failure")
+             "test_missing_probe_target_is_a_typed_unreviewed_observation", "test_legacy_probe_reason_is_unreviewed")
     suite = unittest.TestSuite(ReliabilityEstimateCauseExitTests(case) for case in cases)
     raise SystemExit(not unittest.TextTestRunner().run(suite).wasSuccessful())

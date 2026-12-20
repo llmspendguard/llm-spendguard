@@ -33,6 +33,8 @@ from _script_checks import record_script_check  # noqa: E402
 from spendguard.platform import platform_accessors  # noqa: E402
 from spendguard import config, fleet  # noqa: E402
 from spendguard.manage.admission import gate  # noqa: E402
+from spendguard.manage.admission import bulkgate  # noqa: E402
+from unittest.mock import patch  # noqa: E402
 from spendguard import metadata_audit as _ma  # noqa: E402
 from spendguard.generate.execution import adapters  # noqa: E402
 
@@ -44,7 +46,7 @@ UNPRICED_PROBLEMS = ["advisor.model='fake-unpriced': PriceUnknownError(\"no cata
 
 def _run_doctor():
     buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
+    with patch.object(bulkgate, "require_eval", return_value=False), contextlib.redirect_stdout(buf):
         rc = gate._cli("doctor")
     return rc, buf.getvalue()
 

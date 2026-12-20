@@ -62,7 +62,7 @@ def test_reliability_deadline_only_is_unreviewed():
 
 def test_reliability_partial_sweep_fails_in_json_mode():
     import json
-    partial = {"lanes": {"measured": {"reachable": True}, "pending": {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}}, "metered": {}, "partial": True}
+    partial = {"lanes": {"measured": {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}, "pending": {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}}, "metered": {}, "partial": True}
     with patch.object(reliability, "sweep", return_value=partial), contextlib.redirect_stdout(io.StringIO()) as output:
         assert reliability.main(["--run", "--json"]) != 0
     assert json.loads(output.getvalue())["outcome"] == "UNREVIEWED"
@@ -142,7 +142,7 @@ def test_health_read_failure_is_unreviewed_in_alert_and_sweep():
     import sqlite3
     from spendguard.analyze.measurement import health_read_only
     message = "health database unavailable"
-    healthy = {"lanes": {"fixture-lane": {"reachable": True}}, "metered": {}, "partial": False}
+    healthy = {"lanes": {"fixture-lane": {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}, "partial": False}
     estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
     with patch.object(reliability, "health_reds", return_value=[]), \
          patch.object(health_read_only, "_route_health_reds_impl", side_effect=sqlite3.OperationalError(message)):
@@ -228,7 +228,7 @@ if __name__ == "__main__":
 
 def test_missing_probe_target_persists_until_real_measurement():
     provider = "no-target-provider"
-    healthy = {"lanes": {}, "metered": {provider: {"reachable": True}}}
+    healthy = {"lanes": {}, "metered": {provider: {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}}
     missing = {"lanes": {}, "metered": {provider: {"reachable": False, "reason": "no probe target", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "no probe target"}]}}}
     reliability._persist_health(healthy)
     db = reliability._health_db()
@@ -284,8 +284,8 @@ if __name__ == "__main__":
 
 def test_same_name_lane_success_preserves_unmeasured_provider():
     resource = "shared-lane-provider"
-    reliability._persist_health({"lanes": {}, "metered": {resource: {"reachable": True}}})
-    reliability._persist_health({"lanes": {resource: {"reachable": True}},
+    reliability._persist_health({"lanes": {}, "metered": {resource: {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}})
+    reliability._persist_health({"lanes": {resource: {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}},
                                  "metered": {resource: {"reachable": False, "reason": "no probe target", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "no probe target"}]}}})
     assert reliability.metered_key_ok(resource) is None
     assert f"{resource}: not measured (no probe target); last reported healthy" in reliability.health_alert()
@@ -368,7 +368,7 @@ def test_legacy_writer_keeps_same_name_provider_attempt_when_lane_succeeds():
                 reliability._health_db()
             with patch.object(reliability, "_health_db", return_value=db), \
                  patch("spendguard.store.configuration.db_path", return_value=path):
-                assert reliability._persist_health({"lanes": {resource: {"reachable": True}}, "metered": {}})
+                assert reliability._persist_health({"lanes": {resource: {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}})
                 assert db.execute("SELECT kind FROM lane_health_unmeasured WHERE resource=?", (resource,)).fetchone() == ("metered",)
                 assert reliability._persist_health({"lanes": {}, "metered": {
                     resource: {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}}})

@@ -197,7 +197,7 @@ def test_mcp_sweep_exception_is_visible_while_logging_blocks():
 def test_health_write_exception_keeps_underlying_cause():
     from spendguard import mcp_server
 
-    result = {"lanes": {"lane": {"reachable": True}}, "metered": {}, "partial": False}
+    result = {"lanes": {"lane": {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}, "partial": False}
     with patch.object(reliability, "sweep", return_value=result), \
          patch.object(reliability, "_read_health_alert_snapshot", return_value=([], [], None)), \
          patch.object(reliability, "_health_db", side_effect=OSError("storage exception evidence")), \
@@ -218,7 +218,7 @@ def test_reconciliation_exception_survives_deadline_during_formatting():
             release.wait(PROBE_TIMEOUT_SECONDS)
             return "reconciliation exception evidence"
 
-    result = {"lanes": {"lane": {"reachable": True}}, "metered": {}, "partial": False}
+    result = {"lanes": {"lane": {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}, "partial": False}
     try:
         with patch.object(reliability, "sweep", return_value=result), \
              patch.object(reliability, "_read_health_alert_snapshot", return_value=([], [], None)), \
@@ -247,7 +247,7 @@ def test_health_read_exception_survives_deadline_during_formatting():
             release.wait(PROBE_TIMEOUT_SECONDS)
             return "read exception evidence"
 
-    result = {"lanes": {"lane": {"reachable": True}}, "metered": {}, "partial": False}
+    result = {"lanes": {"lane": {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}, "partial": False}
     try:
         with patch.object(reliability, "sweep", return_value=result), \
              patch.object(reliability, "HEALTH_OVERALL_DEADLINE_S", DEADLINE_SECONDS), \

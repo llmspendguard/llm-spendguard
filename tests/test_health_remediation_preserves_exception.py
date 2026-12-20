@@ -14,8 +14,9 @@ from spendguard import adapters, gate, mcp_server, reliability
 
 HEALTH_EXCEPTION_DETAIL = "health diagnostic full message " * 32 + "distinctive diagnostic tail"
 HEALTH_RESOURCE_REASON = "resource unavailable"
-HEALTH_TEST_SWEEP = {"lanes": {"test-lane": {"reachable": False, "reason": HEALTH_RESOURCE_REASON}},
-                     "metered": {"test-provider": {"reachable": True}}}
+HEALTH_TEST_SWEEP = {"lanes": {"test-lane": {"reachable": False, "reason": HEALTH_RESOURCE_REASON,
+                                             "causes": [{"kind": "failure", "source": "fixture", "reason": HEALTH_RESOURCE_REASON}]}},
+                     "metered": {"test-provider": {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}}
 HEALTH_TEST_ACTION = {"resource": "test-lane", "kind": "lane", "issue": HEALTH_RESOURCE_REASON,
                       "fix": "repair resource", "command": ""}
 

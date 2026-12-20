@@ -43,6 +43,9 @@ class SweepReasonAccumulator:
         self._reasons = []
         self._causes = []
 
+    def __call__(self, reason):
+        self.record_sweep_reason(reason)
+
     def record_sweep_reason(self, reason):
         if reason:
             with self._lock:
@@ -296,15 +299,10 @@ def derive_health_outcome(causes):
 
 
 def _health_probe_cause(group, resource, row):
-    if row.get("timed_out") or (not row.get("reachable") and any(c.get("kind") == "unreviewed" for c in row.get("causes", []))):
-        kind = "unreviewed"
-    elif row.get("reachable"):
-        kind = "ok"
-    else:
-        kind = "failure"
-    return {"kind": kind, "source": f"{group}:{resource}",
-            "reason": str(row.get("reason") or ("probe succeeded" if kind == "ok" else "probe failed")),
+    return {"kind": "unreviewed", "source": f"{group}:{resource}",
+            "reason": str(row.get("reason") or "legacy probe record carries no causes"),
             "exception_type": row.get("exception_type"), "exception_message": row.get("exception_message")}
+
 
 
 def sweep_outcome(result, *, read_error=None, write_failed=False, reasons=None):
@@ -319,7 +317,7 @@ def sweep_outcome(result, *, read_error=None, write_failed=False, reasons=None):
         for group in ("metered", "lanes"):
             for resource, row in (result.get(group) or {}).items():
                 observations = row.get("causes")
-                if observations is None:
+                if not observations:
                     observations = [_health_probe_cause(group, resource, row)]
                 for observation in observations:
                     if observation not in causes:
@@ -454,7 +452,7 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
             started = time.monotonic()
             lane_future = pool.submit(contextvars.copy_context().run, _capture_health_probe,
                                       _platform_accessors.resolve_probe, "lane", timeout_s=timeout_s, deadline=deadline,
-                                      scheduling=out["lane_scheduling"], include_disabled=True, record_reason=shared_reasons.record_sweep_reason)
+                                      scheduling=out["lane_scheduling"], include_disabled=True, record_reason=shared_reasons)
             futures[lane_future] = ("lanes", None, started)
             lane_done, lane_unfinished = wait([lane_future], timeout=max(0.0, deadline - time.monotonic()))
             done |= lane_done
@@ -927,7 +925,7 @@ def _persist_health(sweep_result, acts=None):
     classified = []
     for resource, kind, data in entries:
         causes = data.get("causes")
-        if causes is None and "causes" not in sweep_result:
+        if not causes and "causes" not in sweep_result:
             causes = [_health_probe_cause(kind, resource, data)]
         causes = causes or []
         cause = next((item for item in causes if item["kind"] in ("ok", "failure")), None)
@@ -1190,23 +1188,27 @@ def _deadline_prior_text(row):
 
 
 def _print_reliability_sweep_results(res):
-    print("\n  LANE reachability ($0 subscription):")
-    for lane, d in sorted(res["lanes"].items()):
-        status = ("🟢 LIVE" if d["reachable"] else
-                  "⚠ not measured (deadline)" + _deadline_prior_text(d) if d.get("reason") == "overall deadline exceeded" else
-                  "🔴 " + str(d.get("reason"))[:60])
-        print(f"    {lane:12} " + status
-              + (f"  ({d.get('latency')}s)" if d.get("latency") else ""))
-    print("\n  METERED raw-key liveness (metered_only — the KEY authenticates, never a lane):")
-    n_ok = 0
-    for prov, d in sorted(res["metered"].items()):
-        n_ok += 1 if d["reachable"] else 0
-        marker = "🟢" if d["reachable"] else "⚠ not measured (deadline)" + _deadline_prior_text(d) if d.get("reason") == "overall deadline exceeded" else "⚠ not measured" if d.get("reason") == _HEALTH_NO_PROBE_TARGET else "🔴"
-        print(f"    {prov:10} " + marker + f" {str(d['model'] or ''):26} "
-              + (f"cost=${(d.get('cost') or 0):.6f} exec={d.get('executor')}" if d["reachable"]
-                 else f"reason={str(d.get('reason'))[:50]}"))
-    print(f"\n  {sum(1 for d in res['lanes'].values() if d['reachable'])}/{len(res['lanes'])} lanes reachable + "
-          f"{n_ok}/{len(res['metered'])} metered raw keys verified.")
+    counts = {}
+    for group, heading in (("lanes", "LANE reachability ($0 subscription)"),
+                           ("metered", "METERED raw-key liveness (metered_only — the KEY authenticates, never a lane)")):
+        print(f"\n  {heading}:")
+        counts[group] = 0
+        for resource, row in sorted(res[group].items()):
+            causes = row.get("causes") or [_health_probe_cause(group, resource, row)]
+            outcome = derive_health_outcome(causes)
+            counts[group] += outcome["outcome"] == "ok" and bool(row.get("reachable"))
+            detail = str(row.get("reason") or "")
+            if detail == "overall deadline exceeded":
+                detail = "not measured (deadline)" + _deadline_prior_text(row)
+            elif detail == _HEALTH_NO_PROBE_TARGET:
+                detail = "not measured"
+            model = f" {str(row.get('model') or ''):26}" if group == "metered" else ""
+            if group == "metered" and outcome["outcome"] == "ok" and row.get("reachable"):
+                detail = f"cost=${(row.get('cost') or 0):.6f} exec={row.get('executor')}"
+            print(f"    {resource:12} {outcome['label']}{model} {detail}"
+                  + (f"  ({row.get('latency')}s)" if row.get("latency") else ""))
+    print(f"\n  {counts['lanes']}/{len(res['lanes'])} lanes reachable + "
+          f"{counts['metered']}/{len(res['metered'])} metered raw keys verified.")
 
 
 def main(argv=None):

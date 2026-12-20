@@ -304,6 +304,15 @@ def _lane_probe_scheduling_facts():
 _LANE_PROBE_REASON_SINK = contextvars.ContextVar("lane_probe_reason_sink", default=None)
 
 
+def _record_lane_probe_observation(callback, cause):
+    if callback:
+        record_cause = getattr(callback, "record_health_cause", None)
+        if record_cause:
+            record_cause(cause["kind"], cause["source"], cause["reason"])
+        else:
+            callback(cause["reason"])
+
+
 def _scheduled_lane_probe(name, mod, timeout_s, deadline, record_reason=None):
     configured = config._cfg_get("reliability", "lane_timeouts_s", {})
     budget = _LANE_COLD_TIMEOUTS_S.get(name, timeout_s or _LANE_DEFAULT_TIMEOUT_S)
@@ -332,11 +341,10 @@ def _scheduled_lane_probe(name, mod, timeout_s, deadline, record_reason=None):
                     causes=causes)
     observed = []
 
-    def record_observed_lane_reason(reason):
+    def record_observed_lane_reason(reason, kind):
         if reason not in observed:
             observed.append(reason)
-            if record_reason:
-                record_reason(reason)
+            _record_lane_probe_observation(record_reason, dict(kind=kind, source=f"lanes:{name}", reason=reason))
 
     token = _LANE_PROBE_REASON_SINK.set(record_observed_lane_reason)
     try:
@@ -374,7 +382,7 @@ def _run_lane_probe(ln, mod, timeout_s):
         error = f"{type(e).__name__}: {e}"
         observer = _LANE_PROBE_REASON_SINK.get()
         if observer:
-            observer(error)
+            observer(error, "unreviewed" if isinstance(e, (TimeoutError, subprocess.TimeoutExpired)) else "failure")
         r = {"error": error,
              "timed_out": isinstance(e, (TimeoutError, subprocess.TimeoutExpired))}
         probe_cause = dict(kind="unreviewed" if r["timed_out"] else "failure", source="lane_probe",
@@ -382,12 +390,12 @@ def _run_lane_probe(ln, mod, timeout_s):
     error = r.get("error")
     observer = _LANE_PROBE_REASON_SINK.get()
     if observer and error:
-        observer(error)
+        observer(error, "unreviewed" if r.get("timed_out") else "failure")
     elapsed = time.monotonic() - started
     if not error and not r.get("timed_out") and not (r.get("text") or "").strip():
         error = "empty probe response"
         if observer:
-            observer(error)
+            observer(error, "failure")
     ok = not error and not r.get("timed_out")
     row = dict(lane=ln, ok=ok, error=error, text=(r.get("text") or "")[:40],
                latency=round(elapsed, 2), latency_s=elapsed, timed_out=bool(r.get("timed_out")),
@@ -422,25 +430,22 @@ def _probe_lane_set(timeout_s, deadline, scheduling, include_disabled, record_re
             name = ln["lane"]
             if ln.get("error"):
                 rows.append(dict(lane=name, ok=False, error=ln["error"], latency_s=0.0, timed_out=False))
-                if ln.get("causes"):
-                    rows[-1]["causes"] = ln["causes"]
-                if record_reason:
-                    record_reason(ln["error"])
+                rows[-1]["causes"] = ln.get("causes") or [dict(kind="unreviewed", source="lane_status", reason=ln["error"])]
+                for cause in rows[-1]["causes"]:
+                    _record_lane_probe_observation(record_reason, cause)
             elif not ln["enabled"] and not include_disabled:
                 rows.append(dict(lane=name, skipped="not enabled by advisor.executor", latency_s=0.0, timed_out=False))
             elif name not in mods:
                 rows.append(dict(lane=name, ok=False, error="no probe runner for this lane", latency_s=0.0, timed_out=False))
                 rows[-1]["causes"] = [dict(kind="unreviewed", source="lane_probe", reason=rows[-1]["error"])]
-                if record_reason:
-                    record_reason(rows[-1]["error"])
+                _record_lane_probe_observation(record_reason, rows[-1]["causes"][0])
             elif isinstance(mods[name], Exception):
                 error = mods[name]
                 reason = f"lane probe failed: {type(error).__name__}: {error}"
                 rows.append(dict(lane=name, ok=False, error=reason, latency_s=0.0, timed_out=False))
                 rows[-1]["causes"] = [dict(kind="unreviewed", source="lane_probe", reason=reason,
                                            exception_type=type(error).__name__, exception_message=str(error))]
-                if record_reason:
-                    record_reason(reason)
+                _record_lane_probe_observation(record_reason, rows[-1]["causes"][0])
             else:
                 started = time.monotonic()
                 options = {"record_reason": record_reason} if record_reason else {}
@@ -993,18 +998,16 @@ def main(argv=None):
     if registered_cli_option_token('lanes/--probe') in argv:
         print("probe (one tiny plan-billed prompt per enabled lane, $0):")
         probe_rows = probe()
-        measured = [r for r in probe_rows if not r.get("skipped") and r.get("error") != "overall deadline exceeded"]
-        if not measured or any(r.get("error") == "overall deadline exceeded" for r in probe_rows):
-            probe_exit = 1
-        elif any(not r.get("ok") for r in measured):
-            probe_exit = 2
+        from .. import reliability
+        probe_causes = [cause for row in probe_rows for cause in row.get("causes", [])]
+        probe_exit = reliability.derive_health_outcome(probe_causes)["exit_code"]
         for r in probe_rows:
             if r.get("skipped"):
                 print(f"  {r['lane']:<12} skipped: {r['skipped']}")
-            elif r["ok"]:
-                print(f"  {r['lane']:<12} 🟢 LIVE — answered in {r['latency']}s at $0 billed")
             else:
-                print(f"  {r['lane']:<12} 🔴 {r['error']}")
+                row_outcome = reliability.derive_health_outcome(r.get("causes", []))
+                detail = (f"answered in {r['latency']}s at $0 billed" if r["ok"] else r['error'])
+                print(f"  {r['lane']:<12} {row_outcome['label']} — {detail}")
     if _operator_view:
         for line in (lane_summary_lines() or ["subscription lanes: none enabled (advisor.executor = api) — set "
                                          "advisor.executor to claude-code / codex / zai-coding / gemini / pool "

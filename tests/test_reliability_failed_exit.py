@@ -18,8 +18,8 @@ def test_reliability_failed_resource_exit_codes():
     failures = []
     for group in ("lanes", "metered"):
         for json_mode in (False, True):
-            result = {"lanes": {"lane": {"reachable": True}}, "metered": {}, "partial": False}
-            result[group]["failed"] = {"reachable": False, "reason": "probe failed", "model": "fixture"}
+            result = {"lanes": {"lane": {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}, "partial": False}
+            result[group]["failed"] = {"reachable": False, "reason": "probe failed", "causes": [{"kind": "failure", "source": "fixture", "reason": "probe failed"}], "model": "fixture"}
             args = ["--run"] + (["--json"] if json_mode else [])
             with patch.object(reliability, "sweep_estimate", return_value=estimate), \
                  patch.object(reliability, "sweep", return_value=result), \
@@ -35,7 +35,7 @@ def test_reliability_failed_resource_exit_codes():
 def test_reliability_health_write_failure_is_unreviewed():
     estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
     for json_mode, remediate in ((False, False), (False, True), (True, False)):
-        result = {"lanes": {"lane": {"reachable": True}}, "metered": {}, "partial": False}
+        result = {"lanes": {"lane": {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}, "partial": False}
         args = ["--run"] + (["--json"] if json_mode else []) + (["--remediate"] if remediate else [])
         with patch.object(reliability, "sweep_estimate", return_value=estimate), \
              patch.object(reliability, "sweep", return_value=result), \
@@ -95,9 +95,9 @@ if __name__ == "__main__":
 def test_sweep_outcome_is_shared_with_api_and_cli():
     cases = [
         ({"lanes": {}, "metered": {}, "partial": False}, "UNREVIEWED"),
-        ({"lanes": {"lane": {"reachable": True}}, "metered": {}, "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "incomplete"}]}, "UNREVIEWED"),
-        ({"lanes": {"lane": {"reachable": False, "reason": "failed"}}, "metered": {}, "partial": False}, "failed"),
-        ({"lanes": {"lane": {"reachable": True}}, "metered": {}, "partial": False}, "ok"),
+        ({"lanes": {"lane": {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}, "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "incomplete"}]}, "UNREVIEWED"),
+        ({"lanes": {"lane": {"reachable": False, "reason": "failed", "causes": [{"kind": "failure", "source": "fixture", "reason": "failed"}]}}, "metered": {}, "partial": False}, "failed"),
+        ({"lanes": {"lane": {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}, "partial": False}, "ok"),
     ]
     for result, outcome in cases:
         assert reliability.sweep_outcome(result) == outcome
@@ -139,7 +139,7 @@ def test_probe_resolution_exception_is_unreviewed_on_all_surfaces():
 
 def test_mcp_health_read_failure_matches_cli_outcome():
     from spendguard.interface import mcp_server
-    result = {"lanes": {"fixture": {"reachable": True}}, "metered": {}, "partial": False}
+    result = {"lanes": {"fixture": {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}, "partial": False}
     with patch.object(reliability, "sweep", return_value=result), \
          patch.object(reliability, "_read_health_alert_snapshot", return_value=([], [], "health read evidence")), \
          patch.object(reliability, "_persist_health"), \
@@ -289,7 +289,7 @@ def test_pairwise_outcome_sources_are_preserved_on_every_surface():
         causes = [{"kind": "failure" if reason == sources[2] else "unreviewed",
                    "source": "fixture", "reason": reason}
                   for reason in pair if reason != sources[3]]
-        result = {"lanes": {"fixture": {"reachable": True}}, "metered": {}, "causes": causes}
+        result = {"lanes": {"fixture": {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}, "causes": causes}
         read_error = sources[3] if sources[3] in pair else None
         expected_exit = 2 if sources[2] in pair else 1
         expected_outcome = "failed" if expected_exit == 2 else "UNREVIEWED"
@@ -324,7 +324,7 @@ if __name__ == "__main__":
 
 def test_failed_sweep_text_renders_complete_reason():
     reason = "probe failure evidence " * 8 + "distinctive tail"
-    result = {"lanes": {"fixture": {"reachable": False, "reason": reason}}, "metered": {}, "partial": False}
+    result = {"lanes": {"fixture": {"reachable": False, "reason": reason, "causes": [{"kind": "failure", "source": "fixture", "reason": reason}]}}, "metered": {}, "partial": False}
     estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
     output = io.StringIO()
     with patch.object(reliability, "sweep", return_value=result), \
@@ -355,7 +355,7 @@ def test_mcp_deadline_preserves_health_failures_before_reconciliation():
     from spendguard.interface import mcp_server
 
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
-    result = {"lanes": {"fixture": {"reachable": True}}, "metered": {}, "partial": False}
+    result = {"lanes": {"fixture": {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}, "partial": False}
 
     def blocked_reconciliation(reasons=None):
         entered.set()
@@ -406,10 +406,10 @@ if __name__ == "__main__":
 def test_reliability_text_status_matches_exit_for_all_outcomes():
     estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
     scenarios = (
-        ("OK", 0, {"reachable": True}, [], False),
-        ("WARN", 0, {"reachable": True}, ["configuration warning"], False),
-        ("FAILED", 2, {"reachable": False, "reason": "probe failed"}, [], False),
-        ("UNREVIEWED", 1, {"reachable": True}, [], True),
+        ("OK", 0, {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}, [], False),
+        ("WARN", 0, {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}, ["configuration warning"], False),
+        ("FAILED", 2, {"reachable": False, "reason": "probe failed", "causes": [{"kind": "failure", "source": "fixture", "reason": "probe failed"}]}, [], False),
+        ("UNREVIEWED", 1, {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}, [], True),
     )
     mismatches = []
     for status, expected_code, row, reasons, timeout in scenarios:

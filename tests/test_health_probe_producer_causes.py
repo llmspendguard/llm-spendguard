@@ -6,6 +6,7 @@ align_test_startup_home(prefix="sg-health-probe-causes-")
 
 import unittest
 import concurrent.futures
+import queue
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -23,16 +24,19 @@ class HealthProbeProducerCauseTests(unittest.TestCase):
     def test_completed_clipped_metered_deadline_is_a_cause(self):
         clock = [0.0]
         deadline = 1.0
-        def probe(provider, model, budget):
+        def fake_sdk_call(*args, **kwargs):
             clock[0] = deadline
-            return provider, {"reachable": False, "timed_out": True, "reason": "probe timed out",
-                              "causes": [{"kind": "unreviewed", "source": "probe", "reason": "probe timed out"}]}
+            return {"error": "probe timed out", "timed_out": True, "failure_kind": "timeout"}
+
         real_wait = concurrent.futures.wait
+        real_get = queue.Queue.get
         with patch.object(reliability, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
              patch.object(reliability, "plan", return_value={"lanes": [], "metered": [("example", "model")]}), \
              patch.object(reliability, "sweep_estimate", return_value={}), \
-             patch.object(reliability, "_probe_metered_one", side_effect=probe), \
+             patch.object(reliability._execution_accessors, "resolve_call", side_effect=fake_sdk_call), \
+             patch("importlib.import_module"), \
              patch("spendguard.platform.platform_accessors.resolve_register_consumer"), \
+             patch.object(queue.Queue, "get", lambda self, *args, **kwargs: real_get(self)), \
              patch("concurrent.futures.wait", side_effect=lambda futures, timeout: real_wait(futures)):
             result = reliability.sweep(run=True, timeout_s=2, deadline=deadline)
         self.assertTrue(any(cause["reason"] == "overall deadline exceeded" for cause in result["causes"]))

@@ -355,8 +355,11 @@ def cli_health_command(argv):
         result = mcp_server._tool_health({"run": arguments.run, "timeout_s": arguments.timeout_s})
     except Exception as exc:
         result = mcp_server.health_cli_exception_outcome(exc)
-        print(result["label"], file=sys.stderr)
-        print(f"spendguard health: health call could not run: {exc!r}", file=sys.stderr)
+        if arguments.json:
+            print(json.dumps(result))
+        else:
+            print(result["label"], file=sys.stderr)
+            print(f"spendguard health: health call could not run: {exc!r}", file=sys.stderr)
         return result["exit_code"]
     if arguments.json:
         print(json.dumps(result))
@@ -437,8 +440,12 @@ def _dispatch(argv=None):
                 _wire_every_domain_accessor_resolver()
                 return cli_core_status(rest, cmd, argv)
         except reference_data.CatalogRecoveryNeeded as exc:
-            print(f"  🔴 doctor not checked: {exc}")
-            return 1
+            from ..analyze.measurement import derive_health_outcome
+            outcome = derive_health_outcome([
+                {"kind": "unreviewed", "source": "doctor", "reason": str(exc)}
+            ])
+            print(f"  {outcome['label']}: doctor not checked: {exc}")
+            return outcome["exit_code"]
     if cmd == "fleet" and (not rest or rest == [registered_cli_option_token("fleet/--json")]
                            or rest[0] == "consumers"):
         _wire_every_domain_accessor_resolver()

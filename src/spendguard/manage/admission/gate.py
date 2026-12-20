@@ -2869,9 +2869,10 @@ def _print_cached_batch_completeness(ledger_sync):
 def control_gate_runtime(cmd: str = "status", live: bool = False):
     """Render gate status and return the diagnostic contract.
 
-    ``doctor`` returns nonzero exactly when an INSTALL-INTEGRITY invariant is
-    violated — a consumer install drift or a startup-gate
-    gap (this process is armed but bare ``python`` would not auto-load the gate). A
+    ``doctor`` returns nonzero when an install-integrity invariant is violated,
+    the active advisor cap cannot be priced, or required eval-judge readiness is
+    failed or unreviewed. A startup-gate gap means this process is armed but bare
+    ``python`` would not auto-load the gate. A
     process that is simply not armed here (``ENFORCING HERE: NO`` on an otherwise
     healthy install, e.g. ``doctor`` run from an ungated shell) is REPORTED loudly
     but does not bind the exit code — you must be able to diagnose from anywhere.
@@ -2882,6 +2883,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
     _consumer_install_drift_found = False
     _doctor_startup_gate_gap_found = False
     _advisor_unpriced_cap_binds = False
+    _doctor_causes = [{"kind": "ok", "source": "doctor", "reason": "diagnostics completed"}]
     if cmd == "off":
         open(FLAG, "w").write("disabled\n")
         print(f"🔴 spend gate DISABLED (persistent). Re-enable: spendguard on\n  flag: {FLAG}")
@@ -3062,6 +3064,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
             # inspect recorded judge health only after that read has completed.
             _judge_cause = _report_doctor_eval_judge_policy()
             if _judge_cause is not None:
+                _doctor_causes.append(_judge_cause)
                 from ... import reliability as _doctor_reliability
                 _judge_result = {"causes": [_judge_cause]}
                 _doctor_reliability.sweep_outcome(_judge_result)
@@ -3263,10 +3266,11 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
             except Exception:
                 pass
     # Editable metadata lag is advisory; independently detected install integrity gaps still bind.
-    return 1 if (cmd == "doctor" and (
-        _consumer_install_drift_found or _doctor_startup_gate_gap_found
-        or _advisor_unpriced_cap_binds
-    )) else 0
+    from ... import reliability as _doctor_reliability
+    if cmd == "doctor" and (_consumer_install_drift_found or _doctor_startup_gate_gap_found
+                            or _advisor_unpriced_cap_binds):
+        _doctor_causes.append({"kind": "unreviewed", "source": "doctor", "reason": "diagnostic integrity gap"})
+    return _doctor_reliability.derive_health_outcome(_doctor_causes)["exit_code"]
 
 
 _cli = control_gate_runtime
