@@ -40,6 +40,8 @@ RT_LOG = HOME / "realtime_log.jsonl"          # real-time spend log (per-day-per
 
 CONFIG_JSON = HOME / "config.json"             # operational (non-secret) config: caps, budget, emit
 
+SETTLEMENT_CALLBACK_ABANDONED_CAP_DEFAULT = 16
+
 
 CODEX_POOL_SIZE_DEFAULT = 20   # warm codex app-servers kept ready per host, fleet-wide default (was 12). The
 #   warm lane is the fast path (~5s warm vs >75s cold); a larger floor absorbs concurrent delegate/review fan-out

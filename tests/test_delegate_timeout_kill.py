@@ -42,7 +42,7 @@ def _fresh_daemon():
     (its waiter event is never set) without ever touching a codex process."""
     d = codex_daemon._CodexDaemon()
     d.ensure_running = lambda: object()        # a truthy 'proc'; the real waiter/timeout machinery still runs
-    d._write_rpc = lambda p, obj: None         # the RPC write is a no-op (no real stdin)
+    d._write_rpc = lambda p, obj, **kwargs: None  # the RPC write is a no-op (no real stdin)
     d._cancel_idle_shutdown = lambda: None      # keep the idle timers inert in-test
     d._schedule_idle_shutdown = lambda: None
     return d
@@ -54,11 +54,11 @@ d.shutdown = lambda: None                        # not under test here
 t0 = time.monotonic()
 r = d.run_warm("hi", timeout=DELEGATE_KILL_CALLER_TIMEOUT_SECONDS)
 elapsed = time.monotonic() - t0
-ck("the timeout error reports the caller's deadline, not the fixed CALL_TIMEOUT_S (180)",
-   "timeout" in (r.get("error") or "") and "180" not in (r.get("error") or ""))
+ck("the caller's deadline expires during admission", r.get("reason") == "dispatch_saturated"
+   and r.get("error") == "codex admission deadline expired")
 ck("a tiny caller timeout returns promptly", elapsed < DELEGATE_KILL_PROMPTNESS_SECONDS)
 
-# ── 2. timeout=None falls back to CALL_TIMEOUT_S in the message (the documented default) ──
+# ── 2. timeout=None falls back to CALL_TIMEOUT_S for admission (the documented default) ──
 # (use a monkeypatched tiny CALL_TIMEOUT_S so the test is fast but still proves the FALLBACK branch)
 _orig_call_timeout = codex_daemon.CALL_TIMEOUT_S
 codex_daemon.CALL_TIMEOUT_S = 0.05
@@ -66,7 +66,8 @@ try:
     d2 = _fresh_daemon()
     d2.shutdown = lambda: None
     r2 = d2.run_warm("hi", timeout=None)
-    ck("timeout=None uses CALL_TIMEOUT_S as the fallback deadline", "timeout" in (r2.get("error") or ""))
+    ck("timeout=None uses CALL_TIMEOUT_S as the fallback admission deadline",
+       r2.get("reason") == "dispatch_saturated" and r2.get("error") == "codex admission deadline expired")
 finally:
     codex_daemon.CALL_TIMEOUT_S = _orig_call_timeout
 

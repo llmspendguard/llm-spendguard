@@ -744,22 +744,29 @@ def test_broker_response_byte_drip_cannot_extend_execution_deadline():
     worker.start()
     broker = codex_daemon_broker._CodexDaemonBroker(
         Mock(CALL_TIMEOUT_S=BROKER_DRIP_EXECUTION_BUDGET_S, STARTUP_TIMEOUT_S=0))
-    start = time.monotonic()
-    try:
+    results = []
+
+    def call_dripping_broker():
         with patch.object(codex_daemon_broker.socket, "socket", return_value=client), \
                 patch.object(codex_daemon_broker, "_connect_broker_with_missing_cache"), \
                 patch.object(codex_daemon_broker, "_broker_response_timeout", return_value=BROKER_DRIP_EXECUTION_BUDGET_S):
-            result = broker._call_owner({"admission_timeout": ATTACH_TEST_ADMISSION_BUDGET,
-                                         "timeout": BROKER_DRIP_EXECUTION_BUDGET_S},
-                                        admission_callback=lambda: True, attempt_cap=1)
-        elapsed = time.monotonic() - start
+            results.append(broker._call_owner({"admission_timeout": ATTACH_TEST_ADMISSION_BUDGET,
+                                               "timeout": BROKER_DRIP_EXECUTION_BUDGET_S},
+                                              admission_callback=lambda: True, attempt_cap=1))
+
+    caller = threading.Thread(target=call_dripping_broker)
+    caller.start()
+    try:
+        caller.join(BROKER_DRIP_EXECUTION_BUDGET_S * 3)
+        assert not caller.is_alive()
+        assert "error" in results[0]
     finally:
         stopped.set()
         client.close()
         worker.join(BROKER_DRIP_CLEANUP_S)
+        caller.join(BROKER_DRIP_CLEANUP_S)
     assert not worker.is_alive()
-    assert "error" in result
-    assert elapsed < BROKER_DRIP_EXECUTION_BUDGET_S * 3
+    assert not caller.is_alive()
 
 
 if __name__ == "__main__":

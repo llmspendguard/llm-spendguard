@@ -103,6 +103,9 @@ with queue._queue_op() as conn:
 orphan_collection = queue.collect_batched()
 assert orphan_collection["orphaned"] == 1
 assert orphan_collection["result_gaps"] >= 1
+assert {entry["row"] for entry in orphan_collection["collect_errors"] if "row" in entry} == {orphan}
+assert any(entry.get("_gap") == "lane_queue_batch_handle_missing" and entry["rows"] == [orphan]
+           for entry in orphan_collection["collect_errors"])
 assert queue.row_results([orphan])[orphan]["state"] == "queued_batch"
 tracker_gap = batch_tracker.poll()
 assert tracker_gap["jobs_open"] == 1

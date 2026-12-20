@@ -56,7 +56,6 @@ BULK_DELEGATE_DEFAULT_DEADLINE_S = 120.0
 BULK_TASK_DEADLINE_PHASE_COUNT = 2
 BULK_COORDINATOR_SCHEDULING_MARGIN = 1.25
 SETTLEMENT_CALLBACK_WORKERS = 4
-SETTLEMENT_CALLBACK_ABANDONED_CAP_DEFAULT = 16
 
 
 class _SettlementCallbackExecutor:
@@ -71,7 +70,7 @@ class _SettlementCallbackExecutor:
         self._abandoned = set()
         self._timed_out_count = 0
         self._abandoned_cap = max(1, int(config._cfg_get(
-            "advisor", "settlement_callback_abandoned_cap", SETTLEMENT_CALLBACK_ABANDONED_CAP_DEFAULT)))
+            "advisor", "settlement_callback_abandoned_cap", config.SETTLEMENT_CALLBACK_ABANDONED_CAP_DEFAULT)))
         self._condition = threading.Condition()
         for _ in range(SETTLEMENT_CALLBACK_WORKERS):
             threading.Thread(target=self._run_settlement_tasks, daemon=True).start()

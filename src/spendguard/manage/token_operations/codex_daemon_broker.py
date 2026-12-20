@@ -608,10 +608,10 @@ class _CodexDaemonBroker:
                 if committed:
                     return {"reason": "broker_connection_lost_after_admission",
                             "error": f"codex broker transport failed after admission: {exc}"}
-                if kwargs.get("admission_deadline") is not None and time.monotonic() >= kwargs["admission_deadline"]:
-                    return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
                 if getattr(exc, "errno", None) in (errno.EMFILE, errno.ENFILE):
                     return {"error": f"codex broker socket descriptor exhaustion refused: {exc}"}
+                if kwargs.get("admission_deadline") is not None and time.monotonic() >= kwargs["admission_deadline"]:
+                    return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
                 remaining = deadline - time.monotonic()
                 if isinstance(exc, _BrokerOwnerAbsent) or remaining <= 0 or attempt + 1 >= attempt_cap:
                     return None

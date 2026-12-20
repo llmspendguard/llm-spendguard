@@ -1212,7 +1212,7 @@ def collect_batched(limit=2000, model=None):
     import spendguard.manage.admission.admission_accessors as _gate
     out = {"rows": len(rows), "batches": len(groups), "done": 0, "failed": 0, "not_ready": 0, "collected": 0,
            "orphaned": len(orphaned), "not_settled": 0, "result_gaps": len(result_gaps),
-           "collect_errors": result_gaps, "unprocessed_rows": {}}
+           "collect_errors": list(result_gaps), "unprocessed_rows": {}}
     # Missing control evidence cannot authorize a second purchase. Keep these rows durable and named.
     if orphaned:
         out["not_settled"] += len(orphaned)
