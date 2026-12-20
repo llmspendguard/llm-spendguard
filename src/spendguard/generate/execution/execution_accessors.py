@@ -2,10 +2,35 @@
 import os
 import contextvars
 import threading
+from enum import Enum
+from http import HTTPStatus
 
 import time
 
 bulk_fan_admission_context = contextvars.ContextVar("bulk_fan_admission_context", default=None)
+
+
+class ProviderExecutionEvidence(Enum):
+    """Evidence about whether a provider could have executed a request."""
+
+    BATCH_UNPROCESSED = "batch_unprocessed"
+    UNKNOWN = "unknown"
+
+
+provider_retry_evidence = contextvars.ContextVar("provider_retry_evidence", default=None)
+
+
+def provider_definitely_not_executed(evidence: BaseException | ProviderExecutionEvidence | None) -> bool:
+    """Only structured rejection or explicit unprocessed batch evidence permits a resend."""
+    if evidence is ProviderExecutionEvidence.BATCH_UNPROCESSED:
+        return True
+    if not isinstance(evidence, BaseException):
+        return False
+    status = getattr(evidence, "status_code", None)
+    if status is None:
+        status = getattr(getattr(evidence, "response", None), "status_code", None)
+    return (isinstance(status, int) and HTTPStatus.BAD_REQUEST <= status < HTTPStatus.INTERNAL_SERVER_ERROR
+            and status != HTTPStatus.REQUEST_TIMEOUT)
 
 
 def admit_prepared_provider_call(provider_request, *args, **kwargs):
@@ -14,7 +39,8 @@ def admit_prepared_provider_call(provider_request, *args, **kwargs):
     expired = (admission is not None and len(admission) > 2
                and admission[2].execution_deadline is not None
                and time.monotonic() >= admission[2].execution_deadline)
-    if admission is not None and (expired or not admission[1]()):
+    retry = provider_definitely_not_executed(provider_retry_evidence.get())
+    if admission is not None and (expired or (not retry and not admission[1]())):
         from spendguard.manage.admission import SpendGateRefused
 
         refusal = SpendGateRefused("fan admission deadline expired before provider dispatch")

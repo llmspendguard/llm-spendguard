@@ -212,8 +212,8 @@ class _KimiAcpDaemon(_WarmStdioJsonRpcDaemon):
                     self._drop_session_waiter(session_id)
                 if prompt_msg is not None and prompt_msg.get("__dead__"):
                     self.shutdown()
-                    if attempt == 2:
-                        return {"text": None, "error": "kimi acp session/prompt failed after restart"}
+                    if task_deadlines.task_admitted_at is not None or attempt == 2:
+                        return {"text": None, "error": "kimi acp session/prompt failed"}
                     continue
                 if prompt_msg is None:                     # this call timed out; the pipe may still be alive
                     if recycle_on_timeout:

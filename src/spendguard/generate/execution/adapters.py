@@ -15,6 +15,7 @@ import functools
 import contextlib
 import contextvars
 import sys
+from http import HTTPStatus
 from ... import config, pricing
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 
@@ -49,7 +50,7 @@ from .lane_health import (  # noqa: F401  (compatibility re-exports remain publi
 )
 from .providers import (  # noqa: F401  (compatibility re-exports remain public from adapters)
     provider_for, register_provider, llm_capability_import_names, provider_base_model,
-    safe_input_chars, _oai_compat_client, _sdk_timeout_cls, _http_timeout,
+    safe_input_chars, _oai_compat_client, _sdk_client_max_retries, _sdk_timeout_cls, _http_timeout,
     CONNECT_TIMEOUT_S, deadline_for, metered_fallback_id, _served_dated_id, _is_dated_variant,
     _split_gemini_reasoning, _compose_gemini_reasoning, _GEMINI_REASONING_TIERS,
     was_substituted, served_by, panel_providers, _cacheable_system,
@@ -60,6 +61,12 @@ def _adapter_provider_already_admitted():
     admission = _execution_accessors.bulk_fan_admission_context.get()
     return bool(admission is not None and len(admission) > 2
                 and admission[2].task_admitted_at is not None)
+
+
+def _adapter_healing_refused_after_admission(error):
+    return (_adapter_provider_already_admitted()
+            and (getattr(error, "status_code", None) == HTTPStatus.TOO_MANY_REQUESTS
+                 or not _execution_accessors.provider_definitely_not_executed(error)))
 
 
 def _executor():
@@ -2210,8 +2217,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 m = _anth_msg(kw)
             except _CallDeadline:
                 raise                                         # a wall-clock deadline HALTS — never a caching retry
-            except Exception:
-                if _adapter_provider_already_admitted():
+            except Exception as error:
+                if _adapter_healing_refused_after_admission(error):
                     raise
                 # FAIL-OPEN once: strip the two OPTIONAL enrichments a model/endpoint might reject — a cached system
                 # BLOCK (→ plain string) and the THINKING budget (→ drop it) — so a caching or thinking hiccup can
@@ -2222,7 +2229,11 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 if "thinking" in _retry:
                     _retry.pop("thinking"); _relaxed = True
                 if _relaxed:
-                    m = _anth_msg(_retry)
+                    _retry_token = _execution_accessors.provider_retry_evidence.set(error)
+                    try:
+                        m = _anth_msg(_retry)
+                    finally:
+                        _execution_accessors.provider_retry_evidence.reset(_retry_token)
                 else:
                     raise
             # With a forced tool the answer arrives as tool_use.input, not as text — reading only text blocks
@@ -2457,8 +2468,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     raise                                   # a WALL-CLOCK deadline HALTS — it is a timeout, not a param to drop
                 if isinstance(e, _og.resolve_deliberate_stop_types()):
                     raise                                   # a spend refusal / deadline must NOT enter the retry ladder
-                if _adapter_provider_already_admitted():
-                    raise                                   # preserve the provider's first error; no second write
+                if _adapter_healing_refused_after_admission(e):
+                    raise                                   # unknown outcome: no second write
                 _bad = _mp._rejected_param(e)
                 # THE LADDER. Each rung removes ONE optional thing and retries. Which rung to take comes
                 # from the provider's typed `param` when it supplies one; when it supplies none there is
@@ -2499,8 +2510,14 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     retry_kwargs.pop(catalog_output_cap_param, None)
                     selected_output_cap_param = output_cap_param or catalog_output_cap_param
                     retry_kwargs[selected_output_cap_param] = output_budget
-                    return _bounded_create(**retry_kwargs)
+                    _retry_token = _execution_accessors.provider_retry_evidence.set(_last)
+                    try:
+                        return _bounded_create(**retry_kwargs)
+                    finally:
+                        _execution_accessors.provider_retry_evidence.reset(_retry_token)
                 for _rung in _ladder:
+                    if _adapter_healing_refused_after_admission(_last):
+                        raise _last
                     if _rung == "_generation_knob":
                         # Generation knobs (temperature/top_p/seed) are optional measurement controls, not
                         # caller-critical shape like response_format/schema, so dropping one degrades a
@@ -2513,6 +2530,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         # endpoint that rejects several knobs independently drops each the provider names.
                         _dropped_knobs = {}
                         while True:
+                            if _adapter_healing_refused_after_admission(_last):
+                                raise _last
                             _rejected_knob = _mp._rejected_param(_last)
                             if _rejected_knob not in _GENERATION_KNOBS or _rejected_knob not in okw:
                                 # No present generation knob is being rejected any more: either the cause
@@ -2585,6 +2604,9 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                             except Exception as e2:
                                 if isinstance(e2, _CallDeadline) or isinstance(e2, _hg.resolve_deliberate_stop_types()):
                                     raise                    # a wall-clock deadline / spend refusal HALTS — never a drop
+                                if (_adapter_provider_already_admitted()
+                                        and not _execution_accessors.provider_definitely_not_executed(e2)):
+                                    raise
                                 okw["reasoning_effort"] = _pre   # heal's value also failed → restore, fall to the drop
                                 _last = e2
                     if _rung not in okw:
@@ -2793,7 +2815,8 @@ def _heal_token_budget(create_fn, start_budget, model):
             r = create_fn(_try)
         except Exception as error:
             import spendguard.manage.admission.admission_accessors as _heal_admission
-            if _heal_admission.resolve_is_deliberate_stop(error):
+            if (_heal_admission.resolve_is_deliberate_stop(error)
+                    or _adapter_healing_refused_after_admission(error)):
                 raise
             continue                                   # still refused at this budget → keep halving
         try:

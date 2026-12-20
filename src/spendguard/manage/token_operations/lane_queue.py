@@ -1209,11 +1209,12 @@ def collect_batched(limit=2000, model=None):
     import spendguard.manage.admission.admission_accessors as _gate
     out = {"rows": len(rows), "batches": len(groups), "done": 0, "failed": 0, "not_ready": 0, "collected": 0,
            "orphaned": len(orphaned), "not_settled": 0, "result_gaps": len(result_gaps),
-           "collect_errors": result_gaps}
+           "collect_errors": result_gaps, "unprocessed_rows": {}}
     # Missing control evidence cannot authorize a second purchase. Keep these rows durable and named.
     if orphaned:
         out["not_settled"] += len(orphaned)
         out["collect_errors"].append({"_gap": "lane_queue_batch_handle_missing", "rows": orphaned})
+    result_gap_rows = {gap["row"] for gap in result_gaps}
     for (batch_id, intent), ids in groups.items():
         # The batch's OWN model (from its handle) picks the collect twin by provider — an Anthropic Message Batch settles
         # via collect_message_batch, an OpenAI chat batch via collect_chat_tasks; both return the same {results, failed,
@@ -1276,6 +1277,8 @@ def collect_batched(limit=2000, model=None):
                 # It stays queued_batch and is re-collected next round (never dropped) — but it is COUNTED (not_settled),
                 # so a partially-returned batch never SILENTLY skips a row (each row is a unit of work).
                 out["not_settled"] += 1
+                if rid not in result_gap_rows and not res.get("anomalies"):
+                    out["unprocessed_rows"].setdefault(batch_id, []).append(rid)
     return out
 
 
@@ -1316,8 +1319,8 @@ def batched_rows(batch_id):
     return out
 
 
-def requeue_from_batch(row_ids, reason):
-    """Fail queued_batch rows when their batch is exhausted; admitted work is never resubmitted.
+def requeue_from_batch(row_ids, reason, evidence=None):
+    """Requeue proven unprocessed rows; otherwise fail admitted rows without resending.
     STATE-GUARDED + IDEMPOTENT (WHERE state='queued_batch'): a row already moved is left
     untouched, so a retried poll never re-processes it (the transition is safe to repeat — the batch_tracker relies on
     this for its non-atomic 'requeue rows then mark job failed' sequence). Commits PER ROW (durable partial progress).
@@ -1332,9 +1335,14 @@ def requeue_from_batch(row_ids, reason):
     try:
         with _queue_op() as c:
             for rid in ids:
-                cur = c.execute("UPDATE lane_queue SET state='failed', result=?, result_payload=?, batch_handle=NULL, batch_model=NULL, result_gap=NULL, result_migrated=1, lane=NULL, worker=NULL, "
-                                "lease_until=NULL, updated_ts=?, terminal_ts=?, terminal_reason=? WHERE id=? AND state='queued_batch'",
-                                (payload, full_payload, now, now, reason, rid))
+                if _execution_accessors.provider_definitely_not_executed(evidence):
+                    cur = c.execute("UPDATE lane_queue SET state='pending', result=?, result_payload=?, batch_handle=NULL, batch_model=NULL, result_gap=NULL, result_migrated=1, lane=NULL, worker=NULL, "
+                                    "lease_until=NULL, updated_ts=? WHERE id=? AND state='queued_batch'",
+                                    (payload, full_payload, now, rid))
+                else:
+                    cur = c.execute("UPDATE lane_queue SET state='failed', result=?, result_payload=?, batch_handle=NULL, batch_model=NULL, result_gap=NULL, result_migrated=1, lane=NULL, worker=NULL, "
+                                    "lease_until=NULL, updated_ts=?, terminal_ts=?, terminal_reason=? WHERE id=? AND state='queued_batch'",
+                                    (payload, full_payload, now, now, reason, rid))
                 c.commit()
                 moved += cur.rowcount if (cur.rowcount and cur.rowcount > 0) else 0
         return moved

@@ -62,7 +62,8 @@ STATE_WRITES_REVIEWED = {
     # Expired admitted rows are settled only while still admitted, under the queue writer.
     ("src/spendguard/manage/token_operations/lane_queue.py", "_reclaim_locked"): 3,
     ("src/spendguard/manage/token_operations/lane_queue.py", "mark_batched"): 1,
-    ("src/spendguard/manage/token_operations/lane_queue.py", "requeue_from_batch"): 1,
+    # Both writes require queued_batch; only definitive unprocessed evidence returns a row to pending.
+    ("src/spendguard/manage/token_operations/lane_queue.py", "requeue_from_batch"): 2,
     ("src/spendguard/manage/token_operations/lane_queue.py", "_archive_then_retire_stale_queue_pass"): 1,
     # Reviewed: only blocked rows become terminal and their prompt bodies are cleared atomically.
     ("src/spendguard/manage/token_operations/lane_queue.py", "_expire_blocked_queue_prompts"): 1,
