@@ -2333,9 +2333,17 @@ def record_background_maintenance_outcome(name, result, duration, error=None, *,
     path.parent.mkdir(parents=True, exist_ok=True)
     if name == "full_snapshot_retention" and snapshot_locked_started_ns is None:
         raise ValueError("snapshot outcome requires the owner lock")
-    import fcntl
-    with path.with_suffix(path.suffix + ".lock").open("a") as status_lock:
+    from ...platform import BackgroundOwnerLockError
+    status_lock = None
+    try:
+        import fcntl
+        status_lock = path.with_suffix(path.suffix + ".lock").open("a")
         fcntl.flock(status_lock, fcntl.LOCK_EX)
+    except (OSError, ImportError) as error:
+        if status_lock is not None:
+            status_lock.close()
+        raise BackgroundOwnerLockError(f"maintenance status lock: {error}") from error
+    with status_lock:
         status = read_background_maintenance_status()
         timestamp = _iso(_utcnow())
         if name == "full_snapshot_retention" and isinstance(result, dict):
@@ -2384,7 +2392,7 @@ def run_recorded_background_maintenance(name, operation, *, snapshot_locked_star
         result = operation()
     except Exception as error:
         from ...platform import BackgroundOwnerLockError
-        if name == "full_snapshot_retention" and isinstance(error, BackgroundOwnerLockError):
+        if isinstance(error, BackgroundOwnerLockError):
             raise
         record_background_maintenance_outcome(
             name, getattr(error, "archive_maintenance_progress", None), time.monotonic() - started, error,
@@ -2550,6 +2558,9 @@ def maintain_retired_ledger_storage(*, deadline_at=None):
             except Exception as error:
                 if connection.in_transaction:
                     connection.rollback()
+                from ...platform import BackgroundOwnerLockError
+                if isinstance(error, BackgroundOwnerLockError):
+                    raise
                 failures.append(error)
         if time.monotonic() < deadline_at:
             connection.execute("PRAGMA wal_checkpoint(PASSIVE)")
@@ -2563,8 +2574,11 @@ def maintain_retired_ledger_storage(*, deadline_at=None):
 def run_queue_background_maintenance(*, deadline_at=None):
     """Serialize tick work with drains; verify snapshots under a separate owner lock."""
     lock_fd = _acquire_drain_lock()
-    if lock_fd is None or lock_fd < 0:
-        raise RuntimeError("queue maintenance writer lock unavailable")
+    if lock_fd is None:
+        return []
+    if lock_fd < 0:
+        from ...platform import BackgroundOwnerLockError
+        raise BackgroundOwnerLockError("queue maintenance writer lock unavailable")
     try:
         errors = []
         from ...platform import (maintain_gate_audit_index_batch,
@@ -2629,6 +2643,9 @@ def run_queue_background_maintenance(*, deadline_at=None):
                     if name == "closed_day_rollup_backfill":
                         backfill_result = result
             except Exception as error:
+                from ...platform import BackgroundOwnerLockError
+                if isinstance(error, BackgroundOwnerLockError):
+                    raise
                 errors.append({"class": type(error).__name__, "message": str(error)})
                 logging.getLogger(__name__).exception("Background maintenance failed: %s", name)
     finally:
@@ -2756,16 +2773,8 @@ def _overloaded(ceiling):
 
 
 def _acquire_drain_lock():
-    """NON-BLOCKING single-instance guard so two drains never run at once. launchd single-instances per Label but
-    RELAUNCHES an overrun run on exit (and a manual `--drain` can race the LaunchAgent), so overlap IS possible — two
-    drains each spinning up the lane pool was part of the always-on CPU. Returns: an int fd (lock HELD — close to
-    release), -1 (locking unavailable on this platform / infra error → proceed WITHOUT a guard, fail-open so a lock
-    hiccup never blocks real draining), or None (another drain already holds it → caller returns immediately)."""
-    from ...platform import BackgroundOwnerLockError
-    try:
-        return _acquire_queue_file_lock(config.HOME / "lane_queue.drain.lock")
-    except BackgroundOwnerLockError:
-        return -1
+    """Return the drain lock, or None when another owner holds it."""
+    return _acquire_queue_file_lock(config.HOME / "lane_queue.drain.lock")
 
 
 def _acquire_queue_file_lock(path):
@@ -2787,8 +2796,9 @@ def _release_queue_file_lock(fd):
     try:
         import os as _os
         _os.close(fd)
-    except OSError:
-        pass
+    except OSError as error:
+        from ...platform import BackgroundOwnerLockError
+        raise BackgroundOwnerLockError(f"queue owner lock release: {error}") from error
 
 
 def drain(worker=None, batch=None, lease_s=None, idle_rounds=None, idle_sleep=None,

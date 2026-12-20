@@ -254,7 +254,7 @@ def reclaim_home_artifacts(
     ``now_utc`` is an ISO-8601 test/automation clock override. The report counts
     filesystem bytes selected and, on apply, bytes successfully removed.
     """
-    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimLockContention, HomeReclaimRefusal
 
     reclaim_home = Path(home).expanduser() if home is not None else active_spendguard_home()
     configured_home = reclaim_home
@@ -268,7 +268,7 @@ def reclaim_home_artifacts(
     from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
     from spendguard.platform.home_reclaim_references import RECLAIM_REGISTRATION_PENDING, ReclaimReferenceUnknown
 
-    with reclaim_run_lock(reclaim_home, HomeReclaimRefusal):
+    with reclaim_run_lock(reclaim_home, HomeReclaimLockContention):
         audit_rows_moved = audit_duration = 0
         if apply:
             audit_rows_moved, audit_duration = apply_reclaim_audit_maintenance(
@@ -366,9 +366,12 @@ def reclaim_home_artifacts(
 
 def run_scheduled_home_reclaim(*, home=None, deadline_at=None):
     """Run the bounded reclaim-only work under the existing reclaim writer lock."""
-    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
-    report = reclaim_home_artifacts(apply=True, home=str(home) if home is not None else None,
-                                    _scheduled=True, _deadline_at=deadline_at)
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimLockContention, HomeReclaimRefusal
+    try:
+        report = reclaim_home_artifacts(apply=True, home=str(home) if home is not None else None,
+                                        _scheduled=True, _deadline_at=deadline_at)
+    except HomeReclaimLockContention as error:
+        return {"status": "deferred", "reason": str(error)}
     if report.get("status") == "deferred":
         return report
     if report["failures"] or report["refusals"] or report.get("restore_blocked"):

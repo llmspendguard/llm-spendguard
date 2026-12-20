@@ -87,6 +87,8 @@ Before a completed evidence pass selects a directory candidate, reclaim verifies
 
 The reclaim owner preserves discovery manifests when a deadline-mode run defers, and removes orphan manifest databases and rollback journals while preserving cycles referenced by the recovery journal or whose root identity still matches. The orphan sweep lists the home directory as one unit on each tick and checks the deadline before each manifest decision. Cleanup holds the reclaim lock and does not run on request paths. This follows the owner's 2026-12-15 12:45 retention, 13:02 working-behavior, and 15:06 background-owner directions. `tests/test_reclaim_manifest_orphan_sweep.py` and `tests/test_reclaim_orphan_cleanup_deadline.py` cover orphan cleanup and recovery-state preservation.
 
+- Under the owner directions of 2026-12-15 at 12:45, 13:02 and 15:06, queue maintenance defers quietly when the drain owner lock is contended. A shared maintenance-status or queue owner lock mechanism failure escapes the scheduled CLI as a nonzero exit so launchd health reports the failure; maintenance must not replace that failure with a recorded success.
+
 ## Acceptance Scenarios
 
 - **SAFE-006-AS-01** (FR-01, FR-02, FR-13): Given an eligible finished execution, when reclaim applies, then it preserves the closed unit in a verified compact archive. Oracle: the archive reproduces the record and the directory is absent. Entry point: `reclaim_home_artifacts`. Proof is outstanding; the existing `closed_reclaim_checks` in `tests/test_home_reclaim_closed_units.py` asserts the superseded deletion behavior. Core gate: yes; settled artifacts must remain readable without endangering live state.

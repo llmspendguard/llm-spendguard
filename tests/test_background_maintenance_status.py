@@ -220,12 +220,7 @@ def test_archive_failure_preserves_previous_cursor():
 def test_maintenance_requires_existing_queue_lock():
     with patch.object(lane_queue, "_acquire_drain_lock", return_value=None), \
             patch.object(lane_queue, "maintain_retired_ledger_storage") as maintenance:
-        try:
-            lane_queue.run_queue_background_maintenance()
-        except RuntimeError as error:
-            assert "lock unavailable" in str(error)
-        else:
-            raise AssertionError("maintenance ran without the queue lock")
+        assert lane_queue.run_queue_background_maintenance() == []
         maintenance.assert_not_called()
 
 
@@ -237,12 +232,11 @@ def test_tick_persists_maintenance_entry_failures():
             patch.object(lane_queue, "reclaim_expired_leases", return_value={}), \
             patch.object(lane_queue, "purge", return_value={}), \
             patch.object(lane_queue, "queue_depth", return_value={}):
-        for failure in (None, OSError("lock failed")):
-            with patch.object(lane_queue, "_acquire_drain_lock", side_effect=([failure] if failure is None else failure)):
-                report = lane_queue.manage_queue_tick(execute=True, process=False, background_maintenance=True)
-            outcome = lane_queue.read_background_maintenance_status()["latest"]["queue_maintenance"]
-            assert outcome["error"] == report["maintenance_errors"][0]
-            assert outcome["timestamp"]
+        with patch.object(lane_queue, "_acquire_drain_lock", side_effect=OSError("lock failed")):
+            report = lane_queue.manage_queue_tick(execute=True, process=False, background_maintenance=True)
+        outcome = lane_queue.read_background_maintenance_status()["latest"]["queue_maintenance"]
+        assert outcome["error"] == report["maintenance_errors"][0]
+        assert outcome["timestamp"]
 
 
 def test_maintenance_step_failure_is_persisted():
