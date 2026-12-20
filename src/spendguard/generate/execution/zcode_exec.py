@@ -55,10 +55,11 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     if not agentic:
         neutral_directory = tempfile.mkdtemp(prefix=ZCODE_WORK_DIRECTORY_PREFIX)
         run_directory = neutral_directory
+    from .subscription_cli_results import decode_lane_completed_output
     try:
         try:
-            completed = process_runner(command, capture_output=True, text=True, timeout=timeout,
-                                       env=environment, stdin=subprocess.DEVNULL, cwd=run_directory)
+            completed = decode_lane_completed_output(process_runner(command, capture_output=True, timeout=timeout,
+                                       env=environment, stdin=subprocess.DEVNULL, cwd=run_directory))
         except subprocess.TimeoutExpired:
             if durable_id:
                 raise
@@ -66,10 +67,10 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except Exception as error:
             if durable_id:
                 raise
-            return {"error": str(error)[:200]}
+            return {"error": str(error)}
 
         if completed.returncode != 0:
-            return {"error": (completed.stderr or completed.stdout or "zcode exited non-zero").strip()[:200]}
+            return {"error": completed.stderr or completed.stdout or "zcode exited non-zero"}
         try:
             document = json.loads(completed.stdout)
             response_text = (document.get("response") or "").strip()

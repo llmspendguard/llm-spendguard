@@ -63,6 +63,7 @@ def run_doctor_residency_refusal_containment():
             # must neither touch this reader nor turn the refusal into a traceback.
             with patch.object(ledger_read, "read_cc_residency_totals", side_effect=refusal), \
                     patch.object(setup, "_startup_gate_active", return_value=True), \
+                    patch("spendguard.manage.admission.bulkgate.require_eval", return_value=False), \
                     patch.object(platform_accessors, "resolve_consumer_install_drift", return_value=[]), \
                     patch.object(platform_accessors, "resolve_enforcing_interpreter_registration_status",
                                  return_value={"registered": True, "error": None}), \

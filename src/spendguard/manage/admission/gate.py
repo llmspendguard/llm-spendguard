@@ -2922,26 +2922,35 @@ def _report_doctor_eval_judge_policy():
             except (AttributeError, TypeError, ValueError):
                 pass
         if state is True:
+            kind = "ok"
             label = "READY"
         elif state is False:
+            kind = "failure"
             label = (f"NOT READY: last check failed at {timestamp}" + (" (stale)" if not recorded.get("fresh") else "")
                      if age != "age unavailable" else "NOT READY: failure, time unknown")
             if recorded.get("reason"):
                 label += f": {recorded['reason']}"
         elif timestamp and recorded.get("status") is True and not recorded.get("fresh"):
+            kind = "failure"
             label = f"NOT READY: last success at {timestamp} is stale"
         elif timestamp or recorded.get("recorded"):
+            kind = "failure"
             label = "NOT READY: malformed recorded state"
         else:
-            label = "not checked: no recorded state"
-        marker = "🟢" if state is True else "🔴"
+            kind = "warning"
+            label = "eval judge readiness not checked yet; run spendguard lanes --probe"
+        marker = "🟢" if kind == "ok" else "🟡" if kind == "warning" else "🔴"
         detail = f"  {marker} eval judge {judge} ({basis}), lane {lane or 'none'}: {label} ({age})"
         if state is not True:
             detail += (f"; recorded READY candidates: {lane_balance.format_recorded_judge_candidates(candidates)}; "
                        "pin with --eval-model or gate.eval_model")
         print(detail)
+        return {"kind": kind, "source": "eval judge", "reason": detail.strip()}
     except Exception as exc:
-        print(f"  🔴 require_eval on, eval judge NOT READY: recorded state unavailable: {exc}")
+        detail = f"require_eval on, eval judge NOT READY: recorded state unavailable: {exc}"
+        print(f"  🔴 {detail}")
+        return {"kind": "failure", "source": "eval judge", "reason": detail}
+
 
 
 def _doctor_leak_refresh_hint(stale_label, refresh_missing):
@@ -2964,9 +2973,10 @@ def _print_cached_batch_completeness(ledger_sync):
 def control_gate_runtime(cmd: str = "status", live: bool = False):
     """Render gate status and return the diagnostic contract.
 
-    ``doctor`` returns nonzero exactly when an INSTALL-INTEGRITY invariant is
-    violated — a consumer install drift or a startup-gate
-    gap (this process is armed but bare ``python`` would not auto-load the gate). A
+    ``doctor`` returns nonzero when an install-integrity invariant is violated,
+    the active advisor cap cannot be priced, or required eval-judge readiness is
+    failed or unreviewed. A startup-gate gap means this process is armed but bare
+    ``python`` would not auto-load the gate. A
     process that is simply not armed here (``ENFORCING HERE: NO`` on an otherwise
     healthy install, e.g. ``doctor`` run from an ungated shell) is REPORTED loudly
     but does not bind the exit code — you must be able to diagnose from anywhere.
@@ -2977,6 +2987,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
     _consumer_install_drift_found = False
     _doctor_startup_gate_gap_found = False
     _advisor_unpriced_cap_binds = False
+    _doctor_causes = [{"kind": "ok", "source": "doctor", "reason": "diagnostics completed"}]
     if cmd == "off":
         open(FLAG, "w").write("disabled\n")
         print(f"🔴 spend gate DISABLED (persistent). Re-enable: spendguard on\n  flag: {FLAG}")
@@ -3155,7 +3166,13 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
         if cmd == "doctor":
             # The existing key-status health read above initializes its store;
             # inspect recorded judge health only after that read has completed.
-            _report_doctor_eval_judge_policy()
+            _judge_cause = _report_doctor_eval_judge_policy()
+            if _judge_cause is not None:
+                _doctor_causes.append(_judge_cause)
+                from ... import reliability as _doctor_reliability
+                _judge_result = {"causes": [_judge_cause]}
+                _doctor_reliability.sweep_outcome(_judge_result)
+                print(f"  readiness : {_judge_result['label']}")
             _launchd_health = {"jobs": []}
             try:
                 from spendguard.platform import platform_accessors as _launchd_accessors
@@ -3353,10 +3370,11 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
             except Exception:
                 pass
     # Editable metadata lag is advisory; independently detected install integrity gaps still bind.
-    return 1 if (cmd == "doctor" and (
-        _consumer_install_drift_found or _doctor_startup_gate_gap_found
-        or _advisor_unpriced_cap_binds
-    )) else 0
+    from ... import reliability as _doctor_reliability
+    if cmd == "doctor" and (_consumer_install_drift_found or _doctor_startup_gate_gap_found
+                            or _advisor_unpriced_cap_binds):
+        _doctor_causes.append({"kind": "unreviewed", "source": "doctor", "reason": "diagnostic integrity gap"})
+    return _doctor_reliability.derive_health_outcome(_doctor_causes)["exit_code"]
 
 
 _cli = control_gate_runtime

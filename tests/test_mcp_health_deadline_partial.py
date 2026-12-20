@@ -44,7 +44,7 @@ try:
         exec(compile(ast.Module(body=[original_function], type_ignores=[]), '<pre-fix>', 'exec'), scope)
         operation = scope['capability_health_operation']
     result = operation({'run': False, 'remediate': False})
-    passed = not finished.is_set() and result.get('partial') is True
+    passed = not finished.is_set() and result.get('partial') is True and result.get('outcome') == 'UNREVIEWED'
     print(f"{'PASS' if passed else 'FAIL'} MCP deadline and partial result: "
           f"partial={result.get('partial')!r}")
     release_probe.set()

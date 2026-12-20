@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve deadline measurements and report completed failures and specific lane refusal remedies",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/measurement/health_read_only.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 38.19525656333156
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 33.08839480967648
+      }
+    },
+    "src/spendguard/analyze/measurement/reliability.py": {
+      "old": {
+        "max_cc": 39,
+        "mi": 3.791511023972716
+      },
+      "new": {
+        "max_cc": 52,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/generate/execution/vendor_call.py": {
+      "old": {
+        "max_cc": 43,
+        "mi": 3.662796244262542
+      },
+      "new": {
+        "max_cc": 43,
+        "mi": 2.6369909205542617
+      }
+    }
+  }
+}

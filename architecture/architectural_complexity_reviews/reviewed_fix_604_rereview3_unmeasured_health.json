@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; retain and report unmeasured missing-target health attempts",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/measurement/health_read_only.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 33.08839480967648
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 32.533728600106215
+      }
+    }
+  }
+}

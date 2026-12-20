@@ -1298,18 +1298,84 @@ def _refuse_shed_vendor_fallback(shed_metered, vendor, model):
 LANE_REFUSAL_CHARS_PER_ESTIMATED_TOKEN = 4.0
 
 
+LANE_REFUSAL_ERROR_INLINE_BYTES_DEFAULT = 1024
+LANE_REFUSAL_EVIDENCE_JSON_MARKER = "[spendguard evidence: JSON string] "
+
+
+def _lane_refusal_error_detail(error):
+    """Keep short errors inline and retain oversized evidence as a verified compressed copy."""
+    from pathlib import Path
+    import zlib
+    from spendguard.store.configuration import publish_verified_gzip_segment
+
+    text = str(error)
+    try:
+        payload = text.encode("utf-8")
+    except UnicodeEncodeError:
+        payload = None
+    if payload is None or text.startswith(LANE_REFUSAL_EVIDENCE_JSON_MARKER):
+        # A marked JSON string distinguishes actual surrogates from literal backslash escapes.
+        text = LANE_REFUSAL_EVIDENCE_JSON_MARKER + json.dumps(text, ensure_ascii=True)
+        payload = text.encode("utf-8")
+    limit = max(0, int(config._cfg_get("advisor", "lane_refusal_error_inline_bytes",
+                                       LANE_REFUSAL_ERROR_INLINE_BYTES_DEFAULT)))
+    if len(payload) <= limit:
+        return text
+    digest = hashlib.sha256(payload).hexdigest()
+    destination = Path(config.HOME) / "lane-refusal-oversized" / (digest + ".txt.gz")
+    try:
+        publish_verified_gzip_segment(destination, payload)
+    except (OSError, EOFError, zlib.error) as exc:
+        failure = str(exc).encode("utf-8", errors="backslashreplace").decode("utf-8")
+        return f"{text} [full error copy failed: {failure}; sha256={digest}]"
+    preview = payload[:limit].decode("utf-8", errors="ignore")
+    return f"{preview} [full error sha256={digest}; copy={destination}]"
+
+
 def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allow_metered=False, *,
-                                    prompt_chars=None, lane_window_chars=None):
+                                    prompt_chars=None, lane_window_chars=None, lane_error=None, causes=None):
     """Record and decide every transition from a lane to the metered provider."""
     from spendguard.manage.admission import LaneUnavailableRefusal
     from spendguard.store.reference_data import LANE_REPROBE_COMMAND, lane_spec
     from spendguard.analyze.measurement import record_decision
 
     spec = lane_spec(lane_name) or {}
-    fix = ("select a lane model with a large enough window via advisor.lane_models or split the item" if refusal_reason == "too-big" else
-           LANE_REPROBE_COMMAND if refusal_reason in {
-        "model marked unserved", "model marked unserved and no substitute"
-    } else spec.get("relogin_cmd") or spec.get("login") or "advisor.lane_models")
+    if refusal_reason == "too-big":
+        fix = "select a lane model with a large enough window via advisor.lane_models or split the item"
+    elif refusal_reason in {"model marked unserved", "model marked unserved and no substitute"}:
+        fix = LANE_REPROBE_COMMAND
+    elif refusal_reason == "miss:auth":
+        fix = spec.get("relogin_cmd") or spec.get("login") or "check lane authentication"
+    elif refusal_reason == "strict schema requires metered dispatch":
+        fix = "routing decision: allow metered dispatch or use the lane with local validation"
+    elif refusal_reason == "generation knobs require metered dispatch":
+        fix = "routing decision: allow metered dispatch or remove generation knobs unsupported by the lane"
+    elif refusal_reason == "lane admission shed":
+        fix = "admission capacity unavailable: retry later or allow metered dispatch"
+    elif refusal_reason == "not-eligible: image calls are not supported by subscription lanes":
+        fix = "allow metered service for this call or remove the image"
+    elif refusal_reason == "not-eligible: provider has no configured subscription lane":
+        fix = "choose a provider with a subscription lane or allow metered service"
+    elif refusal_reason.partition(":")[0] == "ambient-api":
+        fix = "enable the provider's subscription lane in the executor or allow metered service"
+    elif refusal_reason == "miss:empty":
+        fix = "retry the lane or allow metered service after an empty response"
+    elif refusal_reason == "miss:shape_miss":
+        fix = "adjust the requested output shape or allow metered service"
+    elif refusal_reason in {"miss", "not-eligible"}:
+        fix = "choose an eligible subscription lane or allow metered service"
+    elif refusal_reason in {"cooling", "miss:quota", "miss:rate_limit"}:
+        from spendguard.manage.token_operations import cool_until, lane_key, lane_model_key
+        raw_model = model.split(":", 1)[-1] if model else model
+        until = max(cool_until(lane_key(lane_name)),
+                    cool_until(lane_model_key(lane_name, raw_model)) if raw_model else 0)
+        if until:
+            from datetime import datetime, timezone
+            fix = f"retry after cooldown clears at {datetime.fromtimestamp(until, timezone.utc).isoformat()}"
+        else:
+            fix = "retry when the cooldown or quota window clears (reset time unavailable)"
+    else:
+        fix = "run: spendguard reliability --run --remediate"
     if isinstance(fix, (tuple, list)):
         fix = " ".join(fix)
     size = ""
@@ -1321,11 +1387,27 @@ def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allo
         window_text = f"model {model} window {window} tokens" if window is not None else f"window unknown for model {model}"
         estimated_tokens = round(prompt_chars / LANE_REFUSAL_CHARS_PER_ESTIMATED_TOKEN)
         size = f" (prompt {prompt_chars} chars, ~{estimated_tokens} estimated tokens; {window_text}; lane limit {lane_window_chars} chars)" if lane_window_chars is not None else f" (prompt {prompt_chars} chars, ~{estimated_tokens} estimated tokens; {window_text})"
-    why = f"lane: {lane_name}; {refusal_reason}{size}; fix: {fix}"
+    error_detail = ""
+    if lane_error:
+        error_detail = f"; error: {_lane_refusal_error_detail(lane_error)}"
+    cause_detail = "".join(f"; {cause['reason']}; fix: inspect the reported observation and retry"
+                           for cause in (causes or []))
+    why = f"lane: {lane_name}; {refusal_reason}{size}{error_detail}; fix: {fix}{cause_detail}"
     record_decision(intent=None, requested_model=model, chosen_model=model,
                           counterfactual_usd=None, actual_usd=None, saved_usd=0,
                           basis="lane_metered_fallback" if allow_metered else "lane_refusal", why=why)
     if not allow_metered:
-        refusal = LaneUnavailableRefusal(f"{lane_name} cannot serve {model}: {refusal_reason}{size}; fix: {fix}")
+        refusal_error = (f"; error: {lane_error}; error fix: inspect the executor error and retry the lane"
+                         if lane_error else "")
+        additional_causes = list(causes or [])
+        refusal = LaneUnavailableRefusal(
+            f"{lane_name} cannot serve {model}: {refusal_reason}{size}; fix: {fix}{refusal_error}{cause_detail}")
         refusal.lane, refusal.model, refusal.reason, refusal.fix = lane_name, model, refusal_reason, fix
+        refusal.lane_error = lane_error
+        refusal.causes = [{"kind": "failure", "source": "lane_refusal", "reason": refusal_reason,
+                           "exception_type": None, "exception_message": None}]
+        if lane_error:
+            refusal.causes.append({"kind": "failure", "source": "lane_executor", "reason": str(lane_error),
+                                   "exception_type": None, "exception_message": None})
+        refusal.causes.extend(additional_causes)
         raise refusal

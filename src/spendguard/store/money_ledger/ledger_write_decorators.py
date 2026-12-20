@@ -69,14 +69,15 @@ def serialize_ledger_function(function):
     return invoke_serialized_ledger_function
 
 
-def best_effort_ledger_function(function=None, *, failure_result=None):
+def best_effort_ledger_function(function=None, *, failure_result=None, failure_observer=None):
     """Keep optional writer startup and dispatch inside a never-raises boundary.
 
     Required mutations must use serialize_ledger_function instead. The recorder
     body retains its normal return and warning behavior.
     """
     if function is None:
-        return functools.partial(best_effort_ledger_function, failure_result=failure_result)
+        return functools.partial(best_effort_ledger_function, failure_result=failure_result,
+                                 failure_observer=failure_observer)
 
     @functools.wraps(function)
     def invoke_best_effort_ledger_function(*args, **kwargs):
@@ -85,6 +86,11 @@ def best_effort_ledger_function(function=None, *, failure_result=None):
         except Exception as bookkeeping_error:
             if _resolve_decorator_is_deliberate_stop()(bookkeeping_error):
                 raise
+            if failure_observer is not None:
+                try:
+                    failure_observer(bookkeeping_error)
+                except Exception:
+                    pass
             try:
                 _resolve_decorator_warn_once()(
                     f"[spendguard] {function.__module__}.{function.__name__} write failed "

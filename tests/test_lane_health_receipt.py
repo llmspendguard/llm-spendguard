@@ -32,6 +32,10 @@ DOWN = {"lanes": {"claude-code": {"reachable": False, "reason": "OAuth session e
                   "codex": {"reachable": True, "reason": None}},
         "metered": {"gemini": {"reachable": False, "reason": "credits depleted"},
                     "openai": {"reachable": True}}}
+for group in DOWN.values():
+    for resource, row in group.items():
+        row["causes"] = [{"kind": "ok" if row["reachable"] else "failure", "source": resource,
+                          "reason": row.get("reason") or "probe succeeded"}]
 ACTS = [{"kind": "lane", "resource": "claude-code", "fix": "log in the Claude CLI", "command": "claude auth login"},
         {"kind": "metered", "resource": "gemini", "fix": "top up AI Studio credits", "command": ""}]
 
@@ -51,8 +55,9 @@ print("-- the RECEIPT wrapper returns the same alert (rides every turn's receipt
 ck("receipt._lane_health_alert() == the alert", receipt._lane_health_alert() == al)
 
 print("-- ALL GREEN → None (the receipt stays silent when healthy) --")
-reliability._persist_health({"lanes": {"claude-code": {"reachable": True}, "codex": {"reachable": True}},
-                            "metered": {"gemini": {"reachable": True}, "openai": {"reachable": True}}}, None)
+green = {group: {resource: {"reachable": True, "causes": [{"kind": "ok", "source": resource, "reason": "probe succeeded"}]}
+                 for resource in rows} for group, rows in DOWN.items()}
+reliability._persist_health(green, None)
 ck("no alert when everything is reachable", reliability.health_alert() is None)
 ck("receipt wrapper also None when healthy", receipt._lane_health_alert() is None)
 

@@ -65,7 +65,7 @@ def main():
     ck("_probe_default('voyage') is None (voyage is embed-ONLY → not a chat target)", vp is None, str(vp))
     op = reliability._probe_default("openai")
     ck("_probe_default('openai') is a CHAT model, not an embedding one", op is not None and _mode(op) != "embedding", str(op))
-    ck("voyage is NOT in the metered CHAT slate (plan)", not any(p == "voyage" for p, _m in reliability.plan()["metered"]))
+    ck("voyage has no metered CHAT probe target", all(p != "voyage" or m is None for p, m in reliability.plan()["metered"]))
 
     # ── BEHAVIOURAL no-hardcode: the harness derives embed targets from the resolver — swap it, the cells follow ──
     sys.path.insert(0, os.path.join(REPO, "scripts", "reliability"))

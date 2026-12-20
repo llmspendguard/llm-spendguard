@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; merge eval-judge readiness with typed health causes",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/admission/gate.py": {
+      "old": {
+        "max_cc": 138,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 139,
+        "mi": 0.0
+      }
+    }
+  }
+}

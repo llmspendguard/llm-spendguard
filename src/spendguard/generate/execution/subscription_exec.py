@@ -204,7 +204,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     try:
         neutral_cwd = tempfile.mkdtemp(prefix=SUBSCRIPTION_WORK_DIRECTORY_PREFIX)
         try:
-            r = subscription_exec_delegate_process_runner(cmd, capture_output=True, text=True, timeout=timeout, env=env,
+            r = subscription_exec_delegate_process_runner(cmd, capture_output=True, timeout=timeout, env=env,
                                stdin=subprocess.DEVNULL, cwd=neutral_cwd)
         except subprocess.TimeoutExpired:
             if subscription_exec_durable_dispatch_id:
@@ -213,18 +213,20 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except Exception as e:
             if subscription_exec_durable_dispatch_id:
                 raise
-            return {"error": str(e)[:200]}
+            return {"error": str(e)}
     finally:
         if neutral_cwd:
             shutil.rmtree(neutral_cwd, ignore_errors=True)
+    from .subscription_cli_results import decode_lane_completed_output
+    r = decode_lane_completed_output(r)
     if r.returncode != 0:
-        return {"error": (r.stderr or r.stdout or "claude exited non-zero").strip()[:200]}
+        return {"error": r.stderr or r.stdout or "claude exited non-zero"}
     try:
         d = json.loads(r.stdout.strip().splitlines()[-1])
     except Exception:
         return {"error": "unparseable claude -p output"}
     if d.get("is_error"):
-        return {"error": str(d.get("result") or "claude reported an error")[:200]}
+        return {"error": str(d.get("result") or "claude reported an error")}
     text = d.get("result") or ""
     u = d.get("usage") or {}
     # The Claude CLI reports the model's REAL processed input SPLIT across three fields — input_tokens (fresh),

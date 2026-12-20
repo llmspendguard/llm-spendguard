@@ -263,7 +263,7 @@ def _error_result(text):
     STRUCTURED `retry_after_s` so the caller can demote the lane until it resets — without ever reading this string.
     No inline token → consult /usage (ground truth): if any account quota bucket is exhausted, cool until its reset,
     so agy's window-LESS quota ERROR still demotes the lane. Neither present → a plain error, an ordinary lane miss."""
-    out = {"error": (text or "").strip()[:200]}
+    out = {"error": text or ""}
     ra = _reset_window_s(text) or _quota_reset_s()
     if ra:
         out["retry_after_s"] = ra
@@ -302,7 +302,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         if not agentic:
             neutral_cwd = tempfile.mkdtemp(prefix=ANTIGRAVITY_WORK_DIRECTORY_PREFIX)
         try:
-            r = antigravity_exec_delegate_process_runner(cmd, capture_output=True, text=True, timeout=timeout, env=env,
+            r = antigravity_exec_delegate_process_runner(cmd, capture_output=True, timeout=timeout, env=env,
                                stdin=subprocess.DEVNULL, cwd=cwd if agentic else neutral_cwd)
         except subprocess.TimeoutExpired:
             if antigravity_exec_durable_dispatch_id:
@@ -311,12 +311,12 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except Exception as e:
             if antigravity_exec_durable_dispatch_id:
                 raise
-            return {"error": str(e)[:200]}
+            return {"error": str(e)}
     finally:
         if neutral_cwd:
             shutil.rmtree(neutral_cwd, ignore_errors=True)
-    from .subscription_cli_results import antigravity_completed_response
-    return antigravity_completed_response(r, t0, _result_obj, _usage_from_result, _error_result)
+    from .subscription_cli_results import antigravity_completed_response, decode_lane_completed_output
+    return antigravity_completed_response(decode_lane_completed_output(r), t0, _result_obj, _usage_from_result, _error_result)
 
 
 from . import execution_accessors as _execution_accessors

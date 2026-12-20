@@ -1,0 +1,125 @@
+"""Deadline-aborted lane probes must not replace real cached measurements."""
+from _pytest_fixture_bridge import align_test_startup_home
+align_test_startup_home(prefix="sg-lane-deadline-cache-")
+
+from unittest.mock import patch
+import threading
+import time
+from spendguard.platform import lanes
+
+LANE_FAILURE = "fixture probe timeout detail"
+LANE_DEADLINE_REASON = "overall deadline exceeded"
+LANE_TEST_WAIT_SECONDS = 5
+
+
+def test_completed_deadline_probe_preserves_cached_success():
+    lane = "deadline-cache-fixture"
+    lanes._record_probe(lane, True)
+    previous = lanes._last_probe_ok(lane)
+    aborted = {"lane": lane, "ok": False, "error": "overall deadline exceeded",
+               "timed_out": True, "timeout_clipped": True, "latency_s": 0.0}
+    with patch.object(lanes, "_lane_mods", return_value={lane: object()}), \
+         patch.object(lanes, "_lane_probe_scheduling_facts", return_value={"workers": 1}), \
+         patch.object(lanes, "lanes_status", return_value={"lanes": [{"lane": lane, "enabled": True}]}), \
+         patch.object(lanes, "_scheduled_lane_probe", return_value=aborted):
+        assert lanes.probe() == [aborted]
+    assert lanes._last_probe_ok(lane) == previous
+
+
+def test_clipped_lane_timeout_records_probe_cause_before_deadline():
+    reasons = []
+    row = {"lane": "fixture", "ok": False, "error": LANE_FAILURE, "timed_out": True}
+    with patch.object(lanes, "_run_lane_probe", return_value=row), \
+         patch.object(lanes.time, "monotonic", side_effect=[0.0, 2.0]):
+        result = lanes._scheduled_lane_probe("fixture", object(), 10, 1, record_reason=reasons.append)
+    assert result["error"] == LANE_DEADLINE_REASON
+    assert reasons == [LANE_FAILURE, LANE_DEADLINE_REASON]
+
+
+def test_lane_failure_is_shared_before_probe_collection_blocks():
+    reasons = []
+    started = threading.Event()
+    release = threading.Event()
+    lane = "fixture"
+
+    def blocking_record(reason):
+        reasons.append(reason)
+        if reason == LANE_FAILURE:
+            started.set()
+            release.wait()
+
+    class FailedProbe:
+        def run_prompt(self, *_args, **_kwargs):
+            return {"error": LANE_FAILURE}
+
+    try:
+        with patch.object(lanes, "_lane_mods", return_value={lane: FailedProbe()}), \
+             patch.object(lanes, "_lane_probe_scheduling_facts", return_value={"workers": 1}), \
+             patch.object(lanes, "lanes_status", return_value={"lanes": [{"lane": lane, "enabled": True}]}):
+            result = lanes.probe(deadline=time.monotonic() + 0.2, record_reason=blocking_record)
+            assert started.is_set()
+            assert result[0]["error"] == LANE_DEADLINE_REASON
+            assert reasons == [LANE_FAILURE, LANE_DEADLINE_REASON]
+    finally:
+        release.set()
+
+
+def test_lane_configuration_failure_is_shared_before_probe_runs():
+    reasons = []
+
+    def observe_probe(*_args):
+        assert reasons == ["configured lane timeouts ignored: expected an object, got 'invalid'"]
+        return {"ok": True}
+
+    with patch.object(lanes.config, "_cfg_get", return_value="invalid"), \
+         patch.object(lanes, "_run_lane_probe", side_effect=observe_probe):
+        lanes._scheduled_lane_probe("fixture", object(), 10, None, record_reason=reasons.append)
+
+
+def test_caught_lane_exception_is_shared_before_latency_measurement():
+    reasons = []
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    real_monotonic = time.monotonic
+    calls = []
+    worker = None
+
+    class FailedLane:
+        def run_prompt(self, *_args, **_kwargs):
+            raise RuntimeError(LANE_FAILURE)
+
+    def delayed_clock():
+        if threading.current_thread() is not worker:
+            return real_monotonic()
+        calls.append(None)
+        if len(calls) == 2:
+            entered.set()
+            release.wait()
+        return real_monotonic()
+
+    def run_lane_worker():
+        try:
+            lanes._scheduled_lane_probe("fixture", FailedLane(), 10, None, record_reason=reasons.append)
+        finally:
+            finished.set()
+
+    try:
+        with patch.object(lanes, "time") as clock:
+            clock.monotonic.side_effect = delayed_clock
+            worker = threading.Thread(target=run_lane_worker)
+            worker.start()
+            assert entered.wait(LANE_TEST_WAIT_SECONDS)
+            assert reasons == [f"RuntimeError: {LANE_FAILURE}"], reasons
+    finally:
+        release.set()
+        assert finished.wait(LANE_TEST_WAIT_SECONDS)
+        worker.join()
+
+
+if __name__ == "__main__":
+    test_completed_deadline_probe_preserves_cached_success()
+    test_clipped_lane_timeout_records_probe_cause_before_deadline()
+    test_lane_failure_is_shared_before_probe_collection_blocks()
+    test_lane_configuration_failure_is_shared_before_probe_runs()
+    test_caught_lane_exception_is_shared_before_latency_measurement()

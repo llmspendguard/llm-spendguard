@@ -50,7 +50,7 @@ def test_doctor_pinned_judge_lane_ready():
 
 def test_doctor_judge_lane_no_record():
     output = _doctor_recorded_output(None, "")
-    assert "🔴" in output and "not checked: no recorded state" in output
+    assert "🟡" in output and "eval judge readiness not checked yet; run spendguard lanes --probe" in output
 
 
 def test_recorded_judge_state_uses_cache_and_health():
@@ -278,7 +278,7 @@ def check_judge_absent_or_corrupt_store(store_state):
         if store_state == "corrupt":
             assert "health store unreadable:" in result and "NOT READY" in result
         else:
-            assert "not checked: no recorded state" in result
+            assert "eval judge readiness not checked yet; run spendguard lanes --probe" in result
         assert "🟢" not in result
         if store_state != "corrupt":
             assert "pin with --eval-model" in result
@@ -293,7 +293,29 @@ def test_eval_judge_corrupt_store_is_unreadable():
     check_judge_absent_or_corrupt_store("corrupt")
 
 
+def test_doctor_judge_readiness_flows_through_health_causes():
+    from spendguard import reliability
+
+    for state, timestamp, expected_kind, expected_outcome in (
+        (True, "", "ok", "ok"),
+        (False, "", "failure", "failed"),
+        (None, "", "warning", "warn"),
+    ):
+        with (patch.object(bulkgate, "require_eval", return_value=True),
+              patch.object(lane_balance, "resolve_lane_gate_judge", return_value=(JUDGE, "pinned")),
+              patch.object(lane_balance, "recorded_lane_gate_judge_state",
+                           return_value=(READY_LANE, state, timestamp, [], {})),
+              contextlib.redirect_stdout(io.StringIO())):
+            cause = gate._report_doctor_eval_judge_policy()
+        result = {"causes": [cause]}
+        reliability.sweep_outcome(result)
+        assert cause["kind"] == expected_kind
+        assert result["outcome"] == expected_outcome
+        assert result["causes"] == [cause]
+
+
 if __name__ == "__main__":
+    test_doctor_judge_readiness_flows_through_health_causes()
     test_doctor_eval_judge_not_required()
     test_doctor_pinned_judge_lane_not_ready()
     test_doctor_pinned_judge_lane_ready()

@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve observed sweep and reconciliation failure reasons through deadlines",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/interface/mcp_server.py": {
+      "old": {
+        "max_cc": 41,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 48,
+        "mi": 0.0
+      }
+    }
+  }
+}
