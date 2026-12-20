@@ -1094,7 +1094,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                 dispatch.release(_prov, _raw, sla_class=sla_class)
                 return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
             _api_lane = _execution_accessors.resolve__lane_for(_prov) if not metered_only else None
-            if (not _api_lane or _api_lane[0] != "codex" or executor == "api") and not _fan_clock.record_fan_admission(i):
+            if (not _api_lane or _api_lane[0] != "codex" or executor == "api" or _imgs) and not _fan_clock.record_fan_admission(i):
                 dispatch.release(_prov, _raw, sla_class=sla_class)
                 return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
             _admission_token = _execution_accessors.bulk_fan_admission_context.set(
@@ -1195,7 +1195,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         model = f"{_reference_data_accessors.resolve_lane_provider(lane)}:{use_name}"
         return _bulk_sized_lane_deadline(lane, model, prompt, intent, deadline_s)
 
-    def _attempt_on_lane(i, task, lane, use_name, no_fallback, *, _fan_clock):
+    def _attempt_on_lane(i, task, lane, use_name, no_fallback, *, _fan_clock, _leg_admission=None):
         # ONE attempt on ONE named lane — the body shared by the plain path AND each side of a hedge race. `no_fallback`
         # is the caller's refuse_billed for the PRIMARY, but ALWAYS True for a HEDGE (a hedge can never bill — at worst
         # a free lane miss). Returns (i, row); a DELIBERATE stop RAISES (halts the fan), never a textless row.
@@ -1221,12 +1221,18 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             dispatch.release(prov, use_name, sla_class=sla_class)
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
                        "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
-        if lane != "codex" and not _fan_clock.record_fan_admission(i):
+        def _record_leg_admission():
+            admitted = _fan_clock.record_fan_admission(i)
+            if admitted and _leg_admission is not None:
+                _leg_admission.set()
+            return admitted
+
+        if (lane != "codex" or executor == "api") and not _record_leg_admission():
             dispatch.release(prov, use_name, sla_class=sla_class)
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
                        "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
         _admission_token = _execution_accessors.bulk_fan_admission_context.set(
-            (_fan_clock.started + _fan_clock.admission_bound, lambda: _fan_clock.record_fan_admission(i)))
+            (_fan_clock.started + _fan_clock.admission_bound, _record_leg_admission))
         try:
             _call_corpus_accessors.resolve_calls_set_context(intent=intent, who=_bulk_who)   # tag this worker thread's calls: intent + ORIGINATING caller
             # COST-AWARE: an EXPENSIVE arm's lane miss does not bill its pricey metered model unless the caller opted
@@ -1342,7 +1348,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     refuse_billed=refuse_billed, attempt_on_lane=_attempt_with_clock,
                     lane_deadline=_bulk_task_lane_deadline, coordinator_bound=_bulk_task_coordinator_bound_s,
                     execution=_execution_accessors, dispatch=dispatch, reference_data=_reference_data_accessors,
-                    futures=_cf, clock=_time, admission_bound=_fan_clock.admission_remaining())
+                    futures=_cf, clock=_time, admission_bound=_fan_clock.admission_remaining(),
+                    admitted_at=_fan_clock.admitted_at)
             _ordered_arms = [(lane, use_name)] + [arm for arm in arms if arm != (lane, use_name)]
             _last_free_miss = None
             for _free_lane, _free_model in _ordered_arms:
@@ -1361,7 +1368,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     refuse_billed=refuse_billed, attempt_on_lane=_attempt_with_clock,
                     lane_deadline=_bulk_task_lane_deadline, coordinator_bound=_bulk_task_coordinator_bound_s,
                     execution=_execution_accessors, dispatch=dispatch, reference_data=_reference_data_accessors,
-                    futures=_cf, clock=_time, admission_bound=_fan_clock.admission_remaining())
+                    futures=_cf, clock=_time, admission_bound=_fan_clock.admission_remaining(),
+                    admitted_at=_fan_clock.admitted_at)
 
     # GUARDRAIL D — budget_usd is a REAL RUNNING CAP, not an upfront estimate-gate: accumulate the ACTUAL cost of each
     # settled result and STOP SUBMITTING once the cap is committed, so a mis-estimated fan (the gpt-5.5 15x overspend)

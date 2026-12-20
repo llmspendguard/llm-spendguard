@@ -83,9 +83,82 @@ def test_fallback_admission_failure_preserves_attempted_lane_cause():
         assert acquire.call_count == (1 if expire_budget else 2)
 
 
+
+def test_every_executor_and_lane_commits_before_provider():
+    from contextlib import ExitStack
+
+    original_clock = lane_balance.FanAdmissionClock
+    observations = []
+    lanes = ("codex", "gemini", "zai-coding")
+    executors = (None, "api", "pool", *lanes)
+    for selected_lane in lanes:
+        for executor in executors:
+            for pinned in (False, True):
+                clocks = []
+
+                def capture_clock(*args, clocks=clocks, **kwargs):
+                    clock = original_clock(*args, **kwargs)
+                    clocks.append(clock)
+                    return clock
+
+                def provider_call(model, prompt, *, selected_lane=selected_lane, executor=executor,
+                                  pinned=pinned, clocks=clocks, **kwargs):
+                    if selected_lane == "codex" and executor != "api":
+                        lane_balance._execution_accessors.bulk_fan_admission_context.get()[1]()
+                    observations.append((selected_lane, executor, pinned, clocks[0].admitted_at(0) is not None))
+                    return {"text": "served", "model": model, "executor": executor or selected_lane}
+
+                with ExitStack() as stack:
+                    for item in (
+                        patch.object(lane_catalog, "arms", return_value=[(selected_lane, "test-model")]),
+                        patch.object(lane_catalog, "lane_provider", return_value="test-provider"),
+                        patch.object(lane_bandit, "arm_stats", return_value={}),
+                        patch.object(lane_economics, "prompt_lane_reserved", return_value=False),
+                        patch.object(adapters, "_lane_cooling", return_value=False),
+                        patch.object(dispatch, "lane_free", return_value=1),
+                        patch.object(dispatch, "_configured_lane_capacity", return_value=1),
+                        patch.object(dispatch, "acquire_or_none", return_value=0),
+                        patch.object(dispatch, "release"),
+                        patch.object(lane_balance, "FanAdmissionClock", side_effect=capture_clock),
+                        patch.object(lane_balance._execution_accessors, "resolve_call", side_effect=provider_call),
+                        patch.object(lane_balance._execution_accessors, "resolve__lane_for", return_value=(selected_lane, None)),
+                    ):
+                        stack.enter_context(item)
+                    options = {"model_for": lambda task: "test-provider:test-model"} if pinned else {}
+                    lane_balance.bulk_delegate(["task"], TEST_INTENT, force=True, deadline_s=TASK_DEADLINE_S,
+                                               hedge_ms=0, executor=executor, **options)
+    assert len(observations) == len(lanes) * len(executors) * 2, observations
+    assert all(admitted for _, _, _, admitted in observations), observations
+
+def test_metered_adapter_admission_precedes_key_and_provider():
+    from spendguard import vendor_call
+    from spendguard.generate.execution import execution_accessors
+    from spendguard.manage.admission.spend_refusal_error import SpendGateRefused
+
+    for admitted in (False, True):
+        token = execution_accessors.bulk_fan_admission_context.set((TASK_DEADLINE_S, lambda admitted=admitted: admitted))
+        try:
+            with (patch.object(adapters.config, "api_key", return_value=None) as key,
+                  patch.object(vendor_call, "served_check") as provider):
+                try:
+                    row = adapters._call_once("openai:test-model", "task", max_tokens=1, _skip_lane=True)
+                except SpendGateRefused as refusal:
+                    assert not admitted
+                    assert refusal.reason == "dispatch_saturated"
+                else:
+                    assert admitted, row
+                    assert row["error"].startswith("no key"), row
+                assert key.call_count == int(admitted)
+                provider.assert_not_called()
+        finally:
+            execution_accessors.bulk_fan_admission_context.reset(token)
+
+
 if __name__ == "__main__":
     test_expired_admission_never_calls_dispatch()
     test_reacquisition_timeout_preserves_rate_limit_cause()
     test_pinned_codex_admission_refusal_is_a_row()
     test_fallback_admission_failure_preserves_attempted_lane_cause()
+    test_every_executor_and_lane_commits_before_provider()
+    test_metered_adapter_admission_precedes_key_and_provider()
     print("OK test_lane_fan_admission_reacquisition")

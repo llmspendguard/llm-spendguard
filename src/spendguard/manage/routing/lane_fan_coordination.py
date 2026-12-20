@@ -11,8 +11,9 @@ def _fan_runtime_dependencies():
 
 def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, refuse_billed,
                             attempt_on_lane, lane_deadline, coordinator_bound, execution,
-                            dispatch, reference_data, futures, clock, admission_bound=0):
+                            dispatch, reference_data, futures, clock, admission_bound=0, admitted_at=None):
     import contextvars
+    import threading
     from spendguard.analyze.measurement import record_decision
 
     ordered = [(lane, use_name)] + [arm for arm in arms if arm != (lane, use_name)]
@@ -23,6 +24,7 @@ def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, 
         max(lane_deadline(task, ln, model) for ln, model in ordered))
     pending = {}
     fallback = None
+    admitted_fallback = None
     next_arm = 0
     launched = 0
     next_launch = started
@@ -38,9 +40,11 @@ def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, 
                     record_decision(intent=intent, requested_model=f"{lane}:{use_name}",
                                     chosen_model=f"{ln}:{model}", counterfactual_usd=None,
                                     actual_usd=None, saved_usd=0, basis="hedge", why="free lane hedge")
+                leg_admission = threading.Event()
                 future = pool.submit(contextvars.copy_context().run, attempt_on_lane,
-                                     i, task, ln, model, True if next_arm else refuse_billed)
-                pending[future] = ln
+                                     i, task, ln, model, True if next_arm else refuse_billed,
+                                     _leg_admission=leg_admission)
+                pending[future] = (ln, leg_admission)
                 launched += 1
                 next_arm += 1
                 next_launch = clock.monotonic() + window
@@ -51,7 +55,7 @@ def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, 
             done, _ = futures.wait(pending, timeout=max(0.0, wait_until - now),
                                return_when=futures.FIRST_COMPLETED)
             for future in done:
-                completed_lane = pending.pop(future)
+                completed_lane, leg_admission = pending.pop(future)
                 result = future.result()
                 if (result[1] or {}).get("text"):
                     if launched > 1:
@@ -60,10 +64,15 @@ def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, 
                         row["hedge_peer"] = lane if completed_lane != lane else ordered[1][0]
                         return result[0], row
                     return result
+                # Only an admitted leg's outcome can settle an admitted task.
+                if leg_admission.is_set():
+                    admitted_fallback = admitted_fallback or result
                 fallback = fallback or result
             if clock.monotonic() >= ceiling:
                 break
-        if fallback is not None:
+        if admitted_fallback is not None:
+            return admitted_fallback
+        if fallback is not None and (admitted_at is None or admitted_at(i) is None):
             return fallback
         return i, {"text": None, "lane": lane, "use_name": use_name,
                    "model": f"{reference_data.resolve_lane_provider(lane)}:{use_name}",

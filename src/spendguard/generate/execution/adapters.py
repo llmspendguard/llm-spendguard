@@ -2013,6 +2013,11 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             allow_metered_fallback and not no_metered_fallback,
             **_size_details,
         )
+    _fan_admission = _execution_accessors.bulk_fan_admission_context.get()
+    if _fan_admission is not None and not _fan_admission[1]():
+        _refusal = _admission_refusal_errors.SpendGateRefused("fan admission deadline expired before metered dispatch")
+        _refusal.reason = "dispatch_saturated"
+        raise _refusal
     key = config.api_key(spec["key_env"])
     if not key:
         return {**base, "error": f"no key ({spec['key_env']})"}

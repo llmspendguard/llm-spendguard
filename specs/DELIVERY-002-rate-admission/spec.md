@@ -164,6 +164,16 @@ No additional owner decision is recorded for this guarantee.
   - Proving test: `tests/test_codex_daemon_worker_pool.py` (`test_pool_handshake_timeouts_back_off_and_reach_lane_health`); this is a deterministic simulation of existing retry behavior, not a real-process load test.
   - Owner 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
+- **DELIVERY-002-AS-fan-admission-races** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A fan task may use any executor and lane, including metered API execution, or multiple hedged legs sharing one task state.
+  - When: A leg reaches its provider call, or a peer refuses admission after another leg has been admitted.
+  - Then: Every execution path passes the same admission transition immediately before its provider call. Once any leg is admitted, peer refusals cannot decide the task outcome: any admitted success wins, otherwise an admitted leg's real failure is returned.
+  - Given: A two-phase broker reserves a worker and awaits the client's admission commit, or all bounded handlers are occupied.
+  - When: The request's absolute admission deadline expires before the commit reply, or another client connects silently.
+  - Then: The broker releases the reservation and handler on deadline and refuses the task; the client must not send a late go. The accept thread never reads clients; bounded handlers read with the existing connection timeout.
+  - Proving tests: pending verification of the new regression tests.
+  - Owner 12:45: retain compact history and drop unfinished work older than 24 hours while keeping its record; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 - **DELIVERY-002-AS-fan-admission-deadline** (owner 2026-12-15 12:45, 13:02, 15:06)
   - Given: A fan task has a single coordinator admission deadline, including a zero or negative budget.
   - When: The coordinator's deadline races a local worker or a broker reservation, or the broker's handler slots are full.

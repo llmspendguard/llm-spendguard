@@ -332,9 +332,7 @@ class _CodexDaemonBroker:
             if not self._handler_slots.acquire(blocking=False):
                 with contextlib.closing(connection):
                     try:
-                        connection.settimeout(config.codex_daemon_admission_settings()["request_read_timeout_s"])
-                        _receive_broker_admission_request(
-                            connection, config.codex_daemon_admission_settings()["request_read_timeout_s"])
+                        connection.setblocking(False)
                         _send_frame(connection, {"version": _PROTOCOL_VERSION,
                                                 "result": {"reason": "dispatch_saturated",
                                                            "error": "codex broker waiter limit reached"}})
@@ -378,10 +376,19 @@ class _CodexDaemonBroker:
                     if method == "run_warm":
                         if kwargs.get("admission_timeout") is not None or kwargs.get("admission_deadline") is not None:
                             if request.get("two_phase_admission") is True:
+                                commit_deadline = kwargs.get("admission_deadline")
+                                if commit_deadline is None:
+                                    commit_deadline = time.monotonic() + kwargs["admission_timeout"]
                                 def commit_reserved_broker_slot():
                                     _send_frame(connection, {"version": _PROTOCOL_VERSION, "admission_reserved": True})
-                                    reply = _receive_frame(connection)
-                                    return reply.get("version") == _PROTOCOL_VERSION and reply.get("admission_go") is True
+                                    try:
+                                        reply = _receive_frame(connection, commit_deadline)
+                                    except TimeoutError:
+                                        return False
+                                    connection.settimeout(None)
+                                    return (time.monotonic() < commit_deadline
+                                            and reply.get("version") == _PROTOCOL_VERSION
+                                            and reply.get("admission_go") is True)
                                 kwargs["admission_callback"] = commit_reserved_broker_slot
                             else:
                                 kwargs["admission_callback"] = lambda: _send_frame(
@@ -465,15 +472,24 @@ class _CodexDaemonBroker:
                         _send_frame(connection, request)
                         response = _receive_frame(connection)
                         if response.get("admission_reserved"):
+                            if admission_deadline is not None and time.monotonic() >= admission_deadline:
+                                return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
                             admitted = admission_callback is None or admission_callback() is not False
                             committed = admitted
+                            if admission_deadline is not None and time.monotonic() >= admission_deadline:
+                                if committed:
+                                    return {"error": "codex broker admission expired after commit"}
+                                return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
                             _send_frame(connection, {"version": _PROTOCOL_VERSION, "admission_go": admitted})
                             response = _receive_frame(connection)
                         elif response.get("admitted"):
                             response = _receive_frame(connection)
                     finally:
                         _close_broker_client_connection(connection)
-                return _broker_response_result(response)
+                result = _broker_response_result(response)
+                if committed and isinstance(result, dict) and result.get("reason") == "dispatch_saturated":
+                    return {"error": "codex broker refused reservation after admission"}
+                return result
             except ValueError as exc:
                 _close_broker_client_connection(connection)
                 return {"error": f"codex broker invalid response refused: {exc}"}
