@@ -24,7 +24,7 @@ Owner 2026-12-15 12:45 and 13:02: preserve records and ship working behavior; 15
 
 - **SAFE-003-FR-04**: Image input estimates identify the published or measured rule and its source for the provider, canonical model, detail, and dimensions. An absent rule or dimensions beyond a measured range are unruled and follow the unpriceable-call admission policy. Images whose dimensions are unknown, including provider file references, are unruled: refuse budget-capped requests and name the file reference; otherwise warn and show the configured unknown-dimensions fallback estimate. Responses batches and Anthropic streams use the same image admission rules as realtime calls. A measured rule can be authored only when it reproduces every supplied measurement. Owner 2026-12-15 12:45, 13:02, and 15:06: retain records, ship working behavior, and complete efficiency work within time bounds.
 
-  Batch estimates count Responses input as generation, apply each request's own model to image rules and prices, and include image-only input in the caller's cap. For an uncapped file-image batch, the warned fallback also follows normal provisional batch accounting. Regression: `tests/test_file_image_reference_admission.py`.
+  Batch estimates count Responses input as generation, apply each request's own model to context-window checks, image rules and prices, and include image-only input in the caller's cap. Mixed-model batches are not calibrated using only the first model. Regression: `tests/test_mixed_batch_model_windows.py`. For an uncapped file-image batch, the warned fallback also follows normal provisional batch accounting. Regression: `tests/test_file_image_reference_admission.py`.
 
   TypeSafe's published regional multiplier is recorded in the catalogue, but runtime pricing has no regional input. Applying it requires a region-aware price selection before cost calculation; until then regional estimates remain a known gap.
 
@@ -150,3 +150,6 @@ Partial evidence: `tests/test_submit.py:29–46,63–70` covers estimates and ra
 ### Fan queue ownership (Owner 2026-12-15 12:45, 13:02, 15:06)
 
 A live fan renews its owned queue leases until its coordinator ends. On completion, timeout, or submission failure, it settles or releases every row it claimed; completed results retain the existing checkpoint and partial-results formats. Queue cleanup stays with the existing queue owner and does not perform ledger scans or WAL maintenance on the request path.
+
+
+Realtime calls without provider usage must record the unknown-dimensions image fallback for uncapped requests, for both streams and non-streams. If that fallback fails, record an unestimated call with the failure reason and unknown token counts; never silently record zero. Owner 2026-12-15 12:45: retain past records; 13:02: ship working behaviour and simplify iteratively; 15:06: keep request-path work bounded.
