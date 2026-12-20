@@ -4,6 +4,48 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.79] — 2026-12-20
+
+### Added
+- **Image input tokens carry a stated basis and source.** `content_tokens.image_input_tokens_with_basis(*, provider, model,
+  detail, width, height) -> tuple[int, str, str] | None` returns the token count, the rule's basis and its source, or `None`
+  when no rule covers the model. No silent default rule applies. The catalogue covers the TypeSafe `jev-1.16.0` entry.
+  - Batches estimate images per request, using each request's own model for price, context window and image rule.
+  - An image call the gate cannot estimate is recorded as `unestimated` with its reason, never as a fabricated estimate.
+  - Images go through the same precheck as text, and the streaming precheck respects `GATE_DISABLE`. (#607)
+
+### Fixed
+- **Lane fan: the execution clock starts at admission, and admission happens at most once.**
+  - Each task has one immutable deadline set at admission, and the deadline is re-checked just before the provider write.
+  - An admitted task is never re-sent, whether by fallback, batch resubmission, lease reclaim, retry, hedge or reconnect.
+    Re-sending stays allowed when the provider definitely did not run the request: a 4xx rejection (the generation-knob
+    self-heal) and batch rows the provider never processed.
+  - Anthropic vision calls get a read timeout of at least 60 s, built with the SDK's own HTTP package. A paid probe on
+    2026-12-20 completed 18 of 18 calls, small and large images.
+  - When every codex worker is recovering, admission refuses with `codex_pool_unavailable` within the task deadline
+    instead of waiting without limit. (#610)
+- **Lane refusals name their real cause, and a sweep that measured nothing is never reported healthy.**
+  - Health, lanes, doctor and reliability exits come from one outcome function over typed causes.
+  - `spendguard lanes` status views exit 0.
+  - Every attempt's error is kept, not only the last one.
+  - A never-checked eval judge is a warning in `doctor`, not a failure. (#604)
+- **launchd health is truthful.**
+  - A lock-mechanism failure exits nonzero and shows RED.
+  - A snapshot verifier error is published at once and stays until a later run succeeds.
+  - Snapshot retention defers instead of failing `queue-manage`. (#605)
+- **An unpinned or unready eval judge is refused by name**, with pinning candidates, and `doctor` reports it. (#606)
+- The nested test runner inherits its parent's host slot before its watchdog starts, which removes a load flake. (#608)
+
+### Changed
+- CI records the dependency map from inside the 33 test shards, and the slowest test script was split. A full PR CI run
+  takes about 8–9 minutes. (#603)
+- The local pre-push check runs only the selected tests, in one mode. CI's sharded run is the full gate. (#609)
+- **Task times are estimates with a configured grace.**
+  - A task is cut off at its estimate × (1 + grace). `deadline grace` is a declared setting from 0.2 to 0.5, default 0.3.
+  - Each result records the estimate, the elapsed time, and whether it finished within the estimate, within the grace or past the grace.
+  - An expired deadline is never retried. Before this release it could re-run up to 10 times. (#611)
+
+
 ### Fixed
 
 - With `SPENDGUARD_NO_LEDGER=1`, calls covered by a per-intent, family, or scoped cap are refused because the cap cannot see spend while ledger rows are off. Unset the opt-out or remove the cap. Calls without such a cap are unchanged.
