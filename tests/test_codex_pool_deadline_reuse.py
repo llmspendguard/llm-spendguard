@@ -35,6 +35,9 @@ class PoolDeadlineFixtureWorker:
     def run_warm(self, **kwargs):
         if self.gate:
             self.gate.wait()
+        admission_callback = kwargs.get("admission_callback")
+        if admission_callback is not None:
+            admission_callback()
         return self.reply
 
 

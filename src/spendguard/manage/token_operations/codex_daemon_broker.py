@@ -449,45 +449,56 @@ class _CodexDaemonBroker:
             committed = False
             try:
                 connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                connection.settimeout(max(0.0, deadline - time.monotonic()))
+                admission_limit = kwargs.get("admission_deadline")
+                connect_deadline = min(deadline, admission_limit) if admission_limit is not None else deadline
+                connection.settimeout(max(0.0, connect_deadline - time.monotonic()))
                 _connect_broker_with_missing_cache(connection, _socket_path())
-                connection.settimeout(_broker_response_timeout(kwargs, self._local))
+                connection.settimeout(max(0.0, connect_deadline - time.monotonic()))
                 with contextlib.closing(connection):
                     send_kwargs = dict(kwargs)
                     admission_deadline = send_kwargs.pop("admission_deadline", None)
                     two_phase = False
                     if admission_deadline is not None or send_kwargs.get("admission_timeout") is not None:
+                        connection.settimeout(max(0.0, admission_deadline - time.monotonic()))
                         handshake = _negotiate_broker_admission(connection, admission_deadline)
-                        connection.settimeout(_broker_response_timeout(kwargs, self._local))
                         if isinstance(handshake.get("result"), dict):
                             return handshake["result"]
                         if handshake.get("version") != _PROTOCOL_VERSION:
                             return {"error": "codex broker protocol incompatible; request refused"}
                         two_phase = handshake.get("two_phase_admission") is True
-                        if admission_callback is not None and not two_phase:
-                            return {"reason": "dispatch_saturated",
-                                    "error": "codex broker lacks two-phase admission"}
                         if admission_deadline is not None and admission_deadline - time.monotonic() <= 0:
                             return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
                         if two_phase:
                             send_kwargs["admission_deadline"] = admission_deadline
                             send_kwargs.pop("admission_timeout", None)
                         else:
-                            if admission_callback is not None and admission_callback() is False:
-                                return {"reason": "dispatch_saturated", "error": "codex admission refused"}
-                            committed = True
                             send_kwargs.pop("admission_timeout", None)
                             if handshake.get("admission_supported") is not True:
                                 connection.close()
                                 connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                                connection.settimeout(max(0.0, deadline - time.monotonic()))
+                                connection.settimeout(max(0.0, connect_deadline - time.monotonic()))
                                 _connect_broker_with_missing_cache(connection, _socket_path())
-                                connection.settimeout(_broker_response_timeout(kwargs, self._local))
                     request = {"version": _PROTOCOL_VERSION, "method": method, "kwargs": send_kwargs}
                     if two_phase:
                         request["two_phase_admission"] = True
                     try:
+                        if admission_deadline is not None:
+                            remaining = admission_deadline - time.monotonic()
+                            if remaining <= 0:
+                                return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
+                            connection.settimeout(remaining)
+                        if not two_phase and admission_deadline is not None:
+                            if admission_callback is not None and admission_callback() is False:
+                                return {"reason": "dispatch_saturated", "error": "codex admission refused"}
+                            committed = True
+                            if time.monotonic() >= admission_deadline:
+                                return {"error": "codex broker admission expired after commit"}
+                            connection.settimeout(admission_deadline - time.monotonic())
+                        if admission_deadline is None:
+                            connection.settimeout(_broker_response_timeout(kwargs, self._local))
                         _send_frame(connection, request)
+                        if not two_phase:
+                            connection.settimeout(_broker_response_timeout(kwargs, self._local))
                         response = _receive_frame(connection, admission_deadline if two_phase else None)
                         if response.get("admission_reserved"):
                             if admission_deadline is not None and time.monotonic() >= admission_deadline:

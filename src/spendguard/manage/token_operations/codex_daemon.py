@@ -382,7 +382,7 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
         return self._warm_execution_cancelled(evidence_execution_id)
 
     def run_warm(self, prompt, model=None, thread=None, reasoning=None, sandbox="read-only", cwd=None,
-                 timeout=None, recycle_on_timeout=None):
+                 timeout=None, recycle_on_timeout=None, admission_deadline=None, admission_callback=None):
         """Run a delegation over a shared app-server and settle all acquired leases.
 
         A caller deadline ends its request. An in-flight turn is interrupted and
@@ -409,9 +409,10 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                     return {"text": None, "thread": thread, "error": "delegate execution cancelled"}
                 eff_timeout = timeout if (timeout and timeout > 0) else CALL_TIMEOUT_S   # caller's deadline wins; the
                 #   fallback reads the MODULE global so a monkeypatch of codex_daemon.CALL_TIMEOUT_S takes effect
-                deadline = time.monotonic() + eff_timeout
+                deadline = (admission_deadline if admission_deadline is not None
+                            else time.monotonic() + eff_timeout)
 
-                def remaining_timeout(call_deadline=deadline):
+                def remaining_timeout(call_deadline):
                     return max(0.0, call_deadline - time.monotonic())
 
                 task_cwd = os.path.abspath(cwd or _SAFE_CWD)
@@ -433,7 +434,7 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                         w["dead"] = True
                         w["msg"] = {"__dead__": True}
                         w["event"].set()
-                    got = w["event"].wait(remaining_timeout())
+                    got = w["event"].wait(remaining_timeout(deadline))
                     msg = w["msg"] if got else None
                 finally:
                     self._drop_waiter(rid)
@@ -445,6 +446,9 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                         return {"text": None, "thread": thread, "error": "codex app-server call failed after restart"}
                     continue
                 if msg is None:                                   # THIS call timed out; the pipe may still be alive
+                    if admission_deadline is not None:
+                        return {"text": None, "thread": thread, "reason": "dispatch_saturated",
+                                "error": "codex admission deadline expired"}
                     return {"text": None, "thread": thread, "error": f"codex warm call timeout ({eff_timeout:.0f}s)",
                             "timed_out": True}
                 if msg.get("error"):
@@ -472,6 +476,15 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                 turn_waiter = self._register_waiter(turn_rid, turn_thread_id=new_thread, turn_id=None,
                                                     texts=[], turn=None)
                 try:
+                    if admission_deadline is not None:
+                        if time.monotonic() >= admission_deadline:
+                            return {"text": None, "thread": new_thread, "reason": "dispatch_saturated",
+                                    "error": "codex admission deadline expired"}
+                        if admission_callback is not None and admission_callback() is False:
+                            return {"text": None, "thread": new_thread, "reason": "dispatch_saturated",
+                                    "error": "codex admission refused"}
+                        admission_deadline = None
+                        deadline = time.monotonic() + eff_timeout
                     try:
                         self._write_rpc(p, {"jsonrpc": "2.0", "id": turn_rid, "method": "turn/start",
                                             "params": turn_params})
@@ -480,10 +493,10 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                         turn_waiter["msg"] = {"__dead__": True}
                         turn_waiter["event"].set()
                         turn_waiter["turn_event"].set()
-                    got_response = turn_waiter["event"].wait(remaining_timeout())
+                    got_response = turn_waiter["event"].wait(remaining_timeout(deadline))
                     turn_msg = turn_waiter["msg"] if got_response else None
                     if turn_msg and not turn_msg.get("__dead__") and not turn_msg.get("error"):
-                        turn_waiter["turn_event"].wait(remaining_timeout())
+                        turn_waiter["turn_event"].wait(remaining_timeout(deadline))
                     completed_turn = turn_waiter["turn"]
                     caller_timed_out = turn_msg is None or (not turn_msg.get("error") and completed_turn is None)
                     if caller_timed_out and not turn_waiter["dead"]:
@@ -835,16 +848,22 @@ class _CodexDaemonPool:
                                                   "started_at": time.time()}
                 attempted_workers.add(id(worker))
             try:
-                if admission_deadline is not None and not admitted:
-                    if admission_callback is not None and admission_callback() is False:
-                        return {"text": None, "thread": kwargs.get("thread"), "reason": "dispatch_saturated",
-                                "error": "codex admission refused"}
-                    admitted = True
-                    deadline = time.monotonic() + deadline_s
                 if self._size > 1 and time.monotonic() >= deadline:
                     return {"text": None, "thread": kwargs.get("thread"), "error": "codex pool checkout timeout"}
                 call_kwargs = kwargs if not kwargs.get("recycle_on_timeout") and self._size == 1 else {
                     **kwargs, "recycle_on_timeout": False, "timeout": max(0, deadline - time.monotonic())}
+                if admission_deadline is not None and not admitted:
+                    def commit_pool_turn_admission():
+                        nonlocal admitted, deadline
+                        if admission_callback is not None and admission_callback() is False:
+                            return False
+                        admitted = True
+                        deadline = time.monotonic() + deadline_s
+                        return True
+
+                    call_kwargs = {**call_kwargs, "admission_deadline": admission_deadline,
+                                   "admission_callback": commit_pool_turn_admission,
+                                   "timeout": deadline_s}
                 if kwargs.get("recycle_on_timeout"):
                     completed = threading.Event()
                     outcome = {}
@@ -896,6 +915,8 @@ class _CodexDaemonPool:
                 else:
                     # Named gap: the opt-out synchronous path has no heartbeat-based lease recovery.
                     result = worker.run_warm(**call_kwargs)
+                if admission_deadline is not None and not admitted and result.get("timed_out"):
+                    result = {**result, "reason": "dispatch_saturated"}
                 if result.get("error"):
                     with self._pool_lock:
                         self._pool_last_errors[id(worker)] = result["error"]

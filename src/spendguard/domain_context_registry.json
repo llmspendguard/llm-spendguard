@@ -503,7 +503,9 @@
       "package": "spendguard.manage.routing",
       "surface_module": "spendguard.manage.routing",
       "layer": "L1",
-      "published_names": []
+      "published_names": [
+        "settlement_backlog_health"
+      ]
     },
     {
       "id": "token_operations",

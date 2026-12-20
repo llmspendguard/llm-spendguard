@@ -85,7 +85,8 @@ def tier_config_report():
     except Exception:
         idle = []
     return {"configured": bool(groups), "groups": gout, "lane_models": lout,
-            "issues": issues, "warnings": warns, "idle": idle}
+            "issues": issues, "warnings": warns, "idle": idle,
+            "settlement_backlog": lane_balance.settlement_backlog_health()}
 
 
 _REACH_PROMPT = "Reply with exactly: OK"     # a trivial served-check; only accept/serve matters, not the content
@@ -185,6 +186,9 @@ def main(argv=None):
         print(f"unknown tiers subcommand {argv[0]!r} — `tiers` (show + validate) or `tiers set <group> <model…>`")
         return 2
     rep = tier_config_report()
+    backlog = rep["settlement_backlog"]
+    if backlog["count"]:
+        print(f"  settlement backlog: {backlog['count']} outstanding; oldest {backlog['oldest_age_s']:.1f}s (this process)")
     if not rep["configured"]:
         print("bulk-lane routing groups (advisor.tiers): 🔴 NOT CONFIGURED — a `--tier` bulk_delegate fan refuses every task.")
         if rep["idle"]:

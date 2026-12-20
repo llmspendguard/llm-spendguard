@@ -35,7 +35,12 @@ ADMISSION_TEST_REPLY = {"text": "admitted", "error": None}
 
 class CodexAdmissionBoundsGuards(unittest.TestCase):
     def test_pool_refused_commit_releases_slot_without_provider_call(self):
-        worker = SimpleNamespace(run_warm=Mock(return_value=dict(ADMISSION_TEST_REPLY)),
+        def refuse_worker_turn(**kwargs):
+            if kwargs.get("admission_callback") and not kwargs["admission_callback"]():
+                return {"reason": "dispatch_saturated", "error": "codex admission refused"}
+            return dict(ADMISSION_TEST_REPLY)
+
+        worker = SimpleNamespace(run_warm=Mock(side_effect=refuse_worker_turn),
                                  ensure_running=Mock(return_value=object()), shutdown=Mock(),
                                  running=Mock(return_value=True))
         pool = codex_daemon._CodexDaemonPool(lambda: worker, size=ADMISSION_TEST_POOL_SIZE)
@@ -43,7 +48,7 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
             result = pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_WAIT_S,
                                    admission_callback=lambda: False, recycle_on_timeout=False)
             self.assertEqual(result.get("reason"), "dispatch_saturated")
-            worker.run_warm.assert_not_called()
+            worker.run_warm.assert_called_once()
             self.assertEqual(pool.run_warm(ADMISSION_TEST_PROMPT, recycle_on_timeout=False), ADMISSION_TEST_REPLY)
         finally:
             pool.shutdown()

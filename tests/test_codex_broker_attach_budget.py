@@ -13,6 +13,8 @@ ATTACH_TEST_TIME = 100.0
 ATTACH_TEST_START_BUDGET = 11.0
 ATTACH_TEST_ADMISSION_BUDGET = 19.0
 ATTACH_TEST_STALLED_COMMIT_BUDGET = 0.2
+ATTACH_TEST_BLOCKED_REQUEST_BYTES = 4 * 1024 * 1024
+ATTACH_TEST_DRAIN_BYTES = 65536
 
 @contextmanager
 def attach_test_owner_lock(available):
@@ -270,7 +272,7 @@ def test_broker_two_phase_refusal_sends_no_go_before_provider():
     assert any(call.args[1].get("admission_go") is False for call in send.call_args_list)
 
 
-def test_broker_legacy_handoff_refuses_scoped_admission():
+def test_broker_legacy_handoff_commits_scoped_admission():
     broker = codex_daemon_broker._CodexDaemonBroker(
         Mock(CALL_TIMEOUT_S=ATTACH_TEST_START_BUDGET, STARTUP_TIMEOUT_S=ATTACH_TEST_START_BUDGET))
     version = codex_daemon_broker._PROTOCOL_VERSION
@@ -290,8 +292,8 @@ def test_broker_legacy_handoff_refuses_scoped_admission():
                 {"version": version, "admission_supported": True},
                 {"version": version, "result": {"text": "served"}}]):
         result = broker._call_owner({"admission_timeout": ATTACH_TEST_ADMISSION_BUDGET}, admission_callback=commit)
-    assert result["reason"] == "dispatch_saturated"
-    assert events == []
+    assert result["text"] == "served"
+    assert events == ["commit", "send"]
 
 
 def test_broker_server_reservation_waits_for_client_commit():
@@ -492,7 +494,7 @@ if __name__ == "__main__":
     test_broker_nested_divert_rechecks_after_warning()
 
     test_broker_two_phase_refusal_sends_no_go_before_provider()
-    test_broker_legacy_handoff_refuses_scoped_admission()
+    test_broker_legacy_handoff_commits_scoped_admission()
     test_broker_server_reservation_waits_for_client_commit()
     test_broker_timeout_only_two_phase_sends_absolute_deadline()
     test_broker_saturation_refuses_without_reading_client()
@@ -616,27 +618,30 @@ if __name__ == "__main__":
     test_broker_admission_reads_expire_and_release_peer()
 
 
-def test_broker_scoped_admission_rejects_legacy_owner_before_commit():
+def test_broker_scoped_admission_commits_before_legacy_handoff():
     for legacy_support in (False, True):
         broker = codex_daemon_broker._CodexDaemonBroker(
             Mock(CALL_TIMEOUT_S=ATTACH_TEST_START_BUDGET, STARTUP_TIMEOUT_S=ATTACH_TEST_START_BUDGET))
         version = codex_daemon_broker._PROTOCOL_VERSION
-        callback = Mock(return_value=True)
+        events = []
+        callback = Mock(side_effect=lambda events=events: events.append("commit") or True)
+        def track_legacy_handoff(connection, frame, events=events):
+            if frame.get("method") == "run_warm":
+                events.append("send")
         with patch.object(codex_daemon_broker.socket, "socket", return_value=Mock()), \
                 patch.object(codex_daemon_broker, "_connect_broker_with_missing_cache"), \
-                patch.object(codex_daemon_broker, "_send_frame") as send, \
+                patch.object(codex_daemon_broker, "_send_frame", side_effect=track_legacy_handoff), \
                 patch.object(codex_daemon_broker, "_receive_frame", side_effect=[
                     {"version": version, "admission_supported": legacy_support},
                     {"version": version, "result": {"text": "served"}}]):
             result = broker._call_owner({"admission_timeout": ATTACH_TEST_ADMISSION_BUDGET},
                                         admission_callback=callback)
-        assert result.get("reason") == "dispatch_saturated"
-        callback.assert_not_called()
-        assert not any(call.args[1].get("method") == "run_warm" for call in send.call_args_list)
+        assert result["text"] == "served"
+        assert events == ["commit", "send"]
 
 
 if __name__ == "__main__":
-    test_broker_scoped_admission_rejects_legacy_owner_before_commit()
+    test_broker_scoped_admission_commits_before_legacy_handoff()
 
 
 def test_broker_nested_cold_defers_admission_until_request_prepared():
@@ -662,3 +667,42 @@ def test_broker_nested_cold_defers_admission_until_request_prepared():
 
 if __name__ == "__main__":
     test_broker_nested_cold_defers_admission_until_request_prepared()
+
+
+def test_broker_request_send_expires_with_admission_deadline():
+    client, server = socket.socketpair()
+    peer_closed = threading.Event()
+    version = codex_daemon_broker._PROTOCOL_VERSION
+
+    def stall_broker_request_reader():
+        try:
+            codex_daemon_broker._receive_frame(server)
+            codex_daemon_broker._send_frame(server, {"version": version, "two_phase_admission": True})
+            time.sleep(ATTACH_TEST_STALLED_COMMIT_BUDGET * 2)
+            while server.recv(ATTACH_TEST_DRAIN_BYTES):
+                pass
+            peer_closed.set()
+        finally:
+            server.close()
+
+    worker = threading.Thread(target=stall_broker_request_reader)
+    worker.start()
+    broker = codex_daemon_broker._CodexDaemonBroker(
+        Mock(CALL_TIMEOUT_S=ATTACH_TEST_START_BUDGET, STARTUP_TIMEOUT_S=ATTACH_TEST_START_BUDGET))
+    deadline = time.monotonic() + ATTACH_TEST_STALLED_COMMIT_BUDGET
+    try:
+        with patch.object(codex_daemon_broker.socket, "socket", return_value=client), \
+                patch.object(codex_daemon_broker, "_connect_broker_with_missing_cache"):
+            result = broker._call_owner({"admission_deadline": deadline, "prompt": "x" * ATTACH_TEST_BLOCKED_REQUEST_BYTES},
+                                        attempt_cap=1, deadline=deadline + ATTACH_TEST_START_BUDGET)
+        assert result["reason"] == "dispatch_saturated"
+        assert time.monotonic() < deadline + ATTACH_TEST_STALLED_COMMIT_BUDGET
+    finally:
+        client.close()
+        worker.join(ATTACH_TEST_START_BUDGET)
+    assert not worker.is_alive()
+    assert peer_closed.is_set()
+
+
+if __name__ == "__main__":
+    test_broker_request_send_expires_with_admission_deadline()

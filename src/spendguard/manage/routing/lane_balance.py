@@ -62,27 +62,43 @@ class _SettlementCallbackExecutor:
     """A shared, bounded daemon pool; stuck callbacks cannot create more workers."""
 
     def __init__(self):
-        import queue
+        from collections import deque
         import threading
 
-        self._tasks = queue.SimpleQueue()
-        self._slots = threading.BoundedSemaphore(SETTLEMENT_CALLBACK_WORKERS)
+        self._tasks = deque()
+        self._pending = {}
+        self._condition = threading.Condition()
         for _ in range(SETTLEMENT_CALLBACK_WORKERS):
             threading.Thread(target=self._run_settlement_tasks, daemon=True).start()
 
     def _run_settlement_tasks(self):
         while True:
-            task = self._tasks.get()
+            with self._condition:
+                while not self._tasks:
+                    self._condition.wait()
+                token, task = self._tasks.popleft()
             try:
                 task()
             finally:
-                self._slots.release()
+                with self._condition:
+                    del self._pending[token]
 
     def submit_settlement(self, task):
-        if not self._slots.acquire(blocking=False):
-            return False
-        self._tasks.put(task)
-        return True
+        import time
+
+        with self._condition:
+            token = object()
+            self._pending[token] = time.monotonic()
+            self._tasks.append((token, task))
+            self._condition.notify()
+
+    def settlement_backlog(self):
+        import time
+
+        with self._condition:
+            count = len(self._pending)
+            age = max(0.0, time.monotonic() - next(iter(self._pending.values()))) if count else 0.0
+            return {"count": count, "oldest_age_s": age}
 
 
 _settlement_callback_executor = None
@@ -98,6 +114,13 @@ def _shared_settlement_callback_executor():
 
 
 _settlement_executor_lock = _settlement_threading.Lock()
+
+
+def settlement_backlog_health():
+    """Report outstanding settlement callbacks in this process without starting the pool."""
+    with _settlement_executor_lock:
+        executor = _settlement_callback_executor
+    return executor.settlement_backlog() if executor else {"count": 0, "oldest_age_s": 0.0}
 
 
 def _bulk_sized_lane_deadline(lane, model, prompt, intent, base_s):
@@ -144,12 +167,13 @@ def _settle_callback_with_bound(callback, index, row, bound_s):
             finished.set()
 
     callback_context = contextvars.copy_context()
-    if not _shared_settlement_callback_executor().submit_settlement(
-            lambda: callback_context.run(invoke_settlement_callback)):
-        row["settlement_failure"] = "callback_capacity_exhausted"
-        return
+    executor = _shared_settlement_callback_executor()
+    executor.submit_settlement(lambda: callback_context.run(invoke_settlement_callback))
     if not finished.wait(bound_s):
         row["settlement_failure"] = "callback_timeout"
+        backlog = executor.settlement_backlog()
+        if backlog["count"]:
+            row["settlement_backlog"] = backlog
     elif failures:
         raise failures[0]
 

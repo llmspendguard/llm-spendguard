@@ -1,0 +1,46 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve admission deadlines and settlement backlog",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/admission/gate.py": {
+      "old": {
+        "max_cc": 138,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 139,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/routing/tier_config.py": {
+      "old": {
+        "max_cc": 40,
+        "mi": 45.94985458820284
+      },
+      "new": {
+        "max_cc": 41,
+        "mi": 45.77488407399867
+      }
+    },
+    "src/spendguard/manage/token_operations/codex_daemon.py": {
+      "old": {
+        "max_cc": 54,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 60,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/token_operations/codex_daemon_broker.py": {
+      "old": {
+        "max_cc": 45,
+        "mi": 0.7490043640328131
+      },
+      "new": {
+        "max_cc": 51,
+        "mi": 0.0
+      }
+    }
+  }
+}

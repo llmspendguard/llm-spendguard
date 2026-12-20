@@ -3139,6 +3139,10 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
             try:                                          # BULK-LANE SURFACE: an estate can migrate its bulk onto
                 from ... import tier_config                 # bulk_delegate, pass every check, and STILL route 100% to
                 _tc = tier_config.tier_config_report()    # the metered API if advisor.tiers is unset — inert while the
+                _settlement_backlog = _tc["settlement_backlog"]
+                if _settlement_backlog["count"]:
+                    print(f"  settlement backlog: {_settlement_backlog['count']} outstanding; "
+                          f"oldest {_settlement_backlog['oldest_age_s']:.1f}s (this process)")
                 if not _tc["configured"]:                 # code looks protected. doctor is where that becomes visible.
                     print("  bulk lanes: 🔴 NOT CONFIGURED — advisor.tiers unset, so a --tier bulk_delegate fan refuses every task.")
                     if _tc["idle"]:
