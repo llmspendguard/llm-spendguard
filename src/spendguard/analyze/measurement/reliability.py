@@ -181,6 +181,20 @@ def _probe_metered_one(prov, mid, timeout_s):
 def sweep_outcome(result, *, read_error=None, write_failed=False):
     """Classify a completed sweep consistently across all reporting surfaces."""
     lanes = result.get("lanes") or {}
+    reasons = []
+    if result.get("partial_reason"):
+        reasons.append(result["partial_reason"])
+    elif result.get("partial"):
+        reasons.append("some probes did not complete")
+    elif not lanes:
+        reasons.append("no lane probe completed")
+    elif all(row.get("reason") == "overall deadline exceeded" for row in lanes.values()):
+        reasons.append("overall deadline exceeded")
+    if read_error:
+        reasons.append(f"health read failed: {read_error}")
+    if write_failed:
+        reasons.append(write_failed if isinstance(write_failed, str) else "health write failed; results were not persisted")
+    result["outcome_reasons"] = reasons
     if (result.get("partial") or not lanes or read_error or write_failed
             or all(row.get("reason") == "overall deadline exceeded" for row in lanes.values())):
         return "UNREVIEWED"
@@ -995,8 +1009,7 @@ def main(argv=None):
     _print_reliability_sweep_results(res)
     unreviewed = sweep_outcome(res, read_error=read_error) == "UNREVIEWED"
     if unreviewed:
-        reason = f"health read failed: {read_error}" if read_error else res.get("partial_reason") or "no lane probe completed"
-        print(f"\n  ⚠ UNREVIEWED — {reason}.")
+        print(f"\n  ⚠ UNREVIEWED — {'; '.join(res['outcome_reasons'])}.")
     elif res.get("partial"):
         print("\n  ⚠ UNREVIEWED — some probes did not complete.")
     acts = None

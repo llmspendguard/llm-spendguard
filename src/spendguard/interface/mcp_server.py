@@ -669,12 +669,13 @@ def _health_operation_until_deadline(args, deadline, progress):
         health_write_error = f"health remediation or write failed: {e!r}"
         actions = actions or None                         # best-effort: a remediate/persist hiccup never blanks a good sweep
     ledger_health, batch_health = _cached_health_reconciliation_lines()
+    outcome_input = {**res, "partial": bool(res.get("partial") or any(a.get("timed_out") for a in (actions or [])))}
+    outcome = reliability.sweep_outcome(outcome_input, read_error=health_read_error, write_failed=health_write_error)
     return {"warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
-            "partial_reason": "; ".join(filter(None, (res.get("partial_reason"), health_read_error, health_write_error))) or None,
+            "partial_reason": "; ".join(outcome_input["outcome_reasons"]) or None,
+            "outcome_reasons": outcome_input["outcome_reasons"],
             "partial": bool(res.get("partial") or health_read_error or health_write_error or any(a.get("timed_out") for a in (actions or []))),
-            "outcome": reliability.sweep_outcome(
-                {**res, "partial": bool(res.get("partial") or any(a.get("timed_out") for a in (actions or [])))},
-                read_error=health_read_error, write_failed=bool(health_write_error)),
+            "outcome": outcome,
             **({"setup_error": res["setup_error"]} if res.get("setup_error") else {}),
             **({"health_read_error": health_read_error} if health_read_error else {}),
             **({"health_write_error": health_write_error} if health_write_error else {}),

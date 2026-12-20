@@ -149,3 +149,54 @@ def test_mcp_health_read_failure_matches_cli_outcome():
 if __name__ == "__main__":
     test_probe_resolution_exception_is_unreviewed_on_all_surfaces()
     test_mcp_health_read_failure_matches_cli_outcome()
+
+
+def test_probe_and_health_read_failures_are_reported_in_order():
+    from spendguard.interface import mcp_server
+    from spendguard.platform import platform_accessors
+
+    plan = {"lanes": [("fixture", None)], "metered": []}
+    estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
+    probe_error = "probe resolution evidence"
+    read_error = "health read evidence"
+    with patch.object(reliability, "plan", return_value=plan), \
+         patch.object(reliability, "sweep_estimate", return_value=estimate), \
+         patch.object(platform_accessors, "resolve_probe", side_effect=RuntimeError(probe_error)), \
+         patch.object(reliability, "_read_health_alert_snapshot", return_value=([], [], read_error)), \
+         patch.object(reliability, "_persist_health"), \
+         patch.object(mcp_server, "_cached_health_reconciliation_lines", return_value=(None, None)):
+        for json_mode in (False, True):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                assert reliability.main(["--run"] + (["--json"] if json_mode else [])) == 1
+            rendered = output.getvalue()
+            assert probe_error in rendered and read_error in rendered
+            assert rendered.index(probe_error) < rendered.index(read_error)
+            if json_mode:
+                causes = json.loads(rendered)["outcome_reasons"]
+                assert probe_error in causes[0] and read_error in causes[1]
+        result = reliability.sweep(run=True)
+        assert reliability.sweep_outcome(result, read_error=read_error) == "UNREVIEWED"
+        api_causes = result["outcome_reasons"]
+        assert probe_error in api_causes[0] and read_error in api_causes[1]
+        response = mcp_server.capability_health_operation({"run": True, "remediate": False})
+        assert response["outcome"] == "UNREVIEWED"
+        assert probe_error in response["outcome_reasons"][0]
+        assert read_error in response["outcome_reasons"][1]
+        with patch.object(reliability, "_persist_health", return_value=False):
+            for json_mode in (False, True):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    assert reliability.main(["--run"] + (["--json"] if json_mode else [])) == 1
+                rendered = output.getvalue()
+                assert rendered.index(probe_error) < rendered.index(read_error) < rendered.index("health write failed")
+                if json_mode:
+                    causes = json.loads(rendered)["outcome_reasons"]
+                    assert len(causes) == 3 and "health write failed" in causes[2]
+            response = mcp_server.capability_health_operation({"run": True, "remediate": False})
+            assert len(response["outcome_reasons"]) == 3
+            assert "health write failed" in response["outcome_reasons"][2]
+
+
+if __name__ == "__main__":
+    test_probe_and_health_read_failures_are_reported_in_order()
