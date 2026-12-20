@@ -10,6 +10,7 @@ import os
 import tempfile
 import types
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
@@ -68,7 +69,8 @@ base = Path(os.environ["SPENDGUARD_HOME"])
 task_file = base / "tasks.jsonl"
 task_file.write_text("".join(json.dumps(f"task-{i}") + "\n" for i in range(bulkgate.preview_max() + 2)))
 checkpoint = base / "checkpoint.jsonl"
-common = ["--bulk", "test-intent", "--jsonl", "--file", str(task_file), "--refuse-billed"]
+common = ["--bulk", "test-intent", "--jsonl", "--file", str(task_file), "--refuse-billed",
+          "--eval-model", judge_identity]
 
 def invoke_lane_cli(arguments):
     stdout, stderr = io.StringIO(), io.StringIO()
@@ -76,8 +78,11 @@ def invoke_lane_cli(arguments):
         code = cli_lanes.main(arguments)
     return code, stdout.getvalue(), stderr.getvalue()
 
-code, output, error = invoke_lane_cli(common + ["--gate", "--quality-bar", "The outputs answer the task",
-                                                "--eval-model", judge_identity])
+with patch.object(lane_balance, "bulk_delegate", return_value=[]) as captured_fan:
+    invoke_lane_cli(common)
+    assert captured_fan.call_args.kwargs.get("eval_model") == judge_identity
+
+code, output, error = invoke_lane_cli(common + ["--gate", "--quality-bar", "The outputs answer the task"])
 assert code == 0, (code, output, error)
 gate = json.loads(output)
 signature = gate["signature"]
@@ -104,13 +109,11 @@ expected_schema = {"type": "object", "properties": {"answer": {"type": "string"}
 schema_file = base / "schema.json"
 schema_file.write_text(json.dumps(expected_schema))
 schema_args = common + ["--schema-file", str(schema_file)]
-code, output, error = invoke_lane_cli(schema_args + ["--gate", "--quality-bar", "The outputs answer the task",
-                                                     "--eval-model", judge_identity])
+code, output, error = invoke_lane_cli(schema_args + ["--gate", "--quality-bar", "The outputs answer the task"])
 assert code not in (None, 0), (code, output, error)
 assert schema_lane_calls, (code, output, error)
 schema_lane_reply = json.dumps({"answer": "ok"})
-code, output, error = invoke_lane_cli(schema_args + ["--gate", "--quality-bar", "The outputs answer the task",
-                                                     "--eval-model", judge_identity])
+code, output, error = invoke_lane_cli(schema_args + ["--gate", "--quality-bar", "The outputs answer the task"])
 assert code == 0, (code, output, error)
 schema_signature = json.loads(output)["signature"]
 assert schema_signature != signature
@@ -125,7 +128,8 @@ print("[OK] lane bulk CLI gate, work binding, structured refusal, and resume")
 # The scope only permits the configured preview; it cannot authorize a larger fan.
 try:
     with lane_balance._lane_gate_preview_scope():
-        lane_balance.require_lane_bulk_gate("scope-test", bulkgate.preview_max() + 1, None, None, None, True, None, None)
+        lane_balance.require_lane_bulk_gate("scope-test", bulkgate.preview_max() + 1, None, None, None, True, None, None,
+                                            eval_model=judge_identity)
 except bulkgate.GateBlocked:
     pass
 else:

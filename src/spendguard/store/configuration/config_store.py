@@ -802,10 +802,32 @@ def advisor_model():
     return os.getenv("SPENDGUARD_ADVISOR_MODEL") or _cfg_get("advisor", "model", "claude-opus-4-8")
 
 
-def advisor_judge_model():
-    """Model for BULK quality reconstruction / judging. Batch API; capped by caps.meta.
-    Configurable: env SPENDGUARD_ADVISOR_JUDGE_MODEL > config.json advisor.judge_model > default (Haiku 4.5)."""
-    return os.getenv("SPENDGUARD_ADVISOR_JUDGE_MODEL") or _cfg_get("advisor", "judge_model", "claude-haiku-4-5")
+def advisor_judge_catalog_default(*, read_only=False):
+    """Read the shipped advisor judge independently of user overrides."""
+    from spendguard.store import reference_data
+
+    seed = reference_data.catalog_seed_document(read_only=True)
+    return seed["advisor_defaults"]["judge_model"]
+
+
+def advisor_judge_schema_default():
+    """Avoid recovering an interrupted catalog while loading configuration metadata."""
+    from spendguard.store import reference_data
+
+    seed = reference_data.catalog_seed_document(read_only=True, allow_pending=True)
+    return seed["advisor_defaults"]["judge_model"] if seed is not None else None
+
+
+def advisor_judge_model(*, read_only=False):
+    """Model for BULK quality reconstruction / judging, with environment and config overrides."""
+
+    env_model = os.getenv("SPENDGUARD_ADVISOR_JUDGE_MODEL")
+    if env_model:
+        return env_model
+    configured_model = _cfg_get("advisor", "judge_model", None)
+    if configured_model is not None:
+        return configured_model
+    return advisor_judge_catalog_default(read_only=True) if read_only else advisor_judge_catalog_default()
 
 
 def advisor_adjudicator_model():

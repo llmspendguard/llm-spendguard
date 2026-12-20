@@ -61,7 +61,7 @@ def _offline_route_headroom(lane):
 def _offline_route_readiness_values(lane, provider):
     reliability = _route_lazy_import("spendguard.analyze.measurement.reliability")
     def read_health():
-        reds = reliability.health_reds(read_only=True)
+        reds = reliability.health_reds(read_only=True, resources=[("lane", lane), ("metered", provider)])
         return not any((row.get("kind") == "lane" and row.get("resource") == lane)
                        or (row.get("kind") == "metered" and row.get("resource") == provider) for row in reds)
 

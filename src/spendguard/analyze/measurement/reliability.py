@@ -93,6 +93,7 @@ def _record_sweep_setup_exception(stage, exception):
     collector = _SWEEP_SETUP_REASON_SINK.get()
     if collector is not None:
         collector.record_health_cause("unreviewed", stage, f"{stage}: {type(exception).__name__}: {exception}", exception)
+LANE_HEALTH_FRESHNESS_HOURS = 48
 
 
 def _probe_default(provider):
@@ -982,12 +983,13 @@ def _persist_health(sweep_result, acts=None):
     return True
 
 
-def health_reds(since_hours=48, *, read_only=False):
+def health_reds(since_hours=LANE_HEALTH_FRESHNESS_HOURS, *, read_only=False, resources=None, include_success=False):
     """Read current health records, optionally without mutation or suppressed errors."""
     import sys
     from .health_read_only import _route_health_reds_impl
     from spendguard.platform import platform_accessors
-    return _route_health_reds_impl(sys.modules[__name__], platform_accessors, since_hours, read_only=read_only)
+    return _route_health_reds_impl(sys.modules[__name__], platform_accessors, since_hours,
+                                   read_only=read_only, resources=resources, include_success=include_success)
 
 
 @best_effort_ledger_function

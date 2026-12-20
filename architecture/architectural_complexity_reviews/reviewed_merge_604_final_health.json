@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; measure final merged judge health implementation",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/measurement/health_read_only.py": {
+      "old": {
+        "max_cc": 16,
+        "mi": 30.717489204229345
+      },
+      "new": {
+        "max_cc": 13,
+        "mi": 31.88708251974431
+      }
+    }
+  }
+}

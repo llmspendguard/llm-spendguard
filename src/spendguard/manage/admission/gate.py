@@ -2799,6 +2799,56 @@ def _report_doctor_pending_user_site_restores():
         return True
 
 
+def _report_doctor_eval_judge_policy():
+    """Report the required eval judge using recorded lane state only."""
+    from datetime import datetime, timezone
+    from . import bulkgate
+    if not bulkgate.require_eval():
+        return
+    from spendguard import lane_balance
+    try:
+        judge, basis = lane_balance.resolve_lane_gate_judge(read_only=True)
+        lane, state, timestamp, candidates, recorded = lane_balance.recorded_lane_gate_judge_state(
+            judge, include_details=True)
+        age = "age unavailable"
+        if timestamp:
+            try:
+                observed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                age = f"{max(0, int((datetime.now(timezone.utc) - observed).total_seconds()))}s ago"
+            except (AttributeError, TypeError, ValueError):
+                pass
+        if state is True:
+            kind = "ok"
+            label = "READY"
+        elif state is False:
+            kind = "failure"
+            label = (f"NOT READY: last check failed at {timestamp}" + (" (stale)" if not recorded.get("fresh") else "")
+                     if age != "age unavailable" else "NOT READY: failure, time unknown")
+            if recorded.get("reason"):
+                label += f": {recorded['reason']}"
+        elif timestamp and recorded.get("status") is True and not recorded.get("fresh"):
+            kind = "failure"
+            label = f"NOT READY: last success at {timestamp} is stale"
+        elif timestamp or recorded.get("recorded"):
+            kind = "failure"
+            label = "NOT READY: malformed recorded state"
+        else:
+            kind = "unreviewed"
+            label = "not checked: no recorded state"
+        marker = "🟢" if state is True else "🔴"
+        detail = f"  {marker} eval judge {judge} ({basis}), lane {lane or 'none'}: {label} ({age})"
+        if state is not True:
+            detail += (f"; recorded READY candidates: {lane_balance.format_recorded_judge_candidates(candidates)}; "
+                       "pin with --eval-model or gate.eval_model")
+        print(detail)
+        return {"kind": kind, "source": "eval judge", "reason": detail.strip()}
+    except Exception as exc:
+        detail = f"require_eval on, eval judge NOT READY: recorded state unavailable: {exc}"
+        print(f"  🔴 {detail}")
+        return {"kind": "failure", "source": "eval judge", "reason": detail}
+
+
+
 def _doctor_leak_refresh_hint(stale_label, refresh_missing):
     return refresh_missing['detail'] if stale_label and refresh_missing else '`spendguard doctor --live` refreshes'
 
@@ -3008,6 +3058,14 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
         except Exception:
             pass
         if cmd == "doctor":
+            # The existing key-status health read above initializes its store;
+            # inspect recorded judge health only after that read has completed.
+            _judge_cause = _report_doctor_eval_judge_policy()
+            if _judge_cause is not None:
+                from ... import reliability as _doctor_reliability
+                _judge_result = {"causes": [_judge_cause]}
+                _doctor_reliability.sweep_outcome(_judge_result)
+                print(f"  readiness : {_judge_result['label']}")
             _launchd_health = {"jobs": []}
             try:
                 from spendguard.platform import platform_accessors as _launchd_accessors

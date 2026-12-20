@@ -46,7 +46,7 @@ with (patch.object(adapters, "_lane_for", return_value=None),
       patch.object(routing_accessors, "resolve_lane_fan_estimate", return_value={"viable": True}),
       patch.object(lane_balance._lane_gate_accessors, "resolve_gated_batch", return_value=PreviewJob()),
       contextlib.redirect_stdout(io.StringIO()) as out,
-      contextlib.redirect_stderr(io.StringIO())):
+      contextlib.redirect_stderr(io.StringIO()) as err):
     code = lanes._run_lane_bulk_gate_cli(["task"], "intent", None, None, None, True, "bar", None, judge)
 record = json.loads(out.getvalue())
 assert code != 0
@@ -55,7 +55,23 @@ assert record["blocked_party"] == "eval_judge"
 assert record["judge_model"] == judge
 assert record["remedy_config_key"] == "gate.eval_model"
 assert record["remedy_cli_option"] == "--eval-model"
+assert judge in err.getvalue()
+assert "No ready subscription lane serves the eval judge" in err.getvalue()
 print("[OK] inadmissible judge refused before preview with structured remedy")
+
+with (patch.object(adapters, "_lane_for", return_value=("fixture-lane",)),
+      patch.object(adapters, "provider_for", return_value="fixture-provider"),
+      patch.object(plan_admission, "_ready", return_value=True),
+      patch.object(adapters, "expire_judge_lane_marks"),
+      patch.object(adapters, "_lane_model_cooling", return_value=True)):
+    try:
+        lane_balance._preflight_lane_gate_judge(judge)
+    except Exception as error:
+        assert judge in str(error)
+        assert "cooling" in str(error)
+    else:
+        raise AssertionError("cooling judge was admitted")
+print("[OK] cooling judge refusal identifies the actual reason")
 
 # Exercise the registered option through CLI parsing, then the same API-only refusal.
 with (patch.object(adapters, "_lane_for", return_value=None),
@@ -83,3 +99,14 @@ with (patch.object(configuration, "reclaim_config_value", return_value="config-j
     with patch.object(configuration, "reclaim_config_value", return_value=None):
         assert bulkgate.gate_eval_model() == "default-judge"
 print("[OK] judge precedence: option > environment > config > default")
+
+with (patch.object(adapters, "_lane_for", return_value=None),
+      patch.object(adapters, "provider_for", return_value="fixture-provider"),
+      patch.object(lane_balance, "recorded_lane_gate_judge_state",
+                   return_value=(None, None, "", [("fixture-ready-lane", ["fixture-ready-model"])]), create=True)):
+    try:
+        lane_balance._preflight_lane_gate_judge(judge)
+    except Exception as error:
+        assert "fixture-ready-lane" in str(error) and "fixture-ready-model" in str(error)
+    else:
+        raise AssertionError("judge without a lane must be refused")
