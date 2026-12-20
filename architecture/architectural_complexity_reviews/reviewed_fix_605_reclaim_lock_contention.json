@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; distinguish scheduled reclaim lock contention from lock mechanism failure",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim.py": {
+      "old": {
+        "max_cc": 36,
+        "mi": 24.85907964996935
+      },
+      "new": {
+        "max_cc": 36,
+        "mi": 24.542570453421476
+      }
+    },
+    "src/spendguard/platform/home_reclaim_path_safety.py": {
+      "old": {
+        "max_cc": 10,
+        "mi": 53.377330545886544
+      },
+      "new": {
+        "max_cc": 10,
+        "mi": 52.61903121003198
+      }
+    }
+  }
+}

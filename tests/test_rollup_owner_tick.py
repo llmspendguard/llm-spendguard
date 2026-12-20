@@ -23,7 +23,7 @@ import json, sys, time
 from unittest.mock import patch
 from spendguard.manage.token_operations import lane_queue
 record = lane_queue.run_recorded_background_maintenance
-def run_rollup_only(name, operation):
+def run_rollup_only(name, operation, **kwargs):
     if name == 'closed_day_rollup_backfill':
         return record(name, operation)
 with patch.object(lane_queue.config, 'db_path', return_value=sys.argv[1]), \\
@@ -61,7 +61,7 @@ def schedule_receipt(**_kwargs):
     if workers:
         assert entered.wait(float(timeout)), 'daemon never entered audit'
     return {}
-def run_proof_operations(name, operation):
+def run_proof_operations(name, operation, **kwargs):
     if name in ('closed_day_rollup_backfill', 'receipt_render_snapshot'):
         return operation()
 with patch.object(daily, 'rollup_fingerprint_audit', side_effect=blocked_daemon_audit), \\

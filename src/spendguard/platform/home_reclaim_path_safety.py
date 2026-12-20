@@ -10,6 +10,10 @@ class HomeReclaimRefusal(RuntimeError):
     """A candidate could not be proven safe; deletion is deliberately refused."""
 
 
+class HomeReclaimLockContention(HomeReclaimRefusal):
+    """Another reclaim writer currently holds the run lock."""
+
+
 def _assert_reclaim_path_safe(
     path: Path,
     home: Path,
@@ -37,4 +41,3 @@ def _assert_reclaim_path_safe(
             and not is_explicit_snapshot):
         raise HomeReclaimRefusal(f"live JSON state is protected: {path}")
     return candidate_real
-
