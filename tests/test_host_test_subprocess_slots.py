@@ -16,6 +16,7 @@ import time
 import unittest
 
 PIN_TESTS_ROOT = Path(__file__).resolve().parent
+PIN_RUNNER_SCRIPT = PIN_TESTS_ROOT / "test_runner.py"
 PIN_BOOTSTRAP_DEADLINE_S = 45
 PIN_POLL_INTERVAL_S = 0.05
 PIN_HOLD_VALUE = "hold"
@@ -24,6 +25,8 @@ PIN_CLOCK_ADVANCE_S = 100
 PIN_READ_ONLY_DIRECTORY_MODE = 0o500
 PIN_WRITABLE_DIRECTORY_MODE = 0o700
 PIN_CAPACITY = 2
+PIN_SINGLE_SLOT_CAPACITY = 1
+PIN_TIMEOUT_PROBE_WORKER = "timeout-probe"
 PIN_WORKER_COUNT = 4
 PIN_NESTED_COUNT = 2
 PIN_SUITE_FILE_COUNT = 3
@@ -154,6 +157,13 @@ class HostTestSubprocessSlotPins(unittest.TestCase):
         errors = self.root / (identifier + ".stderr")
         await_host_slot_pin(lambda: errors.exists() and "[test slots] waiting" in errors.read_text(),
                             "waiter did not report contention")
+
+    def test_host_slot_pin_timeout_probe_inherits_the_only_slot(self):
+        worker, result = self.launch_pin_worker(
+            PIN_TIMEOUT_PROBE_WORKER, capacity=PIN_SINGLE_SLOT_CAPACITY, script=PIN_RUNNER_SCRIPT)
+        self.assertEqual(worker.wait(timeout=PIN_BOOTSTRAP_DEADLINE_S), os.EX_OK)
+        verdict = json.loads(result.read_text())
+        self.assertEqual(verdict[0], os.EX_OK, verdict[1] + verdict[2])
 
     def test_host_slot_pin_stale_marker_acquires_a_real_slot(self):
         pool = self.root / "pool"
