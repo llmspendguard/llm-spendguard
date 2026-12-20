@@ -46,5 +46,43 @@ def test_deferral_health_count_age_and_receipt():
             assert job["status"] == "RED" and str(AGE_LIMIT_SECONDS) in job["detail"]
 
 
+def test_snapshot_maintenance_error_is_red_until_success():
+    with tempfile.TemporaryDirectory() as directory, \
+            patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
+            patch.object(fleet, "periodic_launchd_job_registry", return_value=[]), \
+            patch.object(fleet, "launchd_health_owned_labels", return_value=set()), \
+            patch.object(schedule, "LABEL", "fixture.schedule"):
+        error = RuntimeError("snapshot retention writer lock unavailable")
+        lane_queue.record_background_maintenance_outcome("full_snapshot_retention", None, 0, error)
+        report = fleet.launchd_host_health(agents_dir=directory, now=FIXTURE_NOW.timestamp())
+        job = next(job for job in report["jobs"] if job["label"] == "full_snapshot_retention")
+        assert job["status"] == "RED" and str(error) in job["detail"]
+        replace = lane_queue.os.replace
+        status_path = Path(directory) / lane_queue.MAINTENANCE_STATUS_FILENAME
+
+        def fail_shared_status_replace(source, destination):
+            if Path(destination) == status_path:
+                raise OSError("interrupted shared status publication")
+            replace(source, destination)
+
+        with patch.object(lane_queue.os, "replace", side_effect=fail_shared_status_replace):
+            try:
+                lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "complete"}, 0)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("shared status publication should fail")
+        report = fleet.launchd_host_health(agents_dir=directory, now=FIXTURE_NOW.timestamp())
+        assert all(job["label"] != "full_snapshot_retention" for job in report["jobs"])
+        lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "complete"}, 0)
+        report = fleet.launchd_host_health(agents_dir=directory, now=FIXTURE_NOW.timestamp())
+        assert all(job["label"] != "full_snapshot_retention" for job in report["jobs"])
+        lane_queue.record_background_maintenance_outcome("full_snapshot_retention", None, 0, error)
+        lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "deferred"}, 0)
+        outcome = lane_queue.read_background_maintenance_status()["latest"]["full_snapshot_retention"]
+        assert outcome["error"] is None and outcome["result"]["deferral_count"] == 1
+
+
 if __name__ == "__main__":
     test_deferral_health_count_age_and_receipt()
+    test_snapshot_maintenance_error_is_red_until_success()

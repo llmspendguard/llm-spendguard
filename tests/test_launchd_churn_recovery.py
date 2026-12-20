@@ -85,9 +85,24 @@ def test_launchd_nonzero_exit_recovers_only_after_stable_restart_history():
         assert inspect(FIXTURE_START + STABILITY_PERIOD * 2 + 1)["status"] == "RED"
 
 
+def test_launchd_retained_exit_cannot_hide_hung_scheduled_keepalive():
+    settings = {"churn_window_seconds": CHURN_WINDOW, "churn_restart_threshold": RESTART_THRESHOLD,
+                "churn_stability_seconds": STABILITY_PERIOD}
+    plist = {"ProgramArguments": [__file__], "KeepAlive": True, "StartInterval": CHURN_WINDOW}
+    with tempfile.TemporaryDirectory() as state, mock.patch.object(fleet.config, "HOME", pathlib.Path(state)), \
+            mock.patch.object(fleet.config, "_cfg_get", side_effect=lambda section, key, default: settings[key]), \
+            mock.patch.object(fleet, "launchd_health_exit_and_pid", return_value=(1, None, 1, 1)):
+        fleet.launchd_health_inspect_job("scheduled-recovery", plist, FIXTURE_UID, FIXTURE_START, 1)
+        now = FIXTURE_START + max(STABILITY_PERIOD, (fleet.LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * CHURN_WINDOW) + 1)
+        result = fleet.launchd_health_inspect_job("scheduled-recovery", plist, FIXTURE_UID, now, 1)
+        assert result["status"] == "RED", result
+        assert result["detail"] == "scheduled run appears hung", result
+
+
 if __name__ == "__main__":
     test_launchd_churn_requires_sustained_stability()
     test_launchd_churn_uses_configured_window_and_threshold()
     test_launchd_churn_sparse_restarts_are_unknown_until_stable()
     test_launchd_nonzero_exit_recovers_only_after_stable_restart_history()
+    test_launchd_retained_exit_cannot_hide_hung_scheduled_keepalive()
     print("launchd churn recovery: PASS")

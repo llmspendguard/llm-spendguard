@@ -1727,6 +1727,7 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
             return {**result, "detail": "restart timing uncertain after an observation gap"}
         if plist.get("KeepAlive") and pid is not None and not timing.get("pid_stable", False):
             return {**result, "detail": "waiting for stable PID observation"}
+    if timing is not None:
         if interval is not None and pid is not None and now - timing["pid_at"] > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:
             return {**result, "status": "RED", "detail": "scheduled run appears hung"}
         if interval is not None and now - timing["activity_at"] > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:

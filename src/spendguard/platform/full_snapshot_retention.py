@@ -388,6 +388,7 @@ def collect_full_snapshot_candidates(directory, deadline):
 SNAPSHOT_DEFERRAL_COUNT_LIMIT_DEFAULT = 3
 SNAPSHOT_DEFERRAL_AGE_LIMIT_SECONDS_DEFAULT = 24 * 60 * 60
 SNAPSHOT_MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
+SNAPSHOT_MAINTENANCE_EVENT_SUFFIX = ".snapshot-event"
 
 
 def read_snapshot_maintenance_status(path=None):
@@ -396,9 +397,14 @@ def read_snapshot_maintenance_status(path=None):
     from spendguard.store.configuration import home_dir
 
     path = Path(path) if path is not None else Path(home_dir()) / SNAPSHOT_MAINTENANCE_STATUS_FILENAME
-    if not path.exists():
-        return {"latest": {}, "history": []}
-    return json.loads(path.read_text(encoding="utf-8"))
+    status = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"latest": {}, "history": []}
+    event_path = path.with_name(path.name + SNAPSHOT_MAINTENANCE_EVENT_SUFFIX)
+    try:
+        event = json.loads(event_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return status
+    status["latest"]["full_snapshot_retention"] = event
+    return status
 
 
 def snapshot_retention_deferral_health(now):
@@ -406,7 +412,12 @@ def snapshot_retention_deferral_health(now):
     import datetime
     from spendguard.store.configuration import advisor_float, advisor_num
 
-    result = (read_snapshot_maintenance_status()["latest"].get("full_snapshot_retention") or {}).get("result") or {}
+    outcome = read_snapshot_maintenance_status()["latest"].get("full_snapshot_retention") or {}
+    error = outcome.get("error")
+    if error:
+        return {"label": "full_snapshot_retention", "status": "RED",
+                "detail": f"snapshot maintenance failed: {error.get('message', error)}"}
+    result = outcome.get("result") or {}
     backlog = result.get("prunable_backlog", 0)
     backlog_limit = advisor_num("full_snapshot_backlog_limit", FULL_SNAPSHOT_BACKLOG_LIMIT)
     if result.get("prunable_backlog_growing") or backlog > backlog_limit:

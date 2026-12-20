@@ -93,8 +93,24 @@ def test_snapshot_lock_directory_failure_is_recorded_in_health():
         assert outcome["result"] is None
 
 
+def test_snapshot_lock_failure_is_recorded_without_fcntl():
+    with tempfile.TemporaryDirectory() as directory, \
+            patch("spendguard.store.configuration.home_dir", return_value=Path(directory)):
+        lane_queue.record_background_maintenance_outcome("receipt_render_snapshot", {"status": "complete"}, 0)
+        with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+                patch.object(lane_queue, "_release_drain_lock"), \
+                patch.object(lane_queue, "maintain_ledger_space_report"), \
+                patch.object(lane_queue, "run_recorded_background_maintenance", return_value={}), \
+                patch.dict(sys.modules, {"fcntl": None}):
+            errors = lane_queue.run_queue_background_maintenance(deadline_at=float("inf"))
+            outcome = lane_queue.read_background_maintenance_status()["latest"]["full_snapshot_retention"]
+    assert errors == [{"class": "RuntimeError", "message": "snapshot retention writer lock unavailable"}]
+    assert outcome["error"] == errors[-1]
+
+
 if __name__ == "__main__":
     test_snapshot_owner_lock_reports_failure_and_contention()
     test_snapshot_verification_lock_failure_reaches_scheduler_health()
     test_snapshot_outer_lock_failure_is_recorded_in_health()
     test_snapshot_lock_directory_failure_is_recorded_in_health()
+    test_snapshot_lock_failure_is_recorded_without_fcntl()

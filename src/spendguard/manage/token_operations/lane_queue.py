@@ -47,6 +47,7 @@ _RECEIPT_QUEUE_READ_STRICT = contextvars.ContextVar("receipt_queue_read_strict",
 LANE_DRAIN_NEVER_RAN = -math.inf
 MAINTENANCE_HISTORY_LIMIT = 100
 MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
+MAINTENANCE_SNAPSHOT_EVENT_SUFFIX = ".snapshot-event"
 MAINTENANCE_MIGRATION_BUDGET_SECONDS = 20.0
 RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT = 300.0
 QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT = 20.0
@@ -2321,13 +2322,22 @@ def read_background_maintenance_status():
 
 def record_background_maintenance_outcome(name, result, duration, error=None):
     """Atomically retain the latest outcome and a bounded history under the home."""
-    import fcntl
     from ...store.configuration import home_dir
     path = pathlib.Path(home_dir()) / MAINTENANCE_STATUS_FILENAME
     path.parent.mkdir(parents=True, exist_ok=True)
+    if name == "full_snapshot_retention" and error is not None:
+        outcome = {"name": name, "timestamp": _iso(_utcnow()), "duration_seconds": duration,
+                   "result": result, "error": error if isinstance(error, dict) else
+                   {"class": type(error).__name__, "message": str(error)}}
+        _publish_snapshot_maintenance_outcome(path, outcome)
+        return
+    import fcntl
     with path.with_suffix(path.suffix + ".lock").open("a") as status_lock:
         fcntl.flock(status_lock, fcntl.LOCK_EX)
         status = read_background_maintenance_status()
+        snapshot_event = status["latest"].get("full_snapshot_retention")
+        if snapshot_event and snapshot_event not in status["history"]:
+            status["history"].append(snapshot_event)
         timestamp = _iso(_utcnow())
         if name == "full_snapshot_retention" and isinstance(result, dict):
             previous = (status["latest"].get(name) or {}).get("result") or {}
@@ -2352,9 +2362,22 @@ def record_background_maintenance_outcome(name, result, duration, error=None):
         if name == "ledger_space" and isinstance(result, dict) and result.get("status") == "complete":
             status["ledger_space_last_complete"] = outcome
         status["history"] = (status["history"] + [outcome])[-MAINTENANCE_HISTORY_LIMIT:]
+        if name == "full_snapshot_retention":
+            _publish_snapshot_maintenance_outcome(path, outcome)
         temporary = path.with_suffix(path.suffix + ".new")
         temporary.write_text(json.dumps(status, separators=(",", ":")), encoding="utf-8")
         os.replace(temporary, path)
+
+
+def _publish_snapshot_maintenance_outcome(path, outcome):
+    """Publish a snapshot event independently of the maintenance writer lock."""
+    destination = path.with_name(path.name + MAINTENANCE_SNAPSHOT_EVENT_SUFFIX)
+    temporary = destination.with_name(destination.name + "." + uuid.uuid4().hex)
+    try:
+        temporary.write_text(json.dumps(outcome, separators=(",", ":")), encoding="utf-8")
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def run_recorded_background_maintenance(name, operation):
