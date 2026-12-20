@@ -116,6 +116,8 @@ def estimate_openai_batch_row(row, fallback_model=None, *, intent=None, declared
     if not model:
         raise ValueError("batch request missing model")
     endpoint = row.get("url")
+    if endpoint is None and "messages" in body:
+        endpoint = "/v1/chat/completions"
     if endpoint not in ("/v1/chat/completions", "/v1/responses", "/v1/embeddings"):
         raise UnsupportedBatchEndpoint(f"unsupported batch endpoint: {endpoint!r}")
     record = model_record(model) or {}

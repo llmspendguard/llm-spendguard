@@ -5,6 +5,7 @@ align_test_startup_home(prefix="sg-mixed-model-windows-")
 
 import json
 import io
+import os
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -27,6 +28,8 @@ CHAT_ENDPOINT = "/v1/chat/completions"
 RESPONSES_ENDPOINT = "/v1/responses"
 EMBEDDINGS_ENDPOINT = "/v1/embeddings"
 UNKNOWN_ENDPOINT = "/v1/unsupported-test-endpoint"
+TINY_BATCH_CAP = "0.0001"
+HIGH_BATCH_CAP = "1000"
 
 
 def test_batch_endpoint_estimates_match_across_submit_and_upload():
@@ -81,6 +84,48 @@ def test_batch_upload_refuses_unknown_endpoint():
         raise AssertionError(f"upload accepted unknown endpoint {UNKNOWN_ENDPOINT}")
 
 
+def test_batch_upload_guard_enforces_missing_and_unsupported_endpoint():
+    body = {"model": BATCH_CHAT_MODEL, "messages": [{"role": "user", "content": BATCH_TEXT}],
+            "max_tokens": BATCH_OUTPUT_LIMIT}
+    with patch.dict(os.environ, {"GATE_CAP": HIGH_BATCH_CAP, "GATE_FORCE": "0"}, clear=False):
+        for name in ("GATE_ALLOW", "GATE_DISABLE"):
+            os.environ.pop(name, None)
+        def guarded_upload(row):
+            gate._guard(gate._gate_openai_files,
+                        {"purpose": "batch", "file": io.BytesIO(json.dumps(row).encode())}, ())
+        guarded_upload({"body": body})
+        os.environ["GATE_CAP"] = TINY_BATCH_CAP
+        for force in (None, "0"):
+            if force is None:
+                os.environ.pop("GATE_FORCE", None)
+            else:
+                os.environ["GATE_FORCE"] = force
+            row = {"body": body}
+            try:
+                guarded_upload(row)
+            except gate.SpendGateRefused:
+                pass
+            else:
+                raise AssertionError(f"unsafe upload admitted: {row}")
+            os.environ["GATE_RT_BUDGET"] = TINY_BATCH_CAP
+            try:
+                gate._rt_precheck_guard(gate._est_oai_chat, body)
+            except gate.SpendGateRefused:
+                pass
+            else:
+                raise AssertionError("over-cap realtime request admitted")
+
+
+def test_batch_upload_guard_refuses_unsupported_endpoint():
+    payload = json.dumps({"url": UNKNOWN_ENDPOINT, "body": {"model": BATCH_CHAT_MODEL, "input": BATCH_TEXT}})
+    try:
+        gate._guard(gate._gate_openai_files, {"purpose": "batch", "file": io.BytesIO(payload.encode())}, ())
+    except gate.SpendGateRefused:
+        pass
+    else:
+        raise AssertionError(f"guard admitted unsupported endpoint {UNKNOWN_ENDPOINT}")
+
+
 def test_mixed_batch_checks_each_model_window():
     def check_window(model, tokens, requests, per_item_max=None):
         limit = {SMALL_MODEL: SMALL_WINDOW, LARGE_MODEL: LARGE_WINDOW}[model]
@@ -123,6 +168,8 @@ def test_mixed_batch_missing_model_is_not_borrowed():
 
 
 if __name__ == "__main__":
+    test_batch_upload_guard_enforces_missing_and_unsupported_endpoint()
+    test_batch_upload_guard_refuses_unsupported_endpoint()
     test_batch_upload_refuses_unknown_endpoint()
     test_batch_endpoint_estimates_match_across_submit_and_upload()
     test_batch_unknown_endpoint_is_refused_by_both_estimators()

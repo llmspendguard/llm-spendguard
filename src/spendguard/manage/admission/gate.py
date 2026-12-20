@@ -2331,10 +2331,13 @@ def _guard(gate_fn, kw, a):
     lifecycle block) — so a refusal is NEVER mistaken for a malfunction and let through. This is the single
     chokepoint every gated SDK call passes; a deliberate refusal leaking into the `except Exception` fail-open
     arm here silently stops the gate from gating (see tests/test_deliberate_refusal_is_never_failopen.py)."""
+    from spendguard.generate.execution import UnsupportedBatchEndpoint
     try:
         gate_fn(kw, a)
     except SpendGateRefused:                 # the CONCEPT — incl. every refusal subclass; NEVER an enumerated list
         raise
+    except UnsupportedBatchEndpoint as error:
+        raise SpendGateRefused(f"Cannot enforce batch cap: {error}") from error
     except Exception as e:
         print(f"[spend_gate] WARN gate error ({e}); allowing (fail-open)", file=sys.stderr)
 
