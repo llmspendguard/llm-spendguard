@@ -24,7 +24,6 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-anthropic-streaming-transport-")
 import os
-from pathlib import Path
 
 os.environ.setdefault("ANTHROPIC_API_KEY", "sk-ant-test-offline")
 
@@ -148,17 +147,30 @@ def test_uninspectable_sdk_contract_records_why_knobs_were_dropped(monkeypatch):
 
 def _exception_raised_from_file(filename, exception):
     namespace = {"exception": exception}
+    filename.write_text("raise exception\n", encoding="utf-8")
     try:
-        exec(compile("raise exception", str(filename), "exec"), namespace)
+        exec(compile(filename.read_text(encoding="utf-8"), str(filename), "exec"), namespace)
     except BaseException as raised:
         return raised
     raise AssertionError("constructed exception did not raise")
 
 
-def test_structural_failure_kinds_use_transport_and_status_range_only():
-    provider_origin = Path(anthropic.__file__).resolve().parent / "origin_contract_test.py"
-    spendguard_origin = Path(adapters.__file__).resolve().parent / "origin_contract_test.py"
-    unknown_origin = Path(__file__).resolve().parent / "origin_contract_test.py"
+def test_exception_origin_source_is_available_for_coverage(tmp_path):
+    origin = tmp_path / "origin_contract_test.py"
+    _exception_raised_from_file(origin, ValueError("test origin"))
+    assert origin.is_file()
+
+
+def test_structural_failure_kinds_use_transport_and_status_range_only(tmp_path, monkeypatch):
+    provider_directory = tmp_path / "provider"
+    spendguard_directory = tmp_path / "spendguard"
+    provider_directory.mkdir()
+    spendguard_directory.mkdir()
+    monkeypatch.setattr(anthropic, "__file__", str(provider_directory / "__init__.py"))
+    monkeypatch.setattr(adapters, "__file__", str(spendguard_directory / "adapters.py"))
+    provider_origin = provider_directory / "origin_contract_test.py"
+    spendguard_origin = spendguard_directory / "origin_contract_test.py"
+    unknown_origin = tmp_path / "origin_contract_test.py"
     cases = (
         (_exception_raised_from_file(provider_origin, TypeError("invalid client argument")), None, "indeterminate"),
         (_exception_raised_from_file(spendguard_origin, ValueError("malformed provider response")), None,

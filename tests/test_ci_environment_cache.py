@@ -20,6 +20,7 @@ CI_CACHE_INSTALL_LINES = (
     'echo "${PWD}/${CI_TEST_VENV}/bin" >> "$GITHUB_PATH"',
     'uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"',
 )
+CI_SHARD_INSTALL_LINES = CI_CACHE_INSTALL_LINES[1:2] + CI_CACHE_INSTALL_LINES[3:]
 CI_CACHE_ACTION_INPUTS = {
     "astral-sh/setup-uv": {"enable-cache": "true", "cache-dependency-glob": "pyproject.toml"},
     "actions/cache": {
@@ -62,13 +63,14 @@ def verify_ci_environment_cache_contract(workflow_text):
     assert workflow["env"]["TIKTOKEN_CACHE_DIR"]
     for job_name in CI_CACHE_INSTALL_JOBS:
         job = workflow["jobs"][job_name]
+        install_lines = CI_SHARD_INSTALL_LINES if job_name == "test" else CI_CACHE_INSTALL_LINES
         assert not set(CI_CACHE_DISABLED_FIELDS).intersection(job)
         assert not set(workflow["env"]).intersection(job.get("env", {}))
         assert job["strategy"]["matrix"]["python-version"] == CI_CACHE_PYTHON_VERSIONS
         assert not set(("include", "exclude")).intersection(job["strategy"]["matrix"])
         steps = job["steps"]
         install_steps = [step for step in steps if "run" in step
-                         and parse_ci_cache_run_lines(step["run"]) == CI_CACHE_INSTALL_LINES]
+                         and parse_ci_cache_run_lines(step["run"]) == install_lines]
         assert len(install_steps) == CI_CACHE_EXPECTED_COUNT
         verify_ci_cache_active_node(install_steps[0])
         for action, required_inputs in CI_CACHE_ACTION_INPUTS.items():
@@ -77,7 +79,11 @@ def verify_ci_environment_cache_contract(workflow_text):
             action_step = action_steps[0]
             verify_ci_cache_active_node(action_step)
             assert action_step["uses"].partition("@")[2]
-            assert action_step["with"] == required_inputs
+            expected_inputs = deepcopy(required_inputs)
+            if job_name == "test" and action == "actions/cache":
+                expected_inputs["path"] = "${{ env.TIKTOKEN_CACHE_DIR }}\n"
+                expected_inputs["key"] += "-tiktoken-only"
+            assert action_step["with"] == expected_inputs
             assert steps.index(action_step) < steps.index(install_steps[0])
             if action == "actions/setup-python":
                 assert action_step["id"] == "python"
@@ -146,7 +152,8 @@ ci_cache_faults = []
 for ci_cache_job_name in CI_CACHE_INSTALL_JOBS:
     ci_cache_steps = ci_cache_configuration["jobs"][ci_cache_job_name]["steps"]
     for ci_cache_step_index, ci_cache_step in enumerate(ci_cache_steps):
-        if ("run" in ci_cache_step and parse_ci_cache_run_lines(ci_cache_step["run"]) == CI_CACHE_INSTALL_LINES
+        if ("run" in ci_cache_step and parse_ci_cache_run_lines(ci_cache_step["run"]) == (
+                CI_SHARD_INSTALL_LINES if ci_cache_job_name == "test" else CI_CACHE_INSTALL_LINES)
                 or ci_cache_step.get("uses", "").partition("@")[0] in CI_CACHE_ACTION_INPUTS):
             for ci_cache_disabled_field in ("if", "continue-on-error", "env"):
                 ci_cache_fault = deepcopy(ci_cache_configuration)

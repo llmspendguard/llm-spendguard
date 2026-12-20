@@ -20,6 +20,7 @@ REVIEWED_BUDGET_ORDINARY_MULTIPLIER = 1.0
 REVIEWED_BUDGET_HOG_EXTRA_FACTOR = 2.0
 REVIEWED_BUDGET_RUNNER_MODULE_NAME = "reviewed_budget_runner_probe"
 REVIEWED_BUDGET_CHILD_FAILURE_CODE = 1
+REVIEWED_BUDGET_SYNTHETIC_PID = 1
 REVIEWED_BUDGET_DISABLE_COVERAGE = "0"
 
 reviewed_budget_runner_path = Path(__file__).with_name("test_runner.py")
@@ -37,12 +38,18 @@ assert reviewed_budget_runner.REVIEWED_FILE_BUDGET_MULTIPLIERS == {
 def exercise_reviewed_budget_elapsed_fault(script, elapsed_s, scale, child_returncode=0):
     """Exercise the production child checks and elapsed assertion without waiting."""
     reviewed_budget_child = SimpleNamespace(returncode=child_returncode, stdout="", stderr="")
-    with patch.object(reviewed_budget_runner.subprocess, "run", return_value=reviewed_budget_child), \
+    with patch.object(reviewed_budget_runner, "run_runner_subprocess",
+                      return_value=(reviewed_budget_child, REVIEWED_BUDGET_SYNTHETIC_PID)) as reviewed_budget_run, \
+            patch.object(reviewed_budget_runner.subprocess, "run", return_value=reviewed_budget_child), \
+            patch.object(reviewed_budget_runner.subprocess, "Popen",
+                         side_effect=AssertionError("synthetic budget test started a process")), \
+            patch.object(reviewed_budget_runner, "validate_gate_broker_socket_path_capacity"), \
             patch.dict(os.environ, {reviewed_budget_runner.RUNNER_DURATION_DIRECTORY_ENV: ""}), \
             patch.object(reviewed_budget_runner.time, "monotonic",
                          side_effect=(REVIEWED_BUDGET_CLOCK_ORIGIN_S, elapsed_s)), \
             patch.object(reviewed_budget_runner.tempfile, "mkdtemp", return_value=os.environ["SPENDGUARD_HOME"]):
         reviewed_budget_runner.test_script(script, scale)
+        reviewed_budget_run.assert_called_once()
 
 
 # Every hosted boundary uses calibrated reference seconds; only the measured

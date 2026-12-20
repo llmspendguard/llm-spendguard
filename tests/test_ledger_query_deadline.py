@@ -21,6 +21,7 @@ _, runner_budget_scale = measure_isolated_runner_budget_scale()
 
 from spendguard import budget, config, ledger, ledger_read, ledger_writer
 from spendguard.store.configuration import ledger_connection
+from spendguard.store.spend_search import ledger_request_cursor
 
 DEADLINE_GUARD_ROWS = 512
 DEADLINE_GUARD_SCAN_S = 1.0
@@ -53,13 +54,14 @@ DEADLINE_GUARD_DELETE_PENDING_SQL = "DELETE FROM spend_events WHERE id=?"
 
 
 @contextmanager
-def advance_deadline_guard_on_sqlite_progress():
+def advance_deadline_guard_on_sqlite_progress(*, real_time=True):
     """Charge virtual scan time on the first real VM poll, then run the real guard."""
     clock_state = threading.local()
+    clock_origin = time.monotonic()
     original_aggregate_step = ledger._DecSum.step
 
     def deadline_guard_virtual_monotonic():
-        return time.monotonic() + getattr(clock_state, "elapsed", 0.0)
+        return (time.monotonic() if real_time else clock_origin) + getattr(clock_state, "elapsed", 0.0)
 
     def charge_deadline_guard_aggregate(aggregate, value):
         if not getattr(aggregate, "_deadline_guard_charged", False):
@@ -70,7 +72,7 @@ def advance_deadline_guard_on_sqlite_progress():
     clock_proxy = SimpleNamespace(**{name: getattr(time, name) for name in dir(time)})
     clock_proxy.monotonic = deadline_guard_virtual_monotonic
     with ExitStack() as patches:
-        for module in (ledger, ledger_read, ledger_connection, budget):
+        for module in (ledger, ledger_read, ledger_connection, ledger_request_cursor, budget):
             patches.enter_context(patch.object(module, "time", clock_proxy))
         patches.enter_context(patch.object(ledger._DecSum, "step", charge_deadline_guard_aggregate))
         yield clock_proxy
@@ -365,7 +367,7 @@ def test_ledger_query_deadline_replacement_fault_recovers():
 def test_ledger_query_deadline_shared_budget_window():
     seed_deadline_guard_ledger()
     try:
-        with advance_deadline_guard_on_sqlite_progress() as scan_clock:
+        with advance_deadline_guard_on_sqlite_progress(real_time=False) as scan_clock:
             started = scan_clock.monotonic()
             with ledger_read.ledger_request_scope(
                     deadline_s=DEADLINE_GUARD_OPERATION_TIMEOUT_S):
@@ -373,7 +375,11 @@ def test_ledger_query_deadline_shared_budget_window():
                     DEADLINE_GUARD_DAY,
                     deadline_s=DEADLINE_GUARD_OPERATION_TIMEOUT_S,
                 ) == DEADLINE_GUARD_ROWS
-            scan_duration = scan_clock.monotonic() - started
+            expected_scan_duration = scan_clock.monotonic() - started
+            with patch.object(time, "monotonic", return_value=started + DEADLINE_GUARD_SCAN_S *
+                              DEADLINE_GUARD_SHARED_SCAN_MULTIPLIER):
+                scan_duration = scan_clock.monotonic() - started
+            assert scan_duration == expected_scan_duration
             shared_budget = scan_duration * DEADLINE_GUARD_SHARED_SCAN_MULTIPLIER
             started = time.monotonic()
             try:

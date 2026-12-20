@@ -2,7 +2,10 @@
 
 from fnmatch import fnmatchcase
 
-from .test_dependency_map_reader import intersecting_dependency_evidence
+if __package__:
+    from .test_dependency_map_reader import intersecting_dependency_evidence
+else:
+    from test_dependency_map_reader import intersecting_dependency_evidence
 
 # Repo-wide contracts must be checked even when no runtime dependency is observed.
 CORE_TEST_REASONS = {
@@ -18,7 +21,7 @@ CORE_TEST_REASONS = {
 
 # Explicit path contracts; these patterns describe file locations, not meaning.
 SELECTION_ALWAYS_FULL_PATTERNS = (
-    '.github/*', 'pyproject.toml', '**/pyproject.toml', 'requirements*.txt',
+    '.github/*', 'pyproject.toml', '**/pyproject.toml', 'setup.py', 'requirements*.txt',
     '**/requirements*.txt', '*.lock', '**/*.lock', 'Pipfile', 'Pipfile.lock',
     'tests/conftest*', 'tests/test_runner.py', 'tests/_gate_*',
     'scripts/test/chunked_suite.py', 'scripts/test/prepush_ci_parity_gate.py',

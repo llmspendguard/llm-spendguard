@@ -160,6 +160,12 @@ None recorded.
 
 ## Traceability
 
+Catalog currency checks run as independent isolated scripts for packaged determinism,
+signature mutations, and registry mutations, retaining their mutation guards. This
+keeps each proof within the runner's existing time budget (Owner 2026-12-15 13:02:
+ship working behaviour, simplify iteratively; 15:06: keep code and tests within
+time bounds).
+
 `surface-parity` is the mapped promise. `C009` is ledger-read, a concrete cross-surface example, not the identity of the registry itself (`src/spendguard/interface/capability_registry_data.jsonl:9`). C226 declares the receipt entry points in AS-04 (`src/spendguard/interface/capability_registry_data.jsonl:226`); a capability-to-scenario mapping is not a claim of proof.
 
 | Scenario | Capability IDs | End-to-end proving test | Partial evidence | Contradicting tests |
