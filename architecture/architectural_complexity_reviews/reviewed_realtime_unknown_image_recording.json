@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; record missing realtime image estimates and durable estimation failures",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/spend_capture/realtime_spend_recorder.py": {
+      "old": {
+        "max_cc": 45,
+        "mi": 23.081479954617084
+      },
+      "new": {
+        "max_cc": 45,
+        "mi": 21.827269719513534
+      }
+    }
+  }
+}

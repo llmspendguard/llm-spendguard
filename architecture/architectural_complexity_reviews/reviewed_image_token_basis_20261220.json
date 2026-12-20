@@ -1,0 +1,60 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; image input token basis and explicit unruled estimates",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/cost_estimation/content_tokens.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 39.62361733337912
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 37.843030335205576
+      }
+    },
+    "src/spendguard/analyze/measurement/bakeoff.py": {
+      "old": {
+        "max_cc": 70,
+        "mi": 34.179417698520844
+      },
+      "new": {
+        "max_cc": 76,
+        "mi": 32.839021697731795
+      }
+    },
+    "src/spendguard/interface/crossllm.py": {
+      "old": {
+        "max_cc": 27,
+        "mi": 38.13307134283026
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 37.56752447580054
+      }
+    },
+    "src/spendguard/store/reference_data/image_token_catalog.py": {
+      "old": null,
+      "new": {
+        "max_cc": 6,
+        "mi": 60.02506361552179
+      }
+    },
+    "src/spendguard/store/reference_data/image_token_rule_math.py": {
+      "old": null,
+      "new": {
+        "max_cc": 16,
+        "mi": 44.42925807884088
+      }
+    },
+    "src/spendguard/store/reference_data/models.py": {
+      "old": {
+        "max_cc": 13,
+        "mi": 38.55110233987363
+      },
+      "new": {
+        "max_cc": 19,
+        "mi": 33.52451569258569
+      }
+    }
+  }
+}

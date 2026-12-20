@@ -81,6 +81,11 @@ def _family(model):
 def add_fact(model, key, value, confidence=0.9, source="manual", verified=True):
     """Store a per-model learning (overrides the family default for `key`). e.g. add_fact('gpt-5-nano',
     'reasoning','minimal', source='experiment') or ('gpt-5-nano','quality:phase23','3% match vs gpt-5.5')."""
+    if key.startswith("image_token_rule:"):
+        value = _validated_image_rule_fact(model, key, value)
+        source = value["source"]
+        if not verified:
+            raise ValueError("measured image rule must be verified")
     L = _db()
     with L._lock:
         # TYPE SURVIVES THE ROUND TRIP. str(value) turned every fact into text, and profile() lets facts
@@ -93,6 +98,42 @@ def add_fact(model, key, value, confidence=0.9, source="manual", verified=True):
                         (model, key, json.dumps(value), float(confidence), source,
                          1 if verified else 0, learn_now()))
         L._insights_db().commit()
+
+
+def _validated_image_rule_fact(model, key, value):
+    """Turn measurement evidence and proposed parameters into a verified catalogue fact."""
+    from .image_token_rule_math import evaluate_image_patch_rule, evaluate_image_tile_rule
+
+    try:
+        measurement = value["measurement"]
+        plan = measurement["plan"]
+        points = measurement["measurements"]
+        detail = key.removeprefix("image_token_rule:")
+        if plan["model"] != model or plan["detail"] != detail or not detail:
+            raise ValueError("measurement identity does not match fact")
+        evaluators = {"patch": evaluate_image_patch_rule, "openai_tile": evaluate_image_tile_rule}
+        if value["kind"] not in evaluators or not value["provider"] or not points:
+            raise ValueError("a provider, supported rule and measurements are required")
+        cap = value["measured_cap"]
+        if not isinstance(cap, int) or isinstance(cap, bool) or cap <= 0:
+            raise ValueError("measured cap must be a positive cell count")
+        ids = [measurement["baseline"]["ledger_id"]]
+        record = {"provider": value["provider"], "model": model, "detail": detail,
+                  "kind": value["kind"], "parameters": value["parameters"],
+                  "basis": "measured", "measured_points": points, "measured_cap": cap}
+        for point in points:
+            if "input_tokens" in measurement["baseline"] and "input_tokens" in point:
+                if point["input_tokens"] - measurement["baseline"]["input_tokens"] != point["image_input_tokens"]:
+                    raise ValueError("measurement does not agree with baseline")
+            if evaluators[value["kind"]](record, point["width"], point["height"]) != point["image_input_tokens"]:
+                raise ValueError("rule does not reproduce every measured point")
+            ids.append(point["ledger_id"])
+        if any(not isinstance(item, str) or not item for item in ids):
+            raise ValueError("every measurement needs a ledger id")
+        record["source"] = ",".join(ids)
+        return record
+    except (KeyError, TypeError, ArithmeticError) as exc:
+        raise ValueError("invalid measured image rule evidence") from exc
 
 
 @serialize_ledger_function
@@ -539,6 +580,12 @@ def learn_now():
 def cmd(argv=None):
     import sys
     argv = list(sys.argv[2:] if argv is None else argv)
+    if argv and argv[0] == "add-fact":
+        if len(argv) != 4:
+            raise ValueError("models add-fact requires model, key and JSON file")
+        with open(argv[3], encoding="utf-8") as fact_file:
+            add_fact(argv[1], argv[2], json.load(fact_file))
+        return 0
     if argv and argv[0] == "show":
         model = argv[1] if len(argv) > 1 else ""
         p = profile(model)

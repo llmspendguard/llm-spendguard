@@ -248,7 +248,7 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
                       executor="api")
 
 
-def _rt_account(model, kw, result, est_fn, act_fn, latency=None, record_rt=None):
+def _rt_account(model, kw, result, est_fn, act_fn, latency=None, record_rt=None, estimate_fallback=None):
     """Record a realtime call's spend from the provider's ACTUAL usage (act_fn) when available — INCLUDING a completed
     stream, whose final message the stream proxy (_GatedStreamManager.record) hands us here → billed at the real count.
     Only a call with no usable provider usage falls back to the estimate; a stream that reported none is the projection."""
@@ -262,14 +262,26 @@ def _rt_account(model, kw, result, est_fn, act_fn, latency=None, record_rt=None)
             # call recorded a projection instead of the truth (and the cached/output/finish fields below were lost too).
             in_tok, out_tok = act
             basis = budget_basis_billed()
-        elif kw.get("stream"):
-            # a stream with NO usable usage (the wrap FAILED, or the final message carried none) → OUR projection, said so.
-            in_tok, out_tok = _stream_out_estimate(model, kw, est_fn)
-            recorder(model, kw, in_tok, out_tok, 0, latency, basis=budget_basis_estimate())
-            return
         else:
-            _, in_tok, out_tok = est_fn(kw)                                  # non-stream, no provider usage → estimate
+            try:
+                if kw.get("stream"):
+                    in_tok, out_tok = _stream_out_estimate(model, kw, est_fn)
+                else:
+                    _, in_tok, out_tok = est_fn(kw)
+            except Exception as error:
+                try:
+                    if estimate_fallback is None:
+                        raise error
+                    in_tok, out_tok = estimate_fallback(est_fn, kw, error)
+                except Exception as fallback_error:
+                    _log({"kind": "realtime", "model": model, "provider": _provider_of(model),
+                          "decision": "unestimated", "reason": f"{type(fallback_error).__name__}: {fallback_error}"})
+                    recorder(model, kw, None, None, 0, latency, basis=budget_basis_estimate())
+                    return
             basis = budget_basis_estimate()
+            if kw.get("stream"):
+                recorder(model, kw, in_tok, out_tok, 0, latency, basis=basis)
+                return
         # EMBEDDINGS bill the SUM of a LIST input but the context window bounds each ITEM — pass the largest single
         # input so the impossibility rail checks per-item, not the sum (a 1000-string batch is legitimate).
         pim = _embed_per_item_max(kw) if est_fn is _est_oai_embeddings else None
@@ -382,7 +394,7 @@ def _pull_usage(chunk, acc):
         pass
 
 
-def _observe_stream(stream, model, kw, est_fn, t0, is_async, record_rt=None):
+def _observe_stream(stream, model, kw, est_fn, t0, is_async, record_rt=None, estimate_fallback=None):
     """Wrap a streaming response in a TRANSPARENT proxy that passes every chunk through, captures usage as it streams,
     and on exhaustion records the ACTUAL usage (or the estimate if none was emitted) — 'capture as it happens'.
     Returns the proxy; raises only if a proxy can't be built (caller falls back to the estimate). Fail-open inside."""
@@ -397,8 +409,8 @@ def _observe_stream(stream, model, kw, est_fn, t0, is_async, record_rt=None):
                            cache_creation=acc.get("cache_creation", 0), reasoning_tokens=acc.get("reasoning_tokens"),
                            cache_read_tok=acc.get("cached"))
             else:                                            # usage not emitted (e.g. include_usage off) → estimate
-                in_tok, out_tok = _stream_out_estimate(model, kw, est_fn)
-                recorder(model, kw, in_tok, out_tok, 0, time.monotonic() - t0, basis=budget_basis_estimate())
+                _rt_account(model, kw, None, est_fn, lambda _: None, time.monotonic() - t0,
+                            record_rt=recorder, estimate_fallback=estimate_fallback)
         except Exception as e:
             # FAIL-OPEN, never fail-silent: a broken recorder must not break the user's stream, but a stream
             # whose spend was dropped has to say so — otherwise realtime accounting can go quietly to zero.

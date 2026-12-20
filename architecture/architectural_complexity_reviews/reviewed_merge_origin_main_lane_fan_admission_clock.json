@@ -1,0 +1,22 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; merge origin/main realtime spend recorder independent reviews",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/spend_capture/realtime_spend_recorder.py": {
+      "old": {
+        "max_cc": 45,
+        "mi": 21.827269719513534
+      },
+      "new": {
+        "max_cc": 46,
+        "mi": 21.68348457875822
+      },
+      "merge_parents": [
+        {
+          "max_cc": 46,
+          "mi": 22.937635886990353
+        }
+      ]
+    }
+  }
+}

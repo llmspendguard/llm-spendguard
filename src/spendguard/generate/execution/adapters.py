@@ -1523,15 +1523,14 @@ def _load_image(img):
 
 
 def _image_input_tokens(images, provider, model):
-    """INPUT tokens the images add, via content_tokens' provider-aware per-image rule (Anthropic (w×h)/750, OpenAI
-    tiles) — NOT the text tokenizer. A flat fallback when dimensions are unreadable."""
+    """Count image input tokens using the model's rule; unreadable dimensions are unruled."""
     from ... import content_tokens as _ct
     total = 0
     for info in images:
         if info.get("w") and info.get("h"):
             total += _ct.image_tokens(info["w"], info["h"], provider=provider, model=model)
         else:
-            total += _ct.fallback_image_tokens()
+            raise _ct.ImageTokenRuleMissing(f"Image dimensions unavailable for provider={provider!r}, model={model!r}")
     return total
 
 
