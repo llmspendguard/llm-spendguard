@@ -1,0 +1,1202 @@
+[
+  {
+    "provider": "openai",
+    "model": "gpt-5.1",
+    "detail": "low",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 70,
+      "per_tile": 140,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.1",
+    "detail": "high",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 70,
+      "per_tile": 140,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.1",
+    "detail": "auto",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 70,
+      "per_tile": 140,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5",
+    "detail": "low",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 70,
+      "per_tile": 140,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5",
+    "detail": "high",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 70,
+      "per_tile": 140,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5",
+    "detail": "auto",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 70,
+      "per_tile": 140,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-4o",
+    "detail": "low",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 85,
+      "per_tile": 170,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-4o",
+    "detail": "high",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 85,
+      "per_tile": 170,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-4o",
+    "detail": "auto",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 85,
+      "per_tile": 170,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-4.1",
+    "detail": "low",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 85,
+      "per_tile": 170,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-4.1",
+    "detail": "high",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 85,
+      "per_tile": 170,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-4.1",
+    "detail": "auto",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 85,
+      "per_tile": 170,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-4o-mini",
+    "detail": "low",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 2833,
+      "per_tile": 5667,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-4o-mini",
+    "detail": "high",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 2833,
+      "per_tile": 5667,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-4o-mini",
+    "detail": "auto",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 2833,
+      "per_tile": 5667,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "o1",
+    "detail": "low",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 75,
+      "per_tile": 150,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "o1",
+    "detail": "high",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 75,
+      "per_tile": 150,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "o1",
+    "detail": "auto",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 75,
+      "per_tile": 150,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "o1-pro",
+    "detail": "low",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 75,
+      "per_tile": 150,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "o1-pro",
+    "detail": "high",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 75,
+      "per_tile": 150,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "o1-pro",
+    "detail": "auto",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 75,
+      "per_tile": 150,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "o3",
+    "detail": "low",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 75,
+      "per_tile": 150,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "o3",
+    "detail": "high",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 75,
+      "per_tile": 150,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "o3",
+    "detail": "auto",
+    "kind": "openai_tile",
+    "parameters": {
+      "base": 75,
+      "per_tile": 150,
+      "tile_px": 512,
+      "fit_square": 2048,
+      "short_side": 768
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6-luna",
+    "detail": "original",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.0,
+      "per_image": 1,
+      "max_patches": 30000
+    },
+    "basis": "measured",
+    "source": "bba3a3560a484191, efa9f799eb3c4bb5, e792c2a7f72d42de, 58e50f3b42be4152, 80c67e247c084b6c",
+    "measured_points": [
+      {
+        "width": 1486,
+        "height": 818,
+        "image_input_tokens": 1223
+      },
+      {
+        "width": 512,
+        "height": 512,
+        "image_input_tokens": 257
+      },
+      {
+        "width": 1024,
+        "height": 1024,
+        "image_input_tokens": 1025
+      },
+      {
+        "width": 2000,
+        "height": 400,
+        "image_input_tokens": 820
+      }
+    ],
+    "measured_cap": 30000
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6-astra",
+    "detail": "low",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 512
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6-astra",
+    "detail": "high",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 65535,
+      "patch_budget": 2500
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6-astra",
+    "detail": "original",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 65535
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6-astra",
+    "detail": "auto",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 65535
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-sol",
+    "detail": "low",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 512
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-sol",
+    "detail": "high",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 2500
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-sol",
+    "detail": "original",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 65535
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-sol",
+    "detail": "auto",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 65535
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-terra",
+    "detail": "low",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 512
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-terra",
+    "detail": "high",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 2500
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-terra",
+    "detail": "original",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 65535
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-terra",
+    "detail": "auto",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 65535
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-luna",
+    "detail": "low",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 512
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-luna",
+    "detail": "high",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 2500
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-luna",
+    "detail": "original",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 65535
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-luna",
+    "detail": "auto",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 65535
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.5",
+    "detail": "low",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 512
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.5",
+    "detail": "high",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 2500
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.5",
+    "detail": "original",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 6000,
+      "patch_budget": 10000
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.5",
+    "detail": "auto",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 6000,
+      "patch_budget": 10000
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4",
+    "detail": "low",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 6144
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4",
+    "detail": "high",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 2500
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4",
+    "detail": "original",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 6000,
+      "patch_budget": 10000
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4",
+    "detail": "auto",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 2500
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4-mini",
+    "detail": "low",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 6144
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4-mini",
+    "detail": "high",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 2500
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4-mini",
+    "detail": "original",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 6000,
+      "patch_budget": 10000
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4-mini",
+    "detail": "auto",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 2500
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4-nano",
+    "detail": "low",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 6144
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4-nano",
+    "detail": "high",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 2500
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4-nano",
+    "detail": "original",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 6000,
+      "patch_budget": 10000
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4-nano",
+    "detail": "auto",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 2500
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.2",
+    "detail": "low",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 6144
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.2",
+    "detail": "high",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 6144
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.2",
+    "detail": "auto",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 6144
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-4.1-mini",
+    "detail": "low",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.62,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 6144
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-4.1-mini",
+    "detail": "high",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.62,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 6144
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-4.1-mini",
+    "detail": "auto",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.62,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 2048,
+      "patch_budget": 6144
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-haiku-4-5",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 1568,
+      "max_patches": 1568
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-4-0",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 1568,
+      "max_patches": 1568
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-4-1",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 1568,
+      "max_patches": 1568
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-4-5",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 1568,
+      "max_patches": 1568
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-4-6",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 1568,
+      "max_patches": 1568
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-0",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 1568,
+      "max_patches": 1568
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 1568,
+      "max_patches": 1568
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 1568,
+      "max_patches": 1568
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-fable-5",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 2576,
+      "max_patches": 4784
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-fable-5-1",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 2576,
+      "max_patches": 4784
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-4-7",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 2576,
+      "max_patches": 4784
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-4-8",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 2576,
+      "max_patches": 4784
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-5",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 2576,
+      "max_patches": 4784
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-5-5",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 2576,
+      "max_patches": 4784
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 2576,
+      "max_patches": 4784
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "detail": "auto",
+    "kind": "anthropic_patch",
+    "parameters": {
+      "patch_px": 28,
+      "max_edge": 2576,
+      "max_patches": 4784
+    },
+    "basis": "published",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/vision"
+  }
+]

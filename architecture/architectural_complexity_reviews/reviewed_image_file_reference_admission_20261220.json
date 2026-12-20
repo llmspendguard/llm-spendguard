@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; image file-reference admission and unknown-dimensions fallback",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/cost_estimation/content_tokens.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 37.843030335205576
+      },
+      "new": {
+        "max_cc": 22,
+        "mi": 35.43824322442071
+      }
+    }
+  }
+}

@@ -131,9 +131,10 @@ check("knob present with env + default 1",
 
 print("-- _validate cross-checks the FULL curated table vs LiteLLM (not 3 hardcoded anchors) --")
 # Build a LiteLLM fetch that matches EVERY curated price except one tampered model, keyed bare as LiteLLM often
-# does. Derived from pricing._FALLBACK so this test can never drift from the curated table it guards.
+# does. Use the standard catalogue prices that _validate actually compares.
 fake = {}
-for _m, _r in {model: row for rows in model_catalog.as_price_table().values() for model, row in rows.items()}.items():
+for _m, _record in model_catalog.all_records().items():
+    _r = _record.get("price") or {}
     if _r.get("in_") is None:
         continue
     fake[_m] = {"in_": _r["in_"], "out": _r["out"], "cached_in": 0, "batch_in": 0, "batch_out": 0}

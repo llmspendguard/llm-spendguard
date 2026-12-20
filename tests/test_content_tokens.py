@@ -12,9 +12,9 @@ Ground truth used below is the billed `usage` from those two batches — not a f
 
 Invariants pinned here:
   • the count comes from PIXELS, never from the length of the encoded payload;
-  • Anthropic's ≤1568px downscale is applied (skipping it over-estimates a wide filmstrip 2×);
+  • Anthropic applies the published patch budget and edge limit;
   • provider and model identity are resolved by EXACT registry/canonical lookup, not substring guessing;
-  • unreadable dimensions fall back to a documented flat estimate and SAY SO — never to counting bytes;
+  • unreadable dimensions and unruled models fail explicitly, never counting bytes;
   • every estimator path (realtime chat, OpenAI batch jsonl, Anthropic batch requests, the submit gate)
     goes through this one counter, so the bug cannot come back in a path someone forgot.
 """
@@ -22,7 +22,7 @@ Invariants pinned here:
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-content-tokens-")
-import os, sys, tempfile, json, struct, base64, io, contextlib
+import os, sys, tempfile, json, struct, base64
 from unittest.mock import patch
 
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-offline")          # offline: key RESOLUTION must succeed; the network is
@@ -80,13 +80,13 @@ check("garbage is reported as unknown, not guessed",
 
 print("-- the Anthropic formula, against BILLED tokens from two real batches --")
 # batch 1: 200 × 448px panels, 234,300 input tokens billed → 1,171/request (image + the shared text prompt)
-img448 = ct.anthropic_image_tokens(448, 448)
-check("448×448 → (w·h)/750 ≈ 268 tokens", img448 == 268, f"got {img448}")
+img448 = ct.image_tokens(448, 448, provider="anthropic", model="claude-haiku-4-5")
+check("448×448 → 16×16 patches", img448 == 256, f"got {img448}")
 # batch 2: 100 × 2240×448 filmstrips, 173,556 billed → 1,736/request. The long edge exceeds 1568, so the API
-# downscales BEFORE charging; skipping that step yields 1,338 and over-states the batch ~2×.
-strip = ct.anthropic_image_tokens(2240, 448)
-check("2240×448 is downscaled to the 1568px long edge first", strip == 656, f"got {strip}")
-check("…and that is far below the un-downscaled 1338", strip < 1338)
+# downscales BEFORE counting patches; without resizing it would use 1,280 patches.
+strip = ct.image_tokens(2240, 448, provider="anthropic", model="claude-haiku-4-5")
+check("2240×448 is downscaled to the 1568px long edge first", strip == 672, f"got {strip}")
+check("…and that is far below the un-downscaled 1280", strip < 1280)
 # What the billing can and cannot prove. It gives TOTAL input tokens per request (image + that batch's text
 # prompt); it does not break them out, and the two batches ran different prompts, so we cannot assert the
 # residuals are equal — only that the model is BOUNDED BY REALITY in both directions:
@@ -103,103 +103,94 @@ for label, (billed, _m) in BILLED.items():
     check(f"{label}: the OLD estimate was >40× the entire billed request", OLD_PER_REQ[label] > 40 * billed,
           f"{OLD_PER_REQ[label]:,.0f} vs {billed}")
 
-print("-- the OpenAI tile formula --")
-check("512×512 high detail = base + 1 tile", ct.openai_image_tokens(512, 512) == 85 + 170)
-check("detail=low is the flat base", ct.openai_image_tokens(4096, 4096, detail="low") == 85)
-check("a large image is rescaled before tiling (not 64 tiles)", ct.openai_image_tokens(4096, 4096) == 85 + 170 * 4)
-check("gpt-4o-mini uses its own published multiplier, by CANONICAL id",
-      ct.openai_image_tokens(512, 512, model="gpt-4o-mini-2024-07-18") == 2833 + 5667)
-check("an unknown model takes the documented default, not an invented number",
-      ct.openai_image_tokens(512, 512, model="some-new-vlm") == 85 + 170)
-
-print("-- provider identity is an exact registry lookup, not a substring guess --")
-check("anthropic → the pixel formula", ct.image_tokens(448, 448, provider="anthropic") == 268)
-check("openai → the tile formula", ct.image_tokens(448, 448, provider="openai") == 85 + 170)
-check("an OpenAI-compatible provider bills the OpenAI way (kind from the registry)",
-      ct.image_tokens(448, 448, provider="deepseek") == 85 + 170)
-check("an unregistered provider falls back to the default, no crash",
-      ct.image_tokens(448, 448, provider="not-a-provider") == 85 + 170)
-check("a provider name resembling anthropic still requires a registry entry",
-      ct.image_tokens(448, 448, provider="anthropic-not-registered") == 85 + 170)
-check("a model name containing a known family still requires a canonical match",
-      ct.openai_image_tokens(512, 512, model="not-gpt-4o-mini") == 85 + 170)
+print("-- explicit provider and model identity --")
+check("OpenAI 512×512 high detail uses its published rule",
+      ct.image_tokens(512, 512, provider="openai", model="gpt-4o", detail="high") == 85 + 170)
+check("OpenAI low detail is the flat base",
+      ct.image_tokens(4096, 4096, provider="openai", model="gpt-4o", detail="low") == 85)
+check("OpenAI large images are rescaled before tiling",
+      ct.image_tokens(4096, 4096, provider="openai", model="gpt-4o", detail="high") == 85 + 170 * 4)
+check("gpt-4o-mini uses its published multiplier",
+      ct.image_tokens(512, 512, provider="openai", model="gpt-4o-mini", detail="high") == 2833 + 5667)
+check("Anthropic uses published patches",
+      ct.image_tokens(448, 448, provider="anthropic", model="claude-haiku-4-5") == 256)
+for provider, model in [("openai", "some-new-vlm"), ("deepseek", "gpt-4o"),
+                        ("not-a-provider", "gpt-4o"), ("anthropic-not-registered", "claude-haiku-4-5"),
+                        ("openai", "not-gpt-4o-mini")]:
+    try:
+        ct.image_tokens(448, 448, provider=provider, model=model)
+    except ct.ImageTokenRuleMissing:
+        pass
+    else:
+        check(f"{provider}/{model} has no invented rule", False)
 
 print("-- THE BUG: the count must not scale with the encoded payload --")
 small = [{"type": "text", "text": "describe this page"}, anth_block(png_b64(448, 448, filler_kb=8))]
 big = [{"type": "text", "text": "describe this page"}, anth_block(png_b64(448, 448, filler_kb=4096))]
-t_small = ct.count_tokens(small, provider="anthropic")
-t_big = ct.count_tokens(big, provider="anthropic")
+t_small = ct.count_tokens(small, provider="anthropic", model="claude-haiku-4-5")
+t_big = ct.count_tokens(big, provider="anthropic", model="claude-haiku-4-5")
 check("a 512× bigger encoded payload for the SAME pixels costs the same", t_small == t_big,
       f"{t_small} vs {t_big}")
 # Exact identity: adding the image adds EXACTLY the image's modelled tokens and nothing payload-sized.
-text_only = ct.count_tokens([small[0]], provider="anthropic")
-check("adding the panel adds exactly (448·448)/750 tokens, nothing payload-sized",
-      t_small - text_only == ct.anthropic_image_tokens(448, 448), f"delta {t_small - text_only}")
+text_only = ct.count_tokens([small[0]], provider="anthropic", model="claude-haiku-4-5")
+check("adding the panel adds exactly the published patch tokens, nothing payload-sized",
+      t_small - text_only == ct.image_tokens(448, 448, provider="anthropic", model="claude-haiku-4-5"), f"delta {t_small - text_only}")
 # what the old code did, for the record: json.dumps the block and count it as text.
-old = ct.count_detail(json.dumps(big), provider="anthropic")[0]
+old = ct.count_detail(json.dumps(big), provider="anthropic", model="claude-haiku-4-5")[0]
 check("the OLD behaviour is reproducibly ~1000× worse (that was the 25× on real batches)", old > 100 * t_big,
       f"old={old} new={t_big}")
 
 print("-- 800 pages: the number a cap is compared against --")
 page = [{"type": "text", "text": "extract the fields"}, anth_block(jpeg_b64(1224, 1584), "image/jpeg")]
-per_page = ct.count_tokens(page, provider="anthropic")
-page_text = ct.count_tokens([page[0]], provider="anthropic")
+per_page = ct.count_tokens(page, provider="anthropic", model="claude-haiku-4-5")
+page_text = ct.count_tokens([page[0]], provider="anthropic", model="claude-haiku-4-5")
 check("the page image contributes exactly its pixel cost",
-      per_page - page_text == ct.anthropic_image_tokens(1224, 1584), f"delta {per_page - page_text}")
+      per_page - page_text == ct.image_tokens(1224, 1584, provider="anthropic", model="claude-haiku-4-5"), f"delta {per_page - page_text}")
 # The number a cap is actually compared against: 800 pages of the SAME image must cost 800× one page —
 # under the old estimator it scaled with the JPEG's byte size instead, which is what tripped the cap.
-book = ct.count_tokens([page[0]] + [page[1]] * 800, provider="anthropic")
+book = ct.count_tokens([page[0]] + [page[1]] * 800, provider="anthropic", model="claude-haiku-4-5")
 check("800 pages = 800 × the per-image cost, exactly",
-      book - page_text == 800 * ct.anthropic_image_tokens(1224, 1584), f"got {book:,}")
+      book - page_text == 800 * ct.image_tokens(1224, 1584, provider="anthropic", model="claude-haiku-4-5"), f"got {book:,}")
 
-print("-- unreadable pixels: a documented fallback, and it SAYS so --")
-buf = io.StringIO()
-with contextlib.redirect_stderr(buf), patch.object(ct, "_warn", wraps=ct._warn) as warning_call:
-    remote = ct.count_detail([{"type": "image_url", "image_url": {"url": "https://example.com/x.png"}}],
-                             provider="openai")
-check("a remote URL is not fetched and not guessed from bytes", remote[0] == ct.fallback_image_tokens())
-check("it is counted as a fallback, not as measured", remote[1]["images_fallback"] == 1)
-check("the fallback emits a warning", warning_call.call_count == 1 and bool(buf.getvalue().strip()))
-check("the fallback warning explains the estimate and configuration knob",
-      warning_call.call_args.args == (
-          f"WARN image dimensions unreadable (remote url) — estimating {ct.fallback_image_tokens()} "
-          "tokens/image (config chat.image_tokens). NOT measuring the encoded bytes: "
-          "that over-estimates ~25×.",))
-with patch.object(ct, "_cfg_int", wraps=ct._cfg_int) as fallback_setting:
-    ct.fallback_image_tokens()
-check("the fallback reads the image token configuration",
-      fallback_setting.call_args is not None and fallback_setting.call_args.args[:2] == ("chat", "image_tokens"))
+print("-- unreadable pixels fail explicitly --")
+try:
+    ct.count_detail([{"type": "image_url", "image_url": {"url": "https://example.com/x.png"}}],
+                    provider="openai", model="gpt-4o")
+except ct.ImageTokenRuleMissing:
+    pass
+else:
+    check("unreadable dimensions raise", False)
 
 print("-- nested content (tool results carry images too) --")
 nested = [{"type": "tool_result", "tool_use_id": "t1",
            "content": [{"type": "text", "text": "here"}, anth_block(png_b64(448, 448))]}]
 check("an image nested inside a tool_result is measured, not stringified",
-      ct.count_tokens(nested, provider="anthropic") < 500, f"got {ct.count_tokens(nested, provider='anthropic')}")
+      ct.count_tokens(nested, provider="anthropic", model="claude-haiku-4-5") < 500, f"got {ct.count_tokens(nested, provider='anthropic', model='claude-haiku-4-5')}")
 check("has_media sees it", ct.has_media(nested) is True)
-check("plain text is unaffected", ct.count_tokens("hello world" * 100, provider="anthropic") > 0)
+check("plain text is unaffected", ct.count_tokens("hello world" * 100, provider="anthropic", model="claude-haiku-4-5") > 0)
 check("has_media is False for pure text", ct.has_media([{"type": "text", "text": "hi"}]) is False)
 
 print("-- PDFs are pages, not bytes --")
 pdf = b"%PDF-1.7\n" + b"/Type /Page \n" * 12 + b"trailer"
 pdf_block = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
                                             "data": base64.b64encode(pdf).decode()}}
-tok, det = ct.count_detail([pdf_block], provider="anthropic")
+tok, det = ct.count_detail([pdf_block], provider="anthropic", model="claude-haiku-4-5")
 check("the page count drives the estimate", det["pdf_pages"] == 12, f"got {det['pdf_pages']}")
 # Exact identity: doubling the PAGES doubles the page term, and nothing else moves. (Comparing to an
 # absolute number would fold in the block's key names; a delta cannot.)
 pdf24 = b"%PDF-1.7\n" + b"/Type /Page \n" * 24 + b"trailer"
 tok24, det24 = ct.count_detail([{"type": "document",
                                  "source": {"type": "base64", "media_type": "application/pdf",
-                                            "data": base64.b64encode(pdf24).decode()}}], provider="anthropic")
+                                            "data": base64.b64encode(pdf24).decode()}}], provider="anthropic", model="claude-haiku-4-5")
 check("12 more pages costs exactly 12 × the per-page rate",
       det24["pdf_pages"] == 24 and tok24 - tok == 12 * ct.PDF_TOKENS_PER_PAGE, f"delta {tok24 - tok}")
 
 print("-- EVERY estimator goes through this counter (no path left behind) --")
 from spendguard import gate, submit
 check("gate._content_tokens uses the shared content counter",
-      gate._content_tokens(big, provider="anthropic") == ct.count_tokens(big, provider="anthropic"))
+      gate._content_tokens(big, provider="anthropic", model="claude-haiku-4-5") == ct.count_tokens(big, provider="anthropic", model="claude-haiku-4-5"))
 with patch.object(ct, "count_tokens", wraps=ct.count_tokens) as shared_content_counter:
-    gate._content_tokens(big, provider="anthropic")
+    gate._content_tokens(big, provider="anthropic", model="claude-haiku-4-5")
 check("gate delegates media counting to the shared counter", shared_content_counter.call_count == 1)
 
 print("-- end to end through the real gate estimators --")
@@ -210,8 +201,8 @@ est = gate._estimate_openai_jsonl(line.encode())
 bare = json.dumps({"body": {"model": "gpt-5.5", "max_tokens": 100,
                             "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}})
 est_bare = gate._estimate_openai_jsonl(bare.encode())
-check("OpenAI batch jsonl: the image adds exactly its tile cost (85 + 170), not its payload",
-      est["in_tok"] - est_bare["in_tok"] == ct.openai_image_tokens(512, 512),
+check("OpenAI batch jsonl: the image adds exactly its model rule, not its payload",
+      est["in_tok"] - est_bare["in_tok"] == ct.image_tokens(512, 512, provider="openai", model="gpt-5.5"),
       f"delta {est['in_tok'] - est_bare['in_tok']:,}")
 areq = [{"params": {"model": "claude-haiku-4-5", "max_tokens": 100,
                     "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"},
@@ -220,8 +211,8 @@ aest = gate._estimate_anthropic_requests(areq)
 abare = [{"params": {"model": "claude-haiku-4-5", "max_tokens": 100,
                      "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}}]
 abare_est = gate._estimate_anthropic_requests(abare)
-check("Anthropic batch requests: the panel adds exactly (448·448)/750",
-      aest["in_tok"] - abare_est["in_tok"] == ct.anthropic_image_tokens(448, 448),
+check("Anthropic batch requests: the panel adds exactly the published patch tokens",
+      aest["in_tok"] - abare_est["in_tok"] == ct.image_tokens(448, 448, provider="anthropic", model="claude-haiku-4-5"),
       f"delta {aest['in_tok'] - abare_est['in_tok']:,}")
 
 with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as fh:

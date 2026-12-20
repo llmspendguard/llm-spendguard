@@ -21,6 +21,8 @@ Audit trail: data/spend_audit/gate_log.jsonl (one line per submission, with deci
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from . import admission_accessors as _admission_accessors
 import io
+import contextvars
+import math
 import os, sys, json, functools, datetime, time, threading
 
 from ... import pricing
@@ -209,6 +211,9 @@ def _ct(text):
         return max(1, len(text) // 4)
 
 
+_unknown_image_fallback = contextvars.ContextVar("unknown_image_fallback", default=False)
+
+
 def _content_tokens(content, provider=None, model=None):
     """Input tokens for one message's content. Delegates to content_tokens so IMAGES are counted by their
     pixels — this used to json.dumps() the blocks and count the base64 payload as text, which over-stated real
@@ -216,10 +221,15 @@ def _content_tokens(content, provider=None, model=None):
     content_tokens.py for the provider formulas and tests/test_content_tokens.py for the ground truth."""
     if isinstance(content, str):
         return _ct(content)
+    from ... import content_tokens
     try:
-        from ... import content_tokens
-        return content_tokens.count_tokens(content, provider=provider, model=model, text_tokens=_ct)
+        return content_tokens.count_tokens(content, provider=provider, model=model, text_tokens=_ct,
+                                           allow_unknown_images=_unknown_image_fallback.get())
+    except content_tokens.ImageTokenRuleMissing:
+        raise
     except Exception as e:
+        if _unknown_image_fallback.get():
+            raise
         # THE FALLBACK IS THE BUG THIS FUNCTION EXISTS TO PREVENT. `_ct(str(content))` json-ifies the blocks
         # and counts the base64 payload as text — measured against billing, that over-states a real vision
         # batch about 25x, which is how the cap came to refuse every image job. Falling back to it is still
@@ -325,58 +335,80 @@ def _warn_implausible(model, in_tok, requests, per_item_max=None):
 def _estimate_openai_jsonl(data: bytes, intent=None, declared_out=None):
     from ... import expected_output as _eo
     in_tok = out = n = 0
-    max_req = 0            # largest SINGLE provider request/item — the impossibility bound (the window is per-request,
-    model = None           # NOT per-batch); for embeddings it is the biggest single input, never the line's summed list.
+    model = None
+    implausible = {}
     ceiling_out = 0        # Σ per-request SEND ceilings — the WORST-CASE output, for the separate ceiling guard (NOT the cost estimate)
-    _out_cache = {}        # row_model -> (per_req_out, basis): the measured/declared/ceiling basis is per (model, intent), not per line
+    _out_cache = {}        # (row_model, ceiling) -> (per_req_out, basis)
     out_basis = "unknown"
+    by_model = {}
     for line in data.decode("utf-8", "ignore").splitlines():
         line = line.strip()
         if not line:
             continue
         n += 1
-        body = json.loads(line).get("body", {})
+        row = json.loads(line)
+        body = row.get("body", {})
         model = model or body.get("model")
-        row_model = body.get("model") or model
+        row_model = body.get("model")
+        if not row_model:
+            raise ValueError("batch request missing model")
         line_in = 0        # this chat request's total (all its messages) — the whole request must fit the window
         for m in body.get("messages", []):
-            t = _content_tokens(m.get("content", ""), provider="openai", model=model)
+            t = _content_tokens(m.get("content", ""), provider="openai", model=row_model)
             in_tok += t; line_in += t
-        max_req = max(max_req, line_in)
-        if not body.get("messages") and body.get("input") is not None:
-            # embeddings (and Responses-style) batch bodies carry `input`, not `messages` — these used to
+        request_max = line_in
+        if row.get("url", "").rstrip("/").endswith("/responses"):
+            response_input = _est_oai_resp({**body, "model": row_model})[1]
+            in_tok += response_input
+            request_max = response_input
+        elif not body.get("messages") and body.get("input") is not None:
+            # embeddings batch bodies carry `input`, not `messages` — these used to
             # estimate as $0, so the cap could never see an embeddings batch coming. The SAME counting as the
             # realtime path (reused, so the two can never drift): the list is BILLED by its sum, but the context
             # window bounds each ITEM, so the impossibility bound is the largest single input in this line.
             inp = body["input"]
-            in_tok += _est_oai_embeddings({"model": model, "input": inp})[1]
+            embedding_in = _est_oai_embeddings({"model": row_model, "input": inp})[1]
+            in_tok += embedding_in
+            line_in += embedding_in
             pim = _embed_per_item_max({"input": inp})
             if pim is not None:
-                max_req = max(max_req, pim)
-        rc = int(body.get("max_tokens") or body.get("max_completion_tokens") or 0)   # this request's SEND ceiling
+                request_max = pim
+        rc = int(body.get("max_tokens") or body.get("max_completion_tokens") or body.get("max_output_tokens") or 0)   # this request's SEND ceiling
         ceiling_out += rc
         # THE ESTIMATE BASIS (measured(intent)→measured(model)→declared→ceiling), per model, honestly labelled — NOT the
         # send ceiling (which over-stated ~100x as 'caller-cap'). Cached per row_model (constant per (model, intent)).
-        if row_model not in _out_cache:
-            _out_cache[row_model] = _eo.batch_output_estimate(row_model, intent=intent, declared_out=declared_out, ceiling=rc)
-        _o, out_basis = _out_cache[row_model]
+        output_key = (row_model, rc)
+        if output_key not in _out_cache:
+            _out_cache[output_key] = _eo.batch_output_estimate(row_model, intent=intent, declared_out=declared_out, ceiling=rc)
+        _o, out_basis = _out_cache[output_key]
         out += _o
-    cost = pricing.batch_cost(model, in_tok, out, provider="openai") if model else 0.0   # this estimator is OpenAI-specific — pin the vendor
+        if row.get("url", "").rstrip("/").endswith("/responses"):
+            line_in += response_input
+        if row_model:
+            slot = by_model.setdefault(row_model, [0, 0, 0, 0])
+            slot[0] += line_in; slot[1] += _o; slot[2] += rc
+            slot[3] = max(slot[3], request_max)
+    cost = sum(pricing.batch_cost(m, counts[0], counts[1], provider="openai") for m, counts in by_model.items())
     # WORST CASE — every request to its SEND ceiling. For the SEPARATE ceiling guard (_worst_case_check), never the estimate.
-    worst_case_cost = pricing.batch_cost(model, in_tok, ceiling_out, provider="openai") if model else 0.0
+    worst_case_cost = sum(pricing.batch_cost(m, counts[0], counts[2], provider="openai") for m, counts in by_model.items())
+    for row_model, counts in by_model.items():
+        implausible = _warn_implausible(row_model, counts[0], 1, per_item_max=(counts[3] or None)) or implausible
     return dict(provider="openai", model=model, requests=n, in_tok=in_tok, out_tok=out, cost=cost,
                 out_basis=out_basis, ceiling_out=ceiling_out, worst_case_cost=worst_case_cost,
-                implausible=_warn_implausible(model, in_tok, n, per_item_max=(max_req or None)))
+                implausible=implausible, mixed_models=len(by_model) > 1)
 
 
 def _estimate_anthropic_requests(requests, intent=None, declared_out=None):
     from ... import expected_output as _eo
     in_tok = n = 0
-    max_req = 0            # largest SINGLE request (system+messages) — the window bounds each request, not the batch
-    skipped = 0            # sum; max_req ≥ the old batch AVERAGE, so this only ever catches MORE, never fewer (a single
-    model = None           # oversized request the average would have hidden), and never false-fires where the avg didn't.
+    skipped = 0
+    model = None
+    implausible = {}
     ceiling_out = 0        # Σ per-request SEND ceilings — the WORST-CASE output, for the separate ceiling guard (NOT the cost estimate)
-    per_req_ceiling = 0
+    out = 0
+    out_basis = "unknown"
+    by_model = {}
+    output_cache = {}
     for r in requests:
         n += 1
         params = r.get("params") if isinstance(r, dict) else getattr(r, "params", None)
@@ -387,34 +419,42 @@ def _estimate_anthropic_requests(requests, intent=None, declared_out=None):
             continue
         g = (params.get if isinstance(params, dict) else (lambda k, d=None, _p=params: getattr(_p, k, d)))
         model = model or g("model")
+        row_model = g("model")
+        if not row_model:
+            raise ValueError("batch request missing model")
         req_in = 0         # this request's total input (system + all messages) — must fit the window on its own
         sysp = g("system")
         if sysp:
-            t = _content_tokens(sysp, provider="anthropic", model=model); in_tok += t; req_in += t
+            t = _content_tokens(sysp, provider="anthropic", model=row_model); in_tok += t; req_in += t
         for m in (g("messages") or []):
             c = m.get("content") if isinstance(m, dict) else getattr(m, "content", "")
-            t = _content_tokens(c, provider="anthropic", model=model); in_tok += t; req_in += t
-        max_req = max(max_req, req_in)
+            t = _content_tokens(c, provider="anthropic", model=row_model); in_tok += t; req_in += t
         rc = int(g("max_tokens") or 0)         # this request's SEND ceiling (what we send, billed on ACTUAL tokens)
         ceiling_out += rc
-        per_req_ceiling = per_req_ceiling or rc
-    counted = n - skipped
+        if row_model:
+            key = (row_model, rc)
+            if key not in output_cache:
+                output_cache[key] = _eo.batch_output_estimate(row_model, intent=intent, declared_out=declared_out, ceiling=rc)
+            row_out, out_basis = output_cache[key]
+            out += int(row_out)
+            slot = by_model.setdefault(row_model, [0, 0, 0, 0])
+            slot[0] += req_in; slot[1] += row_out; slot[2] += rc
+            slot[3] = max(slot[3], req_in)
     # THE ESTIMATE BASIS (what the job will PLAUSIBLY emit) — measured(intent) → measured(model) → declared → ceiling,
     # per request × count. This is DISTINCT from the ceiling we SEND: using the ceiling as the estimate over-stated by
     # ~100x and made a $ cap unusable for authorization. out_basis names the basis honestly (no more 'caller-cap' lie).
-    per_req_out, out_basis = (_eo.batch_output_estimate(model, intent=intent, declared_out=declared_out,
-                                                        ceiling=per_req_ceiling) if model else (0, "unknown"))
-    out = int(per_req_out) * counted
     if skipped:
         _gate_warn_once(f"[spendguard] anthropic batch estimate: {skipped} of {n} request(s) had no params and were "
                    f"counted as zero tokens — the estimate may understate this batch.")
-    cost = pricing.batch_cost(model, in_tok, out, provider="anthropic") if model else 0.0   # this estimator is Anthropic-specific — pin the vendor
+    cost = sum(pricing.batch_cost(m, counts[0], counts[1], provider="anthropic") for m, counts in by_model.items())
     # WORST CASE — every request runs to its SEND ceiling. Priced for the SEPARATE ceiling guard (_worst_case_check), a
     # backstop that still catches a genuinely runaway request set; NEVER the authorization estimate.
-    worst_case_cost = pricing.batch_cost(model, in_tok, ceiling_out, provider="anthropic") if model else 0.0
+    worst_case_cost = sum(pricing.batch_cost(m, counts[0], counts[2], provider="anthropic") for m, counts in by_model.items())
+    for row_model, counts in by_model.items():
+        implausible = _warn_implausible(row_model, counts[0], 1, per_item_max=(counts[3] or None)) or implausible
     return dict(provider="anthropic", model=model, requests=n, in_tok=in_tok, out_tok=out, cost=cost,
                 out_basis=out_basis, skipped_no_params=skipped, ceiling_out=ceiling_out, worst_case_cost=worst_case_cost,
-                implausible=_warn_implausible(model, in_tok, n, per_item_max=(max_req or None)))
+                implausible=implausible, mixed_models=len(by_model) > 1)
 
 
 def estimate_message_batch(requests, intent=None, declared_out=None):
@@ -472,7 +512,7 @@ def _calibrate_est(est):
         from ... import calibrate
         from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
         n = int(est.get("requests") or 0)
-        if n <= 0 or not est.get("model") or not est.get("out_tok"):
+        if n <= 0 or est.get("mixed_models") or not est.get("model") or not est.get("out_tok"):
             return None
         try:
             label = (_call_corpus_accessors.resolve_calls_current().get("intent") or "").strip()
@@ -839,7 +879,25 @@ def record_accepted_batch_estimate(est, *, on_calls_failure=None):
         out_tok=est.get("out_tok", 0), executor="api", on_calls_failure=on_calls_failure)
 
 
+def _warn_unknown_image_fallback(estimate, *args, **kwargs):
+    token = _unknown_image_fallback.set(True)
+    try:
+        try:
+            result = estimate(*args, **kwargs)
+        except deliberate_stop_types():
+            raise
+        except Exception as error:
+            print(f"[spend_gate] WARN UNRULED fallback estimate unavailable: {error}", file=sys.stderr)
+            return None
+        input_tokens = result.get("in_tok") if isinstance(result, dict) else result[1]
+        print(f"[spend_gate] WARN UNRULED unknown-dimensions fallback estimate: {input_tokens} input tokens", file=sys.stderr)
+        return result
+    finally:
+        _unknown_image_fallback.reset(token)
+
+
 def _gate_openai_files(kw, args=()):
+    from ... import content_tokens
     if kw.get("purpose") != "batch":
         return
     # intent + a caller's declared output ride the recording CONTEXT (the submitter stamps them) → the at-create estimate
@@ -853,6 +911,14 @@ def _gate_openai_files(kw, args=()):
     try:
         data = _read_filelike(kw.get("file"))
         est = _estimate_openai_jsonl(data, intent=_intent, declared_out=_declared)
+    except content_tokens.ImageTokenRuleMissing as error:
+        _handle_unruled_image(error, batch=True)
+        if getattr(error, "unknown_dimensions", False):
+            est = _warn_unknown_image_fallback(_estimate_openai_jsonl, data, intent=_intent, declared_out=_declared)
+            if est is None:
+                return
+        else:
+            return
     except deliberate_stop_types():        # a spend refusal / deadline / refusal-to-ground must HALT, never fail-open
         raise
     except Exception as e:
@@ -864,6 +930,7 @@ def _gate_openai_files(kw, args=()):
 
 
 def _gate_anthropic(kw, args=()):
+    from ... import content_tokens
     reqs = kw.get("requests")
     if reqs is None and args:
         reqs = args[0]
@@ -879,7 +946,16 @@ def _gate_anthropic(kw, args=()):
     except Exception:
         _intent, _declared = None, None
     try:
-        est = _estimate_anthropic_requests(list(reqs), intent=_intent, declared_out=_declared)
+        requests = list(reqs)
+        est = _estimate_anthropic_requests(requests, intent=_intent, declared_out=_declared)
+    except content_tokens.ImageTokenRuleMissing as error:
+        _handle_unruled_image(error, batch=True)
+        if getattr(error, "unknown_dimensions", False):
+            est = _warn_unknown_image_fallback(_estimate_anthropic_requests, requests, intent=_intent, declared_out=_declared)
+            if est is None:
+                return
+        else:
+            return
     except deliberate_stop_types():       # a spend refusal / deadline / refusal-to-ground must HALT, never be swallowed
         raise                              # into a fail-open 'allow' (DELIBERATE REFUSAL never fail-open)
     except Exception as e:
@@ -1245,7 +1321,7 @@ def _est_oai_resp(kw):
         n += _content_tokens(inp, provider="openai", model=_m)
     elif isinstance(inp, list):
         for m in inp:
-            n += _content_tokens(m.get("content", m.get("text", "")) if isinstance(m, dict) else str(m),
+            n += _content_tokens(m.get("content", m if m.get("type") == "input_image" else m.get("text", m)) if isinstance(m, dict) else str(m),
                                  provider="openai", model=_m)
     return _m, n, _expected_out(_m, kw=kw)[0]
 
@@ -1718,10 +1794,24 @@ def _autotune(kw, model):
               file=sys.stderr)
 
 
+def _handle_unruled_image(error, *, batch=False):
+    from ... import config
+    intent = _call_corpus_accessors.resolve_calls_current().get("intent") or ""
+    limit = _cap() if batch else _rt_budget()
+    ledger_caps = (config.class_cap("llm", "daily"), config.class_cap("llm", "monthly"),
+                   config.daily_cap(), config.monthly_cap())
+    capped = (math.isfinite(limit) or any(cap is not None and math.isfinite(cap) for cap in ledger_caps)
+              or _calls_cap_applies(intent) or config.scoped_intent_authorizations(intent))
+    if capped:
+        raise SpendGateRefused(f"Cap cannot be enforced: image token estimate is UNRULED: {error}") from error
+    print(f"[spend_gate] WARN image token estimate is UNRULED; cost cannot be estimated: {error}", file=sys.stderr)
+
+
 def _rt_precheck_guard(est_fn, kw):
     """PRE-call: autotune + estimate + realtime precheck + usage injection, FAIL-OPEN. Only a DELIBERATE
     refusal (SpendGateRefused and its subclasses — e.g. bulkgate.GateBlocked) propagates to block the call;
     ANY other error — a bug in est_fn, a gate hiccup — is swallowed so a legitimate call is never broken."""
+    from ... import content_tokens
     try:
         try:
             _autotune(kw, (est_fn(kw) or (None,))[0])
@@ -1735,6 +1825,16 @@ def _rt_precheck_guard(est_fn, kw):
         _inject_usage(kw, est_fn)
     except SpendGateRefused:                                  # the CONCEPT (incl. GateBlocked), not an enumerated list
         raise                                                 # deliberate refusal — propagate
+    except content_tokens.ImageTokenRuleMissing as error:
+        _handle_unruled_image(error)
+        try:
+            _rt_precheck(None, kw.get("model"), 0, 0)
+        except SpendGateRefused:
+            raise
+        except Exception as e:
+            print(f"[spend_gate] WARN realtime precheck error ({e}); allowing (fail-open)", file=sys.stderr)
+        if getattr(error, "unknown_dimensions", False):
+            _warn_unknown_image_fallback(est_fn, kw)
     except Exception as e:
         print(f"[spend_gate] WARN realtime precheck error ({e}); allowing (fail-open)", file=sys.stderr)
 
@@ -1974,6 +2074,8 @@ def _wrap_async_stream(orig, final_attr, est_fn, act_fn):
         from .billed_ceiling_door import scoped_sdk_stream_reservation, wrap_billed_stream_manager
         reservation = None
         if final_attr != _STREAM_PASSTHROUGH:
+            if not _disabled():
+                _rt_precheck_guard(est_fn, kw)
             reservation = scoped_sdk_stream_reservation(self, a, kw)
         mgr = orig(self, *a, **kw)                    # NOT awaited: .stream() returns the manager directly
         if final_attr == _STREAM_PASSTHROUGH:
@@ -1999,6 +2101,8 @@ def _wrap_stream(orig, final_attr, est_fn, act_fn):
         from .billed_ceiling_door import scoped_sdk_stream_reservation, wrap_billed_stream_manager
         reservation = None
         if final_attr != _STREAM_PASSTHROUGH:
+            if not _disabled():
+                _rt_precheck_guard(est_fn, kw)
             reservation = scoped_sdk_stream_reservation(self, a, kw)
         mgr = orig(self, *a, **kw)
         if final_attr == _STREAM_PASSTHROUGH:
