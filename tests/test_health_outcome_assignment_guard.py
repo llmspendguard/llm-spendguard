@@ -76,10 +76,8 @@ def _health_independent_exit_or_label(tree):
     def integer_choice(expression):
         if isinstance(expression, ast.Constant):
             return type(expression.value) is int
-        if isinstance(expression, ast.UnaryOp) and isinstance(expression.op, (ast.UAdd, ast.USub)):
-            return integer_choice(expression.operand)
-        if isinstance(expression, ast.IfExp):
-            return integer_choice(expression.body) or integer_choice(expression.orelse)
+        if isinstance(expression, (ast.UnaryOp, ast.BoolOp, ast.IfExp, ast.BinOp)):
+            return any(integer_choice(child) for child in ast.iter_child_nodes(expression))
         return False
 
     def contains_health_label(part):
@@ -173,6 +171,9 @@ class HealthOutcomeAssignmentGuardTests(unittest.TestCase):
             "def command():\n    return 2\n",
             "def command():\n    return -1\n",
             "def command():\n    return 2 if failed else 1\n",
+            "def command():\n    return failed and 2 or 0\n",
+            "def command():\n    return failed + 2\n",
+            "def command():\n    sys.exit(failed and 2 or 0)\n",
             "def command():\n    sys.exit(1)\n",
             "def command():\n    sys.exit('failed')\n",
             "def command():\n    raise SystemExit(2)\n",
@@ -221,7 +222,7 @@ class HealthOutcomeAssignmentGuardTests(unittest.TestCase):
 
     def test_scratch_health_handler_violations_are_rejected(self):
         source = textwrap.dedent(inspect.getsource(cli.cli_health_command))
-        violations = ("return 2", "send(exit_code=1)", "send(exit_status=-1)", "sys.exit(1)",
+        violations = ("return 2", "return failed and 2 or 0", "send(exit_code=1)", "send(exit_status=-1)", "sys.exit(1)",
                       "def send(exit_code): pass\n    send(1)",
                       "print('FAILED' if failed else 'OK')")
         with tempfile.TemporaryDirectory() as directory:

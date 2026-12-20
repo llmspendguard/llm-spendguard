@@ -46,7 +46,7 @@ record_script_check(fails, "realtime_by_day: malformed/blank lines are skipped, 
 since = gate.realtime_by_day(since="2026-06-02")[0]
 record_script_check(fails, "realtime_by_day: `since` filters earlier days out", "2026-06-01" not in since and abs(since.get("2026-06-02", 0) - 2.0) < 1e-9)
 
-# ── _cli off/on toggles the persistent flag; status/doctor return 0 ──
+# ── _cli off/on toggles the persistent flag; status returns 0 ──
 record_script_check(fails, "_cli('off') writes the kill-switch flag → gate disabled", gate._cli("off") == 0 and gate._disabled() is True and os.path.exists(gate.FLAG))
 record_script_check(fails, "_cli('on') clears the flag → gate enabled", gate._cli("on") == 0 and gate._disabled() is False and not os.path.exists(gate.FLAG))
 record_script_check(fails, "_cli('status') returns 0 (prints the enforcement report)", gate._cli("status") == 0)
@@ -58,14 +58,21 @@ import time
 import contextlib
 from spendguard import ledger_sync, setup
 from spendguard import metadata_audit as _ma
+from spendguard import reliability
+from spendguard.manage.admission import gate as admission_gate
 from unittest.mock import patch
 
 buf = io.StringIO()
 t0 = time.monotonic()
-with patch.object(setup, "_startup_gate_active", return_value=True), contextlib.redirect_stdout(buf):
+unchecked_judge = {"kind": "unreviewed", "source": "eval judge", "reason": "no recorded state"}
+with (patch.object(setup, "_startup_gate_active", return_value=True),
+      patch.object(admission_gate, "_report_doctor_eval_judge_policy", return_value=unchecked_judge),
+      contextlib.redirect_stdout(buf)):
     rc = gate._cli("doctor")
 took = time.monotonic() - t0
-record_script_check(fails, "_cli('doctor') returns 0", rc == 0)
+record_script_check(fails, "_cli('doctor') reports unchecked eval judge as UNREVIEWED",
+                    rc == reliability.derive_health_outcome([unchecked_judge])["exit_code"]
+                    and "readiness : UNREVIEWED" in buf.getvalue())
 record_script_check(fails, "doctor completes within the scheduling-tolerant hang guard", took < DOCTOR_PROMPTNESS_SECONDS * runner_budget_scale)
 record_script_check(fails, "no cache → leak status reads UNKNOWN (never a silent skip)", "UNKNOWN" in buf.getvalue())
 

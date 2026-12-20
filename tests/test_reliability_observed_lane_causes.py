@@ -1,6 +1,7 @@
 """Observed lane failures and legacy rows retain honest health outcomes."""
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-observed-lane-")
+from _pytest_fixture_bridge import run_pytest_style
 import threading
 import time
 from unittest.mock import patch

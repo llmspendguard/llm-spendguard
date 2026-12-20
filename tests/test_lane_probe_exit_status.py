@@ -23,6 +23,17 @@ def test_lane_probe_cli_exit_status():
         assert lanes.main(["--probe", "--bulk"]) == 2
 
 
+def test_lane_bulk_estimate_and_probe_failure_share_outcome():
+    from spendguard import lane_balance
+    failure = {"lane": "fixture", "ok": False, "error": "probe failed",
+               "causes": [{"kind": "failure", "source": "probe", "reason": "probe failed"}]}
+    with patch.object(lanes, "probe", return_value=[failure]), \
+         patch.object(lanes, "lane_summary_lines", return_value=[]), \
+         patch.object(lanes, "_read_lane_bulk_input", return_value="task"), \
+         patch.object(lane_balance, "estimate_fan", return_value={"viable": False, "reason": "unavailable"}):
+        assert lanes.main(["--probe", "--bulk", "intent", "--file", "input", "--estimate"]) == 2
+
+
 def test_lane_probe_help_describes_exit_status():
     import subprocess
     import sys
@@ -123,6 +134,7 @@ def test_lane_unsuccessful_operations_return_nonzero():
 
 if __name__ == "__main__":
     test_lane_probe_cli_exit_status()
+    test_lane_bulk_estimate_and_probe_failure_share_outcome()
     test_lane_probe_help_describes_exit_status()
     test_lane_bulk_refusal_takes_precedence_over_probe()
     test_lane_probe_exception_preserves_other_lane_results()

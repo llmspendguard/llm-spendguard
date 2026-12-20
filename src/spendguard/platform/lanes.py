@@ -994,6 +994,7 @@ def main(argv=None):
     _operator_view = not any(registered_cli_option_token(flag) in argv for flag in
                              ('lanes/--drain', 'lanes/--gate', 'lanes/--jsonl', 'lanes/--json'))
     probe_exit = 0
+    probe_causes = []
     command_exit = 0
     if registered_cli_option_token('lanes/--probe') in argv:
         print("probe (one tiny plan-billed prompt per enabled lane, $0):")
@@ -1173,8 +1174,12 @@ def main(argv=None):
     if registered_cli_option_token('lanes/--bulk') in argv:
         bulk_exit = _run_lane_bulk_cli(argv)
         if bulk_exit is not None:
-            # A bulk error/refusal identifies the operation that could not run;
-            # retain its specific exit code ahead of any probe status.
+            if bulk_exit == 1 and registered_cli_option_token('lanes/--estimate') in argv:
+                from .. import reliability
+                probe_causes.append({"kind": "unreviewed", "source": "bulk estimate",
+                                     "reason": "bulk estimate was not runnable"})
+                return reliability.derive_health_outcome(probe_causes)["exit_code"]
+            # Preserve specific bulk refusal codes outside the health outcome contract.
             return bulk_exit or command_exit or probe_exit
     if registered_cli_option_token('lanes/--enqueue') in argv:                               # DURABLY append tasks (never blocks) — drain them later
         from .. import lane_queue

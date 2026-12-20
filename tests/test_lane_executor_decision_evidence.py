@@ -9,6 +9,9 @@ from unittest.mock import patch
 from spendguard.generate.execution import subscription_exec
 from test_lane_failure_decision_grid import observe_lane_failure_cell
 
+RECOVERY_EVIDENCE_COUNT = 25
+RECOVERY_EVIDENCE_DEADLINE_SECONDS = 30
+
 
 def test_subscription_executor_retains_error_through_decision():
     error = "\n" + "executor detail " * 30 + "end of executor evidence\n"
@@ -35,15 +38,14 @@ def test_queue_intermediate_errors_reach_decision_in_order():
     assert f"final poll: {errors[-1]}" in reason, result
 
 
-def test_queue_error_limit_reports_omissions_and_final_error():
-    from spendguard.generate.execution import adapters
-
-    errors = ["initial A", "poll B", "poll C", "final D"]
-    with patch.object(adapters, "_LANE_RECOVERY_ERROR_LIMIT", 2, create=True):
-        result = observe_lane_failure_cell(refuse_billed=True, changing_errors=[errors[0], *errors])
+def test_queue_retains_all_distinct_errors():
+    errors = [f"poll evidence {index:02}" for index in range(RECOVERY_EVIDENCE_COUNT)]
+    result = observe_lane_failure_cell(refuse_billed=True, changing_errors=[errors[0], *errors],
+                                       queue_deadline=RECOVERY_EVIDENCE_DEADLINE_SECONDS)
     reason = result["recorded_reason"]
-    assert all(error in reason for error in (errors[0], errors[1], errors[-1])), result
-    assert "more omitted poll error observations" in reason, result
+    assert all(error in reason for error in errors), result
+    assert [reason.index(error + ";") for error in errors[:-1]] == sorted(
+        reason.index(error + ";") for error in errors[:-1]), result
 
 
 def test_repeated_final_queue_error_is_not_duplicated():
@@ -64,16 +66,17 @@ def test_failed_alternate_errors_survive_recovery_polls():
     assert [reason.index(error) for error in expected] == sorted(reason.index(error) for error in expected), result
 
 
-def test_failed_alternate_errors_respect_recovery_limit():
-    from spendguard.generate.execution import adapters
+def test_alternate_typed_causes_reach_final_refusal():
+    from test_lane_failure_decision_grid import LANE_GRID_LANE, LANE_GRID_ALTERNATE_LANE
 
-    errors = ["primary initial", "primary retry", "alternate attempt", "alternate retry", "primary poll"]
-    with patch.object(adapters, "_LANE_RECOVERY_ERROR_LIMIT", 2):
-        result = observe_lane_failure_cell(caller_intent=True, ready_alternate=True,
-                                           no_metered_fallback=True, changing_errors=errors)
-    reason = result["recorded_reason"]
-    assert errors[3] in reason, result
-    assert "more omitted poll error observations" in reason, result
+    primary = {"kind": "unreviewed", "source": "primary", "reason": "primary auth unavailable"}
+    alternate = {"kind": "failure", "source": "alternate", "reason": "alternate auth failed"}
+    result = observe_lane_failure_cell(caller_intent=True, ready_alternate=True,
+                                       no_metered_fallback=True, substitute_failure=True,
+                                       auth_causes_by_lane={LANE_GRID_LANE: [primary],
+                                                            LANE_GRID_ALTERNATE_LANE: [alternate]})
+    assert primary in result["causes"] and alternate in result["causes"], result
+    assert result["causes"].index(primary) < result["causes"].index(alternate), result
 
 
 if __name__ == "__main__":
@@ -82,10 +85,10 @@ if __name__ == "__main__":
     for case in (test_subscription_executor_retains_error_through_decision,
                  test_queue_final_error_and_initial_error_reach_decision,
                  test_queue_intermediate_errors_reach_decision_in_order,
-                 test_queue_error_limit_reports_omissions_and_final_error,
+                 test_queue_retains_all_distinct_errors,
                  test_repeated_final_queue_error_is_not_duplicated,
                  test_failed_alternate_errors_survive_recovery_polls,
-                 test_failed_alternate_errors_respect_recovery_limit):
+                 test_alternate_typed_causes_reach_final_refusal):
         try:
             case()
         except AssertionError:
