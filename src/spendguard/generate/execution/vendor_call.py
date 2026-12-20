@@ -1397,4 +1397,5 @@ def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allo
     if not allow_metered:
         refusal = LaneUnavailableRefusal(f"{lane_name} cannot serve {model}: {refusal_reason}{size}; fix: {fix}")
         refusal.lane, refusal.model, refusal.reason, refusal.fix = lane_name, model, refusal_reason, fix
+        refusal.lane_error = lane_error
         raise refusal

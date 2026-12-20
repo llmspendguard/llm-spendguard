@@ -648,6 +648,7 @@ def _health_operation_until_deadline(args, deadline, progress):
     actions = None
     health_diagnostic = None
     health_write_error = None
+    health_read_error = None
     try:
         if run and down and args.get("remediate", True):
             actions = reliability.remediate(res, deadline=deadline)  # cached agentic fixes share the sweep deadline
@@ -655,6 +656,11 @@ def _health_operation_until_deadline(args, deadline, progress):
                          "lanes_total": len(res["lanes"]), "metered_up": met_up,
                          "metered_total": len(res["metered"]), "down": down}})
         if run and not res.get("setup_error"):
+            stale_hours = reliability.config._cfg_get(
+                "reliability", "health_stale_hours", reliability.HEALTH_STALE_DEFAULT_HOURS)
+            health_read_error = reliability._read_health_alert_snapshot(stale_hours)[2]
+            if not health_read_error:
+                health_read_error = reliability._attach_deadline_prior_results(res)
             if reliability._persist_health(res, actions) is False:
                 health_write_error = "health write failed; results were not persisted"
     except Exception as e:
@@ -664,12 +670,13 @@ def _health_operation_until_deadline(args, deadline, progress):
         actions = actions or None                         # best-effort: a remediate/persist hiccup never blanks a good sweep
     ledger_health, batch_health = _cached_health_reconciliation_lines()
     return {"warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
-            "partial_reason": "; ".join(filter(None, (res.get("partial_reason"), health_write_error))) or None,
-            "partial": bool(res.get("partial") or health_write_error or any(a.get("timed_out") for a in (actions or []))),
+            "partial_reason": "; ".join(filter(None, (res.get("partial_reason"), health_read_error, health_write_error))) or None,
+            "partial": bool(res.get("partial") or health_read_error or health_write_error or any(a.get("timed_out") for a in (actions or []))),
             "outcome": reliability.sweep_outcome(
                 {**res, "partial": bool(res.get("partial") or any(a.get("timed_out") for a in (actions or [])))},
-                write_failed=bool(health_write_error)),
+                read_error=health_read_error, write_failed=bool(health_write_error)),
             **({"setup_error": res["setup_error"]} if res.get("setup_error") else {}),
+            **({"health_read_error": health_read_error} if health_read_error else {}),
             **({"health_write_error": health_write_error} if health_write_error else {}),
             **({"diagnostic": health_diagnostic} if health_diagnostic is not None else {}),
             "note": ("live reachability + the FIX for each down resource (agentic, cached) — lanes $0, the metered "

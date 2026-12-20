@@ -55,10 +55,11 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     if not agentic:
         neutral_directory = tempfile.mkdtemp(prefix=ZCODE_WORK_DIRECTORY_PREFIX)
         run_directory = neutral_directory
+    from .subscription_cli_results import decode_lane_completed_output
     try:
         try:
-            completed = process_runner(command, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=timeout,
-                                       env=environment, stdin=subprocess.DEVNULL, cwd=run_directory)
+            completed = decode_lane_completed_output(process_runner(command, capture_output=True, timeout=timeout,
+                                       env=environment, stdin=subprocess.DEVNULL, cwd=run_directory))
         except subprocess.TimeoutExpired:
             if durable_id:
                 raise

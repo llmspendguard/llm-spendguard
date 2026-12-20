@@ -22,7 +22,14 @@ FIXTURE_DIRECTORY = "."
 
 class LaneExecutorTimeoutContractTests(unittest.TestCase):
     def test_executor_preserves_invalid_provider_bytes(self):
-        evidence = b"provider-detail\xfftail"
+        self.assert_executor_error_bytes(b"provider-detail\xfftail")
+
+    def test_executor_preserves_carriage_returns_and_invalid_bytes(self):
+        for evidence in (b"A\rB", b"A\r\nB", b"A\r\n\xff"):
+            with self.subTest(evidence=evidence):
+                self.assert_executor_error_bytes(evidence)
+
+    def assert_executor_error_bytes(self, evidence):
         command = [sys.executable, "-c", "import sys; sys.stderr.buffer.write(" + repr(evidence) + "); sys.exit(1)"]
         executors = (antigravity_exec, grok_exec, kimi_exec, subscription_exec, zcode_exec)
         for executor in executors:

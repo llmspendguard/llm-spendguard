@@ -1822,6 +1822,21 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # `_no_sub` (caller's no_substitution=True) pins the vendor: the requested model answers or errors, never a
         # silent swap — for calls where the vendor IS the measurement (a cross-vendor panel / adjudication).
         _failed_free_lanes = [lane_name]
+        _recovery_errors = [s.get("error")] if s.get("error") else []
+        _omitted_recovery_errors = 0
+        _last_poll_error_omitted = False
+        _last_polled_error = None
+
+        def _retain_recovery_error(error):
+            nonlocal _omitted_recovery_errors
+            if error and error not in _recovery_errors:
+                if len(_recovery_errors) < _LANE_RECOVERY_ERROR_LIMIT:
+                    _recovery_errors.append(error)
+                else:
+                    _omitted_recovery_errors += 1
+                    return True
+            return False
+
         _recovery.shed_checked = True
         _recovery.recovery_event("shed", pinned=bool(_no_sub))
         def _shed_free_recovery():
@@ -1864,7 +1879,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                             from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
                             if not isinstance(_free_refusal, MeteredCallRefused):
                                 raise
-                            _rr = {"text": None, "error": str(_free_refusal), "cost": None,
+                            _rr = {"text": None, "error": getattr(_free_refusal, "lane_error", None) or str(_free_refusal), "cost": None,
                                    "executor": _rsub_lane}
                 finally:
                     _sub_guard.on = False
@@ -1872,6 +1887,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     _recovery.recovery_event("served", executor=_rsub_lane)
                     _lane_cool(lane_name, reason="failover")   # primary failed → back off; the substitute carried it
                     return {**_rr, "lane_recovery": _recovery.events, "substituted_from": model, "substitution": _rwhy}
+                _retain_recovery_error(_rr.get("error"))
                 if _rsub_lane and _rsub_lane not in _failed_free_lanes:
                     _failed_free_lanes.append(_rsub_lane)
             return None
@@ -1879,26 +1895,14 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         if _shed_result is not None:
             return _shed_result
 
-        _recovery_errors = [s.get("error")] if s.get("error") else []
-        _omitted_recovery_errors = 0
-        _last_poll_error_omitted = False
-        _last_polled_error = None
-
         def _poll_free_recovery():
-            nonlocal _omitted_recovery_errors, _last_poll_error_omitted, _last_polled_error
+            nonlocal _last_poll_error_omitted, _last_polled_error
             _primary_result = _call_lane()
             if not _primary_result.get("error") and (_primary_result.get("text") or "").strip():
                 return _primary_result
+            _last_polled_error = _primary_result.get("error")
+            _last_poll_error_omitted = _retain_recovery_error(_last_polled_error)
             _poll_result = _shed_free_recovery() or _primary_result
-            _poll_error = _poll_result.get("error")
-            _last_polled_error = _poll_error
-            _last_poll_error_omitted = False
-            if _poll_error and _poll_error not in _recovery_errors:
-                if len(_recovery_errors) < _LANE_RECOVERY_ERROR_LIMIT:
-                    _recovery_errors.append(_poll_error)
-                else:
-                    _omitted_recovery_errors += 1
-                    _last_poll_error_omitted = True
             return _poll_result
         # Reuse the durable synchronous queue. Re-probe the primary directly so its cooldown cannot
         # turn a recoverable transport failure into a paid skip. No running invocation is cancelled.

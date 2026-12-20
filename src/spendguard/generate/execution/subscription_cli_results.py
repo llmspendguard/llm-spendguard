@@ -3,6 +3,15 @@ import json
 import time
 
 
+def decode_lane_completed_output(completed):
+    """Decode captured bytes reversibly without universal newline translation."""
+    for field in ("stdout", "stderr"):
+        value = getattr(completed, field)
+        if isinstance(value, bytes):
+            setattr(completed, field, value.decode("utf-8", errors="surrogateescape"))
+    return completed
+
+
 def antigravity_completed_response(completed, started_at, decode_result, decode_usage, error_result):
     """Decode the completed CLI transport without changing its provider error/usage contract."""
     if completed.returncode != 0:

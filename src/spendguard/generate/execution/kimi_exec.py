@@ -258,7 +258,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         #                                                        meta prompt needs no repo, and a throwaway dir keeps an
         #                                                        agentic step from ever touching the caller's working tree
         try:
-            r = kimi_exec_delegate_process_runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=timeout, env=env,
+            r = kimi_exec_delegate_process_runner(cmd, capture_output=True, timeout=timeout, env=env,
                                cwd=cwd if agentic else tmpdir,
                                stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
@@ -269,6 +269,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             if kimi_exec_durable_dispatch_id:
                 raise
             return {"error": str(e)}
+        from .subscription_cli_results import decode_lane_completed_output
+        r = decode_lane_completed_output(r)
         if r.returncode != 0:
             return {"error": r.stderr or r.stdout or "kimi exited non-zero"}
         text = _kimi_assistant_text(r.stdout)

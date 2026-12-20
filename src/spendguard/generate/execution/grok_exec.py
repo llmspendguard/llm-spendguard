@@ -192,11 +192,12 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     if not agentic:
         command, completion_context = _begin_non_agentic_grok_completion(command)
         run_directory = completion_context["neutral_directory"]
+    from .subscription_cli_results import decode_lane_completed_output
     try:
         try:
-            completed = process_runner(command, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=timeout,
+            completed = decode_lane_completed_output(process_runner(command, capture_output=True, timeout=timeout,
                                        env=environment, stdin=subprocess.DEVNULL,
-                                       cwd=run_directory)
+                                       cwd=run_directory))
         except subprocess.TimeoutExpired:
             if durable_id:
                 raise

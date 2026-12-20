@@ -282,7 +282,13 @@ def sweep(run=False, timeout_s=20, deadline=None):
         for future in done:
             kind, _, _ = futures[future]
             if kind == "lanes":
-                for row in future.result():
+                try:
+                    lane_rows = future.result()
+                except Exception as error:
+                    out["partial"] = True
+                    out["partial_reason"] = f"lane probe failed: {type(error).__name__}: {error}"
+                    continue
+                for row in lane_rows:
                     if not row.get("skipped"):
                         out["lanes"][row["lane"]] = {"reachable": bool(row.get("ok")), "cost": 0.0,
                             "reason": row.get("error"), "latency": row.get("latency_s"),

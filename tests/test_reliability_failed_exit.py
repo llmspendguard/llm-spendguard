@@ -109,3 +109,43 @@ def test_sweep_outcome_is_shared_with_api_and_cli():
 
 if __name__ == "__main__":
     test_sweep_outcome_is_shared_with_api_and_cli()
+
+
+def test_probe_resolution_exception_is_unreviewed_on_all_surfaces():
+    from spendguard.interface import mcp_server
+    from spendguard.platform import platform_accessors
+    plan = {"lanes": [("fixture", None)], "metered": []}
+    estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
+    with patch.object(reliability, "plan", return_value=plan), \
+         patch.object(reliability, "sweep_estimate", return_value=estimate), \
+         patch.object(platform_accessors, "resolve_probe", side_effect=RuntimeError("probe resolution evidence")), \
+         patch.object(reliability, "_read_health_alert_snapshot", return_value=([], [], None)), \
+         patch.object(reliability, "_persist_health"), \
+         patch.object(mcp_server, "_cached_health_reconciliation_lines", return_value=(None, None)):
+        result = reliability.sweep(run=True)
+        assert result["outcome"] == reliability.sweep_outcome(result) == "UNREVIEWED"
+        assert "probe resolution evidence" in result["partial_reason"]
+        for json_mode in (False, True):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                assert reliability.main(["--run"] + (["--json"] if json_mode else [])) == 1
+            assert "UNREVIEWED" in output.getvalue() and "probe resolution evidence" in output.getvalue()
+        response = mcp_server.capability_health_operation({"run": True, "remediate": False})
+        assert response["outcome"] == "UNREVIEWED" and "probe resolution evidence" in response["partial_reason"]
+
+
+def test_mcp_health_read_failure_matches_cli_outcome():
+    from spendguard.interface import mcp_server
+    result = {"lanes": {"fixture": {"reachable": True}}, "metered": {}, "partial": False}
+    with patch.object(reliability, "sweep", return_value=result), \
+         patch.object(reliability, "_read_health_alert_snapshot", return_value=([], [], "health read evidence")), \
+         patch.object(reliability, "_persist_health"), \
+         patch.object(mcp_server, "_cached_health_reconciliation_lines", return_value=(None, None)):
+        response = mcp_server.capability_health_operation({"run": True, "remediate": False})
+    assert response["outcome"] == "UNREVIEWED"
+    assert "health read evidence" in response["health_read_error"]
+
+
+if __name__ == "__main__":
+    test_probe_resolution_exception_is_unreviewed_on_all_surfaces()
+    test_mcp_health_read_failure_matches_cli_outcome()

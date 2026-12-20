@@ -53,6 +53,29 @@ def test_repeated_final_queue_error_is_not_duplicated():
     assert reason.count(initial) == 1 and reason.count(middle) == 1, result
 
 
+def test_failed_alternate_errors_survive_recovery_polls():
+    errors = ["primary initial", "primary retry", "alternate attempt", "alternate retry",
+              "primary poll", "alternate poll attempt", "alternate poll retry"]
+    result = observe_lane_failure_cell(caller_intent=True, ready_alternate=True,
+                                       no_metered_fallback=True, changing_errors=errors)
+    reason = result["recorded_reason"]
+    expected = [errors[1], errors[3], errors[4], errors[6]]
+    assert all(error in reason for error in expected), result
+    assert [reason.index(error) for error in expected] == sorted(reason.index(error) for error in expected), result
+
+
+def test_failed_alternate_errors_respect_recovery_limit():
+    from spendguard.generate.execution import adapters
+
+    errors = ["primary initial", "primary retry", "alternate attempt", "alternate retry", "primary poll"]
+    with patch.object(adapters, "_LANE_RECOVERY_ERROR_LIMIT", 2):
+        result = observe_lane_failure_cell(caller_intent=True, ready_alternate=True,
+                                           no_metered_fallback=True, changing_errors=errors)
+    reason = result["recorded_reason"]
+    assert errors[3] in reason, result
+    assert "more omitted poll error observations" in reason, result
+
+
 if __name__ == "__main__":
     import traceback
     failures = []
@@ -60,7 +83,9 @@ if __name__ == "__main__":
                  test_queue_final_error_and_initial_error_reach_decision,
                  test_queue_intermediate_errors_reach_decision_in_order,
                  test_queue_error_limit_reports_omissions_and_final_error,
-                 test_repeated_final_queue_error_is_not_duplicated):
+                 test_repeated_final_queue_error_is_not_duplicated,
+                 test_failed_alternate_errors_survive_recovery_polls,
+                 test_failed_alternate_errors_respect_recovery_limit):
         try:
             case()
         except AssertionError:
