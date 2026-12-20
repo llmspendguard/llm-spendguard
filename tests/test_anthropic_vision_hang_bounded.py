@@ -1,6 +1,6 @@
 """Vision requests use a timed worker join and request client closure.
 
-A read still blocked after close has no task-derived SDK read timeout; this test does not bound its lifetime.
+The SDK read timeout has a floor; this test does not bound a read blocked after close.
 
 The named vision entry shares the same client setup and still succeeds for a normal response.
 
@@ -35,6 +35,9 @@ LOADED = adapters._load_image(PNG)
 MODEL = "anthropic:claude-opus-4-8"
 BLOCK_S = 30.0                                                      # the transport "hangs" this long — far past the deadline
 TIMEOUT_S = 1.0                                                     # the wall-clock deadline the daemon-join must enforce
+
+
+HANG_VISION_READ_FLOOR_S = 60
 
 
 def main():
@@ -111,8 +114,8 @@ def main():
     ck("the outcome is a _CallDeadline (a wall-clock deadline, not a generic transport error)",
        rv.get("error_type") == "_CallDeadline")
     ck("the deadline reason is surfaced whole", "deadline_exceeded" in (rv.get("error") or ""))
-    ck("the vision client was built WITHOUT the httpx `timeout` (the omitted-vision path a34ef34 introduced)",
-       bool(init_kwargs) and "timeout" not in init_kwargs[-1])
+    ck("the vision client uses the floored SDK read timeout",
+       bool(init_kwargs) and init_kwargs[-1]["timeout"].read == max(TIMEOUT_S, HANG_VISION_READ_FLOOR_S))
     ck("c.close() WAS invoked at the deadline",
        getattr(_BlockingAnthropic, "last", None) is not None and _BlockingAnthropic.last.closed_flag["closed"])
 
@@ -139,13 +142,13 @@ def main():
         def close(self):
             pass
 
-    print("\n-- PART 3: adapters.vision(images=…, timeout_s=…) inherits the omit-timeout fix --")
+    print("\n-- PART 3: adapters.vision(images=…, timeout_s=…) inherits the floored timeout --")
     init_kwargs.clear()
     anthropic.Anthropic = _OkAnthropic
     rvn = adapters.vision(MODEL, "Describe the image.", [PNG], timeout_s=TIMEOUT_S)
     ck("the named vision entry succeeds (returns a caption)", not rvn.get("error") and bool(rvn.get("text")))
-    ck("its client OMITS `timeout` too (adapters.vision → call → _call_once, same path)",
-       bool(init_kwargs) and "timeout" not in init_kwargs[-1])
+    ck("its client has the floored SDK read timeout",
+       bool(init_kwargs) and init_kwargs[-1]["timeout"].read == max(TIMEOUT_S, HANG_VISION_READ_FLOOR_S))
 
     print(f"\n{'[FAIL]' if fails else 'OK'} test_anthropic_vision_hang_bounded: {len(fails)} failure(s)")
     return 1 if fails else 0

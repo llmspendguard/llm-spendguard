@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; prevent post-admission resend and stale fan deadlines",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/subscription_cli_results.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 63.634298417055774
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 61.683756737411684
+      }
+    },
+    "src/spendguard/manage/routing/lane_fan_coordination.py": {
+      "old": {
+        "max_cc": 32,
+        "mi": 30.32280848084901
+      },
+      "new": {
+        "max_cc": 32,
+        "mi": 28.9521343500791
+      }
+    }
+  }
+}

@@ -104,6 +104,10 @@ Subscription + Remote-compute components; estimated subscription value follows s
 
 ## `timeout_s` and the vision transport
 
+Owner decision 2026-12-20: Anthropic vision calls use the task-derived SDK read timeout with a 60-second floor. The timeout is built with the HTTP transport used by the installed SDK; passing a timeout object from a different HTTP package can fail type checking. The worker join still enforces the task wall-clock deadline and requests client closure. A blocked worker read may outlive that closure. The offline timeout and hang tests cover the SDK type, floor, and deadline behavior.
+<details>
+<summary>Historical behavior, superseded by the 2026-12-20 decision</summary>
+
 An explicit `timeout_s` is **safe to pass on a vision call** — it bounds the request by wall-clock (a daemon-thread
 join + `c.close()` that actually cancels billing) WITHOUT handing the Anthropic SDK an httpx client timeout.
 
@@ -132,6 +136,8 @@ guarded in `tests/test_anthropic_vision_hang_bounded.py` (Part 3). The Anthropic
 (`experiment._promote_batch` / `submit.guarded_submit`) constructs timeout-FREE clients — it never handed the SDK a
 per-call httpx timeout, so it was never subject to this trap (the only timeout-bearing Anthropic client construction in
 the code is the `not images`-guarded one in `_call_once`).
+
+</details>
 
 **Live proof.** `scripts/reliability/anthropic_vision_timeout_live_proof.py` makes ONE real
 `adapters.call('anthropic:claude-opus-4-8', …, images=[<generated 16×16 PNG>], timeout_s=120)` and asserts a real

@@ -172,6 +172,63 @@ def test_refused_admission_cannot_later_commit():
     assert clock.expired(0) == 'dispatch_saturated'
 
 
+def test_blocked_durable_admission_cannot_delay_expiry_or_dispatch():
+    from spendguard.manage.routing.lane_fan_coordination import FanAdmissionClock
+
+    now = [0.0]
+    entered = threading.Event()
+    resume = threading.Event()
+    expiry_done = threading.Event()
+    provider_calls = []
+    expiry = []
+
+    def durable_admission(index):
+        entered.set()
+        resume.wait(TASK_DEADLINE)
+        return True
+
+    clock = FanAdmissionClock([0], admission_bound=TASK_DEADLINE, execution_bound=TASK_DEADLINE,
+                              monotonic=lambda: now[0], admission_callback=durable_admission)
+
+    def dispatch_after_admission():
+        if clock.record_fan_admission(0):
+            provider_calls.append('called')
+
+    def check_expiry():
+        expiry.append(clock.expired(0))
+        expiry_done.set()
+
+    worker = threading.Thread(target=dispatch_after_admission)
+    worker.start()
+    checker = None
+    try:
+        assert entered.wait(TASK_DEADLINE)
+        assert not clock.record_fan_admission(0)
+        now[0] = TASK_DEADLINE
+        checker = threading.Thread(target=check_expiry)
+        checker.start()
+        assert expiry_done.wait(TASK_DEADLINE / 2), 'durable callback blocked clock expiry'
+    finally:
+        resume.set()
+        worker.join(TASK_DEADLINE)
+        if checker is not None:
+            checker.join(TASK_DEADLINE)
+    assert not worker.is_alive()
+    assert checker is not None and not checker.is_alive()
+    assert expiry == ['dispatch_saturated']
+    assert provider_calls == []
+
+    now[0] = 0.0
+    def admission_crosses_deadline(index):
+        now[0] = TASK_DEADLINE
+        return True
+
+    fresh_clock = FanAdmissionClock([0], admission_bound=TASK_DEADLINE, execution_bound=TASK_DEADLINE,
+                                   monotonic=lambda: now[0], admission_callback=admission_crosses_deadline)
+    assert not fresh_clock.record_fan_admission(0)
+    assert fresh_clock.admitted_at(0) is None
+
+
 def test_admitted_task_cannot_be_refused_at_admission_deadline():
     from spendguard.manage.routing.lane_fan_coordination import FanAdmissionClock
 
@@ -349,6 +406,7 @@ if __name__ == "__main__":
     test_stalled_prompt_cannot_dispatch_after_admission_deadline()
     test_paused_local_worker_never_calls_after_coordinator_refusal()
     test_refused_admission_cannot_later_commit()
+    test_blocked_durable_admission_cannot_delay_expiry_or_dispatch()
     test_admitted_task_cannot_be_refused_at_admission_deadline()
     test_task_deadlines_are_immutable_and_committed_once()
     print("OK test_lane_fan_admission_clock")

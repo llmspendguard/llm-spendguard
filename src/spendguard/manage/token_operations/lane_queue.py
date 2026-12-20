@@ -971,7 +971,7 @@ def _settle_queue_once(row_id, result, *, worker=None, lease_until=None, owner_f
                     report_queue_lease_loss(row_id)
                 return False
             attempts, maxa, parks, deadline_ts, fp = row[0], row[1], (row[2] or 0), row[3], row[4]
-            admitted = row[5] == "admitted"
+            admitted = row[5] in ("admitted", "queued_batch")
             if ok:
                 state, defer_until, new_attempts, new_parks = "done", None, attempts, parks
             elif admitted and not batched_has_handle:
@@ -1167,7 +1167,7 @@ def collect_batched(limit=2000, model=None):
     custom_id (== the row id). NOTHING is abandoned — every row is either settled or LEFT queued_batch to be retried on
     the NEXT collection round:
       · a result → settle done(text);
-      · a per-request failure → settle (the normal retry/failed ladder);
+      · a per-request failure → terminal failed (the batch was already purchased);
       · a batch whose output is NOT ready → its rows stay queued_batch, re-collected next round (never blocks the 24h
         window);
       · a batch whose collect FAILS transiently → its rows stay queued_batch, re-collected next round (a NAMED entry in
@@ -1266,7 +1266,7 @@ def collect_batched(limit=2000, model=None):
                 else:
                     out["collect_errors"].append({"batch_id": batch_id, "row": rid, "error": "settle failed — stays queued_batch"})
             elif _k in failed:
-                if settle(rid, {"error": failed[_k]}):                    # → the normal retry/failed ladder
+                if settle(rid, {"error": failed[_k]}):                    # → terminal failed
                     out["failed"] += 1
                     out["collected"] += 1
                 else:

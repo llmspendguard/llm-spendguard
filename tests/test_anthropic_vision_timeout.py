@@ -1,15 +1,4 @@
-"""REGRESSION GUARD — an explicit `timeout_s` must NOT break the Anthropic VISION path.
-
-The trap (2026-09-27): `adapters.call(images=…, timeout_s=120)` handed the Anthropic SDK an httpx client timeout, and
-on a vision request (large image body) that surfaced as "Connection error." → the call returned None. A whole bakeoff
-slate of claude-opus-4-8 failed 40/40 on `7thsense-vision-caption` while gpt-5-nano/mini and gemini succeeded; the
-known-good production caller (7thsense vision/openai_backend.py) had ALREADY learned to never forward `timeout` for this
-reason. The worker deadline requests client closure, but a blocked read may outlive the caller deadline.
-
-This test fakes the Anthropic SDK client (no network, no spend) and pins BOTH halves: a vision call with timeout_s
-SUCCEEDS (not None / not "Connection error.") and its client is built WITHOUT `timeout`; a text call with the same
-timeout_s still passes `timeout` (unchanged). Offline, isolated home.
-"""
+"""Anthropic vision timeouts use the SDK transport and preserve the owner-approved read floor."""
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -28,6 +17,7 @@ os.environ.setdefault("ANTHROPIC_API_KEY", "sk-ant-test-offline")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 import anthropic                                                    # noqa: E402
+import httpx                                                        # noqa: E402
 from _script_checks import record_script_check  # noqa: E402
 
 from spendguard import adapters                                     # noqa: E402
@@ -36,6 +26,8 @@ from spendguard import adapters                                     # noqa: E402
 PNG = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 MODEL = "anthropic:claude-opus-4-8"                                 # a real catalog model, so pricing/context resolve
 VISION_TASK_BOUND_S = 120
+SHORT_VISION_TASK_BOUND_S = 5
+VISION_READ_FLOOR_S = 60
 
 
 def main():
@@ -83,13 +75,22 @@ def main():
 
     anthropic.Anthropic = _FakeAnthropic                          # monkeypatch the SDK class (test setup, like the other vision tests)
 
-    print("-- a VISION call with timeout_s: succeeds AND is built WITHOUT the httpx client timeout --")
+    print("-- a VISION call uses the SDK-native timeout and task-derived read budget --")
     init_kwargs.clear()
     rv = adapters.call(MODEL, "Describe the image.", images=[PNG], timeout_s=VISION_TASK_BOUND_S)
     record_script_check(fails, "vision call did NOT collapse to error/None (returns text)", not rv.get("error") and bool(rv.get("text")))
     record_script_check(fails, "an Anthropic client was constructed", len(init_kwargs) >= 1)
-    record_script_check(fails, "the vision client OMITS `timeout` (the httpx timeout that breaks vision)",
-       bool(init_kwargs) and "timeout" not in init_kwargs[-1])
+    sdk_timeout_cls = anthropic._base_client.httpx2.Timeout
+    vision_timeout = init_kwargs[-1].get("timeout") if init_kwargs else None
+    record_script_check(fails, "vision timeout uses the SDK transport type", isinstance(vision_timeout, sdk_timeout_cls))
+    record_script_check(fails, "vision timeout is never the foreign httpx type", not isinstance(vision_timeout, httpx.Timeout))
+    record_script_check(fails, "vision read timeout follows the task bound", getattr(vision_timeout, "read", None) == VISION_TASK_BOUND_S)
+
+    init_kwargs.clear()
+    adapters.call(MODEL, "Describe the image.", images=[PNG], timeout_s=SHORT_VISION_TASK_BOUND_S)
+    short_timeout = init_kwargs[-1].get("timeout") if init_kwargs else None
+    record_script_check(fails, "short vision read timeout has the owner-approved floor",
+                        getattr(short_timeout, "read", None) == VISION_READ_FLOOR_S)
 
     print("\n-- a TEXT call with the same timeout_s: unchanged, still passes the httpx client timeout --")
     init_kwargs.clear()

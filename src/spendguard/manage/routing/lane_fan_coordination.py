@@ -162,26 +162,35 @@ class FanAdmissionClock:
         self._task_clocks = {index: TaskDeadlines(self.admission_deadline) for index in self.admitted}
         self.event = threading.Event()
         self.lock = threading.Lock()
+        self._admission_in_progress = set()
         self.admission_callback = admission_callback
 
     def record_fan_admission(self, index, execution_bound=None):
         with self.lock:
             state = self.admitted[index]
-            if state is not None:
+            if state is not None or index in self._admission_in_progress:
                 return False
-            if state is None:
-                now = self.monotonic()
-                if now >= self.admission_deadline:
-                    self.admitted[index] = _FAN_ADMISSION_REFUSED
-                    self.event.set()
-                    return False
-                if self.admission_callback is not None and not self.admission_callback(index):
-                    self.admitted[index] = _FAN_ADMISSION_REFUSED
-                    self.event.set()
-                    return False
-                # The frozen object has one internal publication, guarded by this CAS lock.
-                object.__setattr__(self._task_clocks[index], "_execution_state", (now, now + (self.execution_bound if execution_bound is None else execution_bound)))
-                self.admitted[index] = now
+            if self.monotonic() >= self.admission_deadline:
+                self.admitted[index] = _FAN_ADMISSION_REFUSED
+                self.event.set()
+                return False
+            self._admission_in_progress.add(index)
+        try:
+            durable = self.admission_callback is None or self.admission_callback(index)
+        except BaseException:
+            with self.lock:
+                self._admission_in_progress.remove(index)
+            raise
+        with self.lock:
+            self._admission_in_progress.remove(index)
+            now = self.monotonic()
+            if not durable or self.admitted[index] is not None or now >= self.admission_deadline:
+                self.admitted[index] = _FAN_ADMISSION_REFUSED
+                self.event.set()
+                return False
+            # The frozen object has one internal publication, guarded by this CAS lock.
+            object.__setattr__(self._task_clocks[index], "_execution_state", (now, now + (self.execution_bound if execution_bound is None else execution_bound)))
+            self.admitted[index] = now
         self.event.set()
         return True
 

@@ -147,7 +147,8 @@ ra2 = adapters._call_once("anthropic:claude-opus-4-8", "hi", max_tokens=100, tim
 check("fast anthropic call succeeds with exact usage", ra2.get("error") is None and ra2.get("text") == "ok"
       and ra2.get("in_tok") == 5 and ra2.get("out_tok") == 3)
 
-print("-- vision calls omit the task-derived SDK timeout --")
+DEADLINE_VISION_READ_FLOOR_S = 60
+print("-- vision calls use the floored SDK timeout --")
 _original_image_parts = adapters._image_parts
 try:
     adapters._image_parts = lambda images, kind: []
@@ -155,7 +156,7 @@ try:
                         timeout_s=DEADLINE_BOUND_S, images=["image"])
 finally:
     adapters._image_parts = _original_image_parts
-check("Anthropic vision client omits the SDK timeout", "timeout" not in _CLIENT_OPTIONS[-1])
+check("Anthropic vision read timeout has the floor", _CLIENT_OPTIONS[-1]["timeout"].read == max(DEADLINE_BOUND_S, DEADLINE_VISION_READ_FLOOR_S))
 
 print(f"\n{'[FAIL]' if _fails else 'OK'} test_call_deadline_bounds_hang: {len(_fails)} failure(s)")
 sys.exit(1 if _fails else 0)

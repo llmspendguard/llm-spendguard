@@ -1562,6 +1562,9 @@ def _est_call_tokens(prompt, system, out_tokens, model=None, intent=None):
     return n_in + n_sys + max(0, n_out or _NOMINAL_OUT_TOKENS)
 
 
+ANTHROPIC_VISION_READ_TIMEOUT_FLOOR_S = 60.0
+
+
 def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, schema=None, timeout_s=None,
                _skip_lane=False, no_metered_fallback=False, images=None, _no_sub=False, _internal_pin=False,
                temperature=None, top_p=None, seed=None, _recovery_proof=None, intent=None,
@@ -2110,12 +2113,12 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # timeout: fast-connect / full-read budget (see _http_timeout). max_retries=0: vendor_call owns the
             # retry loop, and the SDK's default of 2 would silently TRIPLE a down vendor's wall time inside a
             # single attempt — invisible to the caller's deadline, which is how the 3h30m run stayed hidden.
-            # Vision omits the httpx timeout: measured image calls failed with it. The worker deadline
-            # requests client closure after a timed join; a blocked worker read may outlive both.
+            # Vision uses the SDK transport with the owner-approved read floor.
             # An SDK retry bypasses the task admission CAS and can bill twice.
             anthropic_client_options = {"max_retries": 0}
-            if timeout_s and not images:
-                anthropic_client_options["timeout"] = _http_timeout(timeout_s, anthropic_sdk_base_client)
+            if timeout_s:
+                read_timeout = max(timeout_s, ANTHROPIC_VISION_READ_TIMEOUT_FLOOR_S) if images else timeout_s
+                anthropic_client_options["timeout"] = _http_timeout(read_timeout, anthropic_sdk_base_client)
             c = anthropic.Anthropic(api_key=key, **anthropic_client_options)
             _uc = ([{"type": "text", "text": prompt}] + _image_parts(images, "anthropic")) if images else prompt
             kw = {"model": raw, "max_tokens": max_tokens, "messages": [{"role": "user", "content": _uc}]}

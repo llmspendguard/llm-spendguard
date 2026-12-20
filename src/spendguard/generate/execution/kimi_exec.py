@@ -259,7 +259,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             full, model, reasoning, timeout, kimi_exec_durable_dispatch_id,
             functools.partial(kimi_daemon.run_warm, kimi_cli_path=exe,
                               admit_prompt=admit_kimi_call, **deadline_options),
-            execution_journal.append_durable_execution_evidence)
+            execution_journal.append_durable_execution_evidence, task_deadlines=task_deadlines)
         if warm_result is not None:
             return warm_result
         if task_deadlines.execution_deadline is not None:
