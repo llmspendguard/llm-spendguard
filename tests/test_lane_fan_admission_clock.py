@@ -2,7 +2,7 @@
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-fan-admission-clock-")
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import concurrent.futures
 import threading
 import types
@@ -227,7 +227,11 @@ def test_stalled_prompt_cannot_dispatch_after_admission_deadline():
     with ExitStack() as stack:
         for item in patches:
             stack.enter_context(item)
-        provider = stack.enter_context(patch.object(lane_balance._execution_accessors, "resolve_call"))
+        provider = Mock()
+        stack.enter_context(patch.object(
+            lane_balance._execution_accessors, "resolve_call",
+            side_effect=lambda *args, **kwargs: lane_balance._execution_accessors.admit_prepared_provider_call(
+                provider, *args, **kwargs)))
         controller.start()
         try:
             rows = lane_balance.bulk_delegate(["task"], "admission-prompt-race", force=True,
@@ -287,7 +291,11 @@ def test_paused_local_worker_never_calls_after_coordinator_refusal():
         with ExitStack() as stack:
             for item in patches:
                 stack.enter_context(item)
-            provider = stack.enter_context(patch.object(lane_balance._execution_accessors, "resolve_call"))
+            provider = Mock()
+            stack.enter_context(patch.object(
+                lane_balance._execution_accessors, "resolve_call",
+                side_effect=lambda *args, **kwargs: lane_balance._execution_accessors.admit_prepared_provider_call(
+                    provider, *args, **kwargs)))
             controller.start()
             try:
                 options = {"model_for": lambda task: "test-provider:test-model"} if pinned else {}

@@ -18,6 +18,16 @@ individual task contents: different task files in the same work class share the 
 `gate.freshness_hours`, allowing chunked and resumed fans. The gate preview JSON reports this scope. A gated image
 fan is refused with `image_fan_text_judge_unsupported`: the text judge cannot see its image evidence.
 
+For pinned work, the automatic signature binds the intent, shared system and prompt template, pinned model and effort,
+schema, evaluation bar, and image/vision model settings. Lane pool and tier do not change that work class. Previously
+recorded signatures remain readable.
+
+Fan admission is committed at the prepared provider request boundary: preflight and request preparation do not consume
+the execution clock, and an expired admission deadline refuses dispatch. Broker admission reads share that absolute
+deadline. Settlement callbacks run in a bounded shared pool; saturation is recorded as a named failure. These bounds
+implement the owner direction of 2026-12-15 12:45 (retain records and drop unfinished work after 24 hours), 13:02
+(ship working behaviour and simplify iteratively), and 15:06 (meet time and space bounds).
+
 ```python
 from spendguard import bulkgate, lane_balance
 

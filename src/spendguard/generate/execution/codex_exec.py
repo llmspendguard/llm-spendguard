@@ -179,6 +179,7 @@ def _run_cold_codex_with_reaper(cmd, timeout, env, cwd):
         from ...manage.token_operations.process_group_reaper import spawn_recorded_lane_process
         child = evidence_streams.enter_context(spawn_recorded_lane_process(
             cmd, lane=os.path.basename(cmd[0]), workdir=cwd, stdout=stdout_target, stderr=stderr_target, text=True,
+            admit_spawn=_execution_accessors.admit_prepared_provider_call,
             env=child_environment, stdin=subprocess.DEVNULL, cwd=cwd, start_new_session=True))
         spawn_ms = (time.monotonic() - spawn_started) * 1000
         if dispatch_id:
@@ -809,8 +810,7 @@ def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="re
             command.append(prompt)
             started_at = time.monotonic()
             try:
-                completed = _run_cold_codex_with_reaper(
-                    command, resolved_timeout, environment, resolved_cwd)
+                completed = _run_cold_codex_with_reaper(command, resolved_timeout, environment, resolved_cwd)
             except subprocess.TimeoutExpired as error:
                 return {"error": f"cold codex execution timed out after {resolved_timeout} seconds",
                         "thread": _codex_thread_from_events(error.output) or thread,

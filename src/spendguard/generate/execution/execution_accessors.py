@@ -8,6 +8,18 @@ import time
 bulk_fan_admission_context = contextvars.ContextVar("bulk_fan_admission_context", default=None)
 
 
+def admit_prepared_provider_call(provider_request, *args, **kwargs):
+    """Commit fan admission immediately before invoking a prepared provider request."""
+    admission = bulk_fan_admission_context.get()
+    if admission is not None and not admission[1]():
+        from spendguard.manage.admission import SpendGateRefused
+
+        refusal = SpendGateRefused("fan admission deadline expired before provider dispatch")
+        refusal.reason = "dispatch_saturated"
+        raise refusal
+    return provider_request(*args, **kwargs)
+
+
 
 
 

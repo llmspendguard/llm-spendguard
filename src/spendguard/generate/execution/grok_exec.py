@@ -169,6 +169,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     ``max_tokens`` is accepted for the shared lane-executor contract, but Grok ``-p`` exposes no output-cap flag.
     """
     from ... import execution_journal
+    from . import execution_accessors
+    from spendguard.manage.admission import SpendGateRefused
     durable_id = execution_journal.current_durable_execution_id()
     process_runner = (execution_journal.run_durable_delegate_subprocess if durable_id else run_owned_lane_subprocess)
     executable = _bin()
@@ -194,9 +196,11 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         run_directory = completion_context["neutral_directory"]
     try:
         try:
-            completed = process_runner(command, capture_output=True, text=True, timeout=timeout,
+            completed = process_runner(command, admit_spawn=execution_accessors.admit_prepared_provider_call, capture_output=True, text=True, timeout=timeout,
                                        env=environment, stdin=subprocess.DEVNULL,
                                        cwd=run_directory)
+        except SpendGateRefused:
+            raise
         except subprocess.TimeoutExpired:
             if durable_id:
                 raise

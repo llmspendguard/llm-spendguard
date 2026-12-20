@@ -50,8 +50,8 @@ def _run_child():
     import faulthandler
     import threading
     import types
-
     adapters, dispatch, lane_balance, lane_bandit, lane_catalog, lane_economics = _load_worktree_spendguard()
+    from spendguard.generate.execution import execution_accessors
 
     fan_bound_s = lane_balance._bulk_fan_coordinator_bound_s(
         INJECTED_DEADLINE_S, FAN_TASK_COUNT, FAN_WORKER_COUNT)
@@ -156,7 +156,7 @@ def _run_child():
 
     lane_balance.FanAdmissionClock = deadline_fixture_fan_clock
 
-    def injected_adapter_call(model, prompt, **kwargs):
+    def injected_provider_call(model, prompt, **kwargs):
         is_hung = prompt in hung_prompts
         local_clock.adapter_started.set()
         if prompt == "fan-hung":
@@ -165,6 +165,9 @@ def _run_child():
             never_returns.wait()
         return {"text": "served:" + str(prompt), "cost": 0.0, "model": model.split(":", 1)[-1],
                 "provider": model.split(":", 1)[0], "executor": "lane"}
+
+    def injected_adapter_call(model, prompt, **kwargs):
+        return execution_accessors.admit_prepared_provider_call(injected_provider_call, model, prompt, **kwargs)
 
     adapters.call = injected_adapter_call
     report = {}

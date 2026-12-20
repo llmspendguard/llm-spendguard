@@ -114,6 +114,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     so a lane whose endpoint/model does not accept the param never breaks, it degrades to a plain completion. The
     text extraction keeps only text blocks, so any returned `thinking` blocks are naturally ignored."""
     from ... import execution_journal
+    from . import execution_accessors
+    from spendguard.manage.admission import SpendGateRefused
     zai_durable_dispatch_id = execution_journal.current_durable_execution_id()
     key = _key()
     if not key:
@@ -167,7 +169,9 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         # CLOSE the response — `with` releases the socket/fd back to the pool on EVERY call. Leaving it open
         # (the prior `resp = urlopen(...); resp.read()`) leaked a connection per call, so a burst of concurrent
         # lane calls exhausted fds and hung. urllib gives no pooling, so an unclosed handle is a hard leak.
-        with urllib.request.urlopen(req, context=config.ssl_context(), timeout=timeout) as resp:
+        ssl_context = config.ssl_context()
+        with execution_accessors.admit_prepared_provider_call(
+                urllib.request.urlopen, req, context=ssl_context, timeout=timeout) as resp:
             zai_raw_response = read_zai_delegated_http_payload(resp, "stdout")
             return json.loads(zai_raw_response)
 
@@ -206,6 +210,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     t0 = time.monotonic()
     try:
         d = _post_ratelimited(body)
+    except SpendGateRefused:
+        raise
     except Exception as e:
         if isinstance(e, execution_journal.DurableExecutionPersistenceError):
             raise
@@ -217,6 +223,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             return _errdict(e)
         try:
             d = _post_ratelimited({k: v for k, v in body.items() if k != "thinking"})
+        except SpendGateRefused:
+            raise
         except Exception as e2:
             return _errdict(e2)
     text = "".join(b.get("text", "") for b in (d.get("content") or []) if b.get("type") == "text")

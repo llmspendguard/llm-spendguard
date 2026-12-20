@@ -279,6 +279,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     Protocol parameters reasoning/max_tokens remain accepted but not enforced: effort rides the model suffix,
     and agy has no one-shot output cap. Agentic mode changes workspace/tool permissions, not those guarantees."""
     from ... import execution_journal
+    from . import execution_accessors
+    from spendguard.manage.admission import SpendGateRefused
     antigravity_exec_durable_dispatch_id = execution_journal.current_durable_execution_id()
     antigravity_exec_delegate_process_runner = (execution_journal.run_durable_delegate_subprocess
                                if antigravity_exec_durable_dispatch_id else run_owned_lane_subprocess)
@@ -302,8 +304,10 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         if not agentic:
             neutral_cwd = tempfile.mkdtemp(prefix=ANTIGRAVITY_WORK_DIRECTORY_PREFIX)
         try:
-            r = antigravity_exec_delegate_process_runner(cmd, capture_output=True, text=True, timeout=timeout, env=env,
+            r = antigravity_exec_delegate_process_runner(cmd, admit_spawn=execution_accessors.admit_prepared_provider_call, capture_output=True, text=True, timeout=timeout, env=env,
                                stdin=subprocess.DEVNULL, cwd=cwd if agentic else neutral_cwd)
+        except SpendGateRefused:
+            raise
         except subprocess.TimeoutExpired:
             if antigravity_exec_durable_dispatch_id:
                 raise

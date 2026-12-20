@@ -12,6 +12,8 @@ paid capacity. Ash's conversation-mining idea (limit-signals in Claude Code tran
 Numbers come from the receipt's OWN per-source est-value cache, re-windowed the same way — so they MATCH the receipt
 rather than being a parallel computation that could disagree.
 """
+import threading as _settlement_threading
+
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 from ... import config, bulk_resilience
@@ -53,6 +55,49 @@ def resolve_bulk_output_token_estimate(intent, out_est=None):
 BULK_DELEGATE_DEFAULT_DEADLINE_S = 120.0
 BULK_TASK_DEADLINE_PHASE_COUNT = 2
 BULK_COORDINATOR_SCHEDULING_MARGIN = 1.25
+SETTLEMENT_CALLBACK_WORKERS = 4
+
+
+class _SettlementCallbackExecutor:
+    """A shared, bounded daemon pool; stuck callbacks cannot create more workers."""
+
+    def __init__(self):
+        import queue
+        import threading
+
+        self._tasks = queue.SimpleQueue()
+        self._slots = threading.BoundedSemaphore(SETTLEMENT_CALLBACK_WORKERS)
+        for _ in range(SETTLEMENT_CALLBACK_WORKERS):
+            threading.Thread(target=self._run_settlement_tasks, daemon=True).start()
+
+    def _run_settlement_tasks(self):
+        while True:
+            task = self._tasks.get()
+            try:
+                task()
+            finally:
+                self._slots.release()
+
+    def submit_settlement(self, task):
+        if not self._slots.acquire(blocking=False):
+            return False
+        self._tasks.put(task)
+        return True
+
+
+_settlement_callback_executor = None
+
+
+def _shared_settlement_callback_executor():
+    """Create the shared executor once, including under concurrent fan coordinators."""
+    global _settlement_callback_executor
+    with _settlement_executor_lock:
+        if _settlement_callback_executor is None:
+            _settlement_callback_executor = _SettlementCallbackExecutor()
+        return _settlement_callback_executor
+
+
+_settlement_executor_lock = _settlement_threading.Lock()
 
 
 def _bulk_sized_lane_deadline(lane, model, prompt, intent, base_s):
@@ -99,7 +144,10 @@ def _settle_callback_with_bound(callback, index, row, bound_s):
             finished.set()
 
     callback_context = contextvars.copy_context()
-    threading.Thread(target=callback_context.run, args=(invoke_settlement_callback,), daemon=True).start()
+    if not _shared_settlement_callback_executor().submit_settlement(
+            lambda: callback_context.run(invoke_settlement_callback)):
+        row["settlement_failure"] = "callback_capacity_exhausted"
+        return
     if not finished.wait(bound_s):
         row["settlement_failure"] = "callback_timeout"
     elif failures:
@@ -1093,10 +1141,6 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             if _fan_clock.admitted_at(i) is None and _fan_clock.admission_remaining() <= 0:
                 dispatch.release(_prov, _raw, sla_class=sla_class)
                 return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
-            _api_lane = _execution_accessors.resolve__lane_for(_prov) if not metered_only else None
-            if (not _api_lane or _api_lane[0] != "codex" or executor == "api" or _imgs) and not _fan_clock.record_fan_admission(i):
-                dispatch.release(_prov, _raw, sla_class=sla_class)
-                return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
             _admission_token = _execution_accessors.bulk_fan_admission_context.set(
                 (_fan_clock.started + _fan_clock.admission_bound, lambda: _fan_clock.record_fan_admission(i)))
             _raised = None
@@ -1238,9 +1282,6 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             # prompt_for that maps id->prompt); resolve it to the real prompt, exactly as _run_task_on_api does. Without
             # this the lane path sent the KEY as the prompt (a job id like "rev-2" -> the model asked "clarify rev-2").
             _p = prompt_for(task) if callable(prompt_for) else task
-            if (lane != "codex" or executor == "api") and not _record_leg_admission():
-                return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
-                           "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
             r = _execution_accessors.resolve_call(model, _p, system=system, reasoning=reasoning,   # sig=intent → the OUTPUT budget is this
                               sig=intent, intent=intent, timeout_s=_lane_deadline_s,   # call-class's measured p99; no_fallback
                               no_metered_fallback=_eff_no_fallback,              # → a lane miss errors, never a paid retry
@@ -2031,9 +2072,17 @@ def _lane_gate_effective_pool(lanes):
 def lane_bulk_work_signature(intent, system=None, lanes=None, tier=None, refuse_billed=False, schema=None,
                              reasoning=None, metered_only=False, images=False, template_id=None,
                              template_version=None, vision_model=None, pinned_model=None, effective_arms=None,
-                             *, _legacy_pool_models=False):
+                             *, quality_bar=None, _legacy_pool_models=False, _legacy_pinned_scope=False):
     """Bind shared instructions and routing configuration, not individual chunks, to the gate."""
     import hashlib
+    if pinned_model and not (_legacy_pool_models or _legacy_pinned_scope):
+        work = {"intent": intent, "system": system, "schema": schema, "reasoning": reasoning,
+                "images": images, "vision_model": vision_model, "pinned_model": pinned_model}
+        if quality_bar is not None:
+            work["quality_bar"] = quality_bar.strip()
+        work_digest = hashlib.sha256(json.dumps(work, sort_keys=True, default=str).encode()).hexdigest()
+        return _lane_gate_accessors.resolve_sig(f"{LANE_FAN_MODEL}:{work_digest}", template_id=template_id,
+                                                template_version=template_version)
     pool = sorted(_lane_gate_effective_pool(lanes))
     models = (pinned_model if pinned_model and not _legacy_pool_models else
               {lane: reference_data_accessors.resolve_lane_model_for_tier(lane, tier) for lane in pool}
@@ -2062,26 +2111,31 @@ def require_lane_bulk_gate(intent, count, system, lanes, tier, refuse_billed, sc
     if (_lane_gate_test_active.get() and count <= _lane_gate_accessors.resolve_preview_max()
             or _lane_gate_accessors.resolve_mode() == "off" or count < _lane_gate_accessors.resolve_preview_max()):
         return
+    submitted_status = _lane_gate_accessors.resolve_gate_status(gate_sig) if pinned_model and gate_sig else None
+    quality_bar = submitted_status.get("eval_bar") if submitted_status else None
     expected = lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
                                         metered_only, images, template_id, template_version, vision_model, pinned_model,
-                                        effective_arms)
+                                        effective_arms, quality_bar=quality_bar)
     accepted = {expected}
-    legacy = None
     if pinned_model:
-        legacy = lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
-                                          metered_only, images, template_id, template_version, vision_model,
-                                          pinned_model, effective_arms, _legacy_pool_models=True)
-        accepted.add(legacy)
+        accepted.add(lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
+                                              metered_only, images, template_id, template_version, vision_model,
+                                              pinned_model, effective_arms))
+        for legacy_options in ({"_legacy_pool_models": True}, {"_legacy_pinned_scope": True}):
+            accepted.add(lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
+                                                 metered_only, images, template_id, template_version, vision_model,
+                                                 pinned_model, effective_arms, **legacy_options))
     if callable_work and not (template_id and template_version):
         status = {"fresh": False, "reason": "callable work requires template_id and template_version"}
     else:
-        status = _lane_gate_accessors.resolve_gate_status(gate_sig) if gate_sig in accepted else {
+        status = (submitted_status or _lane_gate_accessors.resolve_gate_status(gate_sig)) if gate_sig in accepted else {
             "fresh": False, "reason": "signature missing or belongs to a different lane work class"}
-        if gate_sig in accepted and legacy is not None and not status.get("fresh"):
-            other = legacy if gate_sig == expected else expected
-            other_status = _lane_gate_accessors.resolve_gate_status(other)
-            if other_status.get("fresh"):
-                status = other_status
+        if gate_sig in accepted and not status.get("fresh"):
+            for other in accepted - {gate_sig}:
+                other_status = _lane_gate_accessors.resolve_gate_status(other)
+                if other_status.get("fresh"):
+                    status = other_status
+                    break
     if status.get("fresh"):
         return
     _lane_gate_accessors.resolve__log_block(gate_sig or "lane-bulk", "lanes", count, None,
@@ -2168,11 +2222,11 @@ def lane_bulk_gate_plan(tasks, intent, system=None, lanes=None, tier=None, refus
                  if lane_values and all(row["estimated_plan_value_usd"] is not None for row in lane_values) else None)
     signature = lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
                                         metered_only, images_for is not None, template_id, template_version,
-                                        vision_model, pinned_model)
+                                        vision_model, pinned_model, quality_bar=quality_bar if pinned_model else None)
     sample_indexes = _lane_gate_sample_indexes(tasks, signature, _lane_gate_accessors.resolve_preview_max())
     return {"signature": signature, "sampled_task_indexes": sample_indexes, "sample_size": len(sample_indexes),
-            "signature_scope": "Binds intent, shared system instruction, configured lane pool and models, routing options, "
-                               "schema, reasoning, image and model settings, and template identity/version; "
+            "signature_scope": "Binds intent, shared system instruction, pinned model or lane pool and routing options, "
+                               "schema, reasoning, image and model settings, pinned evaluation bar, and template identity/version; "
                                "does not bind individual task contents. Different task files in this work class "
                                "share authorization within gate.freshness_hours.",
             "lanes": estimate.get("lanes", []), "eval_model": judge,

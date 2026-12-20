@@ -24,7 +24,10 @@ def kimi_warm_prompt_result(full, model, reasoning, timeout, durable_dispatch_id
     _t0 = time.monotonic()
     try:
         _r = run_warm(full, model=model, reasoning=reasoning, timeout=timeout)
-    except Exception as _e:                            # an exception must NEVER bypass the cold/API fallback below
+    except Exception as _e:                            # deliberate refusals must never fall through to another call
+        from spendguard.manage.admission import SpendGateRefused
+        if isinstance(_e, SpendGateRefused):
+            raise
         if durable_dispatch_id:
             raise
         _r = {"error": f"kimi daemon raised: {str(_e)[:150]}"}

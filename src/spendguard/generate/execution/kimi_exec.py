@@ -222,6 +222,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     to `-m` (an unknown id → the CLI default; a bad alias makes kimi exit non-zero → the caller falls back to the
     metered API). Tokens are ESTIMATED (len//4) — the CLI emits no usage — for the est-value axis only; $0 billed."""
     from ... import execution_journal
+    from . import execution_accessors
+    from spendguard.manage.admission import SpendGateRefused
     kimi_exec_durable_dispatch_id = execution_journal.current_durable_execution_id()
     kimi_exec_delegate_process_runner = (execution_journal.run_durable_delegate_subprocess
                                if kimi_exec_durable_dispatch_id else run_owned_lane_subprocess)
@@ -237,7 +239,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         from .subscription_cli_results import kimi_warm_prompt_result
         warm_result = kimi_warm_prompt_result(
             full, model, reasoning, timeout, kimi_exec_durable_dispatch_id,
-            functools.partial(kimi_daemon.run_warm, kimi_cli_path=exe),
+            functools.partial(kimi_daemon.run_warm, kimi_cli_path=exe,
+                              admit_prompt=execution_accessors.admit_prepared_provider_call),
             execution_journal.append_durable_execution_evidence)
         if warm_result is not None:
             return warm_result
@@ -258,9 +261,11 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         #                                                        meta prompt needs no repo, and a throwaway dir keeps an
         #                                                        agentic step from ever touching the caller's working tree
         try:
-            r = kimi_exec_delegate_process_runner(cmd, capture_output=True, text=True, timeout=timeout, env=env,
+            r = kimi_exec_delegate_process_runner(cmd, admit_spawn=execution_accessors.admit_prepared_provider_call, capture_output=True, text=True, timeout=timeout, env=env,
                                cwd=cwd if agentic else tmpdir,
                                stdin=subprocess.DEVNULL)
+        except SpendGateRefused:
+            raise
         except subprocess.TimeoutExpired:
             if kimi_exec_durable_dispatch_id:
                 raise

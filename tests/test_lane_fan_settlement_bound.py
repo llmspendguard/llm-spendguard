@@ -10,6 +10,7 @@ from spendguard.manage.routing import lane_balance
 
 CALLBACK_BOUND_S = 0.05
 TEST_INTENT = "fan-settlement-bound"
+SETTLEMENT_CAPACITY = 4
 
 
 def test_stalled_settlement_callback_is_named_failure():
@@ -40,6 +41,24 @@ def test_stalled_settlement_callback_is_named_failure():
         assert exited.wait(CALLBACK_BOUND_S * 10)
 
 
+def test_settlement_capacity_rejects_excess_hung_callbacks():
+    release = threading.Event()
+    entered = []
+
+    def stalled_callback(index, row):
+        entered.append(index)
+        release.wait()
+
+    try:
+        rows = [{} for _ in range(SETTLEMENT_CAPACITY + 1)]
+        for index, row in enumerate(rows):
+            lane_balance._settle_callback_with_bound(stalled_callback, index, row, CALLBACK_BOUND_S)
+        assert len(entered) == SETTLEMENT_CAPACITY
+        assert rows[-1]["settlement_failure"] == "callback_capacity_exhausted"
+    finally:
+        release.set()
+
+
 def test_zero_deadline_refuses_unpinned_and_pinned_work():
     observed = []
 
@@ -61,4 +80,5 @@ def test_zero_deadline_refuses_unpinned_and_pinned_work():
 
 if __name__ == "__main__":
     test_stalled_settlement_callback_is_named_failure()
+    test_settlement_capacity_rejects_excess_hung_callbacks()
     test_zero_deadline_refuses_unpinned_and_pinned_work()

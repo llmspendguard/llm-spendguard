@@ -1709,8 +1709,9 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     _corrected_sys = _lane_sys
                     if _json_reasks_used:
                         _corrected_sys = (_lane_sys or "") + "\n\nReturn ONLY a single valid JSON value matching the schema; no prose, no code fence."
-                    _s = lane_mod.run_prompt(prompt, system=_corrected_sys, model=_lane_model, timeout=_lane_timeout,
-                                             reasoning=reasoning, max_tokens=max_tokens)   # hand the lane the guarded budget
+                    _lane_request = lane_mod.run_prompt
+                    _s = _lane_request(prompt, system=_corrected_sys, model=_lane_model, timeout=_lane_timeout,
+                                       reasoning=reasoning, max_tokens=max_tokens)   # hand the lane the guarded budget
                     #                                                                        so the escalation ladder can RAISE its cap
                 except Exception as _le:                   # a lane MUST return an {error} dict, never raise — but a lane
                     import spendguard.manage.admission.admission_accessors as _glane
@@ -2013,11 +2014,6 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             allow_metered_fallback and not no_metered_fallback,
             **_size_details,
         )
-    _fan_admission = _execution_accessors.bulk_fan_admission_context.get()
-    if _fan_admission is not None and not _fan_admission[1]():
-        _refusal = _admission_refusal_errors.SpendGateRefused("fan admission deadline expired before metered dispatch")
-        _refusal.reason = "dispatch_saturated"
-        raise _refusal
     key = config.api_key(spec["key_env"])
     if not key:
         return {**base, "error": f"no key ({spec['key_env']})"}
@@ -2151,7 +2147,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         except Exception:
                             pass
                         try:
-                            with c.messages.stream(**_kw) as _s:
+                            with _execution_accessors.admit_prepared_provider_call(c.messages.stream, **_kw) as _s:
                                 _abox["m"] = _s.get_final_message()
                         except BaseException as _be:          # capture ALL (incl. the close-induced error); caller decides
                             _abox["e"] = _be
@@ -2173,7 +2169,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     if "e" in _abox:
                         raise _abox["e"]
                     return _abox["m"]
-                with c.messages.stream(**_kw) as s:
+                with _execution_accessors.admit_prepared_provider_call(c.messages.stream, **_kw) as s:
                     return s.get_final_message()
             t0 = time.monotonic()
             try:
@@ -2366,7 +2362,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 return _res.parse()
             def _bounded_create(**cw):
                 if not timeout_s:
-                    return _finish_create(_raw_create(**cw))
+                    return _finish_create(_execution_accessors.admit_prepared_provider_call(_raw_create, **cw))
                 _box = {}
                 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
                 _opctx = dict(_call_corpus_accessors.resolve_calls_current() or {})          # CARRY intent/chain + caller across the daemon boundary
@@ -2386,7 +2382,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     except Exception:
                         pass
                     try:
-                        _box["r"] = _raw_create(**cw)
+                        _box["r"] = _execution_accessors.admit_prepared_provider_call(_raw_create, **cw)
                     except BaseException as _be:              # capture ALL (incl. a close-induced error); main thread decides
                         _box["e"] = _be
                 _worker_context = contextvars.copy_context()

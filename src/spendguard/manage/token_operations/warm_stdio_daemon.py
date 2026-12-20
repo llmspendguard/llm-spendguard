@@ -402,7 +402,7 @@ class _WarmStdioJsonRpcDaemon:
                 w["turn_event"].set()
 
     # ── the one writer + the one reader ───────────────────────────────────────────────────────────────────────
-    def _write_rpc(self, p, obj):
+    def _write_rpc(self, p, obj, admit_write=None):
         """Bound lock acquisition and partial writes to the unbuffered child pipe."""
         with self._state_lock:
             self._last_activity = time.monotonic()
@@ -422,7 +422,14 @@ class _WarmStdioJsonRpcDaemon:
                 if remaining <= 0 or not select.select([], [descriptor], [], remaining)[1]:
                     raise TimeoutError("warm stdin write deadline expired")
                 try:
-                    written = os.write(descriptor, pending)
+                    if admit_write is None:
+                        written = os.write(descriptor, pending)
+                    else:
+                        try:
+                            written = admit_write(os.write, descriptor, pending)
+                        except (BlockingIOError, InterruptedError) as error:
+                            raise TimeoutError("warm admitted write could not start") from error
+                        admit_write = None
                 except (BlockingIOError, InterruptedError):
                     continue
                 if not written:

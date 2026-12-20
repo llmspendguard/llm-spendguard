@@ -29,9 +29,13 @@ def test_expired_admission_never_calls_dispatch():
 
 def test_reacquisition_timeout_preserves_rate_limit_cause():
     limited = {"text": None, "status_code": 429, "reason": "rate_limit", "error": "rate limited"}
+    def limited_provider(*args, **kwargs):
+        lane_balance._execution_accessors.bulk_fan_admission_context.get()[1]()
+        return limited
+
     with (patch.object(dispatch, "acquire_or_none", side_effect=[0.0, None]) as acquire,
           patch.object(dispatch, "release"),
-          patch.object(adapters, "call", return_value=limited) as call):
+          patch.object(adapters, "call", side_effect=limited_provider) as call):
         rows = lane_balance.bulk_delegate(["task"], TEST_INTENT, force=True, deadline_s=TASK_DEADLINE_S,
                                           model_for=lambda task: "test-provider:test-model", executor="api")
     assert acquire.call_count == 2
@@ -58,6 +62,7 @@ def test_fallback_admission_failure_preserves_attempted_lane_cause():
         attempted = []
 
         def first_lane_misses(*args, attempted=attempted, **kwargs):
+            lane_balance._execution_accessors.bulk_fan_admission_context.get()[1]()
             attempted.append(True)
             return {"text": None, "reason": "lane_error", "error": "lane failed"}
 
@@ -103,8 +108,7 @@ def test_every_executor_and_lane_commits_before_provider():
 
                 def provider_call(model, prompt, *, selected_lane=selected_lane, executor=executor,
                                   pinned=pinned, clocks=clocks, **kwargs):
-                    if selected_lane == "codex" and executor != "api":
-                        lane_balance._execution_accessors.bulk_fan_admission_context.get()[1]()
+                    lane_balance._execution_accessors.bulk_fan_admission_context.get()[1]()
                     observations.append((selected_lane, executor, pinned, clocks[0].admitted_at(0) is not None))
                     return {"text": "served", "model": model, "executor": executor or selected_lane}
 
@@ -130,28 +134,23 @@ def test_every_executor_and_lane_commits_before_provider():
     assert len(observations) == len(lanes) * len(executors) * 2, observations
     assert all(admitted for _, _, _, admitted in observations), observations
 
-def test_metered_adapter_admission_precedes_key_and_provider():
+def test_metered_adapter_checks_key_before_admission():
     from spendguard import vendor_call
     from spendguard.generate.execution import execution_accessors
-    from spendguard.manage.admission.spend_refusal_error import SpendGateRefused
 
-    for admitted in (False, True):
-        token = execution_accessors.bulk_fan_admission_context.set((TASK_DEADLINE_S, lambda admitted=admitted: admitted))
-        try:
-            with (patch.object(adapters.config, "api_key", return_value=None) as key,
-                  patch.object(vendor_call, "served_check") as provider):
-                try:
-                    row = adapters._call_once("openai:test-model", "task", max_tokens=1, _skip_lane=True)
-                except SpendGateRefused as refusal:
-                    assert not admitted
-                    assert refusal.reason == "dispatch_saturated"
-                else:
-                    assert admitted, row
-                    assert row["error"].startswith("no key"), row
-                assert key.call_count == int(admitted)
-                provider.assert_not_called()
-        finally:
-            execution_accessors.bulk_fan_admission_context.reset(token)
+    admission_calls = []
+    token = execution_accessors.bulk_fan_admission_context.set(
+        (TASK_DEADLINE_S, lambda: admission_calls.append(True)))
+    try:
+        with (patch.object(adapters.config, "api_key", return_value=None) as key,
+              patch.object(vendor_call, "served_check") as provider):
+            row = adapters._call_once("openai:test-model", "task", max_tokens=1, _skip_lane=True)
+        assert row["error"].startswith("no key"), row
+        key.assert_called_once()
+        provider.assert_not_called()
+        assert not admission_calls
+    finally:
+        execution_accessors.bulk_fan_admission_context.reset(token)
 
 
 if __name__ == "__main__":
@@ -160,5 +159,5 @@ if __name__ == "__main__":
     test_pinned_codex_admission_refusal_is_a_row()
     test_fallback_admission_failure_preserves_attempted_lane_cause()
     test_every_executor_and_lane_commits_before_provider()
-    test_metered_adapter_admission_precedes_key_and_provider()
+    test_metered_adapter_checks_key_before_admission()
     print("OK test_lane_fan_admission_reacquisition")

@@ -1,0 +1,76 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; lane admission and settlement fixes",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/kimi_exec.py": {
+      "old": {
+        "max_cc": 24,
+        "mi": 44.95088065727963
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 45.96687193227189
+      }
+    },
+    "src/spendguard/generate/execution/subscription_cli_results.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 64.69232676353167
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 63.634298417055774
+      }
+    },
+    "src/spendguard/generate/execution/subscription_exec.py": {
+      "old": {
+        "max_cc": 26,
+        "mi": 52.549214777873864
+      },
+      "new": {
+        "max_cc": 27,
+        "mi": 52.24784869462028
+      }
+    },
+    "src/spendguard/generate/execution/zai_exec.py": {
+      "old": {
+        "max_cc": 22,
+        "mi": 59.70114549114013
+      },
+      "new": {
+        "max_cc": 24,
+        "mi": 58.80264581619308
+      }
+    },
+    "src/spendguard/generate/execution/zcode_exec.py": {
+      "old": {
+        "max_cc": 23,
+        "mi": 38.086885976482485
+      },
+      "new": {
+        "max_cc": 24,
+        "mi": 37.48445168622568
+      }
+    },
+    "src/spendguard/manage/token_operations/codex_daemon_broker.py": {
+      "old": {
+        "max_cc": 40,
+        "mi": 1.82024548315179
+      },
+      "new": {
+        "max_cc": 45,
+        "mi": 0.7490043640328131
+      }
+    },
+    "src/spendguard/manage/token_operations/kimi_daemon.py": {
+      "old": {
+        "max_cc": 31,
+        "mi": 53.12084942475648
+      },
+      "new": {
+        "max_cc": 31,
+        "mi": 53.030283843617866
+      }
+    }
+  }
+}

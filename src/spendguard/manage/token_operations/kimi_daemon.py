@@ -111,7 +111,7 @@ class _KimiAcpDaemon(_WarmStdioJsonRpcDaemon):
         return bool(ok)
 
     def run_warm(self, prompt, model=None, reasoning=None, timeout=None, cwd=None, recycle_on_timeout=False,
-                 kimi_cli_path: "str | None" = None):
+                 kimi_cli_path: "str | None" = None, admit_prompt=None):
         """One delegation on the WARM ACP server, CONCURRENCY-SAFE. Each call opens a FRESH `session/new` (isolated
         context), sends one `session/prompt`, concatenates the streamed `agent_message_chunk` text, and returns on the
         `stopReason` the prompt response carries. → {"text", "error"} (plus "tool_error" on a hard refusal). A call
@@ -176,8 +176,9 @@ class _KimiAcpDaemon(_WarmStdioJsonRpcDaemon):
                     self._session_waiters[session_id] = pw
                 try:
                     try:
-                        self._write_rpc(p, {"jsonrpc": "2.0", "id": prompt_rid, "method": "session/prompt", "params": {
-                            "sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]}})
+                        request = {"jsonrpc": "2.0", "id": prompt_rid, "method": "session/prompt", "params": {
+                            "sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]}}
+                        self._write_rpc(p, request, admit_write=admit_prompt)
                     except (BrokenPipeError, OSError):
                         pw["dead"] = True
                         pw["msg"] = {"__dead__": True}
