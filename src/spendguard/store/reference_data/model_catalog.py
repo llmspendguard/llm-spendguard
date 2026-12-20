@@ -85,6 +85,22 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.embed_max_batch.source": ("str", "required"),
     "capabilities.embed_max_batch.value": ("positive_int", "required"),
     "capabilities.function_calling": ("bool", "optional"),
+    "capabilities.image_input": ("dict", "optional"),
+    "capabilities.image_input.formats": ("list", "required"),
+    "capabilities.image_input.header": ("dict", "required"),
+    "capabilities.image_input.max_body_bytes": ("positive_int", "required"),
+    "capabilities.image_input.max_image_bytes": ("positive_int", "required"),
+    "capabilities.image_input.max_pixels": ("positive_int", "required"),
+    "capabilities.image_input.max_side_px": ("positive_int", "required"),
+    "capabilities.image_input.min_pixels": ("positive_int", "required"),
+    "capabilities.image_input.min_side_px": ("positive_int", "required"),
+    "capabilities.image_input.source": ("str", "required"),
+    "capabilities.image_input.token_rule_basis": ("str", "nullable"),
+    "capabilities.long_context": ("dict", "optional"),
+    "capabilities.long_context.header": ("dict", "required"),
+    "capabilities.long_context.source": ("str", "required"),
+    "capabilities.long_context.value": ("positive_int", "required"),
+    "capabilities.ltsafe_support_until": ("date", "optional"),
     "capabilities.mode": ("str", "required"),
     "capabilities.aliases_exempt_reason": ("str", "optional"),
     "capabilities.reasoning_exempt_reason": ("str", "optional"),
@@ -96,6 +112,13 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.parallel_function_calling": ("bool", "optional"),
     "capabilities.pdf_input": ("bool", "optional"),
     "capabilities.prompt_caching": ("bool", "optional"),
+    "capabilities.question_context_tokens": ("positive_int", "optional"),
+    "capabilities.regional_endpoint": ("dict", "optional"),
+    "capabilities.regional_endpoint.host": ("str", "required"),
+    "capabilities.regional_endpoint.price_multiplier": ("number", "required"),
+    "capabilities.regional_endpoint.source": ("str", "required"),
+    "capabilities.released": ("date", "optional"),
+    "capabilities.release_source": ("str", "optional"),
     "capabilities.response_schema": ("bool", "optional"),
     "capabilities.tool_choice": ("bool", "optional"),
     "context_window": ("dict", "required"),
@@ -716,22 +739,24 @@ def model_price(model_id):
 
 
 def _normalize_catalog_price_query_date(on_date):
-    """Normalize a catalog price query date to strict ISO YYYY-MM-DD."""
-    target = on_date or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-    if isinstance(target, (datetime.date, datetime.datetime)):
-        target = target.date().isoformat() if isinstance(target, datetime.datetime) else target.isoformat()
-    if not isinstance(target, str):
-        raise ValueError("on_date must be a YYYY-MM-DD date")
-    # Validate the WHOLE string (never a [:10] slice, which silently accepts a garbage suffix like
-    # '2026-01-01garbage'): a strict ISO date, or a full ISO datetime reduced to its date.
-    try:
+    """Normalize a price query to a UTC calendar date, treating naive timestamps as UTC."""
+    target = on_date or datetime.datetime.now(datetime.timezone.utc).date()
+    if isinstance(target, str):
+        # Validate the whole string; do not accept arbitrary suffixes on a date.
         try:
-            parsed = datetime.date.fromisoformat(target)
-        except ValueError:
-            parsed = datetime.datetime.fromisoformat(target).date()
-    except ValueError as exc:
-        raise ValueError("on_date must be a YYYY-MM-DD date") from exc
-    return parsed.isoformat()
+            try:
+                target = datetime.date.fromisoformat(target)
+            except ValueError:
+                target = datetime.datetime.fromisoformat(target)
+        except ValueError as exc:
+            raise ValueError("on_date must be a YYYY-MM-DD date") from exc
+    if isinstance(target, datetime.datetime):
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=datetime.timezone.utc)
+        target = target.astimezone(datetime.timezone.utc).date()
+    if not isinstance(target, datetime.date):
+        raise ValueError("on_date must be a YYYY-MM-DD date")
+    return target.isoformat()
 
 
 def price_for_date_from_record(record, on_date=None):

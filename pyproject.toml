@@ -54,7 +54,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 # The catalog is authored runtime price and capability data, required in installed wheels.
-spendguard = ["store/reference_data/model_catalog.json", "store/reference_data/catalog_seed.sql",
+spendguard = ["store/reference_data/image_token_rules.json", "store/reference_data/model_catalog.json", "store/reference_data/catalog_seed.sql",
               "store/reference_data/catalog_schema.sql", "store/reference_data/catalog.sqlite",
               "subscription_headroom_surfaces.json", "py.typed",
               "interface/capability_registry_data.jsonl", "interface/capability_catalog.sqlite3",

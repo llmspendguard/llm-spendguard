@@ -17,6 +17,10 @@
         "canonical_model_id",
         "catalog_read_only_inspection",
         "catalog_seed_document",
+        "evaluate_image_patch_rule",
+        "evaluate_image_tile_rule",
+        "image_rule_model_facts",
+        "image_token_rule_for_identity",
         "lane_spec",
         "model_record",
         "price_for_date_from_record",
@@ -211,7 +215,7 @@
         "receipt_closed_days_ready",
         "receipt_ledger_scope_matches",
         "receipt_rollups_are_required",
-      "reporting_rollup_open_day",
+        "reporting_rollup_open_day",
         "require_ready_receipt_rollups",
         "run_ledger_write"
       ]
@@ -559,6 +563,7 @@
       "surface_module": "spendguard.analyze.cost_estimation",
       "layer": "L1",
       "published_names": [
+        "ImageTokenRuleMissing",
         "expected_output_tokens",
         "provider_char_ratio",
         "stop_or_locked"

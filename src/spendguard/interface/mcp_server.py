@@ -375,7 +375,14 @@ def capability_vision_operation(args: dict):
         loaded = [_execution_accessors.resolve__load_image(i) for i in images]
     except Exception as e:
         return {"error": f"could not load an image ({type(e).__name__}: {str(e)[:80]})"}
-    in_tok = _execution_accessors.resolve__image_input_tokens(loaded, prov, raw) + (len(prompt) + len(system or "")) // 4
+    from spendguard.analyze.cost_estimation import ImageTokenRuleMissing
+    try:
+        in_tok = _execution_accessors.resolve__image_input_tokens(loaded, prov, raw) + (len(prompt) + len(system or "")) // 4
+    except ImageTokenRuleMissing as exc:
+        result = {"unruled": True, "estimate_usd": None, "n_images": len(images), "note": str(exc)}
+        if args.get("budget_usd") is not None:
+            result["error"] = f"refused: image tokens are unruled; cannot bound cost against budget_usd: {exc}"
+        return result
     out_est = int(args.get("max_out_tokens") or _VISION_OUT_EST)
     _seen = pricing.UNPRICED_SEEN.get(model, 0)
     est = pricing.cost_or_unpriced(model, in_tok, out_est, batch=False, provider=prov)   # records model in UNPRICED_SEEN if no card

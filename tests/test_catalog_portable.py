@@ -22,7 +22,7 @@ def catalog_portability_failures():
     shipped_models = shipped_document["models"]
     failures = []
     for model_id, record in sorted(shipped_models.items()):
-        shipped_price = record.get("price") or {}
+        shipped_price = model_catalog.price_for_date_from_record(record) or {}
         if shipped_price.get("in_") is None:
             continue
         try:
@@ -31,7 +31,7 @@ def catalog_portability_failures():
             failures.append(f"{model_id}: {type(exc).__name__}: {exc}")
             continue
         for price_axis, shipped_value in shipped_price.items():
-            if price_axis in {"source", "verified", "valid_from", "valid_to"}:
+            if price_axis in {"source", "verified", "valid_from", "valid_to", "valid_until"}:
                 continue
             if resolved.get(price_axis) != shipped_value:
                 failures.append(f"{model_id}: {price_axis} resolved={resolved.get(price_axis)!r} shipped={shipped_value!r}")

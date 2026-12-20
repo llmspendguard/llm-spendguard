@@ -164,6 +164,7 @@ def _plan(intent, candidates, prompts, judge_model, efforts, requirement_aware=F
     per-image number — to EVERY call that sees the image: the candidate run, the screen/generic judge, and the
     adjudicator (extraction reads the prompt TEXT only). A text-only slate is priced exactly as before."""
     import spendguard.manage.admission.admission_accessors as gate
+    from spendguard.analyze.cost_estimation import ImageTokenRuleMissing
     _stop = gate.resolve_deliberate_stop_types()               # SpendGateRefused / DispatchTimeout must PROPAGATE — never be
     n_eff = max(1, len(efforts))                        # swallowed into a false-low estimate by the broad guards below
     tasks = [_task_parts(p) for p in prompts]           # (prompt_text, images_or_None) — a string yields (string, None)
@@ -199,6 +200,8 @@ def _plan(intent, candidates, prompts, judge_model, efforts, requirement_aware=F
         total += pricing.realtime_cost(judge_model, judge_in, _JUDGE_OUT * n_judge)
     except _stop:
         raise
+    except ImageTokenRuleMissing:
+        detail[f"judge:{judge_model}"] = None
     except Exception:
         pass
     if requirement_aware:                                              # extraction (once/prompt, TEXT) + opus-adjudication CEILING
@@ -212,6 +215,8 @@ def _plan(intent, candidates, prompts, judge_model, efforts, requirement_aware=F
             total += pricing.realtime_cost(adj, adj_in, requirement_judge._JUDGE_OUT * n_judge)
         except _stop:
             raise
+        except ImageTokenRuleMissing:
+            detail[f"adjudicator:{adj}"] = None
         except Exception:
             pass
     return total, detail, len(candidates) * len(prompts) * n_eff, n_judge
@@ -258,14 +263,18 @@ def bakeoff(intent, candidates=None, prompts=None, sample_n=5, run=False, budget
     unpriced = [c for c, v in detail.items() if v is None]
     if not run:
         return dict(intent=intent, candidates=candidates, sample=len(prompts), runs=n_runs, judge_calls=n_judge,
-                    efforts=efforts_list, estimate_usd=round(est, 5), per_candidate=detail, unpriced=unpriced,
+                    efforts=efforts_list, estimate_usd=None if unpriced else round(est, 5), per_candidate=detail, unpriced=unpriced,
                     estimate_only=True,
-                    note=f"estimate only (~${est:.4f} + judging) over {len(efforts_list)} effort arm(s) per model; "
+                    note=("estimate incomplete: unpriced or unruled calls; " if unpriced else
+                          f"estimate only (~${est:.4f} + judging) over {len(efforts_list)} effort arm(s) per model; ") +
                          "call with run=True to measure. $0 subscription lanes are used where available.")
-    if budget_usd is not None and est > float(budget_usd):
-        return dict(intent=intent, candidates=candidates, estimate_usd=round(est, 5), refused=True,
-                    note=f"estimate ~${est:.4f} exceeds budget_usd ${float(budget_usd):.4f} — not run. Raise budget_usd "
-                         "or shrink the slate/sample/efforts.")
+    if budget_usd is not None and (unpriced or est > float(budget_usd)):
+        return dict(intent=intent, candidates=candidates, estimate_usd=None if unpriced else round(est, 5),
+                    unpriced=unpriced, refused=True,
+                    note="cannot bound an unpriced or unruled estimate against budget_usd" if unpriced else
+                         f"estimate ~${est:.4f} exceeds budget_usd ${float(budget_usd):.4f} — not run.")
+    if unpriced:
+        config.warn_once(f"[spendguard] bakeoff estimate is incomplete: unpriced or unruled {unpriced}")
 
     with config.scoped_intent_cap((intent, "spendguard:bakeoff-judge", "spendguard:requirement-extract", "spendguard:requirement-screen", "spendguard:requirement-adjudicate"), budget_usd):
         results = {}

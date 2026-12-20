@@ -114,7 +114,7 @@ def test_final_message_is_read_from_the_stream_not_the_stream_object(monkeypatch
 def test_sdk_rejected_sampling_kwarg_is_dropped_before_stream(monkeypatch):
     # Proof of bite against the installed SDK contract: argument binding fails before the method body can open a
     # transport, so this is deterministic and offline.  This was the exact production failure under SDK 1.15.0.
-    rejected_kwargs = {"model": "probe-model", "max_tokens": 1,
+    rejected_kwargs = {"model": MODEL, "max_tokens": 1,
                        "messages": [{"role": "user", "content": "ok"}], "temperature": 0}
     try:
         anthropic.resources.messages.Messages.stream(object(), **rejected_kwargs)
