@@ -312,8 +312,9 @@ def test_pairwise_outcome_sources_are_preserved_on_every_surface():
             if read_error:
                 expected.append(f"health read failed: {read_error}")
             for rendered in surfaces:
-                for reason in expected:
-                    assert reason in rendered
+                if isinstance(rendered, str):
+                    rendered = rendered.split(f"{expected_outcome.upper()} — ", 1)[1].splitlines()[0].removesuffix(".").split("; ")
+                assert rendered == expected
 
 
 
@@ -414,6 +415,8 @@ def test_reliability_text_status_matches_exit_for_all_outcomes():
     for status, expected_code, row, reasons, timeout in scenarios:
         result = {"lanes": {"lane": row.copy()}, "metered": {}, "causes": [
             {"kind": "warning", "source": "fixture", "reason": reason} for reason in reasons]}
+        if row["reachable"] and not reasons and not timeout:
+            result["causes"].append({"kind": "ok", "source": "fixture", "reason": "probe succeeded"})
         if not row["reachable"]:
             result["causes"].append({"kind": "failure", "source": "fixture", "reason": row["reason"]})
         actions = [{"kind": "lane", "resource": "lane", "issue": "deadline", "fix": "retry", "timed_out": True}] if timeout else []

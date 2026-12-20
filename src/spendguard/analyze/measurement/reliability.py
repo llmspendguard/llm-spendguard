@@ -283,8 +283,8 @@ def derive_health_outcome(causes):
     """Derive every public outcome field from the same ordered observations."""
     kinds = {cause["kind"] for cause in causes}
     if "failure" in kinds:
-        outcome, partial, exit_code, label = "failed", False, 2, "FAILED"
-    elif "unreviewed" in kinds:
+        outcome, partial, exit_code, label = "failed", "unreviewed" in kinds, 2, "FAILED"
+    elif "unreviewed" in kinds or not kinds:
         outcome, partial, exit_code, label = "UNREVIEWED", True, 1, "UNREVIEWED"
     elif "warning" in kinds:
         outcome, partial, exit_code, label = "warn", False, 0, "WARN"
@@ -323,7 +323,9 @@ def sweep_outcome(result, *, read_error=None, write_failed=False, reasons=None):
                 for observation in observations:
                     if observation not in causes:
                         causes.append(observation)
-    if not has_explicit_causes and not result.get("lanes") and not any(c["kind"] == "unreviewed" for c in causes):
+    if not has_explicit_causes and not causes:
+        causes.append({"kind": "unreviewed", "source": "sweep", "reason": "legacy record carries no causes"})
+    elif not has_explicit_causes and not result.get("lanes") and not any(c["kind"] == "unreviewed" for c in causes):
         causes.append({"kind": "unreviewed", "source": "sweep", "reason": "no lane probe completed"})
     if read_error:
         causes.append({"kind": "unreviewed", "source": "health read", "reason": f"health read failed: {read_error}"})

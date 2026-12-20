@@ -297,3 +297,7 @@ Measure reuse to test the belief that it is rare. Resubmissions after collection
 Owner decisions 2026-12-15 12:45, 13:02 and 15:06 retain historical records, drop unfinished work after 24 hours, and require efficient working behavior. A free-only fan may hedge across eligible free lanes; its coordinator budget accounts for the fallback schedule, and completed results are checkpointed at a timeout. Queue leases can be sized to a requested call timeout. The open lease-expiry issue above remains: a call can outlive that timeout, so this does not yet guarantee live ownership.
 
 The fan uses a private clock and future coordination seam for deterministic deadline tests, keeping those controls off the public capability surface; the defaults retain real-time behavior. The fifty-row hedge proof freezes the outer coordinator clock while runnable workers finish and advances each hedge to its launch deadline without depending on scheduler speed. The coordinator deadline proof also controls the fan and hedge timers and verifies that two hung lanes produce the hedge coordinator timeout after both have started.
+
+### Health outcome evidence, 2026-12-20
+
+Consistent with owner decisions 2026-12-15 12:45, 13:02 and 15:06, an empty set of health causes is UNREVIEWED and nonzero. Any unreviewed cause sets partial even when a failure determines FAILED. Legacy records with no observations receive an explicit unreviewed cause; reason order is preserved across surfaces.

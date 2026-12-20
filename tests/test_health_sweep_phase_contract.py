@@ -65,13 +65,15 @@ class HealthSweepPhaseContract(unittest.TestCase):
         self.assertNotIn("result is also cached", result["note"])
 
     def test_mcp_sweep_outcomes_cover_empty_partial_failure_and_success(self):
-        cases = [({}, False, "ok"),
+        cases = [({}, False, "UNREVIEWED"),
                  ({"example": {"reachable": True}}, True, "UNREVIEWED"),
                  ({"example": {"reachable": False}}, False, "failed"),
                  ({"example": {"reachable": True}}, False, "ok")]
         for lane_rows, partial, outcome in cases:
             causes = ([{"kind": "unreviewed", "source": "sweep", "reason": "incomplete"}]
                       if partial else [])
+            if outcome == "ok":
+                causes.append({"kind": "ok", "source": "lane", "reason": "probe succeeded"})
             if outcome == "failed":
                 causes.append({"kind": "failure", "source": "lane", "reason": "probe failed"})
             sweep_result = {"lanes": lane_rows, "metered": {}, "partial": partial, "causes": causes}

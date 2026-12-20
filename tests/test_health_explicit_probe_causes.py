@@ -13,7 +13,7 @@ class ExplicitProbeCauseTests(unittest.TestCase):
         result = {"causes": [], "lanes": {"explicit-cause-lane": {"reachable": False}}}
         reliability.sweep_outcome(result)
         self.assertEqual((result["outcome"], result["partial"], result["exit_code"], result["label"]),
-                         ("ok", False, 0, "OK"))
+                         ("UNREVIEWED", True, 1, "UNREVIEWED"))
 
     def test_unreviewed_probe_does_not_replace_health(self):
         resource = "explicit-cause-persistence"

@@ -60,7 +60,7 @@ class HealthExceptionDiagnosticGuard(unittest.TestCase):
                     with self.assertLogs(level=logging.ERROR) as captured:
                         result = mcp_server._tool_health({})
                 self.assert_health_exception_evidence(result.pop("diagnostic"), captured)
-                self.assertFalse(result["partial"])
+                self.assertTrue(result["partial"])
                 self.assertEqual(result.pop("outcome"), "failed")
                 self.assertEqual(baseline.pop("outcome"), "failed")
                 self.assertTrue(any(cause["kind"] == "unreviewed"

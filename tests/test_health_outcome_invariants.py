@@ -27,8 +27,8 @@ class HealthOutcomeInvariantTests(unittest.TestCase):
                               for index, kind in enumerate(combination)]
                     expected = reliability.derive_health_outcome(causes)
                     if "failure" in combination:
-                        wanted = ("failed", False, True, "FAILED")
-                    elif "unreviewed" in combination:
+                        wanted = ("failed", "unreviewed" in combination, True, "FAILED")
+                    elif "unreviewed" in combination or not combination:
                         wanted = ("UNREVIEWED", True, True, "UNREVIEWED")
                     elif "warning" in combination:
                         wanted = ("warn", False, False, "WARN")

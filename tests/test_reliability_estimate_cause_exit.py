@@ -31,9 +31,9 @@ class ReliabilityEstimateCauseExitTests(unittest.TestCase):
         with patch.object(reliability, "plan", return_value={}), \
              patch.object(reliability, "sweep_estimate", return_value={}):
             result = reliability.sweep(run=False)
-        self.assertEqual(result["label"], "OK")
-        self.assertEqual(result["exit_code"], 0)
-        self.assertFalse(result["partial"])
+        self.assertEqual(result["label"], "UNREVIEWED")
+        self.assertNotEqual(result["exit_code"], 0)
+        self.assertTrue(result["partial"])
 
     def test_missing_probe_target_is_a_typed_unreviewed_observation(self):
         provider = "missing-target-provider"

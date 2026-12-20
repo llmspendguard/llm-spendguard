@@ -50,6 +50,14 @@ class HealthCauseRegressionTests(unittest.TestCase):
         self.assertEqual(reliability.sweep_outcome(result, write_failed="write failed"), "UNREVIEWED")
         self.assertTrue(result["partial"])
 
+    def test_legacy_empty_record_is_unreviewed(self):
+        result = {"lanes": {}, "metered": {}}
+        self.assertEqual(reliability.sweep_outcome(result), "UNREVIEWED")
+        self.assertEqual(result["causes"], [{"kind": "unreviewed", "source": "sweep",
+                                              "reason": "legacy record carries no causes"}])
+        self.assertTrue(result["partial"])
+        self.assertNotEqual(result["exit_code"], 0)
+
     def test_lane_refusal_message_includes_executor_error(self):
         error = "cause-regression executor evidence"
         with patch("spendguard.analyze.measurement.record_decision"):
@@ -65,6 +73,7 @@ if __name__ == "__main__":
         "test_auth_status_exception_is_visible_to_probe",
         "test_unexpected_health_read_exception_is_caught",
         "test_health_write_failure_sets_partial",
+        "test_legacy_empty_record_is_unreviewed",
         "test_lane_refusal_message_includes_executor_error",
     )
     suite = unittest.TestSuite(HealthCauseRegressionTests(case) for case in cases)
