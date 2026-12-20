@@ -1304,6 +1304,7 @@ LANE_REFUSAL_ERROR_INLINE_BYTES_DEFAULT = 1024
 def _lane_refusal_error_detail(error):
     """Keep short errors inline and retain oversized evidence as a verified compressed copy."""
     from pathlib import Path
+    import zlib
     from spendguard.store.configuration import publish_verified_gzip_segment
 
     text = str(error)
@@ -1317,7 +1318,7 @@ def _lane_refusal_error_detail(error):
     destination = Path(config.HOME) / "lane-refusal-oversized" / (digest + ".txt.gz")
     try:
         publish_verified_gzip_segment(destination, payload)
-    except (OSError, EOFError) as exc:
+    except (OSError, EOFError, zlib.error) as exc:
         failure = str(exc).encode("utf-8", errors="backslashreplace").decode("utf-8")
         return f"{text} [full error copy failed: {failure}; sha256={digest}]"
     preview = payload[:limit].decode("utf-8", errors="ignore")

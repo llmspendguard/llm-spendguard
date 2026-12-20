@@ -191,6 +191,13 @@ No additional owner decision is recorded for this guarantee.
   - Proving tests: `tests/test_reliability_unmeasured_health.py` (`test_reliability_requests_disabled_lanes`, `test_reliability_probes_disabled_registered_lane`); `tests/test_health_sweep_phase_contract.py`.
   - Owner 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
+- **DELIVERY-002-AS-health-sweep-write-failure** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A completed reliability sweep cannot persist its health results.
+  - When: The sweep reports in text or JSON mode.
+  - Then: It reports the write failure and UNREVIEWED, exits 1, and does not notify using stale health rows.
+  - Proving test: `tests/test_reliability_failed_exit.py` (`test_reliability_health_write_failure_is_unreviewed`).
+  - Owner 12:45: retain past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 ## Known Gaps
 
 Pool resilience (owner 2026-12-15 12:45, 13:02, 15:06): broker pool workers serve one-shot turns without MCP servers; interactive delegates retain their MCP policy. Failed pool spawns recover with bounded per-slot backoff rather than restarting the owner. Attach and owner-start budgets are independent, and a held owner lock prevents a redundant start. The pool monitor publishes degradation for lane health without a synchronous broker call. Serving must not wait for ledger bookkeeping; durable retry must preserve active-session exclusion against the reaper. That bookkeeping guarantee remains open until the complete recovery path is implemented and proved.

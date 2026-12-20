@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; surface health persistence failures and retain corrupt-segment refusal evidence",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/measurement/reliability.py": {
+      "old": {
+        "max_cc": 53,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 60,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/generate/execution/vendor_call.py": {
+      "old": {
+        "max_cc": 43,
+        "mi": 2.444908458116468
+      },
+      "new": {
+        "max_cc": 43,
+        "mi": 2.4333514418415056
+      }
+    }
+  }
+}

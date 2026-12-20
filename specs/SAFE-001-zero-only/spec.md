@@ -29,6 +29,8 @@ The infrastructure-down exception in `INTENT.md:117-120` needs the correction be
 
 - **SAFE-001-FR-10**: A lane refusal identifies its structured cause and appropriate remedy; only an auth refusal suggests login. Preserve the complete lane error on the decision row, including the complete text of an exception raised by the lane, for both refusal and metered fallback. Spill oversized evidence rather than silently cutting it; display may use a preview. Strict-schema routing, lane errors, cooling or quota, unsupported providers, disabled executors, and image requests each name their own remedy (Owner 2026-12-15 12:45: records kept compactly; 13:02: ship working behaviour; 15:06: code and tests within time bounds). `tests/test_lane_refusal_error_retention.py` exercises a raised exception with a distinctive tail.
 
+  If an existing compressed evidence segment is corrupt or cannot be verified, retain the complete lane error inline and report the storage failure; do not replace the refusal with a decompression exception (Owner 2026-12-15 12:45: records kept; 13:02: ship working behaviour; 15:06: complete code and tests within time bounds).
+
   Refusal-to-remedy inventory:
 
   | Cause | Remedy |
@@ -208,3 +210,5 @@ Replace this exact passage in `INTENT.md:117-120`:
 With:
 
 > The ONE deliberate exception: a lane that is infrastructure-DOWN (auth expired / CLI crash / rejected model) fails over to another $0 lane first, then uses metered service only within the confirmed caps when eligible; it must never be open-ended. Which case it is remains a STRUCTURAL split on the miss reason (`lane_error`/`auth` vs an unsuitable-task reason), never a parse of the error prose (that is the agentic remediation's job).
+
+Lane probe result integrity (Owner 2026-12-15 13:02 and 15:06): An overall-deadline-aborted lane probe is unmeasured and leaves prior cached probe evidence unchanged. `lanes --probe` exits 0 for healthy measurements, 1 when none are measured or a deadline leaves the probe incomplete, and 2 for measured failures; the help states these outcomes.

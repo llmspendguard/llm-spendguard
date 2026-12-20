@@ -337,7 +337,8 @@ def _probe_lane_set(timeout_s, deadline, scheduling, include_disabled):
         done, unfinished = wait(pending, timeout=remaining)
         for future in done:
             row = future.result()
-            _record_probe(row["lane"], row["ok"])
+            if row.get("error") != "overall deadline exceeded":
+                _record_probe(row["lane"], row["ok"])
             rows.append(row)
         for future in unfinished:
             name, started = pending[future]
@@ -846,9 +847,16 @@ def main(argv=None):
     # queue + drained lines below are the only output it needs.
     _operator_view = not any(registered_cli_option_token(flag) in argv for flag in
                              ('lanes/--drain', 'lanes/--gate', 'lanes/--jsonl', 'lanes/--json'))
+    probe_exit = 0
     if registered_cli_option_token('lanes/--probe') in argv:
         print("probe (one tiny plan-billed prompt per enabled lane, $0):")
-        for r in probe():
+        probe_rows = probe()
+        measured = [r for r in probe_rows if not r.get("skipped") and r.get("error") != "overall deadline exceeded"]
+        if not measured or any(r.get("error") == "overall deadline exceeded" for r in probe_rows):
+            probe_exit = 1
+        elif any(not r.get("ok") for r in measured):
+            probe_exit = 2
+        for r in probe_rows:
             if r.get("skipped"):
                 print(f"  {r['lane']:<12} skipped: {r['skipped']}")
             elif r["ok"]:
@@ -1018,7 +1026,7 @@ def main(argv=None):
     if registered_cli_option_token('lanes/--bulk') in argv:
         bulk_exit = _run_lane_bulk_cli(argv)
         if bulk_exit is not None:
-            return bulk_exit
+            return probe_exit or bulk_exit
     if registered_cli_option_token('lanes/--enqueue') in argv:                               # DURABLY append tasks (never blocks) — drain them later
         from .. import lane_queue
         rest = argv[argv.index(registered_cli_option_token('lanes/--enqueue')) + 1:]
@@ -1090,7 +1098,7 @@ def main(argv=None):
             print(f"queue-db migration failed: {r['error']}")
         else:
             print(f"queue-db migration: {r.get('note')}")
-    return 0
+    return probe_exit
 
 
 from . import platform_accessors as _platform_accessors

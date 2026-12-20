@@ -602,7 +602,7 @@ def note_lane_auth_down(lane, cmd="", sustained_only=True):
 # server + a commit hook all hitting the writer) a serialize_ledger_function raised LedgerQueryDeadline uncaught out
 # of the CLI health path (768) and stalled a commit chain. A telemetry write failing must warn-once, never crash its
 # caller. Durable spend/money writers stay serialize_ledger_function (the whole point of the two-decorator split).
-@best_effort_ledger_function
+@best_effort_ledger_function(failure_result=False)
 def _persist_health(sweep_result, acts=None):
     """Record the last check's reachability (+ any remediation fixes) so the RECEIPT and the notifier can read it
     with NO new sweep — that is what lets a red lane surface in every conversation for $0. One row per resource.
@@ -651,6 +651,7 @@ def _persist_health(sweep_result, acts=None):
                        "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts,failure_kind) "
                        "VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
         db.commit()
+    return True
 
 
 def health_reds(since_hours=48, *, read_only=False):
@@ -857,14 +858,15 @@ def main(argv=None):
         read_error = _read_health_alert_snapshot(stale_hours)[2] if run else None
         if run and not read_error:
             read_error = _attach_deadline_prior_results(result)
-        if run:
-            _persist_health(result)
+        write_failed = run and _persist_health(result) is False
         incomplete = run and (result.get("partial") or not result["lanes"] or all(
-            d.get("reason") == "overall deadline exceeded" for d in result["lanes"].values()) or bool(read_error))
+            d.get("reason") == "overall deadline exceeded" for d in result["lanes"].values()) or bool(read_error) or write_failed)
         if incomplete:
             result["outcome"] = "UNREVIEWED"
         if read_error:
             result["health_read_error"] = read_error
+        if write_failed:
+            result["health_write_error"] = "health write failed; results were not persisted"
         print(_json.dumps(result, indent=2))
         failed = run and any(not d.get("reachable") for group in ("lanes", "metered") for d in result[group].values())
         return 1 if incomplete else 2 if failed else 0
@@ -896,7 +898,9 @@ def main(argv=None):
     acts = None
     if registered_cli_option_token('reliability/--remediate') in argv:                            # tell the user EXACTLY what to fix for each down resource
         acts = remediate(res, deadline=deadline)         # agentic + cached — $0 when all healthy, only pays for NEW failures
-        if not acts and not unreviewed and not res.get("partial") and all(
+    write_failed = _persist_health(res, acts) is False  # cache for the receipt and notifier
+    if registered_cli_option_token('reliability/--remediate') in argv:
+        if not acts and not unreviewed and not write_failed and not res.get("partial") and all(
             row.get("reachable") for group in ("lanes", "metered") for row in res[group].values()
         ):
             print("\n  ✅ ALL HEALTHY — no action needed.")
@@ -907,15 +911,16 @@ def main(argv=None):
                 print(f"        → {a.get('fix')}" + (f"    ·    run: {a['command']}" if a.get("command") else ""))
         else:
             print("\n  ⚠ UNREVIEWED — health or remediation did not complete.")
-    _persist_health(res, acts)                           # cache the result so the RECEIPT + notifier read it for $0 later
-    if registered_cli_option_token('reliability/--notify') in argv:                               # macOS push on any red (for the SCHEDULED, headless run)
+    if write_failed:
+        print("\n  ⚠ UNREVIEWED — health write failed; results were not persisted.")
+    if not write_failed and registered_cli_option_token('reliability/--notify') in argv:                               # macOS push on any red (for the SCHEDULED, headless run)
         reds = [row for row in health_reds() if row.get("reason") != "overall deadline exceeded"]
         if reds:
             _notify_macos("spendguard: %d lane/API down" % len(reds),
                           (reds[0].get("fix") or "run: spendguard reliability --run --remediate")
                           + " — " + ", ".join(r["resource"] for r in reds[:5]))
     failed = any(not d.get("reachable") for group in ("lanes", "metered") for d in res[group].values())
-    return 1 if unreviewed or res.get("partial", False) else 2 if failed else 0
+    return 1 if unreviewed or res.get("partial", False) or write_failed else 2 if failed else 0
 
 
 

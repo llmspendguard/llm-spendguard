@@ -4,6 +4,7 @@ align_test_startup_home(prefix="sg-reliability-exit-")
 
 import contextlib
 import io
+import json
 from unittest.mock import patch
 
 from spendguard import reliability
@@ -28,5 +29,30 @@ def test_reliability_failed_resource_exit_codes():
     assert not failures, failures
 
 
+def test_reliability_health_write_failure_is_unreviewed():
+    estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
+    for json_mode, remediate in ((False, False), (False, True), (True, False)):
+        result = {"lanes": {"lane": {"reachable": True}}, "metered": {}, "partial": False}
+        args = ["--run"] + (["--json"] if json_mode else []) + (["--remediate"] if remediate else [])
+        with patch.object(reliability, "sweep_estimate", return_value=estimate), \
+             patch.object(reliability, "sweep", return_value=result), \
+             patch.object(reliability, "_read_health_alert_snapshot", return_value=([], [], None)), \
+             patch.object(reliability, "remediate", return_value=[]), \
+             patch("spendguard.analyze.measurement.measurement_accessors.resolve_refresh_lane_servability"), \
+             patch.object(reliability, "_health_db", side_effect=OSError("health storage unavailable")), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            code = reliability.main(args)
+        assert code == 1
+        if json_mode:
+            response = json.loads(output.getvalue())
+            assert response["outcome"] == "UNREVIEWED"
+            assert response["health_write_error"]
+        else:
+            assert "UNREVIEWED" in output.getvalue()
+            assert "health write failed" in output.getvalue()
+            assert "ALL HEALTHY" not in output.getvalue()
+
+
 if __name__ == "__main__":
     test_reliability_failed_resource_exit_codes()
+    test_reliability_health_write_failure_is_unreviewed()

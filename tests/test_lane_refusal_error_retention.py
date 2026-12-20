@@ -6,10 +6,14 @@ align_test_startup_home(prefix="sg-test-lane-refusal-error-")
 
 import gzip
 import hashlib
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
 from spendguard.generate.execution import vendor_call
+
+GZIP_DEFLATE_FIRST_BYTE = 10
+DEFLATE_INVALID_BLOCK_TYPE = 0x06
 
 
 def test_lane_executor_error_is_recorded_on_refusal_and_fallback():
@@ -111,6 +115,36 @@ def test_lane_refusal_preserves_evidence_when_archive_fails():
         assert all(error in row["why"] and str(failure) in row["why"] for row in decisions)
 
 
+def test_lane_refusal_preserves_evidence_when_existing_archive_is_corrupt():
+    from spendguard.manage.admission import LaneUnavailableRefusal
+    from test_lane_failure_decision_grid import LANE_GRID_LANE
+
+    error = "whole corrupt archive evidence λ " * 20
+    payload = error.encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()
+    corrupt = bytearray(gzip.compress(payload))
+    corrupt[GZIP_DEFLATE_FIRST_BYTE] = DEFLATE_INVALID_BLOCK_TYPE
+    decisions = []
+    with tempfile.TemporaryDirectory() as home:
+        destination = Path(home) / "lane-refusal-oversized" / (digest + ".txt.gz")
+        destination.parent.mkdir()
+        destination.write_bytes(corrupt)
+        with (patch.object(vendor_call.config, "HOME", home),
+              patch.object(vendor_call.config, "_cfg_get", return_value=12),
+              patch("spendguard.analyze.measurement.record_decision",
+                    side_effect=lambda **row: decisions.append(row))):
+            for allowed in (False, True):
+                try:
+                    vendor_call._record_lane_metering_transition(LANE_GRID_LANE, "miss:lane_error",
+                                                                allow_metered=allowed, lane_error=error)
+                    assert allowed
+                except LaneUnavailableRefusal:
+                    assert not allowed
+        assert len(decisions) == 2
+        assert all(error in row["why"] and "full error copy failed" in row["why"] for row in decisions)
+        assert destination.read_bytes() == corrupt
+
+
 def test_lane_routing_and_admission_refusals_describe_their_remedies():
     from test_lane_failure_decision_grid import LANE_GRID_LANE
 
@@ -130,6 +164,7 @@ if __name__ == "__main__":
     test_lane_refusal_error_detail_keeps_small_error_inline()
     test_lane_transition_records_oversized_error_copy()
     test_lane_refusal_preserves_evidence_when_archive_fails()
+    test_lane_refusal_preserves_evidence_when_existing_archive_is_corrupt()
     test_lane_refusal_preserves_invalid_executor_bytes()
     test_lane_routing_and_admission_refusals_describe_their_remedies()
     print("PASS: lane refusal error evidence")
