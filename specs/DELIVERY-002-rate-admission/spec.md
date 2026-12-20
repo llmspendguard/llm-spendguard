@@ -178,6 +178,12 @@ No additional owner decision is recorded for this guarantee.
   - Proving tests: `tests/test_reliability_deadline_preserves_measurement.py`, `tests/test_reliability_unmeasured_health.py`.
   - Implementation status: kind-qualified health storage and legacy compatibility are implemented, including an overlay that retains legacy rows while preferring kind-qualified writes.
 
+- **DELIVERY-002-AS-health-outcome-reasons** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: Multiple probe, target, health read, write, or deadline failures occur during a sweep.
+  - Then: The shared outcome accumulates their reasons in order without duplicates; CLI text, CLI JSON, API and MCP retain every cause, including when an MCP deadline interrupts a health read.
+  - Proving tests: `tests/test_reliability_failed_exit.py` (`test_pairwise_outcome_sources_are_preserved_on_every_surface`, `test_missing_target_and_probe_exception_accumulate_across_surfaces`, `test_mcp_deadline_preserves_probe_exception`).
+  - Owner 12:45: retain records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 - **DELIVERY-002-AS-health-write-failure** (owner 2026-12-15 13:02)
   - Given: A completed health sweep cannot persist its results.
   - Then: The CLI exits 1 and reports UNREVIEWED; the shared API and MCP health operation reports UNREVIEWED, partial results and the storage failure without claiming the result was cached.

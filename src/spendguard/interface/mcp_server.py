@@ -571,7 +571,6 @@ def capability_health_operation(args: dict):
                 "warmup_s": None, "lane_scheduling": {}, "partial_reason": "health operation deadline exceeded",
                 "summary": {"lanes_up": 0, "lanes_total": 0, "metered_up": 0, "metered_total": 0, "down": []},
                 "note": "Health operation exceeded its overall deadline; results are partial."}
-    progress["outcome"] = reliability.sweep_outcome(progress)
     completed = threading.Event()
 
     def run_health_operation():
@@ -579,7 +578,8 @@ def capability_health_operation(args: dict):
             progress.update(_health_operation_until_deadline(args, deadline, progress))
         except Exception as exc:
             logging.getLogger(__name__).exception("Health MCP operation failed")
-            progress.update({"partial": True, "error": repr(exc)})
+            progress.update({"partial": True, "error": repr(exc),
+                             "partial_reason": f"health operation failed: {exc!r}"})
             progress["outcome"] = reliability.sweep_outcome(progress)
         finally:
             completed.set()
@@ -588,8 +588,11 @@ def capability_health_operation(args: dict):
                      name="spendguard-mcp-health", daemon=True).start()
     completed.wait(max(0.0, response_deadline - time.monotonic()))
     if not completed.is_set():
-        return {**progress, "partial": True, "outcome": reliability.sweep_outcome({**progress, "partial": True}),
-                "note": "Health operation exceeded its overall deadline; results are partial."}
+        result = {**progress, "partial": True}
+        result["outcome_reasons"] = [*(progress.get("outcome_reasons") or []), "health operation deadline exceeded"]
+        result["outcome"] = reliability.sweep_outcome(result)
+        result["note"] = "Health operation exceeded its overall deadline; results are partial."
+        return result
     return dict(progress)
 
 
@@ -630,17 +633,19 @@ def _health_operation_until_deadline(args, deadline, progress):
         res = reliability.sweep(run=run, timeout_s=timeout_s, deadline=deadline)
     except Exception as e:
         logging.getLogger(__name__).exception("Health-check sweep failed")
-        return {"warmup_s": None, "lane_scheduling": {}, "partial": True,
-                "outcome": reliability.sweep_outcome({"partial": True, "lanes": {}, "metered": {}}),
-                "partial_reason": "health sweep internal error", "error": f"health-check internal error: {e!r}",
+        failed = {"warmup_s": None, "lane_scheduling": {}, "partial": True,
+                "partial_reason": f"health sweep internal error: {e!r}", "error": f"health-check internal error: {e!r}",
                 "diagnostic": {"exception": repr(e), "traceback": traceback.format_exc()},
                 "note": "the reachability surface hit an internal error and DEGRADED (it did not crash); fix the error "
                         "or update a skewed install, then re-run.",
                 "lanes": {}, "metered": {}, "actions": [],
                 "summary": {"lanes_up": 0, "lanes_total": 0, "metered_up": 0, "metered_total": 0, "down": []}}
+        failed["outcome"] = reliability.sweep_outcome(failed)
+        return failed
     progress.update({"lanes": res["lanes"], "metered": res["metered"], "partial": True,
                      "warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
-                     "partial_reason": res.get("partial_reason"), "setup_error": res.get("setup_error")})
+                     "partial_reason": res.get("partial_reason"), "outcome_reasons": res.get("outcome_reasons", []),
+                     "setup_error": res.get("setup_error")})
     lanes_up = sum(1 for d in res["lanes"].values() if d.get("reachable"))
     met_up = sum(1 for d in res["metered"].values() if d.get("reachable"))
     down = ([f"lane:{k}" for k, d in res["lanes"].items() if not d.get("reachable")]

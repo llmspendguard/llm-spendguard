@@ -181,19 +181,24 @@ def _probe_metered_one(prov, mid, timeout_s):
 def sweep_outcome(result, *, read_error=None, write_failed=False):
     """Classify a completed sweep consistently across all reporting surfaces."""
     lanes = result.get("lanes") or {}
-    reasons = []
-    if result.get("partial_reason"):
+    reasons = list(dict.fromkeys(result.get("outcome_reasons") or []))
+    for group in ("metered", "lanes"):
+        for row in (result.get(group) or {}).values():
+            reason = row.get("reason")
+            if reason and not row.get("reachable") and reason not in reasons:
+                reasons.append(reason)
+    if result.get("partial_reason") and result["partial_reason"] not in reasons:
         reasons.append(result["partial_reason"])
-    elif result.get("partial"):
+    if not reasons and result.get("partial"):
         reasons.append("some probes did not complete")
-    elif not lanes:
+    elif not reasons and not lanes:
         reasons.append("no lane probe completed")
-    elif all(row.get("reason") == "overall deadline exceeded" for row in lanes.values()):
-        reasons.append("overall deadline exceeded")
-    if read_error:
+    if read_error and f"health read failed: {read_error}" not in reasons:
         reasons.append(f"health read failed: {read_error}")
     if write_failed:
-        reasons.append(write_failed if isinstance(write_failed, str) else "health write failed; results were not persisted")
+        reason = write_failed if isinstance(write_failed, str) else "health write failed; results were not persisted"
+        if reason not in reasons:
+            reasons.append(reason)
     result["outcome_reasons"] = reasons
     if (result.get("partial") or not lanes or read_error or write_failed
             or all(row.get("reason") == "overall deadline exceeded" for row in lanes.values())):
@@ -1010,8 +1015,8 @@ def main(argv=None):
     unreviewed = sweep_outcome(res, read_error=read_error) == "UNREVIEWED"
     if unreviewed:
         print(f"\n  ⚠ UNREVIEWED — {'; '.join(res['outcome_reasons'])}.")
-    elif res.get("partial"):
-        print("\n  ⚠ UNREVIEWED — some probes did not complete.")
+    elif res["outcome_reasons"]:
+        print(f"\n  ⚠ FAILED — {'; '.join(res['outcome_reasons'])}.")
     acts = None
     if registered_cli_option_token('reliability/--remediate') in argv:                            # tell the user EXACTLY what to fix for each down resource
         acts = remediate(res, deadline=deadline)         # agentic + cached — $0 when all healthy, only pays for NEW failures

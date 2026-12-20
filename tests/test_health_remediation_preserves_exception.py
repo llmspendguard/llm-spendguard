@@ -65,7 +65,7 @@ class HealthExceptionDiagnosticGuard(unittest.TestCase):
                 self.assertEqual(baseline.pop("outcome"), "failed")
                 self.assertIn(HEALTH_EXCEPTION_DETAIL, result.pop("health_write_error"))
                 self.assertIn(HEALTH_EXCEPTION_DETAIL, result["partial_reason"])
-                self.assertIn(HEALTH_EXCEPTION_DETAIL, result["outcome_reasons"][0])
+                self.assertTrue(any(HEALTH_EXCEPTION_DETAIL in reason for reason in result["outcome_reasons"]))
                 self.assertIn("could not be cached", result["note"])
                 result.update(partial=baseline["partial"], partial_reason=baseline["partial_reason"],
                               outcome_reasons=baseline["outcome_reasons"], note=baseline["note"])
