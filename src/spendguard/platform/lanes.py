@@ -71,7 +71,7 @@ def _last_probe_ok(lane, *, strict=False):
     import json
     try:
         r = json.loads(_probe_cache_path().read_text()).get(lane) or {}
-        return (bool(r.get("ok")), r.get("ts") or "")
+        return (r.get("ok") if strict else bool(r.get("ok")), r.get("ts") or "")
     except FileNotFoundError:
         return (False, "")
     except Exception:

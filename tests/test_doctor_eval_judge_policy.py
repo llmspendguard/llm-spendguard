@@ -4,6 +4,11 @@ align_test_startup_home(prefix="sg-doctor-eval-judge-")
 
 import contextlib
 import io
+import datetime
+import inspect
+import json
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 from spendguard.manage.admission import gate, bulkgate
@@ -53,7 +58,8 @@ def test_recorded_judge_state_uses_cache_and_health():
     from spendguard.platform import platform_accessors
     rows = [{"kind": "lane", "resource": "bad-lane", "ts": "2026-12-01T00:00:00+00:00"},
             {"kind": "metered", "resource": READY_LANE, "ts": "2026-12-01T00:00:00+00:00"}]
-    observations = {"bad-lane": (True, "2026-11-01T00:00:00+00:00"), READY_LANE: (True, "2026-12-01T00:00:00+00:00")}
+    fresh = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    observations = {"bad-lane": (True, fresh), READY_LANE: (True, fresh)}
     with (patch.object(reliability, "health_reds", return_value=rows) as health,
           patch.object(platform_accessors, "resolve__last_probe_ok", side_effect=lambda lane, **kw: observations[lane]),
           patch.object(lane_balance._reference_data_accessors, "resolve_lanes", return_value=list(observations)),
@@ -64,7 +70,82 @@ def test_recorded_judge_state_uses_cache_and_health():
         lane, state, timestamp, candidates = lane_balance.recorded_lane_gate_judge_state(JUDGE)
     assert (lane, state, timestamp) == ("bad-lane", False, rows[0]["ts"])
     assert candidates == [(READY_LANE, [READY_MODEL])]
-    health.assert_called_once_with(read_only=True)
+    health.assert_called_once_with(read_only=True, resources=[("lane", lane) for lane in observations])
+
+
+def check_eval_judge_recorded_freshness_and_candidates(case):
+    from spendguard import reliability
+    from spendguard.platform import platform_accessors, lanes
+    now = datetime.datetime.now(datetime.timezone.utc)
+    freshness = inspect.signature(reliability.health_reds).parameters["since_hours"].default
+    stale = (now - datetime.timedelta(hours=freshness + 1)).isoformat()
+    fresh = now.isoformat()
+    observations = {"stale": (True, stale), "malformed": ("false", fresh),
+                    "ready": (True, fresh), "failed": (True, stale)}
+    with (patch.object(reliability, "health_reds", return_value=[]),
+          patch.object(platform_accessors, "resolve__last_probe_ok", side_effect=lambda lane, **kw: observations[lane]),
+          patch.object(lane_balance._reference_data_accessors, "resolve_lanes", return_value=list(observations)),
+          patch.object(lane_balance._reference_data_accessors, "resolve_lane_provider", side_effect=lambda lane: lane),
+          patch.object(lane_balance._reference_data_accessors, "resolve_lane_model_ids", return_value=["served", "unserved", "cooling"]),
+          patch.object(lane_balance._reference_data_accessors, "resolve_configured_base", return_value=None),
+          patch.object(lane_balance._reference_data_accessors, "resolve_lane_unserved_ids", return_value=["unserved"]),
+          patch.object(lane_balance._execution_accessors, "resolve__lane_model_cooling", side_effect=lambda lane, model: model == "cooling")):
+        for name in (case,):
+            with patch.object(lane_balance._execution_accessors, "resolve_provider_for", return_value=name):
+                _, state, stamp, candidates = lane_balance.recorded_lane_gate_judge_state(JUDGE)
+            assert state is (True if name == "ready" else None) and stamp == observations[name][1]
+            assert candidates[0][1] == ["served"]
+            formatted = lane_balance.format_recorded_judge_candidates(candidates)
+            assert "served" in formatted and "unserved" in formatted and "cooling" in formatted
+            assert "excluded" in formatted
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "probe.json"
+        path.write_text(json.dumps({"lane": {"ok": "false", "ts": fresh}}))
+        with patch.object(lanes, "_probe_cache_path", return_value=path):
+            assert lanes._last_probe_ok("lane", strict=True)[0] is not True
+    assert "not checked: stale/malformed record" in _doctor_recorded_output(None, stale)
+
+
+def test_eval_judge_stale_success():
+    check_eval_judge_recorded_freshness_and_candidates("stale")
+
+
+def test_eval_judge_malformed_success():
+    check_eval_judge_recorded_freshness_and_candidates("malformed")
+
+
+def test_eval_judge_expired_failure():
+    import sqlite3
+    from spendguard import reliability
+    from spendguard.platform import lanes
+    from spendguard.store import configuration
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    freshness = inspect.signature(reliability.health_reds).parameters["since_hours"].default
+    failure_time = now - datetime.timedelta(hours=freshness + 1)
+    success_time = failure_time - datetime.timedelta(hours=1)
+    lane = "expired-failure-lane"
+    with tempfile.TemporaryDirectory() as directory:
+        database = Path(directory) / "health.sqlite"
+        probe = Path(directory) / "probe.json"
+        probe.write_text(json.dumps({lane: {"ok": True, "ts": success_time.isoformat()}}))
+        with sqlite3.connect(database) as connection:
+            connection.execute("CREATE TABLE lane_health (resource TEXT PRIMARY KEY, kind TEXT, reachable INTEGER, "
+                               "reason TEXT, fix TEXT, command TEXT, source TEXT, ts TEXT, failure_kind TEXT)")
+            connection.execute("INSERT INTO lane_health VALUES (?,?,?,?,?,?,?,?,?)",
+                               (lane, "lane", 0, "failed", None, None, "sweep", failure_time.isoformat(), None))
+        with (patch.object(configuration, "db_path", return_value=database),
+              patch.object(lanes, "_probe_cache_path", return_value=probe),
+              patch.object(lane_balance._reference_data_accessors, "resolve_lanes", return_value=[lane]),
+              patch.object(lane_balance._reference_data_accessors, "resolve_lane_provider", return_value=lane),
+              patch.object(lane_balance._execution_accessors, "resolve_provider_for", return_value=lane)):
+            assert reliability.health_reds(read_only=True) == []
+            actual_lane, state, timestamp, candidates = lane_balance.recorded_lane_gate_judge_state(JUDGE)
+        assert (actual_lane, state, timestamp, candidates) == (lane, None, success_time.isoformat(), [])
+
+
+def test_eval_judge_candidate_exclusions():
+    check_eval_judge_recorded_freshness_and_candidates("ready")
 
 
 if __name__ == "__main__":
@@ -73,3 +154,7 @@ if __name__ == "__main__":
     test_doctor_pinned_judge_lane_ready()
     test_doctor_judge_lane_no_record()
     test_recorded_judge_state_uses_cache_and_health()
+    test_eval_judge_stale_success()
+    test_eval_judge_malformed_success()
+    test_eval_judge_expired_failure()
+    test_eval_judge_candidate_exclusions()

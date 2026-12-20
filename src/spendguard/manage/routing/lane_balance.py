@@ -1912,10 +1912,12 @@ def resolve_lane_gate_judge(eval_model=None):
 
 def recorded_lane_gate_judge_state(model):
     """Read recorded lane observations and candidate models without probing."""
-    from spendguard.analyze.measurement import health_reds
+    from datetime import datetime, timedelta, timezone
+    from spendguard.analyze.measurement import LANE_HEALTH_FRESHNESS_HOURS, health_reds
     from spendguard.platform import platform_accessors
 
-    reds = health_reds(read_only=True)
+    lanes = _reference_data_accessors.resolve_lanes()
+    reds = health_reds(read_only=True, resources=[("lane", lane) for lane in lanes])
     try:
         provider = _execution_accessors.resolve_provider_for(model)
     except ValueError:
@@ -1923,11 +1925,16 @@ def recorded_lane_gate_judge_state(model):
     judge_lane = None
     candidates = []
     state, timestamp = None, ""
-    for lane in _reference_data_accessors.resolve_lanes():
+    for lane in lanes:
         ok, observed = platform_accessors.resolve__last_probe_ok(lane, strict=True)
         lane_provider = _reference_data_accessors.resolve_lane_provider(lane)
         red = next((row for row in reds if (row.get("kind"), row.get("resource")) == ("lane", lane)), None)
-        ready = False if red else (ok if observed else None)
+        try:
+            age = datetime.now(timezone.utc) - datetime.fromisoformat(observed.replace("Z", "+00:00"))
+            fresh = timedelta(0) <= age <= timedelta(hours=LANE_HEALTH_FRESHNESS_HOURS)
+        except (AttributeError, TypeError, ValueError):
+            fresh = False
+        ready = False if red else (ok if fresh and type(ok) is bool else None)
         recorded_at = red.get("ts", "") if red else observed
         if lane_provider == provider:
             judge_lane, state, timestamp = lane, ready, recorded_at
@@ -1936,13 +1943,20 @@ def recorded_lane_gate_judge_state(model):
             base = _reference_data_accessors.resolve_configured_base(lane)
             if base:
                 models.add(base)
-            candidates.append((lane, sorted(models)))
+            unserved = set(_reference_data_accessors.resolve_lane_unserved_ids(lane) or [])
+            excluded = [(m, "unserved" if m in unserved else "cooling") for m in sorted(models)
+                        if m in unserved or _execution_accessors.resolve__lane_model_cooling(lane, m)]
+            available = sorted(models - {m for m, _ in excluded})
+            candidates.append((lane, available, excluded) if excluded else (lane, available))
     return judge_lane, state, timestamp, candidates
 
 
 def format_recorded_judge_candidates(candidates):
     """Format recorded-ready lanes and the models they serve."""
-    return "; ".join(f"{lane}: {', '.join(models) or 'no recorded models'}" for lane, models in candidates) or "none"
+    return "; ".join(
+        f"{entry[0]}: {', '.join(entry[1]) or 'no recorded models'}" +
+        (" (excluded: " + ", ".join(f"{model} {reason}" for model, reason in entry[2]) + ")"
+         if len(entry) > 2 else "") for entry in candidates) or "none"
 
 
 def lane_bulk_work_signature(intent, system=None, lanes=None, tier=None, refuse_billed=False, schema=None,

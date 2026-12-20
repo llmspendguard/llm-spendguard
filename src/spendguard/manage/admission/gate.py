@@ -2811,9 +2811,13 @@ def _report_doctor_eval_judge_policy():
         lane, state, timestamp, candidates = lane_balance.recorded_lane_gate_judge_state(judge)
         age = "age unavailable"
         if timestamp:
-            observed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-            age = f"{max(0, int((datetime.now(timezone.utc) - observed).total_seconds()))}s ago"
-        label = "READY" if state is True else ("NOT READY" if state is False else "not checked: no recorded state")
+            try:
+                observed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                age = f"{max(0, int((datetime.now(timezone.utc) - observed).total_seconds()))}s ago"
+            except (AttributeError, TypeError, ValueError):
+                pass
+        label = ("READY" if state is True else "NOT READY" if state is False else
+                 "not checked: stale/malformed record" if timestamp else "not checked: no recorded state")
         marker = "🟢" if state is True else "🔴"
         detail = f"  {marker} eval judge {judge} ({basis}), lane {lane or 'none'}: {label} ({age})"
         if state is not True:
