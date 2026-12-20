@@ -7,13 +7,13 @@ from spendguard.platform import lanes
 
 
 def test_lane_probe_cli_exit_status():
-    success = {"lane": "fixture-success", "ok": True, "latency": 0}
-    failure = {"lane": "fixture-failure", "ok": False, "error": "probe failed"}
+    success = {"lane": "fixture-success", "ok": True, "latency": 0, "causes": [{"kind": "ok"}]}
+    failure = {"lane": "fixture-failure", "ok": False, "error": "probe failed", "causes": [{"kind": "failure"}]}
     skipped = {"lane": "fixture-skipped", "skipped": "disabled"}
-    aborted = {"lane": "fixture-aborted", "ok": False, "error": "overall deadline exceeded"}
+    aborted = {"lane": "fixture-aborted", "ok": False, "error": "overall deadline exceeded", "causes": [{"kind": "unreviewed"}]}
     for rows, expected in (([failure], 2), ([skipped], 1), ([], 1),
                            ([success], 0), ([success, skipped], 0), ([success, failure], 2),
-                           ([aborted], 1), ([success, aborted], 1), ([failure, aborted], 1)):
+                           ([aborted], 1), ([success, aborted], 1), ([failure, aborted], 2)):
         with patch.object(lanes, "probe", return_value=rows), \
              patch.object(lanes, "lane_summary_lines", return_value=[]):
             assert lanes.main(["--probe"]) == expected
@@ -99,12 +99,13 @@ def test_lane_probe_timeout_distinguishes_target_and_collection_deadline():
     from io import StringIO
 
     output = StringIO()
-    row = {"lane": "timed-out", "ok": False, "timed_out": True, "error": "probe timed out"}
+    row = {"lane": "timed-out", "ok": False, "timed_out": True, "error": "probe timed out",
+           "causes": [{"kind": "unreviewed"}]}
     with patch.object(lanes, "probe", return_value=[row]), \
          patch.object(lanes, "lane_summary_lines", return_value=[]), \
          redirect_stdout(output):
         result = lanes.main(["--probe"])
-    assert result == 2
+    assert result == 1
     assert "probe timed out" in output.getvalue()
 
 

@@ -28,7 +28,8 @@ class LaneProbeSummaryFreshnessTests(unittest.TestCase):
 
         def freshness_fixture_probe():
             state["probed"] = True
-            return [{"lane": SUMMARY_FIXTURE_LANE, "ok": True, "latency": SUMMARY_FIXTURE_LATENCY}]
+            return [{"lane": SUMMARY_FIXTURE_LANE, "ok": True, "latency": SUMMARY_FIXTURE_LATENCY,
+                     "causes": [{"kind": "ok"}]}]
 
         def freshness_fixture_summary():
             return ["ready" if state["probed"] else "login unverified"]
@@ -40,7 +41,7 @@ class LaneProbeSummaryFreshnessTests(unittest.TestCase):
             lanes.main(["--probe"])
         self.assertIn("ready", output.getvalue())
         self.assertNotIn("login unverified", output.getvalue())
-        self.assertIn("LIVE", output.getvalue())
+        self.assertIn("OK", output.getvalue())
 
     def test_lane_probe_summary_reads_recorded_success(self):
         spec = {"lane": SUMMARY_FIXTURE_LANE, "provider": "fixture-provider", "kind": "cli",
@@ -62,7 +63,7 @@ class LaneProbeSummaryFreshnessTests(unittest.TestCase):
             self.assertEqual(lanes.lanes_status()["lanes"][0]["auth"], "unknown")
             lanes.main(["--probe"])
             self.assertEqual(lanes.lanes_status()["lanes"][0]["auth"], "ok")
-        self.assertIn("LIVE", output.getvalue())
+        self.assertIn("OK", output.getvalue())
         self.assertIn("ready", output.getvalue())
         self.assertNotIn("login unverified", output.getvalue())
 
