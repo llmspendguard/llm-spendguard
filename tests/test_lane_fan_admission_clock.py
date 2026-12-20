@@ -184,6 +184,63 @@ def test_admitted_task_cannot_be_refused_at_admission_deadline():
     assert clock.expired(0) is None
 
 
+def test_stalled_prompt_cannot_dispatch_after_admission_deadline():
+    from contextlib import ExitStack
+    from spendguard import adapters, dispatch, lane_balance, lane_bandit, lane_catalog, lane_economics
+
+    now = [0.0]
+    preparing = threading.Event()
+    resume = threading.Event()
+    released = threading.Event()
+    clocks = []
+    original_clock = lane_balance.FanAdmissionClock
+
+    def injected_clock(*args, **kwargs):
+        clock = original_clock(*args, **kwargs)
+        clocks.append(clock)
+        return clock
+
+    def stalled_prompt(task):
+        preparing.set()
+        resume.wait()
+        return task
+
+    def expire_preparation():
+        assert preparing.wait(TASK_DEADLINE)
+        now[0] = clocks[0].started + clocks[0].admission_bound
+        clocks[0].event.set()
+
+    patches = [patch.object(lane_catalog, "arms", return_value=[("test-lane", "test-model")]),
+               patch.object(lane_catalog, "lane_provider", return_value="test-provider"),
+               patch.object(lane_bandit, "arm_stats", return_value={}),
+               patch.object(lane_bandit, "_arm_cooling", return_value=False),
+               patch.object(lane_economics, "prompt_lane_reserved", return_value=False),
+               patch.object(adapters, "_lane_cooling", return_value=False),
+               patch.object(dispatch, "lane_free", return_value=1),
+               patch.object(dispatch, "_configured_lane_capacity", return_value=1),
+               patch.object(dispatch, "acquire_or_none", return_value=0),
+               patch.object(dispatch, "release", side_effect=lambda *args, **kwargs: released.set()),
+               patch.object(lane_balance, "FanAdmissionClock", side_effect=injected_clock),
+               patch.object(lane_balance, "_fan_runtime_dependencies", return_value=(
+                   types.SimpleNamespace(monotonic=lambda: now[0]), concurrent.futures))]
+    controller = threading.Thread(target=expire_preparation)
+    with ExitStack() as stack:
+        for item in patches:
+            stack.enter_context(item)
+        provider = stack.enter_context(patch.object(lane_balance._execution_accessors, "resolve_call"))
+        controller.start()
+        try:
+            rows = lane_balance.bulk_delegate(["task"], "admission-prompt-race", force=True,
+                                              prompt_for=stalled_prompt, deadline_s=TASK_DEADLINE, hedge_ms=0)
+        finally:
+            resume.set()
+            controller.join(TASK_DEADLINE)
+            assert released.wait(TASK_DEADLINE)
+        assert not controller.is_alive()
+        assert provider.call_count == 0
+        assert rows[0]["reason"] == "dispatch_saturated", rows
+
+
 def test_paused_local_worker_never_calls_after_coordinator_refusal():
     from contextlib import ExitStack
     from spendguard import adapters, dispatch, lane_balance, lane_bandit, lane_catalog, lane_economics
@@ -252,6 +309,7 @@ if __name__ == "__main__":
     test_lane_fan_completes_after_old_ceiling_before_admission()
     test_lane_fan_unadmitted_call_names_dispatch_saturated()
     test_lane_fan_contains_codex_admission_refusal()
+    test_stalled_prompt_cannot_dispatch_after_admission_deadline()
     test_paused_local_worker_never_calls_after_coordinator_refusal()
     test_refused_admission_cannot_later_commit()
     test_admitted_task_cannot_be_refused_at_admission_deadline()

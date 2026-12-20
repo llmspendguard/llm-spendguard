@@ -69,8 +69,9 @@ REQUEST_LEDGER_REQUIRED_EDGES = {
         "_mcp_http_request_ledger_lifetime": ("ledger_request_scope", "cancel_ledger_request"),
     },
     "codex_daemon_broker": {
-        "_serve_one": ("_broker_request_ledger_lifetime",),
-        "_broker_request_ledger_lifetime": ("ledger_request_scope", "cancel_ledger_request"),
+        "_serve_one": ("_run_broker_request_with_socket_owner",),
+        "_run_broker_request_with_socket_owner": ("_broker_request_ledger_lifetime", "cancel_ledger_request"),
+        "_broker_request_ledger_lifetime": ("ledger_request_scope",),
     },
     "codex_daemon": {"pool_run_warm": ("ledger_request_scope", "copy_context", "cancel_ledger_request")},
 }

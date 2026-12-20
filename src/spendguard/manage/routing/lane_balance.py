@@ -1227,10 +1227,6 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                 _leg_admission.set()
             return admitted
 
-        if (lane != "codex" or executor == "api") and not _record_leg_admission():
-            dispatch.release(prov, use_name, sla_class=sla_class)
-            return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
-                       "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
         _admission_token = _execution_accessors.bulk_fan_admission_context.set(
             (_fan_clock.started + _fan_clock.admission_bound, _record_leg_admission))
         try:
@@ -1242,6 +1238,9 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             # prompt_for that maps id->prompt); resolve it to the real prompt, exactly as _run_task_on_api does. Without
             # this the lane path sent the KEY as the prompt (a job id like "rev-2" -> the model asked "clarify rev-2").
             _p = prompt_for(task) if callable(prompt_for) else task
+            if (lane != "codex" or executor == "api") and not _record_leg_admission():
+                return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
+                           "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
             r = _execution_accessors.resolve_call(model, _p, system=system, reasoning=reasoning,   # sig=intent → the OUTPUT budget is this
                               sig=intent, intent=intent, timeout_s=_lane_deadline_s,   # call-class's measured p99; no_fallback
                               no_metered_fallback=_eff_no_fallback,              # → a lane miss errors, never a paid retry

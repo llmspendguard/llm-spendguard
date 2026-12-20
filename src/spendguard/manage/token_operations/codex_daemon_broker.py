@@ -114,45 +114,91 @@ def _negotiate_broker_admission(connection):
 
 @contextlib.contextmanager
 def _broker_request_ledger_lifetime(connection, *, deadline_s=None):
-    """Interrupt this request's ledger reads when its peer abandons the socket.
-
-    Only the serving thread consumes the framed protocol. The observer peeks at
-    EOF and never changes socket timeouts or worker recycling policy.
-
-    `deadline_s` spans the scope across the CALL's own budget. This scope exists to CANCEL the request's
-    ledger reads on peer abandonment, NOT to impose the 5s ledger-read default on a warm turn that may run for
-    minutes (an agentic repo turn). Without it, a serving-path ledger op that happens to run after 5s of an
-    otherwise-healthy long turn raises LedgerQueryDeadline, which _serve_one re-wraps as "codex broker request
-    refused: Ledger read exceeded wall-clock budget 5.0 seconds" — failing a job whose work already completed.
-    """
+    """Give the provider thread a cancellable ledger scope for the call lifetime."""
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_request_scope as ledger_request_scope
 
-    observer_stopped = threading.Event()
     with ledger_request_scope(deadline_s=deadline_s) as request_reads:
-        def observe_broker_peer_abandonment():
-            while not observer_stopped.is_set():
-                try:
-                    readable, _, _ = select.select(
-                        [connection], [], [], config.LEDGER_REQUEST_DISCONNECT_POLL_S)
-                    if readable:
-                        if not connection.recv(_BROKER_PEER_PEEK_BYTES, socket.MSG_PEEK):
-                            request_reads.cancel_ledger_request()
-                            return
-                        # No second frame is expected. Avoid spinning if a peer
-                        # pipelined data; the ledger deadline remains in force.
-                        observer_stopped.wait(config.LEDGER_REQUEST_DISCONNECT_POLL_S)
-                except (OSError, ValueError, TypeError):
-                    request_reads.cancel_ledger_request()
-                    return
+        yield request_reads
 
-        observer = threading.Thread(target=observe_broker_peer_abandonment,
-                                    name="codex-broker-ledger-abandonment", daemon=True)
-        observer.start()
+
+def _run_broker_request_with_socket_owner(connection, local, method, kwargs, execution, ledger_lifetime_s):
+    """Run provider work separately while this serving thread owns all socket reads."""
+    from . import execution_journal
+
+    reservation = threading.Event()
+    admission_reply = threading.Event()
+    finished = threading.Event()
+    peer_abandoned = threading.Event()
+    state = {}
+    commit_deadline = kwargs.get("admission_deadline")
+    if commit_deadline is None and kwargs.get("admission_timeout") is not None:
+        commit_deadline = time.monotonic() + kwargs["admission_timeout"]
+    two_phase = execution.get("two_phase_admission") is True
+
+    def await_broker_admission():
+        reservation.set()
+        remaining = max(0.0, commit_deadline - time.monotonic()) if commit_deadline is not None else None
+        accepted = admission_reply.wait(remaining) and state.get("admitted", False)
+        return accepted if two_phase else None
+
+    def execute_broker_request():
         try:
-            yield
+            with _broker_request_ledger_lifetime(connection, deadline_s=ledger_lifetime_s) as request_reads, \
+                    execution_journal.durable_execution_scope(execution.get("id"), root=execution.get("root")):
+                state["request_reads"] = request_reads
+                if peer_abandoned.is_set():
+                    request_reads.cancel_ledger_request()
+                if method == "run_warm":
+                    if kwargs.get("admission_timeout") is not None or kwargs.get("admission_deadline") is not None:
+                        kwargs["admission_callback"] = await_broker_admission
+                    state["result"] = local.run_warm(**kwargs)
+                elif method == "read_rate_limits":
+                    state["result"] = local.read_rate_limits(**kwargs)
+                else:
+                    state["result"] = local.pool_lifecycle_status()
+        except BaseException as exc:
+            state["error"] = exc
         finally:
-            observer_stopped.set()
-            observer.join()
+            finished.set()
+
+    worker = threading.Thread(target=execute_broker_request, name="codex-broker-provider", daemon=True)
+    worker.start()
+    try:
+        while not finished.is_set():
+            if reservation.is_set() and not admission_reply.is_set():
+                try:
+                    if two_phase:
+                        _send_frame(connection, {"version": _PROTOCOL_VERSION, "admission_reserved": True})
+                        reply = _receive_frame(connection, commit_deadline)
+                        connection.settimeout(None)
+                        state["admitted"] = (time.monotonic() < commit_deadline
+                                             and reply.get("version") == _PROTOCOL_VERSION
+                                             and reply.get("admission_go") is True)
+                    else:
+                        _send_frame(connection, {"version": _PROTOCOL_VERSION, "admitted": True})
+                        state["admitted"] = True
+                except (TimeoutError, ConnectionError, OSError):
+                    state["admitted"] = False
+                finally:
+                    admission_reply.set()
+            if finished.wait(config.LEDGER_REQUEST_DISCONNECT_POLL_S):
+                break
+            try:
+                readable, _, _ = select.select([connection], [], [], 0)
+                if readable and not connection.recv(_BROKER_PEER_PEEK_BYTES, socket.MSG_PEEK):
+                    peer_abandoned.set()
+                    request_reads = state.get("request_reads")
+                    if request_reads is not None:
+                        request_reads.cancel_ledger_request()
+                    break
+            except (OSError, ValueError, TypeError):
+                pass
+    finally:
+        admission_reply.set()
+        worker.join()
+    if "error" in state:
+        raise state["error"]
+    return state["result"]
 
 
 def _socket_path():
@@ -362,42 +408,10 @@ class _CodexDaemonBroker:
                     raise ValueError("broker kwargs are not an object")
                 connection.settimeout(None)
                 execution = request.get("execution") or {}
-                # Span the request-ledger (cancellation) scope across the whole call window, exactly as the client
-                # socket timeout in _call_owner does, so the 5s ledger-read default never aborts a legitimately
-                # long warm/agentic turn. Peer-abandonment cancellation is unaffected (the observer cancels
-                # explicitly); only the spurious absolute 5s read deadline is removed.
-                # Size the scope to the call's own effective deadline exactly as _call_owner sizes its client
-                # socket timeout — the caller's timeout wins, else the local daemon's fallback CALL_TIMEOUT_S —
-                # read at runtime off self._local (no import edge to codex_daemon, never a hardcode).
                 ledger_lifetime_s = _broker_response_timeout(kwargs, self._local)
-                with _broker_request_ledger_lifetime(connection, deadline_s=ledger_lifetime_s), \
-                        execution_journal.durable_execution_scope(
-                            execution.get("id"), root=execution.get("root")):
-                    if method == "run_warm":
-                        if kwargs.get("admission_timeout") is not None or kwargs.get("admission_deadline") is not None:
-                            if request.get("two_phase_admission") is True:
-                                commit_deadline = kwargs.get("admission_deadline")
-                                if commit_deadline is None:
-                                    commit_deadline = time.monotonic() + kwargs["admission_timeout"]
-                                def commit_reserved_broker_slot():
-                                    _send_frame(connection, {"version": _PROTOCOL_VERSION, "admission_reserved": True})
-                                    try:
-                                        reply = _receive_frame(connection, commit_deadline)
-                                    except TimeoutError:
-                                        return False
-                                    connection.settimeout(None)
-                                    return (time.monotonic() < commit_deadline
-                                            and reply.get("version") == _PROTOCOL_VERSION
-                                            and reply.get("admission_go") is True)
-                                kwargs["admission_callback"] = commit_reserved_broker_slot
-                            else:
-                                kwargs["admission_callback"] = lambda: _send_frame(
-                                    connection, {"version": _PROTOCOL_VERSION, "admitted": True})
-                        result = self._local.run_warm(**kwargs)
-                    elif method == "read_rate_limits":
-                        result = self._local.read_rate_limits(**kwargs)
-                    else:
-                        result = self._local.pool_lifecycle_status()
+                execution = {**execution, "two_phase_admission": request.get("two_phase_admission")}
+                result = _run_broker_request_with_socket_owner(
+                    connection, self._local, method, kwargs, execution, ledger_lifetime_s)
                 connection.settimeout(read_timeout)
                 _send_frame(connection, {"version": _PROTOCOL_VERSION, "result": result})
             except execution_journal.DurableExecutionPersistenceError as exc:

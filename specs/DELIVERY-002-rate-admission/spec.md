@@ -166,12 +166,12 @@ No additional owner decision is recorded for this guarantee.
 
 - **DELIVERY-002-AS-fan-admission-races** (owner 2026-12-15 12:45, 13:02, 15:06)
   - Given: A fan task may use any executor and lane, including metered API execution, or multiple hedged legs sharing one task state.
-  - When: A leg reaches its provider call, or a peer refuses admission after another leg has been admitted.
-  - Then: Every execution path passes the same admission transition immediately before its provider call. Once any leg is admitted, peer refusals cannot decide the task outcome: any admitted success wins, otherwise an admitted leg's real failure is returned.
+  - When: A leg prepares its inputs and reaches its provider call, or a peer refuses admission after another leg has been admitted.
+  - Then: Every execution path passes the same admission transition immediately after input preparation and before its provider call. A preparation that outlasts admission is refused without a provider call. Once any leg is admitted, peer refusals cannot decide the task outcome: any admitted success wins, otherwise an admitted leg's real failure is returned.
   - Given: A two-phase broker reserves a worker and awaits the client's admission commit, or all bounded handlers are occupied.
   - When: The request's absolute admission deadline expires before the commit reply, or another client connects silently.
-  - Then: The broker releases the reservation and handler on deadline and refuses the task; the client must not send a late go. The accept thread never reads clients; bounded handlers read with the existing connection timeout.
-  - Proving tests: pending verification of the new regression tests.
+  - Then: The broker releases the reservation and handler on deadline and refuses the task; the client must not send a late go. The accept thread never reads clients; each bounded handler owns its connection's reads and publishes the admission reply to the waiting provider worker.
+  - Proving tests: `tests/test_lane_fan_admission_clock.py`, `tests/test_codex_broker_attach_budget.py`.
   - Owner 12:45: retain compact history and drop unfinished work older than 24 hours while keeping its record; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
 - **DELIVERY-002-AS-fan-admission-deadline** (owner 2026-12-15 12:45, 13:02, 15:06)

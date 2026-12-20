@@ -501,3 +501,74 @@ if __name__ == "__main__":
     test_broker_stalled_commit_releases_reserved_worker()
     test_broker_commit_expiring_inside_callback_is_admitted_failure()
     test_broker_server_refusal_after_commit_is_admitted_failure()
+
+
+def test_broker_commit_reply_has_only_serving_thread_reader():
+    """A peek racing a consumed commit must never hold the handler slot."""
+    reader_threads = []
+    observed = threading.Event()
+    committed = threading.Event()
+    client, raw_server = socket.socketpair()
+    client.settimeout(ATTACH_TEST_START_BUDGET)
+
+    class TrackedBrokerSocket:
+        def __getattr__(self, name):
+            return getattr(raw_server, name)
+
+        def recv(self, *args):
+            reader_threads.append(threading.current_thread().name)
+            if threading.current_thread().name == "codex-broker-ledger-abandonment":
+                observed.set()
+                committed.wait(ATTACH_TEST_START_BUDGET)
+            return raw_server.recv(*args)
+
+        def settimeout(self, value):
+            raw_server.settimeout(value)
+            if value is None and observed.is_set():
+                committed.set()
+
+    local = Mock(CALL_TIMEOUT_S=ATTACH_TEST_START_BUDGET, STARTUP_TIMEOUT_S=ATTACH_TEST_START_BUDGET)
+    local.run_warm.side_effect = lambda **kwargs: {"accepted": kwargs["admission_callback"]()}
+    broker = codex_daemon_broker._CodexDaemonBroker(local)
+    assert broker._handler_slots.acquire(blocking=False)
+    version = codex_daemon_broker._PROTOCOL_VERSION
+    worker = threading.Thread(target=broker._serve_one, args=(TrackedBrokerSocket(),), name="broker-serving-test")
+    original_receive = codex_daemon_broker._receive_frame
+    reservation_sent = threading.Event()
+    original_send = codex_daemon_broker._send_frame
+    def coordinated_send(connection, frame):
+        original_send(connection, frame)
+        if frame.get("admission_reserved"):
+            reservation_sent.set()
+    def coordinated_receive(connection, *args):
+        if connection is not client and reservation_sent.is_set():
+            observed.wait(ATTACH_TEST_STALLED_COMMIT_BUDGET)
+        return original_receive(connection, *args)
+    patches = (patch.object(codex_daemon_broker, "_send_frame", side_effect=coordinated_send),
+               patch.object(codex_daemon_broker, "_receive_frame", side_effect=coordinated_receive))
+    for item in patches:
+        item.start()
+    worker.start()
+    try:
+        codex_daemon_broker._send_frame(client, {"version": version, "method": "run_warm",
+            "two_phase_admission": True,
+            "kwargs": {"admission_deadline": time.monotonic() + ATTACH_TEST_START_BUDGET}})
+        assert codex_daemon_broker._receive_frame(client)["admission_reserved"] is True
+        codex_daemon_broker._send_frame(client, {"version": version, "admission_go": True})
+        # Give an observer an opportunity to peek while the reply is pending.
+        observed.wait(ATTACH_TEST_STALLED_COMMIT_BUDGET)
+        committed.set()
+        assert codex_daemon_broker._receive_frame(client)["result"]["accepted"] is True
+        worker.join(ATTACH_TEST_STALLED_COMMIT_BUDGET)
+        assert not worker.is_alive(), "socket observer retained the handler"
+        assert set(reader_threads) == {worker.name}
+    finally:
+        committed.set()
+        client.close()
+        worker.join(ATTACH_TEST_START_BUDGET)
+        raw_server.close()
+        for item in reversed(patches):
+            item.stop()
+
+if __name__ == "__main__":
+    test_broker_commit_reply_has_only_serving_thread_reader()
