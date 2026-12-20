@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; append and compact snapshot maintenance failure records with bounded fragment recovery",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/snapshot_event_journal.py": {
+      "old": {
+        "max_cc": 23,
+        "mi": 29.406132104273137
+      },
+      "new": {
+        "max_cc": 26,
+        "mi": 27.86960115646065
+      }
+    }
+  }
+}

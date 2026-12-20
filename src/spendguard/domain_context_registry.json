@@ -688,6 +688,7 @@
         "RECLAIM_LSOF_EXECUTABLE_DEFAULT",
         "acquire_background_owner_file_lock",
         "bind_accessor_module_function",
+        "compact_snapshot_maintenance_events",
         "gate_audit_lock",
         "inspect_live_mcp_service",
         "maintain_gate_audit_index_batch",

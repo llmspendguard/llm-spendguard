@@ -393,18 +393,11 @@ SNAPSHOT_MAINTENANCE_EVENT_SUFFIX = ".snapshot-event"
 
 def read_snapshot_maintenance_status(path=None):
     """Read the compact maintenance status without opening the ledger."""
-    import json
     from spendguard.store.configuration import home_dir
+    from .snapshot_event_journal import read_snapshot_event_status
 
     path = Path(path) if path is not None else Path(home_dir()) / SNAPSHOT_MAINTENANCE_STATUS_FILENAME
-    status = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"latest": {}, "history": []}
-    event_path = path.with_name(path.name + SNAPSHOT_MAINTENANCE_EVENT_SUFFIX)
-    try:
-        event = json.loads(event_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return status
-    status["latest"]["full_snapshot_retention"] = event
-    return status
+    return read_snapshot_event_status(path)
 
 
 def snapshot_retention_deferral_health(now):

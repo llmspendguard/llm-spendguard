@@ -6,6 +6,7 @@ install_domain_context_surface(globals(), {
     "run_scheduled_home_reclaim": "spendguard.platform.home_reclaim:run_scheduled_home_reclaim",
     "publish_indexed_submission_audit": "spendguard.platform.home_reclaim_scan:publish_indexed_submission_audit",
     "read_snapshot_maintenance_status": "spendguard.platform.full_snapshot_retention:read_snapshot_maintenance_status",
+    "compact_snapshot_maintenance_events": "spendguard.platform.snapshot_event_journal:compact_snapshot_maintenance_events",
     "acquire_background_owner_file_lock": "spendguard.platform.full_snapshot_retention:acquire_background_owner_file_lock",
     "retain_verified_full_snapshots": "spendguard.platform.full_snapshot_retention:retain_verified_full_snapshots",
     "gate_audit_lock": "spendguard.platform.home_reclaim_scan:gate_audit_lock",

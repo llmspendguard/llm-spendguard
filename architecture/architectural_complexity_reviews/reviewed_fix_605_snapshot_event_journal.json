@@ -1,0 +1,13 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; append and compact snapshot maintenance failure records",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/snapshot_event_journal.py": {
+      "old": null,
+      "new": {
+        "max_cc": 23,
+        "mi": 29.406132104273137
+      }
+    }
+  }
+}
