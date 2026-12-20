@@ -50,7 +50,12 @@ def test_lock_failure_during_locked_run_remains_red():
         assert health["status"] == "RED" and "during run" in health["detail"]
 
 
-def test_concurrent_marker_publication_preserves_newer_failure():
+def test_concurrent_marker_publication_reconciles_on_owner_tick():
+    for success_between_failures in (False, True):
+        _exercise_concurrent_snapshot_failures(success_between_failures)
+
+
+def _exercise_concurrent_snapshot_failures(success_between_failures):
     with tempfile.TemporaryDirectory() as home, patch(
         "spendguard.store.configuration.home_dir", return_value=Path(home)
     ):
@@ -72,24 +77,44 @@ def test_concurrent_marker_publication_preserves_newer_failure():
             except Exception as error:
                 errors.append(error)
 
+        lane_queue.record_background_maintenance_outcome(
+            OWNER, {"status": "complete"}, 0, snapshot_locked_started_ns=time.time_ns())
         with patch.object(retention, "_replace_snapshot_maintenance_json", side_effect=delay_older):
             thread = threading.Thread(target=publish_older)
             thread.start()
             try:
                 assert older_ready.wait(timeout=MARKER_WRITER_WAIT_SECONDS)
-                started = time.time_ns()
+                if success_between_failures:
+                    lane_queue.record_background_maintenance_outcome(
+                        OWNER, {"status": "complete"}, 0, snapshot_locked_started_ns=time.time_ns())
                 lane_queue.record_background_maintenance_outcome(OWNER, None, 0, RuntimeError("newer"))
-                lane_queue.record_background_maintenance_outcome(
-                    OWNER, {"status": "complete"}, 0, snapshot_locked_started_ns=started)
             finally:
                 release_older.set()
                 thread.join()
         assert not errors
         health = snapshot_retention_deferral_health(0)
-        assert health["status"] == "RED" and "newer" in health["detail"]
+        if not success_between_failures:
+            assert health["status"] == "RED"
+        original_run = lane_queue.run_recorded_background_maintenance
+        def run_snapshot_only(name, operation, **kwargs):
+            if name == OWNER:
+                return original_run(name, lambda: {"status": "deferred"}, **kwargs)
+            return {}
+
+        with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+                patch.object(lane_queue, "_release_drain_lock"), \
+                patch.object(lane_queue, "_acquire_queue_file_lock", return_value=1), \
+                patch.object(lane_queue, "_release_queue_file_lock"), \
+                patch.object(lane_queue, "maintain_ledger_space_report"), \
+                patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_snapshot_only):
+            assert not lane_queue.run_queue_background_maintenance(deadline_at=float("inf"))
+        status = Path(home) / lane_queue.MAINTENANCE_STATUS_FILENAME
+        latest = json.loads(status.with_name(status.name + LATEST_SUFFIX).read_text())
+        assert latest["error"]["message"] == "newer"
+        assert "newer" in snapshot_retention_deferral_health(0)["detail"]
 
 
 if __name__ == "__main__":
     test_lock_failure_marker_survives_superseding_locked_success()
     test_lock_failure_during_locked_run_remains_red()
-    test_concurrent_marker_publication_preserves_newer_failure()
+    test_concurrent_marker_publication_reconciles_on_owner_tick()

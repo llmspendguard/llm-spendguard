@@ -412,7 +412,9 @@ def read_snapshot_maintenance_status(path=None):
             records.append({"name": "full_snapshot_retention", "error": {
                 "class": "UnreadableSnapshotMaintenanceRecord", "message": str(error)}})
     outcome, marker = records
-    if marker and (not marker.get("sequence") or marker["sequence"] > (outcome or {}).get("locked_started_ns", 0)):
+    decisive = (outcome or {}).get("sequence", 0) if (outcome or {}).get("error") else (
+        outcome or {}).get("locked_started_ns", 0)
+    if marker and (not marker.get("sequence") or marker["sequence"] > decisive):
         outcome = marker
     return {"latest": {"full_snapshot_retention": outcome} if outcome else {}, "history": []}
 
@@ -517,6 +519,16 @@ def compact_snapshot_maintenance_events(status_path, *, deadline):
                 event_path = Path(entry.path)
                 with event_path.open(encoding="utf-8") as stream:
                     event = json.load(stream)
+                latest_path = path.with_name(path.name + SNAPSHOT_LATEST_SUFFIX)
+                try:
+                    with latest_path.open(encoding="utf-8") as stream:
+                        latest = json.load(stream)
+                except FileNotFoundError:
+                    latest = {}
+                decisive_sequence = (latest.get("locked_started_ns", 0)
+                                     if not latest.get("error") else latest.get("sequence", 0))
+                if event["sequence"] > decisive_sequence:
+                    _replace_snapshot_maintenance_json(latest_path, event)
                 if event["event_id"] not in seen:
                     history.append(event)
                     seen.add(event["event_id"])
