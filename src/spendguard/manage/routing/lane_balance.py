@@ -1979,8 +1979,9 @@ def _preflight_lane_gate_judge(model):
             raise LaneUnavailableRefusal("No ready subscription lane serves the eval judge.")
         raw_model = model.split(":", 1)[-1]
         _execution_accessors.resolve_expire_judge_lane_marks(lane[0])
-        if (_execution_accessors.resolve__lane_model_cooling(lane[0], raw_model) or
-                raw_model in set(_reference_data_accessors.resolve_lane_unserved_ids(lane[0]) or [])):
+        if _execution_accessors.resolve__lane_model_cooling(lane[0], raw_model):
+            raise LaneUnavailableRefusal("The eval judge model is cooling on its lane.")
+        if raw_model in set(_reference_data_accessors.resolve_lane_unserved_ids(lane[0]) or []):
             raise LaneUnavailableRefusal("The eval judge model is marked unserved on its lane.")
         lane_quota_cost.apply_anthropic_avoidance([lane[0]])
         from spendguard.advisor import META
@@ -1991,7 +1992,7 @@ def _preflight_lane_gate_judge(model):
                 lane[0], projected, token_costs={lane[0]: costs[lane[0]]})
     except (SpendGateRefused, ValueError) as error:
         refusal_type = type(error) if isinstance(error, SpendGateRefused) else LaneUnavailableRefusal
-        refusal = refusal_type("Eval judge is inadmissible; choose a ready subscription judge with "
+        refusal = refusal_type(f"Eval judge {model!r} is inadmissible: {error} Choose a ready subscription judge with "
                                "--eval-model or configure gate.eval_model.")
         refusal.blocked_party = "eval_judge"
         refusal.judge_model = model

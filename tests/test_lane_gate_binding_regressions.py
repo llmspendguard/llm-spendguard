@@ -36,6 +36,11 @@ class LaneGateBindingRegressions(unittest.TestCase):
               patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
               patch.object(lane_balance._lane_gate_accessors, "resolve__log_block")):
             signed = lane_balance.lane_bulk_work_signature("intent", refuse_billed=True)
+            # Even with a ready judge and a fresh status, absent authorization is refused.
+            with patch.object(lane_balance, "_preflight_lane_gate_judge", return_value=None):
+                lane_balance._preflight_lane_gate_judge("fixture-judge")
+                with self.assertRaisesRegex(GateBlocked, "signature missing or belongs to a different lane work class"):
+                    lane_balance.require_lane_bulk_gate("intent", 2, None, None, None, True, None, None)
             with self.assertRaises(GateBlocked):
                 lane_balance.require_lane_bulk_gate("intent", 2, None, None, None, True, None, signed,
                                                    reasoning="different")
