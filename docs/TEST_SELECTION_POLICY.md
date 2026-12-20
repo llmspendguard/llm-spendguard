@@ -24,21 +24,19 @@ code is not established by that argument. The exception covers files under
 `src/` and Python files elsewhere; other unobserved additions still force FULL.
 Any unmapped changed existing path,
 unaccounted inventory change, deleted or unsupported path status, or path in
-the policy's named always-full set forces the full suite. The set covers CI,
-test infrastructure, dependency files, startup hooks, and capability registry
-and surface generators. An explicit force-full option also runs the full suite.
+the policy's named always-full set forces the full suite. The set covers shared
+test infrastructure and selection machinery. Owner decision,
+2026-12-20 09:09: local pre-push runs one hook-less CI mode, with selected tests
+and a target under five minutes. An explicit force-full option also runs the
+full suite.
 
 The always-full paths and their reasons are:
 
 | Paths | Reason |
 | --- | --- |
-| `.github/*` | CI configuration changes the suite or its execution environment. |
-| `pyproject.toml`, `**/pyproject.toml`, `setup.py`, `requirements*.txt`, `**/requirements*.txt`, `*.lock`, `**/*.lock`, `Pipfile`, `Pipfile.lock` | Packaging and dependency changes can affect every test. |
-| `tests/conftest*`, `tests/test_runner.py`, `tests/_gate_*` | Shared test setup and gate contracts affect suite execution globally. |
-| `scripts/test/chunked_suite.py`, `scripts/test/prepush_ci_parity_gate.py` | These run the suite and its pre-push legs. |
+| `tests/conftest.py`, `tests/test_runner.py`, `tests/_gate_shard_plan.py`, `tests/_real_registry_guard.py`, `tests/_runner_budget_calibration.py` | Shared test setup and runner imports affect suite execution globally. |
+| `scripts/test/chunked_suite.py`, `scripts/test/prepush_ci_parity_gate.py` | These run the suite and its pre-push run. |
 | `scripts/test/shadow_test_selection.py`, `scripts/test/test_selection_plan.py`, `scripts/test/test_selection_policy.py`, `scripts/test/test_dependency_recording.py`, `scripts/test/test_dependency_map_reader.py`, `scripts/test/dependency_execution_coverage.ini` | These select tests or define and interpret dependency evidence. |
-| `*sitecustomize*`, `*usercustomize*`, `*startup*hook*`, `*gate_hook.pth`, `src/spendguard/platform/setup.py`, `src/spendguard/platform/runner.py` | Startup and gate installation can change every interpreter's behavior. |
-| `src/spendguard/interface/capability*`, `src/spendguard/capability*`, `scripts/test/regenerate_capability_reference.py` | The capability registry and its projections and generator define cross-surface contracts. |
 
 Ordinary shared helpers, including `tests/_*.py` outside the named gate set,
 are selected through their recorded dependencies. An unobserved helper still
@@ -137,10 +135,13 @@ direction requires the time and space efficiencies to fit their bounds; the
 
 CI sizes shards from selected tests and their timing evidence. Full main,
 nightly and manually dispatched runs retain full-suite evidence. Release
-requires successful full CI for the exact tagged commit. Pre-push computes one
-selection and gives it unchanged to the hook-less and hooked legs. Every run
-reports the selected and total counts and its reason; CI also writes them to
-the job summary. A fallback must print its cause.
+requires successful full CI for the exact tagged commit. Pre-push runs the
+selection once in the hook-less CI interpreter. It uses `gh`
+to find a successful main push at the exact merge base and download its
+`test-dependencies-<sha>` artifact; `gh` must be installed and authenticated.
+If the artifact or authentication is unavailable, the hook runs the full suite
+and prints the reason. The selected count and reason are printed locally; CI
+also writes them to the job summary. A fallback must print its cause.
 
 Selection belongs to the runner receiving it: isolated test subprocesses do
 not inherit its selection file, because a nested runner may have a different
