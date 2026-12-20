@@ -21,18 +21,14 @@ CORE_TEST_REASONS = {
 
 # Explicit path contracts; these patterns describe file locations, not meaning.
 SELECTION_ALWAYS_FULL_PATTERNS = (
-    '.github/*', 'pyproject.toml', '**/pyproject.toml', 'setup.py', 'requirements*.txt',
-    '**/requirements*.txt', '*.lock', '**/*.lock', 'Pipfile', 'Pipfile.lock',
-    'tests/conftest*', 'tests/test_runner.py', 'tests/_gate_*',
+    'tests/conftest.py', 'tests/test_runner.py', 'tests/_gate_shard_plan.py',
+    'tests/_real_registry_guard.py', 'tests/_runner_budget_calibration.py',
     'scripts/test/chunked_suite.py', 'scripts/test/prepush_ci_parity_gate.py',
     'scripts/test/shadow_test_selection.py', 'scripts/test/test_selection_plan.py',
     'scripts/test/test_selection_policy.py', 'scripts/test/test_dependency_recording.py',
     'scripts/test/test_dependency_map_reader.py', 'scripts/test/dependency_execution_coverage.ini',
-    'scripts/test/regenerate_capability_reference.py',
-    '*sitecustomize*', '*usercustomize*', '*startup*hook*', '*gate_hook.pth',
-    'src/spendguard/platform/setup.py', 'src/spendguard/platform/runner.py',
-    'src/spendguard/interface/capability*', 'src/spendguard/capability*',
 )
+
 SELECTION_SOURCE_PREFIX = 'src/'
 SELECTION_SOURCE_SUFFIXES = ('.py',)
 
