@@ -2332,11 +2332,7 @@ def record_background_maintenance_outcome(name, result, duration, error=None, *,
     path = pathlib.Path(home_dir()) / MAINTENANCE_STATUS_FILENAME
     path.parent.mkdir(parents=True, exist_ok=True)
     if name == "full_snapshot_retention" and snapshot_locked_started_ns is None:
-        outcome = {"name": name, "timestamp": _iso(_utcnow()), "duration_seconds": duration,
-                   "result": result, "error": error if isinstance(error, dict) or error is None else
-                   {"class": type(error).__name__, "message": str(error)}}
-        _publish_snapshot_maintenance_outcome(path, outcome)
-        return
+        raise ValueError("snapshot outcome requires the owner lock")
     import fcntl
     with path.with_suffix(path.suffix + ".lock").open("a") as status_lock:
         fcntl.flock(status_lock, fcntl.LOCK_EX)
@@ -2361,26 +2357,20 @@ def record_background_maintenance_outcome(name, result, duration, error=None, *,
         outcome = {"name": name, "timestamp": timestamp, "duration_seconds": duration,
                    "result": result, "error": error if isinstance(error, dict) or error is None else
                    {"class": type(error).__name__, "message": str(error)}}
-        previous_outcome = status["latest"].get(name) or {}
-        preserve_snapshot_error = (name == "full_snapshot_retention" and previous_outcome.get("error")
-                                   and isinstance(result, dict) and result.get("status") == "deferred")
-        if not preserve_snapshot_error:
-            status["latest"][name] = outcome
-        if name == "ledger_space" and isinstance(result, dict) and result.get("status") == "complete":
-            status["ledger_space_last_complete"] = outcome
-        history = status["history"] + [outcome]
-        recent = history[-MAINTENANCE_HISTORY_LIMIT:]
-        status["history"] = [entry for entry in history[:-MAINTENANCE_HISTORY_LIMIT]
-                             if entry.get("name") == "full_snapshot_retention" and entry.get("error")] + recent
         if name == "full_snapshot_retention":
             _publish_snapshot_maintenance_outcome(path, outcome, locked_started_ns=snapshot_locked_started_ns)
+            return
+        status["latest"][name] = outcome
+        if name == "ledger_space" and isinstance(result, dict) and result.get("status") == "complete":
+            status["ledger_space_last_complete"] = outcome
+        status["history"] = (status["history"] + [outcome])[-MAINTENANCE_HISTORY_LIMIT:]
         temporary = path.with_suffix(path.suffix + ".new")
         temporary.write_text(json.dumps(status, separators=(",", ":")), encoding="utf-8")
         os.replace(temporary, path)
 
 
 def _publish_snapshot_maintenance_outcome(path, outcome, *, locked_started_ns=None):
-    """Publish without depending on the maintenance status lock."""
+    """Publish while the snapshot owner lock is held."""
     from ...platform import publish_snapshot_maintenance_outcome
     return publish_snapshot_maintenance_outcome(path, outcome, locked_started_ns=locked_started_ns)
 
@@ -2393,6 +2383,9 @@ def run_recorded_background_maintenance(name, operation, *, snapshot_locked_star
     try:
         result = operation()
     except Exception as error:
+        from ...platform import BackgroundOwnerLockError
+        if name == "full_snapshot_retention" and isinstance(error, BackgroundOwnerLockError):
+            raise
         record_background_maintenance_outcome(
             name, getattr(error, "archive_maintenance_progress", None), time.monotonic() - started, error,
             **snapshot_context)
@@ -2641,37 +2634,29 @@ def run_queue_background_maintenance(*, deadline_at=None):
     finally:
         _release_drain_lock(lock_fd)
     if time.monotonic() >= deadline_at:
-        record_background_maintenance_outcome(
-            "full_snapshot_retention", {"status": "deferred", "reason": "tick deadline"}, 0.0)
         return errors
     from ...store.configuration import home_dir
     snapshot_home = pathlib.Path(home_dir())
+    from ...platform import BackgroundOwnerLockError
     try:
         snapshot_home.mkdir(parents=True, exist_ok=True)
         snapshot_lock = _acquire_queue_file_lock(snapshot_home / "lane_queue.snapshot_retention.lock")
-        if snapshot_lock is not None and snapshot_lock < 0:
-            raise RuntimeError("snapshot retention writer lock unavailable")
-    except Exception as error:
-        record_background_maintenance_outcome("full_snapshot_retention", None, 0.0, error)
-        errors.append({"class": type(error).__name__, "message": str(error)})
-        return errors
+    except (OSError, ValueError) as error:
+        raise BackgroundOwnerLockError(f"snapshot retention writer lock: {error}") from error
+    if snapshot_lock is not None and snapshot_lock < 0:
+        raise BackgroundOwnerLockError("snapshot retention writer lock unavailable")
     if snapshot_lock is None:
-        record_background_maintenance_outcome(
-            "full_snapshot_retention", {"status": "deferred", "reason": "snapshot retention writer lock busy"}, 0.0)
         return errors
     snapshot_locked_started_ns = time.time_ns()
     try:
-        try:
-            from ...platform import compact_snapshot_maintenance_events
-            compact_snapshot_maintenance_events(snapshot_home / MAINTENANCE_STATUS_FILENAME, deadline=deadline_at)
-        except Exception as error:
-            errors.append({"class": type(error).__name__, "message": str(error)})
-            logging.getLogger(__name__).exception("Snapshot maintenance history fold failed")
         run_recorded_background_maintenance("full_snapshot_retention", lambda: retain_verified_full_snapshots(
             budget_seconds=float(_qcfg("full_snapshot_verification_budget_seconds",
                                        QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT)),
             deadline_at=deadline_at), snapshot_locked_started_ns=snapshot_locked_started_ns)
     except Exception as error:
+        from ...platform import BackgroundOwnerLockError
+        if isinstance(error, BackgroundOwnerLockError):
+            raise
         errors.append({"class": type(error).__name__, "message": str(error)})
         logging.getLogger(__name__).exception("Background maintenance failed: full_snapshot_retention")
     finally:
@@ -2699,6 +2684,9 @@ def manage_queue_tick(execute=False, process=True, stale_days=None, *, backgroun
             maintenance_errors = run_queue_background_maintenance(deadline_at=maintenance_started + float(_qcfg(
                 "maintenance_tick_budget_seconds", QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT)))
         except Exception as error:
+            from ...platform import BackgroundOwnerLockError
+            if isinstance(error, BackgroundOwnerLockError):
+                raise
             maintenance_errors = [{"class": type(error).__name__, "message": str(error)}]
         report["maintenance_errors"] = maintenance_errors
         record_background_maintenance_outcome(
@@ -2773,7 +2761,11 @@ def _acquire_drain_lock():
     drains each spinning up the lane pool was part of the always-on CPU. Returns: an int fd (lock HELD — close to
     release), -1 (locking unavailable on this platform / infra error → proceed WITHOUT a guard, fail-open so a lock
     hiccup never blocks real draining), or None (another drain already holds it → caller returns immediately)."""
-    return _acquire_queue_file_lock(config.HOME / "lane_queue.drain.lock")
+    from ...platform import BackgroundOwnerLockError
+    try:
+        return _acquire_queue_file_lock(config.HOME / "lane_queue.drain.lock")
+    except BackgroundOwnerLockError:
+        return -1
 
 
 def _acquire_queue_file_lock(path):

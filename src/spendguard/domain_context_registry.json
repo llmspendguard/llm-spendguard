@@ -679,6 +679,7 @@
       "surface_module": "spendguard.platform",
       "layer": "L4",
       "published_names": [
+        "BackgroundOwnerLockError",
         "RECLAIM_DEFAULT_CACHE_DIRECTORIES",
         "RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES",
         "RECLAIM_DEFAULT_PROTECTION",
@@ -688,7 +689,6 @@
         "RECLAIM_LSOF_EXECUTABLE_DEFAULT",
         "acquire_background_owner_file_lock",
         "bind_accessor_module_function",
-        "compact_snapshot_maintenance_events",
         "gate_audit_lock",
         "inspect_live_mcp_service",
         "maintain_gate_audit_index_batch",

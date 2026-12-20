@@ -7,7 +7,7 @@ install_domain_context_surface(globals(), {
     "publish_indexed_submission_audit": "spendguard.platform.home_reclaim_scan:publish_indexed_submission_audit",
     "read_snapshot_maintenance_status": "spendguard.platform.full_snapshot_retention:read_snapshot_maintenance_status",
     "publish_snapshot_maintenance_outcome": "spendguard.platform.full_snapshot_retention:publish_snapshot_maintenance_outcome",
-    "compact_snapshot_maintenance_events": "spendguard.platform.full_snapshot_retention:compact_snapshot_maintenance_events",
+    "BackgroundOwnerLockError": "spendguard.platform.full_snapshot_retention:BackgroundOwnerLockError",
     "acquire_background_owner_file_lock": "spendguard.platform.full_snapshot_retention:acquire_background_owner_file_lock",
     "retain_verified_full_snapshots": "spendguard.platform.full_snapshot_retention:retain_verified_full_snapshots",
     "gate_audit_lock": "spendguard.platform.home_reclaim_scan:gate_audit_lock",

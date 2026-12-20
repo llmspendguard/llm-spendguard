@@ -26,26 +26,27 @@ class FullSnapshotIntegrityError(Exception):
     """The snapshot contents failed an integrity check."""
 
 
+class BackgroundOwnerLockError(RuntimeError):
+    """The owner lock mechanism could not be used."""
+
+
 def acquire_background_owner_file_lock(path, *, mode=BACKGROUND_OWNER_LOCK_MODE):
-    """Acquire a nonblocking owner lock or return its unavailable/contended sentinel."""
+    """Acquire a nonblocking owner lock, returning None only for contention."""
     try:
         import fcntl as _fcntl
         import os as _os
-    except ImportError:
-        return -1
-    try:
         fd = _os.open(str(path), _os.O_CREAT | _os.O_RDWR, mode)
-    except OSError:
-        return -1
-    try:
-        _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-    except OSError as error:
         try:
+            _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        except OSError as error:
             _os.close(fd)
-        except OSError:
-            pass
-        return None if error.errno in (errno.EAGAIN, errno.EACCES) else -1
+            if error.errno in (errno.EAGAIN, errno.EACCES):
+                return None
+            raise
+    except (ImportError, OSError) as error:
+        raise BackgroundOwnerLockError(f"owner lock {path}: {error}") from error
     return fd
+
 
 
 def _full_snapshot_identity(path):
@@ -389,9 +390,6 @@ SNAPSHOT_DEFERRAL_COUNT_LIMIT_DEFAULT = 3
 SNAPSHOT_DEFERRAL_AGE_LIMIT_SECONDS_DEFAULT = 24 * 60 * 60
 SNAPSHOT_MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
 SNAPSHOT_LATEST_SUFFIX = ".snapshot-latest"
-SNAPSHOT_LOCK_MARKER_SUFFIX = ".snapshot-lock-unavailable"
-SNAPSHOT_FAILURE_DIRECTORY_SUFFIX = ".snapshot-failures"
-SNAPSHOT_RECORD_MODE = 0o600
 
 
 def read_snapshot_maintenance_status(path=None):
@@ -401,22 +399,16 @@ def read_snapshot_maintenance_status(path=None):
 
     path = Path(path) if path is not None else Path(home_dir()) / SNAPSHOT_MAINTENANCE_STATUS_FILENAME
     latest = path.with_name(path.name + SNAPSHOT_LATEST_SUFFIX)
-    records = []
-    for record_path in (latest, path.with_name(path.name + SNAPSHOT_LOCK_MARKER_SUFFIX)):
-        try:
-            with record_path.open(encoding="utf-8") as stream:
-                records.append(json.load(stream))
-        except FileNotFoundError:
-            records.append(None)
-        except (OSError, ValueError, UnicodeError) as error:
-            records.append({"name": "full_snapshot_retention", "error": {
-                "class": "UnreadableSnapshotMaintenanceRecord", "message": str(error)}})
-    outcome, marker = records
-    decisive = (outcome or {}).get("sequence", 0) if (outcome or {}).get("error") else (
-        outcome or {}).get("locked_started_ns", 0)
-    if marker and (not marker.get("sequence") or marker["sequence"] > decisive):
-        outcome = marker
+    try:
+        with latest.open(encoding="utf-8") as stream:
+            outcome = json.load(stream)
+    except FileNotFoundError:
+        outcome = None
+    except (OSError, ValueError, UnicodeError) as error:
+        outcome = {"name": "full_snapshot_retention", "error": {
+            "class": "UnreadableSnapshotMaintenanceRecord", "message": str(error)}}
     return {"latest": {"full_snapshot_retention": outcome} if outcome else {}, "history": []}
+
 
 
 def _sync_snapshot_maintenance_directory(directory):
@@ -446,102 +438,19 @@ def _replace_snapshot_maintenance_json(path, value):
         temporary.unlink(missing_ok=True)
 
 
-def publish_snapshot_maintenance_outcome(path, outcome, *, locked_started_ns=None):
-    """Durably retain each failure and publish the newest decisive snapshot state."""
-    import json
-    import os
+def publish_snapshot_maintenance_outcome(path, outcome, *, locked_started_ns):
+    """Publish a newer decisive snapshot outcome while holding the owner lock."""
     import time
-    import uuid
 
     path = Path(path)
-    outcome = dict(outcome, event_id=uuid.uuid4().hex, sequence=time.time_ns())
-    if outcome.get("error"):
-        directory = path.with_name(path.name + SNAPSHOT_FAILURE_DIRECTORY_SUFFIX)
-        directory.mkdir(parents=True, exist_ok=True)
-        _sync_snapshot_maintenance_directory(path.parent)
-        name = f"{outcome['sequence']}-{os.getpid()}-{outcome['event_id']}"
-        temporary = directory / ("." + name + ".tmp")
-        destination = directory / (name + ".json")
-        try:
-            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, SNAPSHOT_RECORD_MODE)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                json.dump(outcome, stream, separators=(",", ":"))
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.link(temporary, destination)
-            _sync_snapshot_maintenance_directory(directory)
-        finally:
-            temporary.unlink(missing_ok=True)
-    if locked_started_ns is None:
-        if outcome.get("error"):
-            _replace_snapshot_maintenance_json(path.with_name(path.name + SNAPSHOT_LOCK_MARKER_SUFFIX), outcome)
-        return outcome
-    if not outcome.get("error") and (outcome.get("result") or {}).get("status") != "deferred":
-        outcome["locked_started_ns"] = locked_started_ns
-    latest_path = path.with_name(path.name + SNAPSHOT_LATEST_SUFFIX)
+    outcome = dict(outcome, sequence=time.time_ns())
     previous = read_snapshot_maintenance_status(path)["latest"].get("full_snapshot_retention") or {}
     result = outcome.get("result") or {}
     if previous.get("error") and not outcome.get("error") and result.get("status") == "deferred":
         return outcome
-    if result.get("status") == "deferred" and previous.get("locked_started_ns"):
-        outcome["locked_started_ns"] = previous["locked_started_ns"]
     if outcome["sequence"] > previous.get("sequence", 0):
-        _replace_snapshot_maintenance_json(latest_path, outcome)
+        _replace_snapshot_maintenance_json(path.with_name(path.name + SNAPSHOT_LATEST_SUFFIX), outcome)
     return outcome
-
-
-def compact_snapshot_maintenance_events(status_path, *, deadline):
-    """Publish the newest failure first, then fold history within the tick deadline."""
-    import fcntl
-    import json
-    import time
-
-    path = Path(status_path)
-    directory = path.with_name(path.name + SNAPSHOT_FAILURE_DIRECTORY_SUFFIX)
-    if not directory.exists():
-        return {"status": "complete", "folded": 0}
-    with __import__("os").scandir(directory) as entries:
-        event_paths = [Path(entry.path) for entry in entries
-                       if entry.name.endswith(".json") and entry.is_file(follow_symlinks=False)]
-    if event_paths:
-        newest_path = max(event_paths, key=lambda event_path: int(event_path.name.partition("-")[0]))
-        with newest_path.open(encoding="utf-8") as stream:
-            newest = json.load(stream)
-        latest_path = path.with_name(path.name + SNAPSHOT_LATEST_SUFFIX)
-        try:
-            with latest_path.open(encoding="utf-8") as stream:
-                latest = json.load(stream)
-        except FileNotFoundError:
-            latest = {}
-        decisive_sequence = (latest.get("locked_started_ns", 0)
-                             if not latest.get("error") else latest.get("sequence", 0))
-        if newest["sequence"] > decisive_sequence:
-            _replace_snapshot_maintenance_json(latest_path, newest)
-    if event_paths and time.monotonic() >= deadline:
-        return {"status": "deferred", "folded": 0}
-    with path.with_suffix(path.suffix + ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            with path.open(encoding="utf-8") as stream:
-                status = json.load(stream)
-        except FileNotFoundError:
-            status = {"latest": {}, "history": []}
-        history = status.setdefault("history", [])
-        seen = {entry.get("event_id") for entry in history}
-        folded = 0
-        for event_path in event_paths:
-            if time.monotonic() >= deadline:
-                return {"status": "deferred", "folded": folded}
-            with event_path.open(encoding="utf-8") as stream:
-                event = json.load(stream)
-            if event["event_id"] not in seen:
-                history.append(event)
-                seen.add(event["event_id"])
-                _replace_snapshot_maintenance_json(path, status)
-            event_path.unlink()
-            _sync_snapshot_maintenance_directory(directory)
-            folded += 1
-        return {"status": "complete", "folded": folded}
 
 
 def snapshot_retention_deferral_health(now):
