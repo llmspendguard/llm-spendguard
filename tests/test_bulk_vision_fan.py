@@ -84,7 +84,7 @@ r_ar = lane_balance.bulk_delegate(["a1|a2|a3"], "vis:arity", images_for=lambda t
 record_script_check(fails, "a vision envelope dropping an id → retried MISS (arity_miss), not a silent success",
    r_ar[0].get("text") is None and r_ar[0].get("arity_miss", {}).get("missing") == ["a3"])
 
-# ── a queue-slot TIMEOUT (DispatchTimeout) is NOT a fan-halt: each task becomes a 'dispatch_saturated' MISS row
+# ── a queue-slot TIMEOUT (DispatchTimeout) is NOT a fan-halt: each task becomes an 'admission_timeout' MISS row
 #    (contained → batched/queued/retried), so a saturated vision fan never aborts or crashes the caller. The runner
 #    admits via dispatch.acquire_or_none(), which converts the timeout; only a genuine SPEND REFUSAL still halts
 #    (asserted in test_bulk_delegate_never_crashes.py).
@@ -97,8 +97,8 @@ def _saturated(*a, **k):
 
 dispatch.acquire = _saturated
 r_sat = lane_balance.bulk_delegate(["x", "y"], "vis:sat", images_for=lambda t: [DATA_URL], vision_model=VMODEL)
-record_script_check(fails, "a saturated vision fan → every task a 'dispatch_saturated' MISS row (not halted, not crashed)",
-   len(r_sat) == 2 and all(row.get("text") is None and row.get("reason") == "dispatch_saturated" for row in r_sat))
+record_script_check(fails, "a saturated vision fan → every task an 'admission_timeout' MISS row (not halted, not crashed)",
+   len(r_sat) == 2 and all(row.get("text") is None and row.get("reason") == "admission_timeout" for row in r_sat))
 dispatch.acquire = lambda *a, **k: 0.0
 
 with tempfile.TemporaryDirectory() as checkpoint_dir:

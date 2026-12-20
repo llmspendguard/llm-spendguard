@@ -62,6 +62,7 @@ def _stale_consumer_attach_error(error):
 def _broker_response_timeout(kwargs, local):
     call_timeout = kwargs.get("timeout")
     return ((float(call_timeout) if call_timeout and call_timeout > 0 else float(local.CALL_TIMEOUT_S))
+            + float(kwargs.get("admission_timeout") or 0)
             + _RESPONSE_GRACE_S + getattr(local, "STARTUP_TIMEOUT_S", 0))
 
 
@@ -348,6 +349,9 @@ class _CodexDaemonBroker:
                         execution_journal.durable_execution_scope(
                             execution.get("id"), root=execution.get("root")):
                     if method == "run_warm":
+                        if kwargs.get("admission_timeout") is not None:
+                            kwargs["admission_callback"] = lambda: _send_frame(
+                                connection, {"version": _PROTOCOL_VERSION, "admitted": True})
                         result = self._local.run_warm(**kwargs)
                     elif method == "read_rate_limits":
                         result = self._local.read_rate_limits(**kwargs)
@@ -378,7 +382,7 @@ class _CodexDaemonBroker:
     # The caller reserves the remaining attempts for the post-startup phase. Missing
     # socket paths cannot succeed without a startup transition, so do not spin on ENOENT.
     # Other transport failures back off until the attempt cap or deadline is reached.
-    def _call_owner(self, kwargs, method="run_warm", attempt_cap=None, deadline=None):
+    def _call_owner(self, kwargs, method="run_warm", attempt_cap=None, deadline=None, admission_callback=None):
         deadline = time.monotonic() + _ATTACH_TIMEOUT_S if deadline is None else deadline
         attempt_cap = _CONNECT_ATTEMPT_CAP if attempt_cap is None else attempt_cap
         for attempt in range(attempt_cap):
@@ -393,6 +397,10 @@ class _CodexDaemonBroker:
                 with contextlib.closing(connection):
                     _send_frame(connection, {"version": _PROTOCOL_VERSION, "method": method, "kwargs": kwargs})
                     response = _receive_frame(connection)
+                    if response.get("admitted"):
+                        if admission_callback is not None:
+                            admission_callback()
+                        response = _receive_frame(connection)
                 return _broker_response_result(response)
             except ValueError as exc:
                 _close_broker_client_connection(connection)
@@ -417,17 +425,25 @@ class _CodexDaemonBroker:
         return None
 
     def broker_run_warm(self, prompt, model=None, thread=None, reasoning=None, sandbox="read-only", cwd=None,
-                        timeout=None, recycle_on_timeout=None):
+                        timeout=None, recycle_on_timeout=None, admission_timeout=None, admission_callback=None):
         if os.environ.get(config.CODEX_LEASE_ACTIVE_ENV):
             config.warn_once("[spendguard] nested-codex-lease -> cold-exec divert")
+            if admission_callback is not None:
+                admission_callback()
             return _execution_accessors.resolve_run_cold_prompt(
                 prompt, model=model, thread=thread, reasoning=reasoning, sandbox=sandbox, cwd=cwd,
                 timeout=timeout, recycle_on_timeout=recycle_on_timeout)
         kwargs = {"prompt": prompt, "model": model, "thread": thread, "reasoning": reasoning,
                   "sandbox": sandbox, "cwd": os.fspath(cwd) if cwd is not None else None, "timeout": timeout,
                   "recycle_on_timeout": recycle_on_timeout}
+        if admission_timeout is not None:
+            kwargs["admission_timeout"] = admission_timeout
         if self._become_owner_if_available():
+            if admission_timeout is not None:
+                kwargs["admission_callback"] = admission_callback
             return self._local.run_warm(**kwargs)
+        if admission_timeout is not None:
+            return self._attach_or_start_broker(kwargs, admission_callback=admission_callback)
         return self._attach_or_start_broker(kwargs)
 
     def _broker_owner_lock_available(self):
@@ -438,9 +454,10 @@ class _CodexDaemonBroker:
         except Exception:
             return False
 
-    def _attach_or_start_broker(self, kwargs, *, method="run_warm"):
+    def _attach_or_start_broker(self, kwargs, *, method="run_warm", admission_callback=None):
         deadline = time.monotonic() + _ATTACH_TIMEOUT_S
-        result = self._call_owner(kwargs, method=method, attempt_cap=1, deadline=deadline)
+        callback_args = {"admission_callback": admission_callback} if admission_callback is not None else {}
+        result = self._call_owner(kwargs, method=method, attempt_cap=1, deadline=deadline, **callback_args)
         if isinstance(result, _BrokerAttachImportFailure):
             return _stale_consumer_attach_error(result.error)
         if result is not None:
@@ -453,7 +470,7 @@ class _CodexDaemonBroker:
         except CodexBrokerOwnerNotInstalled as exc:
             return {"error": str(exc)}
         result = self._call_owner(kwargs, method=method, attempt_cap=_CONNECT_ATTEMPT_CAP - 1,
-                                  deadline=time.monotonic() + _ATTACH_TIMEOUT_S)
+                                  deadline=time.monotonic() + _ATTACH_TIMEOUT_S, **callback_args)
         if isinstance(result, _BrokerAttachImportFailure):
             return _stale_consumer_attach_error(result.error)
         return result if result is not None else {"error": "codex broker unreachable; uncounted local fallback refused"}

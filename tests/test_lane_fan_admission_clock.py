@@ -1,0 +1,132 @@
+"""Bulk fan admission waits and execution deadlines use separate clocks."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-fan-admission-clock-")
+from unittest.mock import patch
+import concurrent.futures
+import threading
+import types
+
+TASK_DEADLINE = 2.0
+LATE_ADMISSION = 6.0
+TASKS = ("first", "second", "delayed")
+
+
+def _run_admission_clock_fan(*, never_admitted):
+    from spendguard import adapters, dispatch, lane_balance, lane_bandit, lane_catalog, lane_economics
+
+    now = [0.0]
+    lock = threading.Lock()
+    admission_waiting = threading.Event()
+    release_admission = threading.Event()
+    first_replies = threading.Event()
+    state = {"dispatched": 0, "replied": 0, "waiting_budget": None}
+
+    class InjectedAdmissionEvent:
+        def __init__(self):
+            self.signal = threading.Event()
+            self.released = False
+
+        def set(self):
+            self.signal.set()
+
+        def clear(self):
+            self.signal.clear()
+
+        def wait(self, timeout):
+            if not self.released:
+                admission_waiting.wait()
+                first_replies.wait()
+                now[0] = LATE_ADMISSION
+                self.released = True
+                release_admission.set()
+            self.signal.wait()
+
+    class SimulatedFanTimeout(Exception):
+        pass
+
+    def simulated_as_completed(futures, timeout):
+        if never_admitted:
+            yield from concurrent.futures.as_completed(futures, timeout=timeout)
+            return
+        admission_waiting.wait()
+        first_replies.wait()
+        for future in futures:
+            if future.done():
+                yield future
+        now[0] += timeout
+        raise SimulatedFanTimeout()
+
+    dependencies = types.SimpleNamespace(ThreadPoolExecutor=concurrent.futures.ThreadPoolExecutor,
+                                         TimeoutError=SimulatedFanTimeout,
+                                         as_completed=simulated_as_completed)
+    clock_type = getattr(lane_balance, "FanAdmissionClock", None)
+
+    def injected_clock(*args, **kwargs):
+        clock = clock_type(*args, **kwargs)
+        clock.event = threading.Event() if never_admitted else InjectedAdmissionEvent()
+        return clock
+
+    def fake_call(model, prompt, **kwargs):
+        with lock:
+            state["replied"] += 1
+            if state["replied"] == len(TASKS) - 1:
+                first_replies.set()
+        return {"text": "served:" + prompt, "cost": 0.0, "model": model, "executor": "test-lane"}
+
+    def dispatch_admission(provider, model, timeout, **kwargs):
+        if never_admitted:
+            return None
+        with lock:
+            state["dispatched"] += 1
+            waiting = state["dispatched"] == len(TASKS)
+        if waiting:
+            state["waiting_budget"] = timeout
+            admission_waiting.set()
+            release_admission.wait()
+            if now[0] >= timeout:
+                return None
+        return 0.0
+
+    patches = [patch.object(lane_catalog, "arms", return_value=[("test-lane", "test-model")]),
+               patch.object(lane_catalog, "lane_provider", return_value="test-provider"),
+               patch.object(lane_bandit, "arm_stats", return_value={}),
+               patch.object(lane_bandit, "_arm_cooling", return_value=False),
+               patch.object(lane_economics, "prompt_lane_reserved", return_value=False),
+               patch.object(adapters, "_lane_cooling", return_value=False),
+               patch.object(adapters, "call", side_effect=fake_call),
+               patch.object(dispatch, "lane_free", return_value=1),
+               patch.object(dispatch, "_configured_lane_capacity", return_value=1),
+               patch.object(dispatch, "acquire_or_none", side_effect=dispatch_admission),
+               patch.object(dispatch, "release"),
+               patch.object(lane_balance, "_fan_runtime_dependencies", return_value=(
+                   types.SimpleNamespace(monotonic=lambda: now[0]), dependencies))]
+    if clock_type is not None:
+        patches.append(patch.object(lane_balance, "FanAdmissionClock", side_effect=injected_clock))
+    from contextlib import ExitStack
+    try:
+        with ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            rows = lane_balance.bulk_delegate(list(TASKS), "admission-clock-test", force=True,
+                                               chunk_size=len(TASKS), deadline_s=TASK_DEADLINE, hedge_ms=0)
+            return rows, state
+    finally:
+        release_admission.set()
+
+
+def test_lane_fan_completes_after_old_ceiling_before_admission():
+    rows, state = _run_admission_clock_fan(never_admitted=False)
+    assert [row["text"] for row in rows] == ["served:" + task for task in TASKS], rows
+    assert state["waiting_budget"] > LATE_ADMISSION
+
+
+def test_lane_fan_unadmitted_call_names_admission_timeout():
+    rows, _ = _run_admission_clock_fan(never_admitted=True)
+    assert [row["reason"] for row in rows] == ["admission_timeout"] * len(TASKS), rows
+
+
+if __name__ == "__main__":
+    test_lane_fan_completes_after_old_ceiling_before_admission()
+    test_lane_fan_unadmitted_call_names_admission_timeout()
+    print("OK test_lane_fan_admission_clock")

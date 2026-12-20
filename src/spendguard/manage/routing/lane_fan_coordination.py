@@ -11,7 +11,7 @@ def _fan_runtime_dependencies():
 
 def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, refuse_billed,
                             attempt_on_lane, lane_deadline, coordinator_bound, execution,
-                            dispatch, reference_data, futures, clock):
+                            dispatch, reference_data, futures, clock, admission_bound=0):
     import contextvars
     from spendguard.analyze.measurement import record_decision
 
@@ -19,7 +19,7 @@ def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, 
     pool = futures.ThreadPoolExecutor(max_workers=len(ordered))
     window = max(0.0, float(hedge_ms) / 1000.0)
     started = clock.monotonic()
-    ceiling = started + window * (len(ordered) - 1) + coordinator_bound(
+    ceiling = started + admission_bound + window * (len(ordered) - 1) + coordinator_bound(
         max(lane_deadline(task, ln, model) for ln, model in ordered))
     pending = {}
     fallback = None
@@ -101,3 +101,42 @@ def fan_hedging_enabled(hedge_ms, arms):
 def fan_lane_capacities(arms, dispatch):
     """Read each selected lane's configured dispatch capacity."""
     return {lane: dispatch._configured_lane_capacity(lane) for lane, _ in arms}
+
+
+class FanAdmissionClock:
+    """Track each task's admission and execution deadlines separately."""
+
+    def __init__(self, indices, *, admission_bound, execution_bound, monotonic):
+        import threading
+
+        self.monotonic = monotonic
+        self.started = monotonic()
+        self.admission_bound = admission_bound
+        self.execution_bound = execution_bound
+        self.admitted = dict.fromkeys(indices)
+        self.event = threading.Event()
+        self.lock = threading.Lock()
+
+    def record_fan_admission(self, index):
+        with self.lock:
+            if self.admitted[index] is None:
+                self.admitted[index] = self.monotonic()
+        self.event.set()
+
+    def deadline(self, index):
+        with self.lock:
+            admitted = self.admitted[index]
+        return ((self.started + self.admission_bound) if admitted is None
+                else (admitted + self.execution_bound))
+
+    def admission_remaining(self):
+        return max(0.0, self.started + self.admission_bound - self.monotonic())
+
+    def expired(self, index):
+        with self.lock:
+            admitted = self.admitted[index]
+        deadline = (self.started + self.admission_bound if admitted is None
+                    else admitted + self.execution_bound)
+        if self.monotonic() < deadline:
+            return None
+        return "admission_timeout" if admitted is None else "fan_coordinator_timeout"

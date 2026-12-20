@@ -783,6 +783,8 @@ class _CodexDaemonPool:
 
     def pool_run_warm(self, prompt, **kwargs):
         from .dispatch import DispatchTimeout
+        admission_timeout = kwargs.pop("admission_timeout", None)
+        admission_callback = kwargs.pop("admission_callback", None)
         kwargs = {"prompt": prompt, **kwargs}
         admission_settings = config.codex_daemon_admission_settings()
         if kwargs.get("recycle_on_timeout") is None:
@@ -791,7 +793,8 @@ class _CodexDaemonPool:
         deadline_s = caller_timeout_s or admission_settings["lease_max_s"]
         if deadline_s <= 0:
             deadline_s = admission_settings["lease_max_s"]
-        deadline = time.monotonic() + deadline_s
+        deadline = time.monotonic() + (admission_timeout if admission_timeout is not None else deadline_s)
+        admitted = False
         result = None
         attempted_workers = set()
         for _ in range(self._size):
@@ -800,14 +803,20 @@ class _CodexDaemonPool:
             try:
                 self._slots.acquire(max(0, deadline - time.monotonic()))
             except DispatchTimeout as exc:
-                return {"text": None, "thread": kwargs.get("thread"), "error": str(exc)}
+                failure = {"text": None, "thread": kwargs.get("thread"), "error": str(exc)}
+                if admission_timeout is not None and not admitted:
+                    failure["reason"] = "admission_timeout"
+                return failure
             with self._pool_lock:
                 available = self._pool_lock.wait_for(
                     lambda: any(id(candidate) not in attempted_workers for candidate in self._idle_workers),
                     timeout=max(0, deadline - time.monotonic()))
                 if not available:
                     self._slots.release()
-                    return {"text": None, "thread": kwargs.get("thread"), "error": "codex pool checkout timeout"}
+                    failure = {"text": None, "thread": kwargs.get("thread"), "error": "codex pool checkout timeout"}
+                    if admission_timeout is not None and not admitted:
+                        failure["reason"] = "admission_timeout"
+                    return failure
                 worker = next(candidate for candidate in self._idle_workers
                               if id(candidate) not in attempted_workers)
                 self._idle_workers.remove(worker)
@@ -816,6 +825,11 @@ class _CodexDaemonPool:
                                                   "started_at": time.time()}
                 attempted_workers.add(id(worker))
             try:
+                if admission_timeout is not None and not admitted:
+                    admitted = True
+                    deadline = time.monotonic() + deadline_s
+                    if admission_callback is not None:
+                        admission_callback()
                 if self._size > 1 and time.monotonic() >= deadline:
                     return {"text": None, "thread": kwargs.get("thread"), "error": "codex pool checkout timeout"}
                 call_kwargs = kwargs if not kwargs.get("recycle_on_timeout") and self._size == 1 else {

@@ -1,8 +1,11 @@
 """Provider-independent inbound seam for execution-domain symbols."""
 import os
+import contextvars
 import threading
 
 import time
+
+bulk_fan_admission_context = contextvars.ContextVar("bulk_fan_admission_context", default=None)
 
 
 

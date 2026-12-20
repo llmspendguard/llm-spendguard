@@ -1735,6 +1735,9 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         from ... import lane_recovery
         _recovery = lane_recovery.LaneRecoveryProof(lane_name)
         s = lane_recovery.retry_free_lane(_call_lane, _recovery)
+        if s.get("reason") == "admission_timeout":
+            return {**base, "text": None, "error": s.get("error"), "reason": "admission_timeout",
+                    "executor": lane_name, "lane_recovery": _recovery.events}
         # A "$0 plan reply" is only a real answer if it has CONTENT and — when a shape was requested — SATISFIES it.
         # WHITESPACE-only counts as empty; a non-empty reply that fails the requested schema is a lane MISS, not a
         # success. Either way, name it an error so the call FALLS BACK to the metered API instead of handing the

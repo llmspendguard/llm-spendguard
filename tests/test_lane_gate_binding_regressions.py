@@ -50,6 +50,20 @@ class LaneGateBindingRegressions(unittest.TestCase):
             second = lane_balance.lane_bulk_work_signature("intent")
         self.assertNotEqual(first, second)
 
+    def test_pinned_model_signature_ignores_unused_arms(self):
+        pinned_arm = ("lane", "model")
+        unused_arm = ("lane", "other")
+        options = {"lanes": ["lane"], "reasoning": "high", "pinned_model": "model"}
+        first = lane_balance.lane_bulk_work_signature("intent", effective_arms=[pinned_arm], **options)
+        expanded = lane_balance.lane_bulk_work_signature("intent", effective_arms=[pinned_arm, unused_arm], **options)
+        changed = lane_balance.lane_bulk_work_signature("intent", lanes=["lane"], reasoning="high",
+                                                        pinned_model="other", effective_arms=[pinned_arm, unused_arm])
+        changed_effort = lane_balance.lane_bulk_work_signature("intent", lanes=["lane"], reasoning="low",
+                                                               pinned_model="model", effective_arms=[pinned_arm])
+        self.assertEqual(first, expanded)
+        self.assertNotEqual(first, changed)
+        self.assertNotEqual(first, changed_effort)
+
     def test_fan_recomputes_signature_from_dispatch_reasoning(self):
         arms = [("lane", "model")]
         with (patch.object(lane_balance, "_bulk_arms", return_value=arms),

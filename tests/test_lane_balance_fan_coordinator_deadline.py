@@ -79,6 +79,7 @@ def _run_child():
     local_clock = threading.local()
     worker_started = {}
     hedge_wait_widths = []
+    fast_fan_futures = []
 
     def deadline_clock_monotonic():
         return getattr(local_clock, "now", 0.0)
@@ -96,6 +97,8 @@ def _run_child():
 
             future = submit(deadline_clock_started_call)
             worker_started[future] = started
+            if "fan-ok-a" in submit_args or "fan-ok-b" in submit_args:
+                fast_fan_futures.append(future)
             return future
 
         executor.submit = deadline_clock_submit
@@ -128,6 +131,31 @@ def _run_child():
                               TimeoutError=concurrent.futures.TimeoutError,
                               wait=deadline_clock_wait, as_completed=deadline_clock_as_completed))
 
+    original_fan_clock = lane_balance.FanAdmissionClock
+    fan_clock_count = [0]
+
+    class DeadlineFixtureEvent:
+        def set(self):
+            pass
+
+        def clear(self):
+            pass
+
+        def wait(self, timeout):
+            fan_hung_started.wait()
+            for future in fast_fan_futures:
+                future.result()
+            local_clock.now = deadline_clock_monotonic() + timeout
+
+    def deadline_fixture_fan_clock(*args, **kwargs):
+        clock = original_fan_clock(*args, **kwargs)
+        fan_clock_count[0] += 1
+        if fan_clock_count[0] == 1:
+            clock.event = DeadlineFixtureEvent()
+        return clock
+
+    lane_balance.FanAdmissionClock = deadline_fixture_fan_clock
+
     def injected_adapter_call(model, prompt, **kwargs):
         is_hung = prompt in hung_prompts
         local_clock.adapter_started.set()
@@ -155,6 +183,7 @@ def _run_child():
     assert fan_rows[0]["text"] is None and fan_rows[0]["billed"] is False
     assert [row["text"] for row in fan_rows[1:]] == ["served:fan-ok-a", "served:fan-ok-b"]
 
+    local_clock.now = 0.0
     dispatch.lane_free = lambda lane: 10 if lane == arms[0][0] else 0
     hung_prompts.clear()
     hung_prompts.add("hedge-no-spare")
@@ -163,6 +192,7 @@ def _run_child():
         deadline_s=INJECTED_DEADLINE_S, hedge_ms=HEDGE_WINDOW_MS)
     assert no_spare_rows[0]["reason"] == "hedge_coordinator_timeout"
 
+    local_clock.now = 0.0
     dispatch.lane_free = lambda lane: 10 if lane == arms[0][0] else 5
     hung_prompts.clear()
     hung_prompts.add("hedge-both-hung")

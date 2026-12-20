@@ -3,14 +3,22 @@
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-codex-pool-deadline-reuse-")
+import contextvars
 import threading
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from spendguard import codex_daemon, config
+from spendguard.manage.token_operations.dispatch import DispatchTimeout
+from spendguard.manage.token_operations import lane_recovery
+from spendguard.generate.execution import adapters, codex_exec, execution_accessors
+from spendguard.manage.token_operations import token_operations_accessors
 
 _TEST_IDLE_S = 0.2
 _TEST_DEADLINE_S = 0.03
 _TEST_PROMPT = "pool deadline fixture"
+_TEST_ADMISSION_BUDGET_S = 8.0
+_TEST_EXECUTION_BUDGET_S = 2.0
+_TEST_WAIT_S = 3.0
 
 
 class PoolDeadlineFixtureWorker:
@@ -68,6 +76,73 @@ def test_pool_model_error_does_not_recycle_responsive_worker():
         recovery.assert_not_called()
 
 
+def test_pool_fan_execution_budget_begins_after_admission():
+    worker = PoolDeadlineFixtureWorker({"text": "ok", "error": None})
+    pool, admission = _deadline_fixture_pool(worker)
+    now = [0.0]
+    admitted = []
+    def acquire_after_wait(timeout):
+        assert timeout == _TEST_ADMISSION_BUDGET_S
+        now[0] += _TEST_WAIT_S
+    with patch.object(config, "codex_daemon_admission_settings", return_value=admission), \
+            patch.object(codex_daemon.time, "monotonic", side_effect=lambda: now[0]), \
+            patch.object(pool, "_slots", Mock(acquire=Mock(side_effect=acquire_after_wait))), \
+            patch.object(worker, "run_warm", wraps=worker.run_warm) as run:
+        result = pool.pool_run_warm(_TEST_PROMPT, timeout=_TEST_EXECUTION_BUDGET_S,
+                                    recycle_on_timeout=False, admission_timeout=_TEST_ADMISSION_BUDGET_S,
+                                    admission_callback=lambda: admitted.append(now[0]))
+    assert result["text"] == "ok"
+    assert admitted == [_TEST_WAIT_S]
+    assert run.call_args.kwargs["timeout"] == _TEST_EXECUTION_BUDGET_S
+
+
+def test_pool_fan_never_admitted_has_named_reason():
+    worker = PoolDeadlineFixtureWorker({"text": "ok", "error": None})
+    pool, admission = _deadline_fixture_pool(worker)
+    admitted = Mock()
+    slots = Mock(acquire=Mock(side_effect=DispatchTimeout("fixture admission expired")))
+    with patch.object(config, "codex_daemon_admission_settings", return_value=admission), \
+            patch.object(pool, "_slots", slots):
+        result = pool.pool_run_warm(_TEST_PROMPT, timeout=_TEST_EXECUTION_BUDGET_S,
+                                    admission_timeout=_TEST_ADMISSION_BUDGET_S, admission_callback=admitted)
+    assert result["reason"] == "admission_timeout"
+    admitted.assert_not_called()
+
+
+def test_fan_admission_timeout_does_not_retry_lane():
+    invoke = Mock(return_value={"error": "admission expired", "reason": "admission_timeout"})
+    with patch.object(lane_recovery.time, "sleep") as sleep:
+        result = lane_recovery.retry_free_lane(invoke, lane_recovery.LaneRecoveryProof("fixture"))
+    assert result["reason"] == "admission_timeout"
+    invoke.assert_called_once_with()
+    sleep.assert_not_called()
+
+
+def test_codex_exec_forwards_fan_admission_and_reason():
+    admission_context = contextvars.ContextVar("fixture_admission", default=None)
+    callback = Mock()
+    admission_context.set((_TEST_ADMISSION_BUDGET_S, callback))
+    reply = {"error": "admission expired", "reason": "admission_timeout"}
+    with patch.object(execution_accessors, "bulk_fan_admission_context", admission_context, create=True), \
+            patch.object(codex_exec, "_daemon_enabled", return_value=True), \
+            patch.object(token_operations_accessors, "resolve_run_warm", return_value=reply) as run:
+        result = codex_exec._run_prompt_in_cwd(_TEST_PROMPT)
+    assert result["reason"] == "admission_timeout"
+    assert run.call_args.kwargs["admission_timeout"] == _TEST_ADMISSION_BUDGET_S
+    assert run.call_args.kwargs["admission_callback"] is callback
+
+
+def test_adapter_preserves_fan_admission_timeout():
+    lane = Mock(TIMEOUT_S=10, MIN_TIMEOUT_S=1)
+    reply = {"error": "admission expired", "reason": "admission_timeout"}
+    with patch.object(adapters, "_lane_for", return_value=("codex", lane)), \
+            patch.object(lane_recovery, "retry_free_lane", return_value=reply), \
+            patch.object(adapters, "_authoritative_lane_auth_status", return_value={}):
+        result = adapters._call_once("openai:fixture", _TEST_PROMPT, max_tokens=len(_TEST_PROMPT),
+                                     no_metered_fallback=True)
+    assert result["reason"] == "admission_timeout"
+
+
 def test_pool_lifecycle_status_counts_and_bounds_events():
     worker = PoolDeadlineFixtureWorker({"text": "ok", "error": None})
     pool, _ = _deadline_fixture_pool(worker)
@@ -83,6 +158,11 @@ def test_pool_lifecycle_status_counts_and_bounds_events():
 if __name__ == "__main__":
     for deadline_test in (test_pool_caller_deadline_preserves_responsive_worker,
                           test_pool_model_error_does_not_recycle_responsive_worker,
+                          test_pool_fan_execution_budget_begins_after_admission,
+                          test_pool_fan_never_admitted_has_named_reason,
+                          test_fan_admission_timeout_does_not_retry_lane,
+                          test_codex_exec_forwards_fan_admission_and_reason,
+                          test_adapter_preserves_fan_admission_timeout,
                           test_pool_lifecycle_status_counts_and_bounds_events):
         deadline_test()
         print("PASS", deadline_test.__name__)

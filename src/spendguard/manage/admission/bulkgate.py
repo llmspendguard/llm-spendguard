@@ -254,7 +254,7 @@ def record_estimate(sig, model, est_usd, est_count):
 
 
 @serialize_ledger_function
-def record_tested(sig, test_n, verified=True, contract=None, result=None, data_sig=None, sample_hash=None):
+def record_tested(sig, test_n, verified=True, contract=None, result=None, data_sig=None, sample_hash=None, failure=None):
     """Record a small-sample test AND what it proved: which output CONTRACT the sample was checked against, on
     which data (`data_sig`), and how the sample actually did (`result` from output_contract.check).
 
@@ -276,7 +276,7 @@ def record_tested(sig, test_n, verified=True, contract=None, result=None, data_s
             "test_failed=excluded.test_failed, test_failure=excluded.test_failure, updated_at=excluded.updated_at, "
             "test_identity=excluded.test_identity, test_sample_hash=excluded.test_sample_hash",
             (sig, now, int(test_n), int(bool(verified)), desc, chash, data_sig or "",
-             int(r["parsed"]), int(r["salvaged"]), int(r["failed"]), str(r["first_failure"])[:300], now, uuid.uuid4().hex, sample_hash))
+             int(r["parsed"]), int(r["salvaged"]), int(r["failed"]), str(failure or r["first_failure"]), now, uuid.uuid4().hex, sample_hash))
         _gate_db().commit()
     return now
 
@@ -1035,13 +1035,18 @@ def test_job(sig, run_fn, n=None, verify_fn=None, contract=None, items=None):
     if isinstance(out, Iterator):
         out = list(out)
     res = output_contract.check_items_against_contract(out if contract is not None else [], contract) if contract is not None else None
+    failure = None
     if contract is not None:
         ok = res.clean
         if not ok:
             import sys
             print("[bulkgate] test for %s did NOT satisfy the contract: %s" % (sig, res.summary()), file=sys.stderr)
     elif verify_fn is not None:
-        ok = bool(verify_fn(out))
+        verification = verify_fn(out)
+        if isinstance(verification, tuple):
+            ok, failure = verification
+        else:
+            ok = bool(verification)
     else:
         ok = False
         import sys
@@ -1055,7 +1060,8 @@ def test_job(sig, run_fn, n=None, verify_fn=None, contract=None, items=None):
               "(`spendguard maxtokens %s`) and re-test." % (sig, sig), file=sys.stderr)
     sample_hash = output_contract.data_signature([out])
     record_tested(sig, n, verified=ok, contract=contract, result=res,
-                  data_sig=output_contract.data_signature(items) if items else None, sample_hash=sample_hash)
+                  data_sig=output_contract.data_signature(items) if items else None, sample_hash=sample_hash,
+                  failure=failure)
     return out
 
 

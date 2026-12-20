@@ -15,8 +15,8 @@ rather than being a parallel computation that could disagree.
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 from ... import config, bulk_resilience
-from .lane_fan_coordination import (_fan_runtime_dependencies, fan_hedging_enabled, fan_lane_capacities,
-                                    run_hedged_lane_attempt, settle_expired_fan_futures)
+from .lane_fan_coordination import (FanAdmissionClock, _fan_runtime_dependencies, fan_hedging_enabled, fan_lane_capacities,
+                                    run_hedged_lane_attempt)
 
 
 BulkResilienceRefused = bulk_resilience.BulkResilienceRefused
@@ -997,7 +997,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     import spendguard.manage.admission.admission_accessors as _gate
     _STOP_TYPES = tuple(_gate.resolve_deliberate_stop_types())  # includes DispatchTimeout — fail CLOSED (no degrading fallback)
 
-    def _run_task_on_api(i, task):
+    def _run_task_on_api(i, task, _fan_clock):
         # The GOVERNED PINNED-MODEL runner — one core for a TEXT pinned-vendor matrix AND a VISION task. It rides the
         # metered API directly (a lane can't pin a named vendor, and has no image channel), governed like a lane slot
         # (dispatch.acquire bounds per-vendor in-flight), with the SAME arity/shape/durability handling. model_for(task)
@@ -1038,11 +1038,13 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         # silent drop) so a truly-unservable burst is VISIBLE, per the SLO "queued-for-later, never a silent miss". The
         # serial _execution_accessors.resolve_call path runs the SAME re-admit loop by recursion — one unified mechanism.
         r = {}
-        _t_budget0 = _time.monotonic()
         _cr = 0
         while True:
-            _remaining = deadline_s - (_time.monotonic() - _t_budget0)
+            _remaining = (_fan_clock.admission_remaining() if _fan_clock.admitted[i] is None
+                          else deadline_s - (_time.monotonic() - _fan_clock.admitted[i]))
             if _remaining <= 0.0:
+                if _fan_clock.admitted[i] is None:
+                    return i, {**_b, "reason": "admission_timeout", "error": "queue admission deadline exceeded"}
                 if (r.get("status_code") if isinstance(r, dict) else None) in (429, 529):
                     _bulk_notify(f"{_raw}: connection rate-limit NOT cleared within deadline {deadline_s:.0f}s after "
                                  f"{_cr} ratchet+re-admit(s) — surfacing a miss (burst exceeded what the account drains "
@@ -1056,7 +1058,12 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             except Exception as e:
                 return i, {**_b, "reason": "dispatch", "error": f"dispatch: {type(e).__name__}: {e}"}   # a NON-deliberate governor error
             if _waited is None:                             # queue-slot TIMEOUT within the remaining budget → THIS task's MISS
-                return i, {**_b, "reason": "dispatch_saturated", "error": f"queue full: no slot within {_remaining:.0f}s"}
+                return i, {**_b, "reason": "admission_timeout", "error": f"queue full: no slot within {_remaining:.0f}s"}
+            _api_lane = _execution_accessors.resolve__lane_for(_prov) if not metered_only else None
+            if not _api_lane or _api_lane[0] != "codex" or executor == "api":
+                _fan_clock.record_fan_admission(i)
+            _admission_token = _execution_accessors.bulk_fan_admission_context.set(
+                (_fan_clock.admission_remaining(), lambda: _fan_clock.record_fan_admission(i)))
             _raised = None
             try:
                 _call_corpus_accessors.resolve_calls_set_context(intent=intent, who=_bulk_who)   # tag this worker's calls: intent + ORIGINATING caller
@@ -1075,6 +1082,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             except Exception as e:
                 r, _raised = {}, e
             finally:
+                _execution_accessors.bulk_fan_admission_context.reset(_admission_token)
                 dispatch.release(_prov, _raw, sla_class=sla_class)   # free THIS slot before any re-admit (no leak)
             if _raised is not None:
                 return i, {**_b, "reason": "call_raised", "error": str(_raised)[:80]}
@@ -1149,7 +1157,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         model = f"{_reference_data_accessors.resolve_lane_provider(lane)}:{use_name}"
         return _bulk_sized_lane_deadline(lane, model, prompt, intent, deadline_s)
 
-    def _attempt_on_lane(i, task, lane, use_name, no_fallback):
+    def _attempt_on_lane(i, task, lane, use_name, no_fallback, *, _fan_clock):
         # ONE attempt on ONE named lane — the body shared by the plain path AND each side of a hedge race. `no_fallback`
         # is the caller's refuse_billed for the PRIMARY, but ALWAYS True for a HEDGE (a hedge can never bill — at worst
         # a free lane miss). Returns (i, row); a DELIBERATE stop RAISES (halts the fan), never a textless row.
@@ -1157,7 +1165,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         model = f"{prov}:{use_name}"
         _lane_deadline_s = _bulk_task_lane_deadline(task, lane, use_name)
         try:
-            _waited = dispatch.acquire_or_none(prov, use_name, _lane_deadline_s, sla_class=sla_class)     # governor: bounds per-lane in-flight (fills, never swarms; sla_class="batch" respects the realtime reserve)
+            _waited = dispatch.acquire_or_none(prov, use_name, _fan_clock.admission_remaining(), sla_class=sla_class)     # governor: bounds per-lane in-flight (fills, never swarms; sla_class="batch" respects the realtime reserve)
         except _STOP_TYPES:
             raise                                            # a genuine SPEND REFUSAL halts the fan (refusal-containment)
         except Exception as e:
@@ -1166,7 +1174,11 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                        "reason": "dispatch", "error": f"dispatch: {type(e).__name__}: {e}"}
         if _waited is None:                                  # queue-slot TIMEOUT → THIS task's MISS (batched/queued/retried),
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
-                       "reason": "dispatch_saturated", "error": f"queue full: no lane slot within {_lane_deadline_s:.0f}s"}
+                       "reason": "admission_timeout", "error": "queue full: admission deadline exceeded"}
+        if lane != "codex":
+            _fan_clock.record_fan_admission(i)
+        _admission_token = _execution_accessors.bulk_fan_admission_context.set(
+            (_fan_clock.admission_remaining(), lambda: _fan_clock.record_fan_admission(i)))
         try:
             _call_corpus_accessors.resolve_calls_set_context(intent=intent, who=_bulk_who)   # tag this worker thread's calls: intent + ORIGINATING caller
             # COST-AWARE: an EXPENSIVE arm's lane miss does not bill its pricey metered model unless the caller opted
@@ -1213,6 +1225,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
                        "reason": "call_raised", "error": str(e)[:80]}
         finally:
+            _execution_accessors.bulk_fan_admission_context.reset(_admission_token)
             dispatch.release(prov, use_name, sla_class=sla_class)
         r = r if isinstance(r, dict) else {}
         # lane / use_name / model must all describe the SAME (actual) dispatch record. The result r carries the
@@ -1264,33 +1277,36 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         # never a $0 success with items lost. One shared contract with the vision runner (_arity_checked).
         return i, _arity_checked(row, task, expect_ids)
 
-    def _run_task_on_lane(i, task):
+    def _run_task_on_lane(i, task, _fan_clock):
+        from functools import partial
+
+        _attempt_with_clock = partial(_attempt_on_lane, _fan_clock=_fan_clock)
         if _vision or _pinned:                         # VISION or a PINNED per-task-model matrix (text) → the governed,
-            return _run_task_on_api(i, task)           # no-substitution metered runner; hedging/bandit are lane-only
+            return _run_task_on_api(i, task, _fan_clock)           # no-substitution metered runner; hedging/bandit are lane-only
         lane, use_name = _pick_arm(i)                  # DYNAMIC least-loaded (or static under SPENDGUARD_LANE_STATIC_DISPATCH)
         if refuse_billed:
             if fan_hedging_enabled(_hedge_ms, arms):
                 return run_hedged_lane_attempt(
                     i, task, lane, use_name, arms=arms, hedge_ms=_hedge_ms, intent=intent,
-                    refuse_billed=refuse_billed, attempt_on_lane=_attempt_on_lane,
+                    refuse_billed=refuse_billed, attempt_on_lane=_attempt_with_clock,
                     lane_deadline=_bulk_task_lane_deadline, coordinator_bound=_bulk_task_coordinator_bound_s,
                     execution=_execution_accessors, dispatch=dispatch, reference_data=_reference_data_accessors,
-                    futures=_cf, clock=_time)
+                    futures=_cf, clock=_time, admission_bound=_fan_clock.admission_remaining())
             _ordered_arms = [(lane, use_name)] + [arm for arm in arms if arm != (lane, use_name)]
             _last_free_miss = None
             for _free_lane, _free_model in _ordered_arms:
-                _last_free_miss = _attempt_on_lane(i, task, _free_lane, _free_model, True)
+                _last_free_miss = _attempt_with_clock(i, task, _free_lane, _free_model, True)
                 if (_last_free_miss[1] or {}).get("text"):
                     return _last_free_miss
             return _last_free_miss
         if not fan_hedging_enabled(_hedge_ms, arms):            # hedging off, or only one lane → the plain single attempt (unchanged path)
-            return _attempt_on_lane(i, task, lane, use_name, refuse_billed)
+            return _attempt_with_clock(i, task, lane, use_name, refuse_billed)
         return run_hedged_lane_attempt(
                     i, task, lane, use_name, arms=arms, hedge_ms=_hedge_ms, intent=intent,
-                    refuse_billed=refuse_billed, attempt_on_lane=_attempt_on_lane,
+                    refuse_billed=refuse_billed, attempt_on_lane=_attempt_with_clock,
                     lane_deadline=_bulk_task_lane_deadline, coordinator_bound=_bulk_task_coordinator_bound_s,
                     execution=_execution_accessors, dispatch=dispatch, reference_data=_reference_data_accessors,
-                    futures=_cf, clock=_time)
+                    futures=_cf, clock=_time, admission_bound=_fan_clock.admission_remaining())
 
     # GUARDRAIL D — budget_usd is a REAL RUNNING CAP, not an upfront estimate-gate: accumulate the ACTUAL cost of each
     # settled result and STOP SUBMITTING once the cap is committed, so a mis-estimated fan (the gpt-5.5 15x overspend)
@@ -1317,12 +1333,34 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             # Serial: arms × acquire-and-call; hedged: launch delays + one acquire-and-call.
             _launch_delay_s = max(0.0, _hedge_ms / 1000.0) * (len(arms) - 1) if _hedged_plan else 0
             _plan_deadline_s = _chunk_deadline_s * _attempt_count + _launch_delay_s / BULK_TASK_DEADLINE_PHASE_COUNT
-            _fan_ceiling_s = _bulk_fan_coordinator_bound_s(_plan_deadline_s, len(chunk), _fan_worker_count)
+            if _vision or _pinned:
+                _capacities = []
+                for _index in chunk:
+                    try:
+                        _model = (model_for(tasks[_index]) if callable(model_for) else None) or vision_model
+                        if not _model:
+                            continue
+                        _provider = _execution_accessors.resolve_provider_for(_model)
+                        _lane = _execution_accessors.resolve__lane_for(_provider) if not metered_only else None
+                        if _lane and executor != "api":
+                            _capacities.append(dispatch._configured_lane_capacity(_lane[0]))
+                        else:
+                            _capacities.append(dispatch._learned_conn(_provider) or dispatch._vendor_floor(_provider))
+                    except Exception:
+                        _capacities.append(dispatch.DEFAULT_VENDOR_CONCURRENCY_FLOOR)
+                _capacity = min(_capacities, default=dispatch.DEFAULT_VENDOR_CONCURRENCY_FLOOR)
+            else:
+                _capacity = min(fan_lane_capacities(arms, dispatch).values())
+            _task_bound_s = _bulk_task_coordinator_bound_s(_plan_deadline_s)
+            _admission_bound_s = (_bulk_fan_coordinator_bound_s(_plan_deadline_s, len(chunk), _capacity)
+                                  / BULK_COORDINATOR_SCHEDULING_MARGIN)
+            _fan_clock = FanAdmissionClock(chunk, admission_bound=_admission_bound_s,
+                                           execution_bound=_task_bound_s, monotonic=_time.monotonic)
             ex = _cf.ThreadPoolExecutor(max_workers=_fan_worker_count)
             _fan_timed_out = False
             _fan_deliberate_stop = None
             import contextvars
-            _fut_idx = {ex.submit(contextvars.copy_context().run, _run_task_on_lane, i, tasks[i]): i for i in chunk}
+            _fut_idx = {ex.submit(contextvars.copy_context().run, _run_task_on_lane, i, tasks[i], _fan_clock): i for i in chunk}
 
             def _settle_fan_future(fut, future_indices=_fut_idx):
                 nonlocal _spent
@@ -1344,16 +1382,35 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     settled_result_callback(i, res)
 
             try:
-                for fut in _cf.as_completed(_fut_idx, timeout=_fan_ceiling_s):
-                    try:
-                        _settle_fan_future(fut)
-                    except _STOP_TYPES as _deliberate_stop:
-                        if _fan_deliberate_stop is None:
-                            _fan_deliberate_stop = _deliberate_stop
-            except _cf.TimeoutError:
-                _fan_timed_out = True
-                settle_expired_fan_futures(_fut_idx, _fan_ceiling_s, _settle_fan_future,
-                                           results, _checkpoint, settled_result_callback)
+                _pending = dict(_fut_idx)
+                for fut in _pending:
+                    fut.add_done_callback(lambda _fut, clock=_fan_clock: clock.event.set())
+                while _pending:
+                    _fan_clock.event.clear()
+                    for fut, i in list(_pending.items()):
+                        if fut.done():
+                            _pending.pop(fut)
+                            try:
+                                _settle_fan_future(fut)
+                            except _STOP_TYPES as _deliberate_stop:
+                                if _fan_deliberate_stop is None:
+                                    _fan_deliberate_stop = _deliberate_stop
+                        else:
+                            _reason = _fan_clock.expired(i)
+                            if _reason:
+                                _pending.pop(fut)
+                                _fan_timed_out = True
+                                fut.cancel()
+                                res = {"text": None, "lane": None, "use_name": None, "model": None,
+                                       "billed": False, "reason": _reason,
+                                       "error": f"fan coordinator exceeded derived {_reason} bound"}
+                                results[i] = res
+                                _checkpoint(i, res)
+                                if settled_result_callback is not None:
+                                    settled_result_callback(i, res)
+                    if _pending:
+                        _next = min(_fan_clock.deadline(i) for i in _pending.values())
+                        _fan_clock.event.wait(max(0.0, _next - _time.monotonic()))
             finally:
                 # Normal chunks still drain completely. A timed-out chunk never joins a wedged worker; Python cannot
                 # preempt it, and admitted calls remain uncancelled so any eventual billing is recorded by the ledger.
@@ -1907,7 +1964,8 @@ def lane_bulk_work_signature(intent, system=None, lanes=None, tier=None, refuse_
     """Bind shared instructions and routing configuration, not individual chunks, to the gate."""
     import hashlib
     pool = sorted(_lane_gate_effective_pool(lanes))
-    models = ({lane: reference_data_accessors.resolve_lane_model_for_tier(lane, tier) for lane in pool}
+    models = (pinned_model if pinned_model else
+              {lane: reference_data_accessors.resolve_lane_model_for_tier(lane, tier) for lane in pool}
               if tier else sorted(effective_arms if effective_arms is not None else _bulk_arms(intent, lanes=pool)))
     work = {"intent": intent, "system": system, "lanes": pool, "tier": tier,
             "models": models, "refuse_billed": refuse_billed, "schema": schema, "reasoning": reasoning,
@@ -2044,6 +2102,19 @@ def lane_bulk_gate_plan(tasks, intent, system=None, lanes=None, tier=None, refus
                                                           or callable(prompt_for) else estimate.get("metered_most_expensive_arm_estimate_basis"))}
 
 
+def _lane_sample_execution_failure(rows):
+    """Summarize preview calls that did not produce usable text."""
+    from collections import Counter
+    failures = Counter((row["output"].get("reason") or "transport_failure") for row in rows
+                       if row["output"].get("text") is None or row["output"].get("error")
+                       or row["output"].get("billed"))
+    if not failures:
+        return ""
+    counts = ", ".join(f"{count}/{len(rows)} {reason}" for reason, count in sorted(failures.items()))
+    label = "sample did not run" if sum(failures.values()) == len(rows) else "sample excluded"
+    return f"{label}: {counts}"
+
+
 def lane_bulk_gate_workflow(tasks, intent, system=None, lanes=None, tier=None, refuse_billed=False,
                             quality_bar=None, schema=None, eval_model=None, reasoning=None, metered_only=False,
                             images_for=None, vision_model=None, model_for=None, prompt_for=None,
@@ -2059,9 +2130,11 @@ def lane_bulk_gate_workflow(tasks, intent, system=None, lanes=None, tier=None, r
     preview = [tasks[index] for index in sample_indexes]
     prompts = [prompt_for(task) if callable(prompt_for) else task for task in preview]
     indexed_preview = list(enumerate(preview))
+    excluded_failure = ""
     with _lane_gate_accessors.resolve_gated_batch(signature, LANE_FAN_MODEL) as job:
         job.note_estimate(plan["estimated_lane_plan_value_usd"], len(tasks))
         def run_preview(_n):
+            nonlocal excluded_failure
             with _lane_gate_preview_scope():
                 outputs = routing_accessors.resolve_bulk_delegate(indexed_preview, intent, system=system, lanes=lanes, tier=tier,
                                                   refuse_billed=True, schema=schema, reasoning=reasoning,
@@ -2071,18 +2144,27 @@ def lane_bulk_gate_workflow(tasks, intent, system=None, lanes=None, tier=None, r
                                                   prompt_for=lambda item: prompts[item[0]],
                                                   template_id=template_id, template_version=template_version,
                                                   pinned_model=pinned_model)
-                return [{"task": task, "prompt": prompt, "output": output} for task, prompt, output in
+                rows = [{"task": task, "prompt": prompt, "output": output} for task, prompt, output in
                         zip(preview, prompts, outputs, strict=True)]
-        sample = job.test(len(preview), run_preview,
-                          verify_fn=lambda rows: len(rows) == len(preview) and all(
-                              row["output"].get("text") is not None and not row["output"].get("error")
-                              and not row["output"].get("billed")
-                              for row in rows))
+                excluded_failure = _lane_sample_execution_failure(rows)
+                return [row for row in rows if row["output"].get("text") is not None
+                        and not row["output"].get("error") and not row["output"].get("billed")]
+        def verify_preview(rows):
+            return bool(rows) if rows else (False, excluded_failure)
+        sample = job.test(len(preview), run_preview, verify_fn=verify_preview)
+        if not sample:
+            error = GateBlocked(f"Lane gate did not pass: {excluded_failure}")
+            error.intent, error.count, error.threshold = intent, len(tasks), _lane_gate_accessors.resolve_preview_max()
+            error.signature, error.gate_status = signature, _lane_gate_accessors.resolve_gate_status(signature)
+            raise error
         verdict = job.eval(quality_bar, sample=sample, model=judge, no_metered_fallback=True, shared_context=system)
     status = _lane_gate_accessors.resolve_gate_status(signature)
     if not status.get("fresh") or not verdict.get("pass"):
-        error = GateBlocked(f"Lane gate did not pass: {status.get('reason') or verdict.get('rationale')}")
+        reason = status.get("reason") or verdict.get("rationale")
+        if excluded_failure:
+            reason = f"{reason}; {excluded_failure}"
+        error = GateBlocked(f"Lane gate did not pass: {reason}")
         error.intent, error.count, error.threshold = intent, len(tasks), _lane_gate_accessors.resolve_preview_max()
         error.signature, error.gate_status = signature, status
         raise error
-    return {**plan, "gate_status": status}
+    return {**plan, "gate_status": status, "sample_excluded": excluded_failure}

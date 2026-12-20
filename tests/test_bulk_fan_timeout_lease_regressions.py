@@ -27,7 +27,7 @@ def test_fan_cutoff_preserves_finished_once_and_cancels_unstarted():
         def __init__(self, max_workers):
             self.max_workers = max_workers
 
-        def submit(self, _run, _task_runner, index, task):
+        def submit(self, _run, _task_runner, index, task, _fan_clock):
             future = concurrent.futures.Future()
             if index < FAN_SIZE - 1:
                 future.set_result((index, {"text": task, "lane": "fake", "billed": False}))
@@ -37,16 +37,12 @@ def test_fan_cutoff_preserves_finished_once_and_cancels_unstarted():
         def shutdown(self, wait=True, **kwargs):
             pass
 
-    def cutoff_after_first(future_indices, timeout):
-        yield next(iter(future_indices))
-        raise concurrent.futures.TimeoutError()
-
     with tempfile.TemporaryDirectory() as directory:
         checkpoint = Path(directory) / "checkpoint"
         callbacks = []
         with (patch.object(lane_balance, "_bulk_arms", return_value=[("fake", "fake-model")]),
               patch.object(concurrent.futures, "ThreadPoolExecutor", CutoffExecutor),
-              patch.object(concurrent.futures, "as_completed", cutoff_after_first),
+              patch.object(lane_balance.FanAdmissionClock, "expired", return_value="admission_timeout"),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True})):
             signature = lane_balance.lane_bulk_work_signature(TEST_INTENT, effective_arms=[("fake", "fake-model")])
             rows = lane_balance.bulk_delegate(

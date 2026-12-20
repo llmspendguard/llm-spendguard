@@ -854,10 +854,14 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
         from ...manage.token_operations import token_operations_accessors
         _full = (f"{system.strip()}\n\n{prompt}" if system else prompt)
         _t0 = time.monotonic()
+        from . import execution_accessors
+        admission = execution_accessors.bulk_fan_admission_context.get()
+        admission_options = ({"admission_timeout": admission[0], "admission_callback": admission[1]}
+                             if admission is not None else {})
         try:
             _r = token_operations_accessors.resolve_run_warm(
                 _full, model=model, reasoning=reasoning, sandbox=sandbox, cwd=cwd,
-                timeout=timeout, recycle_on_timeout=recycle_on_timeout)
+                timeout=timeout, recycle_on_timeout=recycle_on_timeout, **admission_options)
         except execution_journal.DurableExecutionPersistenceError:
             raise
         except Exception as _e:
@@ -878,7 +882,7 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
         structured_status = _codex_structured_http_status(provider_error)
         return {"error": _derr, "thread": _r.get("thread"), "status_code": structured_status if structured_status is not None
                 else _codex_error_status(_derr), "error_code": _codex_structured_error_code(provider_error),
-                "provider_error": provider_error, "sandbox": _r.get("sandbox"),
+                "provider_error": provider_error, "reason": _r.get("reason"), "sandbox": _r.get("sandbox"),
                 "sandbox_policy": _r.get("sandbox_policy")}
     return {"error": "codex broker admission disabled; uncounted cold execution refused"}
 

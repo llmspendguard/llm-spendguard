@@ -1132,9 +1132,10 @@ _admission_accessors.set_spent_since_resolver(lambda *a, **k: spent_since(*a, **
 _admission_accessors.set_unpriced_since_resolver(lambda *a, **k: unpriced_since(*a, **k))
 
 
-def _gate_status_failure_reason(fresh, est_ok, test_ok, verified, c_match, d_match, need_eval, eval_fresh, eval_verdict, eval_bar):
+def _gate_status_failure_reason(fresh, est_ok, test_ok, verified, c_match, d_match, need_eval, eval_fresh, eval_verdict, eval_bar, sample_failure=None):
     checks = ((not fresh and not est_ok, "estimate stale/missing"),
               (not test_ok, "test stale/missing"),
+              (not verified and sample_failure, sample_failure),
               (not verified, "the sample output did NOT match the declared contract"),
               (not c_match, "the output contract CHANGED since the test"),
               (not d_match, "the test ran on DIFFERENT data"),
@@ -1257,7 +1258,7 @@ def _assess_gate_eval_binding(r, est_ok, test_ok, c_match, d_match, fresh_timest
     fresh = est_ok and test_ok and bool(r[6]) and c_match and d_match and (eval_ok or not need_eval)
     reason = _gate_eval_binding_reason(r, fresh, est_ok, test_ok, c_match, d_match, need_eval,
                                        eval_fresh, eval_verdict, eval_bar, eval_bound)
-    if strict_binding and binding_reason and eval_fresh and eval_verdict and eval_bound:
+    if strict_binding and binding_reason and eval_fresh and eval_verdict and eval_bound and r[6]:
         reason = binding_reason
     if config_error:
         fresh, reason = False, "eval_binding_config_error"
@@ -1278,8 +1279,8 @@ def _gate_eval_record_validity(r, fresh_timestamp):
 def _gate_eval_binding_reason(r, fresh, est_ok, test_ok, c_match, d_match, need_eval,
                               eval_fresh, eval_verdict, eval_bar, eval_bound):
     reason = _gate_status_failure_reason(fresh, est_ok, test_ok, r[6], c_match, d_match, need_eval,
-                                         eval_fresh, eval_verdict, eval_bar)
-    if not fresh and need_eval and eval_fresh and eval_verdict and (not r[20] or not eval_bound):
+                                         eval_fresh, eval_verdict, eval_bar, r[13] if not r[7] else None)
+    if not fresh and r[6] and need_eval and eval_fresh and eval_verdict and (not r[20] or not eval_bound):
         reason = "eval method or test binding missing/mismatched — re-run the eval for the current test"
     return reason
 

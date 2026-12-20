@@ -22,6 +22,8 @@ Owner 2026-12-15 12:45 and 13:02: preserve records and ship working behavior; 15
 
 - **SAFE-003-FR-03**: Project bulk lane calls using configured concurrency; unknown quota headroom alone does not refuse admission, regardless of fan size. Runtime completion and health can change the eventual allocation, so this projection is not a guarantee. Owner 2026-12-15 12:45, 13:02, and 15:06: retain records, ship working behavior, and complete efficiency work within time bounds. Regression: `tests/test_unknown_quota_fan_capacity.py`.
 
+- **SAFE-003-FR-04**: A bulk sample has separate admission and execution budgets: admission reflects the number of waves at recorded or configured lane concurrency, while each execution budget starts at actual admission. A call that never obtains admission reports `admission_timeout`; execution timeouts remain distinct. The gate reports counts of sample failures, evaluates only returned text when enough replies ran, and never describes a transport or timeout failure as a contract mismatch. A pinned work signature binds the pinned model and effort, rather than unreachable pool arms. Owner 2026-12-15 12:45, 13:02, and 15:06: retain records, ship working behavior, and complete efficiency work within time bounds.
+
 ## Acceptance Scenarios
 
 All scenarios are **UNPROVEN**. Fixture rates below are injected into the authoritative pricing source, not product prices; all estimate stages perform zero provider sends.
