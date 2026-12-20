@@ -62,9 +62,10 @@ duration records or the JUnit report are generated. The aggregate still rejects
 a map whose source tree was dirty at that point. This snapshot supports the
 owner's 2026-12-15 13:02 and 15:06 directions above.
 
-The pytest runner uses its ordinary subprocess boundary when recording is off;
-only a recorded shard needs direct process management to capture the child PID.
-This preserves the isolation and budget tests' simulated child executions.
+The pytest runner uses the same process-group boundary with recording on or off.
+On timeout it terminates, then kills the group and bounds pipe collection; the
+failure includes captured output even when descendants hold pipes open. Recorded
+shards also retain the child PID for dependency aggregation.
 With coverage enabled, the runner uses the repository coverage configuration;
 an inherited configuration is retained only for an active outer dependency
 recorder whose startup module and configuration match this repository. A nested pytest

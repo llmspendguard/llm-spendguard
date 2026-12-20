@@ -142,6 +142,43 @@ def write_runner_duration_record(script, seconds):
             os.unlink(temporary_path)
 
 
+def run_runner_subprocess(cmd, env, slot_fds, timeout):
+    """Run an isolated script and bound collection even when descendants retain pipes."""
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               env=env, cwd=REPO, pass_fds=slot_fds, start_new_session=True)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as initial_timeout:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            stdout, stderr = process.communicate(timeout=RUNNER_TIMEOUT_PIPE_COLLECTION_S)
+        except subprocess.TimeoutExpired as termination_timeout:
+            stdout, stderr = termination_timeout.output, termination_timeout.stderr
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            stdout, stderr = process.communicate(timeout=RUNNER_TIMEOUT_PIPE_COLLECTION_S)
+        except subprocess.TimeoutExpired as collection_timeout:
+            stdout, stderr = collection_timeout.output, collection_timeout.stderr
+            process.stdout.close()
+            process.stderr.close()
+            process.poll()
+        def timeout_text(value):
+            return value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
+        raise AssertionError(
+            f"{os.path.basename(cmd[-1])} timed out after {timeout}s\n"
+            f"stdout:\n{timeout_text(stdout or initial_timeout.output)}\n"
+            f"stderr:\n{timeout_text(stderr or initial_timeout.stderr)}"
+        ) from initial_timeout
+    return subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr), process.pid
+
+
 @pytest.mark.parametrize("script", SCRIPTS, ids=[os.path.basename(s) for s in SCRIPTS])
 def test_script(script, runner_budget_scale):
     if not math.isfinite(runner_budget_scale) or not MIN_RUNNER_SCALE <= runner_budget_scale <= MAX_RUNNER_SCALE:
@@ -170,33 +207,13 @@ def test_script(script, runner_budget_scale):
         with host_test_subprocess_slot(script) as (slot_fds, slot_name):
             set_host_test_slot_environment(env, slot_fds, slot_name)
             t0 = time.monotonic()
-            if record_dir is None:
-                r = subprocess.run(cmd, capture_output=True, text=True, env=env,
-                                   timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale, cwd=REPO,
-                                   pass_fds=slot_fds)
-            else:
-                process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                           env=env, cwd=REPO, pass_fds=slot_fds, start_new_session=True)
-                try:
-                    stdout, stderr = process.communicate(timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    try:
-                        process.communicate(timeout=RUNNER_TIMEOUT_PIPE_COLLECTION_S)
-                    except subprocess.TimeoutExpired:
-                        process.stdout.close()
-                        process.stderr.close()
-                        process.poll()
-                    raise
-                r = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
+            r, process_pid = run_runner_subprocess(
+                cmd, env, slot_fds, RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale)
             took = time.monotonic() - t0
             if record_dir is not None:
                 from scripts.test.test_dependency_recording import merge_dependency_process_records
                 record = merge_dependency_process_records(
-                    record_dir, process.pid, source_scope_cache=RUNNER_DEPENDENCY_SOURCE_SCOPE_CACHE)
+                    record_dir, process_pid, source_scope_cache=RUNNER_DEPENDENCY_SOURCE_SCOPE_CACHE)
                 (record_dir / "result.json").write_text(json.dumps({test_key: record}, sort_keys=True))
                 if COVERAGE:
                     for data_file in record_dir.glob(".coverage.*"):
@@ -255,3 +272,57 @@ def test_session_temp_leak_guard_rejects_deliberate_directory(tmp_path):
             conftest.assert_no_new_owned_temp_entries(initial_entries, tmp_path)
     finally:
         deliberate_leak.rmdir()
+
+
+@pytest.mark.parametrize("recording", [False, True])
+def test_runner_timeout_reaps_pipe_holding_descendant(tmp_path, recording):
+    """A descendant retaining both pipes cannot prevent a bounded timeout report."""
+    budget = 0.5
+    watchdog = 8.0
+    probe = tmp_path / "timeout_probe.py"
+    pid_file = tmp_path / "probe.pid"
+    probe.write_text(
+        "import os, pathlib, signal, subprocess, sys, time\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({watchdog * 2})'])\n"
+        "print('timeout stdout marker', flush=True)\n"
+        "print('timeout stderr marker', file=sys.stderr, flush=True)\n"
+        f"time.sleep({watchdog * 2})\n"
+    )
+    driver = (
+        "import os, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import test_runner as runner\n"
+        "runner.RUNNER_SUBPROCESS_TIMEOUT_S = float(sys.argv[3])\n"
+        "runner.RUNNER_TIMEOUT_PIPE_COLLECTION_S = float(sys.argv[3])\n"
+        "runner.SCRIPTS.append(sys.argv[2])\n"
+        "runner.GATE_SHORT_TMPDIR_BASE = os.environ['SPENDGUARD_HOME']\n"
+        "if sys.argv[4] == '1': os.environ[runner.RUNNER_DEPENDENCY_MAP_ENV] = sys.argv[5]\n"
+        "runner.test_script(sys.argv[2], 1.0)\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", driver, HERE, str(probe), str(budget), str(int(recording)), str(tmp_path / "map")],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=os.environ.copy(), start_new_session=True,
+    )
+    started = time.monotonic()
+    try:
+        stdout, stderr = child.communicate(timeout=watchdog)
+    except subprocess.TimeoutExpired:
+        if pid_file.exists():
+            try:
+                os.killpg(os.getpgid(int(pid_file.read_text())), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.communicate(timeout=watchdog)
+        pytest.fail("runner hung while collecting pipes after timeout")
+    assert time.monotonic() - started < watchdog
+    assert child.returncode != 0
+    diagnostic = stdout + stderr
+    assert "timed out" in diagnostic
+    assert "timeout stdout marker" in diagnostic
+    assert "timeout stderr marker" in diagnostic
