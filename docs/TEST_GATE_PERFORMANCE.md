@@ -19,6 +19,9 @@ the process group is killed; collection still stops at its budget and preserves
 available output. Test watchdogs also scale, and report readiness and captured
 state when they expire. This follows the owner's 2026-12-15 13:02 and 15:06
 directions to ship working behaviour and finish tests within their time bounds.
+The runner's direct-script entry point executes all parametrizations of the
+pipe-holding descendant timeout test, so its defined case is reachable without
+running the suite orchestrator recursively.
 
 ## Run the gate
 

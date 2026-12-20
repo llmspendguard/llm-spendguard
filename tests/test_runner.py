@@ -399,3 +399,7 @@ def test_runner_rejects_recorder_with_wrong_active_coverage_config(tmp_path, mon
     monkeypatch.setattr(coverage.Coverage, "current", lambda: foreign_tracer)
     monkeypatch.setitem(sys.modules, RUNNER_DEPENDENCY_STARTUP_MODULE, recorder)
     assert not runner_has_verified_dependency_recorder(recorded_env)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([f"{__file__}::{test_runner_timeout_bounds_pipe_holding_descendant.__name__}"]))
