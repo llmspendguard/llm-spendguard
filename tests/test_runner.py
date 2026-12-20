@@ -287,8 +287,10 @@ def test_runner_timeout_reaps_pipe_holding_descendant(tmp_path, recording):
     """A descendant retaining both pipes cannot prevent a bounded timeout report."""
     budget = 0.5
     watchdog = 8.0
+    readiness_poll_interval = 0.01
     probe = tmp_path / "timeout_probe.py"
     pid_file = tmp_path / "probe.pid"
+    ready_file = tmp_path / "probe.ready"
     probe.write_text(
         "import os, pathlib, signal, subprocess, sys, time\n"
         f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
@@ -296,12 +298,20 @@ def test_runner_timeout_reaps_pipe_holding_descendant(tmp_path, recording):
         f"subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({watchdog * 2})'])\n"
         "print('timeout stdout marker', flush=True)\n"
         "print('timeout stderr marker', file=sys.stderr, flush=True)\n"
+        f"pathlib.Path({str(ready_file)!r}).touch()\n"
         f"time.sleep({watchdog * 2})\n"
     )
     driver = (
-        "import os, sys\n"
+        "import os, pathlib, subprocess, sys, time\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "import test_runner as runner\n"
+        "original_communicate = subprocess.Popen.communicate\n"
+        "def communicate_after_probe_ready(process, *args, **kwargs):\n"
+        "    if isinstance(process.args, list) and process.args[-1] == sys.argv[2]:\n"
+        "        while not pathlib.Path(sys.argv[6]).exists():\n"
+        "            time.sleep(float(sys.argv[7]))\n"
+        "    return original_communicate(process, *args, **kwargs)\n"
+        "subprocess.Popen.communicate = communicate_after_probe_ready\n"
         "runner.RUNNER_SUBPROCESS_TIMEOUT_S = float(sys.argv[3])\n"
         "runner.RUNNER_TIMEOUT_PIPE_COLLECTION_S = float(sys.argv[3])\n"
         "runner.SCRIPTS.append(sys.argv[2])\n"
@@ -310,7 +320,8 @@ def test_runner_timeout_reaps_pipe_holding_descendant(tmp_path, recording):
         "runner.test_script(sys.argv[2], 1.0)\n"
     )
     child = subprocess.Popen(
-        [sys.executable, "-c", driver, HERE, str(probe), str(budget), str(int(recording)), str(tmp_path / "map")],
+        [sys.executable, "-c", driver, HERE, str(probe), str(budget), str(int(recording)), str(tmp_path / "map"),
+         str(ready_file), str(readiness_poll_interval)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=os.environ.copy(), start_new_session=True,
     )
     try:
