@@ -2661,6 +2661,12 @@ def run_queue_background_maintenance(*, deadline_at=None):
         return errors
     snapshot_locked_started_ns = time.time_ns()
     try:
+        try:
+            from ...platform import compact_snapshot_maintenance_events
+            compact_snapshot_maintenance_events(snapshot_home / MAINTENANCE_STATUS_FILENAME, deadline=deadline_at)
+        except Exception as error:
+            errors.append({"class": type(error).__name__, "message": str(error)})
+            logging.getLogger(__name__).exception("Snapshot maintenance history fold failed")
         run_recorded_background_maintenance("full_snapshot_retention", lambda: retain_verified_full_snapshots(
             budget_seconds=float(_qcfg("full_snapshot_verification_budget_seconds",
                                        QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT)),
@@ -2669,14 +2675,7 @@ def run_queue_background_maintenance(*, deadline_at=None):
         errors.append({"class": type(error).__name__, "message": str(error)})
         logging.getLogger(__name__).exception("Background maintenance failed: full_snapshot_retention")
     finally:
-        try:
-            from ...platform import compact_snapshot_maintenance_events
-            compact_snapshot_maintenance_events(snapshot_home / MAINTENANCE_STATUS_FILENAME, deadline=deadline_at)
-        except Exception as error:
-            errors.append({"class": type(error).__name__, "message": str(error)})
-            logging.getLogger(__name__).exception("Snapshot maintenance history fold failed")
-        finally:
-            _release_queue_file_lock(snapshot_lock)
+        _release_queue_file_lock(snapshot_lock)
     return errors
 
 

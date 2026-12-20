@@ -491,7 +491,7 @@ def publish_snapshot_maintenance_outcome(path, outcome, *, locked_started_ns=Non
 
 
 def compact_snapshot_maintenance_events(status_path, *, deadline):
-    """Fold published failures once under the existing status lock, within the tick deadline."""
+    """Publish the newest failure first, then fold history within the tick deadline."""
     import fcntl
     import json
     import time
@@ -500,6 +500,25 @@ def compact_snapshot_maintenance_events(status_path, *, deadline):
     directory = path.with_name(path.name + SNAPSHOT_FAILURE_DIRECTORY_SUFFIX)
     if not directory.exists():
         return {"status": "complete", "folded": 0}
+    with __import__("os").scandir(directory) as entries:
+        event_paths = [Path(entry.path) for entry in entries
+                       if entry.name.endswith(".json") and entry.is_file(follow_symlinks=False)]
+    if event_paths:
+        newest_path = max(event_paths, key=lambda event_path: int(event_path.name.partition("-")[0]))
+        with newest_path.open(encoding="utf-8") as stream:
+            newest = json.load(stream)
+        latest_path = path.with_name(path.name + SNAPSHOT_LATEST_SUFFIX)
+        try:
+            with latest_path.open(encoding="utf-8") as stream:
+                latest = json.load(stream)
+        except FileNotFoundError:
+            latest = {}
+        decisive_sequence = (latest.get("locked_started_ns", 0)
+                             if not latest.get("error") else latest.get("sequence", 0))
+        if newest["sequence"] > decisive_sequence:
+            _replace_snapshot_maintenance_json(latest_path, newest)
+    if event_paths and time.monotonic() >= deadline:
+        return {"status": "deferred", "folded": 0}
     with path.with_suffix(path.suffix + ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
@@ -510,32 +529,18 @@ def compact_snapshot_maintenance_events(status_path, *, deadline):
         history = status.setdefault("history", [])
         seen = {entry.get("event_id") for entry in history}
         folded = 0
-        with __import__("os").scandir(directory) as entries:
-            for entry in entries:
-                if time.monotonic() >= deadline:
-                    return {"status": "deferred", "folded": folded}
-                if not entry.name.endswith(".json") or not entry.is_file(follow_symlinks=False):
-                    continue
-                event_path = Path(entry.path)
-                with event_path.open(encoding="utf-8") as stream:
-                    event = json.load(stream)
-                latest_path = path.with_name(path.name + SNAPSHOT_LATEST_SUFFIX)
-                try:
-                    with latest_path.open(encoding="utf-8") as stream:
-                        latest = json.load(stream)
-                except FileNotFoundError:
-                    latest = {}
-                decisive_sequence = (latest.get("locked_started_ns", 0)
-                                     if not latest.get("error") else latest.get("sequence", 0))
-                if event["sequence"] > decisive_sequence:
-                    _replace_snapshot_maintenance_json(latest_path, event)
-                if event["event_id"] not in seen:
-                    history.append(event)
-                    seen.add(event["event_id"])
-                    _replace_snapshot_maintenance_json(path, status)
-                event_path.unlink()
-                _sync_snapshot_maintenance_directory(directory)
-                folded += 1
+        for event_path in event_paths:
+            if time.monotonic() >= deadline:
+                return {"status": "deferred", "folded": folded}
+            with event_path.open(encoding="utf-8") as stream:
+                event = json.load(stream)
+            if event["event_id"] not in seen:
+                history.append(event)
+                seen.add(event["event_id"])
+                _replace_snapshot_maintenance_json(path, status)
+            event_path.unlink()
+            _sync_snapshot_maintenance_directory(directory)
+            folded += 1
         return {"status": "complete", "folded": folded}
 
 
