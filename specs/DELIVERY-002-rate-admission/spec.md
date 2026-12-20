@@ -174,8 +174,9 @@ No additional owner decision is recorded for this guarantee.
 - **DELIVERY-002-AS-unmeasured-probe-target-and-timeout** (owner 2026-12-15 12:45, 13:02, 15:06)
   - Given: A keyed provider has no derivable probe target, or a probe times out with a budget clipped by the overall deadline.
   - When: The reliability sweep reports and persists its results.
-  - Then: The resource is unmeasured, the sweep is UNREVIEWED and exits 1, and any previous measurement and its age remain intact. A missing probe target is reported on receipts and its prior healthy key is not actionable until a real measurement replaces the unmeasured state; a later deadline does not erase that state. A timeout using the full probe budget remains a measurement.
+  - Then: A deadline-aborted resource is unmeasured, the sweep is UNREVIEWED and exits 1, and any previous measurement and its age remain intact. A missing probe target is reported on receipts and its prior healthy key is not actionable until a real measurement replaces the unmeasured state; a later deadline does not erase that state. A completed timeout, including one with a clipped budget that finishes before the deadline, is a measured failure and exits 2 when the sweep is otherwise complete. Health records and their reads distinguish resource kind as well as name, including existing records.
   - Proving tests: `tests/test_reliability_deadline_preserves_measurement.py`, `tests/test_reliability_unmeasured_health.py`.
+  - Implementation status: kind-qualified health storage and legacy compatibility remain pending.
 
 - **DELIVERY-002-AS-stale-health-ledger-read** (owner 2026-12-15 12:45, 13:02, 15:06)
   - Given: A health alert examines stale successful lane snapshots in the ledger.

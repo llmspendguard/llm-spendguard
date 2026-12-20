@@ -263,12 +263,12 @@ def sweep(run=False, timeout_s=20, deadline=None):
                             "latency_s": row.get("latency_s"), "timed_out": row.get("timed_out", False),
                             "status_code": row.get("status_code"), "exit_status": row.get("exit_status"),
                             "timeout_clipped": row.get("timeout_clipped", False)}
-                        out["partial"] |= bool(row.get("timed_out"))
+                        out["partial"] |= row.get("error") == "overall deadline exceeded"
             else:
                 (prov, result), completed = future.result()
-                out["partial"] |= bool(result.get("timed_out"))
                 if result.get("timed_out") and futures[future][1][2] and completed >= deadline:
                     result = {**result, "reason": "overall deadline exceeded", "timeout_clipped": True}
+                    out["partial"] = True
                 out["metered"][prov] = result
         for future in unfinished:
             kind, target, began = futures[future]

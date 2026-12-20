@@ -253,3 +253,19 @@ def test_missing_probe_target_persists_until_real_measurement():
 
 if __name__ == "__main__":
     test_missing_probe_target_persists_until_real_measurement()
+
+
+def test_same_name_lane_success_preserves_unmeasured_provider():
+    resource = "shared-lane-provider"
+    reliability._persist_health({"lanes": {}, "metered": {resource: {"reachable": True}}})
+    reliability._persist_health({"lanes": {resource: {"reachable": True}},
+                                 "metered": {resource: {"reachable": False, "reason": "no probe target"}}})
+    assert reliability.metered_key_ok(resource) is None
+    assert f"{resource}: not measured (no probe target); last reported healthy" in reliability.health_alert()
+    db = reliability._health_db()
+    rows = db.execute("SELECT kind, reachable FROM lane_health WHERE resource=? ORDER BY kind", (resource,)).fetchall()
+    assert rows == [("lane", 1), ("metered", 1)]
+
+
+if __name__ == "__main__":
+    test_same_name_lane_success_preserves_unmeasured_provider()

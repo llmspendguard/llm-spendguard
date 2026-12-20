@@ -89,7 +89,7 @@ def test_early_clipped_metered_timeout_records_failure():
          patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[{"lane": lane, "ok": True}]):
         result = reliability.sweep(run=True, timeout_s=CLIPPED_PROBE_TIMEOUT_S,
                                    deadline=time.monotonic() + CLIPPED_SWEEP_DEADLINE_S)
-    assert result["partial"]
+    assert not result["partial"]
     assert result["metered"][provider]["reason"] == "probe timed out"
     reliability._persist_health(result)
     assert db.execute("SELECT reachable FROM lane_health WHERE resource=?", (provider,)).fetchone()[0] == 0
@@ -112,7 +112,7 @@ def test_lane_clipped_timeout_and_full_budget_timeout_are_distinct():
              patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[row]):
             return reliability.sweep(run=True, deadline=time.monotonic() + CLIPPED_SWEEP_DEADLINE_S)
     clipped = run_probe(True)
-    assert clipped["partial"] and clipped["lanes"][lane]["reason"] == "probe timed out"
+    assert not clipped["partial"] and clipped["lanes"][lane]["reason"] == "probe timed out"
     reliability._persist_health(clipped)
     assert db.execute("SELECT reachable FROM lane_health WHERE resource=?", (lane,)).fetchone()[0] == 0
     full = run_probe(False)
@@ -192,3 +192,42 @@ def test_missing_target_receipt_preserves_measured_failure():
 
 if __name__ == "__main__":
     test_missing_target_receipt_preserves_measured_failure()
+
+
+def test_completed_probe_timeouts_are_failed_in_both_cli_modes():
+    import contextlib
+    import io
+    import json
+    from unittest.mock import patch
+    lane, provider = "completed-timeout-lane", "completed-timeout-provider"
+    plan = {"lanes": [(lane, None)], "metered": [(provider, "fixture")]}
+    estimate = {"n_lanes": 1, "n_metered": 1, "metered_cost": 0, "rows": []}
+    for failed_kind in ("lane", "metered"):
+        lane_row = {"lane": lane, "ok": failed_kind != "lane",
+                    "error": "probe timed out" if failed_kind == "lane" else None,
+                    "timed_out": failed_kind == "lane"}
+        provider_row = {"model": "fixture", "reachable": failed_kind != "metered",
+                        "reason": "probe timed out" if failed_kind == "metered" else None,
+                        "timed_out": failed_kind == "metered"}
+        for json_mode in (False, True):
+            output = io.StringIO()
+            with patch.object(reliability, "plan", return_value=plan), \
+                 patch.object(reliability, "sweep_estimate", return_value=estimate), \
+                 patch.object(reliability, "_probe_metered_one", return_value=(provider, provider_row)), \
+                 patch("spendguard.platform.platform_accessors.resolve_register_consumer"), \
+                 patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[lane_row]), \
+                 contextlib.redirect_stdout(output):
+                assert reliability.main(["--run"] + (["--json"] if json_mode else [])) == 2
+            if json_mode:
+                result = json.loads(output.getvalue())
+                assert not result["partial"]
+                assert result["lanes"][lane]["reachable"] == (failed_kind != "lane")
+                assert result["metered"][provider]["reachable"] == (failed_kind != "metered")
+                failed = result["lanes"][lane] if failed_kind == "lane" else result["metered"][provider]
+                assert failed["reason"] == "probe timed out"
+            else:
+                assert "probe timed out" in output.getvalue() and "UNREVIEWED" not in output.getvalue()
+
+
+if __name__ == "__main__":
+    test_completed_probe_timeouts_are_failed_in_both_cli_modes()
