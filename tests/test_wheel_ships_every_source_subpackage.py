@@ -10,10 +10,10 @@ import sys
 import tempfile
 import zipfile
 
+from spendguard.platform.distribution import ignore_distribution_checkout_build_artifacts
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_PACKAGE_DIRECTORY = REPOSITORY_ROOT / "src" / "spendguard"
-BUILD_DIRECTORY = REPOSITORY_ROOT / "build"
 WHEEL_ARCHIVE_SUFFIX = ".whl"
 PYTHON_MODULE_SUFFIX = ".py"
 OFFLINE_BUILD_SKIP_MARKER = "[SKIP] unbuildable offline — run in CI"
@@ -84,30 +84,20 @@ def offline_build_tooling_is_available(builder_python):
     ).returncode == 0
 
 
-def build_clean_offline_wheel(wheel_directory, quarantine_directory, builder_python):
-    """Quarantine stale setuptools output and build one wheel without isolation or network."""
-    quarantined_build = quarantine_directory / BUILD_DIRECTORY.name
-    build_was_present = BUILD_DIRECTORY.exists()
-    if build_was_present:
-        quarantine_directory.mkdir(parents=True, exist_ok=True)
-        BUILD_DIRECTORY.replace(quarantined_build)
-    try:
-        completed = subprocess.run(
-            [str(builder_python), "-m", "pip", "wheel", "--no-deps", "--no-build-isolation",
-             "--wheel-dir", str(wheel_directory), str(REPOSITORY_ROOT)],
-            cwd=REPOSITORY_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert completed.returncode == 0, (
-            f"offline wheel build failed with exit {completed.returncode}\n"
-            f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
-        )
-    finally:
-        shutil.rmtree(BUILD_DIRECTORY, ignore_errors=True)
-        if build_was_present:
-            quarantined_build.replace(BUILD_DIRECTORY)
+def build_clean_offline_wheel(wheel_directory, checkout, builder_python):
+    """Build one wheel from a disposable checkout without isolation or network."""
+    completed = subprocess.run(
+        [str(builder_python), "-m", "pip", "wheel", "--no-deps", "--no-build-isolation",
+         "--wheel-dir", str(wheel_directory), str(checkout)],
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, (
+        f"offline wheel build failed with exit {completed.returncode}\n"
+        f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+    )
     wheel_paths = tuple(wheel_directory.glob(f"*{WHEEL_ARCHIVE_SUFFIX}"))
     assert len(wheel_paths) == 1, f"expected exactly one built wheel, found {[path.name for path in wheel_paths]!r}"
     assert wheel_paths[0].stat().st_size > 0, f"built wheel is empty: {wheel_paths[0]}"
@@ -127,7 +117,9 @@ def run_wheel_source_conformance_proof():
         if not offline_build_tooling_is_available(builder_python):
             print(f"{OFFLINE_BUILD_SKIP_MARKER}: builder missing required tooling {REQUIRED_OFFLINE_BUILD_MODULES!r}")
             return
-        wheel_path = build_clean_offline_wheel(temporary_root / "wheels", temporary_root / "quarantine", builder_python)
+        checkout = temporary_root / "checkout"
+        shutil.copytree(REPOSITORY_ROOT, checkout, ignore=ignore_distribution_checkout_build_artifacts)
+        wheel_path = build_clean_offline_wheel(temporary_root / "wheels", checkout, builder_python)
         wheel_modules = collect_built_wheel_module_paths(wheel_path)
         assert wheel_modules, f"built wheel contains no {SOURCE_PACKAGE_DIRECTORY.name} Python modules: {wheel_path}"
         assert_wheel_source_module_sets_equal(source_modules, wheel_modules)
