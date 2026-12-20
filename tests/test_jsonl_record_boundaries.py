@@ -1,4 +1,8 @@
 """JSONL separators are LF, including in streaming batch output."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-jsonl-record-boundaries-")
+
 import ast
 import json
 from pathlib import Path

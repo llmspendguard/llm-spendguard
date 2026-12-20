@@ -24,7 +24,6 @@ namespace differs from the metered Gemini API's, so to route real advisor calls 
 model to an `agy` id; a plain probe (model=None) runs on agy's default and needs no mapping.
 """
 
-from spendguard.platform import iter_jsonl_records
 import json
 import re
 import shutil
@@ -99,6 +98,8 @@ def model_ids(timeout_s=30):
 def _result_obj(stdout):
     """The single json result object from `agy --output-format json`. Robust to any leading log lines: parse the
     whole thing, else the LAST json object line. Absent/unparseable → None (caller returns {error})."""
+    from spendguard.platform import iter_jsonl_records
+
     raw = (stdout or "").strip()
     if not raw:
         return None

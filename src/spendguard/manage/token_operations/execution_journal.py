@@ -4,7 +4,6 @@ Raw evidence lives in durable files, independently of any result envelope. A
 detached observer closes executions whose owning process disappears.
 """
 
-from spendguard.platform import iter_jsonl_records
 import contextlib
 import contextvars
 import datetime
@@ -73,6 +72,8 @@ def configured_delegate_worktree_reclaim_dependencies():
 
 def parse_execution_codex_thread(stdout):
     """Read the documented thread.started identity from complete transport evidence."""
+    from spendguard.platform import iter_jsonl_records
+
     if isinstance(stdout, bytes):
         stdout = stdout.decode("utf-8")
     thread_id = None
@@ -121,6 +122,8 @@ def _protect_durable_execution_io(operation):
 
 
 def _read_durable_execution_event_lines(stream, path):
+    from spendguard.platform import iter_jsonl_records
+
     stream.seek(0)
     raw = stream.read()
     rows = []

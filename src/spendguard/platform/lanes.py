@@ -10,7 +10,6 @@ item can belong to the DESKTOP app while the CLI is logged out, so keychain-only
 'ok' — only each CLI's own credentials file (or a live probe) proves the lane.
 """
 
-from spendguard.platform import iter_jsonl_records
 
 from ..capability_cli_parsing import registered_cli_option_token
 from ..manage.admission import admission_accessors as _lane_refusal_accessors
@@ -832,6 +831,7 @@ def _run_lane_bulk_cli_inner(argv):
         src = _read_lane_bulk_input(file_p) if file_p else sys.stdin.read()
         _jsonl = any(a == registered_cli_option_token('lanes/--jsonl') for a in rest)    # exact flag match (rest is argv list): one JSON-encoded task
         if _jsonl:                                     # per line → MULTI-LINE bodies survive (plain-line splitting
+            from spendguard.platform import iter_jsonl_records
             tasks, _bad = [], 0                        # mangles a function body — symgrep's describe corpus)
             for ln in iter_jsonl_records(src):
                 ln = ln.strip()

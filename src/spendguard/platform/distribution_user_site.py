@@ -8,7 +8,6 @@ there may be adopted by owner, mode, and containment.
 """
 from __future__ import annotations
 
-from spendguard.platform import iter_jsonl_records
 
 import csv
 import ctypes
@@ -491,6 +490,8 @@ def verify_distribution_quarantine_root(root, *, create=False):
 
 def verify_distribution_legacy_quarantine(root):
     """Reject conflicting evidence before marking or migrating a legacy root."""
+    from spendguard.platform import iter_jsonl_records
+
     for directory in root.iterdir():
         if (directory.is_dir() and not directory.is_symlink()
                 and directory.name.startswith(USER_SITE_STAGING_PREFIX)
@@ -514,6 +515,8 @@ def verify_distribution_legacy_quarantine(root):
 
 def adopt_distribution_quarantine_audits(root, root_id):
     """Bind legacy audits and journal records within the trusted home to the new root."""
+    from spendguard.platform import iter_jsonl_records
+
     for audit in root.glob(f'*/{USER_SITE_AUDIT_FILENAME}'):
         state = json.loads(audit.read_text())
         if 'root_id' not in state:
@@ -558,6 +561,8 @@ def append_distribution_staging_intent(root, event):
 
 def active_distribution_staging_intents(root):
     """Replay the durable intent journal without discarding malformed evidence."""
+    from spendguard.platform import iter_jsonl_records
+
     journal = root / USER_SITE_INTENT_JOURNAL_FILENAME
     active = {}
     if journal.exists():

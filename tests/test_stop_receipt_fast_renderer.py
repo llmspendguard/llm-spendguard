@@ -18,6 +18,7 @@ SESSION_ID = "session-test"
 STALE_SECONDS = 7200
 TIMING_RUNS = 5
 TIMING_CEILING_SECONDS = 0.20
+STOP_NUDGE_CONTEXT_TOKENS = 100000
 
 
 def run_stop_renderer(home, executable=sys.executable):
@@ -97,6 +98,17 @@ def test_stop_renderer_isolated_interpreter_and_speed(tmp_path):
     assert statistics.median(elapsed) < TIMING_CEILING_SECONDS
 
 
+def test_stop_renderer_keeps_unicode_separator_in_transcript(tmp_path):
+    transcript = tmp_path / "transcript.jsonl"
+    usage = {"input_tokens": STOP_NUDGE_CONTEXT_TOKENS}
+    transcript.write_text(json.dumps({"message": {"content": "before\u2028after", "usage": usage}},
+                                     ensure_ascii=False) + "\n")
+    payload = json.dumps({"session_id": SESSION_ID, "transcript_path": str(transcript)})
+    result = subprocess.run([sys.executable, "-S", "-I", str(RENDERER)], input=payload, text=True,
+                            capture_output=True, env={**os.environ, "SPENDGUARD_HOME": str(tmp_path)}, check=True)
+    assert "/compact (guided)" in json.loads(result.stdout)["systemMessage"]
+
+
 def test_stop_renderer_does_not_start_refresh(tmp_path):
     worker = tmp_path / "worker"
     worker.write_text("invalid executable")
@@ -123,7 +135,8 @@ if __name__ == "__main__":
     for check in (test_stop_renderer_warming_and_stale, test_stop_renderer_preserves_cached_output,
                   test_stop_renderer_uses_only_matching_session_residency,
                   test_codex_trajectory_captured_and_rendered_for_matching_session,
-                  test_stop_renderer_isolated_interpreter_and_speed, test_stop_renderer_does_not_start_refresh, test_stop_renderer_matches_gated_hook_output):
+                  test_stop_renderer_isolated_interpreter_and_speed, test_stop_renderer_keeps_unicode_separator_in_transcript,
+                  test_stop_renderer_does_not_start_refresh, test_stop_renderer_matches_gated_hook_output):
         with tempfile.TemporaryDirectory() as directory:
             check(Path(directory))
     print("stop receipt fast renderer: 5 checks passed")

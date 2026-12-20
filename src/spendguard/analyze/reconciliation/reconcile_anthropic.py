@@ -14,7 +14,6 @@ Opus judge running via ThreadPool) are NOT captured — that needs an Admin API 
   python scripts/reconcile_anthropic_spend.py [--since YYYY-MM-DD] [--by-day]
 """
 
-from spendguard.platform import iter_jsonl_records
 
 from ...capability_cli_parsing import add_registered_cli_argument
 import os, json, argparse
@@ -162,6 +161,8 @@ def anthropic_legacy_refresh_scope(limit=ANTHROPIC_LEGACY_REFRESH_LIMIT):
 
 def _repair_anthropic_legacy_record(k, batch, record, timestamp_contract):
     """Fetch complete result evidence and retain either pricing or a named gap."""
+    from spendguard.platform import iter_jsonl_records
+
     bid = batch["id"]
     try:
         if not batch.get("processing_status"):
@@ -257,6 +258,8 @@ def refresh_cache(k, cache, strict_fetch=False, since=None, until=None):
     with an unknown model keep their historical per-model dollar value while
     the additional coverage count marks them as having no usable price.
     """
+    from spendguard.platform import iter_jsonl_records
+
     # Retain the actual list, cache and download errors for the current audit.
     # The list is already required by the existing refresh; coverage reuses it.
     # This introduces no additional request to the provider. An in-progress batch

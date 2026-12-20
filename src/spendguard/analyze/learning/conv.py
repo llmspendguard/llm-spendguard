@@ -17,7 +17,6 @@ Two stages:
 CLI: `spendguard mine-conv {index,synth} [--transcripts PATH] [--limit N] [--run]`.
 """
 
-from spendguard.platform import iter_jsonl_records
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 
 from ...capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
@@ -61,6 +60,8 @@ def _text_of(obj):
 
 def _events_in(path, run_ids):
     """High-signal events in one transcript: a run batch-id mention, or a $-figure + decision keyword."""
+    from spendguard.platform import iter_jsonl_records
+
     out = []
     try:
         lines = list(iter_jsonl_records(open(path, errors="ignore").read()))
@@ -367,6 +368,8 @@ def segment_records(records, sid="", cwd_default="", ask_verdicts=None):
 def segments(tdir=None):
     """All subconversation segments across every transcript (file IO shell over segment_records). The session cwd is
     read from the records themselves (reliable), not the path slug (which is lossy for hyphenated dir names)."""
+    from spendguard.platform import iter_jsonl_records
+
     tdir = tdir or _DEFAULT_TDIR
     files = sorted(glob.glob(os.path.join(tdir, "**", "*.jsonl"), recursive=True)) if os.path.isdir(tdir) else [tdir]
     out = []
@@ -1075,6 +1078,8 @@ def instance_attributions(instances, tdir=None):
 def batch_contexts(tdir=None, turns=10, maxchars=3500):
     """{batch_id: {conv, before, at, after}} for every batch referenced in a transcript — ONE pass over the files
     (one pass over the transcripts, for linking the whole corpus). ~`turns` turns before/after each."""
+    from spendguard.platform import iter_jsonl_records
+
     index, _ = build_conversation_event_index(tdir)
     run_ids = _run_ids()
     out = {}
