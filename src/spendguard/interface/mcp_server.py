@@ -644,6 +644,7 @@ def _health_operation_until_deadline(args, deadline, progress):
             + [f"metered:{k}" for k, d in res["metered"].items() if not d.get("reachable")])
     actions = None
     health_diagnostic = None
+    health_write_error = None
     try:
         if run and down and args.get("remediate", True):
             actions = reliability.remediate(res, deadline=deadline)  # cached agentic fixes share the sweep deadline
@@ -651,19 +652,23 @@ def _health_operation_until_deadline(args, deadline, progress):
                          "lanes_total": len(res["lanes"]), "metered_up": met_up,
                          "metered_total": len(res["metered"]), "down": down}})
         if run:
-            reliability._persist_health(res, actions)     # a health check from ANY surface feeds the receipt alert + notifier
+            if reliability._persist_health(res, actions) is False:
+                health_write_error = "health write failed; results were not persisted"
     except Exception as e:
         logging.getLogger(__name__).exception("Health-check remediation or persistence failed")
         health_diagnostic = {"exception": repr(e), "traceback": traceback.format_exc()}
+        health_write_error = f"health remediation or write failed: {e!r}"
         actions = actions or None                         # best-effort: a remediate/persist hiccup never blanks a good sweep
     ledger_health, batch_health = _cached_health_reconciliation_lines()
     return {"warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
-            "partial_reason": res.get("partial_reason"),
-            "partial": bool(res.get("partial") or any(a.get("timed_out") for a in (actions or []))),
+            "partial_reason": "; ".join(filter(None, (res.get("partial_reason"), health_write_error))) or None,
+            "partial": bool(res.get("partial") or health_write_error or any(a.get("timed_out") for a in (actions or []))),
+            **({"outcome": "UNREVIEWED", "health_write_error": health_write_error} if health_write_error else {}),
             **({"diagnostic": health_diagnostic} if health_diagnostic is not None else {}),
             "note": ("live reachability + the FIX for each down resource (agentic, cached) — lanes $0, the metered "
                      "pings cost ~a few $0.0001; each probe is bounded by timeout_s so a dead endpoint fails fast. "
-                     "The result is also cached so a down lane surfaces in the receipt" if run
+                     + ("The result is also cached so a down lane surfaces in the receipt" if not health_write_error
+                        else "The result could not be cached for the receipt") if run
                      else "estimate only (run=false) — $0, no probe"),
             "lanes": res["lanes"], "metered": res["metered"], "ledger": ledger_health,
             "batch_completeness": batch_health,

@@ -51,6 +51,17 @@ class HealthSweepPhaseContract(unittest.TestCase):
         self.assertEqual(result["lane_scheduling"], scheduling)
         self.assertEqual(result["partial_reason"], sweep_result["partial_reason"])
 
+    def test_health_surface_reports_failed_persistence(self):
+        sweep_result = {"lanes": {}, "metered": {}, "partial": False}
+        with mock.patch.object(reliability, "sweep", return_value=sweep_result), \
+             mock.patch.object(reliability, "_persist_health", return_value=False), \
+             mock.patch.object(mcp_server, "_cached_health_reconciliation_lines", return_value=({}, {})):
+            result = mcp_server.capability_health_operation({"run": True})
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["outcome"], "UNREVIEWED")
+        self.assertIn("health write failed", result["health_write_error"])
+        self.assertNotIn("result is also cached", result["note"])
+
     def test_slow_warmup_is_bounded_and_named(self):
         plan = {"lanes": [], "metered": [("example", "model")]}
         deadline = HEALTH_SWEEP_TEST_NOW + HEALTH_SWEEP_TEST_BUDGET
