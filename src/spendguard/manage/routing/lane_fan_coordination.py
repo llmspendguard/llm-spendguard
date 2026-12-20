@@ -1,5 +1,7 @@
 """Coordinate hedged lane attempts and deadline settlement for bulk fans."""
 
+from dataclasses import dataclass, field
+
 
 def _fan_runtime_dependencies():
     """Supply the coordinator's clock and futures implementation."""
@@ -11,7 +13,8 @@ def _fan_runtime_dependencies():
 
 def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, refuse_billed,
                             attempt_on_lane, lane_deadline, coordinator_bound, execution,
-                            dispatch, reference_data, futures, clock, admission_bound=0, admitted_at=None):
+                            dispatch, reference_data, futures, clock, admission_bound=0, admitted_at=None,
+                            task_deadlines):
     import contextvars
     import threading
     from spendguard.analyze.measurement import record_decision
@@ -20,8 +23,6 @@ def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, 
     pool = futures.ThreadPoolExecutor(max_workers=len(ordered))
     window = max(0.0, float(hedge_ms) / 1000.0)
     started = clock.monotonic()
-    ceiling = started + admission_bound + window * (len(ordered) - 1) + coordinator_bound(
-        max(lane_deadline(task, ln, model) for ln, model in ordered))
     pending = {}
     fallback = None
     admitted_fallback = None
@@ -51,6 +52,7 @@ def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, 
             if not pending:
                 continue
             now = clock.monotonic()
+            ceiling = task_deadlines.execution_deadline or task_deadlines.admission_deadline
             wait_until = min(ceiling, next_launch) if next_arm < len(ordered) else ceiling
             done, _ = futures.wait(pending, timeout=max(0.0, wait_until - now),
                                return_when=futures.FIRST_COMPLETED)
@@ -68,6 +70,7 @@ def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, 
                 if leg_admission.is_set():
                     admitted_fallback = admitted_fallback or result
                 fallback = fallback or result
+            ceiling = task_deadlines.execution_deadline or task_deadlines.admission_deadline
             if clock.monotonic() >= ceiling:
                 break
         if admitted_fallback is not None:
@@ -115,10 +118,33 @@ def fan_lane_capacities(arms, dispatch):
 _FAN_ADMISSION_REFUSED = object()
 
 
+@dataclass(frozen=True)
+class TaskDeadlines:
+    """Read-only task clock; admission publishes execution state exactly once."""
+
+    admission_deadline: float
+    _execution_state: tuple | None = field(default=None, repr=False, compare=False)
+
+    def publish_remote_admission(self, admitted_at, execution_deadline):
+        """Publish the owner clock state on a broker-side replica once."""
+        state = (admitted_at, execution_deadline)
+        if self._execution_state is not None and self._execution_state != state:
+            raise ValueError("task admission state already published")
+        object.__setattr__(self, "_execution_state", state)
+
+    @property
+    def task_admitted_at(self):
+        return None if self._execution_state is None else self._execution_state[0]
+
+    @property
+    def execution_deadline(self):
+        return None if self._execution_state is None else self._execution_state[1]
+
+
 class FanAdmissionClock:
     """Track each task's admission and execution deadlines separately."""
 
-    def __init__(self, indices, *, admission_bound, execution_bound, monotonic):
+    def __init__(self, indices, *, admission_bound, execution_bound, monotonic, admission_deadline=None):
         import threading
 
         self.monotonic = monotonic
@@ -126,20 +152,24 @@ class FanAdmissionClock:
         self.admission_bound = admission_bound
         self.execution_bound = execution_bound
         self.admitted = dict.fromkeys(indices)
+        self.admission_deadline = (self.started + admission_bound if admission_deadline is None else admission_deadline)
+        self._task_clocks = {index: TaskDeadlines(self.admission_deadline) for index in self.admitted}
         self.event = threading.Event()
         self.lock = threading.Lock()
 
-    def record_fan_admission(self, index):
+    def record_fan_admission(self, index, execution_bound=None):
         with self.lock:
             state = self.admitted[index]
             if state is _FAN_ADMISSION_REFUSED:
                 return False
             if state is None:
                 now = self.monotonic()
-                if now >= self.started + self.admission_bound:
+                if now >= self.admission_deadline:
                     self.admitted[index] = _FAN_ADMISSION_REFUSED
                     self.event.set()
                     return False
+                # The frozen object has one internal publication, guarded by this CAS lock.
+                object.__setattr__(self._task_clocks[index], "_execution_state", (now, now + (self.execution_bound if execution_bound is None else execution_bound)))
                 self.admitted[index] = now
         self.event.set()
         return True
@@ -149,22 +179,26 @@ class FanAdmissionClock:
             state = self.admitted[index]
             return None if state is _FAN_ADMISSION_REFUSED else state
 
+    def task_deadlines(self, index):
+        return self._task_clocks[index]
+
     def deadline(self, index):
         with self.lock:
             state = self.admitted[index]
-        return ((self.started + self.admission_bound) if state is None or state is _FAN_ADMISSION_REFUSED
-                else (state + self.execution_bound))
+        task_clock = self._task_clocks[index]
+        return (task_clock.admission_deadline if state is None or state is _FAN_ADMISSION_REFUSED
+                else task_clock.execution_deadline)
 
     def admission_remaining(self):
-        return max(0.0, self.started + self.admission_bound - self.monotonic())
+        return max(0.0, self.admission_deadline - self.monotonic())
 
     def expired(self, index):
         with self.lock:
             state = self.admitted[index]
             if state is _FAN_ADMISSION_REFUSED:
                 return "dispatch_saturated"
-            deadline = (self.started + self.admission_bound if state is None
-                        else state + self.execution_bound)
+            task_clock = self._task_clocks[index]
+            deadline = (task_clock.admission_deadline if state is None else task_clock.execution_deadline)
             if self.monotonic() < deadline:
                 return None
             if state is None:

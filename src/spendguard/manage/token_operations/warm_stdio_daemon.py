@@ -402,15 +402,22 @@ class _WarmStdioJsonRpcDaemon:
                 w["turn_event"].set()
 
     # ── the one writer + the one reader ───────────────────────────────────────────────────────────────────────
-    def _write_rpc(self, p, obj, admit_write=None, write_deadline=None):
+    def _write_rpc(self, p, obj, admit_write=None, write_deadline=None, task_deadlines=None):
         """Bound lock acquisition and partial writes to the unbuffered child pipe."""
         with self._state_lock:
             self._last_activity = time.monotonic()
-        budget = float(config._cfg_get("advisor", "lane_write_timeout_s", self.STARTUP_TIMEOUT_S))
-        if not math.isfinite(budget) or budget <= 0:
-            raise ValueError("advisor.lane_write_timeout_s must be positive and finite")
-        now = time.monotonic()
-        write_deadline = min(write_deadline, now + budget) if write_deadline is not None else now + budget
+        if task_deadlines is None:
+            budget = float(config._cfg_get("advisor", "lane_write_timeout_s", self.STARTUP_TIMEOUT_S))
+            if not math.isfinite(budget) or budget <= 0:
+                raise ValueError("advisor.lane_write_timeout_s must be positive and finite")
+            from spendguard.manage.routing import FanAdmissionClock
+
+            write_clock = FanAdmissionClock((0,), admission_bound=budget, execution_bound=budget,
+                                            monotonic=time.monotonic)
+            budget_deadline = write_clock.task_deadlines(0).admission_deadline
+            write_deadline = min(write_deadline, budget_deadline) if write_deadline is not None else budget_deadline
+        else:
+            write_deadline = task_deadlines.execution_deadline or task_deadlines.admission_deadline
         line = (json.dumps(obj) + "\n").encode("utf-8")
         if not self._write_lock.acquire(timeout=max(0, write_deadline - time.monotonic())):
             raise TimeoutError("warm stdin write lock deadline expired")
@@ -419,6 +426,8 @@ class _WarmStdioJsonRpcDaemon:
             os.set_blocking(descriptor, False)
             pending = memoryview(line)
             while pending:
+                if task_deadlines is not None:
+                    write_deadline = task_deadlines.execution_deadline or task_deadlines.admission_deadline
                 remaining = write_deadline - time.monotonic()
                 if remaining <= 0 or not select.select([], [descriptor], [], remaining)[1]:
                     raise TimeoutError("warm stdin write deadline expired")
@@ -697,7 +706,7 @@ class _WarmStdioJsonRpcDaemon:
         self._fail_all_waiters()                      # anything still pending on the dead proc is woken, not hung
 
     # ── a shared request/response primitive the subclass run_warm() composes ──────────────────────────────────
-    def _send_request(self, p, method, params, remaining_fn, **waiter_extra):
+    def _send_request(self, p, method, params, remaining_fn, *, task_deadlines=None, **waiter_extra):
         """Send one request and wait for its response by id, with the write guarded against a dead pipe. Returns
         ``(waiter, msg)`` where ``msg`` is the response dict, ``{"__dead__": True}`` if the pipe died under the write,
         or ``None`` on timeout. The caller owns dropping the waiter (so a protocol that then awaits a streamed
@@ -706,7 +715,11 @@ class _WarmStdioJsonRpcDaemon:
         w = self._register_waiter(rid, **waiter_extra)
         w["_rid"] = rid
         try:
-            self._write_rpc(p, {"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+            request = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}
+            if task_deadlines is None:
+                self._write_rpc(p, request)
+            else:
+                self._write_rpc(p, request, task_deadlines=task_deadlines)
         except (BrokenPipeError, OSError):
             w["dead"] = True
             w["msg"] = {"__dead__": True}

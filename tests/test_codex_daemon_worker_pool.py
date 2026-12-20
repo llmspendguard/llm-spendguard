@@ -372,7 +372,12 @@ def test_pool_size_one_preserves_single_child_result_and_arguments_exactly():
         try:
             result = pool.run_warm(prompt=POOL_TEST_PROMPT, **options)
             assert result is worker.run_warm.return_value
-            worker.run_warm.assert_called_once_with(prompt=POOL_TEST_PROMPT, **options)
+            worker.run_warm.assert_called_once()
+            child_options = worker.run_warm.call_args.kwargs
+            assert {key: child_options[key] for key in options} == options
+            assert child_options["prompt"] == POOL_TEST_PROMPT
+            assert child_options["task_deadlines"].admission_deadline is not None
+            assert callable(child_options["admission_callback"])
             assert len(pool._workers) == 1
         finally:
             pool.shutdown()
@@ -485,7 +490,9 @@ def test_pool_auth_metadata_parses_protocol_and_actual_rpc_failure_paths():
     for failing_phase in ("thread/start", "turn/start", "turn/completed"):
         worker = codex_daemon._CodexDaemon()
 
-        def pool_rpc_reply(process, message, worker=worker, failing_phase=failing_phase):
+        def pool_rpc_reply(process, message, worker=worker, failing_phase=failing_phase, **options):
+            if options.get("admit_write"):
+                options["admit_write"](lambda fd, payload: len(payload), None, b"fixture")
             waiter = worker._waiters[message["id"]]
             if message["method"] == failing_phase:
                 response = {"id": message["id"], "error": auth_error}
@@ -516,7 +523,7 @@ def test_pool_transport_timeout_recycles_only_the_unresponsive_real_worker():
     entered = threading.Event()
     workers = []
 
-    def pool_transport_never_reply(process, message):
+    def pool_transport_never_reply(process, message, **options):
         entered.set()
 
     def pool_transport_factory():

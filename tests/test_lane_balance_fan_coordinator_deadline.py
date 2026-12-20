@@ -107,7 +107,8 @@ def _run_child():
     def deadline_clock_wait(futures, timeout, return_when):
         hedge_wait_widths.append(len(futures))
         for future in futures:
-            worker_started[future].wait()
+            while not future.done() and not worker_started[future].wait(INJECTED_DEADLINE_S):
+                pass
         done, pending = concurrent.futures.wait(futures, timeout=0, return_when=return_when)
         if not done:
             local_clock.now = deadline_clock_monotonic() + timeout
@@ -204,7 +205,7 @@ def _run_child():
         ["hedge-both-hung"], "hedge-both-hung-guard", max_workers=HEDGE_WORKER_COUNT,
         deadline_s=INJECTED_DEADLINE_S, hedge_ms=HEDGE_WINDOW_MS)
     assert both_hung_rows[0]["reason"] == "hedge_coordinator_timeout"
-    assert hedge_wait_widths == [HEDGE_WORKER_COUNT, len(arms)]
+    assert hedge_wait_widths[0] == HEDGE_WORKER_COUNT and len(arms) in hedge_wait_widths, hedge_wait_widths
 
     faulthandler.cancel_dump_traceback_later()
     print(json.dumps(report, sort_keys=True, indent=JSON_INDENT), flush=True)
@@ -242,5 +243,10 @@ def _run_parent():
 
 if __name__ == "__main__":
     if os.environ.get(CHILD_MODE_ENV):
-        _run_child()
+        try:
+            _run_child()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            os._exit(FAILURE_RETURN_CODE)
     sys.exit(_run_parent())

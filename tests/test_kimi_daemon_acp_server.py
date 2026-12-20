@@ -13,6 +13,7 @@ from unittest.mock import patch
 import sys
 import tempfile
 import pathlib
+import time
 from concurrent.futures import ThreadPoolExecutor
 from _script_checks import collect_daemon_concurrent_turns, collect_daemon_dead_pipe_waiters, record_script_check
 
@@ -28,6 +29,8 @@ FAKE = pathlib.Path(__file__).with_name("fake_kimi_acp_server.py").resolve()
 KIMI_PERMISSION_REPLY_BASE_SECONDS = 6.0
 KIMI_PERMISSION_REPLY_SCHEDULER_CUSHION = 10
 KIMI_PERMISSION_REPLY_GUARD_SECONDS = KIMI_PERMISSION_REPLY_BASE_SECONDS * KIMI_PERMISSION_REPLY_SCHEDULER_CUSHION
+KIMI_SETUP_DELAY_SECONDS = 0.3
+KIMI_EXECUTION_BUDGET_SECONDS = 0.25
 
 
 def new_daemon(boot_log=None):
@@ -76,6 +79,24 @@ def test_n_prompts_one_cold_start():
         boots = boot_log.read_text().strip().splitlines() if boot_log.exists() else []
         record_script_check(fails, "all 4 prompts answered", texts == [f"reply:p{i}" for i in range(4)])
         record_script_check(fails, "4 prompts served by exactly ONE cold-start (not 4)", len(boots) == 1)
+    finally:
+        daemon.shutdown()
+
+
+@patch.dict(os.environ)
+def test_kimi_session_setup_does_not_consume_execution_budget():
+    os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
+    daemon = new_daemon()
+    original_send = daemon._send_request
+
+    def slow_session_setup(*args, **kwargs):
+        time.sleep(KIMI_SETUP_DELAY_SECONDS)
+        return original_send(*args, **kwargs)
+
+    try:
+        with patch.object(daemon, "_send_request", side_effect=slow_session_setup):
+            result = daemon.run_warm("slow", timeout=KIMI_EXECUTION_BUDGET_SECONDS)
+        assert result["text"] == "reply:slow", result
     finally:
         daemon.shutdown()
 
@@ -131,6 +152,7 @@ def test_dead_pipe_wakes_every_waiter():
 
 if __name__ == "__main__":
     for test in (test_agent_message, test_concurrent_turns_are_demultiplexed, test_n_prompts_one_cold_start,
+                 test_kimi_session_setup_does_not_consume_execution_budget,
                  test_wedged_turn_fails_only_itself_others_survive, test_kimi_refusal_is_tool_error,
                  test_server_initiated_request_is_declined_not_hung, test_dead_pipe_wakes_every_waiter):
         test()

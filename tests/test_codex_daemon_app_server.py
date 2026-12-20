@@ -18,6 +18,8 @@ FAKE = pathlib.Path(__file__).with_name("fake_codex_app_server.py").resolve()
 FIXTURE_RATE_LIMIT_USED_PERCENT = 12
 ADMISSION_SETUP_DEADLINE_S = 0.05
 ADMISSION_SETUP_WAIT_S = 5
+DEAD_PIPE_EXECUTION_BUDGET_S = 0.2
+DEAD_PIPE_EXPIRY_FACTOR = 2
 
 
 def new_daemon():
@@ -109,7 +111,7 @@ def test_pool_admission_occurs_after_thread_setup_and_refusal_returns_worker():
                                    admission_callback=lambda: events.append("commit") or False,
                                    recycle_on_timeout=False)
         assert result["reason"] == "dispatch_saturated", result
-        assert events == ["thread/start", "commit"], events
+        assert events == ["thread/start", "turn/start", "commit"], events
         assert pool.run_warm("hello", recycle_on_timeout=False)["text"] == "reply:hello"
     finally:
         pool.shutdown()
@@ -190,9 +192,84 @@ def test_pool_admitted_turn_uses_execution_budget_after_setup():
                                    admission_timeout=ADMISSION_SETUP_DEADLINE_S,
                                    admission_callback=lambda: events.append("commit") or True)
         assert result["text"] == "reply:first", result
-        assert events == ["thread/start", "commit", "turn/start"], events
+        assert events == ["thread/start", "turn/start", "commit"], events
     finally:
         pool.shutdown()
+
+
+@patch.dict(os.environ)
+def test_codex_turn_admission_waits_until_write_is_ready():
+    os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
+    daemon = new_daemon()
+    reached_write = threading.Event()
+    release_write = threading.Event()
+    committed = threading.Event()
+    result = {}
+    original_write = daemon._write_rpc
+
+    def delay_turn_write(process, message, **options):
+        if message["method"] == "turn/start":
+            reached_write.set()
+            assert release_write.wait(ADMISSION_SETUP_WAIT_S)
+        return original_write(process, message, **options)
+
+    def call_with_delayed_write():
+        result.update(daemon.run_warm(
+            "hello", timeout=ADMISSION_SETUP_WAIT_S,
+            admission_deadline=time.monotonic() + ADMISSION_SETUP_WAIT_S,
+            admission_callback=lambda: committed.set() or True))
+
+    thread = threading.Thread(target=call_with_delayed_write)
+    try:
+        assert daemon.ensure_running()
+        with patch.object(daemon, "_write_rpc", side_effect=delay_turn_write):
+            thread.start()
+            assert reached_write.wait(ADMISSION_SETUP_WAIT_S)
+            admitted_before_ready = committed.is_set()
+            release_write.set()
+            thread.join(ADMISSION_SETUP_WAIT_S)
+        assert not thread.is_alive()
+        assert not admitted_before_ready
+        assert committed.is_set()
+        assert result["text"] == "reply:hello", result
+    finally:
+        release_write.set()
+        if thread.ident is not None:
+            thread.join(ADMISSION_SETUP_WAIT_S)
+        daemon.shutdown()
+
+
+@patch.dict(os.environ)
+def test_codex_dead_pipe_retry_cannot_restart_execution_budget():
+    os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
+    daemon = new_daemon()
+    turn_attempts = []
+    original_write = daemon._write_rpc
+
+    def expire_first_turn_write(process, message, **options):
+        if message["method"] == "turn/start":
+            turn_attempts.append(message["method"])
+            if len(turn_attempts) == 1:
+                def failed_provider_write(*args):
+                    time.sleep(DEAD_PIPE_EXECUTION_BUDGET_S * DEAD_PIPE_EXPIRY_FACTOR)
+                    raise BrokenPipeError("fixture turn pipe failed")
+
+                admit_write = options.get("admit_write")
+                if admit_write is None:
+                    failed_provider_write()
+                options["admit_write"] = lambda write, fd, pending: admit_write(failed_provider_write, fd, pending)
+        return original_write(process, message, **options)
+
+    try:
+        assert daemon.ensure_running()
+        with patch.object(daemon, "_write_rpc", side_effect=expire_first_turn_write):
+            result = daemon.run_warm("hello", timeout=DEAD_PIPE_EXECUTION_BUDGET_S,
+                                     admission_deadline=time.monotonic() + ADMISSION_SETUP_WAIT_S,
+                                     admission_callback=lambda: True)
+        assert result.get("error"), result
+        assert len(turn_attempts) == 1, turn_attempts
+    finally:
+        daemon.shutdown()
 
 
 if __name__ == "__main__":
@@ -203,7 +280,9 @@ if __name__ == "__main__":
              test_pool_admission_occurs_after_thread_setup_and_refusal_returns_worker,
              test_pool_setup_stall_expires_without_admission,
              test_pool_blocked_setup_send_expires_without_late_commit,
-             test_pool_admitted_turn_uses_execution_budget_after_setup]
+             test_pool_admitted_turn_uses_execution_budget_after_setup,
+             test_codex_turn_admission_waits_until_write_is_ready,
+             test_codex_dead_pipe_retry_cannot_restart_execution_budget]
     for test in tests:
         test()
         print(f"PASS {test.__name__}")

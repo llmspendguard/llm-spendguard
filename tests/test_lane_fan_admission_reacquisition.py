@@ -85,7 +85,7 @@ def test_fallback_admission_failure_preserves_attempted_lane_cause():
             rows = lane_balance.bulk_delegate(["task"], TEST_INTENT, force=True, refuse_billed=True,
                                                deadline_s=TASK_DEADLINE_S, hedge_ms=0)
         assert rows[0]["reason"] == "lane_error", rows
-        assert acquire.call_count == (1 if expire_budget else 2)
+        assert acquire.call_count == 2
 
 
 

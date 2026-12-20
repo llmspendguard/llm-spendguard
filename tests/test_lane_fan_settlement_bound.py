@@ -13,6 +13,32 @@ TEST_INTENT = "fan-settlement-bound"
 SETTLEMENT_CAPACITY = 4
 
 
+def test_late_settlement_exception_preserves_timeout():
+    release = threading.Event()
+    exited = threading.Event()
+    row = {}
+
+    def late_failing_settlement(index, result):
+        release.wait()
+        try:
+            raise ValueError("late failure")
+        finally:
+            exited.set()
+
+    try:
+        lane_balance._settle_callback_with_bound(late_failing_settlement, 0, row, CALLBACK_BOUND_S)
+        assert row["settlement_failure"] == "callback_timeout"
+    finally:
+        release.set()
+    assert exited.wait(CALLBACK_BOUND_S * 10)
+    # The executor removes the pending callback only after its exception boundary has run.
+    executor = lane_balance._shared_settlement_callback_executor()
+    with executor._condition:
+        assert executor._condition.wait_for(lambda: not executor._pending, CALLBACK_BOUND_S * 10)
+    assert row["settlement_failure"] == "callback_timeout"
+    assert row["settlement_exception"] == "ValueError"
+
+
 def test_stalled_settlement_callback_is_named_failure():
     release = threading.Event()
     entered = threading.Event()
@@ -39,6 +65,28 @@ def test_stalled_settlement_callback_is_named_failure():
     finally:
         release.set()
         assert exited.wait(CALLBACK_BOUND_S * 10)
+
+
+def test_raising_settlement_callback_does_not_drop_next_row():
+    callbacks = []
+
+    def raising_first_callback(index, row):
+        callbacks.append(index)
+        if len(callbacks) == 1:
+            raise ValueError("settlement failed")
+
+    def serve_settlement_row(model, prompt, **kwargs):
+        return {"text": prompt, "provider": "fake", "model": model, "executor": "fake"}
+
+    with (patch.object(lane_balance, "_bulk_arms", return_value=[("fake", "fake-model")]),
+          patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
+          patch.object(lane_balance._execution_accessors, "resolve_call", side_effect=serve_settlement_row)):
+        signature = lane_balance.lane_bulk_work_signature(TEST_INTENT, effective_arms=[("fake", "fake-model")])
+        rows = lane_balance.bulk_delegate(["first", "second"], TEST_INTENT, gate_sig=signature,
+                                          settled_result_callback=raising_first_callback)
+    assert len(callbacks) == 2 and set(callbacks) == {0, 1}
+    assert rows[callbacks[0]]["settlement_failure"] == "callback_exception: ValueError"
+    assert "settlement_failure" not in rows[callbacks[1]]
 
 
 def test_settlement_backlog_preserves_callbacks_and_reports_health():
@@ -154,7 +202,9 @@ def test_zero_deadline_refuses_unpinned_and_pinned_work():
 
 
 if __name__ == "__main__":
+    test_late_settlement_exception_preserves_timeout()
     test_stalled_settlement_callback_is_named_failure()
+    test_raising_settlement_callback_does_not_drop_next_row()
     test_settlement_backlog_preserves_callbacks_and_reports_health()
     test_settlement_waiting_callbacks_start_fifo()
     test_mcp_health_reports_settlement_backlog()

@@ -162,6 +162,8 @@ def _settle_callback_with_bound(callback, index, row, bound_s):
         try:
             callback(index, row)
         except BaseException as exc:
+            if isinstance(exc, Exception):
+                row["settlement_exception"] = type(exc).__name__
             failures.append(exc)
         finally:
             finished.set()
@@ -175,7 +177,10 @@ def _settle_callback_with_bound(callback, index, row, bound_s):
         if backlog["count"]:
             row["settlement_backlog"] = backlog
     elif failures:
-        raise failures[0]
+        failure = failures[0]
+        if not isinstance(failure, Exception):
+            raise failure
+        row["settlement_failure"] = f"callback_exception: {type(failure).__name__}"
 
 
 def _bulk_fan_coordinator_bound_s(deadline_s, task_count, worker_count):
@@ -1142,7 +1147,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         while True:
             _admitted_at = _fan_clock.admitted_at(i)
             _remaining = (_fan_clock.admission_remaining() if _admitted_at is None
-                          else deadline_s - (_time.monotonic() - _admitted_at))
+                          else _fan_clock.task_deadlines(i).execution_deadline - _time.monotonic())
             if _remaining <= 0.0:
                 if _fan_clock.admitted_at(i) is None:
                     return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
@@ -1166,7 +1171,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                 dispatch.release(_prov, _raw, sla_class=sla_class)
                 return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
             _admission_token = _execution_accessors.bulk_fan_admission_context.set(
-                (_fan_clock.started + _fan_clock.admission_bound, lambda: _fan_clock.record_fan_admission(i)))
+                (_fan_clock.task_deadlines(i).admission_deadline,
+                 lambda: _fan_clock.record_fan_admission(i, deadline_s), _fan_clock.task_deadlines(i)))
             _raised = None
             try:
                 _call_corpus_accessors.resolve_calls_set_context(intent=intent, who=_bulk_who)   # tag this worker's calls: intent + ORIGINATING caller
@@ -1270,7 +1276,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         prov = _reference_data_accessors.resolve_lane_provider(lane)
         model = f"{prov}:{use_name}"
         _lane_deadline_s = _bulk_task_lane_deadline(task, lane, use_name)
-        _remaining = _fan_clock.admission_remaining()
+        _remaining = (_fan_clock.admission_remaining() if _fan_clock.admitted_at(i) is None
+                      else max(0.0, _fan_clock.deadline(i) - _time.monotonic()))
         if _remaining <= 0.0:
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
                        "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
@@ -1285,18 +1292,20 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         if _waited is None:                                  # queue-slot TIMEOUT → THIS task's MISS (batched/queued/retried),
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
                        "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
-        if _fan_clock.admission_remaining() <= 0:
+        _remaining = (_fan_clock.admission_remaining() if _fan_clock.admitted_at(i) is None
+                      else max(0.0, _fan_clock.deadline(i) - _time.monotonic()))
+        if _remaining <= 0:
             dispatch.release(prov, use_name, sla_class=sla_class)
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
                        "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
         def _record_leg_admission():
-            admitted = _fan_clock.record_fan_admission(i)
+            admitted = _fan_clock.record_fan_admission(i, _lane_deadline_s)
             if admitted and _leg_admission is not None:
                 _leg_admission.set()
             return admitted
 
         _admission_token = _execution_accessors.bulk_fan_admission_context.set(
-            (_fan_clock.started + _fan_clock.admission_bound, _record_leg_admission))
+            (_fan_clock.task_deadlines(i).admission_deadline, _record_leg_admission, _fan_clock.task_deadlines(i)))
         try:
             _call_corpus_accessors.resolve_calls_set_context(intent=intent, who=_bulk_who)   # tag this worker thread's calls: intent + ORIGINATING caller
             # COST-AWARE: an EXPENSIVE arm's lane miss does not bill its pricey metered model unless the caller opted
@@ -1413,7 +1422,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     lane_deadline=_bulk_task_lane_deadline, coordinator_bound=_bulk_task_coordinator_bound_s,
                     execution=_execution_accessors, dispatch=dispatch, reference_data=_reference_data_accessors,
                     futures=_cf, clock=_time, admission_bound=_fan_clock.admission_remaining(),
-                    admitted_at=_fan_clock.admitted_at)
+                    admitted_at=_fan_clock.admitted_at, task_deadlines=_fan_clock.task_deadlines(i))
             _ordered_arms = [(lane, use_name)] + [arm for arm in arms if arm != (lane, use_name)]
             _last_free_miss = None
             for _free_lane, _free_model in _ordered_arms:
@@ -1433,7 +1442,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     lane_deadline=_bulk_task_lane_deadline, coordinator_bound=_bulk_task_coordinator_bound_s,
                     execution=_execution_accessors, dispatch=dispatch, reference_data=_reference_data_accessors,
                     futures=_cf, clock=_time, admission_bound=_fan_clock.admission_remaining(),
-                    admitted_at=_fan_clock.admitted_at)
+                    admitted_at=_fan_clock.admitted_at, task_deadlines=_fan_clock.task_deadlines(i))
 
     # GUARDRAIL D — budget_usd is a REAL RUNNING CAP, not an upfront estimate-gate: accumulate the ACTUAL cost of each
     # settled result and STOP SUBMITTING once the cap is committed, so a mis-estimated fan (the gpt-5.5 15x overspend)

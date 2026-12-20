@@ -52,7 +52,9 @@ def test_broker_local_fan_passes_admission_signal_to_pool():
         broker.broker_run_warm("fixture", admission_timeout=ATTACH_TEST_ADMISSION_BUDGET,
                                admission_callback=callback)
     assert local.run_warm.call_args.kwargs["admission_timeout"] == ATTACH_TEST_ADMISSION_BUDGET
-    assert local.run_warm.call_args.kwargs["admission_callback"] is callback
+    assert local.run_warm.call_args.kwargs["admission_callback"]() is True
+    callback.assert_called_once_with()
+    assert local.run_warm.call_args.kwargs["task_deadlines"].execution_deadline is not None
 
 
 def test_broker_remote_fan_reports_pool_admission_before_result():
@@ -652,8 +654,10 @@ def test_broker_nested_cold_defers_admission_until_request_prepared():
     def prepared_cold_request(*args, **kwargs):
         callback.assert_not_called()
         admission = codex_daemon_broker._execution_accessors.bulk_fan_admission_context.get()
-        assert admission == (deadline, callback)
+        assert admission[0] == deadline
+        assert admission[2].execution_deadline is None
         assert admission[1]()
+        assert admission[2].execution_deadline is not None
         return {"text": "served"}
 
     with patch.dict(codex_daemon_broker.os.environ, {codex_daemon_broker.config.CODEX_LEASE_ACTIVE_ENV: "1"}), \
@@ -706,3 +710,154 @@ def test_broker_request_send_expires_with_admission_deadline():
 
 if __name__ == "__main__":
     test_broker_request_send_expires_with_admission_deadline()
+
+
+BROKER_DRIP_EXECUTION_BUDGET_S = 0.2
+BROKER_DRIP_INTERVAL_S = 0.04
+BROKER_DRIP_CLEANUP_S = 3.0
+
+
+def test_broker_response_byte_drip_cannot_extend_execution_deadline():
+    client, server = socket.socketpair()
+    version = codex_daemon_broker._PROTOCOL_VERSION
+    stopped = threading.Event()
+    payload = b'{"version": ' + str(version).encode() + b', "result": {"text": "served"}}'
+    frame = codex_daemon_broker._FRAME_HEADER.pack(len(payload)) + payload
+
+    def drip_broker_response():
+        try:
+            codex_daemon_broker._receive_frame(server)
+            codex_daemon_broker._send_frame(server, {"version": version, "two_phase_admission": True})
+            codex_daemon_broker._receive_frame(server)
+            codex_daemon_broker._send_frame(server, {"version": version, "admission_reserved": True})
+            codex_daemon_broker._receive_frame(server)
+            for byte in frame:
+                if stopped.wait(BROKER_DRIP_INTERVAL_S):
+                    break
+                server.sendall(bytes([byte]))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            server.close()
+
+    worker = threading.Thread(target=drip_broker_response)
+    worker.start()
+    broker = codex_daemon_broker._CodexDaemonBroker(
+        Mock(CALL_TIMEOUT_S=BROKER_DRIP_EXECUTION_BUDGET_S, STARTUP_TIMEOUT_S=0))
+    start = time.monotonic()
+    try:
+        with patch.object(codex_daemon_broker.socket, "socket", return_value=client), \
+                patch.object(codex_daemon_broker, "_connect_broker_with_missing_cache"), \
+                patch.object(codex_daemon_broker, "_broker_response_timeout", return_value=BROKER_DRIP_EXECUTION_BUDGET_S):
+            result = broker._call_owner({"admission_timeout": ATTACH_TEST_ADMISSION_BUDGET,
+                                         "timeout": BROKER_DRIP_EXECUTION_BUDGET_S},
+                                        admission_callback=lambda: True, attempt_cap=1)
+        elapsed = time.monotonic() - start
+    finally:
+        stopped.set()
+        client.close()
+        worker.join(BROKER_DRIP_CLEANUP_S)
+    assert not worker.is_alive()
+    assert "error" in result
+    assert elapsed < BROKER_DRIP_EXECUTION_BUDGET_S * 3
+
+
+if __name__ == "__main__":
+    test_broker_response_byte_drip_cannot_extend_execution_deadline()
+
+
+def test_broker_owner_receives_the_client_admission_deadlines():
+    from spendguard.manage.routing import FanAdmissionClock
+
+    client, server = socket.socketpair()
+    task_key = object()
+    clock = FanAdmissionClock([task_key], admission_bound=ATTACH_TEST_ADMISSION_BUDGET,
+                              execution_bound=ATTACH_TEST_START_BUDGET, monotonic=time.monotonic)
+    original = clock.task_deadlines(task_key)
+    observed = []
+
+    def execute_with_remote_clock(**kwargs):
+        remote = kwargs["task_deadlines"]
+        assert remote.admission_deadline == original.admission_deadline
+        assert remote.execution_deadline is None
+        assert kwargs["admission_callback"]() is True
+        observed.append((remote.task_admitted_at, remote.execution_deadline))
+        return {"text": "served"}
+
+    local = Mock(CALL_TIMEOUT_S=ATTACH_TEST_START_BUDGET, STARTUP_TIMEOUT_S=0)
+    local.run_warm.side_effect = execute_with_remote_clock
+    broker = codex_daemon_broker._CodexDaemonBroker(local)
+    assert broker._handler_slots.acquire(blocking=False)
+    worker = threading.Thread(target=broker._serve_one, args=(server,))
+    try:
+        with patch.object(codex_daemon_broker.socket, "socket", return_value=client), \
+                patch.object(codex_daemon_broker, "_connect_broker_with_missing_cache"), \
+                patch.object(codex_daemon_broker, "_broker_request_ledger_lifetime",
+                             side_effect=lambda *args, **kwargs: attach_test_owner_lock(True)):
+            worker.start()
+            result = broker._call_owner({"timeout": ATTACH_TEST_START_BUDGET},
+                                        admission_callback=lambda: clock.record_fan_admission(task_key),
+                                        task_deadlines=original, attempt_cap=1)
+    finally:
+        client.close()
+        worker.join(BROKER_DRIP_CLEANUP_S)
+    assert not worker.is_alive()
+    assert result["text"] == "served"
+    assert observed == [(original.task_admitted_at, original.execution_deadline)]
+
+
+if __name__ == "__main__":
+    test_broker_owner_receives_the_client_admission_deadlines()
+
+
+def test_broker_standalone_owner_has_one_task_clock():
+    observed = []
+    def capture_standalone_clock(**kwargs):
+        task = kwargs["task_deadlines"]
+        assert task.execution_deadline is None
+        assert kwargs["admission_callback"]() is True
+        observed.append(task)
+        return {"text": "served"}
+    local = Mock(CALL_TIMEOUT_S=ATTACH_TEST_START_BUDGET, STARTUP_TIMEOUT_S=0)
+    local.run_warm.side_effect = capture_standalone_clock
+    broker = codex_daemon_broker._CodexDaemonBroker(local)
+    with patch.object(broker, "_become_owner_if_available", return_value=True):
+        assert broker.broker_run_warm("fixture", timeout=ATTACH_TEST_START_BUDGET)["text"] == "served"
+    assert observed[0].execution_deadline > observed[0].task_admitted_at
+
+
+if __name__ == "__main__":
+    test_broker_standalone_owner_has_one_task_clock()
+
+BROKER_JOIN_BUDGET_S = 0.1
+BROKER_JOIN_OBSERVATION_S = 0.6
+
+
+def test_broker_legacy_owner_wait_respects_request_lifetime():
+    release = threading.Event()
+    completed = threading.Event()
+    local = Mock()
+    local.run_warm.side_effect = lambda **kwargs: release.wait()
+    server, client = socket.socketpair()
+    result = []
+    def serve():
+        result.append(codex_daemon_broker._run_broker_request_with_socket_owner(
+            server, local, "run_warm", {}, {}, BROKER_JOIN_BUDGET_S))
+        completed.set()
+    worker = threading.Thread(target=serve)
+    try:
+        with patch.object(codex_daemon_broker, "_broker_request_ledger_lifetime",
+                          side_effect=lambda *args, **kwargs: attach_test_owner_lock(Mock())):
+            worker.start()
+            bounded = completed.wait(BROKER_JOIN_OBSERVATION_S)
+    finally:
+        release.set()
+        worker.join(BROKER_JOIN_OBSERVATION_S)
+        server.close()
+        client.close()
+    assert bounded
+    assert "deadline" in result[0]["error"]
+
+
+if __name__ == "__main__":
+    test_broker_legacy_owner_wait_respects_request_lifetime()

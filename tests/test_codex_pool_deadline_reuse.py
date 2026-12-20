@@ -141,7 +141,8 @@ def test_fan_admission_timeout_does_not_retry_lane():
 def test_codex_exec_forwards_fan_admission_and_reason():
     admission_context = contextvars.ContextVar("fixture_admission", default=None)
     callback = Mock()
-    admission_context.set((_TEST_ADMISSION_BUDGET_S, callback))
+    deadlines = object()
+    admission_context.set((_TEST_ADMISSION_BUDGET_S, callback, deadlines))
     reply = {"error": "admission expired", "reason": "dispatch_saturated"}
     with patch.object(execution_accessors, "bulk_fan_admission_context", admission_context, create=True), \
             patch.object(codex_exec, "_daemon_enabled", return_value=True), \
@@ -150,6 +151,7 @@ def test_codex_exec_forwards_fan_admission_and_reason():
     assert result["reason"] == "dispatch_saturated"
     assert run.call_args.kwargs["admission_deadline"] == _TEST_ADMISSION_BUDGET_S
     assert run.call_args.kwargs["admission_callback"] is callback
+    assert run.call_args.kwargs["task_deadlines"] is deadlines
 
 
 def test_adapter_preserves_fan_admission_timeout():

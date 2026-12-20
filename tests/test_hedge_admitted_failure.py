@@ -52,7 +52,8 @@ def _exercise_hedge_pre_admission_failure(pre_admission_reason):
                 0, "task", *ARMS[0], arms=ARMS, hedge_ms=HEDGE_DELAY_MS, intent="hedge-test",
                 refuse_billed=True, attempt_on_lane=attempt, lane_deadline=lambda *args: TEST_BOUND_S,
                 coordinator_bound=lambda bound: bound, execution=execution, dispatch=dispatch,
-                reference_data=reference, futures=futures, clock=time, admission_bound=TEST_BOUND_S)
+                reference_data=reference, futures=futures, clock=time, admission_bound=TEST_BOUND_S,
+                task_deadlines=admission.task_deadlines(0))
     finally:
         primary_release.set()
     assert row["reason"] == "lane_error", row

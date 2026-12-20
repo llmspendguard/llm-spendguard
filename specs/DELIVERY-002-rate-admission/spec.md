@@ -20,6 +20,8 @@ No additional owner decision is recorded for this guarantee.
 
 ## Acceptance Scenarios
 
+- **DELIVERY-002-AS-task-deadlines**: A queued task has one admission deadline. Its execution deadline is set once at the admission commit immediately before the provider request write, after setup and pipe readiness. Retries and broker transport retain that deadline; incremental responses cannot extend it. Proving tests: `tests/test_kimi_daemon_acp_server.py`, `tests/test_codex_daemon_app_server.py`, and `tests/test_codex_broker_attach_budget.py`. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 - **DELIVERY-002-AS-warm-pipe-deadline**: A full warm-worker pipe must respect the absolute admission deadline even when lease watchdog recycling is disabled; expiry refuses admission and transfers the worker to recovery before its slot can be reused. Proving test: `tests/test_codex_pool_admission_bounds.py`. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
 - **DELIVERY-002-AS-cold-floor** (cold metered pacing decision)

@@ -184,6 +184,35 @@ def test_admitted_task_cannot_be_refused_at_admission_deadline():
     assert clock.expired(0) is None
 
 
+def test_task_deadlines_are_immutable_and_committed_once():
+    from dataclasses import FrozenInstanceError
+    from spendguard.manage.routing.lane_fan_coordination import FanAdmissionClock
+
+    now = [TASK_DEADLINE]
+    clock = FanAdmissionClock([0], admission_bound=TASK_DEADLINE, execution_bound=TASK_DEADLINE,
+                              monotonic=lambda: now[0])
+    queued = clock.task_deadlines(0)
+    assert queued.admission_deadline == TASK_DEADLINE * 2
+    assert queued.execution_deadline is None
+    now[0] += TASK_DEADLINE / 2
+    assert clock.record_fan_admission(0)
+    committed = clock.task_deadlines(0)
+    assert committed is queued
+    assert committed.admission_deadline == queued.admission_deadline
+    assert committed.task_admitted_at == now[0]
+    assert committed.execution_deadline == now[0] + TASK_DEADLINE
+    try:
+        committed.execution_deadline = now[0]
+    except FrozenInstanceError:
+        pass
+    else:
+        raise AssertionError("task deadline snapshot must be immutable")
+    now[0] += TASK_DEADLINE
+    assert clock.record_fan_admission(0)
+    assert clock.task_deadlines(0) is committed
+    assert clock.deadline(0) == committed.execution_deadline
+
+
 def test_stalled_prompt_cannot_dispatch_after_admission_deadline():
     from contextlib import ExitStack
     from spendguard import adapters, dispatch, lane_balance, lane_bandit, lane_catalog, lane_economics
@@ -261,10 +290,10 @@ def test_paused_local_worker_never_calls_after_coordinator_refusal():
             clock = original_clock(*args, **kwargs)
             original_commit = clock.record_fan_admission
 
-            def paused_commit(index):
+            def paused_commit(index, execution_bound=None):
                 paused.set()
                 resume.wait()
-                return original_commit(index)
+                return original_commit(index, execution_bound)
             clock.record_fan_admission = paused_commit
             clocks.append(clock)
             return clock
@@ -321,4 +350,5 @@ if __name__ == "__main__":
     test_paused_local_worker_never_calls_after_coordinator_refusal()
     test_refused_admission_cannot_later_commit()
     test_admitted_task_cannot_be_refused_at_admission_deadline()
+    test_task_deadlines_are_immutable_and_committed_once()
     print("OK test_lane_fan_admission_clock")

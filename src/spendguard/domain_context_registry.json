@@ -504,6 +504,8 @@
       "surface_module": "spendguard.manage.routing",
       "layer": "L1",
       "published_names": [
+        "FanAdmissionClock",
+        "TaskDeadlines",
         "settlement_backlog_health"
       ]
     },
