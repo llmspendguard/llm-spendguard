@@ -1112,9 +1112,14 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         _health_path = _Path(_db_path())
         if _health_path.exists():
             with _closing(_open_ledger(_health_path.resolve().as_uri() + "?mode=ro", uri=True, tune=False)) as _health_db:
+                _qualified_health = _health_db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health_v2'").fetchone()
                 for _health_lane, _ in (arms or []):
-                    _health_row = _health_db.execute("SELECT reachable FROM lane_health WHERE resource=?", (_health_lane,)).fetchone()
-                    if _health_row and not _health_row[0]:
+                    _health_row = (_health_db.execute("SELECT reachable FROM lane_health_v2 WHERE resource=? AND kind='lane'",
+                                                      (_health_lane,)).fetchone() if _qualified_health else None)
+                    if _health_row is None:
+                        _health_row = _health_db.execute("SELECT reachable FROM lane_health WHERE resource=? AND kind='lane'", (_health_lane,)).fetchone()
+                    if _health_row and _health_row[0] == 0:
                         _unhealthy.add(_health_lane)
     except Exception:
         pass

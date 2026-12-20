@@ -491,8 +491,7 @@ def note_lane_down(lane, reason):
     now = datetime.datetime.now(datetime.timezone.utc)
     db = _health_db()
     with budget.resolve__lock():
-        prev = db.execute("SELECT reachable, source, notified_ts, fix, command FROM lane_health WHERE resource=?",
-                          (lane,)).fetchone()
+        prev = _health_current_event_row(db, "lane", lane)
     if prev and prev[0] == 0 and (prev[1] or "") == "event-auth":
         return                                        # a CONFIRMED logout (note_lane_auth_down) outranks a generic
         #                                               'down' guess — keep it; note_lane_ok clears it on recovery
@@ -510,14 +509,15 @@ def note_lane_down(lane, reason):
     except Exception:
         pass
     with budget.resolve__lock():                               # record the down: the receipt surfaces it; note_lane_ok/sweep clears it
-        db.execute("INSERT OR REPLACE INTO lane_health "
+        table = "lane_health_v2" if _health_legacy_schema(db) else "lane_health"
+        db.execute(f"INSERT OR REPLACE INTO {table} "
                    "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts) VALUES (?,?,?,?,?,?,?,?,?)",
                    (lane, "lane", 0, reason, fix, cmd, now.isoformat(timespec="seconds"), "event",
                     prev[2] if prev else None))
         db.commit()
     if not sustained:
         return                                       # a LONE down = a suspected blip → recorded, NOT alarmed
-    _notify_lane_health_event(db, lane, now, prev[2] if prev else None,
+    _notify_lane_health_event(db, "lane", lane, now, prev[2] if prev else None,
                               "spendguard: lane %s down" % lane,
                               fix or "run: spendguard reliability --run --remediate")
 
@@ -532,9 +532,15 @@ def note_lane_ok(lane):
     import spendguard.manage.admission.admission_accessors as budget
     db = _health_db()
     with budget.resolve__lock():
-        db.execute("UPDATE lane_health SET reachable=1, reason=NULL, source='event-recovered', ts=? "
-                   "WHERE resource=? AND reachable=0 AND source LIKE 'event%'",
-                   (datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), lane))
+        prev = _health_current_event_row(db, "lane", lane)
+        if prev and prev[0] == 0 and (prev[1] or "").startswith("event"):
+            table = "lane_health_v2" if _health_legacy_schema(db) else "lane_health"
+            db.execute(f"INSERT OR REPLACE INTO {table} "
+                       "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts,failure_kind) "
+                       "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (lane, "lane", 1, None, prev[3], prev[4],
+                        datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                        "event-recovered", prev[2], prev[7]))
         db.commit()
 
 
@@ -564,14 +570,14 @@ def note_lane_auth_down(lane, cmd="", sustained_only=True):
     fix = "re-login to restore the $0 plan lane (its calls bill the metered API until you do)" + (f": {cmd}" if cmd else "")
     db = _health_db()
     with budget.resolve__lock():
-        prev = db.execute("SELECT reachable, source, notified_ts FROM lane_health WHERE resource=?",
-                          (lane,)).fetchone()
+        prev = _health_current_event_row(db, "lane", lane)
     # SUSTAINED = the row is ALREADY an unresolved auth-down (a real success via note_lane_ok, or a sweep, would
     # have cleared it) -> the lane reported logged-out AGAIN without recovering = a real logout, not a refresh-race
     # blip. A pure STATE read of the shared row, not a time/magnitude cutoff - identical to note_lane_down.
     sustained = bool(prev and prev[0] == 0 and (prev[1] or "") == "event-auth")
     with budget.resolve__lock():                               # RECORD always - the operator receipt surfaces even a lone auth-down
-        db.execute("INSERT OR REPLACE INTO lane_health "
+        table = "lane_health_v2" if _health_legacy_schema(db) else "lane_health"
+        db.execute(f"INSERT OR REPLACE INTO {table} "
                    "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts) VALUES (?,?,?,?,?,?,?,?,?)",
                    (lane, "lane", 0, "logged out (auth/token expired)", fix, cmd,
                     now.isoformat(timespec="seconds"), "event-auth", prev[2] if prev else None))
@@ -587,8 +593,8 @@ def note_lane_auth_down(lane, cmd="", sustained_only=True):
     if last is None or (now - last).total_seconds() >= _EVENT_NOTIFY_THROTTLE_S:
         _notify_macos("spendguard: %s lane LOGGED OUT" % lane, fix)
         with budget.resolve__lock():
-            db.execute("UPDATE lane_health SET notified_ts=? WHERE resource=?",
-                       (now.isoformat(timespec="seconds"), lane))
+            db.execute(f"UPDATE {table} SET notified_ts=? WHERE resource=? AND kind=?",
+                       (now.isoformat(timespec="seconds"), lane, "lane"))
             db.commit()
 
 
@@ -617,7 +623,13 @@ def _persist_health(sweep_result, acts=None):
     ts = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     db = _health_db()
     with budget.resolve__lock():
-        prior = {r[0]: (r[1], r[2]) for r in db.execute("SELECT resource, fix, command FROM lane_health").fetchall()}
+        legacy = _health_legacy_schema(db)
+        health_table = "lane_health_v2" if legacy else "lane_health"
+        prior = {(r[1], r[0]): (r[2], r[3]) for r in db.execute(
+            "SELECT resource, kind, fix, command FROM lane_health").fetchall()}
+        if legacy:
+            prior.update({(r[1], r[0]): (r[2], r[3]) for r in db.execute(
+                "SELECT resource, kind, fix, command FROM lane_health_v2").fetchall()})
 
     def _health_row(res, kind, d):
         reachable = bool(d.get("reachable"))
@@ -625,7 +637,7 @@ def _persist_health(sweep_result, acts=None):
             fix = cmd = None                             # healthy → clear any stale fix (a reachable lane needs none)
         else:
             f = fixes.get((kind, res), {})
-            _pf, _pc = prior.get(res, (None, None))
+            _pf, _pc = prior.get((kind, res), (None, None))
             fix = f.get("fix") if f.get("fix") is not None else _pf      # still-down → keep a KNOWN fix, never NULL it
             cmd = f.get("command") if f.get("command") is not None else _pc
         return (res, kind, 1 if reachable else 0, d.get("reason"), fix, cmd, ts, "sweep", None,
@@ -637,17 +649,40 @@ def _persist_health(sweep_result, acts=None):
                 if data.get("reason") not in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)]
     attempts = [(resource, kind, ts) for resource, kind, data in entries
                 if data.get("reason") in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)]
-    attempt_reasons = [(resource, data.get("reason"), _HEALTH_NO_PROBE_TARGET) for resource, _, data in entries
+    attempt_reasons = [(resource, kind, data.get("reason"), _HEALTH_NO_PROBE_TARGET) for resource, kind, data in entries
                        if data.get("reason") in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)]
     rows = [_health_row(resource, kind, data) for resource, kind, data in measured]
     with budget.resolve__lock():
-        db.executemany("INSERT OR REPLACE INTO lane_health_unmeasured (resource,kind,ts) VALUES (?,?,?)", attempts)
-        db.executemany("INSERT INTO lane_health_unmeasured_reason (resource,reason) VALUES (?,?) "
-                       "ON CONFLICT(resource) DO UPDATE SET reason=excluded.reason "
-                       "WHERE lane_health_unmeasured_reason.reason != ?", attempt_reasons)
-        db.executemany("DELETE FROM lane_health_unmeasured WHERE resource=?", [(resource,) for resource, _, _ in measured])
-        db.executemany("DELETE FROM lane_health_unmeasured_reason WHERE resource=?", [(resource,) for resource, _, _ in measured])
-        db.executemany("INSERT OR REPLACE INTO lane_health "
+        attempt_table = "lane_health_unmeasured_v2" if legacy else "lane_health_unmeasured"
+        reason_table = "lane_health_unmeasured_reason_v2" if legacy else "lane_health_unmeasured_reason"
+        if legacy:
+            touched = [(resource, kind) for resource, kind, _ in entries]
+            reason_columns = {r[1] for r in db.execute("PRAGMA table_info(lane_health_unmeasured_reason)")}
+            reason_kind = " AND r.kind=a.kind" if "kind" in reason_columns else ""
+            preserved = {(resource, kind) for resource, kind, _, _ in attempt_reasons if db.execute(
+                "SELECT 1 FROM lane_health_unmeasured a "
+                "JOIN lane_health_unmeasured_reason r ON r.resource=a.resource" + reason_kind +
+                " WHERE a.resource=? AND a.kind=? AND r.reason=? AND NOT EXISTS "
+                "(SELECT 1 FROM lane_health_unmeasured_v2 n WHERE n.resource=a.resource AND n.kind=a.kind)",
+                (resource, kind, _HEALTH_NO_PROBE_TARGET)).fetchone()}
+            attempt_reasons = [(resource, kind, _HEALTH_NO_PROBE_TARGET if (resource, kind) in preserved else reason, sticky)
+                               for resource, kind, reason, sticky in attempt_reasons]
+            if "kind" in reason_columns:
+                db.executemany("DELETE FROM lane_health_unmeasured_reason WHERE resource=? AND kind=?", touched)
+            else:
+                db.executemany("DELETE FROM lane_health_unmeasured_reason WHERE resource=? AND EXISTS "
+                               "(SELECT 1 FROM lane_health_unmeasured WHERE resource=? AND kind=?) AND NOT EXISTS "
+                               "(SELECT 1 FROM lane_health_unmeasured WHERE resource=? AND kind!=?)",
+                               [(resource, resource, kind, resource, kind) for resource, kind in touched])
+            db.executemany("DELETE FROM lane_health_unmeasured WHERE resource=? AND kind=?", touched)
+        db.executemany(f"INSERT OR REPLACE INTO {attempt_table} (resource,kind,ts) VALUES (?,?,?)", attempts)
+        db.executemany(f"INSERT INTO {reason_table} (resource,kind,reason) VALUES (?,?,?) "
+                       f"ON CONFLICT(kind,resource) DO UPDATE SET reason=excluded.reason "
+                       f"WHERE {reason_table}.reason != ?", attempt_reasons)
+        keys = [(resource, kind) for resource, kind, _ in measured]
+        db.executemany(f"DELETE FROM {attempt_table} WHERE resource=? AND kind=?", keys)
+        db.executemany(f"DELETE FROM {reason_table} WHERE resource=? AND kind=?", keys)
+        db.executemany(f"INSERT OR REPLACE INTO {health_table} "
                        "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts,failure_kind) "
                        "VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
         db.commit()
@@ -664,23 +699,30 @@ def health_reds(since_hours=48, *, read_only=False):
 
 @best_effort_ledger_function
 def _prune_superseded_lane_health(recovered, stale, stale_lanes):
-        import spendguard.manage.admission.admission_accessors as budget
-        db = _health_db()
-        if recovered:                                    # SELF-HEAL, traced (a DB write, not a silent skip): a recovered
-            with budget.resolve__lock():                            # event-lane is marked reachable so it clears everywhere at once
-                db.executemany("UPDATE lane_health SET reachable=1 WHERE resource=? AND source='event'",
-                               [(r,) for r in recovered])
-                db.commit()
-        if stale:                                        # DELETE the residue (traced) — a provider no longer probed has
-            with budget.resolve__lock():                            # no sweep verdict at all, so its stale 'unreachable' row goes
-                db.executemany("DELETE FROM lane_health WHERE resource=? AND kind='metered' AND source='sweep'",
-                               [(r,) for r in stale])
-                db.commit()
-        if stale_lanes:                                  # A newer $0 live probe is the authoritative lane verdict;
-            with budget.resolve__lock():                            # remove only the older sweep row, never an event-derived red.
-                db.executemany("DELETE FROM lane_health WHERE resource=? AND kind='lane' AND source='sweep'",
-                               [(r,) for r in stale_lanes])
-                db.commit()
+    import spendguard.manage.admission.admission_accessors as budget
+    db = _health_db()
+    with budget.resolve__lock():
+        legacy = _health_legacy_schema(db)
+        if not legacy:
+            db.executemany("UPDATE lane_health SET reachable=1 WHERE resource=? AND kind='lane' AND source='event'",
+                           [(r,) for r in recovered])
+            for kind, resources in (("metered", stale), ("lane", stale_lanes)):
+                db.executemany("DELETE FROM lane_health WHERE resource=? AND kind=? AND source='sweep'",
+                               [(r, kind) for r in resources])
+        else:
+            for kind, resources, source in (("lane", recovered, "event"), ("metered", stale, "sweep"),
+                                             ("lane", stale_lanes, "sweep")):
+                for resource in resources:
+                    previous = _health_current_event_row(db, kind, resource)
+                    if not previous or previous[1] != source:
+                        continue
+                    reachable = 1 if source == "event" else None
+                    db.execute("INSERT OR REPLACE INTO lane_health_v2 "
+                               "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts,failure_kind) "
+                               "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                               (resource, kind, reachable, previous[5], previous[3], previous[4], previous[6],
+                                source if reachable else "superseded", previous[2], previous[7]))
+        db.commit()
 
 
 def metered_key_ok(provider, since_hours=48):
@@ -698,10 +740,24 @@ def metered_key_ok(provider, since_hours=48):
         _health_db()
         with config.ledger_op(budget.BUDGET_AUXILIARY_POOL_KEY,
                               budget.resolve__ensure_budget_auxiliary_read_schema) as db, budget.resolve__lock():
-            row = db.execute("SELECT reachable FROM lane_health WHERE resource=? AND kind='metered' AND ts>=? "
-                             "AND NOT EXISTS (SELECT 1 FROM lane_health_unmeasured_reason "
-                             "WHERE resource=? AND reason=?) ORDER BY ts DESC LIMIT 1",
-                             (provider, cutoff, provider, _HEALTH_NO_PROBE_TARGET)).fetchone()
+            from .health_read_only import _health_snapshot_overlay
+            snapshot = _health_snapshot_overlay(db, "lane_health")
+            legacy = _health_legacy_schema(db)
+            attempt_table = "lane_health_unmeasured_v2" if legacy else "lane_health_unmeasured"
+            reason_table = "lane_health_unmeasured_reason_v2" if legacy else "lane_health_unmeasured_reason"
+            attempt = db.execute(f"SELECT r.reason FROM {attempt_table} a LEFT JOIN {reason_table} r "
+                                 "ON r.resource=a.resource AND r.kind=a.kind "
+                                 "WHERE a.resource=? AND a.kind='metered'", (provider,)).fetchone()
+            if legacy and not attempt:
+                columns = {r[1] for r in db.execute("PRAGMA table_info(lane_health_unmeasured_reason)")}
+                kind_join = " AND r.kind=a.kind" if "kind" in columns else ""
+                attempt = db.execute("SELECT r.reason FROM lane_health_unmeasured a "
+                                     "LEFT JOIN lane_health_unmeasured_reason r ON r.resource=a.resource" + kind_join +
+                                     " WHERE a.resource=? AND a.kind='metered'", (provider,)).fetchone()
+            if attempt and attempt[0] == _HEALTH_NO_PROBE_TARGET:
+                return None
+            row = db.execute(f"SELECT reachable FROM {snapshot} WHERE resource=? AND kind='metered' AND ts>=? "
+                             "AND reachable IS NOT NULL LIMIT 1", (provider, cutoff)).fetchone()
         return bool(row[0]) if row else None
     except Exception:
         return None                                        # a health read must NEVER break a caller (fail to UNKNOWN)
@@ -734,13 +790,13 @@ def health_alert():
     all_reds, stale_healthy, read_error = _read_health_alert_snapshot(stale_hours)
     if read_error:
         return f"⚠ spendguard: UNREVIEWED — health read failed: {read_error}"
-    known = {r["resource"] for r in reds}
-    reds += [r for r in all_reds if r["resource"] not in known]
+    known = {(r.get("kind"), r["resource"]) for r in reds}
+    reds += [r for r in all_reds if (r.get("kind"), r["resource"]) not in known]
     unmeasured_attempts = [r for r in stale_healthy if r.get("unmeasured_attempt")]
-    unmeasured_resources = {r["resource"] for r in unmeasured_attempts}
-    reds = [r for r in reds if r["resource"] not in unmeasured_resources]
+    unmeasured_resources = {(r.get("kind"), r["resource"]) for r in unmeasured_attempts}
+    reds = [r for r in reds if (r.get("kind"), r["resource"]) not in unmeasured_resources]
     reds += [r for r in stale_healthy if r.get("unmeasured_attempt") or
-             (r["resource"] not in known and r["resource"] not in unmeasured_resources)]
+             ((r.get("kind"), r["resource"]) not in known and (r.get("kind"), r["resource"]) not in unmeasured_resources)]
     if not reds:
         return None
     unmeasured = [r for r in reds if r.get("reason") == "overall deadline exceeded" or r.get("unmeasured_attempt")]
@@ -801,16 +857,17 @@ def _attach_deadline_prior_results(result):
     import sqlite3
     from .health_read_only import _read_deadline_prior_measurements
 
-    pending = [(resource, row) for group in ("lanes", "metered") for resource, row in result[group].items()
+    pending = [(kind, resource, row) for kind, group in (("lane", "lanes"), ("metered", "metered"))
+               for resource, row in result[group].items()
                if row.get("reason") == "overall deadline exceeded"]
     try:
-        prior = _read_deadline_prior_measurements([resource for resource, _ in pending])
+        prior = _read_deadline_prior_measurements([(kind, resource) for kind, resource, _ in pending])
     except (sqlite3.Error, OSError, ValueError, OverflowError) as error:
         return f"{type(error).__name__}: {error}"
     now = datetime.datetime.now(datetime.timezone.utc)
-    for resource, row in pending:
-        if resource in prior:
-            measurement = prior[resource]
+    for kind, resource, row in pending:
+        if (kind, resource) in prior:
+            measurement = prior[kind, resource]
             try:
                 measurement["age_hours"] = max(0, int((now - datetime.datetime.fromisoformat(
                     measurement["ts"].replace("Z", "+00:00"))).total_seconds() / 3600))
@@ -927,6 +984,25 @@ def main(argv=None):
 _EVENT_NOTIFY_THROTTLE_S = 1800          # per-lane: notify on a mid-use failure at most once per 30 min (no spam)
 
 
+def _health_legacy_schema(db):
+    """Old tables keyed only by resource require the kind-qualified overlay."""
+    return any(
+        {row[1] for row in db.execute(f"PRAGMA table_info({table})") if row[5]} != {"kind", "resource"}
+        for table in ("lane_health", "lane_health_unmeasured", "lane_health_unmeasured_reason")
+    )
+
+
+def _health_current_event_row(db, kind, resource):
+    """Read a single event state, preferring its qualified replacement."""
+    tables = ("lane_health_v2", "lane_health") if _health_legacy_schema(db) else ("lane_health",)
+    for table in tables:
+        row = db.execute(f"SELECT reachable,source,notified_ts,fix,command,reason,ts,failure_kind "
+                         f"FROM {table} WHERE kind=? AND resource=?", (kind, resource)).fetchone()
+        if row:
+            return row
+    return None
+
+
 def _health_db():
     import spendguard.manage.admission as budget
     if current_ledger_writer_connection() is None:
@@ -935,16 +1011,24 @@ def _health_db():
     db = budget.resolve__ledger_db()
     with budget.resolve__lock():
         db.execute("CREATE TABLE IF NOT EXISTS lane_health "
-                   "(resource TEXT PRIMARY KEY, kind TEXT, reachable INTEGER, reason TEXT, fix TEXT, command TEXT, "
-                   "ts TEXT, source TEXT, notified_ts TEXT)")
+                   "(resource TEXT, kind TEXT, reachable INTEGER, reason TEXT, fix TEXT, command TEXT, "
+                   "ts TEXT, source TEXT, notified_ts TEXT, PRIMARY KEY(kind,resource))")
         db.execute("CREATE TABLE IF NOT EXISTS lane_health_unmeasured "
-                   "(resource TEXT PRIMARY KEY, kind TEXT, ts TEXT)")
+                   "(resource TEXT, kind TEXT, ts TEXT, PRIMARY KEY(kind,resource))")
         db.execute("CREATE TABLE IF NOT EXISTS lane_health_unmeasured_reason "
-                   "(resource TEXT PRIMARY KEY, reason TEXT)")
+                   "(resource TEXT, kind TEXT, reason TEXT, PRIMARY KEY(kind,resource))")
         cols = [r[1] for r in db.execute("PRAGMA table_info(lane_health)")]
         for c in ("source", "notified_ts", "failure_kind"):  # migrate tables created before typed health failures
             if c not in cols:
                 db.execute(f"ALTER TABLE lane_health ADD COLUMN {c} TEXT")
+        if _health_legacy_schema(db):
+            db.execute("CREATE TABLE IF NOT EXISTS lane_health_v2 "
+                       "(resource TEXT, kind TEXT, reachable INTEGER, reason TEXT, fix TEXT, command TEXT, "
+                       "ts TEXT, source TEXT, notified_ts TEXT, failure_kind TEXT, PRIMARY KEY(kind,resource))")
+            db.execute("CREATE TABLE IF NOT EXISTS lane_health_unmeasured_v2 "
+                       "(resource TEXT, kind TEXT, ts TEXT, PRIMARY KEY(kind,resource))")
+            db.execute("CREATE TABLE IF NOT EXISTS lane_health_unmeasured_reason_v2 "
+                       "(resource TEXT, kind TEXT, reason TEXT, PRIMARY KEY(kind,resource))")
         db.commit()
     return db
 
@@ -966,13 +1050,14 @@ def note_lane_model_shift(lane, model, diagnosis):
     resource = f"{lane}:{model}"
     db = _health_db()
     with budget.resolve__lock():
-        prev = db.execute("SELECT notified_ts FROM lane_health WHERE resource=?", (resource,)).fetchone()
-        db.execute("INSERT OR REPLACE INTO lane_health "
+        prev = _health_current_event_row(db, "lane-model", resource)
+        table = "lane_health_v2" if _health_legacy_schema(db) else "lane_health"
+        db.execute(f"INSERT OR REPLACE INTO {table} "
                    "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts) VALUES (?,?,?,?,?,?,?,?,?)",
                    (resource, "lane-model", 0, "served shift (model stopped serving on this lane)", diagnosis,
-                    None, now.isoformat(timespec="seconds"), "event-shift", prev[0] if prev else None))
+                    None, now.isoformat(timespec="seconds"), "event-shift", prev[2] if prev else None))
         db.commit()
-    _notify_lane_health_event(db, resource, now, prev[0] if prev else None,
+    _notify_lane_health_event(db, "lane-model", resource, now, prev[2] if prev else None,
                               "spendguard: %s stopped serving %s" % (lane, model), diagnosis)
 
 
@@ -987,9 +1072,16 @@ def note_lane_model_ok(lane, model):
     import spendguard.manage.admission as budget
     db = _health_db()
     with budget.resolve__lock():
-        db.execute("UPDATE lane_health SET reachable=1, reason=NULL, source='event-shift-recovered', ts=? "
-                   "WHERE resource=? AND reachable=0 AND source='event-shift'",
-                   (datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), f"{lane}:{model}"))
+        resource = f"{lane}:{model}"
+        prev = _health_current_event_row(db, "lane-model", resource)
+        if prev and prev[0] == 0 and prev[1] == "event-shift":
+            table = "lane_health_v2" if _health_legacy_schema(db) else "lane_health"
+            db.execute(f"INSERT OR REPLACE INTO {table} "
+                       "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts,failure_kind) "
+                       "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (resource, "lane-model", 1, None, prev[3], prev[4],
+                        datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                        "event-shift-recovered", prev[2], prev[7]))
         db.commit()
 
 def _notify_macos(title, message):
@@ -1005,7 +1097,7 @@ def _notify_macos(title, message):
 
 
 
-def _notify_lane_health_event(db, resource, now, previous_timestamp, title, message):
+def _notify_lane_health_event(db, kind, resource, now, previous_timestamp, title, message):
     import datetime
     import spendguard.manage.admission as budget
     last = None
@@ -1017,8 +1109,9 @@ def _notify_lane_health_event(db, resource, now, previous_timestamp, title, mess
     if last is None or (now - last).total_seconds() >= _EVENT_NOTIFY_THROTTLE_S:
         _notify_macos(title, message)
         with budget.resolve__lock():
-            db.execute("UPDATE lane_health SET notified_ts=? WHERE resource=?",
-                       (now.isoformat(timespec="seconds"), resource))
+            table = "lane_health_v2" if _health_legacy_schema(db) else "lane_health"
+            db.execute(f"UPDATE {table} SET notified_ts=? WHERE resource=? AND kind=?",
+                       (now.isoformat(timespec="seconds"), resource, kind))
             db.commit()
 
 def persist_lane_rejection_evidence(lane, model, result, providers, minimum, since, audit_merge):

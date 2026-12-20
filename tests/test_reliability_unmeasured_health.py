@@ -269,3 +269,92 @@ def test_same_name_lane_success_preserves_unmeasured_provider():
 
 if __name__ == "__main__":
     test_same_name_lane_success_preserves_unmeasured_provider()
+
+
+def test_legacy_health_overlay_respects_kind_and_qualified_precedence():
+    import sqlite3
+    import tempfile
+    from pathlib import Path
+    from spendguard.analyze.measurement import health_read_only
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "health.sqlite"
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE lane_health (resource TEXT PRIMARY KEY, kind TEXT, reachable INTEGER, reason TEXT, "
+                       "fix TEXT, command TEXT, ts TEXT, source TEXT, notified_ts TEXT, failure_kind TEXT)")
+            db.execute("CREATE TABLE lane_health_v2 (resource TEXT, kind TEXT, reachable INTEGER, reason TEXT, "
+                       "fix TEXT, command TEXT, ts TEXT, source TEXT, notified_ts TEXT, failure_kind TEXT, PRIMARY KEY(kind,resource))")
+            db.execute("CREATE TABLE lane_health_unmeasured (resource TEXT PRIMARY KEY, kind TEXT, ts TEXT)")
+            db.execute("CREATE TABLE lane_health_unmeasured_reason (resource TEXT PRIMARY KEY, reason TEXT)")
+            db.execute("CREATE TABLE lane_health_unmeasured_v2 (resource TEXT, kind TEXT, ts TEXT, PRIMARY KEY(kind,resource))")
+            db.execute("CREATE TABLE lane_health_unmeasured_reason_v2 (resource TEXT, kind TEXT, reason TEXT, PRIMARY KEY(kind,resource))")
+            db.execute("INSERT INTO lane_health VALUES (?,?,?,?,?,?,?,?,?,?)", ("shared", "metered", 0, "old", None, None, "2020", "sweep", None, None))
+            db.executemany("INSERT INTO lane_health_v2 VALUES (?,?,?,?,?,?,?,?,?,?)", [
+                ("shared", "metered", 1, None, None, None, "2021", "sweep", None, None),
+                ("shared", "lane", 0, "lane down", None, None, "2022", "sweep", None, None)])
+            db.execute("INSERT INTO lane_health_unmeasured VALUES (?,?,?)", ("shared", "metered", "2023"))
+            db.execute("INSERT INTO lane_health_unmeasured_reason VALUES (?,?)", ("shared", "no probe target"))
+            db.execute("INSERT INTO lane_health_unmeasured_v2 VALUES (?,?,?)", ("shared", "lane", "2023"))
+            db.execute("INSERT INTO lane_health_unmeasured_reason_v2 VALUES (?,?,?)", ("shared", "lane", "overall deadline exceeded"))
+        with patch("spendguard.store.configuration.db_path", return_value=path):
+            attempts = {row["kind"]: row for row in health_read_only._read_unmeasured_health_attempts()}
+            assert attempts["metered"]["last_reachable"] == 1
+            assert attempts["metered"]["attempt_reason"] == "no probe target"
+            assert attempts["lane"]["last_reachable"] == 0
+            assert attempts["lane"]["attempt_reason"] == "overall deadline exceeded"
+            prior = health_read_only._read_deadline_prior_measurements([("metered", "shared"), ("lane", "shared")])
+            assert prior[("metered", "shared")]["reachable"] is True
+            assert prior[("lane", "shared")]["reachable"] is False
+            with sqlite3.connect(path) as db:
+                db.execute("UPDATE lane_health_v2 SET reachable=NULL WHERE kind=? AND resource=?", ("metered", "shared"))
+            prior = health_read_only._read_deadline_prior_measurements([("metered", "shared"), ("lane", "shared")])
+            assert ("metered", "shared") not in prior
+            assert prior[("lane", "shared")]["reachable"] is False
+
+
+if __name__ == "__main__":
+    test_legacy_health_overlay_respects_kind_and_qualified_precedence()
+
+
+def test_legacy_writer_keeps_same_name_provider_attempt_when_lane_succeeds():
+    import sqlite3
+    import tempfile
+    from pathlib import Path
+    from spendguard.analyze.measurement import health_read_only
+
+    resource = "legacy-shared-resource"
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "health.sqlite"
+        db = sqlite3.connect(path, check_same_thread=False)
+        try:
+            db.execute("CREATE TABLE lane_health (resource TEXT PRIMARY KEY, kind TEXT, reachable INTEGER, reason TEXT, "
+                       "fix TEXT, command TEXT, ts TEXT, source TEXT, notified_ts TEXT, failure_kind TEXT)")
+            db.execute("CREATE TABLE lane_health_unmeasured (resource TEXT PRIMARY KEY, kind TEXT, ts TEXT)")
+            db.execute("CREATE TABLE lane_health_unmeasured_reason (resource TEXT PRIMARY KEY, reason TEXT)")
+            db.execute("INSERT INTO lane_health VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (resource, "metered", 0, "provider down", None, None, "2020", "sweep", None, None))
+            db.execute("INSERT INTO lane_health_unmeasured VALUES (?,?,?)", (resource, "metered", "2021"))
+            db.execute("INSERT INTO lane_health_unmeasured_reason VALUES (?,?)", (resource, "no probe target"))
+            db.commit()
+            with patch.object(reliability, "current_ledger_writer_connection", return_value=db), \
+                 patch("spendguard.manage.admission.resolve__ledger_db", return_value=db):
+                reliability._health_db()
+            with patch.object(reliability, "_health_db", return_value=db), \
+                 patch("spendguard.store.configuration.db_path", return_value=path):
+                assert reliability._persist_health({"lanes": {resource: {"reachable": True}}, "metered": {}})
+                assert db.execute("SELECT kind FROM lane_health_unmeasured WHERE resource=?", (resource,)).fetchone() == ("metered",)
+                assert reliability._persist_health({"lanes": {}, "metered": {
+                    resource: {"reachable": False, "reason": "overall deadline exceeded"}}})
+                attempts = health_read_only._read_unmeasured_health_attempts()
+                assert [(row["kind"], row["attempt_reason"], row["last_reachable"]) for row in attempts] == [
+                    ("metered", "no probe target", 0)]
+                reliability._prune_superseded_lane_health([resource], [], [resource])
+                rows = health_read_only._read_unmeasured_health_attempts()
+                assert rows[0]["kind"] == "metered" and rows[0]["last_reachable"] == 0
+                assert db.execute("SELECT reachable FROM lane_health WHERE resource=?", (resource,)).fetchone() == (0,)
+        finally:
+            db.close()
+
+
+if __name__ == "__main__":
+    test_legacy_writer_keeps_same_name_provider_attempt_when_lane_succeeds()

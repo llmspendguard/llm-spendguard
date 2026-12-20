@@ -1,5 +1,16 @@
 """Read health records with optional side-effect-free semantics."""
 
+
+def _health_snapshot_overlay(db, table):
+    """Prefer kind-qualified writes while retaining legacy rows of the same table."""
+    qualified = table + "_v2"
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (qualified,)).fetchone():
+        return table
+    columns = "resource,kind,reachable,reason,fix,command,ts,source,notified_ts,failure_kind"
+    return (f"(SELECT {','.join('old.' + column for column in columns.split(','))} FROM {table} old WHERE NOT EXISTS "
+            f"(SELECT 1 FROM {qualified} new WHERE new.kind=old.kind AND new.resource=old.resource) "
+            f"UNION ALL SELECT {columns} FROM {qualified})")
+
 def _health_red_is_superseded(resource, kind, source, row_ts, read_only, reliability, platform_accessors):
     import datetime
 
@@ -50,8 +61,6 @@ def _read_health_red_rows(cutoff, read_only, budget, reliability):
     from pathlib import Path
     from spendguard.store.configuration import db_path, ledger_op, open_ledger_connection
 
-    query = ("SELECT resource,kind,reason,fix,command,source,ts,failure_kind FROM lane_health "
-             "WHERE reachable=0 AND ts>=?")
     if read_only:
         path = Path(db_path()).resolve()
         if not path.exists():
@@ -59,18 +68,23 @@ def _read_health_red_rows(cutoff, read_only, budget, reliability):
         with closing(open_ledger_connection(path.as_uri() + "?mode=ro", uri=True, tune=False)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health'").fetchone():
                 return []
-            return db.execute(query, (cutoff,)).fetchall()
+            snapshot = _health_snapshot_overlay(db, "lane_health")
+            return db.execute(f"SELECT resource,kind,reason,fix,command,source,ts,failure_kind FROM {snapshot} "
+                              "WHERE reachable=0 AND ts>=?", (cutoff,)).fetchall()
     reliability._health_db()
     with ledger_op(budget.BUDGET_AUXILIARY_POOL_KEY,
                           budget.resolve__ensure_budget_auxiliary_read_schema) as db, budget.resolve__lock():
-        return db.execute(query, (cutoff,)).fetchall()
+        snapshot = _health_snapshot_overlay(db, "lane_health")
+        return db.execute(f"SELECT resource,kind,reason,fix,command,source,ts,failure_kind FROM {snapshot} "
+                          "WHERE reachable=0 AND ts>=?", (cutoff,)).fetchall()
 
 
 def _read_stale_healthy_snapshot(stale_hours):
     """Read stale successes from the one-row-per-resource health snapshot."""
     import datetime
+    from contextlib import closing
     from pathlib import Path
-    from spendguard.store.configuration import db_path
+    from spendguard.store.configuration import db_path, open_ledger_connection
     from spendguard.store.spend_search import LedgerSQLReadRequest, ledger_read_table_exists, read_ledger_sql
 
     path = Path(db_path()).resolve()
@@ -79,8 +93,10 @@ def _read_stale_healthy_snapshot(stale_hours):
     cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=stale_hours)).isoformat(timespec="seconds")
     if not ledger_read_table_exists("lane_health", path):
         return []
+    with closing(open_ledger_connection(path.as_uri() + "?mode=ro", uri=True, tune=False)) as db:
+        snapshot = _health_snapshot_overlay(db, "lane_health")
     rows = read_ledger_sql(LedgerSQLReadRequest(
-        "SELECT resource,kind,ts FROM lane_health WHERE reachable=1 AND ts<?", (cutoff,)), path)
+        f"SELECT resource,kind,ts FROM {snapshot} WHERE reachable=1 AND ts<?", (cutoff,)), path)
     return [{"resource": row["resource"], "kind": row["kind"], "ts": row["ts"], "healthy_snapshot": True}
             for row in rows]
 
@@ -99,9 +115,22 @@ def _read_unmeasured_health_attempts():
             return []
         has_reason = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health_unmeasured_reason'").fetchone()
         reason_select = "r.reason" if has_reason else "NULL"
-        reason_join = "LEFT JOIN lane_health_unmeasured_reason r ON r.resource=a.resource" if has_reason else ""
-        rows = db.execute(f"SELECT a.resource,a.kind,h.reachable,h.ts,{reason_select} FROM lane_health_unmeasured a "
-                          f"LEFT JOIN lane_health h ON h.resource=a.resource {reason_join}").fetchall()
+        reason_columns = {row[1] for row in db.execute("PRAGMA table_info(lane_health_unmeasured_reason)")} if has_reason else set()
+        # Old reason rows were written alongside the name-keyed attempt, whose kind identifies them.
+        reason_kind = " AND r.kind=a.kind" if "kind" in reason_columns else ""
+        reason_join = f"LEFT JOIN lane_health_unmeasured_reason r ON r.resource=a.resource{reason_kind}" if has_reason else ""
+        qualified = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health_unmeasured_v2'").fetchone()
+        if qualified:
+            attempts = (f"SELECT a.resource,a.kind,a.ts,{reason_select} AS reason FROM lane_health_unmeasured a {reason_join} "
+                        "WHERE NOT EXISTS (SELECT 1 FROM lane_health_unmeasured_v2 n "
+                        "WHERE n.resource=a.resource AND n.kind=a.kind) UNION ALL "
+                        "SELECT a.resource,a.kind,a.ts,r.reason FROM lane_health_unmeasured_v2 a "
+                        "LEFT JOIN lane_health_unmeasured_reason_v2 r ON r.resource=a.resource AND r.kind=a.kind")
+        else:
+            attempts = f"SELECT a.resource,a.kind,a.ts,{reason_select} AS reason FROM lane_health_unmeasured a {reason_join}"
+        snapshot = _health_snapshot_overlay(db, "lane_health")
+        rows = db.execute(f"SELECT a.resource,a.kind,h.reachable,h.ts,a.reason FROM ({attempts}) a "
+                          f"LEFT JOIN {snapshot} h ON h.resource=a.resource AND h.kind=a.kind").fetchall()
     return [{"resource": resource, "kind": kind, "last_reachable": reachable, "ts": ts,
              "unmeasured_attempt": True, "attempt_reason": reason} for resource, kind, reachable, ts, reason in rows]
 
@@ -118,7 +147,8 @@ def _read_deadline_prior_measurements(resources):
     with closing(open_ledger_connection(path.as_uri() + "?mode=ro", uri=True, tune=False)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health'").fetchone():
             return {}
-        rows = [db.execute("SELECT reachable,reason,ts FROM lane_health WHERE resource=?", (resource,)).fetchone()
-                for resource in resources]
-    return {resource: {"reachable": bool(row[0]), "reason": row[1], "ts": row[2]}
-            for resource, row in zip(resources, rows) if row}
+        snapshot = _health_snapshot_overlay(db, "lane_health")
+        rows = [db.execute(f"SELECT reachable,reason,ts FROM {snapshot} WHERE kind=? AND resource=? AND reachable IS NOT NULL", key).fetchone()
+                for key in resources]
+    return {key: {"reachable": bool(row[0]), "reason": row[1], "ts": row[2]}
+            for key, row in zip(resources, rows) if row}

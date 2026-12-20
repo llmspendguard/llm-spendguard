@@ -86,11 +86,9 @@ CALL_TIMESTAMP_REVIEW = {
     "calibrate._in_ratio_obs": ("OTHER_TABLE", "cost_predictions"),
     "reliability._classify_remediation": ("OTHER_TABLE", "lane_remediation"),
     "reliability.note_lane_down": ("OTHER_TABLE", "lane_remediation"),
-    "reliability.note_lane_ok": ("OTHER_TABLE", "lane_health"),
     "health_read_only._read_health_red_rows": ("OTHER_TABLE", "lane_health"),
     "health_read_only._read_stale_healthy_snapshot": ("OTHER_TABLE", "lane_health"),
     "reliability.metered_key_ok": ("OTHER_TABLE", "lane_health"),
-    "reliability.note_lane_model_ok": ("OTHER_TABLE", "lane_health"),
     "bulkgate.truncated_recently": ("OTHER_TABLE", "gate_calls"),
     "content_retention._purge_expired_content_rows": ("OTHER_TABLE", "call_content"),
     "call_time_disclosure.build_call_time_disclosure": ("EQUALITY_PROBE", "Exact-day count uses equality."),
@@ -283,6 +281,11 @@ def inspect_call_timestamp_inventory(trees, review, facts_cache=None):
             valid = kind in {"OTHER_TABLE", "DYNAMIC", "NAMED_GAP"} and bool(detail)
             if kind == "OTHER_TABLE":
                 tables = call_timestamp_sql_tables(strings)
+                # The health overlay accepts a literal base table and adds its qualified counterpart.
+                tables.update(node.args[1].value for node in call_timestamp_owned_nodes(function)
+                              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                              and node.func.id == "_health_snapshot_overlay" and len(node.args) == 2
+                              and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str))
                 parent = name.rsplit(".", 1)[0]
                 if parent in scopes:
                     parent_function, parent_tree = scopes[parent]
