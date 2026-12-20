@@ -2,6 +2,7 @@
 from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix=__name__)
 
+import json
 import errno
 import fcntl
 import tempfile
@@ -120,6 +121,24 @@ def test_round605_nonobject_observation_keeps_nonzero_exit_red():
         assert 'observation' in result.get('observation_error', '').lower()
 
 
+def test_round605_malformed_observation_fields_keep_nonzero_exit_red():
+    with tempfile.TemporaryDirectory() as directory, patch.object(fleet.config, 'HOME', Path(directory)), \
+            patch.object(fleet, 'launchd_health_exit_and_pid', return_value=(7, None, None, 1)):
+        path = Path(directory) / fleet.LAUNCHD_HEALTH_OBSERVATIONS_FILENAME
+        for field, value in (("pid_at", "invalid"), ("window_at", 10 ** 1000)):
+            observation = {"runs": 1, "observed_at": 1, "activity_at": 1, "window_at": 1,
+                           "window_runs": 1, "pid": None, "pid_at": 1, "last_restart_at": 1}
+            observation[field] = value
+            path.write_text(json.dumps({"1:fixture": observation}))
+            result = fleet.launchd_health_inspect_job('fixture', {'ProgramArguments': [__file__]}, 1, 2, 1)
+            assert result['status'] == 'RED' and result['last_exit_code'] == 7, result
+            assert field in result.get('observation_error', ''), result
+        path.write_text(json.dumps({"1:fixture": None}))
+        result = fleet.launchd_health_inspect_job('fixture', {'ProgramArguments': [__file__]}, 1, 2, 1)
+        assert result['status'] == 'RED' and result['last_exit_code'] == 7, result
+        assert 'entry' in result.get('observation_error', ''), result
+
+
 if __name__ == '__main__' and len(sys.argv) > 1:
     sys.exit(run_round605_close_failure_cli_child())
 
@@ -131,7 +150,8 @@ if __name__ == '__main__':
                  test_round605_close_failure_exits_nonzero,
                  test_round605_status_lock_contention_defers_at_deadline,
                  test_round605_status_lock_does_not_retry_after_deadline,
-                 test_round605_nonobject_observation_keeps_nonzero_exit_red):
+                 test_round605_nonobject_observation_keeps_nonzero_exit_red,
+                 test_round605_malformed_observation_fields_keep_nonzero_exit_red):
         try:
             test()
         except Exception:

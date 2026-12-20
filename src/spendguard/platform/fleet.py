@@ -22,6 +22,7 @@ import ast
 import os
 import hashlib
 import json
+import math
 import pathlib
 import plistlib
 import shutil
@@ -1586,7 +1587,7 @@ def launchd_health_exit_and_pid(label, uid, timeout):
     return exit_code, error, pid, runs
 
 
-def launchd_health_record_run_observation(label, uid, now, runs, pid, interval):
+def launchd_health_record_run_observation(label, uid, now, runs, pid, interval, exit_code=None):
     """Persist bounded counter observations; resets and clock changes restart the evidence window."""
     if runs is None or fcntl is None:
         return None
@@ -1607,9 +1608,29 @@ def launchd_health_record_run_observation(label, uid, now, runs, pid, interval):
             raise ValueError("launchd observation JSON must be an object")
         key = f"{uid}:{label}"
         previous = observations.get(key)
-        if not isinstance(previous, dict):
-            previous = None
-        elif now < previous["observed_at"] or runs < previous["runs"]:
+        if key in observations and not isinstance(previous, dict):
+            raise ValueError("invalid launchd observation entry")
+        if previous is not None:
+            numeric_fields = ("runs", "observed_at", "activity_at", "window_at", "window_runs", "pid_at",
+                              "last_restart_at", "last_exit_observed_at")
+            for field in numeric_fields:
+                if field not in previous and field in ("last_restart_at", "last_exit_observed_at"):
+                    continue
+                value = previous.get(field)
+                try:
+                    valid = (type(value) is int and value >= 0 if field in ("runs", "window_runs")
+                             else type(value) in (int, float) and math.isfinite(value))
+                except OverflowError:
+                    valid = False
+                if not valid:
+                    raise ValueError(f"invalid launchd observation field {field}")
+            for field in ("churn_detected", "churn_uncertain", "activity_uncertain", "pid_stable"):
+                if field in previous and not isinstance(previous[field], bool):
+                    raise ValueError(f"invalid launchd observation field {field}")
+            for field in ("pid", "last_exit_code"):
+                if field in previous and previous[field] is not None and type(previous[field]) is not int:
+                    raise ValueError(f"invalid launchd observation field {field}")
+        if previous is not None and (now < previous["observed_at"] or runs < previous["runs"]):
             # A reset cannot prove recovery: retain the warning and restart its stability clock.
             previous = {**previous, "runs": runs, "observed_at": now, "window_at": now,
                         "window_runs": runs, "last_restart_at": now, "pid": pid, "pid_at": now}
@@ -1646,6 +1667,8 @@ def launchd_health_record_run_observation(label, uid, now, runs, pid, interval):
                 current["window_at"], current["window_runs"] = now, runs
             current.update(runs=runs, observed_at=now, pid=pid)
             current["pid_stable"] = pid is not None and now - last_restart >= churn_stability
+        if exit_code is not None and (previous is None or previous.get("last_exit_code") != exit_code):
+            current.update(last_exit_code=exit_code, last_exit_observed_at=now)
         observations[key] = current
         if len(observations) > LAUNCHD_HEALTH_OBSERVATION_LIMIT:
             oldest = min((entry for entry in observations if entry != key),
@@ -1719,8 +1742,8 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
     runs = observation[3] if len(observation) > 3 else None
     result["last_exit_code"] = exit_code
     try:
-        timing = launchd_health_record_run_observation(label, uid, now, runs, pid, interval)
-    except (OSError, ValueError, KeyError, TypeError) as observation_error:
+        timing = launchd_health_record_run_observation(label, uid, now, runs, pid, interval, exit_code)
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as observation_error:
         timing = None
         result["observation_error"] = f"launchd observation unavailable: {observation_error}"
     if timing is not None and exit_code in (None, 0):
@@ -1747,7 +1770,7 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
         if (plist.get("KeepAlive") and pid is not None and timing is not None
                 and timing.get("pid_stable", False) and not timing.get("churn_detected", False)
                 and not timing.get("churn_uncertain", False)):
-            return {**result, "status": "OK", "detail": f"running (pid {pid}); recovered after last exit {exit_code}"}
+            return {**result, "status": "OK", "detail": f"running (pid {pid}); recovered after last exit {exit_code} observed at {timing.get('last_exit_observed_at', now)}"}
         declaration = declaration or {}
         meaning = declaration.get("ExitMeanings", {}).get(exit_code)
         if meaning:

@@ -5,7 +5,6 @@ align_test_startup_home(prefix=__name__)
 
 import datetime
 import tempfile
-import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -67,7 +66,7 @@ def test_snapshot_maintenance_error_health_follows_latest_outcome():
         lane_queue.record_background_maintenance_outcome("full_snapshot_retention", None, 0, error)
         lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "deferred"}, 0)
         outcome = lane_queue.read_background_maintenance_status()["latest"]["full_snapshot_retention"]
-        assert outcome["error"] is None and outcome["result"]["status"] == "deferred"
+        assert outcome["error"]["message"] == str(error)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,6 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix=__name__)
 
 import tempfile
-import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,7 +17,7 @@ OLDER_SEQUENCE = 100
 NEWER_SEQUENCE = 300
 
 
-def test_snapshot_deferral_replaces_failure_before_success():
+def test_snapshot_deferral_preserves_failure_before_success():
     with tempfile.TemporaryDirectory() as home, patch(
         "spendguard.store.configuration.home_dir", return_value=Path(home)
     ):
@@ -27,12 +26,23 @@ def test_snapshot_deferral_replaces_failure_before_success():
             SNAPSHOT_OWNER, {"status": "deferred", "reason": "verification busy"}, 0
         )
         health = snapshot_retention_deferral_health(0)
-        assert health["status"] == "OBSERVED" and "deferred" in health["detail"]
+        assert health["status"] == "RED" and "lock failed" in health["detail"]
         lane_queue.record_background_maintenance_outcome(SNAPSHOT_OWNER, None, 0, RuntimeError("new failure"))
         assert "new failure" in snapshot_retention_deferral_health(0)["detail"]
         lane_queue.record_background_maintenance_outcome(
             SNAPSHOT_OWNER, {"status": "complete"}, 0)
         assert snapshot_retention_deferral_health(0) is None
+
+
+def test_snapshot_integrity_error_survives_budget_deferral():
+    with tempfile.TemporaryDirectory() as home, patch(
+        "spendguard.store.configuration.home_dir", return_value=Path(home)
+    ):
+        lane_queue.record_background_maintenance_outcome(SNAPSHOT_OWNER, None, 0, RuntimeError("integrity failure"))
+        lane_queue.record_background_maintenance_outcome(
+            SNAPSHOT_OWNER, {"status": "deferred", "reason": "snapshot scan budget exhausted"}, 0)
+        health = snapshot_retention_deferral_health(0)
+        assert health["status"] == "RED" and "integrity failure" in health["detail"]
 
 
 def test_snapshot_last_write_replaces_clock_order():
@@ -46,5 +56,6 @@ def test_snapshot_last_write_replaces_clock_order():
 
 
 if __name__ == "__main__":
-    test_snapshot_deferral_replaces_failure_before_success()
+    test_snapshot_deferral_preserves_failure_before_success()
+    test_snapshot_integrity_error_survives_budget_deferral()
     test_snapshot_last_write_replaces_clock_order()

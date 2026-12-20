@@ -79,6 +79,7 @@ def test_launchd_nonzero_exit_recovers_only_after_stable_restart_history():
         recovered = inspect(FIXTURE_START + STABILITY_PERIOD)
         assert recovered["status"] == "OK", recovered
         assert recovered["last_exit_code"] == 1
+        assert str(FIXTURE_START) in recovered["detail"] and "exit 1" in recovered["detail"]
         observation.return_value = (1, None, 3, 3)
         assert inspect(FIXTURE_START + STABILITY_PERIOD + 1)["status"] == "RED"
         observation.return_value = (1, None, None, 3)

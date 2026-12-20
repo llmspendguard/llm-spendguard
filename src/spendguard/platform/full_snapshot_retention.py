@@ -442,6 +442,8 @@ def publish_snapshot_maintenance_outcome(path, outcome):
     """Publish the last serialized snapshot outcome, with a diagnostic sequence."""
     path = Path(path)
     previous = read_snapshot_maintenance_status(path)["latest"].get("full_snapshot_retention") or {}
+    if previous.get("error") and not outcome.get("error") and (outcome.get("result") or {}).get("status") == "deferred":
+        return previous
     sequence = previous.get("sequence", 0)
     if not isinstance(sequence, int) or sequence < 0:
         sequence = 0
