@@ -292,6 +292,9 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
         if verified and verified["outcome"] == "integrity_failure":
             raise RuntimeError("full snapshot verification failed: " + verified.get("error", "unknown error"))
         if not verified or verified["outcome"] != "ok":
+            deferred = {"status": "deferred", "removed": 0, "prunable_backlog": backlog}
+            if verified and verified["outcome"] == "error":
+                deferred["verification_error"] = verified.get("error") or "unknown error"
             initial_retry = max(FULL_SNAPSHOT_MINIMUM_SECONDS, advisor_float(
                 "full_snapshot_retry_initial_seconds", FULL_SNAPSHOT_RETRY_INITIAL_SECONDS))
             maximum_retry = max(initial_retry, advisor_float(
@@ -301,7 +304,7 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
             transient = verified and verified["outcome"] in ("error", "interrupted")
             prior_retry = verified.get("retry_seconds", initial_retry) if transient else initial_retry
             if transient and time.time() < verified.get("finished_at", 0) + prior_retry:
-                return {"status": "deferred", "reason": "verification retry backoff", "removed": 0, "prunable_backlog": backlog}
+                return {**deferred, "reason": "verification retry backoff"}
             retry_seconds = min(maximum_retry, prior_retry * retry_growth) if transient else initial_retry
             previous = ([verified] if verified else []) + attempts[-1:]
             attempt_budget = _full_snapshot_attempt_budget(
@@ -309,7 +312,7 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
                 completed_seconds=state["completed_seconds"],
                 interrupted_budget=state.get("interrupted_budget_seconds", 0))
             if time.monotonic() >= deadline:
-                return {"status": "deferred", "reason": "snapshot scheduling budget exhausted", "removed": 0, "prunable_backlog": backlog}
+                return {**deferred, "reason": "snapshot scheduling budget exhausted"}
             state["attempts"] = [{"identity": identity, "outcome": "running", "started_at": time.time(),
                                   "budget_seconds": attempt_budget, "retry_seconds": retry_seconds}]
             _write_full_snapshot_verification(state_path, state)
@@ -323,8 +326,8 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
                 state["attempts"][-1]["finished_at"] = time.time()
                 _write_full_snapshot_verification(state_path, state)
                 reason = str(error) if isinstance(error, TimeoutError) else "verification start failed"
-                return {"status": "deferred", "reason": reason, "removed": 0, "prunable_backlog": backlog}
-            return {"status": "deferred", "reason": "verification scheduled", "removed": 0, "prunable_backlog": backlog}
+                return {**deferred, "reason": reason}
+            return {**deferred, "reason": "verification scheduled"}
         if time.monotonic() >= deadline:
             return {"status": "deferred", "reason": "snapshot identity budget exhausted", "removed": 0, "prunable_backlog": backlog}
         with _full_snapshot_writer_exclusion(newest) as snapshot_lock:
@@ -442,6 +445,9 @@ def publish_snapshot_maintenance_outcome(path, outcome):
     """Publish the last serialized snapshot outcome, with a diagnostic sequence."""
     path = Path(path)
     previous = read_snapshot_maintenance_status(path)["latest"].get("full_snapshot_retention") or {}
+    verification_error = (outcome.get("result") or {}).get("verification_error")
+    if verification_error and not outcome.get("error"):
+        outcome = dict(outcome, error={"class": "FullSnapshotVerificationError", "message": verification_error})
     if previous.get("error") and not outcome.get("error") and (outcome.get("result") or {}).get("status") == "deferred":
         return previous
     sequence = previous.get("sequence", 0)

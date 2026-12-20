@@ -19,6 +19,7 @@ BACKLOG_LIMIT = 4
 DEFERRAL_LIMIT = 3
 INITIAL_TIME = 1000.0
 SNAPSHOT_COUNT = 5
+VERIFIER_IO_ERROR = "snapshot verifier SQLite I/O failure"
 
 
 def _rereview_snapshot_files(directory, count, *, valid=True):
@@ -37,6 +38,38 @@ def _rereview_snapshot_settings(_section, key, default):
                 "full_snapshot_backlog_limit": BACKLOG_LIMIT,
                 "full_snapshot_deferral_count_limit": DEFERRAL_LIMIT}
     return settings.get(key, default)
+
+
+def test_snapshot_verifier_error_published_through_retry_and_recovery(first_observation_delay=0):
+    with tempfile.TemporaryDirectory() as temporary:
+        home = Path(temporary)
+        directory = home / "snapshots"
+        _rereview_snapshot_files(directory, 2)
+        clock = [INITIAL_TIME]
+        attempts = []
+        def finish(path, _lease):
+            attempts.append(clock[0])
+            def check(_snapshot, _deadline):
+                if len(attempts) == 1:
+                    raise sqlite3.OperationalError(VERIFIER_IO_ERROR)
+            retention._execute_full_snapshot_attempt(path, checker=check)
+        def tick():
+            result = retention.retain_verified_full_snapshots(directory, _start_verifier=finish)
+            lane_queue.record_background_maintenance_outcome("full_snapshot_retention", result, 0)
+            return retention.snapshot_retention_deferral_health(clock[0])
+        with patch("spendguard.store.configuration.home_dir", return_value=home), \
+                patch("spendguard.store.configuration.config_store._cfg_get", side_effect=_rereview_snapshot_settings), \
+                patch("time.time", side_effect=lambda: clock[0]):
+            assert tick()["status"] == "OBSERVED"
+            clock[0] += first_observation_delay
+            health = tick()
+            assert health["status"] == "RED" and VERIFIER_IO_ERROR in health["detail"]
+            if not first_observation_delay:
+                clock[0] = INITIAL_TIME + RETRY_INITIAL_SECONDS
+                health = tick()
+                assert health["status"] == "RED" and VERIFIER_IO_ERROR in health["detail"]
+            assert len(attempts) == 2
+            assert tick() is None
 
 
 def test_transient_snapshot_error_retries_after_backoff_and_recovers():
@@ -249,6 +282,8 @@ def test_snapshot_deferred_verification_reports_current_backlog():
 
 
 if __name__ == "__main__":
+    test_snapshot_verifier_error_published_through_retry_and_recovery()
+    test_snapshot_verifier_error_published_through_retry_and_recovery(RETRY_INITIAL_SECONDS)
     test_snapshot_deferred_verification_reports_current_backlog()
     test_snapshot_verifier_not_started_after_scheduling_deadline()
     test_snapshot_pruning_defers_when_identity_check_exhausts_deadline()
