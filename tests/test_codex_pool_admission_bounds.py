@@ -388,13 +388,21 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
         process = SimpleNamespace(stdin=pipe, pid=os.getpid())
         pool = codex_daemon._CodexDaemonPool(lambda: worker, size=ADMISSION_TEST_POOL_SIZE)
         write_waits = []
+        recovery_started = threading.Event()
+        starts = []
+
+        def start_full_pipe_worker():
+            starts.append(None)
+            if len(starts) > 1:
+                recovery_started.set()
+            return process
 
         def refuse_full_pipe(_read, _write, _error, timeout):
             write_waits.append(timeout)
             return [], [], []
 
         try:
-            with patch.object(worker, "ensure_running", return_value=process), \
+            with patch.object(worker, "ensure_running", side_effect=start_full_pipe_worker), \
                     patch.object(worker, "shutdown"), patch.object(worker, "running", return_value=True), \
                     patch.object(worker, "_schedule_idle_shutdown"), \
                     patch("spendguard.manage.token_operations.warm_stdio_daemon.select.select",
@@ -402,6 +410,7 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
                     patch("time.monotonic", return_value=ADMISSION_TEST_WAIT_S):
                 result = pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_READ_S,
                                        recycle_on_timeout=False)
+                self.assertTrue(recovery_started.wait(ADMISSION_TEST_WAIT_S))
             self.assertEqual(result.get("reason"), "dispatch_saturated")
             self.assertEqual(len(write_waits), 1)
             self.assertAlmostEqual(write_waits[0], ADMISSION_TEST_READ_S)
@@ -412,6 +421,50 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
             pool.shutdown()
             pipe.close()
             os.close(read_fd)
+
+    def test_pool_unavailable_recovery_refuses_within_admission_deadline(self):
+        recovery_started = threading.Event()
+        allow_recovery = threading.Event()
+        recovered = threading.Event()
+
+        def restart_unavailable_worker():
+            if allow_recovery.is_set():
+                recovered.set()
+                return object()
+            recovery_started.set()
+            raise RuntimeError("offline worker")
+
+        worker = SimpleNamespace(
+            run_warm=Mock(side_effect=[{"error": "write timed out", "_recycle_worker": True},
+                                      dict(ADMISSION_TEST_REPLY)]),
+            ensure_running=Mock(side_effect=restart_unavailable_worker),
+            shutdown=Mock(), running=Mock(return_value=True))
+        pool = codex_daemon._CodexDaemonPool(lambda: worker, size=ADMISSION_TEST_POOL_SIZE)
+        try:
+            pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_WAIT_S,
+                          recycle_on_timeout=False)
+            self.assertTrue(recovery_started.wait(ADMISSION_TEST_WAIT_S))
+            started = time.monotonic()
+            result = pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_BROKER_DEADLINE_S,
+                                   recycle_on_timeout=False)
+            self.assertEqual(result.get("reason"), "codex_pool_unavailable")
+            self.assertLess(time.monotonic() - started, ADMISSION_TEST_BROKER_DEADLINE_S)
+            worker.run_warm.assert_called_once()
+            allow_recovery.set()
+            self.assertTrue(recovered.wait(ADMISSION_TEST_WAIT_S))
+            self.assertEqual(pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_WAIT_S,
+                                           recycle_on_timeout=False), ADMISSION_TEST_REPLY)
+            pool._slots.acquire(ADMISSION_TEST_WAIT_S)
+            try:
+                with self.assertRaises(DispatchTimeout):
+                    pool._slots.acquire(ADMISSION_TEST_READ_S)
+            finally:
+                pool._slots.release()
+        finally:
+            pool.shutdown()
+            for recovery in tuple(pool._pool_recoveries):
+                recovery.join(ADMISSION_TEST_WAIT_S)
+                self.assertFalse(recovery.is_alive())
 
     def test_warm_full_pipe_expires_without_watchdog(self):
         read_fd, write_fd = os.pipe()
