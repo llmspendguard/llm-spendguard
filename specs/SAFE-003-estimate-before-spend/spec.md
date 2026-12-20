@@ -30,6 +30,8 @@ The advisor judge's shipped default is read from the model catalog for configura
 
 Default-judge catalog lookup is read-only on every request path. An interrupted transaction is reported for the background owner to recover; a request never performs recovery. Owner 2026-12-15 12:45, 13:02, and 15:06.
 
+An undated or malformed-timestamp failure from either the probe cache or health records takes precedence over a dated success from the other source; a health failure's recorded reason is retained. Probe records do not contain a failure reason. Owner 2026-12-15 12:45, 13:02, and 15:06.
+
 ## Acceptance Scenarios
 
 All scenarios are **UNPROVEN**. Fixture rates below are injected into the authoritative pricing source, not product prices; all estimate stages perform zero provider sends.

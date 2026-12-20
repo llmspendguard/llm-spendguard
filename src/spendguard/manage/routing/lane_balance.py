@@ -1942,9 +1942,10 @@ def recorded_lane_gate_judge_state(model, *, include_details=False):
         probe_time = observed_time(observed)
         event_time = observed_time(event.get("ts")) if event else None
         event_failure = event and event.get("reachable", 0) == 0
-        if event_failure and event_time is None:
-            ready, recorded_at = False, event.get("ts")
-            status, fresh, use_event = False, False, True
+        if (event_failure and event_time is None) or (ok is False and probe_time is None):
+            use_event = bool(event_failure and event_time is None)
+            ready, recorded_at = False, event.get("ts") if use_event else observed
+            status, fresh = False, False
         else:
             use_event = event_time is not None and (probe_time is None or event_time >= probe_time)
             recorded_at = event.get("ts") if use_event else observed
