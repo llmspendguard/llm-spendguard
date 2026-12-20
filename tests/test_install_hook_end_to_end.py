@@ -4,11 +4,13 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-install-hook-end-to-end-")
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from spendguard.platform.distribution import ignore_distribution_checkout_build_artifacts
 from spendguard.setup import (
     _NO_BUILD_ISOLATION_OPTION,
     _consumer_editable_install_command,
@@ -37,6 +39,8 @@ PIP_IMPORT_PROBE = "import pip"
 def run_install_hook_end_to_end_regression():
     with tempfile.TemporaryDirectory(prefix="spendguard-install-hook-e2e-") as scratch_directory:
         scratch_root = Path(scratch_directory)
+        checkout = scratch_root / "checkout"
+        shutil.copytree(PROJECT_ROOT, checkout, ignore=ignore_distribution_checkout_build_artifacts)
         consumer_venv = scratch_root / CONSUMER_VENV_DIRECTORY_NAME
         isolated_spendguard_home = scratch_root / ISOLATED_SPENDGUARD_DIRECTORY_NAME
         subprocess.run(
@@ -79,12 +83,12 @@ def run_install_hook_end_to_end_regression():
         assert distribution_packaging_evaluate("satisfies", [[declared_build_requirement, importable_backend_probe.stdout.strip()]])[0]
 
         isolated_build_reproduction = subprocess.run(
-            [os.fspath(consumer_python), "-m", "pip", "install", "-e", os.fspath(PROJECT_ROOT),
+            [os.fspath(consumer_python), "-m", "pip", "install", "-e", os.fspath(checkout),
              PEP517_EDITABLE_INSTALL_OPTION, "--no-cache-dir"],
             capture_output=True,
             text=True,
             env=isolated_environment,
-            cwd=PROJECT_ROOT,
+            cwd=checkout,
         )
         isolated_build_output = isolated_build_reproduction.stdout + isolated_build_reproduction.stderr
         assert isolated_build_reproduction.returncode != 0, isolated_build_output
