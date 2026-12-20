@@ -746,12 +746,13 @@ class _CodexDaemonPool:
                 if not transferred:
                     self._slots.release()
 
-    def _pool_checkin_worker(self, worker):
+    def _pool_checkin_worker(self, worker, release_slot=True):
         with self._pool_lock:
             self._pool_leases.pop(id(worker), None)
             self._idle_workers.append(worker)
             self._pool_lock.notify_all()
-        self._slots.release()
+        if release_slot:
+            self._slots.release()
 
     def _pool_start_recovery(self, worker, retire=False):
         """Transfer exactly one existing lease to the existing asynchronous recovery path."""
@@ -768,6 +769,7 @@ class _CodexDaemonPool:
         backoff = settings["respawn_backoff_s"]
         ceiling = max(backoff, settings["resource_exhaustion_backoff_s"], settings["health_interval_s"])
         reaped = False
+        owns_slot = True
         try:
             while not self._pool_stopping.is_set():
                 try:
@@ -801,6 +803,10 @@ class _CodexDaemonPool:
                     resource_exhausted = isinstance(exc, OSError) and exc.errno == errno.EMFILE
                 with self._pool_lock:
                     self._pool_degraded[slot_index] = failure
+                    self._pool_lock.notify_all()
+                if owns_slot:
+                    self._slots.release()
+                    owns_slot = False
                 config.warn_once(f"[spendguard] DEGRADED codex pool slot {slot_index}: {failure}; retrying respawn")
                 if resource_exhausted:
                     backoff = max(backoff, settings["resource_exhaustion_backoff_s"])
@@ -811,7 +817,7 @@ class _CodexDaemonPool:
                 worker.shutdown()
                 self._remove_pool_worker_home(worker)
         finally:
-            self._pool_checkin_worker(worker)
+            self._pool_checkin_worker(worker, release_slot=owns_slot)
             with self._pool_lock:
                 self._pool_recoveries.discard(threading.current_thread())
 
@@ -867,7 +873,8 @@ class _CodexDaemonPool:
                 return failure
             with self._pool_lock:
                 available = self._pool_lock.wait_for(
-                    lambda: any(id(candidate) not in attempted_workers for candidate in self._idle_workers),
+                    lambda: (any(id(candidate) not in attempted_workers for candidate in self._idle_workers)
+                             or len(self._pool_degraded) == self._size),
                     timeout=max(0, pool_task_deadline() - time.monotonic()))
                 if not available or pool_task_deadline() - time.monotonic() <= 0:
                     self._slots.release()
@@ -876,6 +883,10 @@ class _CodexDaemonPool:
                         failure["reason"] = "dispatch_saturated"
                         failure["error"] = "codex admission deadline expired"
                     return failure
+                if not any(id(candidate) not in attempted_workers for candidate in self._idle_workers):
+                    self._slots.release()
+                    return {"text": None, "thread": kwargs.get("thread"), "reason": "codex_pool_unavailable",
+                            "error": "codex pool unavailable: all workers are recovering"}
                 worker = next(candidate for candidate in self._idle_workers
                               if id(candidate) not in attempted_workers)
                 self._idle_workers.remove(worker)
