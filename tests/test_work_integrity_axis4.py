@@ -51,11 +51,16 @@ STATE_WRITES_REVIEWED = {
     ("src/spendguard/manage/token_operations/lane_queue.py", "reauthorize_queue_intent"): 1,
     ("src/spendguard/generate/execution/batch_tracker.py", "_set_status"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "dedup_pending_against_done"): 1,
-    ("src/spendguard/manage/token_operations/lane_queue.py", "settle"): 2,
+    # Settlement and pending-fingerprint coalescing share the serialized transaction and state guards.
+    ("src/spendguard/manage/token_operations/lane_queue.py", "_settle_queue_once"): 2,
+    # Admission requires the current worker and unexpired lease; batch admission rolls back as a unit.
+    ("src/spendguard/manage/token_operations/lane_queue.py", "admit_queue_owned_row"): 1,
+    ("src/spendguard/manage/token_operations/lane_queue.py", "admit_queue_offload_rows"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "lease"): 2,
     # Reviewed: extends only a matching worker's current leased token; no state transition.
     ("src/spendguard/manage/token_operations/lane_queue.py", "renew_queue_claim_leases"): 1,
-    ("src/spendguard/manage/token_operations/lane_queue.py", "_reclaim_locked"): 2,
+    # Expired admitted rows are settled only while still admitted, under the queue writer.
+    ("src/spendguard/manage/token_operations/lane_queue.py", "_reclaim_locked"): 3,
     ("src/spendguard/manage/token_operations/lane_queue.py", "mark_batched"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "requeue_from_batch"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "_archive_then_retire_stale_queue_pass"): 1,
