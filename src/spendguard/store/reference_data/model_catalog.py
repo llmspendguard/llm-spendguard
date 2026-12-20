@@ -62,6 +62,19 @@ _CATALOG_LAYER_SEED = "seed"
 _CATALOG_LAYER_LOCAL = "local"
 _CATALOG_WORKSPACE = contextvars.ContextVar("catalog_authoring_workspace", default=None)
 _CATALOG_SOURCE_OVERRIDE = contextvars.ContextVar("catalog_source_override", default=None)
+def _catalog_doctor_launch():
+    """Recognize doctor before a startup hook imports the package."""
+    arguments = getattr(sys, "orig_argv", ())
+    for index, argument in enumerate(arguments):
+        if argument == "-m" and arguments[index + 1:index + 3] == ["spendguard", "doctor"]:
+            return True
+        if Path(argument).name == "spendguard" and arguments[index + 1:index + 2] == ["doctor"]:
+            return True
+    return False
+
+
+_CATALOG_INSPECTION_ONLY = contextvars.ContextVar("catalog_inspection_only", default=False)
+_CATALOG_INSPECTION_ONLY.set(_catalog_doctor_launch())
 
 MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "aliases": ("list", "required"),
@@ -1151,6 +1164,10 @@ def validate_catalog(models=None, allow_legacy_missing_as_of=True):
     return problems
 
 
+class CatalogRecoveryNeeded(ValueError):
+    """A read-only reader encountered a pending catalog transaction."""
+
+
 class CatalogLayerCorruptionError(ValueError):
     """A catalog layer cannot be trusted as complete JSON."""
 
@@ -1223,7 +1240,17 @@ def _recover_catalog_bundle(paths):
 
 
 @contextlib.contextmanager
-def _catalog_layer_lock(layer, *, authoring=False):
+def catalog_read_only_inspection():
+    """Prevent catalog recovery during a complete read-only inspection."""
+    token = _CATALOG_INSPECTION_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _CATALOG_INSPECTION_ONLY.reset(token)
+
+
+@contextlib.contextmanager
+def _catalog_layer_lock(layer, *, authoring=False, read_only=False):
     """Lock the stable directory inode, including the very first read/write.
 
     Directory locking needs no file creation on read-only package installs and
@@ -1237,6 +1264,8 @@ def _catalog_layer_lock(layer, *, authoring=False):
         fcntl.flock(directory_fd, fcntl.LOCK_EX if authoring else fcntl.LOCK_SH)
         journal = Path(str(paths[0]) + _CATALOG_TRANSACTION_SUFFIX)
         if journal.exists():
+            if read_only or _CATALOG_INSPECTION_ONLY.get():
+                raise CatalogRecoveryNeeded("catalog pending recovery")
             fcntl.flock(directory_fd, fcntl.LOCK_EX)
             _recover_catalog_bundle(paths)
         yield paths
@@ -1352,10 +1381,15 @@ def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL):
     return str(paths[0])
 
 
-def catalog_seed_document():
+def catalog_seed_document(*, read_only=False, allow_pending=False):
     """A detached snapshot of the complete reviewable authoring seed."""
-    with _catalog_layer_lock(_CATALOG_LAYER_SEED) as paths:
-        return catalog_document_from_bytes(paths[0].read_bytes(), paths[0])
+    try:
+        with _catalog_layer_lock(_CATALOG_LAYER_SEED, read_only=read_only) as paths:
+            return catalog_document_from_bytes(paths[0].read_bytes(), paths[0])
+    except CatalogRecoveryNeeded:
+        if allow_pending:
+            return None
+        raise
 
 
 def catalog_floor_document():

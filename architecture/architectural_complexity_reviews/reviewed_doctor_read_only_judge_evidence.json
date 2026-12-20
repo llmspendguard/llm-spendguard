@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve read-only doctor judge evidence",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/measurement/health_read_only.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 40.74254751177717
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 41.55329616214729
+      }
+    }
+  }
+}

@@ -101,11 +101,12 @@ def test_comprehend_gate_workflow_and_signature_binding(monkeypatch, tmp_path):
     assert refused.get("refused") and len(gate_calls) == call_count
     with pytest.raises(SystemExit):
         comprehend.cmd(["--items", str(item), "--intent", "fixture", "--estimate", "--run"])
-    comprehend.comprehend_corpus(**common, gate=True, run=True, quality_bar="accurate")
+    comprehend.comprehend_corpus(**common, gate=True, run=True, quality_bar="accurate", eval_model="fixture-judge")
     gate_options = observed[-1][1]
-    comprehend.comprehend_corpus(**common, run=True, gate_sig="fixture-signature")
+    comprehend.comprehend_corpus(**common, run=True, gate_sig="fixture-signature", eval_model="fixture-judge")
     fan_options = observed[-1][1]
     assert fan_options["gate_sig"] == "fixture-signature"
+    assert gate_options["eval_model"] == fan_options["eval_model"] == "fixture-judge"
     assert (gate_options["template_id"], gate_options["template_version"]) == (
         fan_options["template_id"], fan_options["template_version"])
     comprehend.comprehend_corpus(**{**common, "question": "Changed?"}, gate=True, quality_bar="accurate")
@@ -140,6 +141,7 @@ def test_comprehend_gate_rejects_changed_question(monkeypatch, tmp_path):
     monkeypatch.setattr(accessors, "resolve_preview_max", lambda: 25)
     monkeypatch.setattr(accessors, "resolve_gate_status", lambda signature: {"fresh": True})
     monkeypatch.setattr(accessors, "resolve__log_block", lambda *args: None)
+    monkeypatch.setattr(balance, "resolve_lane_gate_judge", lambda model=None: (model, "fixture"))
     template_id, version = comprehend._comprehend_template_identity("Question?")
     signature = balance.lane_bulk_work_signature("fixture", refuse_billed=True, template_id=template_id,
                                                  template_version=version)

@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bounded resource health lookup and evaluation judge propagation",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/measurement/health_read_only.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 41.86816212661251
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 40.74254751177717
+      }
+    },
+    "src/spendguard/manage/token_operations/comprehend.py": {
+      "old": {
+        "max_cc": 43,
+        "mi": 27.73396281439019
+      },
+      "new": {
+        "max_cc": 43,
+        "mi": 27.70924632552131
+      }
+    }
+  }
+}

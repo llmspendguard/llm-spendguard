@@ -81,8 +81,8 @@ for calibration_guard_ratio in (CALIBRATION_GUARD_FAST_RATIO, CALIBRATION_GUARD_
 
 def invoke_calibration_guard_child(probe_callable, elapsed_s):
     """Inject a completed child and wall time into the real assertion body."""
-    with patch.object(calibration_guard_runner.subprocess, "run",
-                      return_value=SimpleNamespace(returncode=0, stdout="", stderr="")), \
+    with patch.dict(probe_callable.__globals__, {"run_runner_subprocess": lambda *args: (
+            SimpleNamespace(returncode=0, stdout="", stderr=""), None)}), \
             patch.object(calibration_guard_runner.time, "monotonic",
                          side_effect=(CALIBRATION_GUARD_CLOCK_START_S, elapsed_s)), \
             patch.object(calibration_guard_runner.tempfile, "mkdtemp", return_value=os.environ["SPENDGUARD_HOME"]):
