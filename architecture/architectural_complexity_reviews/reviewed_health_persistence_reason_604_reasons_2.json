@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve ledger persistence exceptions for deadline responses",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_write_decorators.py": {
+      "old": {
+        "max_cc": 4,
+        "mi": 72.36071300150324
+      },
+      "new": {
+        "max_cc": 6,
+        "mi": 69.68908698667705
+      }
+    }
+  }
+}

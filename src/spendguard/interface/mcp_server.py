@@ -567,6 +567,7 @@ def capability_health_operation(args: dict):
 
     response_deadline = time.monotonic() + reliability.HEALTH_OVERALL_DEADLINE_S
     deadline = max(time.monotonic(), response_deadline - HEALTH_MCP_RESPONSE_RESERVE_S)
+    reasons = reliability.SweepReasonAccumulator()
     progress = {"lanes": {}, "metered": {}, "actions": [], "partial": True,
                 "warmup_s": None, "lane_scheduling": {}, "partial_reason": "health operation deadline exceeded",
                 "summary": {"lanes_up": 0, "lanes_total": 0, "metered_up": 0, "metered_total": 0, "down": []},
@@ -575,11 +576,13 @@ def capability_health_operation(args: dict):
 
     def run_health_operation():
         try:
-            progress.update(_health_operation_until_deadline(args, deadline, progress))
+            progress.update(_health_operation_until_deadline(args, deadline, progress, reasons))
         except Exception as exc:
+            reasons.record_sweep_reason(f"health operation failed: {exc!r}")
             logging.getLogger(__name__).exception("Health MCP operation failed")
             progress.update({"partial": True, "error": repr(exc),
                              "partial_reason": f"health operation failed: {exc!r}"})
+            progress["outcome_reasons"] = reasons.snapshot_sweep_reasons()
             progress["outcome"] = reliability.sweep_outcome(progress)
         finally:
             completed.set()
@@ -589,14 +592,15 @@ def capability_health_operation(args: dict):
     completed.wait(max(0.0, response_deadline - time.monotonic()))
     if not completed.is_set():
         result = {**progress, "partial": True}
-        result["outcome_reasons"] = [*(progress.get("outcome_reasons") or []), "health operation deadline exceeded"]
+        reasons.record_sweep_reason("health operation deadline exceeded")
+        result["outcome_reasons"] = reasons.snapshot_sweep_reasons()
         result["outcome"] = reliability.sweep_outcome(result)
         result["note"] = "Health operation exceeded its overall deadline; results are partial."
         return result
     return dict(progress)
 
 
-def _cached_health_reconciliation_lines():
+def _cached_health_reconciliation_lines(reasons=None):
     # Same read-only cached ledger verdict as doctor: never turn health into a live billing pull.
     try:
         from .. import ledger_sync
@@ -615,14 +619,18 @@ def _cached_health_reconciliation_lines():
                           "line": ("STALE — " if cached_ledger_health[1] > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else "") + (cached_ledger_health[0] or "nothing to compare"),
                           "age_s": cached_ledger_health[1]})
     except Exception as exc:
+        if reasons is not None:
+            reasons.record_sweep_reason(f"health reconciliation failed: {exc!r}")
         batch_health = {"line": f"batch completeness: not evaluated — check failed ({exc})", "verdict": None}
         ledger_health = {"status": "unknown", "line": "leak status UNKNOWN — check could not run",
                          "age_s": None, "error": repr(exc)}
     return ledger_health, batch_health
 
 
-def _health_operation_until_deadline(args, deadline, progress):
+def _health_operation_until_deadline(args, deadline, progress, reasons=None):
     from .. import reliability
+    if reasons is None:
+        reasons = reliability.SweepReasonAccumulator()
     run = args.get("run", HEALTH_DEFAULT_RUN)
     timeout_s = int(args.get("timeout_s") or HEALTH_DEFAULT_TIMEOUT_S)
     # DEGRADE, NEVER CRASH. The reachability surface is the thing you CALL to learn what is healthy, so it must not be
@@ -630,8 +638,9 @@ def _health_operation_until_deadline(args, deadline, progress):
     # a LABELLED internal-error result, not a raw exception that blanks the whole tool. sweep() is isolated below; the
     # remediate/persist steps are best-effort and never take down a sweep that already succeeded.
     try:
-        res = reliability.sweep(run=run, timeout_s=timeout_s, deadline=deadline)
+        res = reliability.sweep(run=run, timeout_s=timeout_s, deadline=deadline, reasons=reasons)
     except Exception as e:
+        reasons.record_sweep_reason(f"health sweep internal error: {e!r}")
         logging.getLogger(__name__).exception("Health-check sweep failed")
         failed = {"warmup_s": None, "lane_scheduling": {}, "partial": True,
                 "partial_reason": f"health sweep internal error: {e!r}", "error": f"health-check internal error: {e!r}",
@@ -640,8 +649,11 @@ def _health_operation_until_deadline(args, deadline, progress):
                         "or update a skewed install, then re-run.",
                 "lanes": {}, "metered": {}, "actions": [],
                 "summary": {"lanes_up": 0, "lanes_total": 0, "metered_up": 0, "metered_total": 0, "down": []}}
-        failed["outcome"] = reliability.sweep_outcome(failed)
+        failed["outcome"] = reliability.sweep_outcome(failed, reasons=reasons)
         return failed
+    reliability.sweep_outcome(res)
+    for reason in res.get("outcome_reasons", []):
+        reasons.record_sweep_reason(reason)
     progress.update({"lanes": res["lanes"], "metered": res["metered"], "partial": True,
                      "warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
                      "partial_reason": res.get("partial_reason"), "outcome_reasons": res.get("outcome_reasons", []),
@@ -656,24 +668,40 @@ def _health_operation_until_deadline(args, deadline, progress):
     health_read_error = None
     try:
         if run and down and args.get("remediate", True):
-            actions = reliability.remediate(res, deadline=deadline)  # cached agentic fixes share the sweep deadline
+            actions = reliability.remediate(res, deadline=deadline, reasons=reasons)  # cached agentic fixes share the sweep deadline
         progress.update({"actions": actions or [], "summary": {"lanes_up": lanes_up,
                          "lanes_total": len(res["lanes"]), "metered_up": met_up,
                          "metered_total": len(res["metered"]), "down": down}})
         if run and not res.get("setup_error"):
             stale_hours = reliability.config._cfg_get(
                 "reliability", "health_stale_hours", reliability.HEALTH_STALE_DEFAULT_HOURS)
-            health_read_error = reliability._read_health_alert_snapshot(stale_hours)[2]
+            health_read_error = reliability._read_health_alert_snapshot(stale_hours, reasons=reasons)[2]
             if not health_read_error:
-                health_read_error = reliability._attach_deadline_prior_results(res)
-            if reliability._persist_health(res, actions) is False:
+                health_read_error = reliability._attach_deadline_prior_results(res, reasons=reasons)
+            if health_read_error:
+                reasons.record_sweep_reason(f"health read failed: {health_read_error}")
+                progress["health_read_error"] = health_read_error
+                reliability.sweep_outcome(progress, read_error=health_read_error)
+            if reliability._persist_health_with_reasons(res, actions, reasons) is False:
                 health_write_error = "health write failed; results were not persisted"
+                reasons.record_sweep_reason(health_write_error)
     except Exception as e:
-        logging.getLogger(__name__).exception("Health-check remediation or persistence failed")
-        health_diagnostic = {"exception": repr(e), "traceback": traceback.format_exc()}
         health_write_error = f"health remediation or write failed: {e!r}"
+        reasons.record_sweep_reason(health_write_error)
+        health_diagnostic = {"exception": repr(e), "traceback": traceback.format_exc()}
+        logging.getLogger(__name__).exception("Health-check remediation or persistence failed")
         actions = actions or None                         # best-effort: a remediate/persist hiccup never blanks a good sweep
-    ledger_health, batch_health = _cached_health_reconciliation_lines()
+    res["outcome_reasons"] = reasons.snapshot_sweep_reasons()
+    reliability.sweep_outcome(res, read_error=health_read_error, write_failed=health_write_error)
+    progress["outcome_reasons"] = res["outcome_reasons"]
+    if health_read_error:
+        progress["health_read_error"] = health_read_error
+    if health_write_error:
+        progress["health_write_error"] = health_write_error
+    ledger_health, batch_health = _cached_health_reconciliation_lines(reasons=reasons)
+    if ledger_health and ledger_health.get("error"):
+        reasons.record_sweep_reason(f"health reconciliation failed: {ledger_health['error']}")
+    res["outcome_reasons"] = reasons.snapshot_sweep_reasons()
     outcome_input = {**res, "partial": bool(res.get("partial") or any(a.get("timed_out") for a in (actions or [])))}
     outcome = reliability.sweep_outcome(outcome_input, read_error=health_read_error, write_failed=health_write_error)
     return {"warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
@@ -692,7 +720,7 @@ def _health_operation_until_deadline(args, deadline, progress):
                      else "estimate only (run=false) — $0, no probe"),
             "lanes": res["lanes"], "metered": res["metered"], "ledger": ledger_health,
             "batch_completeness": batch_health,
-            "actions": [{"resource": a["resource"], "kind": a["kind"], "issue": a.get("issue"),
+            "actions": [{"resource": a["resource"], "kind": a["kind"], "reason": a.get("reason"), "issue": a.get("issue"),
                          "fix": a.get("fix"), "command": a.get("command"),
                          **({"timed_out": a["timed_out"]} if "timed_out" in a else {}),
                          **({"diagnostic": a["diagnostic"]} if "diagnostic" in a else {})} for a in (actions or [])],

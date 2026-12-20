@@ -13,6 +13,7 @@ item can belong to the DESKTOP app while the CLI is logged out, so keychain-only
 from ..capability_cli_parsing import registered_cli_option_token
 from ..manage.admission import admission_accessors as _lane_refusal_accessors
 import math
+import contextvars
 import os
 import subprocess
 import sys
@@ -258,7 +259,10 @@ def _lane_probe_scheduling_facts():
             "cpu_count": cpu_count, "load_average": load_average, "minimum_workers": _LANE_MIN_WORKERS}
 
 
-def _scheduled_lane_probe(name, mod, timeout_s, deadline):
+_LANE_PROBE_REASON_SINK = contextvars.ContextVar("lane_probe_reason_sink", default=None)
+
+
+def _scheduled_lane_probe(name, mod, timeout_s, deadline, record_reason=None):
     configured = config._cfg_get("reliability", "lane_timeouts_s", {})
     budget = _LANE_COLD_TIMEOUTS_S.get(name, timeout_s or _LANE_DEFAULT_TIMEOUT_S)
     warning = None
@@ -270,15 +274,35 @@ def _scheduled_lane_probe(name, mod, timeout_s, deadline):
             warning = f"configured timeout ignored: {reason}"
         else:
             budget = float(configured[name])
+    if warning and record_reason:
+        record_reason(warning)
     remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
     clipped = remaining is not None and remaining < budget
     if remaining is not None and remaining <= 0:
+        if record_reason:
+            record_reason("overall deadline exceeded")
         return dict(lane=name, ok=False, error="overall deadline exceeded", latency_s=0.0,
                     timed_out=True, timeout_clipped=True, configuration_warning=warning)
-    row = _run_lane_probe(name, mod, min(budget, remaining) if clipped else budget)
+    observed = []
+
+    def record_observed_lane_reason(reason):
+        if reason not in observed:
+            observed.append(reason)
+            if record_reason:
+                record_reason(reason)
+
+    token = _LANE_PROBE_REASON_SINK.set(record_observed_lane_reason)
+    try:
+        row = _run_lane_probe(name, mod, min(budget, remaining) if clipped else budget)
+    finally:
+        _LANE_PROBE_REASON_SINK.reset(token)
+    if record_reason and row.get("error") and row["error"] not in observed:
+        record_reason(row["error"])
     row["timeout_clipped"] = clipped
     if row.get("timed_out") and clipped and time.monotonic() >= deadline:
         row["error"] = "overall deadline exceeded"
+        if record_reason:
+            record_reason(row["error"])
     if warning:
         row["configuration_warning"] = warning
     return row
@@ -295,24 +319,34 @@ def _run_lane_probe(ln, mod, timeout_s):
     except _gate.resolve_deliberate_stop_types():
         raise
     except Exception as e:
-        r = {"error": f"{type(e).__name__}: {e}",
+        error = f"{type(e).__name__}: {e}"
+        observer = _LANE_PROBE_REASON_SINK.get()
+        if observer:
+            observer(error)
+        r = {"error": error,
              "timed_out": isinstance(e, (TimeoutError, subprocess.TimeoutExpired))}
-    elapsed = time.monotonic() - started
     error = r.get("error")
+    observer = _LANE_PROBE_REASON_SINK.get()
+    if observer and error:
+        observer(error)
+    elapsed = time.monotonic() - started
     if not error and not r.get("timed_out") and not (r.get("text") or "").strip():
         error = "empty probe response"
+        if observer:
+            observer(error)
     ok = not error and not r.get("timed_out")
     return dict(lane=ln, ok=ok, error=error, text=(r.get("text") or "")[:40],
                 latency=round(elapsed, 2), latency_s=elapsed, timed_out=bool(r.get("timed_out")),
                 status_code=r.get("status_code"), exit_status=r.get("exit_status"))
 
 
-def probe(timeout_s=None, deadline=None, scheduling=None, include_disabled=False):
+def probe(timeout_s=None, deadline=None, scheduling=None, include_disabled=False, record_reason=None):
     """Probe enabled lanes, or all registered lanes when requested, concurrently."""
-    return _probe_lane_set(timeout_s, deadline, scheduling, include_disabled=include_disabled)
+    return _probe_lane_set(timeout_s, deadline, scheduling, include_disabled=include_disabled,
+                           record_reason=record_reason)
 
 
-def _probe_lane_set(timeout_s, deadline, scheduling, include_disabled):
+def _probe_lane_set(timeout_s, deadline, scheduling, include_disabled, record_reason=None):
     """Probe enabled lanes concurrently, returning explicit timeout rows at the deadline."""
     from concurrent.futures import ThreadPoolExecutor, wait
     import contextvars
@@ -330,9 +364,12 @@ def _probe_lane_set(timeout_s, deadline, scheduling, include_disabled):
                 rows.append(dict(lane=name, skipped="not enabled by advisor.executor", latency_s=0.0, timed_out=False))
             elif name not in mods:
                 rows.append(dict(lane=name, ok=False, error="no probe runner for this lane", latency_s=0.0, timed_out=False))
+                if record_reason:
+                    record_reason(rows[-1]["error"])
             else:
                 started = time.monotonic()
-                pending[pool.submit(contextvars.copy_context().run, _scheduled_lane_probe, name, mods[name], timeout_s, deadline)] = (name, started)
+                options = {"record_reason": record_reason} if record_reason else {}
+                pending[pool.submit(contextvars.copy_context().run, _scheduled_lane_probe, name, mods[name], timeout_s, deadline, **options)] = (name, started)
         remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
         done, unfinished = wait(pending, timeout=remaining)
         for future in done:
@@ -345,6 +382,8 @@ def _probe_lane_set(timeout_s, deadline, scheduling, include_disabled):
             elapsed = time.monotonic() - started
             rows.append(dict(lane=name, ok=False, error="overall deadline exceeded", latency=elapsed,
                              latency_s=elapsed, timed_out=True, timeout_clipped=True))
+            if record_reason:
+                record_reason(rows[-1]["error"])
             future.cancel()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)

@@ -233,6 +233,36 @@ if __name__ == "__main__":
     test_completed_probe_timeouts_are_failed_in_both_cli_modes()
 
 
+def test_clipped_metered_timeout_preserves_probe_cause():
+    import concurrent.futures
+    import time
+    from unittest.mock import patch
+
+    provider = "clipped-evidence-provider"
+    deadline = time.monotonic() + TEST_CLIPPED_EVIDENCE_DEADLINE_S
+    real_wait = concurrent.futures.wait
+
+    def timed_out_probe(prov, mid, timeout_s):
+        time.sleep(max(0, deadline - time.monotonic()) + TEST_CLIPPED_EVIDENCE_MARGIN_S)
+        return prov, {"model": mid, "reachable": False, "timed_out": True, "reason": "distinct timeout evidence"}
+
+    with patch.object(reliability, "plan", return_value={"lanes": [], "metered": [(provider, "fixture")]}), \
+         patch.object(reliability, "sweep_estimate", return_value={}), \
+         patch.object(reliability, "_probe_metered_one", side_effect=timed_out_probe), \
+         patch("spendguard.platform.platform_accessors.resolve_register_consumer"), \
+         patch("concurrent.futures.wait", side_effect=lambda futures, timeout: real_wait(futures)):
+        result = reliability.sweep(run=True, timeout_s=CLIPPED_PROBE_TIMEOUT_S, deadline=deadline)
+    assert result["outcome_reasons"] == ["distinct timeout evidence", "overall deadline exceeded"]
+
+
+TEST_CLIPPED_EVIDENCE_DEADLINE_S = 1
+TEST_CLIPPED_EVIDENCE_MARGIN_S = 0.05
+
+
+if __name__ == "__main__":
+    test_clipped_metered_timeout_preserves_probe_cause()
+
+
 def test_changed_failure_discards_prior_remedy():
     lane = "remedy-current-reason-fixture"
     auth = {"lanes": {lane: {"reachable": False, "reason": "authentication failed"}}, "metered": {}}

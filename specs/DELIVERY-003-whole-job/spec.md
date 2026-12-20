@@ -104,6 +104,8 @@ None recorded.
 
 ## Other Context
 
+Owner 2026-12-15 13:02 (ship working behaviour, simplify iteratively) and 15:06 (complete time and space efficiencies within time bounds): lane health sweeps and remediation preserve observed failure causes in observation order, without duplicates, across CLI, Python and MCP responses. A deadline adds its cause to failures already observed, including during reconciliation; it must not erase a clipped probe failure.
+
 Owner 2026-12-15 13:02 (ship working behaviour, simplify iteratively) and 15:06 (complete the time and space efficiencies within time bounds): comprehension must route an unpinned request through each eligible lane's declared model, surface every refusal with an example, and persist failed as well as successful task results. An explicitly blank question is invalid and the CLI identifies the question used. Item deadlines must account for input size and lane throughput within a declared configuration bound; timeout is a reported gap, not a silent success.
 
 The architecture claim at line 38 conflicts with `src/spendguard/manage/token_operations/lane_queue.py:234` and `tests/test_lane_queue_result_durability.py:35`, which store and retrieve full payloads; deployed behavior remains unverified.

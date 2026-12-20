@@ -65,7 +65,8 @@ class HealthExceptionDiagnosticGuard(unittest.TestCase):
                 self.assertEqual(baseline.pop("outcome"), "failed")
                 self.assertIn(HEALTH_EXCEPTION_DETAIL, result.pop("health_write_error"))
                 self.assertIn(HEALTH_EXCEPTION_DETAIL, result["partial_reason"])
-                self.assertTrue(any(HEALTH_EXCEPTION_DETAIL in reason for reason in result["outcome_reasons"]))
+                self.assertEqual(result["outcome_reasons"][0], HEALTH_RESOURCE_REASON)
+                self.assertIn(HEALTH_EXCEPTION_DETAIL, result["outcome_reasons"][1])
                 self.assertIn("could not be cached", result["note"])
                 result.update(partial=baseline["partial"], partial_reason=baseline["partial_reason"],
                               outcome_reasons=baseline["outcome_reasons"], note=baseline["note"])
@@ -127,7 +128,8 @@ class HealthExceptionDiagnosticGuard(unittest.TestCase):
                 result = mcp_server._tool_health({})
         action = result["actions"][0]
         self.assert_health_exception_evidence(action.pop("diagnostic"), captured)
-        self.assertEqual(action, {**HEALTH_TEST_ACTION, "fix": "inspect the lane's auth/quota/model config"})
+        self.assertEqual(action, {**HEALTH_TEST_ACTION, "reason": HEALTH_RESOURCE_REASON,
+                                  "fix": "inspect the lane's auth/quota/model config"})
 
 
 if __name__ == "__main__":

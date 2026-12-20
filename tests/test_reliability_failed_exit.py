@@ -162,6 +162,8 @@ def test_probe_and_health_read_failures_are_reported_in_order():
     estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
     probe_error = "probe resolution evidence"
     read_error = "health read evidence"
+    expected = [f"lane probe failed: RuntimeError: {probe_error}", f"health read failed: {read_error}"]
+    write_reason = "health write failed; results were not persisted"
     with patch.object(reliability, "plan", return_value=plan), \
          patch.object(reliability, "sweep_estimate", return_value=estimate), \
          patch.object(platform_accessors, "resolve_probe", side_effect=RuntimeError(probe_error)), \
@@ -177,15 +179,16 @@ def test_probe_and_health_read_failures_are_reported_in_order():
             assert rendered.index(probe_error) < rendered.index(read_error)
             if json_mode:
                 causes = json.loads(rendered)["outcome_reasons"]
-                assert probe_error in causes[0] and read_error in causes[1]
+                assert causes == expected
+            else:
+                assert all(rendered.count(reason) == 1 for reason in expected)
         result = reliability.sweep(run=True)
         assert reliability.sweep_outcome(result, read_error=read_error) == "UNREVIEWED"
         api_causes = result["outcome_reasons"]
-        assert probe_error in api_causes[0] and read_error in api_causes[1]
+        assert api_causes == expected
         response = mcp_server.capability_health_operation({"run": True, "remediate": False})
         assert response["outcome"] == "UNREVIEWED"
-        assert probe_error in response["outcome_reasons"][0]
-        assert read_error in response["outcome_reasons"][1]
+        assert response["outcome_reasons"] == expected
         with patch.object(reliability, "_persist_health", return_value=False):
             for json_mode in (False, True):
                 output = io.StringIO()
@@ -195,10 +198,11 @@ def test_probe_and_health_read_failures_are_reported_in_order():
                 assert rendered.index(probe_error) < rendered.index(read_error) < rendered.index("health write failed")
                 if json_mode:
                     causes = json.loads(rendered)["outcome_reasons"]
-                    assert len(causes) == 3 and "health write failed" in causes[2]
+                    assert causes == expected + [write_reason]
+                else:
+                    assert all(rendered.count(reason) == 1 for reason in expected + [write_reason])
             response = mcp_server.capability_health_operation({"run": True, "remediate": False})
-            assert len(response["outcome_reasons"]) == 3
-            assert "health write failed" in response["outcome_reasons"][2]
+            assert response["outcome_reasons"] == expected + [write_reason]
 
 
 if __name__ == "__main__":
@@ -244,7 +248,7 @@ def test_mcp_deadline_preserves_probe_exception():
     plan = {"lanes": [("fixture", None)], "metered": []}
     estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
 
-    def blocked_read(*_args):
+    def blocked_read(*_args, **_kwargs):
         try:
             release.wait()
             return [], [], None
@@ -283,7 +287,7 @@ def test_pairwise_outcome_sources_are_preserved_on_every_surface():
     estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
     for pair in itertools.combinations(sources, 2):
         result = {"lanes": {"fixture": {"reachable": True}}, "metered": {}, "partial": True,
-                  "outcome_reasons": [reason for reason in (sources[0], sources[4]) if reason in pair]}
+                  "outcome_reasons": [reason for reason in (sources[0], sources[4], sources[0], sources[4]) if reason in pair]}
         if sources[1] in pair:
             result["metered"]["provider"] = {"reachable": False, "model": None, "reason": sources[1]}
         if sources[2] in pair:
@@ -303,9 +307,13 @@ def test_pairwise_outcome_sources_are_preserved_on_every_surface():
                     assert reliability.main(["--run"] + (["--json"] if json_mode else [])) == 1
                 surfaces.append(json.loads(output.getvalue())["outcome_reasons"] if json_mode else output.getvalue())
             surfaces.append(mcp_server.capability_health_operation({"run": True, "remediate": False})["outcome_reasons"])
+            expected = [reason for reason in (sources[0], sources[4], sources[1], sources[2]) if reason in pair]
+            if read_error:
+                expected.append(f"health read failed: {read_error}")
             for rendered in surfaces:
-                for reason in pair:
-                    assert any(reason in item for item in rendered) if isinstance(rendered, list) else reason in rendered
+                if isinstance(rendered, str):
+                    rendered = rendered.split("UNREVIEWED — ", 1)[1].splitlines()[0].removesuffix(".").split("; ")
+                assert rendered == expected
 
 
 if __name__ == "__main__":
@@ -338,3 +346,55 @@ def test_mcp_sweep_abort_has_outcome_reason():
 
 if __name__ == "__main__":
     test_mcp_sweep_abort_has_outcome_reason()
+
+
+def test_mcp_deadline_preserves_health_failures_before_reconciliation():
+    import threading
+    from spendguard.interface import mcp_server
+
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    result = {"lanes": {"fixture": {"reachable": True}}, "metered": {}, "partial": False}
+
+    def blocked_reconciliation(reasons=None):
+        entered.set()
+        try:
+            release.wait()
+            return None, None
+        finally:
+            finished.set()
+
+    try:
+        with patch.object(reliability, "HEALTH_OVERALL_DEADLINE_S", TEST_MCP_SHORT_DEADLINE_S), \
+             patch.object(mcp_server, "HEALTH_MCP_RESPONSE_RESERVE_S", 0), \
+             patch.object(reliability, "sweep", return_value=result), \
+             patch.object(reliability, "_read_health_alert_snapshot", return_value=([], [], "read evidence")), \
+             patch.object(reliability, "_persist_health", return_value=False), \
+             patch.object(mcp_server, "_cached_health_reconciliation_lines", side_effect=blocked_reconciliation):
+            response = mcp_server.capability_health_operation({"run": True, "remediate": False})
+            assert entered.is_set()
+            assert response["outcome_reasons"] == ["health read failed: read evidence",
+                "health write failed; results were not persisted", "health operation deadline exceeded"]
+    finally:
+        release.set()
+        assert finished.wait(TEST_HEALTH_WORKER_JOIN_TIMEOUT_S)
+
+
+if __name__ == "__main__":
+    test_mcp_deadline_preserves_health_failures_before_reconciliation()
+
+
+def test_mcp_sweep_abort_retains_previously_observed_failure():
+    from spendguard.interface import mcp_server
+
+    def abort_after_failure(**kwargs):
+        if kwargs.get("reasons") is not None:
+            kwargs["reasons"].record_sweep_reason("earlier probe evidence")
+        raise RuntimeError("abort evidence")
+
+    with patch.object(reliability, "sweep", side_effect=abort_after_failure):
+        response = mcp_server.capability_health_operation({"run": True, "remediate": False})
+    assert response["outcome_reasons"] == ["earlier probe evidence", "health sweep internal error: RuntimeError('abort evidence')"]
+
+
+if __name__ == "__main__":
+    test_mcp_sweep_abort_retains_previously_observed_failure()

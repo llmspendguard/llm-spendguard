@@ -78,7 +78,8 @@ def exercise_mcp_health_cached_ledger():
     with patch.object(reliability, "sweep", return_value=health_sweep_fixture) as offline_health_sweep:
         with patch.object(ledger_sync, "cached_leak_line", return_value=(ledger_fixture["line"], ledger_fixture["age_s"])):
             assert mcp_server._tool_health({"run": False})["ledger"] == ledger_fixture
-        offline_health_sweep.assert_called_once_with(run=False, timeout_s=mcp_server.HEALTH_DEFAULT_TIMEOUT_S, deadline=ANY)
+        offline_health_sweep.assert_called_once_with(run=False, timeout_s=mcp_server.HEALTH_DEFAULT_TIMEOUT_S, deadline=ANY,
+                                                     reasons=ANY)
         with patch.object(ledger_sync, "cached_leak_line", return_value=None):
             missing_ledger_health = mcp_server._tool_health({"run": False})["ledger"]
         assert missing_ledger_health["status"] == "unknown"
