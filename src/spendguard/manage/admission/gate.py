@@ -2800,15 +2800,28 @@ def _report_doctor_pending_user_site_restores():
 
 
 def _report_doctor_eval_judge_policy():
-    """Report whether the required lane eval has an admissible judge."""
+    """Report the required eval judge using recorded lane state only."""
+    from datetime import datetime, timezone
     from . import bulkgate
     if not bulkgate.require_eval():
         return
     from spendguard import lane_balance
     try:
-        lane_balance.resolve_lane_gate_judge()
-    except bulkgate.SpendGateRefused as exc:
-        print(f"  🔴 require_eval on, no admissible eval judge: {exc}")
+        judge, basis = lane_balance.resolve_lane_gate_judge()
+        lane, state, timestamp, candidates = lane_balance.recorded_lane_gate_judge_state(judge)
+        age = "age unavailable"
+        if timestamp:
+            observed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            age = f"{max(0, int((datetime.now(timezone.utc) - observed).total_seconds()))}s ago"
+        label = "READY" if state is True else ("NOT READY" if state is False else "not checked: no recorded state")
+        marker = "🟢" if state is True else "🔴"
+        detail = f"  {marker} eval judge {judge} ({basis}), lane {lane or 'none'}: {label} ({age})"
+        if state is not True:
+            detail += (f"; recorded READY candidates: {lane_balance.format_recorded_judge_candidates(candidates)}; "
+                       "pin with --eval-model or gate.eval_model")
+        print(detail)
+    except Exception as exc:
+        print(f"  🔴 require_eval on, recorded eval judge state unavailable: {exc}")
 
 
 def _doctor_leak_refresh_hint(stale_label, refresh_missing):

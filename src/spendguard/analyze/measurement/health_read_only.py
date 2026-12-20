@@ -35,7 +35,7 @@ def _route_health_reds_impl(reliability, platform_accessors, since_hours=48, *, 
                 superseded[bucket].append(resource)
             else:
                 out.append({"resource": resource, "kind": kind, "reason": reason, "fix": fix,
-                            "command": command, "failure_kind": failure_kind})
+                            "command": command, "failure_kind": failure_kind, "ts": row_ts})
         if not read_only:
             reliability._prune_superseded_lane_health(superseded["recovered"], superseded["stale"],
                                                        superseded["stale_lanes"])

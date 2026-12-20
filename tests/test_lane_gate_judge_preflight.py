@@ -99,3 +99,14 @@ with (patch.object(configuration, "reclaim_config_value", return_value="config-j
     with patch.object(configuration, "reclaim_config_value", return_value=None):
         assert bulkgate.gate_eval_model() == "default-judge"
 print("[OK] judge precedence: option > environment > config > default")
+
+with (patch.object(adapters, "_lane_for", return_value=None),
+      patch.object(adapters, "provider_for", return_value="fixture-provider"),
+      patch.object(lane_balance, "recorded_lane_gate_judge_state",
+                   return_value=(None, None, "", [("fixture-ready-lane", ["fixture-ready-model"])]), create=True)):
+    try:
+        lane_balance._preflight_lane_gate_judge(judge)
+    except Exception as error:
+        assert "fixture-ready-lane" in str(error) and "fixture-ready-model" in str(error)
+    else:
+        raise AssertionError("judge without a lane must be refused")

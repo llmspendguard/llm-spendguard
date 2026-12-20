@@ -1904,30 +1904,45 @@ def _lane_gate_effective_pool(lanes):
 
 
 def resolve_lane_gate_judge(eval_model=None):
-    """Resolve an explicitly pinned judge; refuse when judge-quality evidence is unavailable."""
-    import os
-    from spendguard.store.configuration import reclaim_config_value
-    from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal
+    """Resolve the pinned or catalog-default eval judge."""
+    from spendguard.manage.admission import gate_eval_model
+    model = gate_eval_model(eval_model)
+    return model, "effective"
 
-    configured = os.getenv("SPENDGUARD_EVAL_MODEL")
-    if configured is None:
-        configured = reclaim_config_value("gate", "eval_model", None)
-    pinned = eval_model or configured
-    if pinned:
-        return pinned, "pinned"
+
+def recorded_lane_gate_judge_state(model):
+    """Read recorded lane observations and candidate models without probing."""
+    from spendguard.analyze.measurement import health_reds
+    from spendguard.platform import platform_accessors
+
+    reds = health_reds(read_only=True)
+    try:
+        provider = _execution_accessors.resolve_provider_for(model)
+    except ValueError:
+        provider = None
+    judge_lane = None
     candidates = []
+    state, timestamp = None, ""
     for lane in _reference_data_accessors.resolve_lanes():
-        model = _reference_data_accessors.resolve_configured_base(lane)
-        candidates.append(f"{lane}: {model or 'no configured model'}, readiness and judge quality unknown "
-                          "(evidence unavailable)")
-    details = "; ".join(candidates) if candidates else "no configured subscription lanes"
-    refusal = LaneUnavailableRefusal(
-        "No admissible eval judge: " + details + ". Choose --eval-model or gate.eval_model; "
-        "gate.eval_judge_quality_bar enables automatic choice only when verified judge-quality evidence is available.")
-    refusal.blocked_party = "eval_judge"
-    refusal.remedy_config_key = "gate.eval_model"
-    refusal.remedy_cli_option = "--eval-model"
-    raise refusal
+        ok, observed = platform_accessors.resolve__last_probe_ok(lane, strict=True)
+        lane_provider = _reference_data_accessors.resolve_lane_provider(lane)
+        red = next((row for row in reds if (row.get("kind"), row.get("resource")) == ("lane", lane)), None)
+        ready = False if red else (ok if observed else None)
+        recorded_at = red.get("ts", "") if red else observed
+        if lane_provider == provider:
+            judge_lane, state, timestamp = lane, ready, recorded_at
+        if ready:
+            models = set(_reference_data_accessors.resolve_lane_model_ids(lane) or [])
+            base = _reference_data_accessors.resolve_configured_base(lane)
+            if base:
+                models.add(base)
+            candidates.append((lane, sorted(models)))
+    return judge_lane, state, timestamp, candidates
+
+
+def format_recorded_judge_candidates(candidates):
+    """Format recorded-ready lanes and the models they serve."""
+    return "; ".join(f"{lane}: {', '.join(models) or 'no recorded models'}" for lane, models in candidates) or "none"
 
 
 def lane_bulk_work_signature(intent, system=None, lanes=None, tier=None, refuse_billed=False, schema=None,
@@ -2025,8 +2040,12 @@ def _preflight_lane_gate_judge(model):
                 lane[0], projected, token_costs={lane[0]: costs[lane[0]]})
     except (SpendGateRefused, ValueError) as error:
         refusal_type = type(error) if isinstance(error, SpendGateRefused) else LaneUnavailableRefusal
+        try:
+            candidates = format_recorded_judge_candidates(recorded_lane_gate_judge_state(model)[3])
+        except Exception as evidence_error:
+            candidates = f"unavailable ({type(evidence_error).__name__})"
         refusal = refusal_type(f"Eval judge {model!r} is inadmissible: {error} Choose a ready subscription judge with "
-                               "--eval-model or configure gate.eval_model.")
+                               f"--eval-model or configure gate.eval_model. Recorded READY candidates: {candidates}.")
         refusal.blocked_party = "eval_judge"
         refusal.judge_model = model
         refusal.remedy_config_key = "gate.eval_model"

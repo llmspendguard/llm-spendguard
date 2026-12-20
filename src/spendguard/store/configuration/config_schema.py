@@ -202,13 +202,7 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
               "false to fall back to the estimate+test-only gate while a repo adopts evals."),
     dict(section="gate", key="eval_model", store="config.json:gate.eval_model", env="SPENDGUARD_EVAL_MODEL",
          default=None, kind="str|null", secret=False,
-         desc="Explicit model for the eval judge. Unset enables owner-policy-based automatic lane selection."),
-    dict(section="gate", key="eval_judge_quality_bar", store="config.json:gate.eval_judge_quality_bar",
-         default=None, kind="float|null", secret=False,
-         desc="Owner-set minimum recorded judge quality required for automatic eval judge selection; unset refuses."),
-    dict(section="gate", key="eval_judge_min_samples", store="config.json:gate.eval_judge_min_samples",
-         default=None, kind="int|null", secret=False,
-         desc="Owner-set minimum recorded judge-quality sample count for automatic eval judge selection."),
+         desc="Explicit model for the eval judge. Unset uses the catalog default judge."),
 
     # ── subscription (flat plan fees — a REAL cost line, and the denominator the est-value axis sits against) ──
     dict(section="subscription", key="plan_usd", store="config.json:subscription.plan_usd", env="SPENDGUARD_PLAN_USD",
