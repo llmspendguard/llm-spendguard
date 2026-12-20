@@ -1335,11 +1335,8 @@ def _coerce(ans, kind):
     return ans
 
 
-def _write_store(s, value):
-    """Persist one setting to the file its schema `store` names. Returns (path, note) or raises ValueError for a
-    store this command can't own (secrets live in keys.env / the real env, never in config.json)."""
-    import json
-    store = s["store"]
+def _validate_declared_setting_minimum(s, value):
+    """Enforce the schema minimum for both interactive and direct configuration."""
     if value is not None and "minimum" in s:
         try:
             valid = int(value) >= s["minimum"]
@@ -1347,6 +1344,14 @@ def _write_store(s, value):
             valid = False
         if not valid:
             raise ValueError(f"{s['key']} must be an integer at least {s['minimum']}")
+
+
+def _write_store(s, value):
+    """Persist one setting to the file its schema `store` names. Returns (path, note) or raises ValueError for a
+    store this command can't own (secrets live in keys.env / the real env, never in config.json)."""
+    import json
+    store = s["store"]
+    _validate_declared_setting_minimum(s, value)
     if store == "config.json:tripwire.declared_metered" and value is not None:
         config.validate_declared_metered_workloads(value)
     if store == "config.json:consumer_audit_declarations" and value is not None:
@@ -1915,8 +1920,9 @@ def cmd_init(argv=None):
             continue
         try:
             val = _coerce(ans, s["kind"])
-        except ValueError:
-            print(f"  (couldn't parse '{ans}' as {s['kind']}; skipped)")
+            _validate_declared_setting_minimum(s, val)
+        except ValueError as exc:
+            print(f"  (invalid value '{ans}': {exc}; skipped)")
             continue
         if s["store"].startswith("config.json:"):
             sec, key = s["store"][len("config.json:"):].split(".", 1)

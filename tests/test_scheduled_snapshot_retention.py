@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from spendguard.manage.admission import budget
 from spendguard.platform import full_snapshot_retention as retention
 
@@ -260,6 +262,29 @@ def test_scheduled_snapshot_retention_verified_successor():
             assert budget.retain_verified_full_snapshots(directory, _start_verifier=_run_immediate_snapshot_attempt)["status"] == "deferred"
             assert _snapshot_attempts(home)[-1]["outcome"] == "integrity_failure"
             assert older.exists() and newer.exists()
+            try:
+                budget.retain_verified_full_snapshots(directory)
+            except RuntimeError as error:
+                assert "full snapshot verification failed" in str(error)
+            else:
+                raise AssertionError("corrupt snapshot was deferred instead of failing")
+            from spendguard.manage.token_operations import lane_queue
+            original_recorded = lane_queue.run_recorded_background_maintenance
+
+            def run_snapshot_only(name, operation):
+                if name == "full_snapshot_retention":
+                    return original_recorded(name, operation)
+                return {}
+
+            with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+                    patch.object(lane_queue, "_release_drain_lock"), \
+                    patch.object(lane_queue, "maintain_ledger_space_report"), \
+                    patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_snapshot_only):
+                errors = lane_queue.run_queue_background_maintenance(deadline_at=time.monotonic() + MAXIMUM_BUDGET)
+            recorded = lane_queue.read_background_maintenance_status()["latest"]["full_snapshot_retention"]
+            assert len(errors) == 1 and errors[0] == recorded["error"]
+            assert errors[0]["class"] == "RuntimeError"
+            assert "full snapshot verification failed" in errors[0]["message"]
             newer.unlink()
             with sqlite3.connect(newer) as connection:
                 connection.execute("CREATE TABLE spend_events (id INTEGER)")
@@ -290,6 +315,22 @@ def test_snapshot_creation_never_prunes_unverified_successor():
         assert older.exists(), "creation deleted the prior snapshot without verifying its successor"
 
 
+def test_snapshot_corruption_guard_rejects_deferral_mutation():
+    original = budget.retain_verified_full_snapshots
+
+    def defer_integrity_failure(*args, **kwargs):
+        try:
+            return original(*args, **kwargs)
+        except RuntimeError as error:
+            if "full snapshot verification failed" not in str(error):
+                raise
+            return {"status": "deferred", "reason": str(error), "removed": 0}
+
+    with patch.object(budget, "retain_verified_full_snapshots", side_effect=defer_integrity_failure):
+        with pytest.raises(AssertionError):
+            test_scheduled_snapshot_retention_verified_successor()
+
+
 if __name__ == "__main__":
     test_snapshot_verification_completes_after_budget_growth()
     test_snapshot_verification_restarts_after_successor_identity_changes()
@@ -298,4 +339,5 @@ if __name__ == "__main__":
     test_snapshot_attempt_history_is_indexed_and_transactional()
     test_scheduled_snapshot_retention_verified_successor()
     test_snapshot_creation_never_prunes_unverified_successor()
+    test_snapshot_corruption_guard_rejects_deferral_mutation()
     print("OK scheduled snapshot retention")

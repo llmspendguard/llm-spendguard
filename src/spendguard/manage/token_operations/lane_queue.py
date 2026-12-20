@@ -2614,14 +2614,18 @@ def run_queue_background_maintenance(*, deadline_at=None):
         return errors
     from ...store.configuration import home_dir
     snapshot_home = pathlib.Path(home_dir())
-    snapshot_home.mkdir(parents=True, exist_ok=True)
-    snapshot_lock = _acquire_queue_file_lock(snapshot_home / "lane_queue.snapshot_retention.lock")
+    try:
+        snapshot_home.mkdir(parents=True, exist_ok=True)
+        snapshot_lock = _acquire_queue_file_lock(snapshot_home / "lane_queue.snapshot_retention.lock")
+        if snapshot_lock is not None and snapshot_lock < 0:
+            raise RuntimeError("snapshot retention writer lock unavailable")
+    except Exception as error:
+        record_background_maintenance_outcome("full_snapshot_retention", None, 0.0, error)
+        errors.append({"class": type(error).__name__, "message": str(error)})
+        return errors
     if snapshot_lock is None:
         record_background_maintenance_outcome(
             "full_snapshot_retention", {"status": "deferred", "reason": "snapshot retention writer lock busy"}, 0.0)
-        return errors
-    if snapshot_lock < 0:
-        errors.append({"class": "RuntimeError", "message": "snapshot retention writer lock unavailable"})
         return errors
     try:
         run_recorded_background_maintenance("full_snapshot_retention", lambda: retain_verified_full_snapshots(

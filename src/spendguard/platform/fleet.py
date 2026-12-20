@@ -1740,6 +1740,10 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
     if skip:
         result["skip"] = skip
     if exit_code != 0:
+        if (plist.get("KeepAlive") and pid is not None and timing is not None
+                and timing.get("pid_stable", False) and not timing.get("churn_detected", False)
+                and not timing.get("churn_uncertain", False)):
+            return {**result, "status": "OK", "detail": f"running (pid {pid}); recovered after last exit {exit_code}"}
         declaration = declaration or {}
         meaning = declaration.get("ExitMeanings", {}).get(exit_code)
         if meaning:

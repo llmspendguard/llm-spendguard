@@ -1,6 +1,7 @@
 """Verify and retain full database recovery snapshots."""
 
 from contextlib import closing, contextmanager
+import errno
 from pathlib import Path
 from sqlite3 import connect as _connect_snapshot_state
 
@@ -38,12 +39,12 @@ def acquire_background_owner_file_lock(path, *, mode=BACKGROUND_OWNER_LOCK_MODE)
         return -1
     try:
         _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-    except OSError:
+    except OSError as error:
         try:
             _os.close(fd)
         except OSError:
             pass
-        return None  # Another owner holds the lock.
+        return None if error.errno in (errno.EAGAIN, errno.EACCES) else -1
     return fd
 
 
@@ -264,8 +265,10 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / FULL_SNAPSHOT_VERIFICATION_STATE
     lease = acquire_background_owner_file_lock(state_dir / FULL_SNAPSHOT_VERIFICATION_LEASE, mode=FULL_SNAPSHOT_LEASE_MODE)
-    if lease is None or lease < 0:
-        return {"status": "deferred", "reason": "verification running" if lease is None else "locking unavailable", "removed": 0, "prunable_backlog": backlog}
+    if lease is None:
+        return {"status": "deferred", "reason": "verification running", "removed": 0, "prunable_backlog": backlog}
+    if lease < 0:
+        raise RuntimeError("snapshot verification writer lock unavailable")
     try:
         state = _read_full_snapshot_verification(state_path)
         attempts = state.setdefault("attempts", [])

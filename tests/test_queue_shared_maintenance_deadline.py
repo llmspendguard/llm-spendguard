@@ -249,8 +249,7 @@ def test_snapshot_lock_unavailable_is_a_maintenance_error():
             patch.object(lane_queue, "_release_drain_lock"), \
             patch.object(lane_queue, "_acquire_queue_file_lock", return_value=-1), \
             patch.object(lane_queue, "run_recorded_background_maintenance"), \
-            patch.object(lane_queue, "maintain_ledger_space_report"), \
-            patch.object(lane_queue, "read_background_maintenance_status", return_value={"latest": {}}):
+            patch.object(lane_queue, "maintain_ledger_space_report"):
         errors = lane_queue.run_queue_background_maintenance(deadline_at=float("inf"))
     assert errors == [{"class": "RuntimeError", "message": "snapshot retention writer lock unavailable"}]
 

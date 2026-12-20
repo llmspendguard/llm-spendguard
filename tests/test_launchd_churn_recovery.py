@@ -65,8 +65,29 @@ def test_launchd_churn_sparse_restarts_are_unknown_until_stable():
         assert fleet.launchd_health_inspect_job("sparse", plist, FIXTURE_UID, now + STABILITY_PERIOD, 1)["status"] == "OK"
 
 
+def test_launchd_nonzero_exit_recovers_only_after_stable_restart_history():
+    settings = {"churn_window_seconds": CHURN_WINDOW, "churn_restart_threshold": RESTART_THRESHOLD,
+                "churn_stability_seconds": STABILITY_PERIOD}
+    plist = {"ProgramArguments": [__file__], "KeepAlive": True}
+    with tempfile.TemporaryDirectory() as state, mock.patch.object(fleet.config, "HOME", pathlib.Path(state)), \
+            mock.patch.object(fleet.config, "_cfg_get", side_effect=lambda section, key, default: settings[key]), \
+            mock.patch.object(fleet, "launchd_health_exit_and_pid", return_value=(1, None, 1, 1)) as observation:
+        def inspect(when):
+            return fleet.launchd_health_inspect_job("recovery", plist, FIXTURE_UID, when, 1)
+        assert inspect(FIXTURE_START)["status"] == "RED"
+        assert inspect(FIXTURE_START + STABILITY_PERIOD - 1)["status"] == "RED"
+        recovered = inspect(FIXTURE_START + STABILITY_PERIOD)
+        assert recovered["status"] == "OK", recovered
+        assert recovered["last_exit_code"] == 1
+        observation.return_value = (1, None, 3, 3)
+        assert inspect(FIXTURE_START + STABILITY_PERIOD + 1)["status"] == "RED"
+        observation.return_value = (1, None, None, 3)
+        assert inspect(FIXTURE_START + STABILITY_PERIOD * 2 + 1)["status"] == "RED"
+
+
 if __name__ == "__main__":
     test_launchd_churn_requires_sustained_stability()
     test_launchd_churn_uses_configured_window_and_threshold()
     test_launchd_churn_sparse_restarts_are_unknown_until_stable()
+    test_launchd_nonzero_exit_recovers_only_after_stable_restart_history()
     print("launchd churn recovery: PASS")
