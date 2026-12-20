@@ -803,10 +803,14 @@ def advisor_model():
     return os.getenv("SPENDGUARD_ADVISOR_MODEL") or _cfg_get("advisor", "model", "claude-opus-4-8")
 
 
-def advisor_judge_model():
-    """Model for BULK quality reconstruction / judging. Batch API; capped by caps.meta.
-    Configurable: env SPENDGUARD_ADVISOR_JUDGE_MODEL > config.json advisor.judge_model > default (Haiku 4.5)."""
+def advisor_judge_catalog_default():
+    """Read the shipped advisor judge independently of user overrides."""
     import json
+    return json.loads(ADVISOR_DEFAULTS_CATALOG_PATH.read_text(encoding="utf-8"))["advisor_defaults"]["judge_model"]
+
+
+def advisor_judge_model():
+    """Model for BULK quality reconstruction / judging, with environment and config overrides."""
 
     env_model = os.getenv("SPENDGUARD_ADVISOR_JUDGE_MODEL")
     if env_model:
@@ -814,7 +818,7 @@ def advisor_judge_model():
     configured_model = _cfg_get("advisor", "judge_model", None)
     if configured_model is not None:
         return configured_model
-    return json.loads(ADVISOR_DEFAULTS_CATALOG_PATH.read_text(encoding="utf-8"))["advisor_defaults"]["judge_model"]
+    return advisor_judge_catalog_default()
 
 
 def advisor_adjudicator_model():
