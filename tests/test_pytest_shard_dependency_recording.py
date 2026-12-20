@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -23,8 +24,8 @@ PYTEST_SHARD_ROOT = Path(__file__).resolve().parent.parent
 PYTEST_SHARD_SAMPLE = "tests/test_dependency_dynamic_code_scope.py"
 PYTEST_SHARD_MAP_ENV = "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP"
 PYTEST_SHARD_SELECTION_ENV = "SPENDGUARD_TEST_SELECTION_FILE"
-PYTEST_SHARD_DESCENDANT_LIFETIME_S = 8
 PYTEST_SHARD_TIMEOUT_S = 2
+PYTEST_SHARD_READINESS_POLL_S = 0.01
 
 
 def test_package_coverage_ignores_nonpackage_and_missing_sources():
@@ -102,38 +103,74 @@ def test_pytest_shard_records_selected_scripts_with_coverage():
         assert records[PYTEST_SHARD_SAMPLE]["complete"]
 
 
-def test_recording_timeout_reaps_descendant_holding_pipes():
+@pytest.mark.parametrize("recording", [False, True])
+def test_recording_timeout_reaps_descendant_holding_pipes(recording):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         script = root / "child.py"
         marker = root / "descendant-started"
-        script.write_text(
-            "import pathlib, subprocess, sys, time\n"
-            f"descendant = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({PYTEST_SHARD_DESCENDANT_LIFETIME_S})'])\n"
-            f"pathlib.Path({str(marker)!r}).write_text(str(descendant.pid))\n"
-            f"time.sleep({PYTEST_SHARD_DESCENDANT_LIFETIME_S})\n"
+        reaped_marker = root / "descendant-reaped"
+        descendant = (
+            "import json, os, pathlib, signal\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
+            f"marker = pathlib.Path({str(marker)!r})\n"
+            "temporary = marker.with_suffix('.tmp')\n"
+            "temporary.write_text(json.dumps([os.getpid(), os.getpgrp()]))\n"
+            "temporary.replace(marker)\n"
+            "signal.pause()\n"
         )
-        real_kill_group = os.killpg
-        descendant_groups = []
+        script.write_text(
+            "import pathlib, signal, subprocess, sys\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            f"subprocess.Popen([sys.executable, '-c', {descendant!r}]).wait()\n"
+            f"pathlib.Path({str(reaped_marker)!r}).touch()\n"
+            "signal.pause()\n"
+        )
+        real_communicate = subprocess.Popen.communicate
+        readiness_observed = False
+        escalation_requested = False
 
-        def kill_recorded_descendant_group(group, sig):
-            try:
-                descendant_groups.append(os.getpgid(int(marker.read_text())))
-            finally:
-                real_kill_group(group, sig)
+        def communicate_after_shard_descendant_ready(process, *args, **kwargs):
+            nonlocal readiness_observed, escalation_requested
+            if isinstance(process.args, list) and process.args[-1] == str(script):
+                if not readiness_observed:
+                    while not marker.exists():
+                        assert process.poll() is None, "runner exited before descendant became ready"
+                        time.sleep(PYTEST_SHARD_READINESS_POLL_S)
+                    readiness_observed = True
+                elif not escalation_requested:
+                    while not reaped_marker.exists():
+                        assert process.poll() is None, "runner exited before reaping the descendant"
+                        time.sleep(PYTEST_SHARD_READINESS_POLL_S)
+                    escalation_requested = True
+                    raise subprocess.TimeoutExpired(process.args, kwargs["timeout"])
+            return real_communicate(process, *args, **kwargs)
 
-        with patch.dict(os.environ, {PYTEST_SHARD_MAP_ENV: str(root / "map.json")}), \
+        env = {PYTEST_SHARD_MAP_ENV: str(root / "map.json") if recording else ""}
+        with patch.dict(os.environ, env), \
                 patch.object(shard_pytest_runner, "SCRIPTS", [str(script)]), \
                 patch.object(shard_pytest_runner, "RUNNER_SUBPROCESS_TIMEOUT_S", PYTEST_SHARD_TIMEOUT_S), \
-                patch.object(shard_pytest_runner.os, "killpg", side_effect=kill_recorded_descendant_group) as kill_group:
+                patch.object(subprocess.Popen, "communicate", communicate_after_shard_descendant_ready), \
+                patch.object(shard_pytest_runner.os, "killpg", wraps=os.killpg) as kill_group:
             with pytest.raises(AssertionError, match="timed out"):
                 shard_pytest_runner.test_script(str(script), shard_pytest_runner.MIN_RUNNER_SCALE)
-        assert marker.exists(), "the descendant was not started before the timeout"
+        descendant_pid, descendant_group = json.loads(marker.read_text())
+        assert descendant_pid != descendant_group
         assert [entry.args[1] for entry in kill_group.call_args_list] == [
             shard_pytest_runner.signal.SIGTERM, shard_pytest_runner.signal.SIGKILL]
-        assert descendant_groups
-        assert all(group == kill_group.call_args_list[0].args[0] for group in descendant_groups)
-        assert all(entry.args[0] == descendant_groups[0] for entry in kill_group.call_args_list)
+        assert all(entry.args[0] == descendant_group for entry in kill_group.call_args_list)
+        try:
+            os.killpg(descendant_group, 0)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # Some sandboxes deny group probes after exit. These are the only two group members:
+            # the child reaped the descendant and communicate reaped the group leader.
+            for pid in (descendant_pid, descendant_group):
+                with pytest.raises(ProcessLookupError):
+                    os.getpgid(pid)
+        else:
+            pytest.fail("the descendant process group survived the timeout")
 
 
 def test_recording_timeout_bounds_pipe_collection():
@@ -157,6 +194,7 @@ if __name__ == "__main__":
     test_pytest_runner_without_recording_uses_subprocess_boundary()
     test_pytest_worker_reuses_source_scopes_between_recorded_scripts()
     test_pytest_shard_records_selected_scripts_with_coverage()
-    test_recording_timeout_reaps_descendant_holding_pipes()
+    for recording in (False, True):
+        test_recording_timeout_reaps_descendant_holding_pipes(recording)
     test_recording_timeout_bounds_pipe_collection()
     print("pytest shard dependency recording: PASS")
