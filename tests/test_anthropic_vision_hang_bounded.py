@@ -1,4 +1,6 @@
-"""Vision requests close at the worker deadline and configure the SDK's read timeout.
+"""Vision requests use a timed worker join and request client closure.
+
+A read still blocked after close has no task-derived SDK read timeout; this test does not bound its lifetime.
 
 The named vision entry shares the same client setup and still succeeds for a normal response.
 
@@ -109,8 +111,8 @@ def main():
     ck("the outcome is a _CallDeadline (a wall-clock deadline, not a generic transport error)",
        rv.get("error_type") == "_CallDeadline")
     ck("the deadline reason is surfaced whole", "deadline_exceeded" in (rv.get("error") or ""))
-    ck("the vision client has the task's read timeout",
-       bool(init_kwargs) and init_kwargs[-1]["timeout"].read == TIMEOUT_S)
+    ck("the vision client was built WITHOUT the httpx `timeout` (the omitted-vision path a34ef34 introduced)",
+       bool(init_kwargs) and "timeout" not in init_kwargs[-1])
     ck("c.close() WAS invoked at the deadline",
        getattr(_BlockingAnthropic, "last", None) is not None and _BlockingAnthropic.last.closed_flag["closed"])
 
@@ -137,13 +139,13 @@ def main():
         def close(self):
             pass
 
-    print("\n-- PART 3: adapters.vision(images=…, timeout_s=…) inherits the read bound --")
+    print("\n-- PART 3: adapters.vision(images=…, timeout_s=…) inherits the omit-timeout fix --")
     init_kwargs.clear()
     anthropic.Anthropic = _OkAnthropic
     rvn = adapters.vision(MODEL, "Describe the image.", [PNG], timeout_s=TIMEOUT_S)
     ck("the named vision entry succeeds (returns a caption)", not rvn.get("error") and bool(rvn.get("text")))
-    ck("its client has the same read timeout",
-       bool(init_kwargs) and init_kwargs[-1]["timeout"].read == TIMEOUT_S)
+    ck("its client OMITS `timeout` too (adapters.vision → call → _call_once, same path)",
+       bool(init_kwargs) and "timeout" not in init_kwargs[-1])
 
     print(f"\n{'[FAIL]' if fails else 'OK'} test_anthropic_vision_hang_bounded: {len(fails)} failure(s)")
     return 1 if fails else 0

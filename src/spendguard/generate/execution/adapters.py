@@ -2078,11 +2078,11 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # timeout: fast-connect / full-read budget (see _http_timeout). max_retries=0: vendor_call owns the
             # retry loop, and the SDK's default of 2 would silently TRIPLE a down vendor's wall time inside a
             # single attempt — invisible to the caller's deadline, which is how the 3h30m run stayed hidden.
-            # Closing at the worker deadline alone does not bound a blocked read. Image calls need the same read
-            # timeout as text calls so the transport has a finite bound after closure, even on a large request body.
+            # Vision omits the httpx timeout: measured image calls failed with it. The worker deadline
+            # requests client closure after a timed join; a blocked worker read may outlive both.
             anthropic_retry_count = _sdk_client_max_retries(timeout_s)
             anthropic_client_options = {} if anthropic_retry_count is None else {"max_retries": anthropic_retry_count}
-            if timeout_s:
+            if timeout_s and not images:
                 anthropic_client_options["timeout"] = _http_timeout(timeout_s, anthropic_sdk_base_client)
             c = anthropic.Anthropic(api_key=key, **anthropic_client_options)
             _uc = ([{"type": "text", "text": prompt}] + _image_parts(images, "anthropic")) if images else prompt
