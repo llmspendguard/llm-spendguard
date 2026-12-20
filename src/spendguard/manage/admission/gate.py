@@ -2807,7 +2807,7 @@ def _report_doctor_eval_judge_policy():
         return
     from spendguard import lane_balance
     try:
-        judge, basis = lane_balance.resolve_lane_gate_judge()
+        judge, basis = lane_balance.resolve_lane_gate_judge(read_only=True)
         lane, state, timestamp, candidates = lane_balance.recorded_lane_gate_judge_state(judge)
         age = "age unavailable"
         if timestamp:
@@ -2825,7 +2825,7 @@ def _report_doctor_eval_judge_policy():
                        "pin with --eval-model or gate.eval_model")
         print(detail)
     except Exception as exc:
-        print(f"  🔴 require_eval on, recorded eval judge state unavailable: {exc}")
+        print(f"  🔴 require_eval on, recorded eval judge state not checked: {exc}")
 
 
 def _doctor_leak_refresh_hint(stale_label, refresh_missing):

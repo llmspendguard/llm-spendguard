@@ -4,11 +4,11 @@ def _health_red_is_superseded(resource, kind, source, row_ts, read_only, reliabi
     import datetime
 
     try:
-        if source == "event" and kind == "lane":
+        if source == "event" and kind == "lane" and not read_only:
             return "recovered" if not reliability._execution_accessors.resolve__lane_cooling(resource) else None
         if source == "sweep" and kind == "metered":
             return "stale" if reliability._metered_target(resource) is None else None
-        if source == "sweep" and kind == "lane":
+        if source in ("sweep", "event") and kind == "lane":
             ok, timestamp = (platform_accessors.resolve__last_probe_ok(resource, strict=True) if read_only else
                              platform_accessors.resolve__last_probe_ok(resource))
             if timestamp and ok is True and datetime.datetime.fromisoformat(timestamp.replace("Z", "+00:00")) > \
@@ -62,11 +62,7 @@ def _read_health_red_rows(cutoff, read_only, budget, reliability, resources=None
 
     if read_only:
         path = Path(db_path()).resolve()
-        if not path.exists():
-            return []
         with closing(open_ledger_connection(path.as_uri() + "?mode=ro", uri=True, tune=False)) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health'").fetchone():
-                return []
             return fetch_requested_health_red_rows(db)
     reliability._health_db()
     with ledger_op(budget.BUDGET_AUXILIARY_POOL_KEY,

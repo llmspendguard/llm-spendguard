@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 
 from . import config
-from .config_store import advisor_judge_catalog_default
+from .config_store import advisor_judge_schema_default
 from .config import CODEX_POOL_SIZE_DEFAULT
 from spendguard.manage.admission.admission_accessors import WEEKLY_CAP_GUARD_BLOCKED_SPAWN_TOOLS_DEFAULT, WEEKLY_CAP_GUARD_ENABLED_DEFAULT, WEEKLY_CAP_GUARD_ON_UNKNOWN_DEFAULT, WEEKLY_CAP_GUARD_THRESHOLD_DEFAULT
 from spendguard.manage.admission.admission_accessors import RESIDENCY_HOOK_TIMEOUT_SECONDS_DEFAULT, RESIDENCY_JUDGE_OUTPUT_TOKENS_DEFAULT, RESIDENCY_JUDGE_RATIONALE_MAX_CHARS_DEFAULT, RESIDENCY_MIN_CONTEXT_TOKENS_DEFAULT, RESIDENCY_MIN_RESULT_BYTES_DEFAULT, RESIDENCY_MIN_TURNS_DEFAULT, RESIDENCY_NUDGE_ENABLED_DEFAULT, RESIDENCY_RECEIPT_TOP_CONTRIBUTORS_DEFAULT, RESIDENCY_REMAINING_TURNS_DEFAULT, RESIDENCY_SUBAGENT_RETURN_TOKENS_DEFAULT, RESIDENCY_VERDICT_CACHE_ENTRIES_DEFAULT
@@ -312,7 +312,7 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
          desc="Auto-refresh Learnings from RECENT activity (caged review of the top intents, caps.meta-bounded) "
               "when the daily report runs. off = manual `spendguard review --run` only."),
     dict(section="advisor", key="judge_model", store="config.json:advisor.judge_model", env="SPENDGUARD_ADVISOR_JUDGE_MODEL",
-         default=advisor_judge_catalog_default(), kind="string", secret=False,
+         default=advisor_judge_schema_default(), kind="string", secret=False,
          desc="Model for BULK quality reconstruction/judging. Batch API; must exist in pricing.py."),
     dict(section="advisor", key="lane_models", store="config.json:advisor.lane_models", default=None,
          kind="json|null", secret=False,

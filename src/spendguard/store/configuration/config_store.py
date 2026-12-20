@@ -802,14 +802,23 @@ def advisor_model():
     return os.getenv("SPENDGUARD_ADVISOR_MODEL") or _cfg_get("advisor", "model", "claude-opus-4-8")
 
 
-def advisor_judge_catalog_default():
+def advisor_judge_catalog_default(*, read_only=False):
     """Read the shipped advisor judge independently of user overrides."""
     from spendguard.store import reference_data
 
-    return reference_data.catalog_seed_document()["advisor_defaults"]["judge_model"]
+    seed = reference_data.catalog_seed_document(read_only=True) if read_only else reference_data.catalog_seed_document()
+    return seed["advisor_defaults"]["judge_model"]
 
 
-def advisor_judge_model():
+def advisor_judge_schema_default():
+    """Avoid recovering an interrupted catalog while loading configuration metadata."""
+    from spendguard.store import reference_data
+
+    seed = reference_data.catalog_seed_document(read_only=True, allow_pending=True)
+    return seed["advisor_defaults"]["judge_model"] if seed is not None else None
+
+
+def advisor_judge_model(*, read_only=False):
     """Model for BULK quality reconstruction / judging, with environment and config overrides."""
 
     env_model = os.getenv("SPENDGUARD_ADVISOR_JUDGE_MODEL")
@@ -818,7 +827,7 @@ def advisor_judge_model():
     configured_model = _cfg_get("advisor", "judge_model", None)
     if configured_model is not None:
         return configured_model
-    return advisor_judge_catalog_default()
+    return advisor_judge_catalog_default(read_only=True) if read_only else advisor_judge_catalog_default()
 
 
 def advisor_adjudicator_model():

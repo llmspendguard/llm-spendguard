@@ -1903,10 +1903,10 @@ def _lane_gate_effective_pool(lanes):
     return list(lanes or config._cfg_get("advisor", "delegate_lanes", None) or reference_data_accessors.resolve_lanes())
 
 
-def resolve_lane_gate_judge(eval_model=None):
+def resolve_lane_gate_judge(eval_model=None, *, read_only=False):
     """Resolve the pinned or catalog-default eval judge."""
     from spendguard.manage.admission import gate_eval_model
-    model = gate_eval_model(eval_model)
+    model = gate_eval_model(eval_model, read_only=True) if read_only else gate_eval_model(eval_model)
     return model, "effective"
 
 

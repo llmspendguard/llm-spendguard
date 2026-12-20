@@ -148,6 +148,70 @@ def test_eval_judge_candidate_exclusions():
     check_eval_judge_recorded_freshness_and_candidates("ready")
 
 
+def test_eval_judge_newer_failure_survives_cooldown():
+    import sqlite3
+    from spendguard import reliability
+    from spendguard.analyze import measurement
+    from spendguard.platform import lanes
+    from spendguard.store import configuration
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    success = (now - datetime.timedelta(minutes=10)).isoformat()
+    failure = (now - datetime.timedelta(minutes=5)).isoformat()
+    lane = "failure-after-success"
+    with tempfile.TemporaryDirectory() as directory:
+        database = Path(directory) / "health.sqlite"
+        probe = Path(directory) / "probe.json"
+        probe.write_text(json.dumps({lane: {"ok": True, "ts": success}}))
+        with sqlite3.connect(database) as connection:
+            connection.execute("CREATE TABLE lane_health (resource TEXT PRIMARY KEY, kind TEXT, reachable INTEGER, "
+                               "reason TEXT, fix TEXT, command TEXT, source TEXT, ts TEXT, failure_kind TEXT)")
+            connection.execute("INSERT INTO lane_health VALUES (?,?,?,?,?,?,?,?,?)",
+                               (lane, "lane", 0, "failed", None, None, "event", failure, None))
+        with (patch.object(configuration, "db_path", return_value=database),
+              patch.object(lanes, "_probe_cache_path", return_value=probe),
+              patch.object(reliability._execution_accessors, "resolve__lane_cooling", return_value=False),
+              patch.object(measurement, "health_reds", reliability.health_reds),
+              patch.object(lane_balance._reference_data_accessors, "resolve_lanes", return_value=[lane]),
+              patch.object(lane_balance._reference_data_accessors, "resolve_lane_provider", return_value=lane),
+              patch.object(lane_balance._execution_accessors, "resolve_provider_for", return_value=lane)):
+            reds = reliability.health_reds(read_only=True, resources=[("lane", lane)])
+            assert reds, (database, failure, reds)
+            actual_lane, state, timestamp, candidates = lane_balance.recorded_lane_gate_judge_state(JUDGE)
+        assert (actual_lane, state, timestamp, candidates) == (lane, False, failure, []), (actual_lane, state, timestamp, candidates)
+
+
+def test_eval_judge_missing_health_store_is_not_checked():
+    import sqlite3
+    from spendguard import reliability
+    from spendguard.analyze import measurement
+    from spendguard.store import configuration
+    from spendguard.platform import platform_accessors
+
+    with tempfile.TemporaryDirectory() as directory:
+        database = Path(directory) / "health.sqlite"
+        for store_state in ("missing", "missing-table", "unreadable"):
+            if store_state == "missing-table":
+                with sqlite3.connect(database):
+                    pass
+            elif store_state == "unreadable":
+                database.write_bytes(b"invalid sqlite database")
+            output = io.StringIO()
+            with (patch.object(configuration, "db_path", return_value=database),
+                  patch.object(measurement, "health_reds", reliability.health_reds),
+                  patch.object(bulkgate, "require_eval", return_value=True),
+                  patch.object(lane_balance, "resolve_lane_gate_judge", return_value=(JUDGE, "pinned")),
+                  patch.object(lane_balance._reference_data_accessors, "resolve_lanes", return_value=[READY_LANE]),
+                  patch.object(lane_balance._reference_data_accessors, "resolve_lane_provider", return_value=READY_LANE),
+                  patch.object(lane_balance._execution_accessors, "resolve_provider_for", return_value=READY_LANE),
+                  patch.object(platform_accessors, "resolve__last_probe_ok",
+                               return_value=(True, datetime.datetime.now(datetime.timezone.utc).isoformat())),
+                  contextlib.redirect_stdout(output)):
+                gate._report_doctor_eval_judge_policy()
+            assert "not checked:" in output.getvalue()
+            assert "🟢" not in output.getvalue()
+
+
 if __name__ == "__main__":
     test_doctor_eval_judge_not_required()
     test_doctor_pinned_judge_lane_not_ready()
@@ -158,3 +222,5 @@ if __name__ == "__main__":
     test_eval_judge_malformed_success()
     test_eval_judge_expired_failure()
     test_eval_judge_candidate_exclusions()
+    test_eval_judge_newer_failure_survives_cooldown()
+    test_eval_judge_missing_health_store_is_not_checked()
