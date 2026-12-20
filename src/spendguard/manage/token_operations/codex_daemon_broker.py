@@ -22,6 +22,7 @@ from .warm_stdio_daemon import _warm_owner_marker_env
 
 
 _PROTOCOL_VERSION = 1
+_ADMISSION_HANDSHAKE_METHOD = "admission_handshake"
 _FRAME_HEADER = struct.Struct("!I")
 _MAX_FRAME_BYTES = int(config._cfg_get("advisor", "codex_daemon_broker_max_frame_bytes", 16 * 1024 * 1024))
 _ATTACH_TIMEOUT_S = float(config._cfg_get("advisor", "codex_daemon_broker_attach_timeout_s",
@@ -85,6 +86,22 @@ def _close_broker_client_connection(connection):
     with contextlib.suppress(Exception):
         if connection is not None:
             connection.close()
+
+
+def _receive_broker_admission_request(connection, read_timeout):
+    request = _receive_frame(connection, time.monotonic() + read_timeout)
+    connection.settimeout(read_timeout)
+    if (request.get("version") == _PROTOCOL_VERSION
+            and request.get("method") == _ADMISSION_HANDSHAKE_METHOD):
+        _send_frame(connection, {"version": _PROTOCOL_VERSION, "admission_supported": True})
+        request = _receive_frame(connection, time.monotonic() + read_timeout)
+    return request
+
+
+def _negotiate_broker_admission(connection):
+    _send_frame(connection, {"version": _PROTOCOL_VERSION, "method": _ADMISSION_HANDSHAKE_METHOD, "kwargs": {}})
+    handshake = _receive_frame(connection)
+    return handshake.get("version") == _PROTOCOL_VERSION and handshake.get("admission_supported") is True
 
 
 @contextlib.contextmanager
@@ -325,8 +342,7 @@ class _CodexDaemonBroker:
         with contextlib.closing(connection):
             try:
                 read_timeout = config.codex_daemon_admission_settings()["request_read_timeout_s"]
-                request = _receive_frame(connection, time.monotonic() + read_timeout)
-                connection.settimeout(read_timeout)
+                request = _receive_broker_admission_request(connection, read_timeout)
                 method = request.get("method")
                 if request.get("version") != _PROTOCOL_VERSION or method not in (
                         "run_warm", "read_rate_limits", "pool_lifecycle_status"):
@@ -395,6 +411,8 @@ class _CodexDaemonBroker:
                 _connect_broker_with_missing_cache(connection, _socket_path())
                 connection.settimeout(_broker_response_timeout(kwargs, self._local))
                 with contextlib.closing(connection):
+                    if kwargs.get("admission_timeout") is not None and not _negotiate_broker_admission(connection):
+                        return {"error": "codex broker does not support bounded admission; request refused"}
                     _send_frame(connection, {"version": _PROTOCOL_VERSION, "method": method, "kwargs": kwargs})
                     response = _receive_frame(connection)
                     if response.get("admitted"):
