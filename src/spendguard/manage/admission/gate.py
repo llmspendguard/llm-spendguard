@@ -2816,7 +2816,9 @@ def _report_doctor_eval_judge_policy():
                 age = f"{max(0, int((datetime.now(timezone.utc) - observed).total_seconds()))}s ago"
             except (AttributeError, TypeError, ValueError):
                 pass
-        label = ("READY" if state is True else "NOT READY" if state is False else
+        label = ("READY" if state is True else
+                 "NOT READY: failure, time unknown" if state is False and age == "age unavailable" else
+                 "NOT READY" if state is False else
                  "not checked: stale/malformed record" if timestamp else "not checked: no recorded state")
         marker = "🟢" if state is True else "🔴"
         detail = f"  {marker} eval judge {judge} ({basis}), lane {lane or 'none'}: {label} ({age})"
@@ -2894,7 +2896,6 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
         elif _code_v:
             print(f"  version   : 🟢 {_code_v}")
         if cmd == "doctor":
-            _report_doctor_eval_judge_policy()
             from spendguard.store.spend_search import print_lane_failure_visibility
             print_lane_failure_visibility(indent="  ")
             from .intent_family_visibility import print_doctor_intent_family_budgets
@@ -3038,6 +3039,9 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
         except Exception:
             pass
         if cmd == "doctor":
+            # The existing key-status health read above initializes its store;
+            # inspect recorded judge health only after that read has completed.
+            _report_doctor_eval_judge_policy()
             _launchd_health = {"jobs": []}
             try:
                 from spendguard.platform import platform_accessors as _launchd_accessors

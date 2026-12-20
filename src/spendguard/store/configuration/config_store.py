@@ -806,7 +806,7 @@ def advisor_judge_catalog_default(*, read_only=False):
     """Read the shipped advisor judge independently of user overrides."""
     from spendguard.store import reference_data
 
-    seed = reference_data.catalog_seed_document(read_only=True) if read_only else reference_data.catalog_seed_document()
+    seed = reference_data.catalog_seed_document(read_only=True)
     return seed["advisor_defaults"]["judge_model"]
 
 

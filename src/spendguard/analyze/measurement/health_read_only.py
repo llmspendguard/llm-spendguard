@@ -20,16 +20,20 @@ def _health_red_is_superseded(resource, kind, source, row_ts, read_only, reliabi
     return None
 
 
-def _route_health_reds_impl(reliability, platform_accessors, since_hours, *, read_only=False, resources=None):
+def _route_health_reds_impl(reliability, platform_accessors, since_hours, *, read_only=False, resources=None, include_success=False):
     import datetime
     from spendguard.manage import admission as budget
 
     cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=since_hours)).isoformat(timespec="seconds")
     try:
-        rows = _read_health_red_rows(cutoff, read_only, budget, reliability, resources)
+        rows = _read_health_red_rows(cutoff, read_only, budget, reliability, resources, include_success)
         out = []
         superseded = {"recovered": [], "stale": [], "stale_lanes": []}
-        for resource, kind, reason, fix, command, source, row_ts, failure_kind in rows:
+        for resource, kind, reason, fix, command, source, row_ts, failure_kind, *reachability in rows:
+            if include_success:
+                out.append({"resource": resource, "kind": kind, "reason": reason, "ts": row_ts,
+                            "reachable": reachability[0]})
+                continue
             bucket = _health_red_is_superseded(resource, kind, source, row_ts, read_only, reliability, platform_accessors)
             if bucket:
                 superseded[bucket].append(resource)
@@ -46,14 +50,23 @@ def _route_health_reds_impl(reliability, platform_accessors, since_hours, *, rea
         return []
 
 
-def _read_health_red_rows(cutoff, read_only, budget, reliability, resources=None):
+def _read_health_red_rows(cutoff, read_only, budget, reliability, resources=None, include_success=False):
     from contextlib import closing
     from pathlib import Path
     from spendguard.store.configuration import db_path, ledger_op, open_ledger_connection
 
     query = ("SELECT resource,kind,reason,fix,command,source,ts,failure_kind FROM lane_health "
              "WHERE reachable=0 AND ts>=?")
+    if include_success:
+        if not read_only or resources is None:
+            raise ValueError("health events require a bounded read-only resource list")
+        query = ("SELECT resource,kind,reason,fix,command,source,ts,failure_kind,reachable "
+                 "FROM lane_health WHERE 1=1")
     def fetch_requested_health_red_rows(db):
+        if include_success:
+            return [row for kind, resource in dict.fromkeys(resources)
+                    for row in db.execute(query + " AND resource=? AND kind=? LIMIT 1",
+                                          (resource, kind)).fetchall()]
         if resources is None:
             return db.execute(query, (cutoff,)).fetchall()
         return [row for kind, resource in dict.fromkeys(resources)

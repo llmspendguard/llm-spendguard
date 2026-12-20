@@ -1917,7 +1917,7 @@ def recorded_lane_gate_judge_state(model):
     from spendguard.platform import platform_accessors
 
     lanes = _reference_data_accessors.resolve_lanes()
-    reds = health_reds(read_only=True, resources=[("lane", lane) for lane in lanes])
+    reds = health_reds(read_only=True, resources=[("lane", lane) for lane in lanes], include_success=True)
     try:
         provider = _execution_accessors.resolve_provider_for(model)
     except ValueError:
@@ -1928,14 +1928,27 @@ def recorded_lane_gate_judge_state(model):
     for lane in lanes:
         ok, observed = platform_accessors.resolve__last_probe_ok(lane, strict=True)
         lane_provider = _reference_data_accessors.resolve_lane_provider(lane)
-        red = next((row for row in reds if (row.get("kind"), row.get("resource")) == ("lane", lane)), None)
-        try:
-            age = datetime.now(timezone.utc) - datetime.fromisoformat(observed.replace("Z", "+00:00"))
-            fresh = timedelta(0) <= age <= timedelta(hours=LANE_HEALTH_FRESHNESS_HOURS)
-        except (AttributeError, TypeError, ValueError):
-            fresh = False
-        ready = False if red else (ok if fresh and type(ok) is bool else None)
-        recorded_at = red.get("ts", "") if red else observed
+        event = next((row for row in reds if (row.get("kind"), row.get("resource")) == ("lane", lane)), None)
+        def observed_time(value):
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                return parsed if parsed.tzinfo is not None else None
+            except (AttributeError, TypeError, ValueError):
+                return None
+        now = datetime.now(timezone.utc)
+        probe_time = observed_time(observed)
+        event_time = observed_time(event.get("ts")) if event else None
+        event_failure = event and event.get("reachable", 0) == 0
+        if event_failure and event_time is None:
+            ready, recorded_at = False, event.get("ts")
+        else:
+            use_event = event_time is not None and (probe_time is None or event_time >= probe_time)
+            recorded_at = event.get("ts") if use_event else observed
+            latest_time = event_time if use_event else probe_time
+            fresh = latest_time is not None and timedelta(0) <= now - latest_time <= timedelta(hours=LANE_HEALTH_FRESHNESS_HOURS)
+            event_reachable = event.get("reachable") if use_event else None
+            status = (bool(event_reachable) if event_reachable in (0, 1) else None) if use_event else ok
+            ready = status if fresh and type(status) is bool else None
         if lane_provider == provider:
             judge_lane, state, timestamp = lane, ready, recorded_at
         if ready:

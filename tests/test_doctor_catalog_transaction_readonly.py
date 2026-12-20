@@ -34,7 +34,7 @@ def test_doctor_catalog_interrupted_transaction_is_not_recovered():
               patch.object(config_store, "_cfg_get", return_value=None),
               patch.dict("os.environ", {}, clear=True), contextlib.redirect_stdout(output)):
             gate._report_doctor_eval_judge_policy()
-        assert "not checked: catalog needs recovery" in output.getvalue()
+        assert "not checked: catalog pending recovery" in output.getvalue()
         assert {path: path.read_bytes() for path in (*paths, journal)} == before
 
 
@@ -78,7 +78,7 @@ def test_doctor_cold_start_preserves_pending_catalog():
                 Path(environment[key]).mkdir()
             result = subprocess.run([sys.executable, "-m", "spendguard", "doctor"], cwd=root, env=environment,
                                     capture_output=True, text=True, timeout=DOCTOR_TRANSACTION_TIMEOUT_SECONDS)
-            assert "not checked: catalog needs recovery" in result.stdout, (result.returncode, result.stdout, result.stderr)
+            assert "not checked: catalog pending recovery" in result.stdout, (result.returncode, result.stdout, result.stderr)
             assert {path: path.read_bytes() for path in (*paths, journal)} == before
 
 

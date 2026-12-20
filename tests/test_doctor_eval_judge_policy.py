@@ -68,9 +68,10 @@ def test_recorded_judge_state_uses_cache_and_health():
           patch.object(lane_balance._reference_data_accessors, "resolve_configured_base", return_value=READY_MODEL),
           patch.object(lane_balance._execution_accessors, "resolve_provider_for", return_value="bad-lane")):
         lane, state, timestamp, candidates = lane_balance.recorded_lane_gate_judge_state(JUDGE)
-    assert (lane, state, timestamp) == ("bad-lane", False, rows[0]["ts"])
-    assert candidates == [(READY_LANE, [READY_MODEL])]
-    health.assert_called_once_with(read_only=True, resources=[("lane", lane) for lane in observations])
+    assert (lane, state, timestamp) == ("bad-lane", True, fresh)
+    assert candidates == [("bad-lane", [READY_MODEL]), (READY_LANE, [READY_MODEL])]
+    health.assert_called_once_with(read_only=True, resources=[("lane", lane) for lane in observations],
+                                   include_success=True)
 
 
 def check_eval_judge_recorded_freshness_and_candidates(case):

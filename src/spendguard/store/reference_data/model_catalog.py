@@ -1265,7 +1265,7 @@ def _catalog_layer_lock(layer, *, authoring=False, read_only=False):
         journal = Path(str(paths[0]) + _CATALOG_TRANSACTION_SUFFIX)
         if journal.exists():
             if read_only or _CATALOG_INSPECTION_ONLY.get():
-                raise CatalogRecoveryNeeded("catalog needs recovery")
+                raise CatalogRecoveryNeeded("catalog pending recovery")
             fcntl.flock(directory_fd, fcntl.LOCK_EX)
             _recover_catalog_bundle(paths)
         yield paths
