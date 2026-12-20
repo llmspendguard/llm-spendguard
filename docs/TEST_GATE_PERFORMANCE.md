@@ -13,6 +13,13 @@ These contracts support the owner's 2026-12-15 13:02 direction to ship working
 behavior and simplify iteratively, and the 15:06 requirement to finish tests
 within their time bounds.
 
+Runner timeout recovery scales its termination and pipe-collection budgets with
+the controller's calibrated scale. An escaped descendant may retain a pipe after
+the process group is killed; collection still stops at its budget and preserves
+available output. Test watchdogs also scale, and report readiness and captured
+state when they expire. This follows the owner's 2026-12-15 13:02 and 15:06
+directions to ship working behaviour and finish tests within their time bounds.
+
 ## Run the gate
 
 Use a gated repo virtualenv and point `PYTHONPATH` at the current worktree's `src`

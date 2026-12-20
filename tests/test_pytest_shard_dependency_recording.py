@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import test_runner as shard_pytest_runner
+from _runner_budget_calibration import effective_runner_budget_scale
 from scripts.test import test_dependency_recording as shard_recording
 
 PYTEST_SHARD_ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +27,7 @@ PYTEST_SHARD_MAP_ENV = "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP"
 PYTEST_SHARD_SELECTION_ENV = "SPENDGUARD_TEST_SELECTION_FILE"
 PYTEST_SHARD_TIMEOUT_S = 2
 PYTEST_SHARD_READINESS_POLL_S = 0.01
+PYTEST_SHARD_NESTED_TIMEOUT_S = shard_pytest_runner.RUNNER_SUBPROCESS_TIMEOUT_S
 
 
 def test_package_coverage_ignores_nonpackage_and_missing_sources():
@@ -95,6 +97,7 @@ def test_pytest_shard_records_selected_scripts_with_coverage():
         result = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "tests/test_runner.py", "-n", "2"],
             cwd=PYTEST_SHARD_ROOT, env=env, capture_output=True, text=True, check=False,
+            timeout=PYTEST_SHARD_NESTED_TIMEOUT_S * effective_runner_budget_scale(),
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert output.exists(), "pytest shard did not publish its dependency map"
@@ -105,6 +108,7 @@ def test_pytest_shard_records_selected_scripts_with_coverage():
 
 @pytest.mark.parametrize("recording", [False, True])
 def test_recording_timeout_reaps_descendant_holding_pipes(recording):
+    budget_scale = effective_runner_budget_scale()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         script = root / "child.py"
@@ -129,31 +133,45 @@ def test_recording_timeout_reaps_descendant_holding_pipes(recording):
         real_communicate = subprocess.Popen.communicate
         readiness_observed = False
         escalation_requested = False
+        owned_process = None
 
         def communicate_after_shard_descendant_ready(process, *args, **kwargs):
-            nonlocal readiness_observed, escalation_requested
+            nonlocal readiness_observed, escalation_requested, owned_process
             if isinstance(process.args, list) and process.args[-1] == str(script):
+                owned_process = process
                 if not readiness_observed:
+                    deadline = time.monotonic() + PYTEST_SHARD_TIMEOUT_S * budget_scale
                     while not marker.exists():
                         assert process.poll() is None, "runner exited before descendant became ready"
+                        assert time.monotonic() < deadline, f"descendant not ready: returncode={process.poll()}"
                         time.sleep(PYTEST_SHARD_READINESS_POLL_S)
                     readiness_observed = True
                 elif not escalation_requested:
+                    deadline = time.monotonic() + PYTEST_SHARD_TIMEOUT_S * budget_scale
                     while not reaped_marker.exists():
                         assert process.poll() is None, "runner exited before reaping the descendant"
+                        assert time.monotonic() < deadline, f"descendant not reaped: returncode={process.poll()}"
                         time.sleep(PYTEST_SHARD_READINESS_POLL_S)
                     escalation_requested = True
                     raise subprocess.TimeoutExpired(process.args, kwargs["timeout"])
             return real_communicate(process, *args, **kwargs)
 
         env = {PYTEST_SHARD_MAP_ENV: str(root / "map.json") if recording else ""}
-        with patch.dict(os.environ, env), \
-                patch.object(shard_pytest_runner, "SCRIPTS", [str(script)]), \
-                patch.object(shard_pytest_runner, "RUNNER_SUBPROCESS_TIMEOUT_S", PYTEST_SHARD_TIMEOUT_S), \
-                patch.object(subprocess.Popen, "communicate", communicate_after_shard_descendant_ready), \
-                patch.object(shard_pytest_runner.os, "killpg", wraps=os.killpg) as kill_group:
-            with pytest.raises(AssertionError, match="timed out"):
-                shard_pytest_runner.test_script(str(script), shard_pytest_runner.MIN_RUNNER_SCALE)
+        try:
+            with patch.dict(os.environ, env), \
+                    patch.object(shard_pytest_runner, "SCRIPTS", [str(script)]), \
+                    patch.object(shard_pytest_runner, "RUNNER_SUBPROCESS_TIMEOUT_S", PYTEST_SHARD_TIMEOUT_S), \
+                    patch.object(subprocess.Popen, "communicate", communicate_after_shard_descendant_ready), \
+                    patch.object(shard_pytest_runner.os, "killpg", wraps=os.killpg) as kill_group:
+                with pytest.raises(AssertionError, match="timed out"):
+                    shard_pytest_runner.test_script(str(script), budget_scale)
+        finally:
+            if owned_process is not None and owned_process.poll() is None:
+                try:
+                    os.killpg(owned_process.pid, shard_pytest_runner.signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                owned_process.communicate(timeout=PYTEST_SHARD_TIMEOUT_S * budget_scale)
         descendant_pid, descendant_group = json.loads(marker.read_text())
         assert descendant_pid != descendant_group
         assert [entry.args[1] for entry in kill_group.call_args_list] == [
@@ -183,8 +201,9 @@ def test_recording_timeout_bounds_pipe_collection():
             patch.object(shard_pytest_runner.subprocess, "Popen", return_value=child), \
             patch.object(shard_pytest_runner.os, "killpg"):
         with pytest.raises(AssertionError, match="timed out"):
-            shard_pytest_runner.test_script(__file__, shard_pytest_runner.MIN_RUNNER_SCALE)
-    assert child.communicate.call_args_list[-1].kwargs["timeout"] == shard_pytest_runner.RUNNER_TIMEOUT_PIPE_COLLECTION_S
+            shard_pytest_runner.test_script(__file__, shard_pytest_runner.MAX_RUNNER_SCALE)
+    assert child.communicate.call_args_list[-1].kwargs["timeout"] == (
+        shard_pytest_runner.RUNNER_TIMEOUT_PIPE_COLLECTION_S * shard_pytest_runner.MAX_RUNNER_SCALE)
     child.stdout.close.assert_called_once()
     child.stderr.close.assert_called_once()
 
