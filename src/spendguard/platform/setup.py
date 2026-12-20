@@ -1340,6 +1340,13 @@ def _write_store(s, value):
     store this command can't own (secrets live in keys.env / the real env, never in config.json)."""
     import json
     store = s["store"]
+    if value is not None and "minimum" in s:
+        try:
+            valid = int(value) >= s["minimum"]
+        except (TypeError, ValueError):
+            valid = False
+        if not valid:
+            raise ValueError(f"{s['key']} must be an integer at least {s['minimum']}")
     if store == "config.json:tripwire.declared_metered" and value is not None:
         config.validate_declared_metered_workloads(value)
     if store == "config.json:consumer_audit_declarations" and value is not None:

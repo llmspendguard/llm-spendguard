@@ -43,10 +43,11 @@ def test_queue_defers_all_steps_after_the_first_unit_spends_deadline():
     assert executed == ["ledger_space"]
     ledger_work.assert_not_called()
     reclaim.assert_not_called()
-    retention.assert_called_once_with(budget_seconds=lane_queue.QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT)
+    retention.assert_not_called()
     for name in ("ledger", "receipt_render_snapshot", "home_reclaim",
                  "delegate_archive_index_backfill", "true_down_restore_index_backfill",
-                 "gate_audit_index_backfill", "legacy_submission_archive_index", "queue_archive_index_backfill"):
+                 "gate_audit_index_backfill", "legacy_submission_archive_index", "queue_archive_index_backfill",
+                 "full_snapshot_retention"):
         assert latest[name]["result"]["status"] == "deferred", (name, latest.get(name))
     assert clock.now <= deadline + BOUNDED_UNIT_SECONDS
 
@@ -82,7 +83,7 @@ def test_scheduled_reclaim_receives_shared_tick_deadline():
     reclaim.assert_called_once_with(deadline_at=tick_deadline)
 
 
-def test_snapshot_verification_has_its_own_configured_budget_after_tick_expires():
+def test_snapshot_verification_uses_tick_deadline_and_its_own_budget():
     tick_deadline = SHARED_TICK_SECONDS
     snapshot_budget = SHARED_TICK_SECONDS * 3
 
@@ -94,7 +95,7 @@ def test_snapshot_verification_has_its_own_configured_budget_after_tick_expires(
             return operation()
         return {}
 
-    with patch.object(lane_queue, "time", SimpleNamespace(monotonic=lambda: tick_deadline)), \
+    with patch.object(lane_queue, "time", SimpleNamespace(monotonic=lambda: 0.0)), \
             patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
             patch.object(lane_queue, "_release_drain_lock"), \
             patch.object(lane_queue, "_qcfg", side_effect=configured_budget), \
@@ -104,7 +105,7 @@ def test_snapshot_verification_has_its_own_configured_budget_after_tick_expires(
             patch("spendguard.manage.admission.retain_verified_full_snapshots",
                   return_value={"status": "deferred", "reason": "verification budget exhausted", "removed": 0}) as retention:
         assert not lane_queue.run_queue_background_maintenance(deadline_at=tick_deadline)
-    retention.assert_called_once_with(budget_seconds=snapshot_budget)
+    retention.assert_called_once_with(budget_seconds=snapshot_budget, deadline_at=tick_deadline)
 
 
 def test_interrupted_snapshot_is_recorded_as_deferral_and_cli_succeeds():
@@ -128,10 +129,9 @@ def test_interrupted_snapshot_is_recorded_as_deferral_and_cli_succeeds():
 
         def fixture_queue_config(name, default):
             return {"full_snapshot_verification_budget_seconds": SHARED_TICK_SECONDS,
-                    "maintenance_tick_budget_seconds": 0.0}.get(name, default)
+                    "maintenance_tick_budget_seconds": SHARED_TICK_SECONDS}.get(name, default)
 
-        with patch.object(lane_queue, "time", SimpleNamespace(monotonic=lambda: SHARED_TICK_SECONDS)), \
-                patch.object(retention, "_start_full_snapshot_verifier", side_effect=run_interrupted_attempt), \
+        with patch.object(retention, "_start_full_snapshot_verifier", side_effect=run_interrupted_attempt), \
                 patch("spendguard.store.configuration.home_dir", return_value=home), \
                 patch.object(lane_queue, "_qcfg", side_effect=fixture_queue_config), \
                 patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
@@ -195,7 +195,7 @@ def test_snapshot_verification_does_not_hold_drain_lock():
 
     def maintain():
         try:
-            lane_queue.run_queue_background_maintenance(deadline_at=0)
+            lane_queue.run_queue_background_maintenance(deadline_at=float("inf"))
         except Exception as error:
             errors.append(error)
 
@@ -212,8 +212,12 @@ def test_snapshot_verification_does_not_hold_drain_lock():
                 assert drain_lock is not None and drain_lock >= 0
             finally:
                 lane_queue._release_drain_lock(drain_lock)
-            competing = lane_queue.run_queue_background_maintenance(deadline_at=0)
-            assert competing and "snapshot retention writer lock unavailable" in competing[0]["message"]
+            competing = lane_queue.run_queue_background_maintenance(deadline_at=float("inf"))
+            assert not competing
+            result = lane_queue.read_background_maintenance_status()["latest"]["full_snapshot_retention"]["result"]
+            assert result["status"] == "deferred"
+            assert result["reason"] == "snapshot retention writer lock busy"
+            assert result["deferral_count"] >= 1
         finally:
             finish.set()
             thread.join(timeout=SHARED_TICK_SECONDS * 10)
@@ -238,12 +242,26 @@ def test_snapshot_deferral_streak_is_persisted_and_reset():
         assert result["deferral_count"] == 1
 
 
+def test_snapshot_lock_unavailable_is_a_maintenance_error():
+    with tempfile.TemporaryDirectory() as directory, \
+            patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
+            patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+            patch.object(lane_queue, "_release_drain_lock"), \
+            patch.object(lane_queue, "_acquire_queue_file_lock", return_value=-1), \
+            patch.object(lane_queue, "run_recorded_background_maintenance"), \
+            patch.object(lane_queue, "maintain_ledger_space_report"), \
+            patch.object(lane_queue, "read_background_maintenance_status", return_value={"latest": {}}):
+        errors = lane_queue.run_queue_background_maintenance(deadline_at=float("inf"))
+    assert errors == [{"class": "RuntimeError", "message": "snapshot retention writer lock unavailable"}]
+
+
 if __name__ == "__main__":
     test_interrupted_snapshot_is_recorded_as_deferral_and_cli_succeeds()
     test_queue_defers_all_steps_after_the_first_unit_spends_deadline()
     test_archive_batches_receive_the_shared_tick_deadline()
     test_scheduled_reclaim_receives_shared_tick_deadline()
-    test_snapshot_verification_has_its_own_configured_budget_after_tick_expires()
+    test_snapshot_verification_uses_tick_deadline_and_its_own_budget()
     test_ledger_maintenance_stops_between_batches_at_shared_deadline()
     test_snapshot_verification_does_not_hold_drain_lock()
     test_snapshot_deferral_streak_is_persisted_and_reset()
+    test_snapshot_lock_unavailable_is_a_maintenance_error()

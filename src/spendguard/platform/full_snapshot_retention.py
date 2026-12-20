@@ -255,6 +255,9 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
         return {"status": "deferred", "reason": "snapshot scan budget exhausted", "removed": 0}
     if len(candidates) < 2:
         return {"removed": 0}
+    backlog = len(candidates) - 1
+    if time.monotonic() >= deadline:
+        return {"status": "deferred", "reason": "snapshot identity budget exhausted", "removed": 0, "prunable_backlog": backlog}
     newest = candidates[0]
     identity = _full_snapshot_identity(newest)
     state_dir = Path(home_dir())
@@ -262,7 +265,7 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
     state_path = state_dir / FULL_SNAPSHOT_VERIFICATION_STATE
     lease = acquire_background_owner_file_lock(state_dir / FULL_SNAPSHOT_VERIFICATION_LEASE, mode=FULL_SNAPSHOT_LEASE_MODE)
     if lease is None or lease < 0:
-        return {"status": "deferred", "reason": "verification running" if lease is None else "locking unavailable", "removed": 0}
+        return {"status": "deferred", "reason": "verification running" if lease is None else "locking unavailable", "removed": 0, "prunable_backlog": backlog}
     try:
         state = _read_full_snapshot_verification(state_path)
         attempts = state.setdefault("attempts", [])
@@ -273,11 +276,14 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
             _write_full_snapshot_verification(state_path, state)
         if attempts and attempts[-1]["outcome"] == "ok":
             verified_identity = attempts[-1]["identity"]
-            for index, candidate in enumerate(candidates[:-1]):
+            for candidate in candidates[:-1]:
+                if time.monotonic() >= deadline:
+                    return {"status": "deferred", "reason": "snapshot identity budget exhausted", "removed": 0, "prunable_backlog": backlog}
                 if str(candidate.resolve()) == verified_identity[0] and _full_snapshot_identity(candidate) == verified_identity:
                     newest, identity = candidate, verified_identity
-                    candidates = candidates[index:]
                     break
+        if time.monotonic() >= deadline:
+            return {"status": "deferred", "reason": "snapshot identity budget exhausted", "removed": 0, "prunable_backlog": backlog}
         verified = _last_full_snapshot_attempt(state_path, identity)
         if verified and verified["outcome"] == "integrity_failure":
             raise RuntimeError("full snapshot verification failed: " + verified.get("error", "unknown error"))
@@ -291,28 +297,35 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
             transient = verified and verified["outcome"] in ("error", "interrupted")
             prior_retry = verified.get("retry_seconds", initial_retry) if transient else initial_retry
             if transient and time.time() < verified.get("finished_at", 0) + prior_retry:
-                return {"status": "deferred", "reason": "verification retry backoff", "removed": 0}
+                return {"status": "deferred", "reason": "verification retry backoff", "removed": 0, "prunable_backlog": backlog}
             retry_seconds = min(maximum_retry, prior_retry * retry_growth) if transient else initial_retry
             previous = ([verified] if verified else []) + attempts[-1:]
             attempt_budget = _full_snapshot_attempt_budget(
                 previous, identity, budget_seconds, completed_bytes=state["completed_bytes"],
                 completed_seconds=state["completed_seconds"],
                 interrupted_budget=state.get("interrupted_budget_seconds", 0))
+            if time.monotonic() >= deadline:
+                return {"status": "deferred", "reason": "snapshot scheduling budget exhausted", "removed": 0, "prunable_backlog": backlog}
             state["attempts"] = [{"identity": identity, "outcome": "running", "started_at": time.time(),
                                   "budget_seconds": attempt_budget, "retry_seconds": retry_seconds}]
             _write_full_snapshot_verification(state_path, state)
             try:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("snapshot scheduling budget exhausted")
                 (_start_verifier or _start_full_snapshot_verifier)(state_path, lease)
-            except Exception:
+            except Exception as error:
                 state["attempts"][-1]["outcome"] = "interrupted"
                 state["attempts"][-1]["elapsed_seconds"] = 0.0
                 state["attempts"][-1]["finished_at"] = time.time()
                 _write_full_snapshot_verification(state_path, state)
-                return {"status": "deferred", "reason": "verification start failed", "removed": 0}
-            return {"status": "deferred", "reason": "verification scheduled", "removed": 0}
+                reason = str(error) if isinstance(error, TimeoutError) else "verification start failed"
+                return {"status": "deferred", "reason": reason, "removed": 0, "prunable_backlog": backlog}
+            return {"status": "deferred", "reason": "verification scheduled", "removed": 0, "prunable_backlog": backlog}
+        if time.monotonic() >= deadline:
+            return {"status": "deferred", "reason": "snapshot identity budget exhausted", "removed": 0, "prunable_backlog": backlog}
         with _full_snapshot_writer_exclusion(newest) as snapshot_lock:
             if snapshot_lock is None or _full_snapshot_identity(newest) != identity:
-                return {"status": "deferred", "reason": "snapshot identity changed", "removed": 0}
+                return {"status": "deferred", "reason": "snapshot identity changed", "removed": 0, "prunable_backlog": backlog}
             return _prune_verified_full_snapshot_candidates(candidates, newest, identity, deadline)
     finally:
         os.close(lease)
@@ -323,17 +336,28 @@ def _prune_verified_full_snapshot_candidates(candidates, newest, identity, deadl
     from spendguard.store.configuration import advisor_num
 
     removed = 0
-    limit = max(0, advisor_num("full_snapshot_removals_per_tick", FULL_SNAPSHOT_REMOVALS_PER_TICK))
-    for old in candidates[1:limit + 1]:
+    limit = advisor_num("full_snapshot_removals_per_tick", FULL_SNAPSHOT_REMOVALS_PER_TICK)
+    if limit <= 0:
+        return {"status": "deferred", "reason": "snapshot removal limit must be positive", "removed": 0,
+                "prunable_backlog": len(candidates) - 1}
+    verified_index = candidates.index(newest)
+    for old in candidates[verified_index + 1:verified_index + limit + 1]:
         if time.monotonic() >= deadline:
             return {"status": "deferred", "reason": "snapshot prune budget exhausted", "removed": removed,
                     "prunable_backlog": len(candidates) - removed - 1}
         if _full_snapshot_identity(newest) != identity:
-            return {"status": "deferred", "reason": "snapshot identity changed", "removed": removed}
+            return {"status": "deferred", "reason": "snapshot identity changed", "removed": removed,
+                    "prunable_backlog": len(candidates) - removed - 1}
+        if time.monotonic() >= deadline:
+            return {"status": "deferred", "reason": "snapshot prune budget exhausted", "removed": removed,
+                    "prunable_backlog": len(candidates) - removed - 1}
         old.unlink()
         for suffix in ("-wal", "-shm"):
             old.with_name(old.name + suffix).unlink(missing_ok=True)
         removed += 1
+    if not removed and len(candidates) > 1:
+        return {"status": "deferred", "reason": "snapshot pruning made no progress", "removed": 0,
+                "prunable_backlog": len(candidates) - 1}
     return {"removed": removed, "remaining": len(candidates) - removed,
             "prunable_backlog": len(candidates) - removed - 1}
 
@@ -347,8 +371,15 @@ def collect_full_snapshot_candidates(directory, deadline):
             raise TimeoutError("snapshot directory scan timed out")
         if entry.match("spend-*.db") and entry.is_file() and not entry.is_symlink():
             candidates.append(entry)
-    candidates.sort(key=lambda path: (path.name.split("-", 2)[1], path.stat().st_mtime_ns), reverse=True)
-    return candidates
+    keyed = []
+    for path in candidates:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("snapshot sort key collection timed out")
+        keyed.append(((path.name.split("-", 2)[1], path.stat().st_mtime_ns), path))
+    keyed.sort(key=lambda pair: pair[0], reverse=True)
+    if time.monotonic() >= deadline:
+        raise TimeoutError("snapshot sorting timed out")
+    return [path for _, path in keyed]
 
 
 SNAPSHOT_DEFERRAL_COUNT_LIMIT_DEFAULT = 3

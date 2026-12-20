@@ -303,7 +303,7 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
          desc="Multiplier for successive transient full-snapshot verification retry delays."),
     dict(section="advisor", key="full_snapshot_removals_per_tick",
          store="config.json:advisor.full_snapshot_removals_per_tick", env=None,
-         default=None, kind="int", secret=False,
+         default=None, kind="int", secret=False, minimum=1,
          desc="Maximum verified-older full snapshots removed by one background retention tick."),
     dict(section="advisor", key="full_snapshot_backlog_limit",
          store="config.json:advisor.full_snapshot_backlog_limit", env=None,

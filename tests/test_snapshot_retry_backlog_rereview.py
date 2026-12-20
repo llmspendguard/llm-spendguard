@@ -132,7 +132,131 @@ def test_snapshot_backlog_health_tracks_growth_and_limit():
         assert retention.snapshot_retention_deferral_health(INITIAL_TIME)["status"] == "RED"
 
 
+def test_snapshot_backlog_counts_successors_newer_than_verified_copy():
+    with tempfile.TemporaryDirectory() as temporary:
+        home = Path(temporary)
+        directory = home / "snapshots"
+        _rereview_snapshot_files(directory, SNAPSHOT_COUNT)
+        def finish(path, _lease):
+            retention._execute_full_snapshot_attempt(path)
+        with patch("spendguard.store.configuration.home_dir", return_value=home), \
+                patch("spendguard.store.configuration.config_store._cfg_get", side_effect=_rereview_snapshot_settings):
+            retention.retain_verified_full_snapshots(directory, _start_verifier=finish)
+            successor = directory / "spend-20260201T000000Z-successor.db"
+            with sqlite3.connect(successor) as connection:
+                connection.execute("CREATE TABLE spend_events (id INTEGER)")
+            result = retention.retain_verified_full_snapshots(directory, _start_verifier=finish)
+            assert successor.exists()
+            assert (directory / f"spend-202601{SNAPSHOT_COUNT:02d}T000000Z-fixture.db").exists()
+            assert not (directory / f"spend-202601{SNAPSHOT_COUNT - 1:02d}T000000Z-fixture.db").exists()
+            assert result["prunable_backlog"] == SNAPSHOT_COUNT + 1 - REMOVAL_LIMIT - 1
+
+
+def test_snapshot_nonpositive_removal_config_is_rejected():
+    from spendguard.platform.setup import set_declared_configuration_value
+
+    with tempfile.TemporaryDirectory() as temporary, \
+            patch("spendguard.config.CONFIG_JSON", Path(temporary) / "config.json"):
+        for invalid in ("0", "-1"):
+            assert set_declared_configuration_value("advisor.full_snapshot_removals_per_tick", invalid) == 2
+
+
+def test_snapshot_nonpositive_existing_removal_config_defers():
+    with tempfile.TemporaryDirectory() as temporary:
+        home = Path(temporary)
+        directory = home / "snapshots"
+        _rereview_snapshot_files(directory, SNAPSHOT_COUNT)
+        def finish(path, _lease):
+            retention._execute_full_snapshot_attempt(path)
+        def invalid_settings(section, key, default):
+            return 0 if key == "full_snapshot_removals_per_tick" else _rereview_snapshot_settings(section, key, default)
+        with patch("spendguard.store.configuration.home_dir", return_value=home), \
+                patch("spendguard.store.configuration.config_store._cfg_get", side_effect=invalid_settings):
+            retention.retain_verified_full_snapshots(directory, _start_verifier=finish)
+            for _ in range(DEFERRAL_LIMIT):
+                result = retention.retain_verified_full_snapshots(directory, _start_verifier=finish)
+                assert result["status"] == "deferred" and result["removed"] == 0
+                lane_queue.record_background_maintenance_outcome("full_snapshot_retention", result, 0)
+            assert retention.snapshot_retention_deferral_health(INITIAL_TIME)["status"] == "RED"
+
+
+def test_snapshot_pruning_defers_when_identity_check_exhausts_deadline():
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary) / "snapshots"
+        _rereview_snapshot_files(directory, 2)
+        candidates = sorted(directory.iterdir(), reverse=True)
+        clock = [0.0]
+        def identity_after_deadline(path):
+            clock[0] = 2.0
+            return str(path)
+        with patch("time.monotonic", side_effect=lambda: clock[0]), \
+                patch.object(retention, "_full_snapshot_identity", side_effect=identity_after_deadline):
+            result = retention._prune_verified_full_snapshot_candidates(candidates, candidates[0], str(candidates[0]), 1.0)
+        assert result["status"] == "deferred" and result["removed"] == 0
+        assert candidates[1].exists()
+
+
+def test_snapshot_scan_checks_deadline_during_sort_key_collection():
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary) / "snapshots"
+        _rereview_snapshot_files(directory, 2)
+        readings = iter([0.0, 0.0, 2.0, 2.0, 2.0])
+        with patch("time.monotonic", side_effect=lambda: next(readings, 2.0)):
+            try:
+                retention.collect_full_snapshot_candidates(directory, 1.0)
+            except TimeoutError:
+                return
+        raise AssertionError("sort keys were gathered after the deadline")
+
+
+def test_snapshot_zero_progress_with_outstanding_backlog_defers():
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary) / "snapshots"
+        _rereview_snapshot_files(directory, 2)
+        candidates = sorted(directory.iterdir(), reverse=True)
+        result = retention._prune_verified_full_snapshot_candidates(candidates, candidates[-1], [], float("inf"))
+        assert result["status"] == "deferred" and result["prunable_backlog"] == 1
+
+
+def test_snapshot_verifier_not_started_after_scheduling_deadline():
+    with tempfile.TemporaryDirectory() as temporary:
+        home = Path(temporary)
+        directory = home / "snapshots"
+        _rereview_snapshot_files(directory, 2)
+        clock = [0.0]
+        started = []
+        def consume_budget(*_args, **_kwargs):
+            clock[0] = 2.0
+            return 1.0
+        with patch("spendguard.store.configuration.home_dir", return_value=home), \
+                patch("time.monotonic", side_effect=lambda: clock[0]), \
+                patch.object(retention, "_full_snapshot_attempt_budget", side_effect=consume_budget):
+            result = retention.retain_verified_full_snapshots(
+                directory, deadline_at=1.0, _start_verifier=lambda *_args: started.append(True))
+        assert result["status"] == "deferred" and not started
+
+
+def test_snapshot_deferred_verification_reports_current_backlog():
+    with tempfile.TemporaryDirectory() as temporary:
+        home = Path(temporary)
+        directory = home / "snapshots"
+        _rereview_snapshot_files(directory, SNAPSHOT_COUNT)
+        with patch("spendguard.store.configuration.home_dir", return_value=home), \
+                patch.object(retention, "acquire_background_owner_file_lock", return_value=None):
+            result = retention.retain_verified_full_snapshots(directory)
+        assert result["status"] == "deferred"
+        assert result["prunable_backlog"] == SNAPSHOT_COUNT - 1
+
+
 if __name__ == "__main__":
+    test_snapshot_deferred_verification_reports_current_backlog()
+    test_snapshot_verifier_not_started_after_scheduling_deadline()
+    test_snapshot_pruning_defers_when_identity_check_exhausts_deadline()
+    test_snapshot_scan_checks_deadline_during_sort_key_collection()
+    test_snapshot_zero_progress_with_outstanding_backlog_defers()
+    test_snapshot_backlog_counts_successors_newer_than_verified_copy()
+    test_snapshot_nonpositive_removal_config_is_rejected()
+    test_snapshot_nonpositive_existing_removal_config_defers()
     test_transient_snapshot_error_retries_after_backoff_and_recovers()
     test_snapshot_integrity_failure_sticks_to_unchanged_identity()
     test_snapshot_prune_limit_reports_older_backlog()

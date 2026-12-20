@@ -2608,17 +2608,26 @@ def run_queue_background_maintenance(*, deadline_at=None):
                 logging.getLogger(__name__).exception("Background maintenance failed: %s", name)
     finally:
         _release_drain_lock(lock_fd)
+    if time.monotonic() >= deadline_at:
+        record_background_maintenance_outcome(
+            "full_snapshot_retention", {"status": "deferred", "reason": "tick deadline"}, 0.0)
+        return errors
     from ...store.configuration import home_dir
     snapshot_home = pathlib.Path(home_dir())
     snapshot_home.mkdir(parents=True, exist_ok=True)
     snapshot_lock = _acquire_queue_file_lock(snapshot_home / "lane_queue.snapshot_retention.lock")
-    if snapshot_lock is None or snapshot_lock < 0:
+    if snapshot_lock is None:
+        record_background_maintenance_outcome(
+            "full_snapshot_retention", {"status": "deferred", "reason": "snapshot retention writer lock busy"}, 0.0)
+        return errors
+    if snapshot_lock < 0:
         errors.append({"class": "RuntimeError", "message": "snapshot retention writer lock unavailable"})
         return errors
     try:
         run_recorded_background_maintenance("full_snapshot_retention", lambda: retain_verified_full_snapshots(
             budget_seconds=float(_qcfg("full_snapshot_verification_budget_seconds",
-                                       QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT))))
+                                       QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT)),
+            deadline_at=deadline_at))
     except Exception as error:
         errors.append({"class": type(error).__name__, "message": str(error)})
         logging.getLogger(__name__).exception("Background maintenance failed: full_snapshot_retention")
