@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; retry transient snapshot verification and report pruning backlog",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/full_snapshot_retention.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 20.996623041441346
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 17.551846668869324
+      }
+    }
+  }
+}

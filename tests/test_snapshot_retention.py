@@ -17,6 +17,7 @@ atexit.register(shutil.rmtree, os.environ["SPENDGUARD_HOME"], ignore_errors=True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from spendguard import budget, config   # noqa: E402
+from spendguard.platform import full_snapshot_retention   # noqa: E402
 
 SNAPSHOT_OLD_ACCESS_TIME_NS = 1
 
@@ -53,8 +54,14 @@ _stale.write_text("x")
 # A verification read may update an old access time without changing the backup.
 _newest = max(SNAP.glob("spend-*.db"), key=lambda path: (path.name.split("-", 2)[1], path.stat().st_mtime_ns))
 os.utime(_newest, ns=(SNAPSHOT_OLD_ACCESS_TIME_NS, _newest.stat().st_mtime_ns))
-while _n_snaps() > 1:
-    budget.retain_verified_full_snapshots(SNAP)
+def _complete_snapshot_verification(state_path, _lease):
+    full_snapshot_retention._execute_full_snapshot_attempt(state_path)
+
+
+for _ in range(_n_snaps() + 1):
+    if _n_snaps() <= 1:
+        break
+    budget.retain_verified_full_snapshots(SNAP, _start_verifier=_complete_snapshot_verification)
 fails += report_check("verified retention keeps exactly one snapshot", _n_snaps() == 1)
 fails += report_check("pruned WAL companion was removed", not (SNAP / (_stale.name + "-wal")).exists())
 fails += report_check("pruned SHM companion was removed", not (SNAP / (_stale.name + "-shm")).exists())

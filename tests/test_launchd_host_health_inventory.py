@@ -94,7 +94,7 @@ def exercise_launchd_host_health_inventory():
                 return next(job for job in report["jobs"] if job["label"] == label)
 
             fresh = inspect_fixture()
-            assert fresh["status"] == "OK", fresh
+            assert fresh["status"] == "UNKNOWN", fresh
             corrupt_label = label.rpartition(".")[0] + ".fixture-corrupt"
             corrupt = agents / f"{corrupt_label}.plist"
             corrupt.write_bytes(b"<plist><dict><invalid")
@@ -103,13 +103,13 @@ def exercise_launchd_host_health_inventory():
             report = launchd_host_health(agents_dir=agents, uid=FIXTURE_UID, now=now,
                                          timeout=FIXTURE_SPAWN_TIMEOUT_SECONDS)
             jobs = {job["label"]: job for job in report["jobs"]}
-            assert report["status"] == "RED" and jobs[label]["status"] == "OK", report
+            assert report["status"] == "RED" and jobs[label]["status"] == "UNKNOWN", report
             assert jobs[corrupt_label]["status"] == "UNKNOWN" and "plist unavailable:" in jobs[corrupt_label]["detail"], report
             assert unrelated.stem not in jobs, report
             corrupt.unlink()
             report = launchd_host_health(agents_dir=agents, uid=FIXTURE_UID, now=now,
                                          timeout=FIXTURE_SPAWN_TIMEOUT_SECONDS)
-            assert report["status"] == "RED" and jobs[label]["status"] == "OK", report
+            assert report["status"] == "RED" and jobs[label]["status"] == "UNKNOWN", report
             unrelated.unlink()
             os.environ["FIXTURE_EXIT"] = str(FIXTURE_EXIT_CONFIG)
             failed = inspect_fixture()
@@ -162,7 +162,7 @@ def _exercise_tripwire_launchd_exit_meanings(root):
         (root / (document['Label'] + '.plist')).write_bytes(plistlib.dumps(document))
         outcomes = []
         for code in (1, 2, 3):
-            with mock.patch.object(fleet, 'launchd_health_last_exit', return_value=(code, None)):
+            with mock.patch.object(fleet, 'launchd_health_exit_and_pid', return_value=(code, None, None)):
                 report = launchd_host_health(agents_dir=root, uid=FIXTURE_UID)
             outcomes.append(next(job for job in report['jobs'] if job['label'] == declaration['Label']))
         assert outcomes[0]['status'] == 'RED' and 'protected-lane leak found' in outcomes[0]['detail'], outcomes
@@ -201,7 +201,7 @@ def test_launchd_generic_failure_reports_declared_log_and_check_command():
     check_command = "fixture-check-command"
     declaration = {"LogPath": str(log_path), "CheckCommand": check_command}
     plist = {"ProgramArguments": [sys.executable], "StartInterval": FIXTURE_INTERVAL_SECONDS}
-    with mock.patch.object(fleet, "launchd_health_last_exit", return_value=(1, None)):
+    with mock.patch.object(fleet, "launchd_health_exit_and_pid", return_value=(1, None, None)):
         result = fleet.launchd_health_inspect_job(
             fleet.ORPHAN_REAP_LAUNCHD_LABEL, plist, FIXTURE_UID, time.time(),
             FIXTURE_SPAWN_TIMEOUT_SECONDS, declaration)
@@ -215,6 +215,152 @@ def test_launchd_receipt_inventory_works_without_checkout_scripts():
     assert "check failed (FileNotFoundError)" not in result
 
 
+def test_launchd_receipt_separates_statuses_and_reasons():
+    jobs = [{"label": "failed", "status": "RED", "detail": "exit 1"},
+            {"label": "uncertain", "status": "UNKNOWN", "detail": "not loaded"}]
+    with mock.patch.object(fleet, "launchd_host_health", return_value={"status": "RED", "jobs": jobs}):
+        receipt = fleet.launchd_receipt_health()
+    assert "RED: failed (exit 1)" in receipt, receipt
+    assert "UNKNOWN: uncertain (not loaded)" in receipt, receipt
+
+
+def test_launchd_live_keepalive_and_prior_failure():
+    plist = {"ProgramArguments": [sys.executable], "KeepAlive": True}
+    for output, expected in (("pid = 123\nruns = 1\n", "UNKNOWN"),
+                             ("pid = 123\nruns = 2\nlast exit code = 0\n", "UNKNOWN"),
+                             ("pid = 123\nruns = 4\nlast exit code = 1\n", "RED")):
+        completed = subprocess.CompletedProcess([], 0, output, "")
+        with mock.patch.object(host_scheduler_boundary, "read_launchd_job_print", return_value=completed):
+            result = fleet.launchd_health_inspect_job("fixture", plist, FIXTURE_UID, time.time(),
+                                                       FIXTURE_SPAWN_TIMEOUT_SECONDS)
+        assert result["status"] == expected, result
+    assert "last exit 1" in result["detail"], result
+
+
+def test_launchd_zero_exit_without_independent_marker_is_unknown():
+    plist = {"ProgramArguments": [sys.executable], "StartInterval": FIXTURE_INTERVAL_SECONDS}
+    for label in (schedule.LABEL, fleet.LEAK_CACHE_REFRESH_LAUNCHD_LABEL):
+        with mock.patch.object(fleet, "launchd_health_exit_and_pid", return_value=(0, None, None)):
+            result = fleet.launchd_health_inspect_job(label, plist, FIXTURE_UID, time.time(),
+                                                       FIXTURE_SPAWN_TIMEOUT_SECONDS)
+        assert result["status"] == "UNKNOWN" and "last exit 0" in result["detail"], result
+
+
+def test_launchd_unavailable_inventory_preserves_retention_health():
+    from spendguard.platform import full_snapshot_retention
+
+    warning = {"label": "fixture-retention", "status": "RED", "detail": "deferred"}
+    with tempfile.TemporaryDirectory() as temporary:
+        root = pathlib.Path(temporary)
+        with mock.patch.object(full_snapshot_retention, "snapshot_retention_deferral_health", return_value=warning):
+            missing = launchd_host_health(agents_dir=root / "missing", uid=FIXTURE_UID)
+            with mock.patch.object(pathlib.Path, "glob", side_effect=OSError("fixture unavailable")):
+                inaccessible = launchd_host_health(agents_dir=root, uid=FIXTURE_UID)
+    for report in (missing, inaccessible):
+        assert warning in report["jobs"] and report["status"] == "RED", report
+
+
+def test_launchd_periodic_run_becomes_observed():
+    with tempfile.TemporaryDirectory() as temporary:
+        now = time.time()
+        plist = {"ProgramArguments": [sys.executable], "StartInterval": FIXTURE_INTERVAL_SECONDS}
+        with mock.patch.object(fleet.config, "HOME", pathlib.Path(temporary)):
+            for runs in (1, 2):
+                output = f"runs = {runs}\nlast exit code = 0\n"
+                completed = subprocess.CompletedProcess([], 0, output, "")
+                with mock.patch.object(host_scheduler_boundary, "read_launchd_job_print", return_value=completed):
+                    result = fleet.launchd_health_inspect_job("periodic-observed", plist, FIXTURE_UID,
+                                                              now + runs, FIXTURE_SPAWN_TIMEOUT_SECONDS)
+        assert result["status"] == "OBSERVED", result
+
+
+def test_launchd_observed_restarts_and_overdue_runs():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = pathlib.Path(temporary)
+        now = time.time()
+        def inspect(label, plist, runs, pid, when):
+            output = f"runs = {runs}\nlast exit code = 0\n"
+            if pid is not None:
+                output += f"pid = {pid}\n"
+            completed = subprocess.CompletedProcess([], 0, output, "")
+            with mock.patch.object(host_scheduler_boundary, "read_launchd_job_print", return_value=completed):
+                return fleet.launchd_health_inspect_job(label, plist, FIXTURE_UID, when,
+                                                        FIXTURE_SPAWN_TIMEOUT_SECONDS)
+        with mock.patch.object(fleet.config, "HOME", root):
+            daemon = {"ProgramArguments": [sys.executable], "KeepAlive": True}
+            assert inspect("daemon", daemon, 1, 101, now)["status"] == "UNKNOWN"
+            assert inspect("daemon", daemon, 4, 104, now + FIXTURE_INTERVAL_SECONDS)["status"] == "RED"
+            periodic = {"ProgramArguments": [sys.executable], "StartInterval": FIXTURE_INTERVAL_SECONDS}
+            assert inspect("periodic", periodic, 1, None, now)["status"] == "UNKNOWN"
+            assert inspect("periodic", periodic, 1, None, now + FIXTURE_INTERVAL_SECONDS * 3)["status"] == "RED"
+            assert inspect("hung", periodic, 2, 105, now)["status"] == "UNKNOWN"
+            assert inspect("hung", periodic, 2, 105, now + FIXTURE_INTERVAL_SECONDS * 3)["status"] == "RED"
+
+
+def test_launchd_sparse_restart_churn_is_red():
+    with tempfile.TemporaryDirectory() as temporary:
+        now = time.time()
+        plist = {"ProgramArguments": [sys.executable], "KeepAlive": True}
+        with mock.patch.object(fleet.config, "HOME", pathlib.Path(temporary)):
+            for runs, when in ((1, now), (7, now + 600)):
+                output = f"pid = {runs + 100}\nruns = {runs}\nlast exit code = 0\n"
+                completed = subprocess.CompletedProcess([], 0, output, "")
+                with mock.patch.object(host_scheduler_boundary, "read_launchd_job_print", return_value=completed):
+                    result = fleet.launchd_health_inspect_job("sparse-daemon", plist, FIXTURE_UID, when,
+                                                              FIXTURE_SPAWN_TIMEOUT_SECONDS)
+            assert result["status"] == "RED", result
+
+
+def test_launchd_calendar_zero_exit_becomes_overdue():
+    with tempfile.TemporaryDirectory() as temporary:
+        now = time.time()
+        plist = {"ProgramArguments": [sys.executable], "StartCalendarInterval": {"Hour": 3, "Minute": 0}}
+        output = "runs = 1\nlast exit code = 0\n"
+        completed = subprocess.CompletedProcess([], 0, output, "")
+        with mock.patch.object(fleet.config, "HOME", pathlib.Path(temporary)):
+            with mock.patch.object(host_scheduler_boundary, "read_launchd_job_print", return_value=completed):
+                fleet.launchd_health_inspect_job("calendar", plist, FIXTURE_UID, now, FIXTURE_SPAWN_TIMEOUT_SECONDS)
+                result = fleet.launchd_health_inspect_job("calendar", plist, FIXTURE_UID, now + 3 * 24 * 60 * 60,
+                                                          FIXTURE_SPAWN_TIMEOUT_SECONDS)
+            assert result["status"] == "RED", result
+
+
+def test_launchd_sparse_periodic_activity_is_not_assumed_recent():
+    with tempfile.TemporaryDirectory() as temporary:
+        now = time.time()
+        plist = {"ProgramArguments": [sys.executable], "StartInterval": FIXTURE_INTERVAL_SECONDS}
+        with mock.patch.object(fleet.config, "HOME", pathlib.Path(temporary)):
+            for runs, when in ((1, now), (2, now + 3 * FIXTURE_INTERVAL_SECONDS),
+                               (2, now + 3 * FIXTURE_INTERVAL_SECONDS + 1)):
+                completed = subprocess.CompletedProcess([], 0, f"runs = {runs}\nlast exit code = 0\n", "")
+                with mock.patch.object(host_scheduler_boundary, "read_launchd_job_print", return_value=completed):
+                    result = fleet.launchd_health_inspect_job("sparse-periodic", plist, FIXTURE_UID, when,
+                                                              FIXTURE_SPAWN_TIMEOUT_SECONDS)
+                if runs > 1:
+                    assert result["status"] == "UNKNOWN", result
+
+
+def test_launchd_unsupported_calendar_and_shared_log_are_unknown():
+    with tempfile.TemporaryDirectory() as temporary:
+        now = time.time()
+        with mock.patch.object(fleet.config, "HOME", pathlib.Path(temporary)):
+            for calendar_schedule in ({"Weekday": 1, "Hour": 3}, [{"Hour": 3}, {"Hour": 4}]):
+                plist = {"ProgramArguments": [sys.executable], "StartCalendarInterval": calendar_schedule}
+                for runs in (1, 2):
+                    completed = subprocess.CompletedProcess([], 0, f"runs = {runs}\nlast exit code = 0\n", "")
+                    with mock.patch.object(host_scheduler_boundary, "read_launchd_job_print", return_value=completed):
+                        result = fleet.launchd_health_inspect_job(str(schedule), plist, FIXTURE_UID, now + runs,
+                                                                  FIXTURE_SPAWN_TIMEOUT_SECONDS)
+                assert result["status"] == "UNKNOWN", result
+            plist = {"ProgramArguments": [sys.executable], "StartInterval": FIXTURE_INTERVAL_SECONDS}
+            completed = subprocess.CompletedProcess([], 0, "runs = 1\nlast exit code = 0\n", "")
+            with mock.patch.object(host_scheduler_boundary, "read_launchd_job_print", return_value=completed):
+                with mock.patch.object(fleet, "launchd_health_freshness_evidence", return_value=(now, None)):
+                    result = fleet.launchd_health_inspect_job("shared-log", plist, FIXTURE_UID, now,
+                                                              FIXTURE_SPAWN_TIMEOUT_SECONDS)
+            assert result["status"] == "UNKNOWN", result
+
+
 if __name__ == "__main__":
     exercise_launchd_health_read_boundary()
     exercise_launchd_host_health_inventory()
@@ -222,4 +368,14 @@ if __name__ == "__main__":
     test_missing_declared_refresh_is_red()
     test_launchd_generic_failure_reports_declared_log_and_check_command()
     test_launchd_receipt_inventory_works_without_checkout_scripts()
+    test_launchd_receipt_separates_statuses_and_reasons()
+    test_launchd_live_keepalive_and_prior_failure()
+    test_launchd_zero_exit_without_independent_marker_is_unknown()
+    test_launchd_unavailable_inventory_preserves_retention_health()
+    test_launchd_periodic_run_becomes_observed()
+    test_launchd_observed_restarts_and_overdue_runs()
+    test_launchd_sparse_restart_churn_is_red()
+    test_launchd_calendar_zero_exit_becomes_overdue()
+    test_launchd_sparse_periodic_activity_is_not_assumed_recent()
+    test_launchd_unsupported_calendar_and_shared_log_are_unknown()
     print("launchd host health inventory: PASS")

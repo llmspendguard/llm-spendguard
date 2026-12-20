@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve launchd stability and verified successor evidence",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/fleet.py": {
+      "old": {
+        "max_cc": 45,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 53,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/platform/full_snapshot_retention.py": {
+      "old": {
+        "max_cc": 20,
+        "mi": 16.464075356499293
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 20.996623041441346
+      }
+    }
+  }
+}

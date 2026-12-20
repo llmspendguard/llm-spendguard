@@ -49,7 +49,7 @@ def test_queue_background_owner_refreshes_receipt_snapshot():
 
     refreshed = []
 
-    def run_snapshot_operation(name, operation):
+    def run_snapshot_operation(name, operation, **kwargs):
         if name == "receipt_render_snapshot":
             operation()
 
