@@ -1,5 +1,7 @@
 """Stream OpenAI batch output records for endpoint-specific collectors."""
 
+from spendguard.platform import iter_jsonl_records
+
 import json
 
 
@@ -32,7 +34,7 @@ def stream_openai_batch_output_rows(client, output_file_id, *, response_parser, 
     repeated safely.
     """
     with client.files.with_streaming_response.content(output_file_id) as resp:
-        for line in resp.iter_lines():
+        for line in iter_jsonl_records(resp.iter_bytes()):
             if not line or not str(line).strip():
                 continue
             if raw_line_observer is not None:

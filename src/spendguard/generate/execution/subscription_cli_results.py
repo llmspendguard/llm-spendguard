@@ -1,4 +1,6 @@
 """Provider CLI response contracts, independent of workspace and process ownership."""
+
+from spendguard.platform import iter_jsonl_records
 import json
 import time
 
@@ -65,7 +67,7 @@ def kimi_assistant_response_text(stdout):
     content (the final message, like codex's --output-last-message); content is a string or a list of text blocks.
     Mechanical extraction of a fixed event shape; '' when no assistant message is present."""
     text = ""
-    for ln in (stdout or "").splitlines():
+    for ln in iter_jsonl_records(stdout or ""):
         s = ln.strip()
         if not s.startswith("{"):
             continue

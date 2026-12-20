@@ -8,6 +8,8 @@ there may be adopted by owner, mode, and containment.
 """
 from __future__ import annotations
 
+from spendguard.platform import iter_jsonl_records
+
 import csv
 import ctypes
 import difflib
@@ -505,7 +507,7 @@ def verify_distribution_legacy_quarantine(root):
     if journal.is_symlink():
         raise RuntimeError(f'quarantine legacy intent ownership gap: {journal}')
     if journal.exists():
-        for line in journal.read_text().splitlines():
+        for line in iter_jsonl_records(journal.read_text()):
             if 'root_id' in json.loads(line):
                 raise RuntimeError(f'quarantine legacy intent ownership gap: {journal}')
 
@@ -519,7 +521,7 @@ def adopt_distribution_quarantine_audits(root, root_id):
             write_distribution_restore_audit(audit, state)
     journal = root / USER_SITE_INTENT_JOURNAL_FILENAME
     if journal.exists():
-        events = [json.loads(line) for line in journal.read_text().splitlines()]
+        events = [json.loads(line) for line in iter_jsonl_records(journal.read_text())]
         for event in events:
             event.setdefault('root_id', root_id)
         publish_distribution_private_text(
@@ -559,7 +561,7 @@ def active_distribution_staging_intents(root):
     journal = root / USER_SITE_INTENT_JOURNAL_FILENAME
     active = {}
     if journal.exists():
-        for line in journal.read_text().splitlines():
+        for line in iter_jsonl_records(journal.read_text()):
             event = json.loads(line)
             if event.get('root_id') != verify_distribution_quarantine_root(root):
                 raise RuntimeError(f'quarantine intent root id gap: {journal}')

@@ -16,6 +16,8 @@ Two stages:
 
 CLI: `spendguard mine-conv {index,synth} [--transcripts PATH] [--limit N] [--run]`.
 """
+
+from spendguard.platform import iter_jsonl_records
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 
 from ...capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
@@ -61,7 +63,7 @@ def _events_in(path, run_ids):
     """High-signal events in one transcript: a run batch-id mention, or a $-figure + decision keyword."""
     out = []
     try:
-        lines = open(path, errors="ignore").read().splitlines()
+        lines = list(iter_jsonl_records(open(path, errors="ignore").read()))
     except Exception:
         return out
     for i, ln in enumerate(lines):
@@ -371,7 +373,7 @@ def segments(tdir=None):
     for path in files:
         sid = os.path.splitext(os.path.basename(path))[0]
         try:
-            recs = [json.loads(ln) for ln in open(path, errors="ignore").read().splitlines() if ln.strip()]
+            recs = [json.loads(ln) for ln in list(iter_jsonl_records(open(path, errors="ignore").read())) if ln.strip()]
         except Exception:
             continue
         out += segment_records([r for r in recs if isinstance(r, dict)], sid=sid)
@@ -1080,7 +1082,7 @@ def batch_contexts(tdir=None, turns=10, maxchars=3500):
     for path in index.keys():
         conv = os.path.splitext(os.path.basename(path))[0]
         try:
-            lines = open(path, errors="ignore").read().splitlines()
+            lines = list(iter_jsonl_records(open(path, errors="ignore").read()))
         except Exception:
             continue
         seq, hits = [], {}

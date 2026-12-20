@@ -158,7 +158,7 @@ CASES = [
     ("gate._est_oai_resp", lambda cap: gate._est_oai_resp(
         dict({"model": REAL, "input": "extract"}, **({"max_output_tokens": cap} if cap else {})))[2]),
     ("gate._estimate_openai_jsonl", lambda cap: gate._estimate_openai_jsonl(json.dumps(
-        {"body": dict({"model": REAL, "messages": MSG}, **({"max_tokens": cap} if cap else {}))}).encode())["out_tok"]),
+        {"url": "/v1/chat/completions", "body": dict({"model": REAL, "messages": MSG}, **({"max_tokens": cap} if cap else {}))}).encode())["out_tok"]),
     ("gate._estimate_anthropic_requests", lambda cap: gate._estimate_anthropic_requests(
         [{"params": dict({"model": REAL, "messages": MSG}, **({"max_tokens": cap} if cap else {}))}])["out_tok"]),
 ]
@@ -174,7 +174,7 @@ for name, call in CASES:
           f"{capped_v} > {uncapped_v}")
 
 with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as fh:
-    fh.write(json.dumps({"body": {"model": REAL, "messages": MSG}}) + chr(10))
+    fh.write(json.dumps({"url": "/v1/chat/completions", "body": {"model": REAL, "messages": MSG}}) + chr(10))
     _jsonl = fh.name
 with contextlib.redirect_stderr(io.StringIO()):
     se = submit.estimate_submission_jsonl_cost(_jsonl, REAL)
@@ -204,8 +204,8 @@ check("expect() uses the EXPECTED one, not the worst case", eo.expect(REAL, sig=
 print("-- end to end: the number that started this --")
 body = {"model": REAL, "messages": [{"role": "user", "content": "extract the fields"}]}
 with contextlib.redirect_stderr(io.StringIO()):
-    capped = gate._estimate_openai_jsonl(json.dumps({"body": dict(body, max_tokens=8000)}).encode())
-    uncapped = gate._estimate_openai_jsonl(json.dumps({"body": body}).encode())
+    capped = gate._estimate_openai_jsonl(json.dumps({"url": "/v1/chat/completions", "body": dict(body, max_tokens=8000)}).encode())
+    uncapped = gate._estimate_openai_jsonl(json.dumps({"url": "/v1/chat/completions", "body": body}).encode())
 check("an uncapped request no longer estimates its output at ZERO", uncapped["out_tok"] > 0,
       str(uncapped["out_tok"]))
 check("it stays within the model's real ceiling", uncapped["out_tok"] <= 64_000, str(uncapped["out_tok"]))

@@ -1,6 +1,8 @@
 """Side-effecting receipt output orchestration."""
 from __future__ import annotations
 
+from spendguard.platform import iter_jsonl_records
+
 import json
 import os
 import pathlib
@@ -210,7 +212,7 @@ def _compaction_nudge(info, home, once=False):
             f.seek(max(0, sz - 65536))
             tail = f.read().decode("utf-8", "ignore")
         ctx, model = 0, None
-        for ln in reversed(tail.splitlines()):
+        for ln in reversed(list(iter_jsonl_records(tail))):
             if '"usage"' not in ln:
                 continue
             try:

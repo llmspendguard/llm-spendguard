@@ -23,6 +23,8 @@ API fallback, so the lane never silently answers on a different model than the c
 namespace differs from the metered Gemini API's, so to route real advisor calls here set the advisor's gemini
 model to an `agy` id; a plain probe (model=None) runs on agy's default and needs no mapping.
 """
+
+from spendguard.platform import iter_jsonl_records
 import json
 import re
 import shutil
@@ -106,7 +108,7 @@ def _result_obj(stdout):
             return obj
     except Exception:
         pass
-    for ln in reversed(raw.splitlines()):
+    for ln in reversed(list(iter_jsonl_records(raw))):
         s = ln.strip()
         if s.startswith("{") and s.endswith("}"):
             try:

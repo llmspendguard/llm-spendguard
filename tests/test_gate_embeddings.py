@@ -96,16 +96,16 @@ os.environ["GATE_RT_BUDGET"] = "1000"
 
 # ── batch JSONL: `input` bodies now estimate real $ (they used to read $0) ──
 lines = [
-    json.dumps({"custom_id": "a", "body": {"model": EMB, "input": "alpha " * 200}}),
-    json.dumps({"custom_id": "b", "body": {"model": EMB, "input": ["beta " * 100, "gamma " * 100]}}),
-    json.dumps({"custom_id": "c", "body": {"model": EMB, "input": [[1] * 500]}}),
+    json.dumps({"url": "/v1/embeddings", "custom_id": "a", "body": {"model": EMB, "input": "alpha " * 200}}),
+    json.dumps({"url": "/v1/embeddings", "custom_id": "b", "body": {"model": EMB, "input": ["beta " * 100, "gamma " * 100]}}),
+    json.dumps({"url": "/v1/embeddings", "custom_id": "c", "body": {"model": EMB, "input": [[1] * 500]}}),
 ]
 est = spend_gate._estimate_openai_jsonl("\n".join(lines).encode())
 ck("embedding batch estimates >0 input tokens across all 3 body shapes",
    est["requests"] == 3 and est["in_tok"] >= 500 and est["out_tok"] == 0)
 ck("embedding batch priced at the BATCH rate from the table",
    abs(est["cost"] - pricing.batch_cost(EMB, est["in_tok"], 0)) < 1e-9 and est["cost"] > 0)
-chat_line = json.dumps({"body": {"model": "gpt-5.5", "messages": [{"role": "user", "content": "hi there"}],
+chat_line = json.dumps({"url": "/v1/chat/completions", "body": {"model": "gpt-5.5", "messages": [{"role": "user", "content": "hi there"}],
                                  "max_tokens": 50}})
 est2 = spend_gate._estimate_openai_jsonl((lines[0] + "\n" + chat_line).encode())
 ck("mixed file: message bodies still counted alongside input bodies",
@@ -171,7 +171,7 @@ spend_gate._budget_record = _orig_br                 # restore the real writer
 # embeddings lines each carrying a big list, that average exceeds the window even though every ITEM fits, so the
 # whole batch was quarantined. The estimator now bounds by the largest single request/item, never the batch sum.
 LINE_ITEMS = (EMB_WINDOW // max(spend_gate._ct(SENTENCE), 1)) + 20     # each line's SUM alone exceeds the window
-big_batch = "\n".join(json.dumps({"custom_id": f"e{i}", "body": {"model": EMB, "input": [SENTENCE] * LINE_ITEMS}})
+big_batch = "\n".join(json.dumps({"url": "/v1/embeddings", "custom_id": f"e{i}", "body": {"model": EMB, "input": [SENTENCE] * LINE_ITEMS}})
                       for i in range(4)).encode()
 est_ok = spend_gate._estimate_openai_jsonl(big_batch)
 ck("precondition: the batch's per-request AVERAGE exceeds the window (the old rail WOULD have quarantined it)",
@@ -179,11 +179,11 @@ ck("precondition: the batch's per-request AVERAGE exceeds the window (the old ra
 ck("a legit embeddings batch (big lists, small items) is NOT flagged implausible (batch surface fixed)",
    not est_ok["implausible"] and est_ok["in_tok"] > EMB_WINDOW)
 est_bad = spend_gate._estimate_openai_jsonl(
-    json.dumps({"custom_id": "z", "body": {"model": EMB, "input": ["word " * (EMB_WINDOW + 500)]}}).encode())
+    json.dumps({"url": "/v1/embeddings", "custom_id": "z", "body": {"model": EMB, "input": ["word " * (EMB_WINDOW + 500)]}}).encode())
 ck("a batch line whose single item exceeds the window IS flagged implausible (rail intact on the batch surface)",
    bool(est_bad["implausible"]))
 est_pretok = spend_gate._estimate_openai_jsonl(
-    json.dumps({"custom_id": "p", "body": {"model": EMB, "input": [list(range(EMB_WINDOW + 50))]}}).encode())
+    json.dumps({"url": "/v1/embeddings", "custom_id": "p", "body": {"model": EMB, "input": [list(range(EMB_WINDOW + 50))]}}).encode())
 ck("a pre-tokenized batch doc (list[list[int]]) over the window IS flagged implausible too",
    bool(est_pretok["implausible"]))
 

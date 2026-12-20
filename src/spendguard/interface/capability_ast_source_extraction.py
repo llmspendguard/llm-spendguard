@@ -1,5 +1,7 @@
 """Read capability declaration resources and adapt them for catalog compilation."""
 
+from spendguard.platform import iter_jsonl_records
+
 import ast
 import hashlib
 from importlib.resources import files
@@ -20,7 +22,7 @@ def capability_source_digest_and_rows(sources):
     registry_content = next(content for name, content in sources if name == CAPABILITY_REGISTRY_RESOURCE)
     rows = {}
     lines = {}
-    for line_number, line in enumerate(registry_content.splitlines(), 1):
+    for line_number, line in enumerate(iter_jsonl_records(registry_content), 1):
         row = json.loads(line)
         identifier = row["id"]
         if identifier in rows:

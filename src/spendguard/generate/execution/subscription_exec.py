@@ -18,6 +18,8 @@ Claude Code session instead of the SDK:
 Doctrine note: prompt-mode ONLY. The meta tasks keep meaning→LLM / mechanics→code — deterministic
 code reads the corpus and writes the sqlite; this executor never gets tool access to do so itself.
 """
+
+from spendguard.platform import iter_jsonl_records
 import json
 import shutil
 import subprocess
@@ -226,7 +228,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     if r.returncode != 0:
         return {"error": r.stderr or r.stdout or "claude exited non-zero"}
     try:
-        d = json.loads(r.stdout.strip().splitlines()[-1])
+        d = json.loads(list(iter_jsonl_records(r.stdout.strip()))[-1])
     except Exception:
         return {"error": "unparseable claude -p output"}
     if d.get("is_error"):

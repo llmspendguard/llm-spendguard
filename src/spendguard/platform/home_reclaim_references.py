@@ -1,6 +1,8 @@
 """Read delegate ownership evidence before reclaiming home artifacts."""
 from __future__ import annotations
 
+from spendguard.platform import iter_jsonl_records
+
 import json
 import sys
 import re
@@ -129,7 +131,7 @@ def _reclaim_execution_reference(database, execution_dir, *, execution_id=None, 
             return
         events = (archive_members[EXECUTION_EVENTS_FILENAME].decode("utf-8") if archive_members is not None else
                   read_delegate_record_text(execution_dir, EXECUTION_EVENTS_FILENAME))
-        terminal = [json.loads(line) for line in events.splitlines() if line.strip()]
+        terminal = [json.loads(line) for line in iter_jsonl_records(events) if line.strip()]
         end = next((event for event in terminal if event.get('phase') == 'end'), None)
         if (end is None or end.get('state') != record['state']
                 or ('exit_code' in record and record['exit_code'] != end.get('exit_code'))

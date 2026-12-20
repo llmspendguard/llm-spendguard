@@ -58,10 +58,10 @@ def run_embed_cli_fake_transport():
         def __exit__(self, *args):
             return False
 
-        def iter_lines(self):
+        def iter_bytes(self):
             if self.file_id in fixture.get('unreadable', []):
                 raise OSError('fixture download failed')
-            yield from fixture['files'][self.file_id]
+            yield from ((line + '\n').encode() for line in fixture['files'][self.file_id])
 
     batch = types.SimpleNamespace(status='completed', endpoint='/v1/embeddings',
                                   output_file_id=_OUTPUT, error_file_id=_ERROR,
@@ -137,8 +137,8 @@ class EmbedCliVerdictTests(unittest.TestCase):
             def __exit__(self, *args):
                 return False
 
-            def iter_lines(self):
-                yield from (original_dumps(row) for row in files[self.file_id])
+            def iter_bytes(self):
+                yield from ((original_dumps(row) + "\n").encode() for row in files[self.file_id])
 
         batch = types.SimpleNamespace(status='completed', endpoint='/v1/embeddings',
                                       output_file_id=_OUTPUT, error_file_id=_ERROR,
@@ -262,8 +262,8 @@ class EmbedCliVerdictTests(unittest.TestCase):
                     def __exit__(self, *args):
                         return False
 
-                    def iter_lines(self, payloads=files):
-                        yield from payloads[self.file_id]
+                    def iter_bytes(self, payloads=files):
+                        yield from ((line + "\n").encode() for line in payloads[self.file_id])
 
                 batch = types.SimpleNamespace(status='completed', endpoint='/v1/embeddings',
                     output_file_id=_OUTPUT, error_file_id=_ERROR, input_file_id=_INPUT, request_counts=None)

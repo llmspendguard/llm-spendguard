@@ -3,6 +3,8 @@
 Raw evidence lives in durable files, independently of any result envelope. A
 detached observer closes executions whose owning process disappears.
 """
+
+from spendguard.platform import iter_jsonl_records
 import contextlib
 import contextvars
 import datetime
@@ -74,7 +76,7 @@ def parse_execution_codex_thread(stdout):
     if isinstance(stdout, bytes):
         stdout = stdout.decode("utf-8")
     thread_id = None
-    for line in (stdout or "").splitlines():
+    for line in iter_jsonl_records(stdout or ""):
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
@@ -122,11 +124,12 @@ def _read_durable_execution_event_lines(stream, path):
     stream.seek(0)
     raw = stream.read()
     rows = []
-    for index, line in enumerate(raw.splitlines()):
+    lines = list(iter_jsonl_records(raw))
+    for index, line in enumerate(lines):
         try:
             rows.append(json.loads(line))
         except json.JSONDecodeError:
-            if index != len(raw.splitlines()) - 1:
+            if index != len(lines) - 1:
                 raise
             # Preserve the entire interrupted file before repairing the append boundary.
             archive = path.with_name(path.name + EXECUTION_PARTIAL_EVENT_ARCHIVE_SUFFIX + uuid.uuid4().hex)
@@ -137,7 +140,7 @@ def _read_durable_execution_event_lines(stream, path):
             stream.seek(0)
             stream.truncate()
             stream.write("".join(json.dumps(row) + "\n" for row in rows))
-    if raw and not raw.endswith("\n") and len(rows) == len(raw.splitlines()):
+    if raw and not raw.endswith("\n") and len(rows) == len(lines):
         stream.seek(0, os.SEEK_END)
         stream.write("\n")
         stream.flush()

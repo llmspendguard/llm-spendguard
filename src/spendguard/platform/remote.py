@@ -15,6 +15,8 @@ The principle: gate at PROVISION, verify before SPEND, sync before TEARDOWN — 
 per script" to structural-by-construction. `spendguard remote {onstart|verify|sync}`.
 """
 
+from spendguard.platform import iter_jsonl_records
+
 from ..capability_cli_parsing import registered_cli_option_token
 import json
 import shlex
@@ -119,7 +121,7 @@ def verify_remote_enforcement(ssh: str, timeout: int = 30, _run=None) -> tuple:
 def _parse_rt_log(text: str):
     """Parse a realtime_log.jsonl (per-day-per-model rollup) → [{day, model, provider, cost}]. Tolerant."""
     rows = []
-    for ln in (text or "").splitlines():
+    for ln in iter_jsonl_records(text or ""):
         ln = ln.strip()
         if not ln:
             continue

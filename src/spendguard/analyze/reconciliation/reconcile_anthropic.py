@@ -14,6 +14,8 @@ Opus judge running via ThreadPool) are NOT captured — that needs an Admin API 
   python scripts/reconcile_anthropic_spend.py [--since YYYY-MM-DD] [--by-day]
 """
 
+from spendguard.platform import iter_jsonl_records
+
 from ...capability_cli_parsing import add_registered_cli_argument
 import os, json, argparse
 from contextlib import contextmanager
@@ -169,7 +171,7 @@ def _repair_anthropic_legacy_record(k, batch, record, timestamp_contract):
         if not batch.get("results_url"):
             record["legacy_results_unavailable"] = f"legacy results unavailable: ended batch {bid} has no results URL"
             return None
-        lines = _get_text(batch["results_url"], k).splitlines()
+        lines = list(iter_jsonl_records(_get_text(batch["results_url"], k)))
     except HTTPError as exc:
         if exc.code not in (HTTPStatus.NOT_FOUND, HTTPStatus.GONE):
             raise
@@ -290,7 +292,7 @@ def refresh_cache(k, cache, strict_fetch=False, since=None, until=None):
         try:
             # RESULTS ARE JSONL, NOT JSON — parsed-JSON _get would raise on the second line. Same transport
             # (timeout + SSL context + closed socket), different content type.
-            lines = _get_text(b["results_url"], k).splitlines()
+            lines = list(iter_jsonl_records(_get_text(b["results_url"], k)))
         except Exception as e:
             # Strict callers need the fetch failure; ordinary reconciliation
             # keeps the remaining batches usable and leaves this one uncached.

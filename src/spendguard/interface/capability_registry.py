@@ -4,6 +4,8 @@ The baseline preserves audited exposure. ``contract_status`` deliberately distin
 reviewed parameter contracts from pending work; pending is never an empty-argument promise.
 Importing this module loads data only and never imports a capability's implementation.
 """
+
+from spendguard.platform import iter_jsonl_records
 from dataclasses import dataclass, field
 from importlib.resources import files
 from importlib import import_module
@@ -212,7 +214,7 @@ def load_capability_registry() -> tuple[Capability, ...]:
     resource = files(__package__).joinpath(CAPABILITY_REGISTRY_RESOURCE)
     capabilities = []
     from spendguard.domain_context_surface import CALL_TIME_DISCLOSURE_RULE
-    for line in resource.read_text(encoding="utf-8").splitlines():
+    for line in iter_jsonl_records(resource.read_text(encoding="utf-8")):
         declaration = json.loads(line)
         validate_capability_result_contract_declarations(declaration, CALL_TIME_DISCLOSURE_RULE)
         capabilities.append(Capability(

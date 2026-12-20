@@ -12,6 +12,8 @@ Storage is BOUNDED: we keep at most `cap` samples per (intent, model) — enough
 confidence interval, not every request. Shares the spendguard db. Quality is written back by the caged
 judge (advisor.reconstruct_advisor_history). RLock — reentrant.
 """
+
+from spendguard.platform import iter_jsonl_records
 from spendguard.store.call_corpus.content_compression import read_compressed_record_io_sample, read_compressed_unjudged, read_compressed_linked_sample
 
 from ...capability_cli_parsing import add_registered_cli_argument
@@ -416,7 +418,7 @@ def fetch_openai(client, batch_id, intent, model, cap, sample_n):
     want = {}
     scanned = 0
     with client.files.with_streaming_response.content(b.output_file_id) as resp:
-        for ln in resp.iter_lines():
+        for ln in iter_jsonl_records(resp.iter_bytes()):
             if not ln or not ln.strip():
                 continue
             scanned += 1
@@ -439,7 +441,7 @@ def fetch_openai(client, batch_id, intent, model, cap, sample_n):
     if getattr(b, "input_file_id", None) and want:
         need = set(want)
         with client.files.with_streaming_response.content(b.input_file_id) as resp:
-            for ln in resp.iter_lines():
+            for ln in iter_jsonl_records(resp.iter_bytes()):
                 if not need:
                     break
                 if not ln or not ln.strip():
@@ -661,7 +663,7 @@ def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
                   f"batch_status until output_ready before collecting; skipping.", file=sys.stderr)
             continue
         with client.files.with_streaming_response.content(ofid) as resp:
-            for ln in resp.iter_lines():
+            for ln in iter_jsonl_records(resp.iter_bytes()):
                 if not ln or not str(ln).strip():
                     continue
                 try:

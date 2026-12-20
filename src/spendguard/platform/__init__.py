@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "iter_jsonl_records": "spendguard.platform.jsonl_records:iter_jsonl_records",
     "bind_accessor_module_function": "spendguard.platform.platform_accessors:bind_accessor_module_function",
     "maintain_legacy_submission_archive": "spendguard.platform.submission_audit_legacy_archive:maintain_legacy_submission_archive",
     "run_scheduled_home_reclaim": "spendguard.platform.home_reclaim:run_scheduled_home_reclaim",
