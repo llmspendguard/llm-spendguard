@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-FULL_SNAPSHOT_VERIFY_SECONDS = 60.0
+FULL_SNAPSHOT_VERIFY_SECONDS = 300.0
 FULL_SNAPSHOT_PROGRESS_OPERATIONS = 1000
 FULL_SNAPSHOT_REMOVALS_PER_TICK = 1
 
@@ -18,8 +18,13 @@ def _full_snapshot_identity(path):
 def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_seconds=FULL_SNAPSHOT_VERIFY_SECONDS):
     """Prune one older copy only after a newer SQLite backup passes quick_check.
 
-    The directory walk and verification share a deadline. Budget exhaustion defers
-    without pruning; corrupt backups and unrelated SQLite errors still raise.
+    ``directory`` defaults to the configured home's snapshot directory.
+    ``budget_seconds`` bounds the scan and SQLite check; ``deadline_at`` optionally
+    imposes an earlier monotonic deadline. A completed pass returns ``removed``
+    and, when candidates were checked, ``remaining``. Budget exhaustion returns
+    ``status: deferred``, a reason and the number removed; callers should retry.
+    No older copy is removed until a newer copy passes verification and its file
+    identity remains unchanged. Corruption and unrelated SQLite errors raise.
     """
     import sqlite3
     import time
@@ -81,3 +86,37 @@ def collect_full_snapshot_candidates(directory, deadline):
             candidates.append(entry)
     candidates.sort(key=lambda path: (path.name.split("-", 2)[1], path.stat().st_mtime_ns), reverse=True)
     return candidates
+
+
+SNAPSHOT_DEFERRAL_COUNT_LIMIT_DEFAULT = 3
+SNAPSHOT_DEFERRAL_AGE_LIMIT_SECONDS_DEFAULT = 24 * 60 * 60
+SNAPSHOT_MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
+
+
+def read_snapshot_maintenance_status(path=None):
+    """Read the compact maintenance status without opening the ledger."""
+    import json
+    from spendguard.store.configuration import home_dir
+
+    path = Path(path) if path is not None else Path(home_dir()) / SNAPSHOT_MAINTENANCE_STATUS_FILENAME
+    if not path.exists():
+        return {"latest": {}, "history": []}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def snapshot_retention_deferral_health(now):
+    """Summarize the current verification deferral streak for health displays."""
+    import datetime
+    from spendguard.store.configuration import advisor_num
+
+    result = (read_snapshot_maintenance_status()["latest"].get("full_snapshot_retention") or {}).get("result") or {}
+    if result.get("status") != "deferred":
+        return None
+    count = result.get("deferral_count", 1)
+    started = result.get("deferral_started_at")
+    age = max(0.0, now - datetime.datetime.fromisoformat(started).timestamp()) if started else 0.0
+    count_limit = advisor_num("full_snapshot_deferral_count_limit", SNAPSHOT_DEFERRAL_COUNT_LIMIT_DEFAULT)
+    age_limit = advisor_num("full_snapshot_deferral_age_limit_seconds", SNAPSHOT_DEFERRAL_AGE_LIMIT_SECONDS_DEFAULT)
+    status = "RED" if count >= count_limit or age >= age_limit else "OBSERVED"
+    return {"label": "full_snapshot_retention", "status": status,
+            "detail": f"verification deferred {count} times over {age:.0f} seconds"}

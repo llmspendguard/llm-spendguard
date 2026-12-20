@@ -35,6 +35,11 @@ import time
 from xml.parsers.expat import ExpatError
 from contextlib import closing
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
 from .. import config
 from ..config import QUEUE_MANAGE_LAUNCHD_INTERVAL_S
 from spendguard.platform import platform_accessors
@@ -1516,6 +1521,11 @@ LAUNCHD_HEALTH_DIRECTORY_PARTS = ("Library", "LaunchAgents")
 LAUNCHD_HEALTH_PLIST_SUFFIX = ".plist"
 LAUNCHD_HEALTH_EXIT_FIELD = "last exit code"
 LAUNCHD_HEALTH_PID_FIELD = "pid"
+LAUNCHD_HEALTH_RUNS_FIELD = "runs"
+LAUNCHD_HEALTH_OBSERVATIONS_FILENAME = "launchd-health-observations.json"
+LAUNCHD_HEALTH_CHURN_WINDOW_SECONDS = 5 * 60
+LAUNCHD_HEALTH_CHURN_RESTARTS = 3
+LAUNCHD_HEALTH_OBSERVATION_LIMIT = 1024
 LAUNCHD_HEALTH_EX_CONFIG = 78
 LAUNCHD_HEALTH_SECONDS_PER_HOUR = 60 * 60
 LAUNCHD_HEALTH_SECONDS_PER_DAY = 24 * LAUNCHD_HEALTH_SECONDS_PER_HOUR
@@ -1554,7 +1564,7 @@ def launchd_health_exit_and_pid(label, uid, timeout):
         return None, f"launchctl unavailable: {error}", None
     if result.returncode:
         return None, f"launchctl print failed: {result.stderr.strip() or result.returncode}", None
-    exit_code, error, pid = None, "last exit code absent from launchctl output", None
+    exit_code, error, pid, runs = None, "last exit code absent from launchctl output", None, None
     for line in result.stdout.splitlines():
         key, separator, value = line.strip().partition(" = ")
         if separator and key == LAUNCHD_HEALTH_EXIT_FIELD:
@@ -1568,7 +1578,68 @@ def launchd_health_exit_and_pid(label, uid, timeout):
                 pid = parsed_pid if parsed_pid > 0 else None
             except ValueError:
                 pass
-    return exit_code, error, pid
+        if separator and key == LAUNCHD_HEALTH_RUNS_FIELD:
+            try:
+                runs = int(value)
+                if runs < 0:
+                    runs = None
+            except ValueError:
+                pass
+    return exit_code, error, pid, runs
+
+
+def launchd_health_record_run_observation(label, uid, now, runs, pid, interval):
+    """Persist bounded counter observations; resets and clock changes restart the evidence window."""
+    if runs is None or fcntl is None:
+        return None
+    path = pathlib.Path(config.HOME) / LAUNCHD_HEALTH_OBSERVATIONS_FILENAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(path.suffix + ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            observations = json.loads(path.read_text())
+        except FileNotFoundError:
+            observations = {}
+        key = f"{uid}:{label}"
+        previous = observations.get(key)
+        if (not isinstance(previous, dict) or now < previous["observed_at"]
+                or runs < previous["runs"]):
+            previous = None
+        if previous is None:
+            current = {"runs": runs, "observed_at": now, "activity_at": now,
+                       "window_at": now, "window_runs": runs, "pid": pid, "pid_at": now,
+                       "churn_detected": False, "activity_uncertain": True}
+        else:
+            current = dict(previous)
+            elapsed = now - previous["window_at"]
+            current["churn_detected"] = runs - previous["window_runs"] >= (
+                LAUNCHD_HEALTH_CHURN_RESTARTS * max(1, elapsed / LAUNCHD_HEALTH_CHURN_WINDOW_SECONDS))
+            if runs != previous["runs"]:
+                current["activity_at"] = now
+                current["activity_uncertain"] = (interval is not None and
+                    now - previous["observed_at"] > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval)
+            if pid != previous["pid"]:
+                current["pid_at"] = now
+            if now - previous["window_at"] > LAUNCHD_HEALTH_CHURN_WINDOW_SECONDS:
+                current["window_at"], current["window_runs"] = now, runs
+            current.update(runs=runs, observed_at=now, pid=pid)
+        observations[key] = current
+        if len(observations) > LAUNCHD_HEALTH_OBSERVATION_LIMIT:
+            oldest = min((entry for entry in observations if entry != key),
+                         key=lambda entry: observations[entry]["observed_at"])
+            del observations[oldest]
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+            temporary = pathlib.Path(stream.name)
+            try:
+                json.dump(observations, stream)
+            except BaseException:
+                temporary.unlink(missing_ok=True)
+                raise
+        try:
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return current if previous is not None else None
 
 
 def launchd_health_freshness_evidence(label, plist):
@@ -1619,11 +1690,24 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
     if not pathlib.Path(args[0]).exists():
         return {**result, "status": "RED", "detail": f"executable missing: {args[0]}",
                 "remediation": "repair the executable path and reinstall the launch agent"}
-    exit_code, error, pid = launchd_health_exit_and_pid(label, uid, timeout)
+    observation = launchd_health_exit_and_pid(label, uid, timeout)
+    exit_code, error, pid = observation[:3]
+    runs = observation[3] if len(observation) > 3 else None
     result["last_exit_code"] = exit_code
+    try:
+        timing = launchd_health_record_run_observation(label, uid, now, runs, pid, interval)
+    except (OSError, ValueError, KeyError, TypeError):
+        timing = None
+    if timing is not None and exit_code in (None, 0):
+        if plist.get("KeepAlive") and timing["churn_detected"]:
+            return {**result, "status": "RED", "detail": "repeated launchd restarts observed"}
+        if interval is not None and pid is not None and now - timing["pid_at"] > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:
+            return {**result, "status": "RED", "detail": "scheduled run appears hung"}
+        if interval is not None and now - timing["activity_at"] > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:
+            return {**result, "status": "RED", "detail": "scheduled runs overdue"}
     if error:
         if error == "last exit code absent from launchctl output" and plist.get("KeepAlive"):
-            if pid is not None:
+            if pid is not None and timing is not None:
                 return {**result, "status": "OK", "detail": f"running (pid {pid}); no prior exit recorded"}
         return {**result, "detail": error}
     skip = launchd_health_recorded_skip(label, plist)
@@ -1646,15 +1730,21 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
             detail += f"; run {declaration['CheckCommand']}"
         return {**result, "status": "RED", "detail": detail,
                 "remediation": "inspect the job output and repair its configuration before restarting it"}
+    if plist.get("KeepAlive") and pid is not None and timing is None:
+        return {**result, "status": "UNKNOWN", "detail": "restart history requires another observation"}
     if plist.get("KeepAlive") and pid is not None:
         return {**result, "status": "OK", "detail": f"running (pid {pid}); last exit 0"}
     success, gap = launchd_health_freshness_evidence(label, plist)
     result["last_success"] = success
     if gap or interval is None:
-        return {**result, "status": "OBSERVED", "detail": f"last exit 0; {gap or 'job has no supported periodic schedule'}"}
+        status = ("OBSERVED" if interval is not None and timing is not None
+                  and not timing.get("activity_uncertain", True) else "UNKNOWN")
+        return {**result, "status": status, "detail": f"last exit 0; {gap or 'job has no supported periodic schedule'}"}
     if now - success > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:
         return {**result, "status": "RED", "detail": "last successful run is stale",
                 "remediation": "inspect the job output and restart the launch agent"}
+    if timing is None or timing.get("activity_uncertain", True):
+        return {**result, "status": "UNKNOWN", "detail": "recent launchd run is not independently established"}
     return {**result, "status": "OK", "detail": "last successful run is fresh"}
 
 
@@ -1713,6 +1803,10 @@ def launchd_host_health(agents_dir=None, uid=None, now=None, timeout=LAUNCHD_HEA
         if label not in present:
             jobs.append({"label": label, "status": "RED", "installed": False,
                          "detail": f"not installed — run `{declaration['InstallCommand']}`"})
+    from .full_snapshot_retention import snapshot_retention_deferral_health
+    retention_health = snapshot_retention_deferral_health(now)
+    if retention_health:
+        jobs.append(retention_health)
     status = next((state for state in ("RED", "UNKNOWN", "OBSERVED")
                    if any(job["status"] == state for job in jobs)), "OK")
     return {"status": status, "jobs": jobs}

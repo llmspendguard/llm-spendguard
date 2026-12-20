@@ -94,8 +94,47 @@ def test_snapshot_verification_interrupt_defers_and_preserves_copies():
         assert not older.exists() and newer.exists()
 
 
+def test_snapshot_default_budget_completes_check_exceeding_old_tick_limit():
+    old_budget_seconds = 60.0
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        older = directory / "spend-20260101T000000Z-old.db"
+        newer = directory / "spend-20260102T000000Z-new.db"
+        for snapshot in (older, newer):
+            with sqlite3.connect(snapshot) as connection:
+                connection.execute("CREATE TABLE spend_events (id INTEGER)")
+        original_connect = sqlite3.connect
+        clock = [0.0]
+
+        class SlowVerification:
+            def __init__(self, *args, **kwargs):
+                self.connection = original_connect(*args, **kwargs)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.connection.close()
+
+            def set_progress_handler(self, handler, operations):
+                self.connection.set_progress_handler(handler, operations)
+
+            def execute(self, statement):
+                result = self.connection.execute(statement)
+                if statement == "PRAGMA quick_check":
+                    clock[0] = old_budget_seconds + 1
+                return result
+
+        with patch.object(sqlite3, "connect", side_effect=SlowVerification), \
+                patch.object(time, "monotonic", side_effect=lambda: clock[0]):
+            outcome = budget.retain_verified_full_snapshots(directory)
+        assert outcome["removed"] == 1
+        assert not older.exists() and newer.exists()
+
+
 if __name__ == "__main__":
     test_scheduled_snapshot_retention_verified_successor()
     test_snapshot_creation_never_prunes_unverified_successor()
     test_snapshot_verification_interrupt_defers_and_preserves_copies()
+    test_snapshot_default_budget_completes_check_exceeding_old_tick_limit()
     print("OK scheduled snapshot retention")

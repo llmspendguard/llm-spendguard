@@ -50,7 +50,7 @@ MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
 MAINTENANCE_MIGRATION_BUDGET_SECONDS = 20.0
 RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT = 300.0
 QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT = 20.0
-QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT = 60.0
+QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT = 300.0
 RECEIPT_MAINTENANCE_SHARE = 0.25
 MAINTENANCE_LOCK_RETRY_SECONDS = 0.05
 QUEUE_ARCHIVE_INDEX_PREFIX = "queue_archive_index_"
@@ -2315,10 +2315,8 @@ def queue_management_plan(stale_days=None, retain_days=None):
 def read_background_maintenance_status():
     """Read compact background maintenance outcomes without opening the ledger."""
     from ...store.configuration import home_dir
-    path = pathlib.Path(home_dir()) / MAINTENANCE_STATUS_FILENAME
-    if not path.exists():
-        return {"latest": {}, "history": []}
-    return json.loads(path.read_text(encoding="utf-8"))
+    from ...platform import read_snapshot_maintenance_status
+    return read_snapshot_maintenance_status(pathlib.Path(home_dir()) / MAINTENANCE_STATUS_FILENAME)
 
 
 def record_background_maintenance_outcome(name, result, duration, error=None):
@@ -2330,7 +2328,13 @@ def record_background_maintenance_outcome(name, result, duration, error=None):
     with path.with_suffix(path.suffix + ".lock").open("a") as status_lock:
         fcntl.flock(status_lock, fcntl.LOCK_EX)
         status = read_background_maintenance_status()
-        outcome = {"name": name, "timestamp": _iso(_utcnow()), "duration_seconds": duration,
+        timestamp = _iso(_utcnow())
+        if name == "full_snapshot_retention" and isinstance(result, dict) and result.get("status") == "deferred":
+            previous = (status["latest"].get(name) or {}).get("result") or {}
+            result = dict(result)
+            result["deferral_count"] = previous.get("deferral_count", 0) + 1
+            result["deferral_started_at"] = previous.get("deferral_started_at") or timestamp
+        outcome = {"name": name, "timestamp": timestamp, "duration_seconds": duration,
                    "result": result, "error": error if isinstance(error, dict) or error is None else
                    {"class": type(error).__name__, "message": str(error)}}
         status["latest"][name] = outcome
@@ -2522,7 +2526,7 @@ def maintain_retired_ledger_storage(*, deadline_at=None):
 
 
 def run_queue_background_maintenance(*, deadline_at=None):
-    """Serialize background work using the queue owner's existing drain lock."""
+    """Serialize tick work with drains; verify snapshots under a separate owner lock."""
     lock_fd = _acquire_drain_lock()
     if lock_fd is None or lock_fd < 0:
         raise RuntimeError("queue maintenance writer lock unavailable")
@@ -2566,10 +2570,7 @@ def run_queue_background_maintenance(*, deadline_at=None):
                                     lambda deadline: maintain_legacy_submission_archive(config.HOME, deadline=deadline),
                                     status_name="legacy_submission_archive_index", pass_deadline=True, deadline_at=deadline_at)),
                                 ("queue_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
-                                    maintain_queue_archive_index_batch, status_name="queue_archive_index_backfill", deadline_at=deadline_at)),
-                                ("full_snapshot_retention", lambda: retain_verified_full_snapshots(
-                                    budget_seconds=float(_qcfg("full_snapshot_verification_budget_seconds",
-                                                               QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT))))):
+                                    maintain_queue_archive_index_batch, status_name="queue_archive_index_backfill", deadline_at=deadline_at))):
             if name == "receipt_render_snapshot" and not receipt_due:
                 continue
             try:
@@ -2580,9 +2581,7 @@ def run_queue_background_maintenance(*, deadline_at=None):
                         "status": "deferred", "reason": "rollup_backfill_incomplete",
                         "frontier": backfill_result.get("frontier"), "cell_seconds": {}}, 0.0)
                     continue
-                if name == "full_snapshot_retention":
-                    run_recorded_background_maintenance(name, operation)
-                elif time.monotonic() >= deadline_at:
+                if time.monotonic() >= deadline_at:
                     deferred = {"status": "deferred", "reason": "tick deadline"}
                     if name == "receipt_render_snapshot":
                         deferred["cell_seconds"] = {}
@@ -2596,9 +2595,25 @@ def run_queue_background_maintenance(*, deadline_at=None):
             except Exception as error:
                 errors.append({"class": type(error).__name__, "message": str(error)})
                 logging.getLogger(__name__).exception("Background maintenance failed: %s", name)
-        return errors
     finally:
         _release_drain_lock(lock_fd)
+    from ...store.configuration import home_dir
+    snapshot_home = pathlib.Path(home_dir())
+    snapshot_home.mkdir(parents=True, exist_ok=True)
+    snapshot_lock = _acquire_queue_file_lock(snapshot_home / "lane_queue.snapshot_retention.lock")
+    if snapshot_lock is None or snapshot_lock < 0:
+        errors.append({"class": "RuntimeError", "message": "snapshot retention writer lock unavailable"})
+        return errors
+    try:
+        run_recorded_background_maintenance("full_snapshot_retention", lambda: retain_verified_full_snapshots(
+            budget_seconds=float(_qcfg("full_snapshot_verification_budget_seconds",
+                                       QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT))))
+    except Exception as error:
+        errors.append({"class": type(error).__name__, "message": str(error)})
+        logging.getLogger(__name__).exception("Background maintenance failed: full_snapshot_retention")
+    finally:
+        _release_queue_file_lock(snapshot_lock)
+    return errors
 
 
 def manage_queue_tick(execute=False, process=True, stale_days=None, *, background_maintenance=False):
@@ -2695,13 +2710,18 @@ def _acquire_drain_lock():
     drains each spinning up the lane pool was part of the always-on CPU. Returns: an int fd (lock HELD — close to
     release), -1 (locking unavailable on this platform / infra error → proceed WITHOUT a guard, fail-open so a lock
     hiccup never blocks real draining), or None (another drain already holds it → caller returns immediately)."""
+    return _acquire_queue_file_lock(config.HOME / "lane_queue.drain.lock")
+
+
+def _acquire_queue_file_lock(path):
+    """Acquire a nonblocking queue owner lock; return the existing drain sentinels on failure."""
     try:
         import fcntl as _fcntl
         import os as _os
     except ImportError:
-        return -1                                           # non-POSIX → no flock; degrade to unguarded, never block work
+        return -1
     try:
-        fd = _os.open(str(config.HOME / "lane_queue.drain.lock"), _os.O_CREAT | _os.O_RDWR, 0o644)
+        fd = _os.open(str(path), _os.O_CREAT | _os.O_RDWR, 0o644)
     except OSError:
         return -1
     try:
@@ -2716,7 +2736,12 @@ def _acquire_drain_lock():
 
 
 def _release_drain_lock(fd):
-    """Release the single-instance lock (closing the fd drops its flock). No-op for the -1/None sentinels."""
+    """Release the drain owner lock."""
+    _release_queue_file_lock(fd)
+
+
+def _release_queue_file_lock(fd):
+    """Close a queue owner lock, ignoring unavailable-lock sentinels."""
     if fd is None or fd < 0:
         return
     try:

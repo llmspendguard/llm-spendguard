@@ -193,6 +193,65 @@ def test_ledger_maintenance_stops_between_batches_at_shared_deadline():
     assert clock.now <= SHARED_TICK_SECONDS + BOUNDED_UNIT_SECONDS
 
 
+
+
+
+def test_snapshot_verification_does_not_hold_drain_lock():
+    import threading
+    entered = threading.Event()
+    finish = threading.Event()
+    errors = []
+
+    def verify():
+        entered.set()
+        assert finish.wait(timeout=SHARED_TICK_SECONDS * 10)
+        return {"status": "complete"}
+
+    def maintain():
+        try:
+            lane_queue.run_queue_background_maintenance(deadline_at=0)
+        except Exception as error:
+            errors.append(error)
+
+    with tempfile.TemporaryDirectory() as directory, \
+            patch.object(lane_queue.config, "HOME", Path(directory)), \
+            patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
+            patch("spendguard.manage.admission.retain_verified_full_snapshots", side_effect=lambda **_: verify()):
+        thread = threading.Thread(target=maintain)
+        thread.start()
+        try:
+            assert entered.wait(timeout=SHARED_TICK_SECONDS * 10)
+            drain_lock = lane_queue._acquire_drain_lock()
+            try:
+                assert drain_lock is not None and drain_lock >= 0
+            finally:
+                lane_queue._release_drain_lock(drain_lock)
+            competing = lane_queue.run_queue_background_maintenance(deadline_at=0)
+            assert competing and "snapshot retention writer lock unavailable" in competing[0]["message"]
+        finally:
+            finish.set()
+            thread.join(timeout=SHARED_TICK_SECONDS * 10)
+        assert not thread.is_alive()
+        assert not errors
+
+
+def test_snapshot_deferral_streak_is_persisted_and_reset():
+    with tempfile.TemporaryDirectory() as directory, \
+            patch("spendguard.store.configuration.home_dir", return_value=Path(directory)):
+        for _ in range(2):
+            lane_queue.record_background_maintenance_outcome(
+                "full_snapshot_retention", {"status": "deferred"}, 0)
+        result = lane_queue.read_background_maintenance_status()["latest"]["full_snapshot_retention"]["result"]
+        assert result["deferral_count"] == 2
+        assert result["deferral_started_at"]
+        lane_queue.record_background_maintenance_outcome(
+            "full_snapshot_retention", {"status": "complete"}, 0)
+        lane_queue.record_background_maintenance_outcome(
+            "full_snapshot_retention", {"status": "deferred"}, 0)
+        result = lane_queue.read_background_maintenance_status()["latest"]["full_snapshot_retention"]["result"]
+        assert result["deferral_count"] == 1
+
+
 if __name__ == "__main__":
     test_interrupted_snapshot_is_recorded_as_deferral_and_cli_succeeds()
     test_queue_defers_all_steps_after_the_first_unit_spends_deadline()
@@ -200,3 +259,5 @@ if __name__ == "__main__":
     test_scheduled_reclaim_receives_shared_tick_deadline()
     test_snapshot_verification_has_its_own_configured_budget_after_tick_expires()
     test_ledger_maintenance_stops_between_batches_at_shared_deadline()
+    test_snapshot_verification_does_not_hold_drain_lock()
+    test_snapshot_deferral_streak_is_persisted_and_reset()

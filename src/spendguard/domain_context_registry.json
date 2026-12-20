@@ -695,6 +695,7 @@
         "publish_distribution_stream_exclusive",
         "publish_indexed_submission_audit",
         "read_live_mcp_release_status",
+        "read_snapshot_maintenance_status",
         "release_version",
         "restart_and_verify_live_mcp",
         "retain_verified_full_snapshots",
