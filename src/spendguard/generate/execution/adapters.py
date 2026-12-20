@@ -1068,7 +1068,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                 if _queue_row is not None else None)
             _queue_admission_token = _execution_accessors.bulk_fan_admission_context.set(
                 (_queue_clock.admission_deadline, lambda: _queue_clock.record_fan_admission(_qrid),
-                 _queue_clock.task_deadlines(_qrid)))
+                 _queue_clock.task_deadlines(_qrid), bool(_routed)))
         try:
             if _storm_deadline_at is not None:
                 timeout_s = _storm_deadline_at - time.monotonic()
@@ -2156,7 +2156,15 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # An SDK retry bypasses the task admission CAS and can bill twice.
             anthropic_client_options = {"max_retries": 0}
             if timeout_s:
-                read_timeout = max(timeout_s, ANTHROPIC_VISION_READ_TIMEOUT_FLOOR_S) if images else timeout_s
+                read_timeout = timeout_s
+                if images:
+                    admission = _execution_accessors.bulk_fan_admission_context.get()
+                    clock = (admission[2] if admission is not None and
+                             (len(admission) == 3 or admission[3]) else None)
+                    read_timeout = max(timeout_s, ANTHROPIC_VISION_READ_TIMEOUT_FLOOR_S)
+                    if clock is not None:
+                        read_timeout = (max(0.0, clock.execution_deadline - time.monotonic())
+                                        if clock.execution_deadline is not None else clock.graced_budget(read_timeout))
                 anthropic_client_options["timeout"] = _http_timeout(read_timeout, anthropic_sdk_base_client)
             c = anthropic.Anthropic(api_key=key, **anthropic_client_options)
             _uc = ([{"type": "text", "text": prompt}] + _image_parts(images, "anthropic")) if images else prompt

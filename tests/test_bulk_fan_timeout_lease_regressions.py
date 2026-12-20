@@ -59,6 +59,39 @@ def test_fan_cutoff_preserves_finished_once_and_cancels_unstarted():
         assert futures[-1].cancelled()
 
 
+def test_expired_admitted_fan_is_persisted_as_past_grace():
+    class PendingExecutor:
+        def __init__(self, max_workers):
+            pass
+
+        def submit(self, *args):
+            return concurrent.futures.Future()
+
+        def shutdown(self, wait=True, **kwargs):
+            pass
+
+    def expire_admitted(clock, index):
+        clock.record_fan_admission(index)
+        return "fan_coordinator_timeout"
+
+    with tempfile.TemporaryDirectory() as directory:
+        checkpoint = Path(directory) / "checkpoint"
+        with (patch.object(lane_balance, "_bulk_arms", return_value=[("fake", "fake-model")]),
+              patch.object(concurrent.futures, "ThreadPoolExecutor", PendingExecutor),
+              patch.object(lane_balance.FanAdmissionClock, "expired", autospec=True, side_effect=expire_admitted),
+              patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True})):
+            signature = lane_balance.lane_bulk_work_signature(
+                TEST_INTENT, effective_arms=[("fake", "fake-model")],
+                eval_model=lane_balance.resolve_lane_gate_judge(None)[0])
+            rows = lane_balance.bulk_delegate([TEST_INTENT], TEST_INTENT, checkpoint=str(checkpoint),
+                                              gate_sig=signature)
+        saved = json.loads(checkpoint.read_text().strip())["r"]
+        assert rows[0]["reason"] == "past_grace"
+        assert rows[0]["outcome"] == "deadline_exceeded"
+        assert saved["deadline_timing"] == "past_grace"
+        assert "elapsed_observed_s" in saved and "elapsed_s" not in saved
+
+
 def test_live_adapter_attempt_survives_queue_reclaim():
     clock = [lane_queue._utcnow()]
     before = lane_queue.queue_depth()
@@ -85,4 +118,5 @@ def test_live_adapter_attempt_survives_queue_reclaim():
 
 if __name__ == "__main__":
     test_fan_cutoff_preserves_finished_once_and_cancels_unstarted()
+    test_expired_admitted_fan_is_persisted_as_past_grace()
     test_live_adapter_attempt_survives_queue_reclaim()

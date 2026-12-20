@@ -186,7 +186,8 @@ def _run_broker_request_with_socket_owner(connection, local, method, kwargs, exe
                                              and reply.get("version") == _PROTOCOL_VERSION
                                              and reply.get("admission_go") is True)
                         if state["admitted"] and task_deadlines is not None:
-                            task_deadlines.publish_remote_admission(reply["admitted_at"], reply["execution_deadline"])
+                            task_deadlines.publish_remote_admission(reply["admitted_at"], reply["execution_deadline"],
+                                                                    reply.get("estimate_s"), reply.get("grace"))
                     else:
                         _send_frame(connection, {"version": _PROTOCOL_VERSION, "admitted": True})
                         state["admitted"] = True
@@ -582,7 +583,9 @@ class _CodexDaemonBroker:
                             reply = {"version": _PROTOCOL_VERSION, "admission_go": admitted}
                             if admitted and task_deadlines is not None:
                                 reply.update(admitted_at=task_deadlines.task_admitted_at,
-                                             execution_deadline=task_deadlines.execution_deadline)
+                                             execution_deadline=task_deadlines.execution_deadline,
+                                             estimate_s=task_deadlines.timing_outcome(task_deadlines.task_admitted_at)["estimate_s"],
+                                             grace=task_deadlines.grace)
                             execution_deadline = task_deadlines.execution_deadline if admitted else admission_deadline
                             if execution_deadline is not None:
                                 connection.settimeout(max(0.0, execution_deadline - time.monotonic()))

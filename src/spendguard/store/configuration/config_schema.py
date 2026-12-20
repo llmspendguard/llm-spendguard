@@ -37,6 +37,9 @@ from spendguard.platform.platform_accessors import RECLAIM_DELEGATE_ABANDONMENT_
 
 
 _CONFIG_SCHEMA_BASE_SETTINGS = [
+    dict(section="advisor", key="task_deadline_grace", store="config.json:advisor.task_deadline_grace",
+         env="SPENDGUARD_TASK_DEADLINE_GRACE", default=0.3, kind="float", secret=False,
+         desc="Execution estimate grace fraction, from 0.2 through 0.5 inclusive."),
     dict(section="delegate", key="jobs_db_path", store="config.json:delegate.jobs_db_path",
          env=None, default=None, kind="path|null", secret=False,
          desc="Optional delegate jobs database path; defaults to the database in the spendguard home."),

@@ -79,18 +79,31 @@ def test_free_fan_hedges_without_metered_fallback():
 
 
 def test_free_fan_serial_ceiling_covers_all_arms():
+    attempt_estimates = []
+
     def call(model, prompt, **kwargs):
+        attempt_estimates.append(kwargs["timeout_s"])
+        assert lane_balance._execution_accessors.bulk_fan_admission_context.get()[1]()
         return {"text": "served", "cost": 0, "model": model}
+
+    clocks = []
+    clock_type = lane_balance.FanAdmissionClock
+
+    def capture_free_fan_clock(*args, **kwargs):
+        clock = clock_type(*args, **kwargs)
+        clocks.append(clock)
+        return clock
 
     with ExitStack() as stack:
         free_fan_patches(stack, call)
-        clock = stack.enter_context(patch.object(lane_balance, "FanAdmissionClock", wraps=lane_balance.FanAdmissionClock))
+        stack.enter_context(patch.object(lane_balance, "FanAdmissionClock", side_effect=capture_free_fan_clock))
         rows = lane_balance.bulk_delegate(["task"], FREE_FAN_INTENT, refuse_billed=True,
                                           hedge_ms=0, deadline_s=FREE_FAN_DEADLINE)
     assert rows[0]["text"] == "served", rows
-    per_attempt = lane_balance._bulk_task_coordinator_bound_s(FREE_FAN_DEADLINE)
-    expected = len(FREE_FAN_ARMS) * per_attempt
-    assert clock.call_args.kwargs["execution_bound"] >= expected
+    expected_estimate = len(FREE_FAN_ARMS) * FREE_FAN_DEADLINE
+    assert clocks[0].execution_bound == expected_estimate
+    task_clock = clocks[0].task_deadlines(0)
+    assert task_clock.execution_deadline == task_clock.task_admitted_at + attempt_estimates[0] * (1 + task_clock.grace)
 
 
 

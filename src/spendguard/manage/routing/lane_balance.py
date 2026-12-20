@@ -1075,10 +1075,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                              f"— resuming by content key only (a positional resume could mismap results onto wrong tasks).\n")
         for i, k in enumerate(_keys):
             d = done.get(k)
-            # only a SUCCESS resumes; an ERROR row in the checkpoint must be RETRIED, not counted as finished. A
-            # failed task silently read as done is the worst outcome for this corpus (an undescribed symbol written
-            # into an index as if described) — so a task with an error checkpoint line is left in `todo`.
-            if _row_succeeded(d):
+            # Resume successes and terminal deadlines; other failures may be retried.
+            if _row_succeeded(d) or (d or {}).get("outcome") == _execution_accessors.DEADLINE_EXCEEDED:
                 results[i] = d
     todo = [i for i in range(len(tasks)) if results[i] is None]
     if isinstance(stats, dict):                       # so the caller can print "resumed N · dispatched M", not a spread
@@ -1529,14 +1527,22 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             _admission_bound_s = (_bulk_fan_coordinator_bound_s(_plan_deadline_s, len(chunk), _capacity)
                                   / BULK_COORDINATOR_SCHEDULING_MARGIN)
             _fan_clock = FanAdmissionClock(chunk, admission_bound=_admission_bound_s,
-                                           execution_bound=_task_bound_s, monotonic=_time.monotonic,
+                                           execution_bound=_plan_deadline_s, monotonic=_time.monotonic,
                                            admission_callback=admission_callback)
             _task_fan_clocks.update(dict.fromkeys(chunk, _fan_clock))
             ex = _cf.ThreadPoolExecutor(max_workers=_fan_worker_count)
             _fan_timed_out = False
             _fan_deliberate_stop = None
             import contextvars
-            _fut_idx = {ex.submit(contextvars.copy_context().run, _run_task_on_lane, i, tasks[i], _fan_clock): i for i in chunk}
+            def _run_and_stamp_task(index, task, fan_clock):
+                result_index, row = _run_task_on_lane(index, task, fan_clock)
+                row.update(fan_clock.task_deadlines(index).timing_outcome(_time.monotonic()))
+                if row.get("deadline_timing") == "past_grace":
+                    row.update(text=None, outcome=_execution_accessors.DEADLINE_EXCEEDED,
+                               reason="past_grace", error="task completed past execution grace")
+                return result_index, row
+
+            _fut_idx = {ex.submit(contextvars.copy_context().run, _run_and_stamp_task, i, tasks[i], _fan_clock): i for i in chunk}
 
             def _settle_fan_future(fut, future_indices=_fut_idx, callback_bound=_task_bound_s):
                 nonlocal _spent
@@ -1584,6 +1590,12 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                                        "error": (f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"
                                                  if _reason == "dispatch_saturated" else
                                                  f"fan coordinator exceeded derived {_reason} bound")}
+                                if _reason != "dispatch_saturated":
+                                    res["reason"] = "past_grace"
+                                    res["outcome"] = _execution_accessors.DEADLINE_EXCEEDED
+                                    res.update(_fan_clock.task_deadlines(i).timing_outcome(_time.monotonic()))
+                                    res["elapsed_observed_s"] = res.pop("elapsed_s")
+                                    res["deadline_timing"] = "past_grace"
                                 results[i] = res
                                 try:
                                     if settled_result_callback is not None:
@@ -1641,6 +1653,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                         raise RuntimeError(_r["error"])   # admitted submission outcome is unknown
                     return _r.get("batch_id")
         miss_idx = [i for i in range(len(tasks)) if not (results[i] or {}).get("text")
+                    and (results[i] or {}).get("outcome") != _execution_accessors.DEADLINE_EXCEEDED
                     and i in _task_fan_clocks and _task_fan_clocks[i].admitted_at(i) is None]
         if miss_idx:
             handle, _submitted, _batch_failed = None, False, False

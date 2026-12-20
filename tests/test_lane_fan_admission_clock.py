@@ -73,6 +73,7 @@ def _run_admission_clock_fan(*, never_admitted, refuse_admission=False):
             refusal = SpendGateRefused("codex admission wait exceeded bound")
             refusal.reason = "dispatch_saturated"
             raise refusal
+        assert lane_balance._execution_accessors.bulk_fan_admission_context.get()[1]()
         with lock:
             state["replied"] += 1
             if state["replied"] == len(TASKS) - 1:
@@ -125,6 +126,8 @@ def _run_admission_clock_fan(*, never_admitted, refuse_admission=False):
 def test_lane_fan_completes_after_old_ceiling_before_admission():
     rows, state = _run_admission_clock_fan(never_admitted=False)
     assert [row["text"] for row in rows] == ["served:" + task for task in TASKS], rows
+    assert all(row["estimate_s"] == TASK_DEADLINE and row["elapsed_s"] >= 0
+               and row["deadline_timing"] == "within_estimate" for row in rows), rows
     assert state["waiting_budget"] > LATE_ADMISSION
 
 
@@ -257,7 +260,7 @@ def test_task_deadlines_are_immutable_and_committed_once():
     assert committed is queued
     assert committed.admission_deadline == queued.admission_deadline
     assert committed.task_admitted_at == now[0]
-    assert committed.execution_deadline == now[0] + TASK_DEADLINE
+    assert committed.execution_deadline == now[0] + committed.graced_budget(TASK_DEADLINE)
     try:
         committed.execution_deadline = now[0]
     except FrozenInstanceError:
@@ -399,6 +402,49 @@ def test_paused_local_worker_never_calls_after_coordinator_refusal():
         run_local_admission_scenario(pinned)
 
 
+def test_task_deadline_grace_records_estimate_and_elapsed():
+    from spendguard.manage.routing.lane_fan_coordination import FanAdmissionClock
+
+    now = [0.0]
+    with patch.dict("os.environ", {"SPENDGUARD_TASK_DEADLINE_GRACE": "0.3"}):
+        clock = FanAdmissionClock([0], admission_bound=TASK_DEADLINE, execution_bound=TASK_DEADLINE,
+                                  monotonic=lambda: now[0])
+        assert clock.record_fan_admission(0)
+        deadline = clock.task_deadlines(0)
+        assert deadline.execution_deadline == TASK_DEADLINE * 1.3
+        assert deadline.timing_outcome(TASK_DEADLINE / 2) == {"estimate_s": TASK_DEADLINE, "elapsed_s": TASK_DEADLINE / 2, "deadline_timing": "within_estimate"}
+        assert deadline.timing_outcome(TASK_DEADLINE * 1.1)["deadline_timing"] == "within_grace"
+        assert deadline.timing_outcome(TASK_DEADLINE * 1.4)["deadline_timing"] == "past_grace"
+    for invalid in ("0.1", "0.6", "nan"):
+        with patch.dict("os.environ", {"SPENDGUARD_TASK_DEADLINE_GRACE": invalid}):
+            try:
+                FanAdmissionClock([0], admission_bound=TASK_DEADLINE, execution_bound=TASK_DEADLINE,
+                                  monotonic=lambda: now[0])
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("invalid grace accepted: " + invalid)
+
+
+def test_remote_task_deadline_keeps_original_grace():
+    from spendguard.manage.routing.lane_fan_coordination import TaskDeadlines
+
+    for grace in (0.2, 0.5):
+        with patch.dict("os.environ", {"SPENDGUARD_TASK_DEADLINE_GRACE": str(grace)}):
+            clock = TaskDeadlines(TASK_DEADLINE)
+        clock.publish_remote_admission(0.0, TASK_DEADLINE * (1 + grace), TASK_DEADLINE, grace)
+        clock.publish_remote_admission(0.0, TASK_DEADLINE * (1 + grace), TASK_DEADLINE, grace)
+        for invalid in (float("nan"), float("inf"), 0.1, 0.6, 0.3 if grace == 0.2 else 0.4):
+            try:
+                clock.publish_remote_admission(0.0, TASK_DEADLINE * (1 + grace), TASK_DEADLINE, invalid)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("remote deadline accepted changed or invalid grace")
+            assert clock.grace == grace
+            assert clock.execution_deadline == TASK_DEADLINE * (1 + grace)
+
+
 if __name__ == "__main__":
     test_lane_fan_completes_after_old_ceiling_before_admission()
     test_lane_fan_unadmitted_call_names_dispatch_saturated()
@@ -409,4 +455,6 @@ if __name__ == "__main__":
     test_blocked_durable_admission_cannot_delay_expiry_or_dispatch()
     test_admitted_task_cannot_be_refused_at_admission_deadline()
     test_task_deadlines_are_immutable_and_committed_once()
+    test_task_deadline_grace_records_estimate_and_elapsed()
+    test_remote_task_deadline_keeps_original_grace()
     print("OK test_lane_fan_admission_clock")

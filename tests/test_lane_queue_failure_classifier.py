@@ -1,4 +1,4 @@
-"""Durable lane-queue failure classification: transient deadlines retry; deterministic model refusals do not."""
+"""Durable lane-queue failure classification: deadlines and provider refusals do not retry."""
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -14,18 +14,24 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from _script_checks import record_script_check
 from spendguard.generate.execution import vendor_call
+from spendguard.generate.execution.execution_accessors import provider_definitely_not_executed
 
 fails = []
 
 record_script_check(
     fails,
-    "a deadline is transient and therefore spends the durable retry budget",
-    vendor_call.DEADLINE_EXCEEDED in vendor_call.RETRYABLE,
+    "an expired deadline does not spend the durable retry budget",
+    vendor_call.DEADLINE_EXCEEDED not in vendor_call.RETRYABLE,
 )
 record_script_check(
     fails,
     "a deterministic provider payload refusal is not retried",
     vendor_call.PAYLOAD_REJECTED not in vendor_call.RETRYABLE,
+)
+record_script_check(
+    fails,
+    "a deadline gives no proof that the provider did not execute",
+    not provider_definitely_not_executed(TimeoutError()),
 )
 
 print(f"{'[FAIL]' if fails else 'OK'} test_lane_queue_failure_classifier: {len(fails)} failure(s)")

@@ -948,10 +948,12 @@ def _settle_queue_once(row_id, result, *, worker=None, lease_until=None, owner_f
     lease_until = lease_until if lease_until is not None else getattr(row_id, "lease_until", None)
     result = result if isinstance(result, dict) else {}
     audit, full_payload, batch_handle, batch_model = _queue_result_storage(result)
-    ok = bool(result.get("text")) and not result.get("error")
+    ok = (bool(result.get("text")) and not result.get("error")
+          and result.get("outcome") != _execution_accessors.DEADLINE_EXCEEDED)
     # 'dispatch_saturated' is the STRUCTURED reason the runner emits when the governor had no slot within the deadline
-    # (a fixed status code, not a meaning judgement) — the one outcome that is retryable-LATER rather than a failure.
-    saturated = (not ok) and result.get("reason") == "dispatch_saturated"
+    # (a fixed status code, not a meaning judgement) — retryable later unless the deadline has expired.
+    saturated = ((not ok) and result.get("reason") == "dispatch_saturated"
+                 and result.get("outcome") != _execution_accessors.DEADLINE_EXCEEDED)
     # 'queued_batch' is the STRUCTURED reason bulk_delegate(on_miss='batch') emits when it OFFLOADED this task to the
     # Batch API (the planner's predictive shed): the task neither failed nor finished — it is ASYNC in a batch, so it
     # must NOT retry realtime and must NOT count a failure-attempt. It becomes its own 'queued_batch' state holding the

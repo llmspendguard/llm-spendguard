@@ -92,6 +92,33 @@ def main():
     record_script_check(fails, "short vision read timeout has the owner-approved floor",
                         getattr(short_timeout, "read", None) == VISION_READ_FLOOR_S)
 
+    # A running fan task's remaining cutoff takes precedence over the vision floor.
+    import time
+    import types
+    from spendguard.generate.execution import execution_accessors
+
+    init_kwargs.clear()
+    task_clock = types.SimpleNamespace(task_admitted_at=time.monotonic(),
+                                       execution_deadline=time.monotonic() + SHORT_VISION_TASK_BOUND_S)
+    token = execution_accessors.bulk_fan_admission_context.set((None, lambda: True, task_clock))
+    try:
+        adapters.call(MODEL, "Describe the image.", images=[PNG], timeout_s=SHORT_VISION_TASK_BOUND_S)
+    finally:
+        execution_accessors.bulk_fan_admission_context.reset(token)
+    task_timeout = init_kwargs[-1].get("timeout") if init_kwargs else None
+    record_script_check(fails, "vision read timeout stays within the task cutoff",
+                        0 < getattr(task_timeout, "read", 0) <= SHORT_VISION_TASK_BOUND_S)
+
+    init_kwargs.clear()
+    token = execution_accessors.bulk_fan_admission_context.set((None, lambda: True, task_clock, True))
+    try:
+        adapters.call(MODEL, "Describe the image.", images=[PNG], timeout_s=SHORT_VISION_TASK_BOUND_S)
+    finally:
+        execution_accessors.bulk_fan_admission_context.reset(token)
+    queue_timeout = init_kwargs[-1].get("timeout") if init_kwargs else None
+    record_script_check(fails, "queue vision read timeout stays within the task cutoff",
+                        0 < getattr(queue_timeout, "read", 0) <= SHORT_VISION_TASK_BOUND_S)
+
     print("\n-- a TEXT call with the same timeout_s: unchanged, still passes the httpx client timeout --")
     init_kwargs.clear()
     rt = adapters.call(MODEL, "Say hello.", timeout_s=VISION_TASK_BOUND_S)
