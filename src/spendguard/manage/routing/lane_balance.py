@@ -70,16 +70,16 @@ def _bulk_sized_lane_deadline(lane, model, prompt, intent, base_s):
 
 
 def _bulk_task_coordinator_bound_s(deadline_s):
-    """Finite acquire-plus-call bound used by bulk coordinators, including for a falsy caller deadline."""
+    """Finite acquire-plus-call bound; an expired caller deadline stays expired."""
     import math
 
     try:
         effective_deadline_s = float(deadline_s)
     except (TypeError, ValueError):
         effective_deadline_s = BULK_DELEGATE_DEFAULT_DEADLINE_S
-    if not math.isfinite(effective_deadline_s) or effective_deadline_s <= 0:
+    if not math.isfinite(effective_deadline_s):
         effective_deadline_s = BULK_DELEGATE_DEFAULT_DEADLINE_S
-    return effective_deadline_s * BULK_TASK_DEADLINE_PHASE_COUNT
+    return max(0.0, effective_deadline_s) * BULK_TASK_DEADLINE_PHASE_COUNT
 
 
 def _settle_callback_with_bound(callback, index, row, bound_s):
@@ -1089,11 +1089,14 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                 if _fan_clock.admitted[i] is not None:
                     break                                   # preserve the already-attempted call's real failure
                 return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
+            if _fan_clock.admitted[i] is None and _fan_clock.admission_remaining() <= 0:
+                dispatch.release(_prov, _raw, sla_class=sla_class)
+                return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
             _api_lane = _execution_accessors.resolve__lane_for(_prov) if not metered_only else None
             if not _api_lane or _api_lane[0] != "codex" or executor == "api":
                 _fan_clock.record_fan_admission(i)
             _admission_token = _execution_accessors.bulk_fan_admission_context.set(
-                (_fan_clock.admission_remaining(), lambda: _fan_clock.record_fan_admission(i)))
+                (_fan_clock.started + _fan_clock.admission_bound, lambda: _fan_clock.record_fan_admission(i)))
             _raised = None
             try:
                 _call_corpus_accessors.resolve_calls_set_context(intent=intent, who=_bulk_who)   # tag this worker's calls: intent + ORIGINATING caller
@@ -1212,10 +1215,14 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         if _waited is None:                                  # queue-slot TIMEOUT → THIS task's MISS (batched/queued/retried),
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
                        "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
+        if _fan_clock.admission_remaining() <= 0:
+            dispatch.release(prov, use_name, sla_class=sla_class)
+            return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
+                       "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
         if lane != "codex":
             _fan_clock.record_fan_admission(i)
         _admission_token = _execution_accessors.bulk_fan_admission_context.set(
-            (_fan_clock.admission_remaining(), lambda: _fan_clock.record_fan_admission(i)))
+            (_fan_clock.started + _fan_clock.admission_bound, lambda: _fan_clock.record_fan_admission(i)))
         try:
             _call_corpus_accessors.resolve_calls_set_context(intent=intent, who=_bulk_who)   # tag this worker thread's calls: intent + ORIGINATING caller
             # COST-AWARE: an EXPENSIVE arm's lane miss does not bill its pricey metered model unless the caller opted

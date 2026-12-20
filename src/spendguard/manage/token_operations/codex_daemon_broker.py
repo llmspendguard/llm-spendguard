@@ -62,8 +62,11 @@ def _stale_consumer_attach_error(error):
 # the turn itself uses its full allowance. Both sides use the same timeout policy.
 def _broker_response_timeout(kwargs, local):
     call_timeout = kwargs.get("timeout")
+    admission_deadline = kwargs.get("admission_deadline")
+    admission_remaining = (max(0.0, admission_deadline - time.monotonic()) if admission_deadline is not None
+                           else float(kwargs.get("admission_timeout") or 0))
     return ((float(call_timeout) if call_timeout and call_timeout > 0 else float(local.CALL_TIMEOUT_S))
-            + float(kwargs.get("admission_timeout") or 0)
+            + admission_remaining
             + _RESPONSE_GRACE_S + getattr(local, "STARTUP_TIMEOUT_S", 0))
 
 
@@ -93,15 +96,20 @@ def _receive_broker_admission_request(connection, read_timeout):
     connection.settimeout(read_timeout)
     if (request.get("version") == _PROTOCOL_VERSION
             and request.get("method") == _ADMISSION_HANDSHAKE_METHOD):
-        _send_frame(connection, {"version": _PROTOCOL_VERSION, "admission_supported": True})
+        _send_frame(connection, {"version": _PROTOCOL_VERSION, "admission_supported": True,
+                                 "admission_deadline_supported": True})
         request = _receive_frame(connection, time.monotonic() + read_timeout)
     return request
 
 
 def _negotiate_broker_admission(connection):
-    _send_frame(connection, {"version": _PROTOCOL_VERSION, "method": _ADMISSION_HANDSHAKE_METHOD, "kwargs": {}})
+    try:
+        _send_frame(connection, {"version": _PROTOCOL_VERSION, "method": _ADMISSION_HANDSHAKE_METHOD, "kwargs": {}})
+    except BrokenPipeError:
+        # A saturated owner can send its refusal and close before this write.
+        pass
     handshake = _receive_frame(connection)
-    return handshake.get("version") == _PROTOCOL_VERSION and handshake.get("admission_supported") is True
+    return handshake
 
 
 @contextlib.contextmanager
@@ -326,7 +334,8 @@ class _CodexDaemonBroker:
                     try:
                         connection.settimeout(config.codex_daemon_admission_settings()["request_read_timeout_s"])
                         _send_frame(connection, {"version": _PROTOCOL_VERSION,
-                                                "result": {"error": "codex broker waiter limit reached"}})
+                                                "result": {"reason": "dispatch_saturated",
+                                                           "error": "codex broker waiter limit reached"}})
                     except OSError:
                         pass
                 continue
@@ -365,7 +374,7 @@ class _CodexDaemonBroker:
                         execution_journal.durable_execution_scope(
                             execution.get("id"), root=execution.get("root")):
                     if method == "run_warm":
-                        if kwargs.get("admission_timeout") is not None:
+                        if kwargs.get("admission_timeout") is not None or kwargs.get("admission_deadline") is not None:
                             kwargs["admission_callback"] = lambda: _send_frame(
                                 connection, {"version": _PROTOCOL_VERSION, "admitted": True})
                         result = self._local.run_warm(**kwargs)
@@ -401,6 +410,8 @@ class _CodexDaemonBroker:
     def _call_owner(self, kwargs, method="run_warm", attempt_cap=None, deadline=None, admission_callback=None):
         deadline = time.monotonic() + _ATTACH_TIMEOUT_S if deadline is None else deadline
         attempt_cap = _CONNECT_ATTEMPT_CAP if attempt_cap is None else attempt_cap
+        if kwargs.get("admission_deadline") is None and kwargs.get("admission_timeout") is not None:
+            kwargs = {**kwargs, "admission_deadline": time.monotonic() + kwargs["admission_timeout"]}
         for attempt in range(attempt_cap):
             if time.monotonic() >= deadline:
                 return None
@@ -411,9 +422,24 @@ class _CodexDaemonBroker:
                 _connect_broker_with_missing_cache(connection, _socket_path())
                 connection.settimeout(_broker_response_timeout(kwargs, self._local))
                 with contextlib.closing(connection):
-                    if kwargs.get("admission_timeout") is not None and not _negotiate_broker_admission(connection):
-                        return {"error": "codex broker does not support bounded admission; request refused"}
-                    _send_frame(connection, {"version": _PROTOCOL_VERSION, "method": method, "kwargs": kwargs})
+                    send_kwargs = dict(kwargs)
+                    admission_deadline = send_kwargs.pop("admission_deadline", None)
+                    if admission_deadline is not None or send_kwargs.get("admission_timeout") is not None:
+                        handshake = _negotiate_broker_admission(connection)
+                        if isinstance(handshake.get("result"), dict):
+                            return handshake["result"]
+                        if handshake.get("version") != _PROTOCOL_VERSION or handshake.get("admission_supported") is not True:
+                            return {"error": "codex broker does not support bounded admission; request refused"}
+                        if admission_deadline is not None:
+                            remaining = admission_deadline - time.monotonic()
+                            if remaining <= 0:
+                                return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
+                            if handshake.get("admission_deadline_supported") is True:
+                                send_kwargs["admission_deadline"] = admission_deadline
+                                send_kwargs.pop("admission_timeout", None)
+                            else:
+                                send_kwargs["admission_timeout"] = remaining
+                    _send_frame(connection, {"version": _PROTOCOL_VERSION, "method": method, "kwargs": send_kwargs})
                     response = _receive_frame(connection)
                     if response.get("admitted"):
                         if admission_callback is not None:
@@ -443,9 +469,16 @@ class _CodexDaemonBroker:
         return None
 
     def broker_run_warm(self, prompt, model=None, thread=None, reasoning=None, sandbox="read-only", cwd=None,
-                        timeout=None, recycle_on_timeout=None, admission_timeout=None, admission_callback=None):
+                        timeout=None, recycle_on_timeout=None, admission_timeout=None, admission_deadline=None,
+                        admission_callback=None):
+        if admission_deadline is None and admission_timeout is not None:
+            admission_deadline = time.monotonic() + admission_timeout
+        if admission_deadline is not None and admission_deadline - time.monotonic() <= 0:
+            return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
         if os.environ.get(config.CODEX_LEASE_ACTIVE_ENV):
             config.warn_once("[spendguard] nested-codex-lease -> cold-exec divert")
+            if admission_deadline is not None and admission_deadline - time.monotonic() <= 0:
+                return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
             if admission_callback is not None:
                 admission_callback()
             return _execution_accessors.resolve_run_cold_prompt(
@@ -456,11 +489,13 @@ class _CodexDaemonBroker:
                   "recycle_on_timeout": recycle_on_timeout}
         if admission_timeout is not None:
             kwargs["admission_timeout"] = admission_timeout
+        if admission_deadline is not None:
+            kwargs["admission_deadline"] = admission_deadline
         if self._become_owner_if_available():
-            if admission_timeout is not None:
+            if admission_deadline is not None:
                 kwargs["admission_callback"] = admission_callback
             return self._local.run_warm(**kwargs)
-        if admission_timeout is not None:
+        if admission_deadline is not None:
             return self._attach_or_start_broker(kwargs, admission_callback=admission_callback)
         return self._attach_or_start_broker(kwargs)
 
@@ -480,6 +515,8 @@ class _CodexDaemonBroker:
             return _stale_consumer_attach_error(result.error)
         if result is not None:
             return result
+        if kwargs.get("admission_deadline") is not None and kwargs["admission_deadline"] - time.monotonic() <= 0:
+            return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
         if not self._broker_owner_lock_available():
             return {"error": "codex broker attach timed out or broker busy"}
         from .codex_broker_owner import CodexBrokerOwnerNotInstalled, ensure_codex_broker_owner_running
@@ -487,6 +524,8 @@ class _CodexDaemonBroker:
             ensure_codex_broker_owner_running(deadline=time.monotonic() + _OWNER_START_TIMEOUT_S)
         except CodexBrokerOwnerNotInstalled as exc:
             return {"error": str(exc)}
+        if kwargs.get("admission_deadline") is not None and kwargs["admission_deadline"] - time.monotonic() <= 0:
+            return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
         result = self._call_owner(kwargs, method=method, attempt_cap=_CONNECT_ATTEMPT_CAP - 1,
                                   deadline=time.monotonic() + _ATTACH_TIMEOUT_S, **callback_args)
         if isinstance(result, _BrokerAttachImportFailure):

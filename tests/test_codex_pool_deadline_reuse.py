@@ -109,6 +109,23 @@ def test_pool_fan_never_admitted_has_named_reason():
     admitted.assert_not_called()
 
 
+def test_pool_expired_admission_never_acquires_idle_worker():
+    worker = PoolDeadlineFixtureWorker({"text": "unexpected", "error": None})
+    pool, admission = _deadline_fixture_pool(worker)
+    admitted = Mock()
+    slots = Mock()
+    with patch.object(config, "codex_daemon_admission_settings", return_value=admission), \
+            patch.object(codex_daemon.time, "monotonic", return_value=_TEST_WAIT_S), \
+            patch.object(pool, "_slots", slots), \
+            patch.object(worker, "run_warm", wraps=worker.run_warm) as run:
+        result = pool.pool_run_warm(_TEST_PROMPT, admission_timeout=0.0,
+                                    admission_callback=admitted)
+    assert result.get("reason") == "dispatch_saturated"
+    slots.acquire.assert_not_called()
+    admitted.assert_not_called()
+    run.assert_not_called()
+
+
 def test_fan_admission_timeout_does_not_retry_lane():
     invoke = Mock(return_value={"error": "admission expired", "reason": "dispatch_saturated"})
     with patch.object(lane_recovery.time, "sleep") as sleep:
@@ -128,7 +145,7 @@ def test_codex_exec_forwards_fan_admission_and_reason():
             patch.object(token_operations_accessors, "resolve_run_warm", return_value=reply) as run:
         result = codex_exec._run_prompt_in_cwd(_TEST_PROMPT)
     assert result["reason"] == "dispatch_saturated"
-    assert run.call_args.kwargs["admission_timeout"] == _TEST_ADMISSION_BUDGET_S
+    assert run.call_args.kwargs["admission_deadline"] == _TEST_ADMISSION_BUDGET_S
     assert run.call_args.kwargs["admission_callback"] is callback
 
 
@@ -160,6 +177,7 @@ if __name__ == "__main__":
                           test_pool_model_error_does_not_recycle_responsive_worker,
                           test_pool_fan_execution_budget_begins_after_admission,
                           test_pool_fan_never_admitted_has_named_reason,
+                          test_pool_expired_admission_never_acquires_idle_worker,
                           test_fan_admission_timeout_does_not_retry_lane,
                           test_codex_exec_forwards_fan_admission_and_reason,
                           test_adapter_preserves_fan_admission_timeout,

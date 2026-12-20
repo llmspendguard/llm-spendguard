@@ -164,6 +164,13 @@ No additional owner decision is recorded for this guarantee.
   - Proving test: `tests/test_codex_daemon_worker_pool.py` (`test_pool_handshake_timeouts_back_off_and_reach_lane_health`); this is a deterministic simulation of existing retry behavior, not a real-process load test.
   - Owner 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
+- **DELIVERY-002-AS-fan-admission-deadline** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A fan task has a single coordinator admission deadline, including a zero or negative budget.
+  - When: The governor, broker client, broker or warm pool reaches admission after that deadline, or the broker's handler slots are full.
+  - Then: The task is refused as `dispatch_saturated` without starting a turn. Brokers advertising absolute deadlines receive that same monotonic deadline; older admission-capable brokers receive the remaining duration computed immediately before the request.
+  - Proving tests: `tests/test_lane_balance_expired_deadline.py`, `tests/test_codex_pool_deadline_reuse.py`, `tests/test_codex_broker_attach_budget.py`, `tests/test_codex_pool_admission_bounds.py`.
+  - Owner 12:45: keep compact history and drop unfinished work older than 24 hours while retaining its record; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 ## Known Gaps
 
 Pool resilience (owner 2026-12-15 12:45, 13:02, 15:06): broker pool workers serve one-shot turns without MCP servers; interactive delegates retain their MCP policy. Failed pool spawns recover with bounded per-slot backoff rather than restarting the owner. Attach and owner-start budgets are independent, and a held owner lock prevents a redundant start. The pool monitor publishes degradation for lane health without a synchronous broker call. Serving must not wait for ledger bookkeeping; durable retry must preserve active-session exclusion against the reaper. That bookkeeping guarantee remains open until the complete recovery path is implemented and proved.

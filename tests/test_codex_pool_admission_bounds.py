@@ -257,6 +257,7 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
                 broker._serve_connections()
                 refusal = codex_daemon_broker._receive_frame(excess_client)
                 self.assertIn("waiter limit", refusal["result"]["error"])
+                self.assertEqual(refusal["result"]["reason"], "dispatch_saturated")
                 timed_out = codex_daemon_broker._receive_frame(first_client)
                 self.assertIn("refused", timed_out["result"]["error"])
                 # EOF follows handler cleanup, including release of its permit.

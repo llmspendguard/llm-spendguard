@@ -784,6 +784,7 @@ class _CodexDaemonPool:
     def pool_run_warm(self, prompt, **kwargs):
         from .dispatch import DispatchTimeout
         admission_timeout = kwargs.pop("admission_timeout", None)
+        admission_deadline = kwargs.pop("admission_deadline", None)
         admission_callback = kwargs.pop("admission_callback", None)
         kwargs = {"prompt": prompt, **kwargs}
         admission_settings = config.codex_daemon_admission_settings()
@@ -793,7 +794,9 @@ class _CodexDaemonPool:
         deadline_s = caller_timeout_s or admission_settings["lease_max_s"]
         if deadline_s <= 0:
             deadline_s = admission_settings["lease_max_s"]
-        deadline = time.monotonic() + (admission_timeout if admission_timeout is not None else deadline_s)
+        if admission_deadline is None and admission_timeout is not None:
+            admission_deadline = time.monotonic() + admission_timeout
+        deadline = admission_deadline if admission_deadline is not None else time.monotonic() + deadline_s
         admitted = False
         result = None
         attempted_workers = set()
@@ -801,23 +804,28 @@ class _CodexDaemonPool:
             result = None
             recycle = retry_auth = retire = transferred = False
             try:
-                self._slots.acquire(max(0, deadline - time.monotonic()))
+                remaining = deadline - time.monotonic()
+                if not admitted and admission_deadline is not None and remaining <= 0:
+                    return {"text": None, "thread": kwargs.get("thread"), "reason": "dispatch_saturated",
+                            "error": "codex admission deadline expired"}
+                self._slots.acquire(max(0, remaining))
             except DispatchTimeout as exc:
                 failure = {"text": None, "thread": kwargs.get("thread"), "error": str(exc)}
-                if admission_timeout is not None and not admitted:
+                if admission_deadline is not None and not admitted:
                     failure["reason"] = "dispatch_saturated"
-                    failure["error"] = f"codex admission wait exhausted {admission_timeout:.3f}s bound"
+                    failure["error"] = "codex admission deadline expired"
                 return failure
             with self._pool_lock:
                 available = self._pool_lock.wait_for(
                     lambda: any(id(candidate) not in attempted_workers for candidate in self._idle_workers),
                     timeout=max(0, deadline - time.monotonic()))
-                if not available:
+                if not available or (not admitted and admission_deadline is not None
+                                     and deadline - time.monotonic() <= 0):
                     self._slots.release()
                     failure = {"text": None, "thread": kwargs.get("thread"), "error": "codex pool checkout timeout"}
-                    if admission_timeout is not None and not admitted:
+                    if admission_deadline is not None and not admitted:
                         failure["reason"] = "dispatch_saturated"
-                        failure["error"] = f"codex admission wait exhausted {admission_timeout:.3f}s bound"
+                        failure["error"] = "codex admission deadline expired"
                     return failure
                 worker = next(candidate for candidate in self._idle_workers
                               if id(candidate) not in attempted_workers)
@@ -827,7 +835,7 @@ class _CodexDaemonPool:
                                                   "started_at": time.time()}
                 attempted_workers.add(id(worker))
             try:
-                if admission_timeout is not None and not admitted:
+                if admission_deadline is not None and not admitted:
                     admitted = True
                     deadline = time.monotonic() + deadline_s
                     if admission_callback is not None:

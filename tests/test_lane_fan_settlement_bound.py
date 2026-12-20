@@ -40,7 +40,7 @@ def test_stalled_settlement_callback_is_named_failure():
         assert exited.wait(CALLBACK_BOUND_S * 10)
 
 
-def test_zero_deadline_keeps_executor_timeout_enabled():
+def test_zero_deadline_refuses_unpinned_and_pinned_work():
     observed = []
 
     def serve(model, prompt, **kwargs):
@@ -51,13 +51,14 @@ def test_zero_deadline_keeps_executor_timeout_enabled():
           patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
           patch.object(lane_balance._execution_accessors, "resolve_call", side_effect=serve)):
         signature = lane_balance.lane_bulk_work_signature(TEST_INTENT, effective_arms=[("fake", "fake-model")])
-        lane_balance.bulk_delegate(["task"], TEST_INTENT, deadline_s=0, gate_sig=signature)
-        lane_balance.bulk_delegate(["task"], TEST_INTENT, deadline_s=0, model_for=lambda task: "fake:fake-model",
-                                   force=True)
-    assert len(observed) == 2
-    assert all(timeout > 0 for timeout in observed)
+        unpinned = lane_balance.bulk_delegate(["task"], TEST_INTENT, deadline_s=0, gate_sig=signature)
+        pinned = lane_balance.bulk_delegate(["task"], TEST_INTENT, deadline_s=0,
+                                            model_for=lambda task: "fake:fake-model", force=True)
+    assert observed == []
+    assert unpinned[0]["reason"] == "dispatch_saturated"
+    assert pinned[0]["reason"] == "dispatch_saturated"
 
 
 if __name__ == "__main__":
     test_stalled_settlement_callback_is_named_failure()
-    test_zero_deadline_keeps_executor_timeout_enabled()
+    test_zero_deadline_refuses_unpinned_and_pinned_work()

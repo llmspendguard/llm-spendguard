@@ -856,7 +856,7 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
         _t0 = time.monotonic()
         from . import execution_accessors
         admission = execution_accessors.bulk_fan_admission_context.get()
-        admission_options = ({"admission_timeout": admission[0], "admission_callback": admission[1]}
+        admission_options = ({"admission_deadline": admission[0], "admission_callback": admission[1]}
                              if admission is not None else {})
         try:
             _r = token_operations_accessors.resolve_run_warm(
