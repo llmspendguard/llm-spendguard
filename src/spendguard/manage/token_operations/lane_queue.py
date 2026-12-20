@@ -2357,7 +2357,11 @@ def record_background_maintenance_outcome(name, result, duration, error=None):
         outcome = {"name": name, "timestamp": timestamp, "duration_seconds": duration,
                    "result": result, "error": error if isinstance(error, dict) or error is None else
                    {"class": type(error).__name__, "message": str(error)}}
-        status["latest"][name] = outcome
+        previous_outcome = status["latest"].get(name) or {}
+        preserve_snapshot_error = (name == "full_snapshot_retention" and previous_outcome.get("error")
+                                   and isinstance(result, dict) and result.get("status") == "deferred")
+        if not preserve_snapshot_error:
+            status["latest"][name] = outcome
         if name == "ledger_space" and isinstance(result, dict) and result.get("status") == "complete":
             status["ledger_space_last_complete"] = outcome
         status["history"] = (status["history"] + [outcome])[-MAINTENANCE_HISTORY_LIMIT:]

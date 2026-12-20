@@ -83,7 +83,11 @@ def _fold_snapshot_event_bytes(status, content, directory, marker_directory=None
         if event_id and (event_id in seen or (marker_directory is not None and
                 _snapshot_event_is_committed(status, marker_directory, event_id))):
             continue
-        latest["full_snapshot_retention"] = event
+        previous = latest.get("full_snapshot_retention") or {}
+        result = event.get("result") or {}
+        if not (previous.get("error") and not event.get("error") and isinstance(result, dict)
+                and result.get("status") == "deferred"):
+            latest["full_snapshot_retention"] = event
         if event_id:
             seen.add(event_id)
             if new_ids is not None:
