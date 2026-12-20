@@ -643,6 +643,21 @@
   {
     "provider": "openai",
     "model": "gpt-5.5",
+    "detail": "low",
+    "kind": "patch",
+    "parameters": {
+      "patch_px": 32,
+      "multiplier": 1.2,
+      "per_image": 0,
+      "max_patches": 30000,
+      "max_edge": 512
+    },
+    "basis": "published",
+    "source": "https://developers.openai.com/api/docs/guides/images-vision"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.5",
     "detail": "high",
     "kind": "patch",
     "parameters": {

@@ -25,7 +25,8 @@ def test_catalog_price_single_fresh_record_snapshot():
             snapshot_reader.reset_mock()
             resolved = pricing._catalog_price(CATALOG_SNAPSHOT_GUARD_ID)
             assert snapshot_reader.call_count == CATALOG_SNAPSHOT_READS_PER_LOOKUP
-            expected = dict(record["price"])
+            expected = {key: value for key, value in model_catalog.price_for_date_from_record(record).items()
+                        if key not in RATE_INTERVAL_BOUNDARY_FIELDS}
             if expected.get("source") and not expected.get("_source"):
                 expected["_source"] = expected.pop("source")
             expected["provider"] = record["provider"]

@@ -1,4 +1,6 @@
 """TypeSafe published model and image facts remain available in the catalogue."""
+import datetime
+
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix=__name__)
@@ -34,5 +36,20 @@ def test_typesafe_catalog_vision_facts():
         assert limits["source"]
 
 
+def test_typesafe_price_timestamp_uses_utc_day():
+    model = model_catalog.catalog_seed_document()["models"]["jev-1.16.0"]
+    standard_rate = model["price"]["in_"]
+    introductory_rate = model["price_intervals"][0]["in_"]
+    cases = (
+        ("2026-12-31T23:30:00-08:00", standard_rate),
+        ("2026-12-31T23:59:59Z", introductory_rate),
+        (datetime.datetime.fromisoformat("2026-12-31T23:30:00-08:00"), standard_rate),
+        (datetime.datetime.fromisoformat("2026-12-31T23:59:59"), introductory_rate),
+    )
+    for timestamp, expected in cases:
+        assert model_catalog.price_for_date_from_record(model, timestamp)["in_"] == expected
+
+
 if __name__ == "__main__":
     test_typesafe_catalog_vision_facts()
+    test_typesafe_price_timestamp_uses_utc_day()

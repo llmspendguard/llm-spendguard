@@ -50,8 +50,38 @@ def test_anthropic_published_patch_tiers_and_resize():
     assert accessor(provider="anthropic", model="claude-haiku-4-5", detail="high", width=1000, height=1000) is None
 
 
+def test_openai_vision_guide_sizing_table_detail_coverage():
+    # https://developers.openai.com/api/docs/guides/images-vision, model sizing table.
+    four_details = ("low", "high", "original", "auto")
+    three_details = ("low", "high", "auto")
+    table = {
+        "gpt-6-astra": four_details,
+        "gpt-5.6-sol": four_details,
+        "gpt-5.6-terra": four_details,
+        "gpt-5.6-luna": four_details,
+        "gpt-5.5": four_details,
+        "gpt-5.4": four_details,
+        "gpt-5.4-mini": four_details,
+        "gpt-5.4-nano": four_details,
+        "gpt-5.2": three_details,
+        "gpt-4.1-mini": three_details,
+        "gpt-5.1": three_details,
+        "gpt-4.1": three_details,
+        "gpt-4o": three_details,
+        "gpt-4o-mini": three_details,
+    }
+    accessor = content_tokens.image_input_tokens_with_basis
+    for model, details in table.items():
+        for detail in details:
+            result = accessor(provider="openai", model=model, detail=detail, width=512, height=512)
+            assert result is not None, (model, detail)
+            assert result[1] == "published" and result[2].endswith("/guides/images-vision")
+    assert accessor(provider="openai", model="gpt-5.5", detail="low", width=2048, height=2048)[0] == 308
+
+
 if __name__ == "__main__":
     test_image_basis_measured_points_and_cap()
     test_image_basis_unknown_and_published()
     test_image_rules_do_not_inherit_pricing_aliases()
     test_anthropic_published_patch_tiers_and_resize()
+    test_openai_vision_guide_sizing_table_detail_coverage()

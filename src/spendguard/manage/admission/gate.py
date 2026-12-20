@@ -21,6 +21,7 @@ Audit trail: data/spend_audit/gate_log.jsonl (one line per submission, with deci
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from . import admission_accessors as _admission_accessors
 import io
+import contextvars
 import math
 import os, sys, json, functools, datetime, time, threading
 
@@ -210,6 +211,9 @@ def _ct(text):
         return max(1, len(text) // 4)
 
 
+_unknown_image_fallback = contextvars.ContextVar("unknown_image_fallback", default=False)
+
+
 def _content_tokens(content, provider=None, model=None):
     """Input tokens for one message's content. Delegates to content_tokens so IMAGES are counted by their
     pixels — this used to json.dumps() the blocks and count the base64 payload as text, which over-stated real
@@ -219,7 +223,8 @@ def _content_tokens(content, provider=None, model=None):
         return _ct(content)
     from ... import content_tokens
     try:
-        return content_tokens.count_tokens(content, provider=provider, model=model, text_tokens=_ct)
+        return content_tokens.count_tokens(content, provider=provider, model=model, text_tokens=_ct,
+                                           allow_unknown_images=_unknown_image_fallback.get())
     except content_tokens.ImageTokenRuleMissing:
         raise
     except Exception as e:
@@ -338,16 +343,21 @@ def _estimate_openai_jsonl(data: bytes, intent=None, declared_out=None):
         if not line:
             continue
         n += 1
-        body = json.loads(line).get("body", {})
+        row = json.loads(line)
+        body = row.get("body", {})
         model = model or body.get("model")
         row_model = body.get("model") or model
         line_in = 0        # this chat request's total (all its messages) — the whole request must fit the window
         for m in body.get("messages", []):
-            t = _content_tokens(m.get("content", ""), provider="openai", model=model)
+            t = _content_tokens(m.get("content", ""), provider="openai", model=row_model)
             in_tok += t; line_in += t
         max_req = max(max_req, line_in)
-        if not body.get("messages") and body.get("input") is not None:
-            # embeddings (and Responses-style) batch bodies carry `input`, not `messages` — these used to
+        if row.get("url", "").rstrip("/").endswith("/responses"):
+            response_input = _est_oai_resp(body)[1]
+            in_tok += response_input
+            max_req = max(max_req, response_input)
+        elif not body.get("messages") and body.get("input") is not None:
+            # embeddings batch bodies carry `input`, not `messages` — these used to
             # estimate as $0, so the cap could never see an embeddings batch coming. The SAME counting as the
             # realtime path (reused, so the two can never drift): the list is BILLED by its sum, but the context
             # window bounds each ITEM, so the impossibility bound is the largest single input in this line.
@@ -356,7 +366,7 @@ def _estimate_openai_jsonl(data: bytes, intent=None, declared_out=None):
             pim = _embed_per_item_max({"input": inp})
             if pim is not None:
                 max_req = max(max_req, pim)
-        rc = int(body.get("max_tokens") or body.get("max_completion_tokens") or 0)   # this request's SEND ceiling
+        rc = int(body.get("max_tokens") or body.get("max_completion_tokens") or body.get("max_output_tokens") or 0)   # this request's SEND ceiling
         ceiling_out += rc
         # THE ESTIMATE BASIS (measured(intent)→measured(model)→declared→ceiling), per model, honestly labelled — NOT the
         # send ceiling (which over-stated ~100x as 'caller-cap'). Cached per row_model (constant per (model, intent)).
@@ -842,6 +852,23 @@ def record_accepted_batch_estimate(est, *, on_calls_failure=None):
         out_tok=est.get("out_tok", 0), executor="api", on_calls_failure=on_calls_failure)
 
 
+def _warn_unknown_image_fallback(estimate, *args, **kwargs):
+    token = _unknown_image_fallback.set(True)
+    try:
+        try:
+            result = estimate(*args, **kwargs)
+        except deliberate_stop_types():
+            raise
+        except Exception as error:
+            print(f"[spend_gate] WARN UNRULED fallback estimate unavailable: {error}", file=sys.stderr)
+            return None
+        input_tokens = result.get("in_tok") if isinstance(result, dict) else result[1]
+        print(f"[spend_gate] WARN UNRULED unknown-dimensions fallback estimate: {input_tokens} input tokens", file=sys.stderr)
+        return result
+    finally:
+        _unknown_image_fallback.reset(token)
+
+
 def _gate_openai_files(kw, args=()):
     from ... import content_tokens
     if kw.get("purpose") != "batch":
@@ -859,6 +886,8 @@ def _gate_openai_files(kw, args=()):
         est = _estimate_openai_jsonl(data, intent=_intent, declared_out=_declared)
     except content_tokens.ImageTokenRuleMissing as error:
         _handle_unruled_image(error, batch=True)
+        if getattr(error, "unknown_dimensions", False):
+            _warn_unknown_image_fallback(_estimate_openai_jsonl, data, intent=_intent, declared_out=_declared)
         return
     except deliberate_stop_types():        # a spend refusal / deadline / refusal-to-ground must HALT, never fail-open
         raise
@@ -887,9 +916,12 @@ def _gate_anthropic(kw, args=()):
     except Exception:
         _intent, _declared = None, None
     try:
-        est = _estimate_anthropic_requests(list(reqs), intent=_intent, declared_out=_declared)
+        requests = list(reqs)
+        est = _estimate_anthropic_requests(requests, intent=_intent, declared_out=_declared)
     except content_tokens.ImageTokenRuleMissing as error:
         _handle_unruled_image(error, batch=True)
+        if getattr(error, "unknown_dimensions", False):
+            _warn_unknown_image_fallback(_estimate_anthropic_requests, requests, intent=_intent, declared_out=_declared)
         return
     except deliberate_stop_types():       # a spend refusal / deadline / refusal-to-ground must HALT, never be swallowed
         raise                              # into a fail-open 'allow' (DELIBERATE REFUSAL never fail-open)
@@ -1256,7 +1288,7 @@ def _est_oai_resp(kw):
         n += _content_tokens(inp, provider="openai", model=_m)
     elif isinstance(inp, list):
         for m in inp:
-            n += _content_tokens(m.get("content", m.get("text", "")) if isinstance(m, dict) else str(m),
+            n += _content_tokens(m.get("content", m if m.get("type") == "input_image" else m.get("text", m)) if isinstance(m, dict) else str(m),
                                  provider="openai", model=_m)
     return _m, n, _expected_out(_m, kw=kw)[0]
 
@@ -1737,7 +1769,7 @@ def _handle_unruled_image(error, *, batch=False):
                    config.daily_cap(), config.monthly_cap())
     capped = (math.isfinite(limit) or any(cap is not None and math.isfinite(cap) for cap in ledger_caps)
               or _calls_cap_applies(intent) or config.scoped_intent_authorizations(intent))
-    if not _allow() and capped:
+    if capped:
         raise SpendGateRefused(f"Cap cannot be enforced: image token estimate is UNRULED: {error}") from error
     print(f"[spend_gate] WARN image token estimate is UNRULED; cost cannot be estimated: {error}", file=sys.stderr)
 
@@ -1762,6 +1794,8 @@ def _rt_precheck_guard(est_fn, kw):
         raise                                                 # deliberate refusal — propagate
     except content_tokens.ImageTokenRuleMissing as error:
         _handle_unruled_image(error)
+        if getattr(error, "unknown_dimensions", False):
+            _warn_unknown_image_fallback(est_fn, kw)
     except Exception as e:
         print(f"[spend_gate] WARN realtime precheck error ({e}); allowing (fail-open)", file=sys.stderr)
 
@@ -2001,6 +2035,7 @@ def _wrap_async_stream(orig, final_attr, est_fn, act_fn):
         from .billed_ceiling_door import scoped_sdk_stream_reservation, wrap_billed_stream_manager
         reservation = None
         if final_attr != _STREAM_PASSTHROUGH:
+            _rt_precheck_guard(est_fn, kw)
             reservation = scoped_sdk_stream_reservation(self, a, kw)
         mgr = orig(self, *a, **kw)                    # NOT awaited: .stream() returns the manager directly
         if final_attr == _STREAM_PASSTHROUGH:
@@ -2026,6 +2061,7 @@ def _wrap_stream(orig, final_attr, est_fn, act_fn):
         from .billed_ceiling_door import scoped_sdk_stream_reservation, wrap_billed_stream_manager
         reservation = None
         if final_attr != _STREAM_PASSTHROUGH:
+            _rt_precheck_guard(est_fn, kw)
             reservation = scoped_sdk_stream_reservation(self, a, kw)
         mgr = orig(self, *a, **kw)
         if final_attr == _STREAM_PASSTHROUGH:

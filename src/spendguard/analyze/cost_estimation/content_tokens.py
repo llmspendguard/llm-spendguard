@@ -243,6 +243,8 @@ def _media_of(node):
         return (d[0], d[1], None) if d else None
     if not isinstance(node, dict):
         return None
+    if node.get("type") == "input_image" and node.get("file_id"):
+        return ("image/file-reference", str(node["file_id"]), node.get("detail"))
     if node.get("type") == "base64" and node.get("data") is not None:
         return (str(node.get("media_type") or ""), str(node.get("data") or ""), None)
     iu = node.get("image_url")
@@ -258,6 +260,8 @@ def _media_of(node):
         d = _split_data_url(src)
         return (d[0], d[1], node.get("detail")) if d else None
     if isinstance(src, dict):                       # Anthropic {type: image|document, source: {...}}
+        if node.get("type") == "image" and src.get("type") == "file" and src.get("file_id"):
+            return ("image/file-reference", str(src["file_id"]), node.get("detail"))
         inner = _media_of(src)
         if inner is not None:
             return (inner[0], inner[1], node.get("detail", inner[2]))
@@ -288,15 +292,16 @@ def _walk(node, out):
             _walk(v, out)
 
 
-def count_tokens(content, provider=None, model=None, text_tokens=None):
+def count_tokens(content, provider=None, model=None, text_tokens=None, allow_unknown_images=False):
     """INPUT tokens for a message's `content` (a plain string, or a list of blocks).
 
     `text_tokens` is the caller's text counter (tiktoken where available) so this module never has to own a
     tokenizer. Returns an int; see `count_detail` for the basis."""
-    return count_detail(content, provider=provider, model=model, text_tokens=text_tokens)[0]
+    return count_detail(content, provider=provider, model=model, text_tokens=text_tokens,
+                        allow_unknown_images=allow_unknown_images)[0]
 
 
-def count_detail(content, provider=None, model=None, text_tokens=None):
+def count_detail(content, provider=None, model=None, text_tokens=None, allow_unknown_images=False):
     """(tokens, detail) where detail = {images, images_measured, images_fallback, pdf_pages, text_tokens}.
     The counts are what makes a wrong estimate diagnosable instead of mysterious — `spendguard doctor` and
     the pre-spend line print them."""
@@ -320,7 +325,7 @@ def count_detail(content, provider=None, model=None, text_tokens=None):
             text_buf.append(val)
             continue
         media_type, data, detail = val
-        if "pdf" in (media_type or "") or (data and data[:20].startswith("JVBER")):   # %PDF- in base64
+        if "pdf" in (media_type or "") or (media_type != "image/file-reference" and data and data[:20].startswith("JVBER")):   # %PDF- in base64
             pages = _pdf_pages(data) if data else None
             if not pages:
                 pages = 1
@@ -330,12 +335,20 @@ def count_detail(content, provider=None, model=None, text_tokens=None):
             total += pages * PDF_TOKENS_PER_PAGE
             continue
         d["images"] += 1
-        dims = dims_from_b64(data) if data else None
+        dims = dims_from_b64(data) if data and media_type != "image/file-reference" else None
         if dims:
             d["images_measured"] += 1
             total += image_tokens(dims[0], dims[1], provider=provider, detail=detail, model=model)
         else:
-            raise ImageTokenRuleMissing(f"Image dimensions unavailable for provider={provider!r}, model={model!r}")
+            if allow_unknown_images:
+                d["images_fallback"] += 1
+                d["unruled"] = True
+                total += fallback_image_tokens()
+            else:
+                reference = f", file_id={data!r}" if media_type == "image/file-reference" else ""
+                error = ImageTokenRuleMissing(f"Image dimensions unavailable for provider={provider!r}, model={model!r}{reference}")
+                error.unknown_dimensions = True
+                raise error
     if text_buf:
         d["text_tokens"] = tt("\n".join(text_buf))
         total += d["text_tokens"]
