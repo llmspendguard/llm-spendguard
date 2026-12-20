@@ -66,7 +66,7 @@ record_script_check(fails, "enforce=warn: an ungated bulk fan is ALLOWED (would-
 # ── enforce=block + a FRESH gate_sig (estimate+test+eval passing) → ALLOWED ──
 os.environ["SPENDGUARD_ENFORCE"] = "block"
 _orig_gs = bg.gate_status
-work_signature = lane_bulk_work_signature("warden:gated")
+work_signature = lane_bulk_work_signature("warden:gated", eval_model=lane_balance.resolve_lane_gate_judge(None)[0])
 bg.gate_status = lambda s, **k: {"fresh": True, "reason": ""} if s == work_signature else _orig_gs(s, **k)
 res2 = _run("warden:gated", "c.jsonl", gate_sig=work_signature)
 try:

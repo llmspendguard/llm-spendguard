@@ -215,12 +215,13 @@ def _comprehend_review_estimate(tasks, model, intent, panel_models):
 
 def _comprehend_dispatch_tasks(live, intent, selected_lanes, checkpoint, refuse_billed, panel, model,
                                lanes_or_default=False, settled_result_callback=None, gate_sig=None,
-                               template_id=None, template_version=None):
+                               template_id=None, template_version=None, eval_model=None):
     """Share the durable governed bulk fan for ordinary tasks and provider-pinned panel votes."""
     controls = {"intent": intent, "lanes": selected_lanes, "checkpoint": checkpoint,
                 "return_keyed": True, "refuse_billed": refuse_billed,
                 "lanes_or_default": lanes_or_default, "settled_result_callback": settled_result_callback,
-                "gate_sig": gate_sig, "template_id": template_id, "template_version": template_version}
+                "gate_sig": gate_sig, "template_id": template_id, "template_version": template_version,
+                "eval_model": eval_model}
     if panel:
         return lane_balance.bulk_delegate(live, **controls, model_for=lambda task: task["review_model"],
                                           prompt_for=lambda task: task["prompt"], task_key=lambda task: task["key"])
@@ -332,7 +333,7 @@ def comprehend_corpus(patterns=None, intent=None, question=None, model=None, run
                                                lanes_or_default=lanes_or_default,
                                                settled_result_callback=persist_completed_comprehend_verdict,
                                                gate_sig=gate_sig, template_id=template_id,
-                                               template_version=template_version)
+                                               template_version=template_version, eval_model=eval_model)
     except Exception as dispatch_error:
         unfinished = [task["key"] for task in live if task["key"] not in completed_keys]
         if out:

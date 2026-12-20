@@ -176,7 +176,7 @@ def agentic_advise(transcript_path, run=False, model=None):
     if not convo:
         print("compact --tailor: no readable recent conversation at that transcript.")
         return None
-    model = model or config._cfg_get("advisor", "judge_model", "claude-haiku-4-5")
+    model = model or config.advisor_judge_model()
     OUT = 700
     est = pricing.realtime_cost(model, spend_capture_accessors.resolve__toklen(_ADVISE_SYS + convo), OUT) or 0.0
     # the ECONOMICS — computable WITHOUT the call: a bloated session re-reads $/turn, and compacting cuts that ~k×.

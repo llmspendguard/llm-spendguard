@@ -428,8 +428,14 @@ def _dispatch(argv=None):
             _wire_every_domain_accessor_resolver()
             return distribute_command(rest)
     if cmd == "doctor":
-        _wire_every_domain_accessor_resolver()
-        return cli_core_status(rest, cmd, argv)
+        from ..store import reference_data
+        try:
+            with reference_data.catalog_read_only_inspection():
+                _wire_every_domain_accessor_resolver()
+                return cli_core_status(rest, cmd, argv)
+        except reference_data.CatalogRecoveryNeeded as exc:
+            print(f"  🔴 doctor not checked: {exc}")
+            return 1
     if cmd == "fleet" and (not rest or rest == [registered_cli_option_token("fleet/--json")]
                            or rest[0] == "consumers"):
         _wire_every_domain_accessor_resolver()

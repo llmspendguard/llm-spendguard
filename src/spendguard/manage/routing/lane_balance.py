@@ -543,7 +543,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                   on_miss=None, batch_submit=None, batch_model=None, batch_cap=None,
                   hedge_ms=None, strategy=None, metered_only=False, sla_class=None, record_route=True,
                   budget_usd=None, auth_over_quota=False, executor=None, lanes_or_default=False,
-                  pinned_model=None, settled_result_callback=None, template_id=None, template_version=None):
+                  pinned_model=None, settled_result_callback=None, template_id=None, template_version=None,
+                  eval_model=None):
     """Fan a LIST of similar tasks across ALL viable idle lanes CONCURRENTLY — the right shape for a BULK job (e.g.
     symgrep's ~6k one-sentence symbol descriptions) that the per-call bandit would trickle one at a time. Each task
     runs on a lane (round-robin across the lanes the bandit rates GOOD for this intent), each admission BOUNDED by
@@ -754,7 +755,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                                reasoning, metered_only, images=images_for is not None,
                                template_id=template_id, template_version=template_version,
                                callable_work=callable(prompt_for) or callable(model_for),
-                               vision_model=vision_model, pinned_model=pinned_model, effective_arms=_signed_arms)
+                               vision_model=vision_model, pinned_model=pinned_model, effective_arms=_signed_arms,
+                               eval_model=eval_model)
     LANE_UNAVAILABLE = _lane_gate_accessors.resolve_lane_unavailable_reason()
     # TIER CONFINEMENT (a cost RAIL, declared once). When `tier` is given, each lane contributes its OWN model FOR
     # this capability GROUP — lane_catalog.lane_model_for_tier(lane, tier): its cheap model for `cheap`, its strong
@@ -1901,9 +1903,87 @@ def _lane_gate_effective_pool(lanes):
     return list(lanes or config._cfg_get("advisor", "delegate_lanes", None) or reference_data_accessors.resolve_lanes())
 
 
+def resolve_lane_gate_judge(eval_model=None, *, read_only=False):
+    """Resolve the pinned or catalog-default eval judge."""
+    from spendguard.manage.admission import gate_eval_model
+    model = gate_eval_model(eval_model, read_only=True) if read_only else gate_eval_model(eval_model)
+    return model, "effective"
+
+
+def recorded_lane_gate_judge_state(model, *, include_details=False):
+    """Read recorded lane observations and candidate models without probing."""
+    from datetime import datetime, timedelta, timezone
+    from spendguard.analyze.measurement import LANE_HEALTH_FRESHNESS_HOURS, health_reds
+    from spendguard.platform import platform_accessors
+
+    lanes = _reference_data_accessors.resolve_lanes()
+    try:
+        reds = health_reds(read_only=True, resources=[("lane", lane) for lane in lanes], include_success=True)
+    except Exception as error:
+        raise RuntimeError(f"health store unreadable: {error}") from error
+    try:
+        provider = _execution_accessors.resolve_provider_for(model)
+    except ValueError:
+        provider = None
+    judge_lane = None
+    candidates = []
+    state, timestamp, details = None, "", {}
+    for lane in lanes:
+        ok, observed = platform_accessors.resolve__last_probe_ok(lane, strict=True)
+        lane_provider = _reference_data_accessors.resolve_lane_provider(lane)
+        event = next((row for row in reds if (row.get("kind"), row.get("resource")) == ("lane", lane)), None)
+        def observed_time(value):
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                return parsed if parsed.tzinfo is not None else None
+            except (AttributeError, TypeError, ValueError):
+                return None
+        now = datetime.now(timezone.utc)
+        probe_time = observed_time(observed)
+        event_time = observed_time(event.get("ts")) if event else None
+        event_failure = event and event.get("reachable", 0) == 0
+        if (event_failure and event_time is None) or (ok is False and probe_time is None):
+            use_event = bool(event_failure and event_time is None)
+            ready, recorded_at = False, event.get("ts") if use_event else observed
+            status, fresh = False, False
+        else:
+            use_event = event_time is not None and (probe_time is None or event_time >= probe_time)
+            recorded_at = event.get("ts") if use_event else observed
+            latest_time = event_time if use_event else probe_time
+            fresh = latest_time is not None and timedelta(0) <= now - latest_time <= timedelta(hours=LANE_HEALTH_FRESHNESS_HOURS)
+            event_reachable = event.get("reachable") if use_event else None
+            status = (bool(event_reachable) if event_reachable in (0, 1) else None) if use_event else ok
+            ready = status if type(status) is bool and (fresh or status is False) else None
+        if lane_provider == provider:
+            judge_lane, state, timestamp = lane, ready, recorded_at
+            details = {"status": status, "fresh": fresh, "recorded": event is not None or ok is not None or bool(observed),
+                       "reason": event.get("reason") if use_event and event_failure else None}
+        if ready:
+            models = set(_reference_data_accessors.resolve_lane_model_ids(lane) or [])
+            base = _reference_data_accessors.resolve_configured_base(lane)
+            if base:
+                models.add(base)
+            unserved = set(_reference_data_accessors.resolve_lane_unserved_ids(lane) or [])
+            excluded = [(m, "unserved" if m in unserved else "cooling") for m in sorted(models)
+                        if m in unserved or _execution_accessors.resolve__lane_model_cooling(lane, m)]
+            available = sorted(models - {m for m, _ in excluded})
+            candidates.append((lane, available, excluded) if excluded else (lane, available))
+    result = (judge_lane, state, timestamp, candidates)
+    return (*result, details) if include_details else result
+
+
+def format_recorded_judge_candidates(candidates):
+    """Format recorded-ready lanes and the models they serve."""
+    return "; ".join(
+        f"{entry[0]}: {', '.join(entry[1]) or 'no recorded models'}" +
+        (" (excluded: " + ", ".join(f"{model} {reason}" for model, reason in entry[2]) + ")"
+         if len(entry) > 2 else "") for entry in candidates) or "none"
+
+
 def lane_bulk_work_signature(intent, system=None, lanes=None, tier=None, refuse_billed=False, schema=None,
                              reasoning=None, metered_only=False, images=False, template_id=None,
-                             template_version=None, vision_model=None, pinned_model=None, effective_arms=None):
+                             template_version=None, vision_model=None, pinned_model=None, effective_arms=None,
+                             eval_model=None):
     """Bind shared instructions and routing configuration, not individual chunks, to the gate."""
     import hashlib
     pool = sorted(_lane_gate_effective_pool(lanes))
@@ -1911,7 +1991,8 @@ def lane_bulk_work_signature(intent, system=None, lanes=None, tier=None, refuse_
               if tier else sorted(effective_arms if effective_arms is not None else _bulk_arms(intent, lanes=pool)))
     work = {"intent": intent, "system": system, "lanes": pool, "tier": tier,
             "models": models, "refuse_billed": refuse_billed, "schema": schema, "reasoning": reasoning,
-            "metered_only": metered_only, "images": images, "vision_model": vision_model, "pinned_model": pinned_model}
+            "metered_only": metered_only, "images": images, "vision_model": vision_model, "pinned_model": pinned_model,
+            "eval_model": eval_model}
     work_digest = hashlib.sha256(json.dumps(work, sort_keys=True, default=str).encode()).hexdigest()
     return _lane_gate_accessors.resolve_sig(f"{LANE_FAN_MODEL}:{work_digest}", template_id=template_id,
                                             template_version=template_version)
@@ -1928,14 +2009,16 @@ def _lane_gate_preview_scope():
 
 def require_lane_bulk_gate(intent, count, system, lanes, tier, refuse_billed, schema, gate_sig, reasoning=None,
                            metered_only=False, images=False, template_id=None, template_version=None,
-                           callable_work=False, vision_model=None, pinned_model=None, effective_arms=None):
+                           callable_work=False, vision_model=None, pinned_model=None, effective_arms=None,
+                           eval_model=None):
     """Enforce that a fresh signature belongs to this exact lane work class."""
     if (_lane_gate_test_active.get() and count <= _lane_gate_accessors.resolve_preview_max()
             or _lane_gate_accessors.resolve_mode() == "off" or count < _lane_gate_accessors.resolve_preview_max()):
         return
+    judge, _basis = resolve_lane_gate_judge(eval_model)
     expected = lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
                                         metered_only, images, template_id, template_version, vision_model, pinned_model,
-                                        effective_arms)
+                                        effective_arms, judge)
     if callable_work and not (template_id and template_version):
         status = {"fresh": False, "reason": "callable work requires template_id and template_version"}
     else:
@@ -1979,8 +2062,9 @@ def _preflight_lane_gate_judge(model):
             raise LaneUnavailableRefusal("No ready subscription lane serves the eval judge.")
         raw_model = model.split(":", 1)[-1]
         _execution_accessors.resolve_expire_judge_lane_marks(lane[0])
-        if (_execution_accessors.resolve__lane_model_cooling(lane[0], raw_model) or
-                raw_model in set(_reference_data_accessors.resolve_lane_unserved_ids(lane[0]) or [])):
+        if _execution_accessors.resolve__lane_model_cooling(lane[0], raw_model):
+            raise LaneUnavailableRefusal("The eval judge model is cooling on its lane.")
+        if raw_model in set(_reference_data_accessors.resolve_lane_unserved_ids(lane[0]) or []):
             raise LaneUnavailableRefusal("The eval judge model is marked unserved on its lane.")
         lane_quota_cost.apply_anthropic_avoidance([lane[0]])
         from spendguard.advisor import META
@@ -1991,8 +2075,12 @@ def _preflight_lane_gate_judge(model):
                 lane[0], projected, token_costs={lane[0]: costs[lane[0]]})
     except (SpendGateRefused, ValueError) as error:
         refusal_type = type(error) if isinstance(error, SpendGateRefused) else LaneUnavailableRefusal
-        refusal = refusal_type("Eval judge is inadmissible; choose a ready subscription judge with "
-                               "--eval-model or configure gate.eval_model.")
+        try:
+            candidates = format_recorded_judge_candidates(recorded_lane_gate_judge_state(model)[3])
+        except Exception as evidence_error:
+            candidates = f"unavailable ({type(evidence_error).__name__})"
+        refusal = refusal_type(f"Eval judge {model!r} is inadmissible: {error} Choose a ready subscription judge with "
+                               f"--eval-model or configure gate.eval_model. Recorded READY candidates: {candidates}.")
         refusal.blocked_party = "eval_judge"
         refusal.judge_model = model
         refusal.remedy_config_key = "gate.eval_model"
@@ -2018,7 +2106,7 @@ def lane_bulk_gate_plan(tasks, intent, system=None, lanes=None, tier=None, refus
     if refuse_billed and metered_only:
         raise LaneBulkInputError("refuse_billed conflicts with metered_only")
     from spendguard.manage.routing import routing_accessors
-    judge = _lane_gate_accessors.resolve_gate_eval_model(eval_model)
+    judge, _basis = resolve_lane_gate_judge(eval_model)
     estimate = routing_accessors.resolve_lane_fan_estimate(tasks, intent, system=system, lanes=lanes, tier=tier)
     if not estimate.get("viable"):
         raise LaneUnavailableRefusal(f"Lane fan estimate is not viable: {estimate.get('reason')}")
@@ -2027,11 +2115,11 @@ def lane_bulk_gate_plan(tasks, intent, system=None, lanes=None, tier=None, refus
                  if lane_values and all(row["estimated_plan_value_usd"] is not None for row in lane_values) else None)
     signature = lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
                                         metered_only, images_for is not None, template_id, template_version,
-                                        vision_model, pinned_model)
+                                        vision_model, pinned_model, eval_model=judge)
     sample_indexes = _lane_gate_sample_indexes(tasks, signature, _lane_gate_accessors.resolve_preview_max())
     return {"signature": signature, "sampled_task_indexes": sample_indexes, "sample_size": len(sample_indexes),
             "signature_scope": "Binds intent, shared system instruction, configured lane pool and models, routing options, "
-                               "schema, reasoning, image and model settings, and template identity/version; "
+                               "schema, reasoning, image and model settings, eval judge, and template identity/version; "
                                "does not bind individual task contents. Different task files in this work class "
                                "share authorization within gate.freshness_hours.",
             "lanes": estimate.get("lanes", []), "eval_model": judge,
