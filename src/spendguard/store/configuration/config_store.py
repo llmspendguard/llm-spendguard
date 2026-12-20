@@ -39,7 +39,6 @@ RT_LOG = HOME / "realtime_log.jsonl"          # real-time spend log (per-day-per
 
 
 CONFIG_JSON = HOME / "config.json"             # operational (non-secret) config: caps, budget, emit
-ADVISOR_DEFAULTS_CATALOG_PATH = Path(__file__).resolve().parents[1] / "reference_data" / "model_catalog.json"
 
 
 CODEX_POOL_SIZE_DEFAULT = 20   # warm codex app-servers kept ready per host, fleet-wide default (was 12). The
@@ -805,8 +804,9 @@ def advisor_model():
 
 def advisor_judge_catalog_default():
     """Read the shipped advisor judge independently of user overrides."""
-    import json
-    return json.loads(ADVISOR_DEFAULTS_CATALOG_PATH.read_text(encoding="utf-8"))["advisor_defaults"]["judge_model"]
+    from spendguard.store import reference_data
+
+    return reference_data.catalog_seed_document()["advisor_defaults"]["judge_model"]
 
 
 def advisor_judge_model():

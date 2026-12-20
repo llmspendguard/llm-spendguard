@@ -3,16 +3,22 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-advisor-judge-catalog-")
 
-import json
-from unittest.mock import patch
+from unittest.mock import patch, sentinel
 
 from spendguard.store.configuration import config_store
+from spendguard.store import reference_data
+
+
+def test_advisor_judge_reads_seed_through_catalog_gateway():
+    with patch.object(reference_data, "catalog_seed_document", return_value={
+        "advisor_defaults": {"judge_model": sentinel.catalog_judge}}, create=True) as seed:
+        assert config_store.advisor_judge_catalog_default() is sentinel.catalog_judge
+    seed.assert_called_once_with()
 
 
 def test_advisor_judge_catalog_default_and_precedence(tmp_path):
-    catalog = tmp_path / "catalog.json"
-    catalog.write_text(json.dumps({"advisor_defaults": {"judge_model": "catalog-judge"}}))
-    with patch.object(config_store, "ADVISOR_DEFAULTS_CATALOG_PATH", catalog, create=True), \
+    with patch.object(reference_data, "catalog_seed_document", return_value={
+             "advisor_defaults": {"judge_model": "catalog-judge"}}), \
          patch.object(config_store, "_cfg_get", return_value=None), \
          patch.dict("os.environ", {}, clear=True):
         assert config_store.advisor_judge_model() == "catalog-judge"
@@ -22,7 +28,7 @@ def test_advisor_judge_catalog_default_and_precedence(tmp_path):
     with patch.object(config_store, "_cfg_get", return_value="configured-judge"), \
          patch.dict("os.environ", {"SPENDGUARD_ADVISOR_JUDGE_MODEL": "env-judge"}, clear=True):
         assert config_store.advisor_judge_model() == "env-judge"
-    shipped = json.loads(config_store.ADVISOR_DEFAULTS_CATALOG_PATH.read_text(encoding="utf-8"))
+    shipped = reference_data.catalog_seed_document()
     with patch.object(config_store, "_cfg_get", return_value=None), patch.dict("os.environ", {}, clear=True):
         assert config_store.advisor_judge_model() == shipped["advisor_defaults"]["judge_model"]
 
@@ -31,9 +37,8 @@ def test_schema_uses_catalog_judge(tmp_path):
     import importlib
     from spendguard.store.configuration import config_schema
 
-    catalog = tmp_path / "catalog.json"
-    catalog.write_text(json.dumps({"advisor_defaults": {"judge_model": "catalog-judge"}}))
-    with (patch.object(config_store, "ADVISOR_DEFAULTS_CATALOG_PATH", catalog),
+    with (patch.object(reference_data, "catalog_seed_document", return_value={
+              "advisor_defaults": {"judge_model": "catalog-judge"}}),
           patch.object(config_store, "_cfg_get", return_value=None),
           patch.dict("os.environ", {}, clear=True)):
         importlib.reload(config_schema)
@@ -62,6 +67,7 @@ if __name__ == "__main__":
     from pathlib import Path
 
     with tempfile.TemporaryDirectory() as directory:
+        test_advisor_judge_reads_seed_through_catalog_gateway()
         test_advisor_judge_catalog_default_and_precedence(Path(directory))
         test_schema_uses_catalog_judge(Path(directory))
         test_compaction_uses_catalog_judge()
