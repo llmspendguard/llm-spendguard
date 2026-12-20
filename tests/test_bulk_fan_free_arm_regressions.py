@@ -3,7 +3,6 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-bulk-free-arm-regression-")
 
-import concurrent.futures
 from contextlib import ExitStack
 from threading import Event
 from unittest.mock import patch
@@ -80,25 +79,18 @@ def test_free_fan_hedges_without_metered_fallback():
 
 
 def test_free_fan_serial_ceiling_covers_all_arms():
-    # Capture the coordinator's actual timeout and compare it with the plan; no wall-clock delays.
-    observed = []
-    original_as_completed = concurrent.futures.as_completed
-    def capture_timeout(futures, timeout=None):
-        observed.append(timeout)
-        return original_as_completed(futures, timeout=timeout)
-
     def call(model, prompt, **kwargs):
         return {"text": "served", "cost": 0, "model": model}
 
     with ExitStack() as stack:
         free_fan_patches(stack, call)
-        stack.enter_context(patch.object(concurrent.futures, "as_completed", side_effect=capture_timeout))
+        clock = stack.enter_context(patch.object(lane_balance, "FanAdmissionClock", wraps=lane_balance.FanAdmissionClock))
         rows = lane_balance.bulk_delegate(["task"], FREE_FAN_INTENT, refuse_billed=True,
                                           hedge_ms=0, deadline_s=FREE_FAN_DEADLINE)
     assert rows[0]["text"] == "served", rows
     per_attempt = lane_balance._bulk_task_coordinator_bound_s(FREE_FAN_DEADLINE)
-    expected = len(FREE_FAN_ARMS) * per_attempt * lane_balance.BULK_COORDINATOR_SCHEDULING_MARGIN
-    assert observed and observed[0] >= expected, (observed, expected)
+    expected = len(FREE_FAN_ARMS) * per_attempt
+    assert clock.call_args.kwargs["execution_bound"] >= expected
 
 
 

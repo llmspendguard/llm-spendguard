@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve admission deadlines and saturation refusals across broker startup and handshake",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/codex_daemon_broker.py": {
+      "old": {
+        "max_cc": 26,
+        "mi": 13.056913578906691
+      },
+      "new": {
+        "max_cc": 26,
+        "mi": 12.090958661141853
+      }
+    }
+  }
+}

@@ -230,7 +230,6 @@ def test_batch_offload_reads_queue_body_and_preserves_independent_requests():
 
     row_id = _expiry_proof_insert("pending", TEST_OLD_DAYS)
     claim = lane_queue.lease(1, row_ids=[row_id])[0]
-    assert lane_queue.mark_batched([row_id], TEST_SIGNATURE, lease_rows=[claim]) == 1
     independent_id = "independent-request"
     requests = [{"id": row_id, "task": TEST_SIGNATURE,
                  "worker": claim["worker"], "lease_until": claim["lease_until"]},

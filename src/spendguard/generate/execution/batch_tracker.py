@@ -451,6 +451,8 @@ def submit_offload(intent, rows, batch_model, *, cap_dollars=None, expires_at=No
     # step 2 — first attempt: submit (estimate-first + $-capped), then mark + register. The exactly-once tag differs by
     # provider: OpenAI stamps the key in batch metadata; Anthropic (no metadata) writes a local pending record BEFORE the
     # paid create so a crash-retry adopts it / recovers the orphan.
+    if not lane_queue.admit_queue_offload_rows(rows):
+        return {"batch_id": None, "marked": 0, "error": "queue admission refused"}
     tasks = [{"custom_id": r["id"], "content": r["task"], **({"system": r["system"]} if r.get("system") else {})}
              for r in rows]
     try:
@@ -517,7 +519,7 @@ def _set_status(batch_id, status, last_error=None):
         config.warn_once("[spendguard] batch status write failed (%s) — status unchanged" % type(e).__name__)
 
 
-def _fail_over(bid, rows, why, attempts):
+def _fail_over(bid, rows, why, attempts, unprocessed_rows):
     """Terminal fail-over of a job (expired/failed, or a 'failing' job resumed after a crash): fall its unsettled rows
     to the realtime retry ladder via the IDEMPOTENT, state-guarded requeue, then mark the job 'failed'. The drain
     planner may re-offer these rows to a fresh batch later (a re-decision). CRASH-SAFE: the caller marked the job
@@ -525,7 +527,10 @@ def _fail_over(bid, rows, why, attempts):
     rows already moved, nothing is double-processed, and the label always ends 'failed'. Loud."""
     from ... import lane_queue
     reason = "batch %s %s after %d attempt(s) — re-queued realtime (batch offload failed over)" % (bid, why, attempts)
-    moved = lane_queue.requeue_from_batch([r["id"] for r in rows], reason) if rows else 0
+    from . import execution_accessors
+    evidence = execution_accessors.ProviderExecutionEvidence.BATCH_UNPROCESSED
+    eligible = set(unprocessed_rows) if execution_accessors.provider_definitely_not_executed(evidence) else set()
+    moved = lane_queue.requeue_from_batch([r["id"] for r in rows if r["id"] in eligible], reason, evidence) if rows else 0
     # F5: only CLOSE the job (status 'failed', which drops it from _open_jobs) once NO rows remain queued_batch under
     # it. requeue_from_batch commits per row and can move only SOME on a transient DB error; marking 'failed' then would
     # STRAND the unmoved queued_batch rows (never requeued, never collected). batched_rows(bid) is the completion
@@ -565,6 +570,7 @@ def poll(limit=200, now=None):
     # This is compared with persisted or provider batch timestamps.
     now = now or time.time()
     out = {"settled_rows": 0, "jobs_open": 0, "jobs_settled": 0, "jobs_failed": 0, "jobs_resumed": 0, "errors": []}
+    col = {}
     try:
         col = lane_queue.collect_batched()
         out["settled_rows"] = int(col.get("done", 0)) + int(col.get("failed", 0))
@@ -586,7 +592,8 @@ def poll(limit=200, now=None):
             out["errors"].append({"batch_id": bid, "error": "batched_rows read failed — retry next tick"})
             continue
         if job["status"] == "failing":                 # RESUME a fail that crashed mid-move → finish it (idempotent)
-            _fail_over(bid, remaining, job.get("last_error") or "resumed", job["attempts"])
+            _fail_over(bid, remaining, job.get("last_error") or "resumed", job["attempts"],
+                       col.get("unprocessed_rows", {}).get(bid, []))
             out["jobs_failed"] += 1
             out["jobs_resumed"] += 1
             continue
@@ -611,7 +618,7 @@ def poll(limit=200, now=None):
         # EXPIRED/FAILED → CRASH-SAFE fail-over: mark 'failing' (durable intent) BEFORE moving rows, so a crash mid-move
         # is resumed at step 0 next tick (idempotent) and the label always ends 'failed' — never mislabelled 'settled'.
         _set_status(bid, "failing", last_error=why)
-        _fail_over(bid, remaining, why, job["attempts"])
+        _fail_over(bid, remaining, why, job["attempts"], col.get("unprocessed_rows", {}).get(bid, []))
         out["jobs_failed"] += 1
     return out
 

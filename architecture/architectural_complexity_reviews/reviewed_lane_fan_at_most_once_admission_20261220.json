@@ -1,0 +1,66 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; enforce durable at-most-once admission and bounded settlement",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/adapters.py": {
+      "old": {
+        "max_cc": 255,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 257,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/routing/lane_balance.py": {
+      "old": {
+        "max_cc": 162,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 168,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/routing/lane_fan_coordination.py": {
+      "old": {
+        "max_cc": 32,
+        "mi": 31.182834980743152
+      },
+      "new": {
+        "max_cc": 32,
+        "mi": 30.32280848084901
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_queue.py": {
+      "old": {
+        "max_cc": 52,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 56,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_queue_collection.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 21.67567627076929
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 21.625577874205845
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_recovery.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 47.915179048202326
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 47.65866641093371
+      }
+    }
+  }
+}

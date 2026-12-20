@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; single socket reader coordinates deadline-bounded broker admission",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/codex_daemon_broker.py": {
+      "old": {
+        "max_cc": 40,
+        "mi": 7.637812516827193
+      },
+      "new": {
+        "max_cc": 40,
+        "mi": 1.82024548315179
+      }
+    }
+  }
+}

@@ -111,7 +111,7 @@ class _KimiAcpDaemon(_WarmStdioJsonRpcDaemon):
         return bool(ok)
 
     def run_warm(self, prompt, model=None, reasoning=None, timeout=None, cwd=None, recycle_on_timeout=False,
-                 kimi_cli_path: "str | None" = None):
+                 kimi_cli_path: "str | None" = None, admit_prompt=None, task_deadlines=None):
         """One delegation on the WARM ACP server, CONCURRENCY-SAFE. Each call opens a FRESH `session/new` (isolated
         context), sends one `session/prompt`, concatenates the streamed `agent_message_chunk` text, and returns on the
         `stopReason` the prompt response carries. → {"text", "error"} (plus "tool_error" on a hard refusal). A call
@@ -124,6 +124,30 @@ class _KimiAcpDaemon(_WarmStdioJsonRpcDaemon):
         import os
         import time
 
+        from spendguard.manage.routing import FanAdmissionClock
+
+        eff_timeout = timeout if (timeout and timeout > 0) else self.CALL_TIMEOUT_S
+        standalone_clock = None
+        if task_deadlines is None:
+            standalone_clock = FanAdmissionClock((0,), admission_bound=self.STARTUP_TIMEOUT_S,
+                                                  execution_bound=eff_timeout, monotonic=time.monotonic)
+            task_deadlines = standalone_clock.task_deadlines(0)
+
+        def remaining_timeout():
+            deadline = task_deadlines.execution_deadline or task_deadlines.admission_deadline
+            return max(0.0, deadline - time.monotonic())
+
+        def commit_kimi_prompt(provider_request, *args):
+            if standalone_clock is not None and not standalone_clock.record_fan_admission(0):
+                raise TimeoutError("kimi admission deadline expired")
+
+            def bounded_kimi_write(*write_args):
+                if task_deadlines.execution_deadline is None or remaining_timeout() <= 0:
+                    raise TimeoutError("kimi execution deadline expired")
+                return provider_request(*write_args)
+
+            return admit_prompt(bounded_kimi_write, *args) if admit_prompt else bounded_kimi_write(*args)
+
         kimi_warm_execution_id = self._enter_warm_evidence_scope()
         prompt = (prompt or "")
         self._cancel_idle_shutdown()
@@ -131,22 +155,19 @@ class _KimiAcpDaemon(_WarmStdioJsonRpcDaemon):
             self._injected_cli_path = kimi_cli_path
         try:
             for attempt in (1, 2):
+                if remaining_timeout() <= 0:
+                    return {"text": None, "error": "kimi task deadline expired"}
                 p = self.ensure_running()
                 if p is None:
                     return {"text": None, "error": "kimi acp server would not start"}
                 if kimi_warm_execution_id:
                     self._reference_warm_stderr_archive(p, (kimi_warm_execution_id,))
-                eff_timeout = timeout if (timeout and timeout > 0) else self.CALL_TIMEOUT_S
-                deadline = time.monotonic() + eff_timeout
-
-                def remaining_timeout(call_deadline=deadline):
-                    return max(0.0, call_deadline - time.monotonic())
-
                 task_cwd = os.path.abspath(cwd or _SAFE_CWD)
 
                 # 1) session/new — a brand-new, context-isolated session (the POOL property).
                 sw, new_msg = self._send_request(p, "session/new",
-                                                 {"cwd": task_cwd, "mcpServers": []}, remaining_timeout)
+                                                 {"cwd": task_cwd, "mcpServers": []}, remaining_timeout,
+                                                 task_deadlines=task_deadlines)
                 new_rid = sw["_rid"]
                 self._drop_waiter(new_rid)
                 if new_msg is not None and new_msg.get("__dead__"):
@@ -176,8 +197,9 @@ class _KimiAcpDaemon(_WarmStdioJsonRpcDaemon):
                     self._session_waiters[session_id] = pw
                 try:
                     try:
-                        self._write_rpc(p, {"jsonrpc": "2.0", "id": prompt_rid, "method": "session/prompt", "params": {
-                            "sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]}})
+                        request = {"jsonrpc": "2.0", "id": prompt_rid, "method": "session/prompt", "params": {
+                            "sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]}}
+                        self._write_rpc(p, request, admit_write=commit_kimi_prompt, task_deadlines=task_deadlines)
                     except (BrokenPipeError, OSError):
                         pw["dead"] = True
                         pw["msg"] = {"__dead__": True}
@@ -190,8 +212,8 @@ class _KimiAcpDaemon(_WarmStdioJsonRpcDaemon):
                     self._drop_session_waiter(session_id)
                 if prompt_msg is not None and prompt_msg.get("__dead__"):
                     self.shutdown()
-                    if attempt == 2:
-                        return {"text": None, "error": "kimi acp session/prompt failed after restart"}
+                    if task_deadlines.task_admitted_at is not None or attempt == 2:
+                        return {"text": None, "error": "kimi acp session/prompt failed"}
                     continue
                 if prompt_msg is None:                     # this call timed out; the pipe may still be alive
                     if recycle_on_timeout:

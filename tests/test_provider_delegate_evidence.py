@@ -123,8 +123,8 @@ def test_kimi_warm_crash_preserves_streamed_chunks_and_stderr(tmp_path, monkeypa
     warm_fixture_config.write_text(json.dumps([
         warm_partial_text, warm_partial_diagnostic, WARM_CRASH_REPRO_EXIT_CODE]))
     warm_daemon = kimi_daemon._KimiAcpDaemon()
-    monkeypatch.setattr(warm_daemon, "_spawn_cmd", lambda: [
-        sys.executable, str(warm_fixture_path), str(warm_fixture_config)])
+    warm_spawn_command = Mock(return_value=[sys.executable, str(warm_fixture_path), str(warm_fixture_config)])
+    monkeypatch.setattr(warm_daemon, "_spawn_cmd", warm_spawn_command)
     execution_id = execution_journal.begin_durable_execution()
     try:
         with execution_journal.durable_execution_scope(execution_id):
@@ -134,6 +134,7 @@ def test_kimi_warm_crash_preserves_streamed_chunks_and_stderr(tmp_path, monkeypa
         assert warm_partial_diagnostic in warm_recovery["stderr"]
         assert warm_recovery["stderr_attribution"] == "shared_daemon"
         assert warm_recovery["exit_code"] == WARM_CRASH_REPRO_EXIT_CODE
+        assert warm_spawn_command.call_count == 1  # At-most-once admission: do not resend a crashed prompt.
         warm_daemon.shutdown()
         monkeypatch.setattr(execution_journal, "append_durable_execution_evidence", Mock(
             side_effect=execution_journal.DurableExecutionPersistenceError("offline disk failure")))

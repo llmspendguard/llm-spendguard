@@ -106,7 +106,8 @@ def test_eval_real_openai_door(mode):
         else:
             assert hits and not verdict["pass"] and verdict["failure"], verdict
             if mode in ("rate_limit", "timeout"):
-                assert verdict["failure"] == "billed_ceiling_refused" and verdict["eval_scope_refused"] == 1, verdict
+                assert len(hits) == verdict["eval_scope_admitted"] == 1, verdict
+                assert verdict["eval_scope_refused"] == 0 and verdict["eval_scope_outstanding_usd"] > 0, verdict
                 assert status["eval_method"] == "whole" and status["eval_calls"] == 1, status
         print(f"PASS real eval adapter {mode}")
     finally:
@@ -248,10 +249,9 @@ def test_eval_chunk_boundary_real_openai(storm=False):
                                            approved_eval_billed_usd=estimate["strict"])
             if storm:
                 assert not verdict["pass"] and verdict["failure"], verdict
-                # Failed calls keep their reservations unknown. Concurrently
-                # admitted calls may send, but a refused call must not send.
-                assert len(hits) == 2 == verdict["eval_scope_admitted"], verdict
-                assert verdict["eval_scope_refused"] > 0 and verdict["eval_scope_outstanding_usd"] > 0, verdict
+                # The first admitted failure ends this task and retains its reservation.
+                assert len(hits) == 1 == verdict["eval_scope_admitted"], verdict
+                assert verdict["eval_scope_refused"] == 0 and verdict["eval_scope_outstanding_usd"] > 0, verdict
                 assert verdict["eval_scope_settled_usd"] + verdict["eval_scope_outstanding_usd"] <= estimate["strict"]
                 print(f"PASS real eval mixed storm: {len(hits)} SDK hits; {verdict['failure']}")
                 continue

@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bound warm pipe writes by the admission deadline",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/codex_daemon.py": {
+      "old": {
+        "max_cc": 60,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 63,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/token_operations/warm_stdio_daemon.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 22.101793907587247
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 21.91989967476568
+      }
+    }
+  }
+}

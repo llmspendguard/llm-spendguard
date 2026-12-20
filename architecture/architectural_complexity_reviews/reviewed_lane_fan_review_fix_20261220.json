@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; lane fan admission and settlement review fixes",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/routing/lane_balance.py": {
+      "old": {
+        "max_cc": 161,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 162,
+        "mi": 0.0
+      }
+    }
+  }
+}

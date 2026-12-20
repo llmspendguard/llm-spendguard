@@ -20,6 +20,12 @@ No additional owner decision is recorded for this guarantee.
 
 ## Acceptance Scenarios
 
+- **DELIVERY-002-AS-task-deadlines**: A queued task has one admission deadline. Its execution deadline is set once at the admission commit immediately before the provider request write, after setup and pipe readiness. Retries and broker transport retain that deadline; incremental responses cannot extend it. Proving tests: `tests/test_kimi_daemon_acp_server.py`, `tests/test_codex_daemon_app_server.py`, and `tests/test_codex_broker_attach_budget.py`. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+- **DELIVERY-002-AS-warm-pipe-deadline**: A full warm-worker pipe must respect the absolute admission deadline even when lease watchdog recycling is disabled; expiry refuses admission and transfers the worker to recovery before its slot can be reused. Proving test: `tests/test_codex_pool_admission_bounds.py`. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+- **DELIVERY-002-AS-pool-recovery-unavailable**: When every Codex pool worker has failed recovery, callers receive a named pool-unavailable cause within their admission deadline while recovery retains exclusive ownership of each worker and retries in the background. Successful recovery restores capacity. Proving test: `tests/test_codex_pool_admission_bounds.py`. Owner 2026-12-15 12:45: retain work and compact records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 - **DELIVERY-002-AS-cold-floor** (cold metered pacing decision)
   - Given: A cold metered governor bucket has its catalog-derived TPM limit, without configured or learned limits.
   - When: Two estimates consume most of the initial capacity at a frozen clock, and a third exceeds the remaining capacity.
@@ -164,6 +170,22 @@ No additional owner decision is recorded for this guarantee.
   - Proving test: `tests/test_codex_daemon_worker_pool.py` (`test_pool_handshake_timeouts_back_off_and_reach_lane_health`); this is a deterministic simulation of existing retry behavior, not a real-process load test.
   - Owner 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
+- **DELIVERY-002-AS-fan-admission-races** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A fan task may use any executor and lane, including metered API execution, or multiple hedged legs sharing one task state.
+  - When: A leg prepares its inputs and reaches its provider call, or a peer refuses admission after another leg has been admitted.
+  - Then: Every execution path passes the same admission transition immediately after input preparation and before its provider call. A preparation that outlasts admission is refused without a provider call. Once any leg is admitted, peer refusals cannot decide the task outcome: any admitted success wins, otherwise an admitted leg's real failure is returned.
+  - Given: A two-phase broker reserves a worker and awaits the client's admission commit, or all bounded handlers are occupied.
+  - When: The request's absolute admission deadline expires before the commit reply, or another client connects silently.
+  - Then: The broker releases the reservation and handler on deadline and refuses the task; the client must not send a late go. The accept thread never reads clients; each bounded handler owns its connection's reads and publishes the admission reply to the waiting provider worker.
+  - Proving tests: `tests/test_lane_fan_admission_clock.py`, `tests/test_codex_broker_attach_budget.py`.
+  - Owner 12:45: retain compact history and drop unfinished work older than 24 hours while keeping its record; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+- **DELIVERY-002-AS-fan-admission-deadline** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A fan task has a single coordinator admission deadline, including a zero or negative budget.
+  - When: The coordinator's deadline races a local worker or a broker reservation, or the broker's handler slots are full.
+  - Then: One locked state transition decides admission or refusal. A refused task never starts a provider turn; an admitted task uses the execution clock and cannot subsequently be refused by the coordinator. A warm Codex worker commits immediately before `turn/start`, after checkout and thread setup; setup failure or expiry leaves admission unconsumed, and refusal returns the worker to the pool. A two-phase broker reserves a slot and starts only after the client commits admission; its request send and reservation wait are bounded by the absolute admission deadline, releasing the connection on expiry. For a legacy broker, the client reconnects if needed, checks the deadline and commits immediately before sending the handoff; the old broker receives no admission deadline. A legacy client receives the broker's legacy refusal format.
+  - Proving tests: `tests/test_lane_balance_expired_deadline.py`, `tests/test_codex_pool_deadline_reuse.py`, `tests/test_codex_broker_attach_budget.py`, `tests/test_codex_pool_admission_bounds.py`.
+  - Owner 12:45: keep compact history and drop unfinished work older than 24 hours while retaining its record; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 - **DELIVERY-002-AS-health-read-unreviewed** (owner 2026-12-15 12:45, 13:02, 15:06)
   - Given: A health snapshot cannot be read, or a sweep's setup exceeds its warm-up deadline.
   - When: A receipt or reliability sweep reports health.

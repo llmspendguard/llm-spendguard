@@ -226,7 +226,8 @@ def submit_coalesced_queue_results(lane_queue, intent, tasks, system, reasoning,
     heartbeat.start()
     try:
         results = lane_queue.routing_accessors.resolve_bulk_delegate(tasks, intent, system=system,
-            reasoning=reasoning, deadline_s=max(0, stop_at-time.monotonic()), record_route=False, **bulk_kwargs)
+            reasoning=reasoning, deadline_s=max(0, stop_at-time.monotonic()), record_route=False,
+            admission_callback=lambda index: lane_queue.admit_queue_owned_row(claims[index]), **bulk_kwargs)
     except BaseException:
         heartbeat_stop.set()
         heartbeat.join()

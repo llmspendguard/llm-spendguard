@@ -1,0 +1,76 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; shared fan admission and execution deadlines",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/codex_exec.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 7.121568211689148
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 7.110634107706948
+      }
+    },
+    "src/spendguard/generate/execution/execution_accessors.py": {
+      "old": {
+        "max_cc": 6,
+        "mi": 6.938032636130275
+      },
+      "new": {
+        "max_cc": 7,
+        "mi": 17.294160902139453
+      }
+    },
+    "src/spendguard/generate/execution/kimi_exec.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 45.96687193227189
+      },
+      "new": {
+        "max_cc": 31,
+        "mi": 43.031757068502564
+      }
+    },
+    "src/spendguard/manage/routing/lane_fan_coordination.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 35.01612861864914
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 31.836806487829303
+      }
+    },
+    "src/spendguard/manage/token_operations/codex_daemon_broker.py": {
+      "old": {
+        "max_cc": 51,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 75,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/token_operations/kimi_daemon.py": {
+      "old": {
+        "max_cc": 31,
+        "mi": 53.030283843617866
+      },
+      "new": {
+        "max_cc": 33,
+        "mi": 50.62016531554916
+      }
+    },
+    "src/spendguard/manage/token_operations/warm_stdio_daemon.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 21.91989967476568
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 20.781726393423433
+      }
+    }
+  }
+}

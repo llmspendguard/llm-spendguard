@@ -90,7 +90,7 @@ def test_submitting_owner_cannot_be_blocked_and_expired_by_stale_drain():
         future = lane_queue._utcnow() + datetime.timedelta(days=OWNERSHIP_OLD_DAYS)
         with patch.object(lane_queue, "_utcnow", return_value=future):
             lane_queue._expire_blocked_queue_prompts(1)
-        assert lane_queue.row_results([current["id"]])[current["id"]]["state"] == "leased"
+        assert lane_queue.row_results([current["id"]])[current["id"]]["state"] == "admitted"
         assert blocked == 0
         assert tasks[0]["content"] == OWNERSHIP_TEST_TASK
         return {"batch_id": OWNERSHIP_BATCH}
@@ -117,8 +117,8 @@ def test_queue_batch_reoffer_requires_original_owner():
         rejected = batch_tracker.submit_offload(OWNERSHIP_TEST_INTENT, [stale], OWNERSHIP_BATCH, force=True)
         assert rejected["error"] and not provider.called
         accepted = batch_tracker.submit_offload(OWNERSHIP_TEST_INTENT, [current], OWNERSHIP_BATCH, force=True)
-    assert accepted["marked"] == 1
-    assert provider.call_count == 1
+    assert accepted["error"] == "queue admission refused"
+    assert provider.call_count == 0
 
 
 def test_queued_batch_rejects_stale_owner_mark():

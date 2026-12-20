@@ -122,7 +122,7 @@ ADDITIONAL_TIME_MODULES = tuple(SPENDGUARD_SOURCE_ROOT / path for path in (
     "analyze/measurement/guard.py", "egress/signal.py",
     "manage/token_operations/delegate_jobs.py"))
 ADDITIONAL_TIME_BINDINGS = {
-    "_in_ratio_obs": 1, "reclaim_expired_leases": 2,
+    "_in_ratio_obs": 1, "reclaim_expired_leases": 3,
     "by_dims_guarded": 1, "saved_since": 1, "decisions_since": 1, "decisions_summary": 1,
     "build_signals": 1, "maintain_delegate_job_lifecycle": 5,
 }
@@ -133,6 +133,8 @@ ADDITIONAL_TIME_EXEMPTIONS = {
     ("_fill_obs", "ts"): (1, "gate_calls.ts is epoch seconds, not ledger timestamp text"),
     ("lease", "deadline_ts"): (1, "clock is generated inside the function"),
     ("lease", "defer_until"): (1, "clock is generated inside the function"),
+    ("admit_queue_owned_row", "lease_until"): (1, "clock is generated inside the function"),
+    ("admit_queue_offload_rows", "lease_until"): (1, "clock is generated inside the function"),
     ("queue_depth", "defer_until"): (1, "clock is generated inside the function"),
     ("purge", "lease_until"): (1, "clock is generated inside the function"),
     ("purge", "deadline_ts"): (1, "clock is generated inside the function"),
@@ -148,7 +150,7 @@ ADDITIONAL_TIME_EXEMPTIONS = {
 }
 ADDITIONAL_TIME_COMPARISONS = {
     ("_in_ratio_obs", "ts"): 1,
-    ("reclaim_expired_leases", "lease_until"): 2,
+    ("reclaim_expired_leases", "lease_until"): 3,
     ("DECISIONS_SINCE_ROWID_CTE_SQL", "day"): 1,
     ("by_dims_guarded", "day"): 1, ("saved_since", "day"): 1, ("decisions_since", "day"): 1,
     ("build_signals", "ts"): 1, ("maintain_delegate_job_lifecycle", "updated_ts"): 4,

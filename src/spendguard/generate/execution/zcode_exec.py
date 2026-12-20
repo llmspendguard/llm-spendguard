@@ -33,6 +33,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
                *, agentic=False, cwd=None) -> dict:
     """Run a headless ZCode turn; its coding plan selects the model and output budget."""
     from ... import execution_journal
+    from . import execution_accessors
+    from spendguard.manage.admission import SpendGateRefused
     durable_id = execution_journal.current_durable_execution_id()
     process_runner = execution_journal.run_durable_delegate_subprocess if durable_id else run_owned_lane_subprocess
     executable = _bin()
@@ -58,8 +60,11 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     from .subscription_cli_results import decode_lane_completed_output
     try:
         try:
-            completed = decode_lane_completed_output(process_runner(command, capture_output=True, timeout=timeout,
+            completed = decode_lane_completed_output(process_runner(
+                command, admit_spawn=execution_accessors.admit_prepared_provider_call, capture_output=True, timeout=timeout,
                                        env=environment, stdin=subprocess.DEVNULL, cwd=run_directory))
+        except SpendGateRefused:
+            raise
         except subprocess.TimeoutExpired:
             if durable_id:
                 raise

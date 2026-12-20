@@ -63,6 +63,19 @@ def main():
         out3 = lq.collect_batched()
         ck("a partial pull COUNTS the omitted row in not_settled (never silently skipped)",
            out3.get("not_settled", 0) >= 1 and out3.get("done") >= 1, out3)
+
+        lq.enqueue("admitted-batch-intent", "a failed batch task")
+        admitted_row = next(r for r in lq.lease(10) if r["intent"] == "admitted-batch-intent")
+        assert lq.admit_queue_owned_row(admitted_row)
+        assert lq.mark_batched([admitted_row["id"]], "batch-admitted", "openai:gpt-5-nano",
+                               lease_rows=[admitted_row]) == 1
+        call_corpus_accessors.set_collect_chat_tasks_resolver(
+            lambda bid, intent, model, **k: {"results": {}, "failed": {str(admitted_row["id"]): "failed"},
+                                             "not_ready": []})
+        lq.collect_batched()
+        state = lq.row_results([admitted_row["id"]])[admitted_row["id"]]["state"]
+        ck("failed admitted batch item is terminal and cannot be leased again",
+           state == "failed" and not any(r["id"] == admitted_row["id"] for r in lq.lease(10)), state)
     finally:
         callio.collect_chat_tasks, lq.settle = _real_collect, _real_settle
         call_corpus_accessors.set_collect_chat_tasks_resolver(_real_collect)

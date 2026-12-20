@@ -35,8 +35,9 @@ class LaneExecutorTimeoutContractTests(unittest.TestCase):
         for executor in executors:
             with self.subTest(executor=executor.__name__):
                 options = {} if executor is subscription_exec else {"agentic": True, "cwd": FIXTURE_DIRECTORY}
-                def run_fixture(_command, **kwargs):
-                    return subprocess.run(command, **kwargs)
+                owned_runner = executor.run_owned_lane_subprocess
+                def run_fixture(_command, *, _owned_runner=owned_runner, **kwargs):
+                    return _owned_runner(command, **kwargs)
                 with (patch.object(executor, "_bin", return_value=FIXTURE_EXECUTABLE),
                       patch.object(config, "lane_exec_env", return_value={}),
                       patch.object(execution_journal, "current_durable_execution_id", return_value=None),

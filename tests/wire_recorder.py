@@ -14,6 +14,13 @@ No network, no key, no spend: config.api_key is stubbed for the duration and the
 process.
 """
 import types
+from http import HTTPStatus
+
+
+class WireRecorderValidationRejection(Exception):
+    """Represent the structured HTTP status supplied by an SDK rejection."""
+
+    status_code = HTTPStatus.BAD_REQUEST
 
 
 class _Recorder:
@@ -31,7 +38,8 @@ class _Recorder:
         if _Recorder.refuse and _Recorder.refuse in kw:
             # Shaped like a real 400 so the adapter's own handler decides what to do — the point is to make
             # the production path run, not to simulate its outcome.
-            raise Exception(f"400 Unsupported parameter: '{_Recorder.refuse}' is not supported with this model.")
+            raise WireRecorderValidationRejection(
+                f"400 Unsupported parameter: '{_Recorder.refuse}' is not supported with this model.")
         return types.SimpleNamespace(
             choices=[types.SimpleNamespace(message=types.SimpleNamespace(content="ok"))],
             usage=types.SimpleNamespace(prompt_tokens=1, completion_tokens=1))

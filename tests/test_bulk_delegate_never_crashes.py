@@ -7,7 +7,7 @@ through dispatch.acquire_or_none() — acquire(), but a queue-slot TIMEOUT retur
 saturated lane becomes a per-task MISS row; a belt-and-suspenders in the result loop contains any UNEXPECTED per-task
 raise; and a genuine SPEND REFUSAL (SpendGateRefused) still PROPAGATES (refusal-containment). Three claims:
 
-  (a) acquire_or_none() returns None (no slot within the deadline) → EVERY task is a MISS row (reason=dispatch_saturated)
+(a) acquire_or_none() returns None (no slot within the deadline) → EVERY task is a MISS row (reason=dispatch_saturated)
       and bulk_delegate RETURNS — the exact crash, now a graceful miss the caller's on_miss/queue handles;
   (b) an UNEXPECTED per-task exception (raised OUTSIDE a runner's own try) → contained as a task_crashed miss row by
       the result-loop belt, the fan still RETURNS — 'no crashes EVER', not just 'no DispatchTimeout crash';

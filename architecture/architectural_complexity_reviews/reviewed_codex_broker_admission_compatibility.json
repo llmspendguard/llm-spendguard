@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; codex broker admission compatibility",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/codex_daemon_broker.py": {
+      "old": {
+        "max_cc": 16,
+        "mi": 18.551335495732474
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 16.992359106944406
+      }
+    }
+  }
+}

@@ -182,6 +182,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     API model id the caller would have used — mapped to the matching plan tier so subscription execution
     never upgrades a haiku-class meta prompt to the default (top) tier."""
     from ... import execution_journal
+    from . import execution_accessors
+    from spendguard.manage.admission import SpendGateRefused
     subscription_exec_durable_dispatch_id = execution_journal.current_durable_execution_id()
     subscription_exec_delegate_process_runner = (execution_journal.run_durable_delegate_subprocess
                                if subscription_exec_durable_dispatch_id else run_owned_lane_subprocess)
@@ -204,8 +206,10 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     try:
         neutral_cwd = tempfile.mkdtemp(prefix=SUBSCRIPTION_WORK_DIRECTORY_PREFIX)
         try:
-            r = subscription_exec_delegate_process_runner(cmd, capture_output=True, timeout=timeout, env=env,
+            r = subscription_exec_delegate_process_runner(cmd, admit_spawn=execution_accessors.admit_prepared_provider_call, capture_output=True, timeout=timeout, env=env,
                                stdin=subprocess.DEVNULL, cwd=neutral_cwd)
+        except SpendGateRefused:
+            raise
         except subprocess.TimeoutExpired:
             if subscription_exec_durable_dispatch_id:
                 raise

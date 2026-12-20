@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; prevent replay after admitted broker disconnect",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/routing/lane_fan_coordination.py": {
+      "old": {
+        "max_cc": 30,
+        "mi": 31.836806487829303
+      },
+      "new": {
+        "max_cc": 32,
+        "mi": 31.182834980743152
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_queue.py": {
+      "old": {
+        "max_cc": 50,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 52,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_recovery.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 48.10929258585129
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 47.915179048202326
+      }
+    }
+  }
+}

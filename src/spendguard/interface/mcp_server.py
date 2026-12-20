@@ -581,11 +581,13 @@ def capability_health_operation(args: dict):
     import contextvars
     import time
     from .. import reliability
+    from spendguard.manage import routing
 
     response_deadline = time.monotonic() + reliability.HEALTH_OVERALL_DEADLINE_S
     deadline = max(time.monotonic(), response_deadline - HEALTH_MCP_RESPONSE_RESERVE_S)
     reasons = reliability.SweepReasonAccumulator()
-    progress = {"lanes": {}, "metered": {}, "actions": [], "causes": [],
+    progress = {"settlement_backlog": routing.settlement_backlog_health(),
+                "lanes": {}, "metered": {}, "actions": [], "causes": [],
                 "warmup_s": None, "lane_scheduling": {}, "partial_reason": "health operation deadline exceeded",
                 "summary": {"lanes_up": 0, "lanes_total": 0, "metered_up": 0, "metered_total": 0, "down": []},
                 "note": "Health operation exceeded its overall deadline; results are partial."}

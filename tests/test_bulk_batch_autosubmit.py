@@ -6,7 +6,7 @@ lane, submit_chat_tasks stubbed — no lanes, no network, no spend):
     the returned batch_id; intent is forwarded;
   · config advisor.batch_model (no arg) drives the same default;
   · batch_cap= arg reaches submit_chat_tasks as cap_dollars;
-  · submit_chat_tasks returning a TYPED error → the misses stay batch_eligible (never falsely queued);
+  · submit_chat_tasks returning a TYPED error → admitted misses report an unknown submission outcome;
   · NO batch model anywhere → submit_chat_tasks is NEVER called, misses batch_eligible (an uncapped auto-submit never
     happens by omission);
   · a DELIBERATE spend-stop from submit_chat_tasks PROPAGATES out of bulk_delegate.
@@ -79,12 +79,12 @@ _calls.clear(); _ctl["result"] = {"batch_id": "batch_CAP", "error": None}
 lane_balance.bulk_delegate(TASKS, "myintent", on_miss="batch", batch_model="gpt-5-nano", batch_cap=2.5, force=True)
 ck("batch_cap forwarded as cap_dollars", bool(_calls) and _calls[0]["cap"] == 2.5)
 
-print("-- a TYPED submit error → misses stay batch_eligible (never falsely queued) --")
+print("-- a TYPED submit error → admitted misses have unknown submission outcome --")
 _calls.clear(); _ctl["raise"] = None; _ctl["result"] = {"batch_id": None, "error": "submit endpoint down"}
 rows3 = lane_balance.bulk_delegate(TASKS, "myintent", on_miss="batch", batch_model="gpt-5-nano", force=True)
 ck("submit_chat_tasks WAS attempted", len(_calls) == 1)
-ck("a typed submit error → misses batch_eligible, never queued_batch",
-   all(r.get("reason") == "batch_eligible" for r in rows3))
+ck("a typed submit error → admitted misses have unknown submission outcome",
+   all(r.get("reason") == "batch_submission_failed_after_admission" for r in rows3))
 ck("no batch handle on error", all("batch" not in r for r in rows3))
 
 print("-- NO batch model anywhere → submit_chat_tasks NEVER called, misses batch_eligible (no auto-submit by omission) --")

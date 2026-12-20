@@ -126,7 +126,7 @@ def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None,
 
 def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, finish=None, cost=None,
                provider=None, basis=None, per_item_max=None, cache_creation=0, reasoning_tokens=None,
-               cache_read_tok=None, cache_write_tok=None, unpriced_unit=False):
+               cache_read_tok=None, cache_write_tok=None, unpriced_unit=False, partial_usage=False):
     """Record ONE realtime call's usage → cost · cross-process ledger · max_tokens truncation telemetry · call log.
     Shared by _rt_account (non-stream), the streaming proxy (ACTUAL usage as the stream is consumed), and the
     provider-breadth adapters (LiteLLM / Bedrock / Vertex). `cost` lets a caller supply an authoritative price (e.g.
@@ -141,7 +141,7 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
     # reports fresh input, OpenAI reports input inclusive of reads; writes are separate for both.
     call_input = (in_tok + cache_read_tok
                   if in_tok is not None and prov == "anthropic" and cache_read_tok is not None else in_tok)
-    if (in_tok is None or out_tok is None) and cost is None:
+    if (partial_usage or in_tok is None or out_tok is None) and cost is None:
         # Provider usage is partial: the input charge is a floor, never a settlement.
         in_for_floor = (in_tok + cached) if in_tok is not None and prov == "anthropic" else in_tok
         input_floor = None
@@ -154,14 +154,14 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
         _call_corpus_accessors.resolve_calls_record_call(prov, model, "realtime", None, in_tok=call_input, out_tok=out_tok,
                            latency=latency, finish=finish, executor="api",
                            cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
-                           input_cost_floor=input_floor)
+                           input_cost_floor=input_floor, partial_usage=partial_usage)
         if input_floor is not None:
             if _meta_intent():
                 _admission_accessors.resolve_budget_record_meta(prov, model, input_floor)
             else:
                 _rt_record(prov, model, input_floor, in_tok=in_tok, out_tok=out_tok, cached=cached,
                            basis=basis, per_item_max=per_item_max)
-        _gate_warn_once(f"[spend_gate] INCOMPLETE settlement for {model}: token count unreported; "
+        _gate_warn_once(f"[spend_gate] INCOMPLETE settlement for {model}: token count partial or unreported; "
                         "only the known input floor is booked; total spend remains unknown")
         return
     if cost is None:

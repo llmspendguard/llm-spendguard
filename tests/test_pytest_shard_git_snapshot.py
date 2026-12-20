@@ -32,6 +32,9 @@ def test_shard_map_snapshots_git_before_duration_evidence():
             root = Path(directory)
             checkout = root / "checkout"
             checkout.mkdir()
+            index = root / "index"
+            subprocess.run(["git", "read-tree", "HEAD"], cwd=SHARD_GIT_ROOT,
+                           env={**os.environ, "GIT_INDEX_FILE": str(index)}, check=True)
             with tarfile.open(fileobj=io.BytesIO(archive)) as contents:
                 contents.extractall(checkout, filter="data")
             output = root / "map.json"
@@ -43,7 +46,7 @@ def test_shard_map_snapshots_git_before_duration_evidence():
             (records / "result.json").write_text(json.dumps({"sample": {}}))
             session = SimpleNamespace(config=SimpleNamespace())
             environment = {SHARD_GIT_SNAPSHOT_ENV: str(output), "GIT_DIR": git_dir,
-                           "GIT_WORK_TREE": str(checkout), "GIT_OPTIONAL_LOCKS": "0"}
+                           "GIT_WORK_TREE": str(checkout), "GIT_INDEX_FILE": str(index), "GIT_OPTIONAL_LOCKS": "0"}
             with patch.dict(os.environ, environment), patch.object(chunked_suite, "REPO", checkout), \
                     patch.object(chunked_suite, "chunked_dependency_map_envelope", side_effect=lambda r, c, d: {"tests": r, "commit": c, "dirty": d}), \
                     patch.object(chunked_suite, "chunked_recording_survivors", return_value=[]):

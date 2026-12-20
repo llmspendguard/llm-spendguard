@@ -222,6 +222,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     to `-m` (an unknown id → the CLI default; a bad alias makes kimi exit non-zero → the caller falls back to the
     metered API). Tokens are ESTIMATED (len//4) — the CLI emits no usage — for the est-value axis only; $0 billed."""
     from ... import execution_journal
+    from . import execution_accessors
+    from spendguard.manage.admission import SpendGateRefused
     kimi_exec_durable_dispatch_id = execution_journal.current_durable_execution_id()
     kimi_exec_delegate_process_runner = (execution_journal.run_durable_delegate_subprocess
                                if kimi_exec_durable_dispatch_id else run_owned_lane_subprocess)
@@ -235,12 +237,35 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     if not agentic and _daemon_enabled() and _warm_model_eligible(model):
         from ... import kimi_daemon
         from .subscription_cli_results import kimi_warm_prompt_result
+        fan_admission = execution_accessors.bulk_fan_admission_context.get()
+        standalone_clock = None
+        admit_kimi_call = execution_accessors.admit_prepared_provider_call
+        if fan_admission and len(fan_admission) > 2:
+            task_deadlines = fan_admission[2]
+        else:
+            from spendguard.manage.routing import FanAdmissionClock
+            effective_timeout = timeout if timeout and timeout > 0 else kimi_daemon._KimiAcpDaemon.CALL_TIMEOUT_S
+            standalone_clock = FanAdmissionClock((0,), admission_bound=kimi_daemon._KimiAcpDaemon.STARTUP_TIMEOUT_S,
+                                                  execution_bound=effective_timeout, monotonic=time.monotonic)
+            task_deadlines = standalone_clock.task_deadlines(0)
+
+            def admit_kimi_call(provider_request, *args):
+                if not standalone_clock.record_fan_admission(0):
+                    raise SpendGateRefused("kimi admission deadline expired")
+                return execution_accessors.admit_prepared_provider_call(provider_request, *args)
+
+        deadline_options = {"task_deadlines": task_deadlines}
         warm_result = kimi_warm_prompt_result(
             full, model, reasoning, timeout, kimi_exec_durable_dispatch_id,
-            functools.partial(kimi_daemon.run_warm, kimi_cli_path=exe),
-            execution_journal.append_durable_execution_evidence)
+            functools.partial(kimi_daemon.run_warm, kimi_cli_path=exe,
+                              admit_prompt=admit_kimi_call, **deadline_options),
+            execution_journal.append_durable_execution_evidence, task_deadlines=task_deadlines)
         if warm_result is not None:
             return warm_result
+        if task_deadlines.execution_deadline is not None:
+            timeout = max(0.0, task_deadlines.execution_deadline - time.monotonic())
+            if timeout <= 0:
+                return {"error": "kimi task deadline expired"}
     cmd = [exe, "-p", full, "--output-format", "stream-json"]
     if agentic:
         cmd += ["--auto"]
@@ -258,9 +283,11 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         #                                                        meta prompt needs no repo, and a throwaway dir keeps an
         #                                                        agentic step from ever touching the caller's working tree
         try:
-            r = kimi_exec_delegate_process_runner(cmd, capture_output=True, timeout=timeout, env=env,
+            r = kimi_exec_delegate_process_runner(cmd, admit_spawn=execution_accessors.admit_prepared_provider_call, capture_output=True, timeout=timeout, env=env,
                                cwd=cwd if agentic else tmpdir,
                                stdin=subprocess.DEVNULL)
+        except SpendGateRefused:
+            raise
         except subprocess.TimeoutExpired:
             if kimi_exec_durable_dispatch_id:
                 raise

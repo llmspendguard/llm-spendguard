@@ -270,6 +270,10 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
               "the gate (never refuse on size)."),
 
     # ── learning advisor (Layer 2 — its own LLM use, caged by caps.meta + intent spendguard:*) ──
+    dict(section="advisor", key="settlement_callback_abandoned_cap",
+         store="config.json:advisor.settlement_callback_abandoned_cap", env=None,
+         default=config.SETTLEMENT_CALLBACK_ABANDONED_CAP_DEFAULT, kind="int", secret=False,
+         desc="Maximum abandoned settlement callback threads before callback execution is suspended."),
     dict(section="advisor", key="model", store="config.json:advisor.model", env="SPENDGUARD_ADVISOR_MODEL",
          default="claude-opus-4-8", kind="string", secret=False,
          desc="Model for the advisor's REASONING (insight synthesis + `optimize`). Realtime; must exist in pricing.py."),

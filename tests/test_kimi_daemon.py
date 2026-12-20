@@ -4,8 +4,8 @@ The ACP PROTOCOL flow (initialize → session/new → session/prompt, session/up
 N-prompts-one-cold-start pool property, wedged-turn isolation, refusal, dead-pipe wakeups) is covered by
 test_kimi_daemon_acp_server.py against a fake `kimi acp`. THIS file guards the protocol-agnostic behaviour: _spawn
 degrades (never raises) on an unstartable binary; the warm daemon is default-on with an env opt-out; and
-kimi_exec.run_prompt falls back to a cold `kimi -p` when the warm daemon path FAILS — so enabling the daemon changes
-LATENCY, never AVAILABILITY.
+kimi_exec.run_prompt falls back to a cold `kimi -p` when the warm daemon fails before admission; after admission,
+the warm failure is terminal and preserves its cause.
 """
 
 from _pytest_fixture_bridge import align_test_startup_home
@@ -89,6 +89,26 @@ try:
     fails += ck("unknown default → NOT warm eligible (can't prove equality)", _kx._warm_model_eligible(None) is False)
 finally:
     _kx._kimi_default_model, _kx._kimi_model_alias = _o_default, _o_alias
+
+print("\n-- an admitted warm failure never resends the prompt cold --")
+from spendguard.generate.execution import execution_accessors
+
+
+def _admitted_warm_failure(prompt, **kwargs):
+    kwargs["admit_prompt"](object())
+    return {"error": "warm transport failed"}
+
+
+with patch.object(_kx, "_bin", return_value="/fake/kimi"), \
+     patch.object(_kx, "_warm_model_eligible", return_value=True), \
+     patch.object(_kx, "_daemon_enabled", return_value=True), \
+     patch.object(kd, "run_warm", side_effect=_admitted_warm_failure), \
+     patch.object(execution_accessors, "admit_prepared_provider_call"), \
+     patch.object(config, "lane_exec_env", return_value={}), \
+     patch.object(_kx, "run_owned_lane_subprocess") as cold_call:
+    admitted_failure = _kx.run_prompt("hi")
+    fails += ck("admitted warm failure preserves cause and does not run cold",
+                admitted_failure.get("error") == "warm transport failed" and not cold_call.called)
 
 print(f"\n{'[FAIL]' if fails else 'OK'} test_kimi_daemon: {len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

@@ -176,15 +176,15 @@ def main():
         record_script_check(fails, "NO second paid batch was created by the recovery", reg.created == 1, str(reg.created))
         record_script_check(fails, "the rows are now marked to the adopted batch", rec.get("marked") == 3, str(rec))
 
-        # ── CASE C — a TERMINAL (failed) keyed batch is NOT re-adopted; a legitimate re-offer submits fresh ──
-        print("\n-- CASE C: a dead (failed) keyed batch is skipped → re-offer submits fresh --")
+        # ── CASE C — a terminal failed batch is never submitted a second time ──
+        print("\n-- CASE C: a failed batch cannot be resubmitted --")
         reg.all, reg.created = [], 0
         rows = _seed_leased(3)
         r1 = batch_tracker.submit_offload(INTENT, rows, MODEL, cap_dollars=5.0)
         reg.all[0].status = "failed"                            # the batch went terminal-bad (its rows would fall back)
         r2 = batch_tracker.submit_offload(INTENT, rows, MODEL, cap_dollars=5.0)
         record_script_check(fails, "a failed keyed batch is NOT adopted", not r2.get("adopted"), str(r2))
-        record_script_check(fails, "the re-offer created a SECOND, distinct batch", reg.created == 2 and r2.get("batch_id") != r1["batch_id"],
+        record_script_check(fails, "the re-offer was refused without another batch", reg.created == 1 and r2.get("error") == "queue admission refused",
            str((reg.created, r1.get("batch_id"), r2.get("batch_id"))))
 
         # ── CASE D — different row-sets get different keys → distinct batches (no FALSE adoption) ──

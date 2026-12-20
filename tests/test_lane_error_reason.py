@@ -8,7 +8,7 @@ row-builder (lane machinery + adapters.call stubbed; no network, no spend):
   • each miss path sets the RIGHT reason from the closed vocabulary,
   • a SERVED row (has text) has reason=None — a reason is a miss signal, never noise on a success,
   • NO error row (text is None) is ever reason-less,
-  • a queue-slot TIMEOUT (DispatchTimeout) is NOT a fan-halt: it becomes THIS task's 'dispatch_saturated' MISS row
+• a queue-slot TIMEOUT (DispatchTimeout) is NOT a fan-halt: it becomes THIS task's 'dispatch_saturated' MISS row
     (contained, then batched/queued/retried), so one saturated task never aborts the fan or crashes the caller —
     only a genuine SPEND REFUSAL still halts (asserted in test_bulk_delegate_never_crashes.py).
 Vision-specific reason codes (no_image/image_too_big/…) are asserted in test_bulk_vision_fan.py.
@@ -229,7 +229,7 @@ def _acquire_saturated(*a, **k):
 
 
 r = row_for(_SERVED, acquire=_acquire_saturated)
-record_script_check(fails, "a DispatchTimeout (queue-slot timeout) → a 'dispatch_saturated' MISS row, the fan is NOT halted",
+record_script_check(fails, "a DispatchTimeout (queue-slot timeout) → an 'dispatch_saturated' MISS row, the fan is NOT halted",
    r.get("reason") == "dispatch_saturated" and r.get("text") is None)
 
 # ── the whole vocabulary is closed: every reason produced above is a known code (no silent contract break) ──

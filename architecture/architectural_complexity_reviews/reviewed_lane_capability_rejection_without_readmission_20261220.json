@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve typed capability rejections without retrying admitted calls",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/vendor_call.py": {
+      "old": {
+        "max_cc": 43,
+        "mi": 5.548913231913586
+      },
+      "new": {
+        "max_cc": 43,
+        "mi": 5.453669419262557
+      }
+    }
+  }
+}

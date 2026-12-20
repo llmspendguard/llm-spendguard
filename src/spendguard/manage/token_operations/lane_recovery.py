@@ -101,6 +101,10 @@ def retry_free_lane(invoke, proof):
         proof.attempts += 1
         proof.classification = lane_failure_shape(result)
         proof.recovery_event("classified", classification=proof.classification, attempt=proof.attempts)
-        if proof.classification == "ok":
+        if (proof.classification == "ok" or result.get("_admitted_no_retry")
+                or result.get("reason") in ("dispatch_saturated", LANE_RECOVERY_AMBIGUOUS_ADMISSION)):
             break
     return result
+
+
+LANE_RECOVERY_AMBIGUOUS_ADMISSION = "broker_connection_lost_after_admission"

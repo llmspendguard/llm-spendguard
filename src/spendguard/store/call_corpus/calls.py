@@ -606,7 +606,8 @@ _UNIVERSAL_OUT_TOK_SANITY = 1_000_000
 
 
 def _call_settlement_values(provider, model, kind, cost, in_tok, out_tok,
-                            cache_read_tok=None, cache_write_tok=None, input_cost_floor=None):
+                            cache_read_tok=None, cache_write_tok=None, input_cost_floor=None,
+                            partial_usage=False):
     """Resolve independent monetary and token completeness for every call-table writer.
 
     A non-None cost is an authoritative total, including a genuine zero; an input-only
@@ -614,7 +615,7 @@ def _call_settlement_values(provider, model, kind, cost, in_tok, out_tok,
     Legacy rows are deliberately not migrated: a historical zero has lost its provenance.
     Prices come exclusively from pricing; an unpriceable floor stays unknown, never zero.
     """
-    token_usage_complete = in_tok is not None and out_tok is not None
+    token_usage_complete = not partial_usage and in_tok is not None and out_tok is not None
     # `cost` is a total, never an input-only floor. Monetary evidence is independent
     # of token telemetry for EVERY writer (API, subscription, batch and backfill).
     settlement_complete = cost is not None
@@ -702,7 +703,7 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
            fell_from=None, fell_reason=None, call_id=None, call_class=None, origin_session=None,
            requested_model=None, served_model=None, resolved_lane=None, redirect_reason=None,
            cache_read_tok=None, cache_write_tok=None, routing_snapshot=None, request_schema=None,
-           request_max_tokens=None, request_decomposition=None, input_cost_floor=None):
+           request_max_tokens=None, request_decomposition=None, input_cost_floor=None, partial_usage=False):
     """Record one call's full outcome, success OR failure, and return call_id.
 
     Outcome failures never raise merely because the provider call failed;
@@ -787,7 +788,7 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
         # the factor only absorbs curation/token-count slop and never false-flags a legit at-ceiling output.
         suspect = None
         settlement_values = _call_settlement_values(provider, model, kind, cost, in_tok, out_tok,
-                                                    cache_read_tok, cache_write_tok, input_cost_floor)
+                                                    cache_read_tok, cache_write_tok, input_cost_floor, partial_usage)
         try:
             _ceil, _basis = _out_tok_sanity_ceiling(model)   # NEVER None — output_ceiling → context_window → universal
             if _ceil and int(out_tok or 0) > int(_ceil) * _SUSPECT_CEILING_FACTOR:

@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; coordinate shared hedge admission and bound broker reservation waits",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/routing/lane_fan_coordination.py": {
+      "old": {
+        "max_cc": 24,
+        "mi": 35.502510310005384
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 35.01612861864914
+      }
+    },
+    "src/spendguard/manage/token_operations/codex_daemon_broker.py": {
+      "old": {
+        "max_cc": 32,
+        "mi": 9.634359231464027
+      },
+      "new": {
+        "max_cc": 40,
+        "mi": 7.637812516827193
+      }
+    }
+  }
+}

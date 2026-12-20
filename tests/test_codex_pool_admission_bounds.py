@@ -31,9 +31,29 @@ ADMISSION_TEST_BROKER_ATTEMPT_CAP = 4
 ADMISSION_TEST_BROKER_DEADLINE_S = 0.3
 ADMISSION_TEST_BROKER_TIMING_ALLOWANCE_S = 0.15
 ADMISSION_TEST_REPLY = {"text": "admitted", "error": None}
+ADMISSION_PIPE_FILL_BLOCK = b"x" * 4096
 
 
 class CodexAdmissionBoundsGuards(unittest.TestCase):
+    def test_pool_refused_commit_releases_slot_without_provider_call(self):
+        def refuse_worker_turn(**kwargs):
+            if kwargs.get("admission_callback") and not kwargs["admission_callback"]():
+                return {"reason": "dispatch_saturated", "error": "codex admission refused"}
+            return dict(ADMISSION_TEST_REPLY)
+
+        worker = SimpleNamespace(run_warm=Mock(side_effect=refuse_worker_turn),
+                                 ensure_running=Mock(return_value=object()), shutdown=Mock(),
+                                 running=Mock(return_value=True))
+        pool = codex_daemon._CodexDaemonPool(lambda: worker, size=ADMISSION_TEST_POOL_SIZE)
+        try:
+            result = pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_WAIT_S,
+                                   admission_callback=lambda: False, recycle_on_timeout=False)
+            self.assertEqual(result.get("reason"), "dispatch_saturated")
+            worker.run_warm.assert_called_once()
+            self.assertEqual(pool.run_warm(ADMISSION_TEST_PROMPT, recycle_on_timeout=False), ADMISSION_TEST_REPLY)
+        finally:
+            pool.shutdown()
+
     def test_admission_config_defaults_overrides_and_validation(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(config_store, "_cfg", return_value={}):
             settings = config.codex_daemon_admission_settings()
@@ -254,9 +274,14 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
             first_client.settimeout(ADMISSION_TEST_WAIT_S)
             excess_client.settimeout(ADMISSION_TEST_WAIT_S)
             try:
+                codex_daemon_broker._send_frame(excess_client, {
+                    "version": codex_daemon_broker._PROTOCOL_VERSION,
+                    "method": "run_warm", "kwargs": {},
+                })
                 broker._serve_connections()
                 refusal = codex_daemon_broker._receive_frame(excess_client)
                 self.assertIn("waiter limit", refusal["result"]["error"])
+                self.assertEqual(refusal["result"]["reason"], "dispatch_saturated")
                 timed_out = codex_daemon_broker._receive_frame(first_client)
                 self.assertIn("refused", timed_out["result"]["error"])
                 # EOF follows handler cleanup, including release of its permit.
@@ -349,6 +374,136 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
             finally:
                 released.set()
                 pool.shutdown()
+
+    def test_pool_optout_pipe_write_obeys_admission_deadline_and_releases_slot(self):
+        read_fd, write_fd = os.pipe()
+        pipe = os.fdopen(write_fd, "wb", buffering=0)
+        os.set_blocking(write_fd, False)
+        try:
+            while True:
+                os.write(write_fd, ADMISSION_PIPE_FILL_BLOCK)
+        except BlockingIOError:
+            pass
+        worker = codex_daemon._CodexDaemon()
+        process = SimpleNamespace(stdin=pipe, pid=os.getpid())
+        pool = codex_daemon._CodexDaemonPool(lambda: worker, size=ADMISSION_TEST_POOL_SIZE)
+        write_waits = []
+        recovery_started = threading.Event()
+        starts = []
+
+        def start_full_pipe_worker():
+            starts.append(None)
+            if len(starts) > 1:
+                recovery_started.set()
+            return process
+
+        def refuse_full_pipe(_read, _write, _error, timeout):
+            write_waits.append(timeout)
+            return [], [], []
+
+        try:
+            with patch.object(worker, "ensure_running", side_effect=start_full_pipe_worker), \
+                    patch.object(worker, "shutdown"), patch.object(worker, "running", return_value=True), \
+                    patch.object(worker, "_schedule_idle_shutdown"), \
+                    patch("spendguard.manage.token_operations.warm_stdio_daemon.select.select",
+                          side_effect=refuse_full_pipe), \
+                    patch("time.monotonic", return_value=ADMISSION_TEST_WAIT_S):
+                result = pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_READ_S,
+                                       recycle_on_timeout=False)
+                self.assertTrue(recovery_started.wait(ADMISSION_TEST_WAIT_S))
+            self.assertEqual(result.get("reason"), "dispatch_saturated")
+            self.assertEqual(len(write_waits), 1)
+            self.assertAlmostEqual(write_waits[0], ADMISSION_TEST_READ_S)
+            with patch.object(worker, "run_warm", return_value=dict(ADMISSION_TEST_REPLY)):
+                self.assertEqual(pool.run_warm(ADMISSION_TEST_PROMPT, recycle_on_timeout=False),
+                                 ADMISSION_TEST_REPLY)
+        finally:
+            pool.shutdown()
+            pipe.close()
+            os.close(read_fd)
+
+    def test_pool_unavailable_recovery_refuses_within_admission_deadline(self):
+        recovery_started = threading.Event()
+        allow_recovery = threading.Event()
+        recovered = threading.Event()
+
+        def restart_unavailable_worker():
+            if allow_recovery.is_set():
+                recovered.set()
+                return object()
+            recovery_started.set()
+            raise RuntimeError("offline worker")
+
+        worker = SimpleNamespace(
+            run_warm=Mock(side_effect=[{"error": "write timed out", "_recycle_worker": True},
+                                      dict(ADMISSION_TEST_REPLY)]),
+            ensure_running=Mock(side_effect=restart_unavailable_worker),
+            shutdown=Mock(), running=Mock(return_value=True))
+        pool = codex_daemon._CodexDaemonPool(lambda: worker, size=ADMISSION_TEST_POOL_SIZE)
+        try:
+            pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_WAIT_S,
+                          recycle_on_timeout=False)
+            self.assertTrue(recovery_started.wait(ADMISSION_TEST_WAIT_S))
+            started = time.monotonic()
+            result = pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_BROKER_DEADLINE_S,
+                                   recycle_on_timeout=False)
+            self.assertEqual(result.get("reason"), "codex_pool_unavailable")
+            self.assertLess(time.monotonic() - started, ADMISSION_TEST_BROKER_DEADLINE_S)
+            worker.run_warm.assert_called_once()
+            allow_recovery.set()
+            self.assertTrue(recovered.wait(ADMISSION_TEST_WAIT_S))
+            self.assertEqual(pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_WAIT_S,
+                                           recycle_on_timeout=False), ADMISSION_TEST_REPLY)
+            pool._slots.acquire(ADMISSION_TEST_WAIT_S)
+            try:
+                with self.assertRaises(DispatchTimeout):
+                    pool._slots.acquire(ADMISSION_TEST_READ_S)
+            finally:
+                pool._slots.release()
+        finally:
+            pool.shutdown()
+            for recovery in tuple(pool._pool_recoveries):
+                recovery.join(ADMISSION_TEST_WAIT_S)
+                self.assertFalse(recovery.is_alive())
+
+    def test_warm_full_pipe_expires_without_watchdog(self):
+        read_fd, write_fd = os.pipe()
+        pipe = os.fdopen(write_fd, "wb", buffering=0)
+        os.set_blocking(write_fd, False)
+        try:
+            while True:
+                os.write(write_fd, ADMISSION_PIPE_FILL_BLOCK)
+        except BlockingIOError:
+            pass
+        worker = codex_daemon._CodexDaemon()
+        process = SimpleNamespace(stdin=pipe, pid=os.getpid())
+        finished = threading.Event()
+        outcome = {}
+
+        def invoke_full_pipe_turn():
+            try:
+                outcome["result"] = worker.run_warm(
+                    ADMISSION_TEST_PROMPT, recycle_on_timeout=False,
+                    admission_deadline=time.monotonic() + ADMISSION_TEST_READ_S)
+            finally:
+                finished.set()
+
+        try:
+            with patch.object(worker, "ensure_running", return_value=process), \
+                    patch.object(worker, "_schedule_idle_shutdown"), \
+                    ThreadPoolExecutor(max_workers=ADMISSION_TEST_POOL_SIZE) as executor:
+                future = executor.submit(invoke_full_pipe_turn)
+                expired = finished.wait(ADMISSION_TEST_BROKER_DEADLINE_S)
+                if not expired:
+                    os.close(read_fd)
+                    read_fd = None
+                future.result(timeout=ADMISSION_TEST_WAIT_S)
+            self.assertTrue(expired, "full pipe outlived admission deadline")
+            self.assertEqual(outcome["result"].get("reason"), "dispatch_saturated")
+        finally:
+            pipe.close()
+            if read_fd is not None:
+                os.close(read_fd)
 
 
 if __name__ == "__main__":
