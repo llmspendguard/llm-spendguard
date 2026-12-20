@@ -55,16 +55,23 @@ def test_anthropic_deadline_records_partial_snapshot_after_worker_exit():
         def close(self):
             closed.set()
 
+    join_timeouts = []
+    original_join = threading.Thread.join
+
+    def record_deadline_snapshot_join(worker, timeout=None):
+        join_timeouts.append(timeout)
+        return original_join(worker, timeout)
+
     connection = calls._calls_db()
     previous_id = connection.execute("SELECT COALESCE(MAX(id), 0) FROM calls").fetchone()[0]
     with patch("anthropic.Anthropic", DeadlineSnapshotClient), patch.object(config, "api_key", return_value="test"), \
-            patch.object(vendor_call, "served_check", return_value="unchecked"):
-        start = time.monotonic()
+            patch.object(vendor_call, "served_check", return_value="unchecked"), \
+            patch.object(threading.Thread, "join", record_deadline_snapshot_join):
         result = adapters._call_once(MODEL_ID, "hi", max_tokens=100, timeout_s=TASK_DEADLINE_S)
         assert result.get("error_type") == "_CallDeadline"
         assert exited.wait(READ_BOUND_S + WAIT_SLACK_S), "worker did not exit after client close"
         assert fragments, "the stream did not deliver any fragments before closure"
-        assert time.monotonic() - start < TASK_DEADLINE_S + READ_BOUND_S + WAIT_SLACK_S
+        assert join_timeouts == [TASK_DEADLINE_S]
         rows = connection.execute(
             "SELECT in_tok,out_tok,cost,settlement_complete,token_usage_complete FROM calls WHERE model=? AND id>?",
             (MODEL_ID.split(":", 1)[1], previous_id),

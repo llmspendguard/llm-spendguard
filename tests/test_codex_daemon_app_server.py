@@ -98,9 +98,9 @@ def test_pool_admission_occurs_after_thread_setup_and_refusal_returns_worker():
     events = []
     original_write = worker._write_rpc
 
-    def observe_admission_setup(process, message):
+    def observe_admission_setup(process, message, **write_options):
         events.append(message["method"])
-        return original_write(process, message)
+        return original_write(process, message, **write_options)
 
     try:
         assert worker.ensure_running()
@@ -122,7 +122,7 @@ def test_pool_setup_stall_expires_without_admission():
     pool = codex_daemon._CodexDaemonPool(lambda: worker, size=1)
     events = []
 
-    def stall_admission_setup(process, message):
+    def stall_admission_setup(process, message, **_write_options):
         events.append(message["method"])
         time.sleep(ADMISSION_SETUP_DEADLINE_S * 2)
 
@@ -149,7 +149,7 @@ def test_pool_blocked_setup_send_expires_without_late_commit():
     entered = threading.Event()
     events = []
 
-    def block_admission_setup(process, message):
+    def block_admission_setup(process, message, **_write_options):
         entered.set()
         release.wait(ADMISSION_SETUP_WAIT_S)
         events.append(message["method"])
@@ -179,9 +179,9 @@ def test_pool_admitted_turn_uses_execution_budget_after_setup():
     events = []
     original_write = worker._write_rpc
 
-    def observe_admitted_turn(process, message):
+    def observe_admitted_turn(process, message, **write_options):
         events.append(message["method"])
-        return original_write(process, message)
+        return original_write(process, message, **write_options)
 
     try:
         assert worker.ensure_running()

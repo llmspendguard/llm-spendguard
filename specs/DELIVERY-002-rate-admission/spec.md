@@ -20,6 +20,8 @@ No additional owner decision is recorded for this guarantee.
 
 ## Acceptance Scenarios
 
+- **DELIVERY-002-AS-warm-pipe-deadline**: A full warm-worker pipe must respect the absolute admission deadline even when lease watchdog recycling is disabled; expiry refuses admission and transfers the worker to recovery before its slot can be reused. Proving test: `tests/test_codex_pool_admission_bounds.py`. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 - **DELIVERY-002-AS-cold-floor** (cold metered pacing decision)
   - Given: A cold metered governor bucket has its catalog-derived TPM limit, without configured or learned limits.
   - When: Two estimates consume most of the initial capacity at a frozen clock, and a third exceeds the remaining capacity.

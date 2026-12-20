@@ -428,9 +428,16 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                 w = self._register_waiter(rid)
                 try:
                     try:
-                        self._write_rpc(p, {"jsonrpc": "2.0", "id": rid, "method": thread_method,
-                                            "params": thread_params})
-                    except (BrokenPipeError, OSError):
+                        request = {"jsonrpc": "2.0", "id": rid, "method": thread_method,
+                                   "params": thread_params}
+                        if admission_deadline is None:
+                            self._write_rpc(p, request)
+                        else:
+                            self._write_rpc(p, request, write_deadline=admission_deadline)
+                    except (BrokenPipeError, OSError) as error:
+                        if admission_deadline is not None and isinstance(error, TimeoutError):
+                            return {"text": None, "thread": thread, "reason": "dispatch_saturated",
+                                    "error": "codex admission write timed out", "_recycle_worker": True}
                         w["dead"] = True
                         w["msg"] = {"__dead__": True}
                         w["event"].set()
@@ -921,7 +928,8 @@ class _CodexDaemonPool:
                     with self._pool_lock:
                         self._pool_last_errors[id(worker)] = result["error"]
                 retry_auth = bool(result.get("auth_error"))
-                recycle = retire or retry_auth or (hasattr(worker, "running") and not worker.running())
+                recycle = (result.pop("_recycle_worker", False) or retire or retry_auth
+                           or (hasattr(worker, "running") and not worker.running()))
             except BaseException:
                 recycle = True
                 raise

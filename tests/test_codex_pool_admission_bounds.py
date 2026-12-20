@@ -31,6 +31,7 @@ ADMISSION_TEST_BROKER_ATTEMPT_CAP = 4
 ADMISSION_TEST_BROKER_DEADLINE_S = 0.3
 ADMISSION_TEST_BROKER_TIMING_ALLOWANCE_S = 0.15
 ADMISSION_TEST_REPLY = {"text": "admitted", "error": None}
+ADMISSION_PIPE_FILL_BLOCK = b"x" * 4096
 
 
 class CodexAdmissionBoundsGuards(unittest.TestCase):
@@ -373,6 +374,83 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
             finally:
                 released.set()
                 pool.shutdown()
+
+    def test_pool_optout_pipe_write_obeys_admission_deadline_and_releases_slot(self):
+        read_fd, write_fd = os.pipe()
+        pipe = os.fdopen(write_fd, "wb", buffering=0)
+        os.set_blocking(write_fd, False)
+        try:
+            while True:
+                os.write(write_fd, ADMISSION_PIPE_FILL_BLOCK)
+        except BlockingIOError:
+            pass
+        worker = codex_daemon._CodexDaemon()
+        process = SimpleNamespace(stdin=pipe, pid=os.getpid())
+        pool = codex_daemon._CodexDaemonPool(lambda: worker, size=ADMISSION_TEST_POOL_SIZE)
+        write_waits = []
+
+        def refuse_full_pipe(_read, _write, _error, timeout):
+            write_waits.append(timeout)
+            return [], [], []
+
+        try:
+            with patch.object(worker, "ensure_running", return_value=process), \
+                    patch.object(worker, "shutdown"), patch.object(worker, "running", return_value=True), \
+                    patch.object(worker, "_schedule_idle_shutdown"), \
+                    patch("spendguard.manage.token_operations.warm_stdio_daemon.select.select",
+                          side_effect=refuse_full_pipe), \
+                    patch("time.monotonic", return_value=ADMISSION_TEST_WAIT_S):
+                result = pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_READ_S,
+                                       recycle_on_timeout=False)
+            self.assertEqual(result.get("reason"), "dispatch_saturated")
+            self.assertEqual(len(write_waits), 1)
+            self.assertAlmostEqual(write_waits[0], ADMISSION_TEST_READ_S)
+            with patch.object(worker, "run_warm", return_value=dict(ADMISSION_TEST_REPLY)):
+                self.assertEqual(pool.run_warm(ADMISSION_TEST_PROMPT, recycle_on_timeout=False),
+                                 ADMISSION_TEST_REPLY)
+        finally:
+            pool.shutdown()
+            pipe.close()
+            os.close(read_fd)
+
+    def test_warm_full_pipe_expires_without_watchdog(self):
+        read_fd, write_fd = os.pipe()
+        pipe = os.fdopen(write_fd, "wb", buffering=0)
+        os.set_blocking(write_fd, False)
+        try:
+            while True:
+                os.write(write_fd, ADMISSION_PIPE_FILL_BLOCK)
+        except BlockingIOError:
+            pass
+        worker = codex_daemon._CodexDaemon()
+        process = SimpleNamespace(stdin=pipe, pid=os.getpid())
+        finished = threading.Event()
+        outcome = {}
+
+        def invoke_full_pipe_turn():
+            try:
+                outcome["result"] = worker.run_warm(
+                    ADMISSION_TEST_PROMPT, recycle_on_timeout=False,
+                    admission_deadline=time.monotonic() + ADMISSION_TEST_READ_S)
+            finally:
+                finished.set()
+
+        try:
+            with patch.object(worker, "ensure_running", return_value=process), \
+                    patch.object(worker, "_schedule_idle_shutdown"), \
+                    ThreadPoolExecutor(max_workers=ADMISSION_TEST_POOL_SIZE) as executor:
+                future = executor.submit(invoke_full_pipe_turn)
+                expired = finished.wait(ADMISSION_TEST_BROKER_DEADLINE_S)
+                if not expired:
+                    os.close(read_fd)
+                    read_fd = None
+                future.result(timeout=ADMISSION_TEST_WAIT_S)
+            self.assertTrue(expired, "full pipe outlived admission deadline")
+            self.assertEqual(outcome["result"].get("reason"), "dispatch_saturated")
+        finally:
+            pipe.close()
+            if read_fd is not None:
+                os.close(read_fd)
 
 
 if __name__ == "__main__":

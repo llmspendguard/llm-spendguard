@@ -118,6 +118,8 @@ def inventory_direct_sdk_sinks(sources):
             if not isinstance(node, ast.Call):
                 continue
             callee = ast.unparse(node.func)
+            if callee == "_execution_accessors.admit_prepared_provider_call" and node.args:
+                callee = ast.unparse(node.args[0])
             scope = node
             while scope in parents and not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 scope = parents[scope]
@@ -140,6 +142,10 @@ def test_written_and_aliased_sdk_sinks():
     found = inventory_direct_sdk_sinks(synthetic)
     assert ("synthetic.py", "probe", "_raw_create") in found, found
     assert ("synthetic.py", "probe", "client.messages.create") in found, found
+    wrapped = [(pathlib.Path("wrapped.py"), "def probe(client):\n    _execution_accessors.admit_prepared_provider_call(client.messages.stream)\n    _execution_accessors.admit_prepared_provider_call(_raw_create)\n")]
+    wrapped_found = inventory_direct_sdk_sinks(wrapped)
+    assert ("wrapped.py", "probe", "client.messages.stream") in wrapped_found, wrapped_found
+    assert ("wrapped.py", "probe", "_raw_create") in wrapped_found, wrapped_found
 
 
 if __name__ == "__main__":

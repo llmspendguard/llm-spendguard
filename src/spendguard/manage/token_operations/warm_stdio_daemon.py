@@ -402,16 +402,17 @@ class _WarmStdioJsonRpcDaemon:
                 w["turn_event"].set()
 
     # ── the one writer + the one reader ───────────────────────────────────────────────────────────────────────
-    def _write_rpc(self, p, obj, admit_write=None):
+    def _write_rpc(self, p, obj, admit_write=None, write_deadline=None):
         """Bound lock acquisition and partial writes to the unbuffered child pipe."""
         with self._state_lock:
             self._last_activity = time.monotonic()
         budget = float(config._cfg_get("advisor", "lane_write_timeout_s", self.STARTUP_TIMEOUT_S))
         if not math.isfinite(budget) or budget <= 0:
             raise ValueError("advisor.lane_write_timeout_s must be positive and finite")
-        write_deadline = time.monotonic() + budget
+        now = time.monotonic()
+        write_deadline = min(write_deadline, now + budget) if write_deadline is not None else now + budget
         line = (json.dumps(obj) + "\n").encode("utf-8")
-        if not self._write_lock.acquire(timeout=budget):
+        if not self._write_lock.acquire(timeout=max(0, write_deadline - time.monotonic())):
             raise TimeoutError("warm stdin write lock deadline expired")
         try:
             descriptor = p.stdin.fileno()
