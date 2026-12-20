@@ -21,6 +21,11 @@ Owner decision, 2026-12-10, as narrowed by the 2026-12-11 capped-failover decisi
 ## Functional Requirements
 
 - **TRUTH-003-FR-01** Record every physical call and retry as a separate durable queryable forensic row, including metered successes, free-lane calls and failures. Preserve actual `kind`, `http_status`, `provider_error`, `attempts`, `disposition`, metered/free status and `retry_of` root linkage; unknown usage or price must remain explicitly unknown/unpriced, never falsely zero.
+- **TRUTH-003-FR-02** Record the reasoning effort sent separately from the effort applied. When none was sent, use only a sourced model-default fact, recording its basis; otherwise leave the applied effort unknown with reason `model_default_unknown`. Preserve a sent Anthropic thinking budget as such.
+- **TRUTH-003-FR-03** Preserve provider-reported reasoning token counts on the call and its spend event, including Anthropic counts when reported. Missing usage remains unknown rather than being inferred.
+- **TRUTH-003-FR-04** Reasoning-token backfill must default to an estimate and report matched and unmatched counts; update only records joined by an exact existing call identity. Never infer identity from model, timestamp or call class.
+
+These requirements follow the owner-approved accounting fix of 2026-12-20 and the owner's 2026-12-15 12:45, 13:02 and 15:06 directions on durable records, working behaviour and bounded resource use. Any live migration belongs to an existing background owner and proceeds in bounded, resumable batches.
 
 ## Acceptance Scenarios
 

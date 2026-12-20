@@ -18,6 +18,7 @@ install_domain_context_surface(globals(), {
     "evaluate_image_patch_rule": "spendguard.store.reference_data.image_token_rule_math:evaluate_image_patch_rule",
     "evaluate_image_tile_rule": "spendguard.store.reference_data.image_token_rule_math:evaluate_image_tile_rule",
     "image_rule_model_facts": "spendguard.store.reference_data.models:facts",
+    "model_default_effort_fact": "spendguard.store.reference_data.model_catalog:model_default_effort_fact",
     "model_record": "spendguard.store.reference_data.model_catalog:model_record",
     "catalog_read_only_inspection": "spendguard.store.reference_data.model_catalog:catalog_read_only_inspection",
     "CatalogRecoveryNeeded": "spendguard.store.reference_data.model_catalog:CatalogRecoveryNeeded",

@@ -299,7 +299,11 @@ def reasons_by_default(model):
     cands = [model]
     if isinstance(model, str) and ":" in model:
         cands.append(model.split(":", 1)[-1])
+    from . import model_catalog
     for mid in cands:
+        record = model_catalog.model_record(mid) or {}
+        if (record.get("reasoning") or {}).get("reasons_by_default") is True:
+            return True
         p = profile(mid)
         fl = p.get("reasoning")
         if (fl and fl != "?") or p.get("_facts", {}).get("reasoning"):   # a mandatory floor OR a measured fact ⇒ reasons

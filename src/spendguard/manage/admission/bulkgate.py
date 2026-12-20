@@ -434,7 +434,7 @@ def _ensure_gate_response_schema(db):
     if "in_chars" not in [r[1] for r in db.execute("PRAGMA table_info(gate_latency)")]:
         db.execute("ALTER TABLE gate_latency ADD COLUMN in_chars INTEGER DEFAULT 0")
     for column, dtype in (("reasoning_tokens", "INTEGER"), ("visible_tokens", "INTEGER"),
-                          ("disposition", "TEXT")):
+                          ("disposition", "TEXT"), ("call_id", "TEXT")):
         if column not in [r[1] for r in db.execute("PRAGMA table_info(gate_calls)")]:
             db.execute(f"ALTER TABLE gate_calls ADD COLUMN {column} {dtype}")
 
@@ -542,7 +542,7 @@ REASONING_VISIBLE_RATIO = 8
 
 @best_effort_ledger_function
 def note_response(sig, model, out_tok, max_tokens=None, finish_reason=None, n_items=1,
-                  reasoning_tokens=None, visible_tokens=None):
+                  reasoning_tokens=None, visible_tokens=None, call_id=None):
     """Record one response's output size + whether it TRUNCATED, keyed by call-class sig. Truncation → loud warning
     (you paid for input + a cut-off output and got corrupt data) + a per-sig count; the sizes feed maxtokens() bounds.
     The single place that sees both sides of every call → every repo protected automatically.
@@ -564,10 +564,10 @@ def note_response(sig, model, out_tok, max_tokens=None, finish_reason=None, n_it
     try:
         with _lock:
             # This gate-row timestamp is persisted.
-            _gate_calls_db().execute("INSERT INTO gate_calls (sig,model,out_tok,max_tokens,truncated,ts,reasoning_tokens,visible_tokens,disposition) "
-                                    "VALUES (?,?,?,?,?,?,?,?,?)",
+            _gate_calls_db().execute("INSERT INTO gate_calls (sig,model,out_tok,max_tokens,truncated,ts,reasoning_tokens,visible_tokens,disposition,call_id) "
+                                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
                                 (sig, model, per_item, int(max_tokens or 0), int(trunc), time.time(),
-                                 reasoning_tokens, visible, "reasoning_starved" if starved else None))
+                                 reasoning_tokens, visible, "reasoning_starved" if starved else None, call_id))
             _gate_db().commit()
     except Exception:
         raise

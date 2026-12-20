@@ -696,7 +696,8 @@ def _budget_check(cost, model, provider, kind):
                            f"Raise caps.{w.replace('-', '.')}, or set GATE_ALLOW=1.{hint}")
 
 
-def _budget_record(cost, model, provider, kind, quarantine=False, basis=None, in_tok=None, out_tok=None):
+def _budget_record(cost, model, provider, kind, quarantine=False, basis=None, in_tok=None, out_tok=None,
+                   reasoning_tok=None):
     """`quarantine` marks a row the gate PROVED impossible (input > the model's context window). It is still
     written — deleting the forensic record of a bad estimate is how you lose the ability to explain the bug —
     but it is tagged so every total excludes it and the receipt can show it as what it is."""
@@ -704,7 +705,8 @@ def _budget_record(cost, model, provider, kind, quarantine=False, basis=None, in
     if config.budget_backend() == "sqlite":
         from . import budget
         budget.record_charge(provider, model, kind, cost, basis=basis,
-                      conv_id=(budget.QUARANTINE_CONV if quarantine else None), in_tok=in_tok, out_tok=out_tok)
+                      conv_id=(budget.QUARANTINE_CONV if quarantine else None), in_tok=in_tok, out_tok=out_tok,
+                      reasoning_tok=reasoning_tok)
 
 
 def _meta_intent():

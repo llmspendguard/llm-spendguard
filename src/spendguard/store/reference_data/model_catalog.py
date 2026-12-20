@@ -146,6 +146,10 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "provider": ("str", "required"),
     "provider_base": ("bool", "optional"),
     "reasoning": ("dict", "required"),
+    "reasoning.default_effort": ("dict", "optional"),
+    "reasoning.default_effort.value": ("str", "required"),
+    "reasoning.default_effort.basis": ("str", "required"),
+    "reasoning.reasons_by_default_basis": ("str", "optional"),
     "reasoning.effort_ok": ("bool", "required"),
     "reasoning.floor": ("str", "nullable"),
     "reasoning.reasoning_floor": ("str", "nullable"),
@@ -786,6 +790,20 @@ def price_for_date_from_record(record, on_date=None):
     if len(matches) > 1:
         raise ValueError(f"overlapping price intervals for {record.get('id')!r} on {target}")
     return dict(matches[0]) if matches else None
+
+
+def model_default_effort_fact(model_id):
+    """Return a default effort only when its value and evidence basis are both authored."""
+    record = model_record(model_id) or {}
+    fact = (record.get("reasoning") or {}).get("default_effort")
+    if not isinstance(fact, dict) or not all(isinstance(fact.get(key), str) and fact[key]
+                                             for key in ("value", "basis")):
+        return None
+    return {"value": fact["value"], "basis": fact["basis"]}
+
+
+from . import reference_data_accessors as _catalog_reference_data_accessors
+_catalog_reference_data_accessors.set_model_default_effort_fact_resolver(model_default_effort_fact)
 
 
 def catalog_model_behavior(model_id):
