@@ -686,6 +686,7 @@
         "RECLAIM_DEFAULT_STATE_SNAPSHOTS",
         "RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT",
         "RECLAIM_LSOF_EXECUTABLE_DEFAULT",
+        "acquire_background_owner_file_lock",
         "bind_accessor_module_function",
         "gate_audit_lock",
         "inspect_live_mcp_service",

@@ -2715,24 +2715,9 @@ def _acquire_drain_lock():
 
 def _acquire_queue_file_lock(path):
     """Acquire a nonblocking queue owner lock; return the existing drain sentinels on failure."""
-    try:
-        import fcntl as _fcntl
-        import os as _os
-    except ImportError:
-        return -1
-    try:
-        fd = _os.open(str(path), _os.O_CREAT | _os.O_RDWR, 0o644)
-    except OSError:
-        return -1
-    try:
-        _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-    except OSError:
-        try:
-            _os.close(fd)
-        except OSError:
-            pass
-        return None                                         # held by another drain → don't churn a second one
-    return fd
+    from spendguard.platform import acquire_background_owner_file_lock
+
+    return acquire_background_owner_file_lock(path)
 
 
 def _release_drain_lock(fd):

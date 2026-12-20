@@ -46,7 +46,27 @@ def test_launchd_churn_uses_configured_window_and_threshold():
         assert not result["churn_detected"], result
 
 
+def test_launchd_churn_sparse_restarts_are_unknown_until_stable():
+    settings = {"churn_window_seconds": CHURN_WINDOW, "churn_restart_threshold": RESTART_THRESHOLD,
+                "churn_stability_seconds": STABILITY_PERIOD}
+    plist = {"ProgramArguments": [__file__], "KeepAlive": True}
+    with tempfile.TemporaryDirectory() as state, mock.patch.object(fleet.config, "HOME", pathlib.Path(state)), \
+            mock.patch.object(fleet.config, "_cfg_get", side_effect=lambda section, key, default: settings[key]), \
+            mock.patch.object(fleet, "launchd_health_exit_and_pid", return_value=(0, None, 1, 1)) as observation:
+        fleet.launchd_health_inspect_job("sparse", plist, FIXTURE_UID, FIXTURE_START, 1)
+        observation.return_value = (0, None, 4, 4)
+        now = FIXTURE_START + CHURN_WINDOW * 10
+        assert fleet.launchd_health_inspect_job("sparse", plist, FIXTURE_UID, now, 1)["status"] == "UNKNOWN"
+        observation.return_value = (None, "last exit code absent from launchctl output", 5, 5)
+        now += 1
+        assert fleet.launchd_health_inspect_job("sparse", plist, FIXTURE_UID, now, 1)["status"] == "UNKNOWN"
+        observation.return_value = (0, None, 5, 5)
+        assert fleet.launchd_health_inspect_job("sparse", plist, FIXTURE_UID, now + STABILITY_PERIOD - 1, 1)["status"] == "UNKNOWN"
+        assert fleet.launchd_health_inspect_job("sparse", plist, FIXTURE_UID, now + STABILITY_PERIOD, 1)["status"] == "OK"
+
+
 if __name__ == "__main__":
     test_launchd_churn_requires_sustained_stability()
     test_launchd_churn_uses_configured_window_and_threshold()
+    test_launchd_churn_sparse_restarts_are_unknown_until_stable()
     print("launchd churn recovery: PASS")

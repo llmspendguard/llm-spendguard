@@ -1,6 +1,6 @@
 """Verify and retain full database recovery snapshots."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from sqlite3 import connect as _connect_snapshot_state
 
@@ -13,6 +13,30 @@ FULL_SNAPSHOT_PROGRESS_OPERATIONS = 1000
 FULL_SNAPSHOT_REMOVALS_PER_TICK = 1
 FULL_SNAPSHOT_VERIFICATION_STATE = "full_snapshot_verification.sqlite3"
 FULL_SNAPSHOT_VERIFICATION_LEASE = "full_snapshot_verification.lock"
+FULL_SNAPSHOT_LEASE_MODE = 0o600
+BACKGROUND_OWNER_LOCK_MODE = 0o644
+
+
+def acquire_background_owner_file_lock(path, *, mode=BACKGROUND_OWNER_LOCK_MODE):
+    """Acquire a nonblocking owner lock or return its unavailable/contended sentinel."""
+    try:
+        import fcntl as _fcntl
+        import os as _os
+    except ImportError:
+        return -1
+    try:
+        fd = _os.open(str(path), _os.O_CREAT | _os.O_RDWR, mode)
+    except OSError:
+        return -1
+    try:
+        _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+    except OSError:
+        try:
+            _os.close(fd)
+        except OSError:
+            pass
+        return None  # Another owner holds the lock.
+    return fd
 
 
 def _full_snapshot_identity(path):
@@ -56,6 +80,9 @@ def _write_full_snapshot_verification(path, state):
             attempt = attempts[-1]
             connection.execute("INSERT INTO snapshot_attempt_history (identity, attempt) VALUES (?, ?)",
                                (json.dumps(attempt["identity"]), json.dumps(attempt)))
+            if attempt["outcome"] == "interrupted":
+                state["interrupted_budget_seconds"] = max(
+                    state.get("interrupted_budget_seconds", 0), attempt["budget_seconds"])
             if attempt["outcome"] == "ok" and attempt["elapsed_seconds"] > 0:
                 state["completed_bytes"] += attempt["identity"][7]
                 state["completed_seconds"] += attempt["elapsed_seconds"]
@@ -76,7 +103,8 @@ def _last_full_snapshot_attempt(path, identity):
     return json.loads(row[0]) if row else None
 
 
-def _full_snapshot_attempt_budget(attempts, identity, initial_budget, *, completed_bytes=None, completed_seconds=None):
+def _full_snapshot_attempt_budget(attempts, identity, initial_budget, *, completed_bytes=None, completed_seconds=None,
+                                  interrupted_budget=0):
     """Use observed throughput for new identities and grow interrupted budgets."""
     from spendguard.store.configuration import advisor_num
 
@@ -86,9 +114,10 @@ def _full_snapshot_attempt_budget(attempts, identity, initial_budget, *, complet
                   advisor_num("full_snapshot_verify_initial_seconds", initial_budget))
     growth = max(FULL_SNAPSHOT_MINIMUM_GROWTH,
                  advisor_num("full_snapshot_verify_growth", FULL_SNAPSHOT_VERIFY_GROWTH))
-    previous = next((attempt for attempt in reversed(attempts) if attempt["identity"] == identity), None)
-    if previous and previous["outcome"] == "interrupted":
-        return min(maximum, previous["budget_seconds"] * growth)
+    interrupted_budget = max([interrupted_budget] + [attempt["budget_seconds"] for attempt in attempts
+                                                       if attempt["outcome"] == "interrupted"])
+    if interrupted_budget:
+        return min(maximum, interrupted_budget * growth)
     if completed_bytes is None:
         completed = [a for a in attempts if a["outcome"] == "ok" and a["elapsed_seconds"] > 0]
         completed_bytes = sum(a["identity"][7] for a in completed)
@@ -115,6 +144,28 @@ def _check_full_snapshot(path, deadline):
             raise sqlite3.DatabaseError("newest full snapshot failed verification")
 
 
+@contextmanager
+def _full_snapshot_writer_exclusion(path):
+    """Hold SQLite's writer lock, refusing any pre-existing live WAL."""
+    import sqlite3
+
+    wal = path.with_name(path.name + "-wal")
+    if wal.exists():
+        yield None
+        return
+    try:
+        connection = _connect_snapshot_state(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=0)
+        connection.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError:
+        if "connection" in locals():
+            connection.close()
+        yield None
+        return
+    try:
+        yield None if wal.exists() and wal.stat().st_size else connection
+    finally:
+        connection.close()
+
 def _execute_full_snapshot_attempt(state_path, *, checker=None, monotonic=None):
     """Complete the already-recorded attempt while its caller holds the lease."""
     import sqlite3
@@ -126,9 +177,14 @@ def _execute_full_snapshot_attempt(state_path, *, checker=None, monotonic=None):
     attempt = state["attempts"][-1]
     started = monotonic()
     try:
-        checker(Path(attempt["identity"][0]), started + attempt["budget_seconds"])
-        attempt["outcome"] = ("ok" if _full_snapshot_identity(Path(attempt["identity"][0]))
-                              == attempt["identity"] else "changed")
+        path = Path(attempt["identity"][0])
+        with _full_snapshot_writer_exclusion(path) as connection:
+            if connection is None or _full_snapshot_identity(path) != attempt["identity"]:
+                attempt["outcome"] = "changed"
+            else:
+                checker(path, started + attempt["budget_seconds"])
+                attempt["outcome"] = ("ok" if _full_snapshot_identity(path) == attempt["identity"]
+                                      else "changed")
     except sqlite3.OperationalError as error:
         if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
             attempt["outcome"] = "interrupted"
@@ -158,7 +214,6 @@ def _start_full_snapshot_verifier(state_path, lease_fd):
 def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_seconds=FULL_SNAPSHOT_VERIFY_SECONDS,
                                    _start_verifier=None):
     """Schedule a full check outside the queue tick; prune only a verified identity."""
-    import fcntl
     import os
     import time
 
@@ -181,12 +236,10 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
     state_dir = Path(home_dir())
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / FULL_SNAPSHOT_VERIFICATION_STATE
-    lease = os.open(state_dir / FULL_SNAPSHOT_VERIFICATION_LEASE, os.O_CREAT | os.O_RDWR, 0o600)
+    lease = acquire_background_owner_file_lock(state_dir / FULL_SNAPSHOT_VERIFICATION_LEASE, mode=FULL_SNAPSHOT_LEASE_MODE)
+    if lease is None or lease < 0:
+        return {"status": "deferred", "reason": "verification running" if lease is None else "locking unavailable", "removed": 0}
     try:
-        try:
-            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return {"status": "deferred", "reason": "verification running", "removed": 0}
         state = _read_full_snapshot_verification(state_path)
         attempts = state.setdefault("attempts", [])
         if attempts and attempts[-1]["outcome"] == "running":
@@ -197,10 +250,11 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
         if verified and verified["outcome"] == "error":
             raise RuntimeError("full snapshot verification failed: " + verified.get("error", "unknown error"))
         if not verified or verified["outcome"] != "ok":
-            previous = [verified] if verified else []
+            previous = ([verified] if verified else []) + attempts[-1:]
             attempt_budget = _full_snapshot_attempt_budget(
                 previous, identity, budget_seconds, completed_bytes=state["completed_bytes"],
-                completed_seconds=state["completed_seconds"])
+                completed_seconds=state["completed_seconds"],
+                interrupted_budget=state.get("interrupted_budget_seconds", 0))
             state["attempts"] = [{"identity": identity, "outcome": "running", "started_at": time.time(),
                                   "budget_seconds": attempt_budget}]
             _write_full_snapshot_verification(state_path, state)
@@ -212,20 +266,28 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
                 _write_full_snapshot_verification(state_path, state)
                 raise
             return {"status": "deferred", "reason": "verification scheduled", "removed": 0}
-        removed = 0
-        for old in candidates[1:FULL_SNAPSHOT_REMOVALS_PER_TICK + 1]:
-            if time.monotonic() >= deadline:
-                return {"status": "deferred", "reason": "snapshot prune budget exhausted", "removed": removed}
-            if _full_snapshot_identity(newest) != identity:
-                return {"status": "deferred", "reason": "snapshot identity changed", "removed": removed}
-            old.unlink()
-            for suffix in ("-wal", "-shm"):
-                old.with_name(old.name + suffix).unlink(missing_ok=True)
-            removed += 1
-        return {"removed": removed, "remaining": len(candidates) - removed}
+        with _full_snapshot_writer_exclusion(newest) as snapshot_lock:
+            if snapshot_lock is None or _full_snapshot_identity(newest) != identity:
+                return {"status": "deferred", "reason": "snapshot identity changed", "removed": 0}
+            return _prune_verified_full_snapshot_candidates(candidates, newest, identity, deadline)
     finally:
         os.close(lease)
 
+
+def _prune_verified_full_snapshot_candidates(candidates, newest, identity, deadline):
+    import time
+
+    removed = 0
+    for old in candidates[1:FULL_SNAPSHOT_REMOVALS_PER_TICK + 1]:
+        if time.monotonic() >= deadline:
+            return {"status": "deferred", "reason": "snapshot prune budget exhausted", "removed": removed}
+        if _full_snapshot_identity(newest) != identity:
+            return {"status": "deferred", "reason": "snapshot identity changed", "removed": removed}
+        old.unlink()
+        for suffix in ("-wal", "-shm"):
+            old.with_name(old.name + suffix).unlink(missing_ok=True)
+        removed += 1
+    return {"removed": removed, "remaining": len(candidates) - removed}
 
 def collect_full_snapshot_candidates(directory, deadline):
     """Find eligible full snapshots within the shared verification deadline."""

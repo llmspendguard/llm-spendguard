@@ -1622,6 +1622,11 @@ def launchd_health_record_run_observation(label, uid, now, runs, pid, interval):
             if restarted:
                 current["last_restart_at"] = now
             last_restart = current.get("last_restart_at", previous["observed_at"])
+            sparse_restarts = (runs != previous["runs"] and
+                               now - previous["observed_at"] > churn_window)
+            current["churn_uncertain"] = (sparse_restarts or
+                (previous.get("churn_uncertain", False) and
+                 (pid is None or now - last_restart < churn_stability)))
             newly_churning = runs - previous["window_runs"] >= churn_threshold * max(1, elapsed / churn_window)
             current["churn_detected"] = (newly_churning or
                 (previous.get("churn_detected", False) and
@@ -1713,6 +1718,8 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
     if timing is not None and exit_code in (None, 0):
         if plist.get("KeepAlive") and timing["churn_detected"]:
             return {**result, "status": "RED", "detail": "repeated launchd restarts observed"}
+        if plist.get("KeepAlive") and timing.get("churn_uncertain", False):
+            return {**result, "detail": "restart timing uncertain after an observation gap"}
         if interval is not None and pid is not None and now - timing["pid_at"] > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:
             return {**result, "status": "RED", "detail": "scheduled run appears hung"}
         if interval is not None and now - timing["activity_at"] > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:

@@ -3,7 +3,9 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-snapshot-owner-")
 
 import json
+import os
 import sqlite3
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -130,21 +132,51 @@ def test_snapshot_verification_restarts_after_successor_identity_changes():
 
 
 def test_snapshot_lease_prevents_concurrent_verifications():
+    if os.name == "nt":
+        return  # Detached descriptor inheritance is a POSIX protocol.
     with tempfile.TemporaryDirectory() as temporary:
         home = Path(temporary)
         directory = home / "snapshots"
         older, _ = _make_verification_snapshots(directory)
-        starts = []
-        def start_with_competing_tick(state_path, lease):
-            starts.append(state_path)
-            competing = budget.retain_verified_full_snapshots(directory, _start_verifier=start_with_competing_tick)
-            assert competing["status"] == "deferred"
-            assert competing["reason"] == "verification running"
-            assert older.exists()
-            _run_immediate_snapshot_attempt(state_path, lease)
+        original_popen = subprocess.Popen
+        children = []
+        release_read, release_write = os.pipe()
+
+        def capture_child(*args, **kwargs):
+            command = args[0]
+            # The test pipe holds the detached process until the competing tick;
+            # production's descriptor list still controls lease inheritance.
+            bootstrap = ("import os, runpy, sys; "
+                         "os.read(int(sys.argv[1]), 1); "
+                         "sys.argv = sys.argv[2:]; "
+                         "runpy.run_module(sys.argv[0], run_name='__main__', alter_sys=True)")
+            kwargs["pass_fds"] = (*kwargs.get("pass_fds", ()), release_read)
+            child = original_popen([command[0], "-c", bootstrap, str(release_read), *command[2:]], **kwargs)
+            children.append(child)
+            return child
+
+        try:
+            with patch("spendguard.store.configuration.home_dir", return_value=home), \
+                    patch.object(subprocess, "Popen", side_effect=capture_child):
+                scheduled = budget.retain_verified_full_snapshots(directory)
+                assert scheduled["status"] == "deferred"
+                assert scheduled["reason"] == "verification scheduled"
+                assert len(children) == 1 and children[0].poll() is None
+                competing = budget.retain_verified_full_snapshots(directory)
+                assert competing["status"] == "deferred"
+                assert competing["reason"] == "verification running"
+                assert older.exists() and len(children) == 1
+        finally:
+            os.close(release_write)
+            os.close(release_read)
+            for child in children:
+                try:
+                    child.wait(timeout=MAXIMUM_ATTEMPTS)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+        assert all(child.returncode == 0 for child in children)
         with patch("spendguard.store.configuration.home_dir", return_value=home):
-            assert budget.retain_verified_full_snapshots(directory, _start_verifier=start_with_competing_tick)["status"] == "deferred"
-            assert older.exists() and len(starts) == 1
             assert budget.retain_verified_full_snapshots(directory, _start_verifier=_run_immediate_snapshot_attempt)["removed"] == 1
 
 
