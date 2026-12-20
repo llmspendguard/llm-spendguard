@@ -5,7 +5,6 @@ align_test_startup_home(prefix=__name__)
 
 import tempfile
 import sqlite3
-import time
 import contextlib
 import io
 from pathlib import Path
@@ -117,36 +116,22 @@ def test_interrupted_snapshot_is_recorded_as_deferral_and_cli_succeeds():
         for snapshot in snapshots:
             with sqlite3.connect(snapshot) as connection:
                 connection.execute("CREATE TABLE spend_events (id INTEGER)")
-        original_connect = sqlite3.connect
-        clock = [0.0]
+        from spendguard.platform import full_snapshot_retention as retention
 
-        class InterruptedSnapshotConnection:
-            def __init__(self, *args, **kwargs):
-                self.connection = original_connect(*args, **kwargs)
+        def interrupt_check(_path, _deadline):
+            error = sqlite3.OperationalError("interrupted")
+            error.sqlite_errorcode = sqlite3.SQLITE_INTERRUPT
+            raise error
 
-            def __enter__(self):
-                def expire_snapshot_budget():
-                    clock[0] = SHARED_TICK_SECONDS * 2
-                    return 1
-                self.connection.set_progress_handler(expire_snapshot_budget, 1)
-                return self
-
-            def __exit__(self, *args):
-                self.connection.close()
-
-            def set_progress_handler(self, _handler, _operations):
-                pass
-
-            def execute(self, statement):
-                return self.connection.execute(statement)
+        def run_interrupted_attempt(state_path, _lease):
+            retention._execute_full_snapshot_attempt(state_path, checker=interrupt_check)
 
         def fixture_queue_config(name, default):
             return {"full_snapshot_verification_budget_seconds": SHARED_TICK_SECONDS,
                     "maintenance_tick_budget_seconds": 0.0}.get(name, default)
 
         with patch.object(lane_queue, "time", SimpleNamespace(monotonic=lambda: SHARED_TICK_SECONDS)), \
-                patch.object(time, "monotonic", side_effect=lambda: clock[0]), \
-                patch.object(sqlite3, "connect", side_effect=InterruptedSnapshotConnection), \
+                patch.object(retention, "_start_full_snapshot_verifier", side_effect=run_interrupted_attempt), \
                 patch("spendguard.store.configuration.home_dir", return_value=home), \
                 patch.object(lane_queue, "_qcfg", side_effect=fixture_queue_config), \
                 patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
@@ -160,7 +145,8 @@ def test_interrupted_snapshot_is_recorded_as_deferral_and_cli_succeeds():
             result = manage_lane_queue_cli(["--execute", "--no-process", "--json"])
             latest = lane_queue.read_background_maintenance_status()["latest"]
         assert result == 0
-        assert clock[0] == SHARED_TICK_SECONDS * 2, "SQLite verification did not run and hit its budget"
+        state = retention._read_full_snapshot_verification(home / retention.FULL_SNAPSHOT_VERIFICATION_STATE)
+        assert state["attempts"][-1]["outcome"] == "interrupted"
         assert latest["full_snapshot_retention"]["result"]["status"] == "deferred"
         assert all(snapshot.exists() for snapshot in snapshots)
 

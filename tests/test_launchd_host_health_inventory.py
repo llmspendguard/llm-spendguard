@@ -246,6 +246,34 @@ def test_launchd_zero_exit_without_independent_marker_is_unknown():
         assert result["status"] == "UNKNOWN" and "last exit 0" in result["detail"], result
 
 
+def test_launchd_unavailable_inventory_preserves_retention_health():
+    from spendguard.platform import full_snapshot_retention
+
+    warning = {"label": "fixture-retention", "status": "RED", "detail": "deferred"}
+    with tempfile.TemporaryDirectory() as temporary:
+        root = pathlib.Path(temporary)
+        with mock.patch.object(full_snapshot_retention, "snapshot_retention_deferral_health", return_value=warning):
+            missing = launchd_host_health(agents_dir=root / "missing", uid=FIXTURE_UID)
+            with mock.patch.object(pathlib.Path, "glob", side_effect=OSError("fixture unavailable")):
+                inaccessible = launchd_host_health(agents_dir=root, uid=FIXTURE_UID)
+    for report in (missing, inaccessible):
+        assert warning in report["jobs"] and report["status"] == "RED", report
+
+
+def test_launchd_periodic_run_becomes_observed():
+    with tempfile.TemporaryDirectory() as temporary:
+        now = time.time()
+        plist = {"ProgramArguments": [sys.executable], "StartInterval": FIXTURE_INTERVAL_SECONDS}
+        with mock.patch.object(fleet.config, "HOME", pathlib.Path(temporary)):
+            for runs in (1, 2):
+                output = f"runs = {runs}\nlast exit code = 0\n"
+                completed = subprocess.CompletedProcess([], 0, output, "")
+                with mock.patch.object(host_scheduler_boundary, "read_launchd_job_print", return_value=completed):
+                    result = fleet.launchd_health_inspect_job("periodic-observed", plist, FIXTURE_UID,
+                                                              now + runs, FIXTURE_SPAWN_TIMEOUT_SECONDS)
+        assert result["status"] == "OBSERVED", result
+
+
 def test_launchd_observed_restarts_and_overdue_runs():
     with tempfile.TemporaryDirectory() as temporary:
         root = pathlib.Path(temporary)
@@ -343,6 +371,8 @@ if __name__ == "__main__":
     test_launchd_receipt_separates_statuses_and_reasons()
     test_launchd_live_keepalive_and_prior_failure()
     test_launchd_zero_exit_without_independent_marker_is_unknown()
+    test_launchd_unavailable_inventory_preserves_retention_health()
+    test_launchd_periodic_run_becomes_observed()
     test_launchd_observed_restarts_and_overdue_runs()
     test_launchd_sparse_restart_churn_is_red()
     test_launchd_calendar_zero_exit_becomes_overdue()

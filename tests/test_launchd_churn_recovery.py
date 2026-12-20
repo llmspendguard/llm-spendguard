@@ -1,0 +1,52 @@
+"""Launchd churn remains visible until sustained stability, with configured limits."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-launchd-churn-recovery-")
+import pathlib
+import tempfile
+from unittest import mock
+
+from spendguard.platform import fleet
+
+CHURN_WINDOW = 100
+RESTART_THRESHOLD = 2
+STABILITY_PERIOD = 200
+RECOVERY_WINDOW = 300
+RECOVERY_STABILITY = 600
+FIXTURE_UID = 42
+FIXTURE_START = 1000
+
+
+def test_launchd_churn_requires_sustained_stability():
+    settings = {"churn_window_seconds": RECOVERY_WINDOW, "churn_restart_threshold": 3,
+                "churn_stability_seconds": RECOVERY_STABILITY}
+    with tempfile.TemporaryDirectory() as state, mock.patch.object(fleet.config, "HOME", pathlib.Path(state)), \
+            mock.patch.object(fleet.config, "_cfg_get", side_effect=lambda section, key, default: settings[key]):
+        def observe(when, runs):
+            return fleet.launchd_health_record_run_observation("fixture", FIXTURE_UID, when, runs, runs, None)
+        observe(FIXTURE_START, 1)
+        assert observe(FIXTURE_START + 10, 4)["churn_detected"]
+        assert observe(FIXTURE_START + RECOVERY_WINDOW, 4)["churn_detected"]
+        assert observe(FIXTURE_START + RECOVERY_WINDOW + 1, 4)["churn_detected"]
+        assert observe(FIXTURE_START + RECOVERY_WINDOW + 2, 5)["churn_detected"]
+        assert observe(FIXTURE_START + RECOVERY_WINDOW + 2 + RECOVERY_STABILITY - 1, 5)["churn_detected"]
+        assert not observe(FIXTURE_START + RECOVERY_WINDOW + 2 + RECOVERY_STABILITY, 5)["churn_detected"]
+
+
+def test_launchd_churn_uses_configured_window_and_threshold():
+    settings = {"churn_window_seconds": CHURN_WINDOW, "churn_restart_threshold": RESTART_THRESHOLD,
+                "churn_stability_seconds": STABILITY_PERIOD}
+    with tempfile.TemporaryDirectory() as state, mock.patch.object(fleet.config, "HOME", pathlib.Path(state)), \
+            mock.patch.object(fleet.config, "_cfg_get", side_effect=lambda section, key, default: settings[key]):
+        fleet.launchd_health_record_run_observation("fixture", FIXTURE_UID, FIXTURE_START, 1, 1, None)
+        result = fleet.launchd_health_record_run_observation("fixture", FIXTURE_UID, FIXTURE_START + 10, 3, 3, None)
+        assert result["churn_detected"], result
+        fleet.launchd_health_record_run_observation("sparse", FIXTURE_UID, FIXTURE_START, 1, 1, None)
+        result = fleet.launchd_health_record_run_observation("sparse", FIXTURE_UID, FIXTURE_START + 200, 4, 4, None)
+        assert not result["churn_detected"], result
+
+
+if __name__ == "__main__":
+    test_launchd_churn_requires_sustained_stability()
+    test_launchd_churn_uses_configured_window_and_threshold()
+    print("launchd churn recovery: PASS")

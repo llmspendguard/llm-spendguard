@@ -207,6 +207,8 @@ system threat model: [THREAT-MODEL.md](https://github.com/llmspendguard/llm-spen
   Windows schtasks) to run `saas sync --if-due` — snapshot GPU every run, push the roll-up when due. Idempotent +
   removable, zero deps; credentials resolve from home-based config so it works in a minimal cron environment.
 - **Launchd health:** report failed, unknown, and observed-but-unverified jobs separately with their reasons.
+- **Launchd evidence continuity:** report snapshot retention deferral even when the LaunchAgents directory or inventory is unavailable, retaining the failure severity; a periodic job with recent observed launchd activity and no independent success marker is OBSERVED. This supports the owner direction of 2026-12-15 13:02 (ship working behaviour, simplify iteratively) and 15:06 (bounded time and space efficiency).
+- **Launchd restart churn:** configure the observation window, restart threshold, and sustained restart-free recovery period; retain a churn warning until stability has been demonstrated for that period, including after the observation window resets.
   A loaded KeepAlive job with a live PID is running unless its last exit reports failure. A zero exit without an
   independent success marker is observed, not a verified fresh run; a shared marker is not independent evidence.
   A launch count alone does not prove repeated failures. This follows the owner's 2026-12-15 13:02 direction to ship

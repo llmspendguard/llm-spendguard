@@ -273,10 +273,7 @@ def install_periodic_launchd_fleet_jobs(*, authority=None, installed=None):
     for document in periodic_launchd_job_registry():
         path = host_scheduler.host_scheduler_path(document["Label"] + FLEET_LAUNCHD_PLIST_SUFFIX)
         encoded = plistlib.dumps({key: value for key, value in document.items() if key not in FLEET_DECLARATION_ONLY_KEYS})
-        try:
-            current = path.read_bytes()
-        except FileNotFoundError:
-            current = None
+        current = host_scheduler.read_host_scheduler_bytes_if_present(path)
         if current != encoded:
             host_scheduler.write_host_scheduler_bytes(path, encoded, authority, interpreter=sys.executable)
             if host_scheduler.host_scheduler_redirect() is not None:
@@ -1525,6 +1522,7 @@ LAUNCHD_HEALTH_RUNS_FIELD = "runs"
 LAUNCHD_HEALTH_OBSERVATIONS_FILENAME = "launchd-health-observations.json"
 LAUNCHD_HEALTH_CHURN_WINDOW_SECONDS = 5 * 60
 LAUNCHD_HEALTH_CHURN_RESTARTS = 3
+LAUNCHD_HEALTH_CHURN_STABILITY_SECONDS = 5 * 60
 LAUNCHD_HEALTH_OBSERVATION_LIMIT = 1024
 LAUNCHD_HEALTH_EX_CONFIG = 78
 LAUNCHD_HEALTH_SECONDS_PER_HOUR = 60 * 60
@@ -1592,6 +1590,11 @@ def launchd_health_record_run_observation(label, uid, now, runs, pid, interval):
     """Persist bounded counter observations; resets and clock changes restart the evidence window."""
     if runs is None or fcntl is None:
         return None
+    churn_window = float(config._cfg_get("launchd_health", "churn_window_seconds", LAUNCHD_HEALTH_CHURN_WINDOW_SECONDS))
+    churn_threshold = int(config._cfg_get("launchd_health", "churn_restart_threshold", LAUNCHD_HEALTH_CHURN_RESTARTS))
+    churn_stability = float(config._cfg_get("launchd_health", "churn_stability_seconds", LAUNCHD_HEALTH_CHURN_STABILITY_SECONDS))
+    if churn_window <= 0 or churn_threshold <= 0 or churn_stability <= 0:
+        raise ValueError("launchd health churn settings must be positive")
     path = pathlib.Path(config.HOME) / LAUNCHD_HEALTH_OBSERVATIONS_FILENAME
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(path.suffix + ".lock").open("a") as lock:
@@ -1602,25 +1605,34 @@ def launchd_health_record_run_observation(label, uid, now, runs, pid, interval):
             observations = {}
         key = f"{uid}:{label}"
         previous = observations.get(key)
-        if (not isinstance(previous, dict) or now < previous["observed_at"]
-                or runs < previous["runs"]):
+        if not isinstance(previous, dict):
             previous = None
+        elif now < previous["observed_at"] or runs < previous["runs"]:
+            # A reset cannot prove recovery: retain the warning and restart its stability clock.
+            previous = {**previous, "runs": runs, "observed_at": now, "window_at": now,
+                        "window_runs": runs, "last_restart_at": now, "pid": pid, "pid_at": now}
         if previous is None:
             current = {"runs": runs, "observed_at": now, "activity_at": now,
                        "window_at": now, "window_runs": runs, "pid": pid, "pid_at": now,
-                       "churn_detected": False, "activity_uncertain": True}
+                       "churn_detected": False, "activity_uncertain": True, "last_restart_at": now}
         else:
             current = dict(previous)
             elapsed = now - previous["window_at"]
-            current["churn_detected"] = runs - previous["window_runs"] >= (
-                LAUNCHD_HEALTH_CHURN_RESTARTS * max(1, elapsed / LAUNCHD_HEALTH_CHURN_WINDOW_SECONDS))
+            restarted = runs != previous["runs"] or pid != previous["pid"]
+            if restarted:
+                current["last_restart_at"] = now
+            last_restart = current.get("last_restart_at", previous["observed_at"])
+            newly_churning = runs - previous["window_runs"] >= churn_threshold * max(1, elapsed / churn_window)
+            current["churn_detected"] = (newly_churning or
+                (previous.get("churn_detected", False) and
+                 (pid is None or now - last_restart < churn_stability)))
             if runs != previous["runs"]:
                 current["activity_at"] = now
                 current["activity_uncertain"] = (interval is not None and
                     now - previous["observed_at"] > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval)
             if pid != previous["pid"]:
                 current["pid_at"] = now
-            if now - previous["window_at"] > LAUNCHD_HEALTH_CHURN_WINDOW_SECONDS:
+            if now - previous["window_at"] > churn_window:
                 current["window_at"], current["window_runs"] = now, runs
             current.update(runs=runs, observed_at=now, pid=pid)
         observations[key] = current
@@ -1780,9 +1792,14 @@ def launchd_host_health(agents_dir=None, uid=None, now=None, timeout=LAUNCHD_HEA
     labels = launchd_health_owned_labels(registry)
     prefixes = {label.rpartition(".")[0] + "." for label in labels}
     jobs = []
+    from .full_snapshot_retention import snapshot_retention_deferral_health
+    retention_health = snapshot_retention_deferral_health(now)
+    if retention_health:
+        jobs.append(retention_health)
     try:
         if not directory.is_dir():
-            return {"status": "UNKNOWN", "jobs": [], "detail": f"LaunchAgents directory unavailable: {directory}"}
+            status = "RED" if any(job["status"] == "RED" for job in jobs) else "UNKNOWN"
+            return {"status": status, "jobs": jobs, "detail": f"LaunchAgents directory unavailable: {directory}"}
         paths = sorted(directory.glob(f"*{LAUNCHD_HEALTH_PLIST_SUFFIX}"))
         for path in paths:
             filename_owned = path.stem in labels or any(path.stem.startswith(prefix) for prefix in prefixes)
@@ -1797,16 +1814,13 @@ def launchd_host_health(agents_dir=None, uid=None, now=None, timeout=LAUNCHD_HEA
                 if filename_owned:
                     jobs.append({"label": path.stem, "status": "UNKNOWN", "detail": f"plist unavailable: {error}"})
     except OSError as error:
-        return {"status": "UNKNOWN", "jobs": jobs, "detail": f"inventory unavailable: {error}"}
+        status = "RED" if any(job["status"] == "RED" for job in jobs) else "UNKNOWN"
+        return {"status": status, "jobs": jobs, "detail": f"inventory unavailable: {error}"}
     present = {path.stem for path in paths}
     for label, declaration in declarations.items():
         if label not in present:
             jobs.append({"label": label, "status": "RED", "installed": False,
                          "detail": f"not installed — run `{declaration['InstallCommand']}`"})
-    from .full_snapshot_retention import snapshot_retention_deferral_health
-    retention_health = snapshot_retention_deferral_health(now)
-    if retention_health:
-        jobs.append(retention_health)
     status = next((state for state in ("RED", "UNKNOWN", "OBSERVED")
                    if any(job["status"] == state for job in jobs)), "OK")
     return {"status": status, "jobs": jobs}

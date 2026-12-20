@@ -107,6 +107,14 @@ def _validated_host_scheduler_path(path):
     return target
 
 
+def read_host_scheduler_bytes_if_present(path):
+    """Read an existing scheduler declaration, or return None if absent."""
+    try:
+        return _validated_host_scheduler_path(path).read_bytes()
+    except FileNotFoundError:
+        return None
+
+
 def write_host_scheduler_bytes(path, data, authority, interpreter=None):
     """Write declaration bytes after validating authority, destination and interpreter."""
     require_host_scheduler_authority(authority, interpreter)

@@ -1,32 +1,165 @@
 """Verify and retain full database recovery snapshots."""
 
+from contextlib import closing
 from pathlib import Path
+from sqlite3 import connect as _connect_snapshot_state
 
 FULL_SNAPSHOT_VERIFY_SECONDS = 300.0
+FULL_SNAPSHOT_VERIFY_MAX_SECONDS = 24 * 60 * 60.0
+FULL_SNAPSHOT_VERIFY_GROWTH = 2.0
+FULL_SNAPSHOT_MINIMUM_SECONDS = 0.001
+FULL_SNAPSHOT_MINIMUM_GROWTH = 1.001
 FULL_SNAPSHOT_PROGRESS_OPERATIONS = 1000
 FULL_SNAPSHOT_REMOVALS_PER_TICK = 1
+FULL_SNAPSHOT_VERIFICATION_STATE = "full_snapshot_verification.sqlite3"
+FULL_SNAPSHOT_VERIFICATION_LEASE = "full_snapshot_verification.lock"
 
 
 def _full_snapshot_identity(path):
     """Track replacement and writes without treating a read's atime as a change."""
     status = path.stat()
-    return (status.st_dev, status.st_ino, status.st_mode, status.st_nlink,
+    return [str(path.resolve()), status.st_dev, status.st_ino, status.st_mode, status.st_nlink,
             status.st_uid, status.st_gid, status.st_size, status.st_mtime_ns,
-            status.st_ctime_ns)
+            status.st_ctime_ns]
 
 
-def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_seconds=FULL_SNAPSHOT_VERIFY_SECONDS):
-    """Prune one older copy only after a newer SQLite backup passes quick_check.
+def _open_full_snapshot_state_connection(path):
+    """Open the compact state and append-only history under the verification lease."""
+    connection = _connect_snapshot_state(path)
+    connection.execute("CREATE TABLE IF NOT EXISTS snapshot_current (id INTEGER PRIMARY KEY, state TEXT NOT NULL)")
+    connection.execute("CREATE TABLE IF NOT EXISTS snapshot_attempt_history "
+                       "(sequence INTEGER PRIMARY KEY, identity TEXT NOT NULL, attempt TEXT NOT NULL)")
+    connection.execute("CREATE INDEX IF NOT EXISTS snapshot_attempt_identity "
+                       "ON snapshot_attempt_history(identity, sequence DESC)")
+    return connection
 
-    ``directory`` defaults to the configured home's snapshot directory.
-    ``budget_seconds`` bounds the scan and SQLite check; ``deadline_at`` optionally
-    imposes an earlier monotonic deadline. A completed pass returns ``removed``
-    and, when candidates were checked, ``remaining``. Budget exhaustion returns
-    ``status: deferred``, a reason and the number removed; callers should retry.
-    No older copy is removed until a newer copy passes verification and its file
-    identity remains unchanged. Corruption and unrelated SQLite errors raise.
-    """
+
+def _read_full_snapshot_verification(path):
+    import json
+
+    with closing(_open_full_snapshot_state_connection(path)) as connection, connection:
+        row = connection.execute("SELECT state FROM snapshot_current WHERE id = ?", (1,)).fetchone()
+    return json.loads(row[0]) if row else {"attempts": [], "completed_bytes": 0, "completed_seconds": 0.0}
+
+
+def _write_full_snapshot_verification(path, state):
+    """Atomically publish current state, append each finished attempt and update totals."""
+    import json
+
+    with closing(_open_full_snapshot_state_connection(path)) as connection, connection:
+        row = connection.execute("SELECT state FROM snapshot_current WHERE id = ?", (1,)).fetchone()
+        previous = json.loads(row[0]) if row else {"attempts": []}
+        old_attempts = previous.get("attempts", [])
+        attempts = state.get("attempts", [])
+        if old_attempts and attempts and old_attempts[-1]["outcome"] == "running" \
+                and attempts[-1]["outcome"] != "running":
+            attempt = attempts[-1]
+            connection.execute("INSERT INTO snapshot_attempt_history (identity, attempt) VALUES (?, ?)",
+                               (json.dumps(attempt["identity"]), json.dumps(attempt)))
+            if attempt["outcome"] == "ok" and attempt["elapsed_seconds"] > 0:
+                state["completed_bytes"] += attempt["identity"][7]
+                state["completed_seconds"] += attempt["elapsed_seconds"]
+        state["attempts"] = attempts[-1:]
+        connection.execute("INSERT OR REPLACE INTO snapshot_current (id, state) VALUES (?, ?)",
+                           (1, json.dumps(state)))
+
+
+def _last_full_snapshot_attempt(path, identity):
+    """Look up one identity without reading the historical attempt log."""
+    import json
+
+    with closing(_open_full_snapshot_state_connection(path)) as connection, connection:
+        row = connection.execute(
+            "SELECT attempt FROM snapshot_attempt_history WHERE identity = ? ORDER BY sequence DESC LIMIT 1",
+            (json.dumps(identity),),
+        ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def _full_snapshot_attempt_budget(attempts, identity, initial_budget, *, completed_bytes=None, completed_seconds=None):
+    """Use observed throughput for new identities and grow interrupted budgets."""
+    from spendguard.store.configuration import advisor_num
+
+    maximum = max(FULL_SNAPSHOT_MINIMUM_SECONDS,
+                  advisor_num("full_snapshot_verify_max_seconds", FULL_SNAPSHOT_VERIFY_MAX_SECONDS))
+    initial = max(FULL_SNAPSHOT_MINIMUM_SECONDS,
+                  advisor_num("full_snapshot_verify_initial_seconds", initial_budget))
+    growth = max(FULL_SNAPSHOT_MINIMUM_GROWTH,
+                 advisor_num("full_snapshot_verify_growth", FULL_SNAPSHOT_VERIFY_GROWTH))
+    previous = next((attempt for attempt in reversed(attempts) if attempt["identity"] == identity), None)
+    if previous and previous["outcome"] == "interrupted":
+        return min(maximum, previous["budget_seconds"] * growth)
+    if completed_bytes is None:
+        completed = [a for a in attempts if a["outcome"] == "ok" and a["elapsed_seconds"] > 0]
+        completed_bytes = sum(a["identity"][7] for a in completed)
+        completed_seconds = sum(a["elapsed_seconds"] for a in completed)
+    if completed_bytes > 0:
+        return min(maximum, max(FULL_SNAPSHOT_MINIMUM_SECONDS,
+                                identity[7] * completed_seconds / completed_bytes * growth))
+    return min(maximum, initial)
+
+
+def _check_full_snapshot(path, deadline):
+    """Run the entire SQLite check, interrupted only at its own deadline."""
     import sqlite3
+    import time
+
+    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True,
+                         timeout=max(0.0, deadline - time.monotonic())) as connection:
+        connection.set_progress_handler(lambda: int(time.monotonic() >= deadline),
+                                        FULL_SNAPSHOT_PROGRESS_OPERATIONS)
+        schema = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='spend_events'"
+        ).fetchone()
+        if not schema or connection.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise sqlite3.DatabaseError("newest full snapshot failed verification")
+
+
+def _execute_full_snapshot_attempt(state_path, *, checker=None, monotonic=None):
+    """Complete the already-recorded attempt while its caller holds the lease."""
+    import sqlite3
+    import time
+
+    checker = checker or _check_full_snapshot
+    monotonic = monotonic or time.monotonic
+    state = _read_full_snapshot_verification(state_path)
+    attempt = state["attempts"][-1]
+    started = monotonic()
+    try:
+        checker(Path(attempt["identity"][0]), started + attempt["budget_seconds"])
+        attempt["outcome"] = ("ok" if _full_snapshot_identity(Path(attempt["identity"][0]))
+                              == attempt["identity"] else "changed")
+    except sqlite3.OperationalError as error:
+        if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+            attempt["outcome"] = "interrupted"
+        else:
+            attempt["outcome"] = "error"
+            attempt["error"] = str(error)
+    except Exception as error:
+        attempt["outcome"] = "error"
+        attempt["error"] = str(error)
+    finally:
+        attempt["elapsed_seconds"] = max(0.0, monotonic() - started)
+        _write_full_snapshot_verification(state_path, state)
+
+
+def _start_full_snapshot_verifier(state_path, lease_fd):
+    import subprocess
+    import sys
+    import threading
+
+    process = subprocess.Popen([sys.executable, "-m", "spendguard.platform.full_snapshot_retention",
+                                str(state_path), str(lease_fd)], pass_fds=(lease_fd,),
+                               start_new_session=True, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    threading.Thread(target=process.wait, daemon=True).start()
+
+
+def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_seconds=FULL_SNAPSHOT_VERIFY_SECONDS,
+                                   _start_verifier=None):
+    """Schedule a full check outside the queue tick; prune only a verified identity."""
+    import fcntl
+    import os
     import time
 
     from spendguard.store.configuration import home_dir
@@ -40,38 +173,58 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
     try:
         candidates = collect_full_snapshot_candidates(directory, deadline)
     except TimeoutError:
-        return {"status": "deferred", "reason": "verification budget exhausted", "removed": 0}
+        return {"status": "deferred", "reason": "snapshot scan budget exhausted", "removed": 0}
     if len(candidates) < 2:
         return {"removed": 0}
     newest = candidates[0]
-    before = _full_snapshot_identity(newest)
+    identity = _full_snapshot_identity(newest)
+    state_dir = Path(home_dir())
+    state_dir.mkdir(parents=True, exist_ok=True)
+    state_path = state_dir / FULL_SNAPSHOT_VERIFICATION_STATE
+    lease = os.open(state_dir / FULL_SNAPSHOT_VERIFICATION_LEASE, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        with sqlite3.connect(newest.resolve().as_uri() + "?mode=ro", uri=True,
-                             timeout=max(0.0, deadline - time.monotonic())) as connection:
-            connection.set_progress_handler(lambda: int(time.monotonic() >= deadline),
-                                            FULL_SNAPSHOT_PROGRESS_OPERATIONS)
-            schema = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='spend_events'"
-            ).fetchone()
-            if not schema or connection.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
-                raise sqlite3.DatabaseError("newest full snapshot failed verification")
-    except sqlite3.OperationalError as error:
-        if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT and time.monotonic() >= deadline:
-            return {"status": "deferred", "reason": "verification budget exhausted", "removed": 0}
-        raise
-    if _full_snapshot_identity(newest) != before:
-        raise RuntimeError("newest full snapshot changed during verification")
-    removed = 0
-    for old in candidates[1:FULL_SNAPSHOT_REMOVALS_PER_TICK + 1]:
-        if time.monotonic() >= deadline:
-            return {"status": "deferred", "reason": "verification budget exhausted", "removed": removed}
-        if _full_snapshot_identity(newest) != before:
-            raise RuntimeError("snapshot changed after verification")
-        old.unlink()
-        for suffix in ("-wal", "-shm"):
-            old.with_name(old.name + suffix).unlink(missing_ok=True)
-        removed += 1
-    return {"removed": removed, "remaining": len(candidates) - removed}
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"status": "deferred", "reason": "verification running", "removed": 0}
+        state = _read_full_snapshot_verification(state_path)
+        attempts = state.setdefault("attempts", [])
+        if attempts and attempts[-1]["outcome"] == "running":
+            attempts[-1]["outcome"] = "interrupted"
+            attempts[-1]["elapsed_seconds"] = max(0.0, time.time() - attempts[-1]["started_at"])
+            _write_full_snapshot_verification(state_path, state)
+        verified = _last_full_snapshot_attempt(state_path, identity)
+        if verified and verified["outcome"] == "error":
+            raise RuntimeError("full snapshot verification failed: " + verified.get("error", "unknown error"))
+        if not verified or verified["outcome"] != "ok":
+            previous = [verified] if verified else []
+            attempt_budget = _full_snapshot_attempt_budget(
+                previous, identity, budget_seconds, completed_bytes=state["completed_bytes"],
+                completed_seconds=state["completed_seconds"])
+            state["attempts"] = [{"identity": identity, "outcome": "running", "started_at": time.time(),
+                                  "budget_seconds": attempt_budget}]
+            _write_full_snapshot_verification(state_path, state)
+            try:
+                (_start_verifier or _start_full_snapshot_verifier)(state_path, lease)
+            except Exception:
+                state["attempts"][-1]["outcome"] = "interrupted"
+                state["attempts"][-1]["elapsed_seconds"] = 0.0
+                _write_full_snapshot_verification(state_path, state)
+                raise
+            return {"status": "deferred", "reason": "verification scheduled", "removed": 0}
+        removed = 0
+        for old in candidates[1:FULL_SNAPSHOT_REMOVALS_PER_TICK + 1]:
+            if time.monotonic() >= deadline:
+                return {"status": "deferred", "reason": "snapshot prune budget exhausted", "removed": removed}
+            if _full_snapshot_identity(newest) != identity:
+                return {"status": "deferred", "reason": "snapshot identity changed", "removed": removed}
+            old.unlink()
+            for suffix in ("-wal", "-shm"):
+                old.with_name(old.name + suffix).unlink(missing_ok=True)
+            removed += 1
+        return {"removed": removed, "remaining": len(candidates) - removed}
+    finally:
+        os.close(lease)
 
 
 def collect_full_snapshot_candidates(directory, deadline):
@@ -120,3 +273,9 @@ def snapshot_retention_deferral_health(now):
     status = "RED" if count >= count_limit or age >= age_limit else "OBSERVED"
     return {"label": "full_snapshot_retention", "status": status,
             "detail": f"verification deferred {count} times over {age:.0f} seconds"}
+
+
+if __name__ == "__main__":
+    import sys
+
+    _execute_full_snapshot_attempt(Path(sys.argv[1]))
