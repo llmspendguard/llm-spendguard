@@ -3,6 +3,7 @@ from spendguard.domain_context_surface import install_domain_context_surface
 LANE_REPROBE_COMMAND = "spendguard lanes --reprobe"
 
 install_domain_context_surface(globals(), {
+    "image_token_rule_for_identity": "spendguard.store.reference_data.image_token_catalog:image_token_rule_for_identity",
     "NANO_USD_PER_USD": "spendguard.store.reference_data.money_scale:NANO_USD_PER_USD",
     "route_price_unknown_error": "spendguard.store.reference_data.pricing:PriceUnknownError",
     "route_catalog_cache": "spendguard.store.reference_data.catalog:CATALOG_CACHE",
@@ -14,6 +15,9 @@ install_domain_context_surface(globals(), {
     "route_lane_provider": "spendguard.store.reference_data.lane_catalog:lane_provider",
     "apply_model_call_params": "spendguard.store.reference_data.models:apply_call_params",
     "canonical_model_id": "spendguard.store.reference_data.models:canonical_model_id",
+    "evaluate_image_patch_rule": "spendguard.store.reference_data.image_token_rule_math:evaluate_image_patch_rule",
+    "evaluate_image_tile_rule": "spendguard.store.reference_data.image_token_rule_math:evaluate_image_tile_rule",
+    "image_rule_model_facts": "spendguard.store.reference_data.models:facts",
     "model_record": "spendguard.store.reference_data.model_catalog:model_record",
     "price_for_date_from_record": "spendguard.store.reference_data.model_catalog:price_for_date_from_record",
     "UnboundedRequestCost": "spendguard.store.reference_data.request_billed_bound:UnboundedRequestCost",

@@ -14,6 +14,10 @@
         "apply_model_call_params",
         "batch_cost",
         "canonical_model_id",
+        "evaluate_image_patch_rule",
+        "evaluate_image_tile_rule",
+        "image_rule_model_facts",
+        "image_token_rule_for_identity",
         "lane_spec",
         "model_record",
         "price_for_date_from_record",
@@ -552,6 +556,7 @@
       "surface_module": "spendguard.analyze.cost_estimation",
       "layer": "L1",
       "published_names": [
+        "ImageTokenRuleMissing",
         "expected_output_tokens",
         "provider_char_ratio",
         "stop_or_locked"

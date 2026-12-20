@@ -21,6 +21,7 @@ Audit trail: data/spend_audit/gate_log.jsonl (one line per submission, with deci
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from . import admission_accessors as _admission_accessors
 import io
+import math
 import os, sys, json, functools, datetime, time, threading
 
 from ... import pricing
@@ -216,9 +217,11 @@ def _content_tokens(content, provider=None, model=None):
     content_tokens.py for the provider formulas and tests/test_content_tokens.py for the ground truth."""
     if isinstance(content, str):
         return _ct(content)
+    from ... import content_tokens
     try:
-        from ... import content_tokens
         return content_tokens.count_tokens(content, provider=provider, model=model, text_tokens=_ct)
+    except content_tokens.ImageTokenRuleMissing:
+        raise
     except Exception as e:
         # THE FALLBACK IS THE BUG THIS FUNCTION EXISTS TO PREVENT. `_ct(str(content))` json-ifies the blocks
         # and counts the base64 payload as text — measured against billing, that over-states a real vision
@@ -840,6 +843,7 @@ def record_accepted_batch_estimate(est, *, on_calls_failure=None):
 
 
 def _gate_openai_files(kw, args=()):
+    from ... import content_tokens
     if kw.get("purpose") != "batch":
         return
     # intent + a caller's declared output ride the recording CONTEXT (the submitter stamps them) → the at-create estimate
@@ -853,6 +857,9 @@ def _gate_openai_files(kw, args=()):
     try:
         data = _read_filelike(kw.get("file"))
         est = _estimate_openai_jsonl(data, intent=_intent, declared_out=_declared)
+    except content_tokens.ImageTokenRuleMissing as error:
+        _handle_unruled_image(error, batch=True)
+        return
     except deliberate_stop_types():        # a spend refusal / deadline / refusal-to-ground must HALT, never fail-open
         raise
     except Exception as e:
@@ -864,6 +871,7 @@ def _gate_openai_files(kw, args=()):
 
 
 def _gate_anthropic(kw, args=()):
+    from ... import content_tokens
     reqs = kw.get("requests")
     if reqs is None and args:
         reqs = args[0]
@@ -880,6 +888,9 @@ def _gate_anthropic(kw, args=()):
         _intent, _declared = None, None
     try:
         est = _estimate_anthropic_requests(list(reqs), intent=_intent, declared_out=_declared)
+    except content_tokens.ImageTokenRuleMissing as error:
+        _handle_unruled_image(error, batch=True)
+        return
     except deliberate_stop_types():       # a spend refusal / deadline / refusal-to-ground must HALT, never be swallowed
         raise                              # into a fail-open 'allow' (DELIBERATE REFUSAL never fail-open)
     except Exception as e:
@@ -1718,10 +1729,24 @@ def _autotune(kw, model):
               file=sys.stderr)
 
 
+def _handle_unruled_image(error, *, batch=False):
+    from ... import config
+    intent = _call_corpus_accessors.resolve_calls_current().get("intent") or ""
+    limit = _cap() if batch else _rt_budget()
+    ledger_caps = (config.class_cap("llm", "daily"), config.class_cap("llm", "monthly"),
+                   config.daily_cap(), config.monthly_cap())
+    capped = (math.isfinite(limit) or any(cap is not None and math.isfinite(cap) for cap in ledger_caps)
+              or _calls_cap_applies(intent) or config.scoped_intent_authorizations(intent))
+    if not _allow() and capped:
+        raise SpendGateRefused(f"Cap cannot be enforced: image token estimate is UNRULED: {error}") from error
+    print(f"[spend_gate] WARN image token estimate is UNRULED; cost cannot be estimated: {error}", file=sys.stderr)
+
+
 def _rt_precheck_guard(est_fn, kw):
     """PRE-call: autotune + estimate + realtime precheck + usage injection, FAIL-OPEN. Only a DELIBERATE
     refusal (SpendGateRefused and its subclasses — e.g. bulkgate.GateBlocked) propagates to block the call;
     ANY other error — a bug in est_fn, a gate hiccup — is swallowed so a legitimate call is never broken."""
+    from ... import content_tokens
     try:
         try:
             _autotune(kw, (est_fn(kw) or (None,))[0])
@@ -1735,6 +1760,8 @@ def _rt_precheck_guard(est_fn, kw):
         _inject_usage(kw, est_fn)
     except SpendGateRefused:                                  # the CONCEPT (incl. GateBlocked), not an enumerated list
         raise                                                 # deliberate refusal — propagate
+    except content_tokens.ImageTokenRuleMissing as error:
+        _handle_unruled_image(error)
     except Exception as e:
         print(f"[spend_gate] WARN realtime precheck error ({e}); allowing (fail-open)", file=sys.stderr)
 

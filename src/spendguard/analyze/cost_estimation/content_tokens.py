@@ -13,7 +13,7 @@ That is not a cosmetic number. The pre-spend cap is compared against it, so **ev
 
 Providers do not charge for the bytes, they charge for the PIXELS:
 
-  • **Anthropic** — `tokens ≈ (w × h) / 750`, after downscaling so the long edge is ≤ 1568px.
+  • **Anthropic** — 28px patches, after resizing to the model tier’s edge and visual-token limits.
   • **OpenAI** — tiles: a flat base plus a per-512px-tile cost, after a fit-to-2048 then shortest-side-768
     rescale. `detail: "low"` is the base cost alone, no tiles.
 
@@ -22,12 +22,9 @@ base64-decode a small prefix no matter how large the image is. Reading a `\\x89P
 mechanical format parsing, not a judgement, so it belongs in code (see CLAUDE.md: regex/parsing is for known
 shapes; meaning goes to an LLM).
 
-WHEN DIMENSIONS CANNOT BE READ (a remote URL we will not fetch, an unrecognised format) we fall back to a
-documented flat per-image estimate and mark the basis `fallback` — we never fall back to measuring the
-encoded string, because that is the bug. A gate whose estimate is wrong by 25× is worse than no gate: it
-teaches you to override it.
+WHEN DIMENSIONS CANNOT BE READ or the model has no rule, the estimate fails explicitly. We never count the
+encoded string as text.
 """
-from spendguard.generate.execution import execution_accessors as _execution_accessors
 import base64
 import binascii
 import math
@@ -35,25 +32,6 @@ import struct
 import sys
 
 from ... import config
-
-# ── provider token geometry ───────────────────────────────────────────────────
-# Named constants, not magic numbers. These are TOKEN-COUNTING rules (how many tokens a picture is worth),
-# NOT prices — $/token stays in pricing.py and is never duplicated here.
-ANTHROPIC_PX_PER_TOKEN = 750       # tokens ≈ (w × h) / 750
-ANTHROPIC_MAX_EDGE = 1568          # images are downscaled so the LONG edge fits this before counting
-
-OPENAI_TILE_PX = 512               # the grid the tile count is computed on
-OPENAI_FIT_SQUARE = 2048           # first rescale: fit inside this square
-OPENAI_SHORT_SIDE = 768            # second rescale: shortest side down to this
-# (base, per-tile) by model family. 85/170 is the 4o/4.1/5 rule. gpt-4o-mini bills vision at a much larger
-# multiple, and letting it default to 85/170 would under-estimate ~33× — the same class of bug in the other
-# direction — so it is listed explicitly. Only families with a PUBLISHED multiplier belong here: an invented
-# number is worse than the default, because it looks authoritative. Unknown models take the default.
-OPENAI_TILE_COST_DEFAULT = (85, 170)
-OPENAI_TILE_COST_BY_FAMILY = {"gpt-4o-mini": (2833, 5667)}
-# Providers reached through an OpenAI-compatible endpoint bill vision the OpenAI way; this is the fallback for
-# a provider that isn't in the adapters registry at all.
-_DEFAULT_WIRE_KIND = "openai"
 
 # Anthropic bills a PDF page as its rendered image + its extracted text; the published range is roughly
 # 1,500–3,000 tokens per page. A gate must not under-estimate, so we take the TOP of that range.
@@ -183,65 +161,61 @@ def _split_data_url(url):
 
 
 # ── the provider formulas ─────────────────────────────────────────────────────
-def anthropic_image_tokens(w, h):
-    if max(w, h) > ANTHROPIC_MAX_EDGE:             # the API downscales before charging; so must we
-        scale = ANTHROPIC_MAX_EDGE / float(max(w, h))
-        w, h = w * scale, h * scale
-    return max(1, int(math.ceil((w * h) / ANTHROPIC_PX_PER_TOKEN)))
+class ImageTokenRuleMissing(ValueError):
+    """No published or measured image token rule applies to this image."""
 
 
-def _openai_tile_cost(model):
-    """Exact lookup on the CANONICAL model id — `pricing.normalize` already owns 'which model is this really'
-    (it strips date snapshots, -latest, -codex), and that is the same identity `price()` resolves on. Matching
-    substrings here instead would invent a second, disagreeing notion of model identity."""
-    if not model:
-        return OPENAI_TILE_COST_DEFAULT
-    try:
-        from ... import pricing
-        canon = pricing.normalize(model)
-    except Exception:
-        canon = str(model).strip()
-    return OPENAI_TILE_COST_BY_FAMILY.get(canon, OPENAI_TILE_COST_DEFAULT)
+
+def _anthropic_patch_tokens(width, height, params):
+    """Apply Anthropic's aspect-preserving, patch-budgeted resize before counting patches."""
+    patch = params["patch_px"]
+    edge = params["max_edge"]
+    budget = params["max_patches"]
+
+    def patches(w, h):
+        return math.ceil(w / patch) * math.ceil(h / patch)
+
+    def fits(w, h):
+        return math.ceil(max(w, h) / patch) * patch <= edge and patches(w, h) <= budget
+
+    if fits(width, height):
+        return patches(width, height)
+    long_edge, short_edge = max(width, height), min(width, height)
+    aspect = long_edge / short_edge
+    lo, hi = 1, long_edge
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if fits(mid, max(round(mid / aspect), 1)):
+            lo = mid
+        else:
+            hi = mid
+    return patches(lo, max(round(lo / aspect), 1))
 
 
-def openai_image_tokens(w, h, detail=None, model=None):
-    base, per_tile = _openai_tile_cost(model)
-    if (detail or "").lower() == "low":
-        return base
-    if max(w, h) > OPENAI_FIT_SQUARE:
-        scale = OPENAI_FIT_SQUARE / float(max(w, h))
-        w, h = w * scale, h * scale
-    if min(w, h) > OPENAI_SHORT_SIDE:
-        scale = OPENAI_SHORT_SIDE / float(min(w, h))
-        w, h = w * scale, h * scale
-    tiles = math.ceil(w / OPENAI_TILE_PX) * math.ceil(h / OPENAI_TILE_PX)
-    return int(base + per_tile * tiles)
-
-
-def _wire_kind(provider):
-    """Which vision billing rule this provider uses, from `_execution_accessors.PROVIDERS[…]['kind']` — the registry that
-    already answers 'which wire format is this provider'. An EXACT key lookup on a registry enum, never a
-    substring guess: the caller is an interceptor installed on a specific SDK, so it knows its provider
-    exactly, and a provider absent from the registry falls back to the documented default rather than being
-    pattern-matched into a rule that may not apply."""
-    if not provider:
-        return _DEFAULT_WIRE_KIND
-    try:
-        spec = _execution_accessors.PROVIDERS.get(str(provider).strip().lower())
-    except Exception:
-        spec = None
-    if spec is None:
-        return _DEFAULT_WIRE_KIND
-    return spec.get("kind") or _DEFAULT_WIRE_KIND
+def image_input_tokens_with_basis(*, provider: str, model: str, detail: str, width: int, height: int) -> tuple[int, str, str] | None:
+    from spendguard.store import reference_data
+    if not provider or not model or width <= 0 or height <= 0:
+        return None
+    rule = reference_data.image_token_rule_for_identity(provider.strip().lower(), model, (detail or "auto").lower())
+    if rule is None:
+        return None
+    params = rule["parameters"]
+    if rule["kind"] == "anthropic_patch":
+        tokens = _anthropic_patch_tokens(width, height, params)
+    elif rule["kind"] == "patch":
+        tokens = reference_data.evaluate_image_patch_rule(rule, width, height)
+    elif rule["kind"] == "openai_tile":
+        tokens = reference_data.evaluate_image_tile_rule(rule, width, height)
+    else:
+        return None
+    return None if tokens is None else (tokens, rule["basis"], rule["source"])
 
 
 def image_tokens(w, h, provider=None, detail=None, model=None):
-    """Tokens for ONE image of known pixel size. Anthropic and OpenAI charge differently enough (267 vs 850
-    tokens for a 448×448 panel) that applying the wrong rule is itself a 3× error — callers pass the provider
-    key they were installed for."""
-    if _wire_kind(provider) == "anthropic":
-        return anthropic_image_tokens(w, h)
-    return openai_image_tokens(w, h, detail=detail, model=model)
+    result = image_input_tokens_with_basis(provider=provider, model=model, detail=detail, width=w, height=h)
+    if result is None:
+        raise ImageTokenRuleMissing(f"No image token rule for provider={provider!r}, model={model!r}, detail={detail!r}, size={w}x{h}")
+    return result[0]
 
 
 def _pdf_pages(data):
@@ -361,11 +335,7 @@ def count_detail(content, provider=None, model=None, text_tokens=None):
             d["images_measured"] += 1
             total += image_tokens(dims[0], dims[1], provider=provider, detail=detail, model=model)
         else:
-            d["images_fallback"] += 1
-            total += fallback_image_tokens()
-            _warn(f"WARN image dimensions unreadable ({media_type or 'remote url'}) — estimating "
-                  f"{fallback_image_tokens()} tokens/image (config chat.image_tokens). NOT measuring the "
-                  f"encoded bytes: that over-estimates ~25×.")
+            raise ImageTokenRuleMissing(f"Image dimensions unavailable for provider={provider!r}, model={model!r}")
     if text_buf:
         d["text_tokens"] = tt("\n".join(text_buf))
         total += d["text_tokens"]

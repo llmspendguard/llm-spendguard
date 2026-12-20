@@ -22,6 +22,10 @@ Owner 2026-12-15 12:45 and 13:02: preserve records and ship working behavior; 15
 
 - **SAFE-003-FR-03**: Project bulk lane calls using configured concurrency; unknown quota headroom alone does not refuse admission, regardless of fan size. Runtime completion and health can change the eventual allocation, so this projection is not a guarantee. Owner 2026-12-15 12:45, 13:02, and 15:06: retain records, ship working behavior, and complete efficiency work within time bounds. Regression: `tests/test_unknown_quota_fan_capacity.py`.
 
+- **SAFE-003-FR-04**: Image input estimates identify the published or measured rule and its source for the provider, canonical model, detail, and dimensions. An absent rule or dimensions beyond a measured range are unruled, never a default token count; apply the existing unpriceable-call admission policy. A measured rule can be authored only when it reproduces every supplied measurement. Owner 2026-12-15 12:45, 13:02, and 15:06: retain records, ship working behavior, and complete efficiency work within time bounds.
+
+  TypeSafe's published regional multiplier is recorded in the catalogue, but runtime pricing has no regional input. Applying it requires a region-aware price selection before cost calculation; until then regional estimates remain a known gap.
+
 ## Acceptance Scenarios
 
 All scenarios are **UNPROVEN**. Fixture rates below are injected into the authoritative pricing source, not product prices; all estimate stages perform zero provider sends.

@@ -382,7 +382,13 @@ def ask_vision(prompt, images, vendors, *, schema=None, system=None, budget_usd=
     for v in vlist:
         prov = _execution_accessors.resolve_provider_for(v)
         raw = v.split(":", 1)[1] if ":" in v else v
-        in_tok = _execution_accessors.resolve__image_input_tokens(loaded, prov, raw) + (len(prompt) + len(system or "")) // 4
+        from spendguard.analyze.cost_estimation import ImageTokenRuleMissing
+        try:
+            in_tok = _execution_accessors.resolve__image_input_tokens(loaded, prov, raw) + (len(prompt) + len(system or "")) // 4
+        except ImageTokenRuleMissing as exc:
+            unpriced.append(v)
+            per.append({"vendor": v, "estimate_usd": None, "unpriced": True, "unruled": True, "note": str(exc)})
+            continue
         # UNPRICED detection CONSISTENT with the estimate: cost_or_unpriced returns 0.0 AND records the model in
         # UNPRICED_SEEN when it has no price card. A $0 estimate for an unpriced vendor would sail past ANY budget_usd
         # and then spend unbounded (unpriced != free), so we refuse below. Reading the SAME call's side-effect (not a
@@ -394,7 +400,7 @@ def ask_vision(prompt, images, vendors, *, schema=None, system=None, budget_usd=
         per.append({"vendor": v, "estimate_usd": round(c, 6), "unpriced": v in unpriced})
         est += c
     if budget_usd is None:                       # estimate-first: no budget → never spends
-        return {"estimate_usd": round(est, 6), "per_vendor": per, "n": len(vlist),
+        return {"estimate_usd": None if unpriced else round(est, 6), "per_vendor": per, "n": len(vlist),
                 "note": "estimate only — pass budget_usd to actually RUN the panel (each vendor is a metered vision call)."}
     if est > float(budget_usd) or unpriced:
         # Refuse on EITHER over-budget OR an unpriced/ambiguous vendor: an unpriceable metered vision model estimates to
