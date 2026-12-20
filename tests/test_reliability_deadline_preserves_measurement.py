@@ -12,7 +12,7 @@ BLOCKED_SWEEP_DEADLINE_S = 1
 def test_deadline_preserves_metered_measurement_and_alert():
     provider = "deadline-fixture-provider"
     healthy = {"lanes": {}, "metered": {provider: {"reachable": True}}}
-    aborted = {"lanes": {}, "metered": {provider: {"reachable": False, "reason": "overall deadline exceeded"}}}
+    aborted = {"lanes": {}, "metered": {provider: {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}}}
     reliability._persist_health(healthy, None)
     db = reliability._health_db()
     before = db.execute("SELECT reachable, ts FROM lane_health WHERE resource=?", (provider,)).fetchone()
@@ -33,7 +33,7 @@ def test_deadline_with_failure_and_no_prior_measurement():
     reliability._persist_health({"lanes": {}, "metered": {failed: {"reachable": False, "reason": "authentication failed"}}}, None)
     db = reliability._health_db()
     before = db.execute("SELECT reachable, reason, ts FROM lane_health WHERE resource=?", (failed,)).fetchone()
-    reliability._persist_health({"lanes": {}, "metered": {name: {"reachable": False, "reason": "overall deadline exceeded"}
+    reliability._persist_health({"lanes": {}, "metered": {name: {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}
                                                         for name in (failed, unknown)}}, None)
     assert db.execute("SELECT reachable, reason, ts FROM lane_health WHERE resource=?", (failed,)).fetchone() == before
     assert reliability.metered_key_ok(failed) is False
@@ -53,7 +53,7 @@ def test_deadline_sweep_displays_and_persists_prior_evidence_in_both_modes():
     reliability._persist_health({"lanes": {lane: {"reachable": True}}, "metered": {}}, None)
     estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
     def aborted():
-        return {"lanes": {lane: {"reachable": False, "reason": "overall deadline exceeded"}}, "metered": {}, "partial": True}
+        return {"lanes": {lane: {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}}, "metered": {}, "partial": True}
     for json_mode in (False, True):
         output = io.StringIO()
         with patch.object(reliability, "sweep", return_value=aborted()), \
@@ -75,7 +75,7 @@ if __name__ == "__main__":
     test_deadline_sweep_displays_and_persists_prior_evidence_in_both_modes()
 
 
-def test_early_clipped_metered_timeout_records_failure():
+def test_early_clipped_metered_timeout_preserves_health():
     import time
     from unittest.mock import patch
     provider, lane = "clipped-provider", "clipped-lane"
@@ -89,14 +89,14 @@ def test_early_clipped_metered_timeout_records_failure():
          patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[{"lane": lane, "ok": True}]):
         result = reliability.sweep(run=True, timeout_s=CLIPPED_PROBE_TIMEOUT_S,
                                    deadline=time.monotonic() + CLIPPED_SWEEP_DEADLINE_S)
-    assert not result["partial"]
+    assert result["partial"]
     assert result["metered"][provider]["reason"] == "probe timed out"
     reliability._persist_health(result)
-    assert db.execute("SELECT reachable FROM lane_health WHERE resource=?", (provider,)).fetchone()[0] == 0
+    assert db.execute("SELECT reachable FROM lane_health WHERE resource=?", (provider,)).fetchone()[0] == 1
 
 
 if __name__ == "__main__":
-    test_early_clipped_metered_timeout_records_failure()
+    test_early_clipped_metered_timeout_preserves_health()
 
 
 def test_lane_clipped_timeout_and_full_budget_timeout_are_distinct():
@@ -107,18 +107,19 @@ def test_lane_clipped_timeout_and_full_budget_timeout_are_distinct():
     db = reliability._health_db()
     plan = {"lanes": [(lane, None)], "metered": []}
     def run_probe(clipped):
-        row = {"lane": lane, "ok": False, "error": "probe timed out", "timed_out": True, "timeout_clipped": clipped}
+        row = {"lane": lane, "ok": False, "error": "probe timed out", "timed_out": True, "timeout_clipped": clipped,
+               "causes": [{"kind": "unreviewed", "source": "lane", "reason": "probe timed out"}]}
         with patch.object(reliability, "plan", return_value=plan), \
              patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[row]):
             return reliability.sweep(run=True, deadline=time.monotonic() + CLIPPED_SWEEP_DEADLINE_S)
     clipped = run_probe(True)
-    assert not clipped["partial"] and clipped["lanes"][lane]["reason"] == "probe timed out"
+    assert clipped["partial"] and clipped["lanes"][lane]["reason"] == "probe timed out"
     reliability._persist_health(clipped)
-    assert db.execute("SELECT reachable FROM lane_health WHERE resource=?", (lane,)).fetchone()[0] == 0
+    assert db.execute("SELECT reachable FROM lane_health WHERE resource=?", (lane,)).fetchone()[0] == 1
     full = run_probe(False)
     assert full["lanes"][lane]["reason"] == "probe timed out"
     reliability._persist_health(full)
-    assert db.execute("SELECT reachable FROM lane_health WHERE resource=?", (lane,)).fetchone()[0] == 0
+    assert db.execute("SELECT reachable FROM lane_health WHERE resource=?", (lane,)).fetchone()[0] == 1
 
 
 if __name__ == "__main__":
@@ -180,7 +181,7 @@ def test_missing_target_receipt_preserves_measured_failure():
     reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": False, "reason": "measured failure"}}})
     db = reliability._health_db()
     before = db.execute("SELECT reachable, reason, ts FROM lane_health WHERE resource=?", (provider,)).fetchone()
-    reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": False, "reason": "no probe target"}}})
+    reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": False, "reason": "no probe target", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "no probe target"}]}}})
     with patch.object(reliability, "_metered_target", return_value=None):
         alert = receipt._lane_health_alert()
         assert provider in alert and "not measured (no probe target); last reported unreachable" in alert
@@ -194,7 +195,7 @@ if __name__ == "__main__":
     test_missing_target_receipt_preserves_measured_failure()
 
 
-def test_completed_probe_timeouts_are_failed_in_both_cli_modes():
+def test_completed_probe_timeouts_are_unreviewed_in_both_cli_modes():
     import contextlib
     import io
     import json
@@ -209,6 +210,10 @@ def test_completed_probe_timeouts_are_failed_in_both_cli_modes():
         provider_row = {"model": "fixture", "reachable": failed_kind != "metered",
                         "reason": "probe timed out" if failed_kind == "metered" else None,
                         "timed_out": failed_kind == "metered"}
+        for source, row in (("lane", lane_row), ("metered", provider_row)):
+            timed_out = row["timed_out"]
+            row["causes"] = [{"kind": "unreviewed" if timed_out else "ok", "source": source,
+                              "reason": "probe timed out" if timed_out else "probe succeeded"}]
         for json_mode in (False, True):
             output = io.StringIO()
             with patch.object(reliability, "plan", return_value=plan), \
@@ -217,20 +222,20 @@ def test_completed_probe_timeouts_are_failed_in_both_cli_modes():
                  patch("spendguard.platform.platform_accessors.resolve_register_consumer"), \
                  patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[lane_row]), \
                  contextlib.redirect_stdout(output):
-                assert reliability.main(["--run"] + (["--json"] if json_mode else [])) == 2
+                assert reliability.main(["--run"] + (["--json"] if json_mode else [])) == 1
             if json_mode:
                 result = json.loads(output.getvalue())
-                assert not result["partial"]
+                assert result["partial"]
                 assert result["lanes"][lane]["reachable"] == (failed_kind != "lane")
                 assert result["metered"][provider]["reachable"] == (failed_kind != "metered")
                 failed = result["lanes"][lane] if failed_kind == "lane" else result["metered"][provider]
                 assert failed["reason"] == "probe timed out"
             else:
-                assert "probe timed out" in output.getvalue() and "UNREVIEWED" not in output.getvalue()
+                assert "probe timed out" in output.getvalue() and "UNREVIEWED" in output.getvalue()
 
 
 if __name__ == "__main__":
-    test_completed_probe_timeouts_are_failed_in_both_cli_modes()
+    test_completed_probe_timeouts_are_unreviewed_in_both_cli_modes()
 
 
 def test_clipped_metered_timeout_preserves_probe_cause():
@@ -266,14 +271,14 @@ if __name__ == "__main__":
 def test_changed_failure_discards_prior_remedy():
     lane = "remedy-current-reason-fixture"
     auth = {"lanes": {lane: {"reachable": False, "reason": "authentication failed"}}, "metered": {}}
-    timeout = {"lanes": {lane: {"reachable": False, "reason": "probe timed out"}}, "metered": {}}
+    failure = {"lanes": {lane: {"reachable": False, "reason": "service refused"}}, "metered": {}}
     acts = [{"kind": "lane", "resource": lane, "fix": "log in", "command": "login"}]
     reliability._persist_health(auth, acts)
     reliability._persist_health(auth)
     db = reliability._health_db()
     assert db.execute("SELECT fix, command FROM lane_health WHERE resource=?", (lane,)).fetchone() == ("log in", "login")
-    reliability._persist_health(timeout)
-    assert db.execute("SELECT reason, fix, command FROM lane_health WHERE resource=?", (lane,)).fetchone() == ("probe timed out", None, None)
+    reliability._persist_health(failure)
+    assert db.execute("SELECT reason, fix, command FROM lane_health WHERE resource=?", (lane,)).fetchone() == ("service refused", None, None)
 
 
 if __name__ == "__main__":

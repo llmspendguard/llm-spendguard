@@ -11,6 +11,10 @@ Source: INTENT.md:109–111.
 
 ## Decision
 
+### Health observations and refusal evidence
+
+Owner decisions 2026-12-15 12:45, 13:02 and 15:06 retain history, prioritize working behavior, and require bounded request paths. Health observations carry an ordered cause with its kind, source, reason and available exception details. One outcome derivation gives failure precedence, then unreviewed, then warning, then OK, and supplies the status, partial flag, exit code and label on every health surface. Timeouts and deadlines are unreviewed; they do not overwrite a probe's previously stored health. Refusals retain each cause and its applicable remedy, including lane executor errors. Boundary exceptions become unreviewed evidence instead of escaping or disappearing.
+
 OWNER DECISION, 2026-12-14: once a queue entry is finished, its result has been handed to its submitter and its outcome is recorded, the entry is deleted from the queue. An identical task submitted after that runs again; finished entries are not a result cache. Reuse is believed to be rare and must be counted so the belief is measured.
 
 The queue holds pending, leased, and finished-but-uncollected work. A claim must be plain, serializable data containing the row ID and a distinct claim token for each submitter, including coalesced submitters. A bare row ID never acknowledges a claim. Collection requires an explicit acknowledgement after each submitter takes the result; reads never acknowledge. A repeated acknowledgement of the same token has no effect; the final claim removal records the outcome and deletes the body atomically. Rows predating claim tokens remain until the existing purge. Failed rows are never reused.

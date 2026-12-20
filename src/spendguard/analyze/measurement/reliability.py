@@ -20,6 +20,7 @@ import traceback
 import time
 import threading
 import contextvars
+from typing import TypedDict, NotRequired, Literal
 
 from ... import config
 from ...ledger_writer import (best_effort_ledger_function,
@@ -40,12 +41,33 @@ class SweepReasonAccumulator:
     def __init__(self):
         self._lock = threading.Lock()
         self._reasons = []
+        self._causes = []
 
     def record_sweep_reason(self, reason):
         if reason:
             with self._lock:
                 if reason not in self._reasons:
                     self._reasons.append(reason)
+                    self._causes.append({"kind": "warning", "source": "sweep", "reason": reason,
+                                         "exception_type": None, "exception_message": None})
+
+    def record_health_cause(self, kind, source, reason, exception=None):
+        cause = {"kind": kind, "source": source, "reason": reason,
+                 "exception_type": type(exception).__name__ if exception else None,
+                 "exception_message": repr(exception) if exception else None}
+        with self._lock:
+            if cause not in self._causes:
+                self._causes.append(cause)
+            if kind != "ok" and reason and reason not in self._reasons:
+                self._reasons.append(reason)
+        if exception:
+            message = str(exception)
+            with self._lock:
+                cause["exception_message"] = message
+
+    def snapshot_health_causes(self):
+        with self._lock:
+            return list(self._causes)
 
     def snapshot_sweep_reasons(self):
         with self._lock:
@@ -62,12 +84,15 @@ class SweepReasonAccumulator:
                         return
                     self._reasons.pop(duplicate)
                 self._reasons[position] = detailed
+                for cause in self._causes:
+                    if cause["reason"] == initial:
+                        cause["reason"] = detailed
 
 
 def _record_sweep_setup_exception(stage, exception):
     collector = _SWEEP_SETUP_REASON_SINK.get()
     if collector is not None:
-        collector.record_sweep_reason(f"{stage}: {type(exception).__name__}: {exception}")
+        collector.record_health_cause("unreviewed", stage, f"{stage}: {type(exception).__name__}: {exception}", exception)
 
 
 def _probe_default(provider):
@@ -199,7 +224,9 @@ def _probe_metered_one(prov, mid, timeout_s):
             collector.enrich_sweep_reason(initial_reason, detailed_reason)
         return prov, {"model": mid, "reachable": False, "cost": None, "executor": None,
                       "latency": round(_t.monotonic() - t0, 2), "latency_s": _t.monotonic() - t0,
-                      "timed_out": isinstance(e, TimeoutError), "reason": detailed_reason}
+                      "timed_out": isinstance(e, TimeoutError), "reason": detailed_reason,
+                      "causes": [{"kind": "unreviewed", "source": f"metered:{prov}", "reason": detailed_reason,
+                                  "exception_type": type(e).__name__, "exception_message": str(e)}]}
     # adapters' TYPED `truncated` flag means the model produced MORE than the tiny probe cap — it ANSWERED (a
     # verbose model overruns "ok") — so the endpoint is REACHABLE. Reading that structured boolean is parsing a
     # known field, not judging the reply. The RAW KEY is VERIFIED only if the metered API actually served it —
@@ -231,50 +258,85 @@ def _probe_metered_one(prov, mid, timeout_s):
             _reason = f"{label}: {detail}{origin}"
         if collector is not None and initial_reason:
             collector.enrich_sweep_reason(initial_reason, _reason)
+    kind = "unreviewed" if r.get("timed_out") else "ok" if _key_ok else "failure"
+    cause = {"kind": kind, "source": f"metered:{prov}",
+             "reason": _reason or ("probe succeeded" if _key_ok else "probe timed out"),
+             "exception_type": r.get("error_type"), "exception_message": str(_err) if _err else None}
     return prov, {"model": mid, "reachable": _key_ok, "cost": r.get("cost"),
                   "executor": _executor, "latency": r.get("latency"), "latency_s": r.get("latency"),
                   "cold_start_s": r.get("cold_start_s"),
                   "timed_out": bool(r.get("timed_out")), "status_code": r.get("status_code"),
                   "exit_status": r.get("exit_status"), "reason": _reason,
-                  "failure_kind": _failure_kind}
+                  "failure_kind": _failure_kind, "causes": [cause]}
+
+
+class HealthCause(TypedDict):
+    """An observation contributing to a health outcome."""
+    kind: Literal["ok", "warning", "failure", "unreviewed"]
+    source: str
+    reason: str
+    exception_type: NotRequired[str | None]
+    exception_message: NotRequired[str | None]
+
+
+def derive_health_outcome(causes):
+    """Derive every public outcome field from the same ordered observations."""
+    kinds = {cause["kind"] for cause in causes}
+    if "failure" in kinds:
+        outcome, partial, exit_code, label = "failed", False, 2, "FAILED"
+    elif "unreviewed" in kinds:
+        outcome, partial, exit_code, label = "UNREVIEWED", True, 1, "UNREVIEWED"
+    elif "warning" in kinds:
+        outcome, partial, exit_code, label = "warn", False, 0, "WARN"
+    else:
+        outcome, partial, exit_code, label = "ok", False, 0, "OK"
+    return {"outcome": outcome, "status": outcome, "partial": partial,
+            "exit_code": exit_code, "label": label}
+
+
+def _health_probe_cause(group, resource, row):
+    if row.get("timed_out") or (not row.get("reachable") and any(c.get("kind") == "unreviewed" for c in row.get("causes", []))):
+        kind = "unreviewed"
+    elif row.get("reachable"):
+        kind = "ok"
+    else:
+        kind = "failure"
+    return {"kind": kind, "source": f"{group}:{resource}",
+            "reason": str(row.get("reason") or ("probe succeeded" if kind == "ok" else "probe failed")),
+            "exception_type": row.get("exception_type"), "exception_message": row.get("exception_message")}
 
 
 def sweep_outcome(result, *, read_error=None, write_failed=False, reasons=None):
-    """Classify a completed sweep consistently across all reporting surfaces."""
-    lanes = result.get("lanes") or {}
-    collected = reasons
-    reasons = collected.snapshot_sweep_reasons() if collected is not None else []
-    for reason in result.get("outcome_reasons") or []:
-        if reason not in reasons:
-            reasons.append(reason)
-    for group in ("metered", "lanes"):
-        for row in (result.get(group) or {}).values():
-            reason = row.get("reason")
-            if reason and not row.get("reachable") and reason not in reasons:
-                reasons.append(reason)
-    if result.get("partial_reason") and result["partial_reason"] not in reasons:
-        reasons.append(result["partial_reason"])
-    if not reasons and result.get("partial"):
-        reasons.append("some probes did not complete")
-    elif not reasons and not lanes:
-        reasons.append("no lane probe completed")
-    if read_error and f"health read failed: {read_error}" not in reasons:
-        reasons.append(f"health read failed: {read_error}")
+    """Attach observations and derive all outcome fields for reporting surfaces."""
+    has_explicit_causes = "causes" in result
+    causes = list(result.get("causes") or [])
+    if reasons is not None:
+        for cause in reasons.snapshot_health_causes():
+            if cause not in causes:
+                causes.append(cause)
+    if not has_explicit_causes:
+        for group in ("metered", "lanes"):
+            for resource, row in (result.get(group) or {}).items():
+                observations = row.get("causes")
+                if observations is None:
+                    observations = [_health_probe_cause(group, resource, row)]
+                for observation in observations:
+                    if observation not in causes:
+                        causes.append(observation)
+    if not has_explicit_causes and not result.get("lanes") and not any(c["kind"] == "unreviewed" for c in causes):
+        causes.append({"kind": "unreviewed", "source": "sweep", "reason": "no lane probe completed"})
+    if read_error:
+        causes.append({"kind": "unreviewed", "source": "health read", "reason": f"health read failed: {read_error}"})
     if write_failed:
-        reason = write_failed if isinstance(write_failed, str) else "health write failed; results were not persisted"
-        if reason not in reasons:
-            reasons.append(reason)
-    result["outcome_reasons"] = reasons
-    if collected is not None:
-        for reason in reasons:
-            collected.record_sweep_reason(reason)
-    if (result.get("partial") or not lanes or read_error or write_failed
-            or all(row.get("reason") == "overall deadline exceeded" for row in lanes.values())):
-        return "UNREVIEWED"
-    if any(not row.get("reachable") for group in ("lanes", "metered")
-           for row in (result.get(group) or {}).values()):
-        return "failed"
-    return "warn" if reasons else "ok"
+        detail = write_failed if isinstance(write_failed, str) else "health write failed; results were not persisted"
+        causes.append({"kind": "unreviewed", "source": "health write", "reason": detail})
+    result["causes"] = causes
+    result.update(derive_health_outcome(causes))
+    result["outcome_reasons"] = list(dict.fromkeys(c["reason"] for c in causes if c["kind"] != "ok" and c["reason"]))
+    if reasons is not None:
+        for reason in result["outcome_reasons"]:
+            reasons.record_sweep_reason(reason)
+    return result["outcome"]
 
 
 def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
@@ -289,17 +351,16 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
             pl = plan()
             estimate = sweep_estimate(pl)
         except Exception as exc:
-            shared_reasons.record_sweep_reason(f"setup failed: {type(exc).__name__}: {exc}")
-            result = {"estimate": None, "lanes": {}, "metered": {}, "partial": True,
+            shared_reasons.record_health_cause("unreviewed", "setup", f"setup failed: {type(exc).__name__}: {exc}", exc)
+            result = {"estimate": None, "lanes": {}, "metered": {},
                       "setup_error": f"{type(exc).__name__}: {exc}"}
-            result["outcome"] = sweep_outcome(result, reasons=shared_reasons)
+            sweep_outcome(result, reasons=shared_reasons)
             return result
         finally:
             _SWEEP_SETUP_REASON_SINK.reset(token)
-        result = {"estimate": estimate, "lanes": {}, "metered": {}, "partial": False,
+        result = {"estimate": estimate, "lanes": {}, "metered": {}, "causes": [],
                   "warmup_s": 0.0, "lane_scheduling": {}}
-        if shared_reasons.snapshot_sweep_reasons():
-            result["outcome_reasons"] = shared_reasons.snapshot_sweep_reasons()
+        sweep_outcome(result, reasons=shared_reasons)
         return result
     from spendguard.platform import platform_accessors as _platform_accessors
     import queue
@@ -324,7 +385,7 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
                 _platform_accessors.resolve_register_consumer()
             setup_result.put((pl, estimate, None))
         except Exception as exc:
-            shared_reasons.record_sweep_reason(f"setup failed: {type(exc).__name__}: {exc}")
+            shared_reasons.record_health_cause("unreviewed", "setup", f"setup failed: {type(exc).__name__}: {exc}", exc)
             setup_result.put((None, None, exc))
         finally:
             _SWEEP_SETUP_REASON_SINK.reset(token)
@@ -333,20 +394,20 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
     try:
         pl, estimate, setup_error = setup_result.get(timeout=min(HEALTH_WARMUP_DEADLINE_S, max(0.0, deadline - time.monotonic())))
     except queue.Empty:
-        shared_reasons.record_sweep_reason("warm-up deadline exceeded")
-        result = {"estimate": None, "lanes": {}, "metered": {}, "partial": True,
+        shared_reasons.record_health_cause("unreviewed", "warmup", "warm-up deadline exceeded")
+        result = {"estimate": None, "lanes": {}, "metered": {},
                   "partial_reason": "warm-up deadline exceeded", "warmup_s": time.monotonic() - warmup_started,
                   "lane_scheduling": {}}
-        result["outcome"] = sweep_outcome(result, reasons=shared_reasons)
+        sweep_outcome(result, reasons=shared_reasons)
         return result
     if setup_error is not None:
-        result = {"estimate": None, "lanes": {}, "metered": {}, "partial": True,
+        result = {"estimate": None, "lanes": {}, "metered": {},
                   "partial_reason": f"setup failed: {type(setup_error).__name__}: {setup_error}",
                   "setup_error": f"{type(setup_error).__name__}: {setup_error}",
                   "warmup_s": time.monotonic() - warmup_started, "lane_scheduling": {}}
-        result["outcome"] = sweep_outcome(result, reasons=shared_reasons)
+        sweep_outcome(result, reasons=shared_reasons)
         return result
-    out = {"estimate": estimate, "lanes": {}, "metered": {}, "partial": False,
+    out = {"estimate": estimate, "lanes": {}, "metered": {},
            "warmup_s": time.monotonic() - warmup_started, "lane_scheduling": {}}
     pool = ThreadPoolExecutor(max_workers=HEALTH_PROBE_WORKERS)
     futures = {}
@@ -368,15 +429,16 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
             return probe(*args, **kwargs), None
         except Exception as error:
             reason = f"{label} probe failed: {type(error).__name__}: {error}"
-            shared_reasons.record_sweep_reason(reason)
+            shared_reasons.record_health_cause("unreviewed", label, reason, error)
             return None, reason
 
     for prov, mid in pl["metered"]:
         if not mid:
-            shared_reasons.record_sweep_reason(_HEALTH_NO_PROBE_TARGET)
+            missing_target = {"kind": "unreviewed", "source": f"metered:{prov}",
+                              "reason": _HEALTH_NO_PROBE_TARGET}
             out["metered"][prov] = {"model": None, "reachable": False, "cost": None,
-                                    "executor": None, "reason": _HEALTH_NO_PROBE_TARGET}
-            out["partial"] = True
+                                    "executor": None, "reason": _HEALTH_NO_PROBE_TARGET,
+                                    "causes": [missing_target]}
             continue
         began = time.monotonic()
         budget = min(timeout_s, max(0.0, deadline - began))
@@ -399,19 +461,18 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
                 shared_reasons.record_sweep_reason("overall deadline exceeded")
             for lane, _ in pl["lanes"]:
                 out["lanes"][lane] = {"reachable": False, "cost": 0.0, "reason": "overall deadline exceeded",
-                    "latency": 0.0, "latency_s": 0.0, "timed_out": True, "timeout_clipped": True}
-            out["partial"] |= bool(pl["lanes"])
+                    "latency": 0.0, "latency_s": 0.0, "timed_out": True, "timeout_clipped": True,
+                    "causes": [{"kind": "unreviewed", "source": f"lanes:{lane}", "reason": "overall deadline exceeded"}]}
         for future in done:
             kind, target, _ = futures[future]
             probe_result, reason = future.result()
             if reason is not None:
-                out["partial"] = True
                 if kind == "lanes":
                     out["partial_reason"] = reason
                 else:
                     prov, mid, _ = target
                     out["metered"][prov] = {"model": mid, "reachable": False, "cost": None,
-                                            "executor": None, "reason": reason}
+                                            "executor": None, "reason": reason, "causes": shared_reasons.snapshot_health_causes()}
                 continue
             if kind == "lanes":
                 lane_rows = probe_result
@@ -423,34 +484,35 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
                             "reason": row.get("error"), "latency": row.get("latency_s"),
                             "latency_s": row.get("latency_s"), "timed_out": row.get("timed_out", False),
                             "status_code": row.get("status_code"), "exit_status": row.get("exit_status"),
-                            "timeout_clipped": row.get("timeout_clipped", False)}
-                        out["partial"] |= row.get("error") == "overall deadline exceeded"
+                            "timeout_clipped": row.get("timeout_clipped", False), "causes": row.get("causes", [])}
             else:
                 (prov, result), completed = probe_result
                 if result.get("timed_out") and futures[future][1][2] and completed >= deadline:
                     shared_reasons.record_sweep_reason("overall deadline exceeded")
-                    result = {**result, "reason": "overall deadline exceeded", "timeout_clipped": True}
-                    out["partial"] = True
+                    deadline_cause = {"kind": "unreviewed", "source": f"metered:{prov}", "reason": "overall deadline exceeded"}
+                    result = {**result, "reason": "overall deadline exceeded", "timeout_clipped": True,
+                              "causes": [*result.get("causes", []), deadline_cause]}
                 out["metered"][prov] = result
         for future in unfinished:
             shared_reasons.record_sweep_reason("overall deadline exceeded")
             kind, target, began = futures[future]
             elapsed = time.monotonic() - began
-            out["partial"] = True
             if kind == "metered":
                 prov, mid, _ = target
                 out["metered"][prov] = {"model": mid, "reachable": False, "cost": None,
                     "executor": None, "reason": "overall deadline exceeded", "latency": elapsed,
-                    "latency_s": elapsed, "timed_out": True}
+                    "latency_s": elapsed, "timed_out": True,
+                    "causes": [{"kind": "unreviewed", "source": f"metered:{prov}", "reason": "overall deadline exceeded"}]}
             else:
                 for lane, _ in pl["lanes"]:
                     out["lanes"][lane] = {"reachable": False, "cost": 0.0,
                         "reason": "overall deadline exceeded", "latency": elapsed,
-                        "latency_s": elapsed, "timed_out": True}
+                        "latency_s": elapsed, "timed_out": True,
+                        "causes": [{"kind": "unreviewed", "source": f"lanes:{lane}", "reason": "overall deadline exceeded"}]}
             future.cancel()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-    out["outcome"] = sweep_outcome(out, reasons=shared_reasons)
+    sweep_outcome(out, reasons=shared_reasons)
     return out
 
 
@@ -809,7 +871,7 @@ def note_lane_auth_down(lane, cmd="", sustained_only=True):
 def _record_health_persistence_failure(error):
     collector = _HEALTH_WRITE_REASON_SINK.get()
     if collector is not None:
-        collector.record_sweep_reason(f"health write failed: {type(error).__name__}: {error}")
+        collector.record_health_cause("unreviewed", "health write", f"health write failed: {type(error).__name__}: {error}", error)
 
 
 def _persist_health_with_reasons(result, actions, reasons):
@@ -843,8 +905,8 @@ def _persist_health(sweep_result, acts=None):
             prior.update({(r[1], r[0]): (r[2], r[3], r[4]) for r in db.execute(
                 "SELECT resource, kind, fix, command, reason FROM lane_health_v2").fetchall()})
 
-    def _health_row(res, kind, d):
-        reachable = bool(d.get("reachable"))
+    def _health_row(res, kind, d, cause):
+        reachable = cause["kind"] == "ok"
         if reachable:
             fix = cmd = None                             # healthy → clear any stale fix (a reachable lane needs none)
         else:
@@ -859,13 +921,25 @@ def _persist_health(sweep_result, acts=None):
 
     entries = [(resource, kind, data) for kind, group in (("lane", "lanes"), ("metered", "metered"))
                for resource, data in (sweep_result.get(group) or {}).items()]
-    measured = [(resource, kind, data) for resource, kind, data in entries
-                if data.get("reason") not in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)]
-    attempts = [(resource, kind, ts) for resource, kind, data in entries
-                if data.get("reason") in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)]
-    attempt_reasons = [(resource, kind, data.get("reason"), _HEALTH_NO_PROBE_TARGET) for resource, kind, data in entries
-                       if data.get("reason") in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)]
-    rows = [_health_row(resource, kind, data) for resource, kind, data in measured]
+    classified = []
+    for resource, kind, data in entries:
+        causes = data.get("causes")
+        if causes is None and "causes" not in sweep_result:
+            causes = [_health_probe_cause(kind, resource, data)]
+        causes = causes or []
+        cause = next((item for item in causes if item["kind"] in ("ok", "failure")), None)
+        if cause is None:
+            cause = next((item for item in causes if item["kind"] == "unreviewed"), None)
+        if cause is not None:
+            classified.append((resource, kind, data, cause))
+    measured = [(resource, kind, data, cause) for resource, kind, data, cause in classified
+                if cause["kind"] in ("ok", "failure")]
+    unmeasured = [(resource, kind, data) for resource, kind, data, cause in classified
+                  if cause["kind"] == "unreviewed"]
+    attempts = [(resource, kind, ts) for resource, kind, _ in unmeasured]
+    attempt_reasons = [(resource, kind, data.get("reason"), _HEALTH_NO_PROBE_TARGET)
+                       for resource, kind, data in unmeasured]
+    rows = [_health_row(resource, kind, data, cause) for resource, kind, data, cause in measured]
     with budget.resolve__lock():
         attempt_table = "lane_health_unmeasured_v2" if legacy else "lane_health_unmeasured"
         reason_table = "lane_health_unmeasured_reason_v2" if legacy else "lane_health_unmeasured_reason"
@@ -891,12 +965,11 @@ def _persist_health(sweep_result, acts=None):
             db.executemany("DELETE FROM lane_health_unmeasured WHERE resource=? AND kind=?", touched)
         db.executemany(f"INSERT OR REPLACE INTO {attempt_table} (resource,kind,ts) VALUES (?,?,?)", attempts)
         db.executemany("INSERT OR REPLACE INTO lane_health_latest_attempt_reason (resource,kind,reason) VALUES (?,?,?)",
-                       [(resource, kind, data.get("reason")) for resource, kind, data in entries
-                        if data.get("reason") in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)])
+                       [(resource, kind, data.get("reason")) for resource, kind, data in unmeasured])
         db.executemany(f"INSERT INTO {reason_table} (resource,kind,reason) VALUES (?,?,?) "
                        f"ON CONFLICT(kind,resource) DO UPDATE SET reason=excluded.reason "
                        f"WHERE {reason_table}.reason != ?", attempt_reasons)
-        keys = [(resource, kind) for resource, kind, _ in measured]
+        keys = [(resource, kind) for resource, kind, _, _ in measured]
         db.executemany(f"DELETE FROM {attempt_table} WHERE resource=? AND kind=?", keys)
         db.executemany(f"DELETE FROM {reason_table} WHERE resource=? AND kind=?", keys)
         db.executemany("DELETE FROM lane_health_latest_attempt_reason WHERE resource=? AND kind=?", keys)
@@ -988,7 +1061,7 @@ launchd_receipt_health = _health_platform_accessors.resolve_launchd_receipt_heal
 def _observed_health_read_failure(error, reasons):
     initial = f"health read failed: {error!r}"
     if reasons is not None:
-        reasons.record_sweep_reason(initial)
+        reasons.record_health_cause("unreviewed", "health read", initial, error)
     detail = f"{type(error).__name__}: {error}"
     if reasons is not None:
         reasons.enrich_sweep_reason(initial, f"health read failed: {detail}")
@@ -997,7 +1070,6 @@ def _observed_health_read_failure(error, reasons):
 
 def _read_health_alert_snapshot(stale_hours, reasons=None):
     """Keep failed health reads distinct from an empty, successful snapshot."""
-    import sqlite3
     import sys
     from .health_read_only import _route_health_reds_impl, _read_stale_healthy_snapshot, _read_unmeasured_health_attempts
     from spendguard.platform import platform_accessors
@@ -1005,7 +1077,7 @@ def _read_health_alert_snapshot(stale_hours, reasons=None):
     try:
         reds = _route_health_reds_impl(sys.modules[__name__], platform_accessors, None, read_only=True)
         return reds, _read_stale_healthy_snapshot(float(stale_hours)) + _read_unmeasured_health_attempts(), None
-    except (sqlite3.Error, OSError, ValueError, OverflowError) as error:
+    except Exception as error:
         return [], [], _observed_health_read_failure(error, reasons)
 
 
@@ -1083,7 +1155,6 @@ def health_alert():
 def _attach_deadline_prior_results(result, reasons=None):
     """Add previous real measurements to aborted sweep results, retaining their timestamps."""
     import datetime
-    import sqlite3
     from .health_read_only import _read_deadline_prior_measurements
 
     pending = [(kind, resource, row) for kind, group in (("lane", "lanes"), ("metered", "metered"))
@@ -1091,7 +1162,7 @@ def _attach_deadline_prior_results(result, reasons=None):
                if row.get("reason") == "overall deadline exceeded"]
     try:
         prior = _read_deadline_prior_measurements([(kind, resource) for kind, resource, _ in pending])
-    except (sqlite3.Error, OSError, ValueError, OverflowError) as error:
+    except Exception as error:
         return _observed_health_read_failure(error, reasons)
     now = datetime.datetime.now(datetime.timezone.utc)
     for kind, resource, row in pending:
@@ -1142,31 +1213,30 @@ def main(argv=None):
         import json as _json
         result = sweep(run=run, reasons=shared_reasons)
         if result.get("setup_error"):
-            result["outcome"] = sweep_outcome(result, reasons=shared_reasons)
+            sweep_outcome(result, reasons=shared_reasons)
             print(_json.dumps(result, indent=2))
-            return 1
+            return result["exit_code"]
         stale_hours = config._cfg_get("reliability", "health_stale_hours", HEALTH_STALE_DEFAULT_HOURS)
         read_error = _read_health_alert_snapshot(stale_hours, reasons=shared_reasons)[2] if run else None
         if run and not read_error:
             read_error = _attach_deadline_prior_results(result, reasons=shared_reasons)
         write_failed = run and _persist_health_with_reasons(result, None, shared_reasons) is False
-        if run:
-            result["outcome"] = sweep_outcome(result, read_error=read_error, write_failed=write_failed, reasons=shared_reasons)
+        sweep_outcome(result, read_error=read_error, write_failed=write_failed, reasons=shared_reasons)
         if read_error:
             result["health_read_error"] = read_error
         if write_failed:
             result["health_write_error"] = "health write failed; results were not persisted"
         print(_json.dumps(result, indent=2))
-        return {"UNREVIEWED": 1, "failed": 2, "warn": 0, "ok": 0}[result["outcome"]] if run else 0
+        return result["exit_code"]
     setup_token = _SWEEP_SETUP_REASON_SINK.set(shared_reasons)
     try:
         est = sweep_estimate()
     except Exception as exc:
-        shared_reasons.record_sweep_reason(f"setup failed: {type(exc).__name__}: {exc}")
-        result = {"lanes": {}, "metered": {}, "partial": True}
-        outcome = sweep_outcome(result, reasons=shared_reasons)
-        print(f"⚠ {outcome.upper()} — {'; '.join(result['outcome_reasons'])}.")
-        return 1
+        shared_reasons.record_health_cause("unreviewed", "setup", f"setup failed: {type(exc).__name__}: {exc}", exc)
+        result = {"lanes": {}, "metered": {}}
+        sweep_outcome(result, reasons=shared_reasons)
+        print(f"⚠ {result['label']} — {'; '.join(result['outcome_reasons'])}.")
+        return result["exit_code"]
     finally:
         _SWEEP_SETUP_REASON_SINK.reset(setup_token)
     print(f"Reliability sweep — {est['n_lanes']} lanes ($0 probe) + {est['n_metered']} metered providers "
@@ -1178,13 +1248,16 @@ def main(argv=None):
         if shared_reasons.snapshot_sweep_reasons():
             print(f"  ⚠ {'; '.join(shared_reasons.snapshot_sweep_reasons())}.")
         print("\n  estimate only — re-run `spendguard reliability --run` to execute the live sweep.")
-        return 0
+        estimate_result = {"causes": [], "lanes": {}, "metered": {}}
+        sweep_outcome(estimate_result, reasons=shared_reasons)
+        print(f"  {estimate_result['label']}.")
+        return estimate_result["exit_code"]
     deadline = time.monotonic() + HEALTH_OVERALL_DEADLINE_S
     res = sweep(run=True, deadline=deadline, reasons=shared_reasons)
     if res.get("setup_error"):
-        outcome = sweep_outcome(res, reasons=shared_reasons)
-        print(f"\n  ⚠ {outcome.upper()} — {'; '.join(res['outcome_reasons'])}.")
-        return 1
+        sweep_outcome(res, reasons=shared_reasons)
+        print(f"\n  ⚠ {res['label']} — {'; '.join(res['outcome_reasons'])}.")
+        return res["exit_code"]
     stale_hours = config._cfg_get("reliability", "health_stale_hours", HEALTH_STALE_DEFAULT_HOURS)
     read_error = _read_health_alert_snapshot(stale_hours, reasons=shared_reasons)[2]
     if not read_error:
@@ -1197,12 +1270,11 @@ def main(argv=None):
     if registered_cli_option_token('reliability/--remediate') in argv:                            # tell the user EXACTLY what to fix for each down resource
         acts = remediate(res, deadline=deadline, reasons=shared_reasons)         # agentic + cached — $0 when all healthy, only pays for NEW failures
     if any(action.get("timed_out") for action in (acts or [])):
-        res["partial"] = True
-        shared_reasons.record_sweep_reason("Remediation did not finish before the health deadline")
+        shared_reasons.record_health_cause("unreviewed", "remediation", "Remediation did not finish before the health deadline")
     write_failed = _persist_health_with_reasons(res, acts, shared_reasons) is False  # cache for the receipt and notifier
     final_outcome = sweep_outcome(res, read_error=read_error, write_failed=write_failed, reasons=shared_reasons)
     detail = f" — {'; '.join(res['outcome_reasons'])}" if res["outcome_reasons"] else ""
-    print(f"\n  {final_outcome.upper()}{detail}.")
+    print(f"\n  {res['label']}{detail}.")
     if registered_cli_option_token('reliability/--remediate') in argv:
         if not acts and final_outcome in ("ok", "warn") and all(
             row.get("reachable") for group in ("lanes", "metered") for row in res[group].values()
@@ -1214,14 +1286,14 @@ def main(argv=None):
                 print(f"    [{a['kind']}] {a['resource']}: {a.get('issue')}")
                 print(f"        → {a.get('fix')}" + (f"    ·    run: {a['command']}" if a.get("command") else ""))
         else:
-            print("\n  ⚠ UNREVIEWED — health or remediation did not complete.")
+            print(f"\n  ⚠ {res['label']} — health or remediation did not complete.")
     if not write_failed and registered_cli_option_token('reliability/--notify') in argv:                               # macOS push on any red (for the SCHEDULED, headless run)
         reds = [row for row in health_reds() if row.get("reason") != "overall deadline exceeded"]
         if reds:
             _notify_macos("spendguard: %d lane/API down" % len(reds),
                           (reds[0].get("fix") or "run: spendguard reliability --run --remediate")
                           + " — " + ", ".join(r["resource"] for r in reds[:5]))
-    return {"UNREVIEWED": 1, "failed": 2, "warn": 0, "ok": 0}[final_outcome]
+    return res["exit_code"]
 
 
 

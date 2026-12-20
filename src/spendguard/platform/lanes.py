@@ -139,6 +139,7 @@ def lane_auth_status(lane, ttl=_AUTH_STATUS_TTL_S, use_cache=True):
     cheap status command (gemini/zai/kimi have none) returns None (inconclusive), so this NEVER falsely claims a
     logout; those lanes still surface a real failure through the ordinary error path. `cmd` is the registry's authored
     relogin_cmd (one place). Cached briefly so a burst of failures shares one status call. Never raises — call path."""
+    causes = []
     try:
         spec = lane_registry.lane_spec(lane)
         if not spec:
@@ -154,19 +155,29 @@ def lane_auth_status(lane, ttl=_AUTH_STATUS_TTL_S, use_cache=True):
                 r = fn()
                 a = r.get("authed") if isinstance(r, dict) else None
                 authed = a if isinstance(a, bool) else None
-        except Exception:
+        except Exception as error:
             authed = None
+            causes.append(dict(kind="unreviewed", source="lane_auth_status",
+                               reason=f"lane auth status failed: {type(error).__name__}: {error}",
+                               exception_type=type(error).__name__, exception_message=str(error)))
         if authed is True:                                # a positive auth RETRACTS a stale 'logged out' banner, so a
             try:                                          # re-login (or any positive re-check) self-heals it on the
                 from .. import reliability                 # spot — not only a subsequent SERVED call. No-op when clean.
                 reliability.note_lane_ok(lane)
-            except Exception:
-                pass
+            except Exception as error:
+                causes.append(dict(kind="unreviewed", source="lane_auth_health_write",
+                                   reason=f"lane auth health update failed: {type(error).__name__}: {error}",
+                                   exception_type=type(error).__name__, exception_message=str(error)))
         out = {"authed": authed, "cmd": str(spec.get("relogin_cmd") or "")}
+        if causes:
+            out["causes"] = causes
         _auth_status_cache[lane] = (now, out)             # only KNOWN lanes reach here → bounded to the registry size
         return out
-    except Exception:
-        return {"authed": None, "cmd": ""}
+    except Exception as error:
+        causes.append(dict(kind="unreviewed", source="lane_auth_status",
+                           reason=f"lane auth status failed: {type(error).__name__}: {error}",
+                           exception_type=type(error).__name__, exception_message=str(error)))
+        return {"authed": None, "cmd": "", "causes": causes}
 
 
 def _lane_cli_presence(spec):
@@ -191,7 +202,9 @@ def lanes_status():
         except Exception as error:
             reason = f"lane status failed: {type(error).__name__}: {error}"
             out.append(dict(lane=lane, provider=None, enabled=ex in ("pool", lane), cli=None,
-                            auth=f"error:{reason}", activate=None, error=reason))
+                            auth=f"error:{reason}", activate=None, error=reason,
+                            causes=[dict(kind="unreviewed", source="lane_status", reason=reason,
+                                         exception_type=type(error).__name__, exception_message=str(error))]))
     return {"executor": ex, "lanes": out}
 
 
@@ -212,13 +225,20 @@ def _collect_lane_status_row(lane, ex):
         # One lane's auth probe (a login-artifact read / keychain lookup) must not abort the status of the
         # OTHER lanes. Report this lane's auth as an error and keep going — the activation step still shows.
         auth = f"error:{type(e).__name__}: {e}"
+        auth_cause = {"kind": "unreviewed", "source": "lane_auth", "reason": auth,
+                      "exception_type": type(e).__name__, "exception_message": str(e)}
+    else:
+        auth_cause = None
     steps = []
     if has_bin and not cli:
         steps.append(f"install the {lane} CLI (then `spendguard lanes` to re-check)")
     if auth != "ok":
         steps.append(spec["login"])
-    return dict(lane=lane, provider=spec["provider"], enabled=ex in ("pool", lane), cli=cli, auth=auth,
-                activate=("; ".join(steps) or None))
+    row = dict(lane=lane, provider=spec["provider"], enabled=ex in ("pool", lane), cli=cli, auth=auth,
+               activate=("; ".join(steps) or None))
+    if auth_cause:
+        row.update(error=auth, causes=[auth_cause])
+    return row
 
 
 def _lane_mods():
@@ -303,8 +323,13 @@ def _scheduled_lane_probe(name, mod, timeout_s, deadline, record_reason=None):
     if remaining is not None and remaining <= 0:
         if record_reason:
             record_reason("overall deadline exceeded")
+        causes = [dict(kind="unreviewed", source="lane_deadline", reason="overall deadline exceeded",
+                       exception_type=None, exception_message=None)]
+        if warning:
+            causes.append(dict(kind="warning", source="lane_configuration", reason=warning))
         return dict(lane=name, ok=False, error="overall deadline exceeded", latency_s=0.0,
-                    timed_out=True, timeout_clipped=True, configuration_warning=warning)
+                    timed_out=True, timeout_clipped=True, configuration_warning=warning,
+                    causes=causes)
     observed = []
 
     def record_observed_lane_reason(reason):
@@ -323,10 +348,14 @@ def _scheduled_lane_probe(name, mod, timeout_s, deadline, record_reason=None):
     row["timeout_clipped"] = clipped
     if row.get("timed_out") and clipped and time.monotonic() >= deadline:
         row["error"] = "overall deadline exceeded"
+        row.setdefault("causes", []).append(dict(kind="unreviewed", source="lane_deadline",
+                                                  reason=row["error"], exception_type=None,
+                                                  exception_message=None))
         if record_reason:
             record_reason(row["error"])
     if warning:
         row["configuration_warning"] = warning
+        row.setdefault("causes", []).append(dict(kind="warning", source="lane_configuration", reason=warning))
     return row
 
 
@@ -336,6 +365,7 @@ def _run_lane_probe(ln, mod, timeout_s):
     kw = {"model": _PROBE_TIER.get(ln)}
     if timeout_s is not None:
         kw["timeout"] = timeout_s
+    probe_cause = None
     try:
         r = mod.run_prompt(_PROBE_PROMPT, **kw)
     except _gate.resolve_deliberate_stop_types():
@@ -347,6 +377,8 @@ def _run_lane_probe(ln, mod, timeout_s):
             observer(error)
         r = {"error": error,
              "timed_out": isinstance(e, (TimeoutError, subprocess.TimeoutExpired))}
+        probe_cause = dict(kind="unreviewed" if r["timed_out"] else "failure", source="lane_probe",
+                           reason=error, exception_type=type(e).__name__, exception_message=str(e))
     error = r.get("error")
     observer = _LANE_PROBE_REASON_SINK.get()
     if observer and error:
@@ -357,9 +389,15 @@ def _run_lane_probe(ln, mod, timeout_s):
         if observer:
             observer(error)
     ok = not error and not r.get("timed_out")
-    return dict(lane=ln, ok=ok, error=error, text=(r.get("text") or "")[:40],
-                latency=round(elapsed, 2), latency_s=elapsed, timed_out=bool(r.get("timed_out")),
-                status_code=r.get("status_code"), exit_status=r.get("exit_status"))
+    row = dict(lane=ln, ok=ok, error=error, text=(r.get("text") or "")[:40],
+               latency=round(elapsed, 2), latency_s=elapsed, timed_out=bool(r.get("timed_out")),
+               status_code=r.get("status_code"), exit_status=r.get("exit_status"))
+    if probe_cause is None:
+        kind = "unreviewed" if row["timed_out"] else "ok" if ok else "failure"
+        probe_cause = dict(kind=kind, source="lane_probe", reason=error or ("probe succeeded" if ok else "probe timed out"),
+                           exception_type=r.get("error_type"), exception_message=r.get("error"))
+    row["causes"] = [probe_cause]
+    return row
 
 
 def probe(timeout_s=None, deadline=None, scheduling=None, include_disabled=False, record_reason=None):
@@ -384,18 +422,23 @@ def _probe_lane_set(timeout_s, deadline, scheduling, include_disabled, record_re
             name = ln["lane"]
             if ln.get("error"):
                 rows.append(dict(lane=name, ok=False, error=ln["error"], latency_s=0.0, timed_out=False))
+                if ln.get("causes"):
+                    rows[-1]["causes"] = ln["causes"]
                 if record_reason:
                     record_reason(ln["error"])
             elif not ln["enabled"] and not include_disabled:
                 rows.append(dict(lane=name, skipped="not enabled by advisor.executor", latency_s=0.0, timed_out=False))
             elif name not in mods:
                 rows.append(dict(lane=name, ok=False, error="no probe runner for this lane", latency_s=0.0, timed_out=False))
+                rows[-1]["causes"] = [dict(kind="unreviewed", source="lane_probe", reason=rows[-1]["error"])]
                 if record_reason:
                     record_reason(rows[-1]["error"])
             elif isinstance(mods[name], Exception):
                 error = mods[name]
                 reason = f"lane probe failed: {type(error).__name__}: {error}"
                 rows.append(dict(lane=name, ok=False, error=reason, latency_s=0.0, timed_out=False))
+                rows[-1]["causes"] = [dict(kind="unreviewed", source="lane_probe", reason=reason,
+                                           exception_type=type(error).__name__, exception_message=str(error))]
                 if record_reason:
                     record_reason(reason)
             else:
@@ -407,8 +450,15 @@ def _probe_lane_set(timeout_s, deadline, scheduling, include_disabled, record_re
         for future in done:
             try:
                 row = future.result()
-                if row.get("error") != "overall deadline exceeded":
-                    _record_probe(row["lane"], row["ok"])
+                if not row.get("timed_out"):
+                    try:
+                        _record_probe(row["lane"], row["ok"])
+                    except Exception as error:
+                        reason = f"lane probe cache write failed: {type(error).__name__}: {error}"
+                        row.setdefault("causes", []).append(dict(kind="unreviewed", source="lane_probe_cache",
+                            reason=reason, exception_type=type(error).__name__, exception_message=str(error)))
+                        if record_reason:
+                            record_reason(reason)
             except _lane_refusal_accessors.resolve_deliberate_stop_types():
                 raise
             except Exception as error:
@@ -418,12 +468,18 @@ def _probe_lane_set(timeout_s, deadline, scheduling, include_disabled, record_re
                     record_reason(reason)
                 row = dict(lane=name, ok=False, error=reason, latency_s=time.monotonic() - started,
                            timed_out=isinstance(error, (TimeoutError, subprocess.TimeoutExpired)))
+                row["causes"] = [dict(kind="unreviewed" if row["timed_out"] else "failure",
+                                      source="lane_probe", reason=reason, exception_type=type(error).__name__,
+                                      exception_message=str(error))]
             rows.append(row)
         for future in unfinished:
             name, started = pending[future]
             elapsed = time.monotonic() - started
             rows.append(dict(lane=name, ok=False, error="overall deadline exceeded", latency=elapsed,
-                             latency_s=elapsed, timed_out=True, timeout_clipped=True))
+                             latency_s=elapsed, timed_out=True, timeout_clipped=True,
+                             causes=[dict(kind="unreviewed", source="lane_deadline",
+                                          reason="overall deadline exceeded", exception_type=None,
+                                          exception_message=None)]))
             if record_reason:
                 record_reason(rows[-1]["error"])
             future.cancel()

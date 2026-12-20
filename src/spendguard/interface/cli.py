@@ -354,11 +354,14 @@ def cli_health_command(argv):
     try:
         result = mcp_server._tool_health({"run": arguments.run, "timeout_s": arguments.timeout_s})
     except Exception as exc:
+        result = mcp_server.health_cli_exception_outcome(exc)
+        print(result["label"], file=sys.stderr)
         print(f"spendguard health: health call could not run: {exc!r}", file=sys.stderr)
-        return 1
+        return result["exit_code"]
     if arguments.json:
         print(json.dumps(result))
     else:
+        print(result.get("label", ""))
         print(result.get("note", ""))
         for resource_kind in ("lanes", "metered"):
             for resource_name, resource_status in result[resource_kind].items():
@@ -382,7 +385,7 @@ def cli_health_command(argv):
             print(f"diagnostic: {json.dumps(result['diagnostic'])}")
         if result.get("error"):
             print(result["error"], file=sys.stderr)
-    return 1 if result.get("error") else 0
+    return result["exit_code"]
 
 
 def main(argv=None):

@@ -1801,8 +1801,13 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # bills the API, the exact gap the user hit), and it fails over like a lane_error even under --refuse-billed (a
         # DOWN lane is not a task the caller opted out of). A lane with no cheap status command answers None → behavior
         # unchanged. Skipped for a quota miss (a known transient, not a logout). Cached, $0 for a lane already checked.
+        _auth_causes = []
         if _lane_reason != "quota":
             _astat = _authoritative_lane_auth_status(lane_name)
+            if isinstance(_astat, dict):
+                _auth_causes = list(_astat.get("causes") or [])
+                if _auth_causes:
+                    _recovery.recovery_event("auth_observation", causes=_auth_causes)
             if _surface_confirmed_lane_logout(lane_name, _astat):
                 _lane_reason = "auth"
                 _recovery.classification = "permanent"
@@ -1812,7 +1817,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # outage. This is deliberately the rare exception to ensure-success; without this opt-in, the ladder below
             # exhausts quality-proven free lanes and then uses the metered twin. The structured reason is preserved so
             # a caller can distinguish task-unsuitable from infrastructure-down without parsing prose.
-            _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model, lane_error=s.get("error"))
+            _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model, lane_error=s.get("error"),
+                                               **({"causes": _auth_causes} if _auth_causes else {}))
         if _lane_reason == "lane_error" and not no_metered_fallback:
             _surface_lane_down(lane_name, s.get("error"))  # empty); the ladder below reroutes + cools via _learn_from_fallback
         # LANE FAILED. REACTIVE FAILOVER FIRST: before paying the metered API, exhaust every $0 arm whose measured
@@ -1958,7 +1964,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                     "omitted poll error observations")
         _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
                                            allow_metered_fallback and not no_metered_fallback,
-                                           lane_error=_decision_lane_error)
+                                           lane_error=_decision_lane_error,
+                                           **({"causes": _auth_causes} if _auth_causes else {}))
         # No substitute (or it also failed) → fall back to the API on the SAME prompt (this recurses with the lane
         # disabled, so the existing API path runs once, unchanged) and let its OUTCOME settle whether the lane was
         # unsuitable for this prompt (keep it) or genuinely down (cool it).

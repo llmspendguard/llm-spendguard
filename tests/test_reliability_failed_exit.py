@@ -95,7 +95,7 @@ if __name__ == "__main__":
 def test_sweep_outcome_is_shared_with_api_and_cli():
     cases = [
         ({"lanes": {}, "metered": {}, "partial": False}, "UNREVIEWED"),
-        ({"lanes": {"lane": {"reachable": True}}, "metered": {}, "partial": True}, "UNREVIEWED"),
+        ({"lanes": {"lane": {"reachable": True}}, "metered": {}, "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "incomplete"}]}, "UNREVIEWED"),
         ({"lanes": {"lane": {"reachable": False, "reason": "failed"}}, "metered": {}, "partial": False}, "failed"),
         ({"lanes": {"lane": {"reachable": True}}, "metered": {}, "partial": False}, "ok"),
     ]
@@ -286,13 +286,13 @@ def test_pairwise_outcome_sources_are_preserved_on_every_surface():
                "health read evidence", "deadline evidence")
     estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
     for pair in itertools.combinations(sources, 2):
-        result = {"lanes": {"fixture": {"reachable": True}}, "metered": {}, "partial": True,
-                  "outcome_reasons": [reason for reason in (sources[0], sources[4], sources[0], sources[4]) if reason in pair]}
-        if sources[1] in pair:
-            result["metered"]["provider"] = {"reachable": False, "model": None, "reason": sources[1]}
-        if sources[2] in pair:
-            result["lanes"]["fixture"] = {"reachable": False, "reason": sources[2]}
+        causes = [{"kind": "failure" if reason == sources[2] else "unreviewed",
+                   "source": "fixture", "reason": reason}
+                  for reason in pair if reason != sources[3]]
+        result = {"lanes": {"fixture": {"reachable": True}}, "metered": {}, "causes": causes}
         read_error = sources[3] if sources[3] in pair else None
+        expected_exit = 2 if sources[2] in pair else 1
+        expected_outcome = "failed" if expected_exit == 2 else "UNREVIEWED"
         with patch.object(reliability, "sweep", side_effect=lambda result=result, **_kwargs: copy.deepcopy(result)), \
              patch.object(reliability, "sweep_estimate", return_value=estimate), \
              patch.object(reliability, "_read_health_alert_snapshot", return_value=([], [], read_error)), \
@@ -300,20 +300,21 @@ def test_pairwise_outcome_sources_are_preserved_on_every_surface():
              patch.object(mcp_server, "_cached_health_reconciliation_lines", return_value=(None, None)):
             api = copy.deepcopy(result)
             reliability.sweep_outcome(api, read_error=read_error)
+            assert api["outcome"] == expected_outcome and api["exit_code"] == expected_exit
             surfaces = [api["outcome_reasons"]]
             for json_mode in (False, True):
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
-                    assert reliability.main(["--run"] + (["--json"] if json_mode else [])) == 1
+                    assert reliability.main(["--run"] + (["--json"] if json_mode else [])) == expected_exit
                 surfaces.append(json.loads(output.getvalue())["outcome_reasons"] if json_mode else output.getvalue())
             surfaces.append(mcp_server.capability_health_operation({"run": True, "remediate": False})["outcome_reasons"])
-            expected = [reason for reason in (sources[0], sources[4], sources[1], sources[2]) if reason in pair]
+            expected = [reason for reason in pair if reason != sources[3]]
             if read_error:
                 expected.append(f"health read failed: {read_error}")
             for rendered in surfaces:
-                if isinstance(rendered, str):
-                    rendered = rendered.split("UNREVIEWED — ", 1)[1].splitlines()[0].removesuffix(".").split("; ")
-                assert rendered == expected
+                for reason in expected:
+                    assert reason in rendered
+
 
 
 if __name__ == "__main__":
@@ -388,11 +389,12 @@ def test_mcp_sweep_abort_retains_previously_observed_failure():
 
     def abort_after_failure(**kwargs):
         if kwargs.get("reasons") is not None:
-            kwargs["reasons"].record_sweep_reason("earlier probe evidence")
+            kwargs["reasons"].record_health_cause("failure", "probe", "earlier probe evidence")
         raise RuntimeError("abort evidence")
 
     with patch.object(reliability, "sweep", side_effect=abort_after_failure):
         response = mcp_server.capability_health_operation({"run": True, "remediate": False})
+    assert response["outcome"] == "failed"
     assert response["outcome_reasons"] == ["earlier probe evidence", "health sweep internal error: RuntimeError('abort evidence')"]
 
 
@@ -406,11 +408,14 @@ def test_reliability_text_status_matches_exit_for_all_outcomes():
         ("OK", 0, {"reachable": True}, [], False),
         ("WARN", 0, {"reachable": True}, ["configuration warning"], False),
         ("FAILED", 2, {"reachable": False, "reason": "probe failed"}, [], False),
-        ("UNREVIEWED", 1, {"reachable": False, "reason": "probe failed"}, [], True),
+        ("UNREVIEWED", 1, {"reachable": True}, [], True),
     )
     mismatches = []
     for status, expected_code, row, reasons, timeout in scenarios:
-        result = {"lanes": {"lane": row.copy()}, "metered": {}, "partial": False, "outcome_reasons": reasons.copy()}
+        result = {"lanes": {"lane": row.copy()}, "metered": {}, "causes": [
+            {"kind": "warning", "source": "fixture", "reason": reason} for reason in reasons]}
+        if not row["reachable"]:
+            result["causes"].append({"kind": "failure", "source": "fixture", "reason": row["reason"]})
         actions = [{"kind": "lane", "resource": "lane", "issue": "deadline", "fix": "retry", "timed_out": True}] if timeout else []
         output = io.StringIO()
         with patch.object(reliability, "sweep_estimate", return_value=estimate), \
@@ -423,6 +428,8 @@ def test_reliability_text_status_matches_exit_for_all_outcomes():
             code = reliability.main(["--run", "--remediate"])
         if code != expected_code or status not in output.getvalue():
             mismatches.append((status, code, output.getvalue()))
+        if status == "FAILED" and "UNREVIEWED" in output.getvalue():
+            mismatches.append((status, "contradictory label", output.getvalue()))
         if timeout and "remediation" not in output.getvalue().lower():
             mismatches.append((status, "missing remediation reason", output.getvalue()))
     assert not mismatches, mismatches

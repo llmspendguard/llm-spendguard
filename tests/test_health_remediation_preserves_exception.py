@@ -60,15 +60,19 @@ class HealthExceptionDiagnosticGuard(unittest.TestCase):
                     with self.assertLogs(level=logging.ERROR) as captured:
                         result = mcp_server._tool_health({})
                 self.assert_health_exception_evidence(result.pop("diagnostic"), captured)
-                self.assertTrue(result["partial"])
-                self.assertEqual(result.pop("outcome"), "UNREVIEWED")
+                self.assertFalse(result["partial"])
+                self.assertEqual(result.pop("outcome"), "failed")
                 self.assertEqual(baseline.pop("outcome"), "failed")
+                self.assertTrue(any(cause["kind"] == "unreviewed"
+                                    and cause.get("exception_type") == "RuntimeError"
+                                    and cause.get("exception_message") == HEALTH_EXCEPTION_DETAIL
+                                    for cause in result["causes"]))
                 self.assertIn(HEALTH_EXCEPTION_DETAIL, result.pop("health_write_error"))
                 self.assertIn(HEALTH_EXCEPTION_DETAIL, result["partial_reason"])
                 self.assertEqual(result["outcome_reasons"][0], HEALTH_RESOURCE_REASON)
                 self.assertIn(HEALTH_EXCEPTION_DETAIL, result["outcome_reasons"][1])
                 self.assertIn("could not be cached", result["note"])
-                result.update(partial=baseline["partial"], partial_reason=baseline["partial_reason"],
+                result.update(causes=baseline["causes"], partial=baseline["partial"], partial_reason=baseline["partial_reason"],
                               outcome_reasons=baseline["outcome_reasons"], note=baseline["note"])
                 self.assertEqual(result, baseline)
 

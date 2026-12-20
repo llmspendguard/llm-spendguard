@@ -19,15 +19,16 @@ HEALTH_SWEEP_TEST_BUDGET = 0.05
 
 
 class HealthSweepPhaseContract(unittest.TestCase):
-    def test_metered_finishes_before_lanes_and_measured_timeout_is_failure(self):
+    def test_metered_finishes_before_lanes_and_measured_timeout_is_unreviewed(self):
         events = []
         plan = {"lanes": [("example", None)], "metered": [("example", "model")]}
         def metered(*args):
             events.append("metered")
-            return "example", {"reachable": True}
+            return "example", {"reachable": True, "causes": [{"kind": "ok", "source": "metered", "reason": "probe succeeded"}]}
         def lane(**kwargs):
             events.append("lane")
-            return [{"lane": "example", "ok": False, "timed_out": True}]
+            return [{"lane": "example", "ok": False, "timed_out": True,
+                     "causes": [{"kind": "unreviewed", "source": "lane", "reason": "probe timed out"}]}]
         with mock.patch.object(reliability, "plan", return_value=plan), \
              mock.patch.object(reliability, "sweep_estimate", return_value={}), \
              mock.patch.object(reliability, "_probe_metered_one", side_effect=metered), \
@@ -36,15 +37,16 @@ class HealthSweepPhaseContract(unittest.TestCase):
             result = reliability.sweep(run=True)
         self.assertEqual(events, ["metered", "lane"])
         self.assertIn("warmup_s", result)
-        # A measured timeout is a failure, not an incomplete sweep (owner phase-contract intent).
-        self.assertFalse(result["partial"])
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["status"], "UNREVIEWED")
         self.assertEqual(reliability._remediation_failure_class(result["lanes"]["example"]), "timeout")
 
     def test_health_surface_preserves_sweep_metadata(self):
         scheduling = {"workers": 2, "cpu_count": 8, "load_average": 6, "configured_workers": None,
                       "minimum_workers": 1}
         sweep_result = {"lanes": {}, "metered": {}, "partial": True, "warmup_s": 0.25,
-                        "lane_scheduling": scheduling, "partial_reason": "warm-up deadline exceeded"}
+                        "lane_scheduling": scheduling, "partial_reason": "warm-up deadline exceeded",
+                        "causes": [{"kind": "unreviewed", "source": "warmup", "reason": "warm-up deadline exceeded"}]}
         with mock.patch.object(reliability, "sweep", return_value=sweep_result):
             result = mcp_server._health_operation_until_deadline({"run": False}, time.monotonic() + 1, {})
         self.assertEqual(result["warmup_s"], sweep_result["warmup_s"])
@@ -63,12 +65,16 @@ class HealthSweepPhaseContract(unittest.TestCase):
         self.assertNotIn("result is also cached", result["note"])
 
     def test_mcp_sweep_outcomes_cover_empty_partial_failure_and_success(self):
-        cases = [({}, False, "UNREVIEWED"),
+        cases = [({}, False, "ok"),
                  ({"example": {"reachable": True}}, True, "UNREVIEWED"),
                  ({"example": {"reachable": False}}, False, "failed"),
                  ({"example": {"reachable": True}}, False, "ok")]
         for lane_rows, partial, outcome in cases:
-            sweep_result = {"lanes": lane_rows, "metered": {}, "partial": partial}
+            causes = ([{"kind": "unreviewed", "source": "sweep", "reason": "incomplete"}]
+                      if partial else [])
+            if outcome == "failed":
+                causes.append({"kind": "failure", "source": "lane", "reason": "probe failed"})
+            sweep_result = {"lanes": lane_rows, "metered": {}, "partial": partial, "causes": causes}
             with self.subTest(outcome=outcome), \
                  mock.patch.object(reliability, "sweep", return_value=sweep_result), \
                  mock.patch.object(mcp_server, "_cached_health_reconciliation_lines", return_value=({}, {})):

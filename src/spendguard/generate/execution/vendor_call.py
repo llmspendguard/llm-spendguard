@@ -1333,7 +1333,7 @@ def _lane_refusal_error_detail(error):
 
 
 def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allow_metered=False, *,
-                                    prompt_chars=None, lane_window_chars=None, lane_error=None):
+                                    prompt_chars=None, lane_window_chars=None, lane_error=None, causes=None):
     """Record and decide every transition from a lane to the metered provider."""
     from spendguard.manage.admission import LaneUnavailableRefusal
     from spendguard.store.reference_data import LANE_REPROBE_COMMAND, lane_spec
@@ -1390,12 +1390,24 @@ def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allo
     error_detail = ""
     if lane_error:
         error_detail = f"; error: {_lane_refusal_error_detail(lane_error)}"
-    why = f"lane: {lane_name}; {refusal_reason}{size}{error_detail}; fix: {fix}"
+    cause_detail = "".join(f"; {cause['reason']}; fix: inspect the reported observation and retry"
+                           for cause in (causes or []))
+    why = f"lane: {lane_name}; {refusal_reason}{size}{error_detail}; fix: {fix}{cause_detail}"
     record_decision(intent=None, requested_model=model, chosen_model=model,
                           counterfactual_usd=None, actual_usd=None, saved_usd=0,
                           basis="lane_metered_fallback" if allow_metered else "lane_refusal", why=why)
     if not allow_metered:
-        refusal = LaneUnavailableRefusal(f"{lane_name} cannot serve {model}: {refusal_reason}{size}; fix: {fix}")
+        refusal_error = (f"; error: {lane_error}; error fix: inspect the executor error and retry the lane"
+                         if lane_error else "")
+        additional_causes = list(causes or [])
+        refusal = LaneUnavailableRefusal(
+            f"{lane_name} cannot serve {model}: {refusal_reason}{size}; fix: {fix}{refusal_error}{cause_detail}")
         refusal.lane, refusal.model, refusal.reason, refusal.fix = lane_name, model, refusal_reason, fix
         refusal.lane_error = lane_error
+        refusal.causes = [{"kind": "failure", "source": "lane_refusal", "reason": refusal_reason,
+                           "exception_type": None, "exception_message": None}]
+        if lane_error:
+            refusal.causes.append({"kind": "failure", "source": "lane_executor", "reason": str(lane_error),
+                                   "exception_type": None, "exception_message": None})
+        refusal.causes.extend(additional_causes)
         raise refusal

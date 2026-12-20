@@ -47,7 +47,7 @@ def test_reliability_probes_disabled_registered_lane():
 
 
 def test_reliability_deadline_only_is_unreviewed():
-    deadline = {"lanes": {"fixture-lane": {"reachable": False, "reason": "overall deadline exceeded"}}, "metered": {}, "partial": True}
+    deadline = {"lanes": {"fixture-lane": {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}}, "metered": {}, "partial": True}
     with patch.object(reliability, "sweep_estimate", return_value={"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}), \
          patch.object(reliability, "sweep", return_value=deadline), \
          patch.object(reliability, "remediate", return_value=[]), \
@@ -62,14 +62,14 @@ def test_reliability_deadline_only_is_unreviewed():
 
 def test_reliability_partial_sweep_fails_in_json_mode():
     import json
-    partial = {"lanes": {"measured": {"reachable": True}, "pending": {"reachable": False, "reason": "overall deadline exceeded"}}, "metered": {}, "partial": True}
+    partial = {"lanes": {"measured": {"reachable": True}, "pending": {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}}, "metered": {}, "partial": True}
     with patch.object(reliability, "sweep", return_value=partial), contextlib.redirect_stdout(io.StringIO()) as output:
         assert reliability.main(["--run", "--json"]) != 0
     assert json.loads(output.getvalue())["outcome"] == "UNREVIEWED"
 
 
 def test_reliability_deadline_is_not_notified_as_down():
-    deadline = {"lanes": {"fixture-lane": {"reachable": False, "reason": "overall deadline exceeded"}}, "metered": {}, "partial": True}
+    deadline = {"lanes": {"fixture-lane": {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}}, "metered": {}, "partial": True}
     with patch.object(reliability, "sweep_estimate", return_value={"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}), \
          patch.object(reliability, "sweep", return_value=deadline), \
          patch.object(reliability, "_persist_health"), \
@@ -229,7 +229,7 @@ if __name__ == "__main__":
 def test_missing_probe_target_persists_until_real_measurement():
     provider = "no-target-provider"
     healthy = {"lanes": {}, "metered": {provider: {"reachable": True}}}
-    missing = {"lanes": {}, "metered": {provider: {"reachable": False, "reason": "no probe target"}}}
+    missing = {"lanes": {}, "metered": {provider: {"reachable": False, "reason": "no probe target", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "no probe target"}]}}}
     reliability._persist_health(healthy)
     db = reliability._health_db()
     before = db.execute("SELECT reachable, ts FROM lane_health WHERE resource=?", (provider,)).fetchone()
@@ -243,7 +243,7 @@ def test_missing_probe_target_persists_until_real_measurement():
     alert = reliability.health_alert()
     assert provider in alert and "not measured (no probe target)" in alert
     assert "last reported healthy" in alert
-    reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": False, "reason": "overall deadline exceeded"}}})
+    reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}}})
     assert reliability.metered_key_ok(provider) is None
     from spendguard.analyze.measurement import health_read_only
     attempt = next(row for row in health_read_only._read_unmeasured_health_attempts() if row["resource"] == provider)
@@ -269,7 +269,7 @@ def test_deadline_after_missing_target_without_measurement_reports_latest_attemp
 
     provider = "unmeasured-provider"
     for reason in ("no probe target", "overall deadline exceeded"):
-        reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": False, "reason": reason}}})
+        reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": False, "reason": reason, "causes": [{"kind": "unreviewed", "source": "fixture", "reason": reason}]}}})
     attempt = next(row for row in health_read_only._read_unmeasured_health_attempts() if row["resource"] == provider)
     assert attempt["last_reachable"] is None and attempt["ts"] is None
     assert attempt["conservative_reason"] == "no probe target"
@@ -286,7 +286,7 @@ def test_same_name_lane_success_preserves_unmeasured_provider():
     resource = "shared-lane-provider"
     reliability._persist_health({"lanes": {}, "metered": {resource: {"reachable": True}}})
     reliability._persist_health({"lanes": {resource: {"reachable": True}},
-                                 "metered": {resource: {"reachable": False, "reason": "no probe target"}}})
+                                 "metered": {resource: {"reachable": False, "reason": "no probe target", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "no probe target"}]}}})
     assert reliability.metered_key_ok(resource) is None
     assert f"{resource}: not measured (no probe target); last reported healthy" in reliability.health_alert()
     db = reliability._health_db()
@@ -371,7 +371,7 @@ def test_legacy_writer_keeps_same_name_provider_attempt_when_lane_succeeds():
                 assert reliability._persist_health({"lanes": {resource: {"reachable": True}}, "metered": {}})
                 assert db.execute("SELECT kind FROM lane_health_unmeasured WHERE resource=?", (resource,)).fetchone() == ("metered",)
                 assert reliability._persist_health({"lanes": {}, "metered": {
-                    resource: {"reachable": False, "reason": "overall deadline exceeded"}}})
+                    resource: {"reachable": False, "reason": "overall deadline exceeded", "causes": [{"kind": "unreviewed", "source": "fixture", "reason": "overall deadline exceeded"}]}}})
                 attempts = health_read_only._read_unmeasured_health_attempts()
                 assert [(row["kind"], row["attempt_reason"], row["last_reachable"]) for row in attempts] == [
                     ("metered", "overall deadline exceeded", 0)]
