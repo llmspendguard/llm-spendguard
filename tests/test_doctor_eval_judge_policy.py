@@ -215,7 +215,7 @@ def test_eval_judge_newer_failure_survives_cooldown():
         assert (actual_lane, state, timestamp, candidates) == (lane, False, failure, []), (actual_lane, state, timestamp, candidates)
 
 
-def test_eval_judge_missing_health_store_reports_unavailable():
+def test_eval_judge_health_store_conditions_with_recorded_probe():
     import sqlite3
     from spendguard import reliability
     from spendguard.analyze import measurement
@@ -242,8 +242,55 @@ def test_eval_judge_missing_health_store_reports_unavailable():
                                return_value=(True, datetime.datetime.now(datetime.timezone.utc).isoformat())),
                   contextlib.redirect_stdout(output)):
                 gate._report_doctor_eval_judge_policy()
-            assert "NOT READY: recorded state unavailable" in output.getvalue()
-            assert "🟢" not in output.getvalue()
+            if store_state == "unreadable":
+                assert "health store unreadable:" in output.getvalue() and "🟢" not in output.getvalue()
+            else:
+                assert "🟢" in output.getvalue() and "READY" in output.getvalue()
+
+
+def check_judge_absent_or_corrupt_store(store_state):
+    import sqlite3
+    from spendguard import reliability
+    from spendguard.analyze import measurement
+    from spendguard.platform import lanes
+    from spendguard.store import configuration
+
+    with tempfile.TemporaryDirectory() as directory:
+        database = Path(directory) / "health.sqlite"
+        if store_state == "empty":
+            with sqlite3.connect(database) as connection:
+                connection.execute("CREATE TABLE lane_health (resource TEXT PRIMARY KEY, kind TEXT, reachable INTEGER, "
+                                   "reason TEXT, fix TEXT, command TEXT, source TEXT, ts TEXT, failure_kind TEXT)")
+        elif store_state == "corrupt":
+            database.write_bytes(b"invalid sqlite database")
+        output = io.StringIO()
+        with (patch.object(configuration, "db_path", return_value=database),
+              patch.object(lanes, "_probe_cache_path", return_value=Path(directory) / "missing-probe"),
+              patch.object(measurement, "health_reds", reliability.health_reds),
+              patch.object(bulkgate, "require_eval", return_value=True),
+              patch.object(lane_balance, "resolve_lane_gate_judge", return_value=(JUDGE, "pinned")),
+              patch.object(lane_balance._reference_data_accessors, "resolve_lanes", return_value=[READY_LANE]),
+              patch.object(lane_balance._reference_data_accessors, "resolve_lane_provider", return_value=READY_LANE),
+              patch.object(lane_balance._execution_accessors, "resolve_provider_for", return_value=READY_LANE),
+              contextlib.redirect_stdout(output)):
+            gate._report_doctor_eval_judge_policy()
+        result = output.getvalue()
+        if store_state == "corrupt":
+            assert "health store unreadable:" in result and "NOT READY" in result
+        else:
+            assert "not checked: no recorded state" in result
+        assert "🟢" not in result
+        if store_state != "corrupt":
+            assert "pin with --eval-model" in result
+
+
+def test_eval_judge_absent_or_empty_store_is_not_checked():
+    for store_state in ("empty", "absent"):
+        check_judge_absent_or_corrupt_store(store_state)
+
+
+def test_eval_judge_corrupt_store_is_unreadable():
+    check_judge_absent_or_corrupt_store("corrupt")
 
 
 if __name__ == "__main__":
@@ -259,4 +306,6 @@ if __name__ == "__main__":
     test_eval_judge_undated_failure_detail()
     test_eval_judge_candidate_exclusions()
     test_eval_judge_newer_failure_survives_cooldown()
-    test_eval_judge_missing_health_store_reports_unavailable()
+    test_eval_judge_health_store_conditions_with_recorded_probe()
+    test_eval_judge_absent_or_empty_store_is_not_checked()
+    test_eval_judge_corrupt_store_is_unreadable()

@@ -75,7 +75,16 @@ def _read_health_red_rows(cutoff, read_only, budget, reliability, resources=None
 
     if read_only:
         path = Path(db_path()).resolve()
+        if include_success:
+            try:
+                path.stat()
+            except FileNotFoundError:
+                return []
         with closing(open_ledger_connection(path.as_uri() + "?mode=ro", uri=True, tune=False)) as db:
+            if include_success and not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health'"
+            ).fetchone():
+                return []
             return fetch_requested_health_red_rows(db)
     reliability._health_db()
     with ledger_op(budget.BUDGET_AUXILIARY_POOL_KEY,

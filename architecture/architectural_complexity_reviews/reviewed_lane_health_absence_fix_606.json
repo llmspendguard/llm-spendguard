@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; distinguish absent lane health records from unreadable stores",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/measurement/health_read_only.py": {
+      "old": {
+        "max_cc": 16,
+        "mi": 38.8060507803044
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 37.042025406652556
+      }
+    }
+  }
+}

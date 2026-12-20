@@ -1917,7 +1917,10 @@ def recorded_lane_gate_judge_state(model, *, include_details=False):
     from spendguard.platform import platform_accessors
 
     lanes = _reference_data_accessors.resolve_lanes()
-    reds = health_reds(read_only=True, resources=[("lane", lane) for lane in lanes], include_success=True)
+    try:
+        reds = health_reds(read_only=True, resources=[("lane", lane) for lane in lanes], include_success=True)
+    except Exception as error:
+        raise RuntimeError(f"health store unreadable: {error}") from error
     try:
         provider = _execution_accessors.resolve_provider_for(model)
     except ValueError:

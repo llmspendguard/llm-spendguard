@@ -73,7 +73,7 @@ def _last_probe_ok(lane, *, strict=False):
         r = json.loads(_probe_cache_path().read_text()).get(lane) or {}
         return (r.get("ok") if strict else bool(r.get("ok")), r.get("ts") or "")
     except FileNotFoundError:
-        return (False, "")
+        return (None if strict else False, "")
     except Exception:
         if strict:
             raise
