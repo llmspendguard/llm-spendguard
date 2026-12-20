@@ -19,7 +19,7 @@ HEALTH_SWEEP_TEST_BUDGET = 0.05
 
 
 class HealthSweepPhaseContract(unittest.TestCase):
-    def test_metered_finishes_before_lanes_and_timeout_is_partial(self):
+    def test_metered_finishes_before_lanes_and_measured_timeout_is_failure(self):
         events = []
         plan = {"lanes": [("example", None)], "metered": [("example", "model")]}
         def metered(*args):
@@ -36,7 +36,8 @@ class HealthSweepPhaseContract(unittest.TestCase):
             result = reliability.sweep(run=True)
         self.assertEqual(events, ["metered", "lane"])
         self.assertIn("warmup_s", result)
-        self.assertTrue(result["partial"])
+        # A measured timeout is a failure, not an incomplete sweep (owner phase-contract intent).
+        self.assertFalse(result["partial"])
         self.assertEqual(reliability._remediation_failure_class(result["lanes"]["example"]), "timeout")
 
     def test_health_surface_preserves_sweep_metadata(self):
