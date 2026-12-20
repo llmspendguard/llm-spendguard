@@ -732,7 +732,8 @@ def _run_lane_bulk_cli_inner(argv):
             try:
                 res = lane_balance.bulk_delegate(tasks, intent, system=system, checkpoint=ck_p,
                                                  refuse_billed=refuse, stats=_stats, force=_force, tier=tier_p,
-                                                 lanes=_lanes, hedge_ms=hedge_ms, gate_sig=gate_sig_p, schema=schema)
+                                                 lanes=_lanes, hedge_ms=hedge_ms, gate_sig=gate_sig_p, schema=schema,
+                                                 eval_model=eval_model_p)
             except Exception as error:
                 record, code = _lane_refusal_accessors.resolve_lane_refusal_record(error, intent=intent, count=len(tasks),
                                                    threshold=_admission.resolve_preview_max(), signature=gate_sig_p,

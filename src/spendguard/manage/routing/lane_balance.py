@@ -543,7 +543,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                   on_miss=None, batch_submit=None, batch_model=None, batch_cap=None,
                   hedge_ms=None, strategy=None, metered_only=False, sla_class=None, record_route=True,
                   budget_usd=None, auth_over_quota=False, executor=None, lanes_or_default=False,
-                  pinned_model=None, settled_result_callback=None, template_id=None, template_version=None):
+                  pinned_model=None, settled_result_callback=None, template_id=None, template_version=None,
+                  eval_model=None):
     """Fan a LIST of similar tasks across ALL viable idle lanes CONCURRENTLY — the right shape for a BULK job (e.g.
     symgrep's ~6k one-sentence symbol descriptions) that the per-call bandit would trickle one at a time. Each task
     runs on a lane (round-robin across the lanes the bandit rates GOOD for this intent), each admission BOUNDED by
@@ -754,7 +755,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                                reasoning, metered_only, images=images_for is not None,
                                template_id=template_id, template_version=template_version,
                                callable_work=callable(prompt_for) or callable(model_for),
-                               vision_model=vision_model, pinned_model=pinned_model, effective_arms=_signed_arms)
+                               vision_model=vision_model, pinned_model=pinned_model, effective_arms=_signed_arms,
+                               eval_model=eval_model)
     LANE_UNAVAILABLE = _lane_gate_accessors.resolve_lane_unavailable_reason()
     # TIER CONFINEMENT (a cost RAIL, declared once). When `tier` is given, each lane contributes its OWN model FOR
     # this capability GROUP — lane_catalog.lane_model_for_tier(lane, tier): its cheap model for `cheap`, its strong
@@ -1903,7 +1905,8 @@ def _lane_gate_effective_pool(lanes):
 
 def lane_bulk_work_signature(intent, system=None, lanes=None, tier=None, refuse_billed=False, schema=None,
                              reasoning=None, metered_only=False, images=False, template_id=None,
-                             template_version=None, vision_model=None, pinned_model=None, effective_arms=None):
+                             template_version=None, vision_model=None, pinned_model=None, effective_arms=None,
+                             eval_model=None):
     """Bind shared instructions and routing configuration, not individual chunks, to the gate."""
     import hashlib
     pool = sorted(_lane_gate_effective_pool(lanes))
@@ -1911,7 +1914,8 @@ def lane_bulk_work_signature(intent, system=None, lanes=None, tier=None, refuse_
               if tier else sorted(effective_arms if effective_arms is not None else _bulk_arms(intent, lanes=pool)))
     work = {"intent": intent, "system": system, "lanes": pool, "tier": tier,
             "models": models, "refuse_billed": refuse_billed, "schema": schema, "reasoning": reasoning,
-            "metered_only": metered_only, "images": images, "vision_model": vision_model, "pinned_model": pinned_model}
+            "metered_only": metered_only, "images": images, "vision_model": vision_model, "pinned_model": pinned_model,
+            "eval_model": eval_model}
     work_digest = hashlib.sha256(json.dumps(work, sort_keys=True, default=str).encode()).hexdigest()
     return _lane_gate_accessors.resolve_sig(f"{LANE_FAN_MODEL}:{work_digest}", template_id=template_id,
                                             template_version=template_version)
@@ -1928,14 +1932,16 @@ def _lane_gate_preview_scope():
 
 def require_lane_bulk_gate(intent, count, system, lanes, tier, refuse_billed, schema, gate_sig, reasoning=None,
                            metered_only=False, images=False, template_id=None, template_version=None,
-                           callable_work=False, vision_model=None, pinned_model=None, effective_arms=None):
+                           callable_work=False, vision_model=None, pinned_model=None, effective_arms=None,
+                           eval_model=None):
     """Enforce that a fresh signature belongs to this exact lane work class."""
     if (_lane_gate_test_active.get() and count <= _lane_gate_accessors.resolve_preview_max()
             or _lane_gate_accessors.resolve_mode() == "off" or count < _lane_gate_accessors.resolve_preview_max()):
         return
+    judge = _lane_gate_accessors.resolve_gate_eval_model(eval_model)
     expected = lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
                                         metered_only, images, template_id, template_version, vision_model, pinned_model,
-                                        effective_arms)
+                                        effective_arms, judge)
     if callable_work and not (template_id and template_version):
         status = {"fresh": False, "reason": "callable work requires template_id and template_version"}
     else:
@@ -2028,11 +2034,11 @@ def lane_bulk_gate_plan(tasks, intent, system=None, lanes=None, tier=None, refus
                  if lane_values and all(row["estimated_plan_value_usd"] is not None for row in lane_values) else None)
     signature = lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
                                         metered_only, images_for is not None, template_id, template_version,
-                                        vision_model, pinned_model)
+                                        vision_model, pinned_model, eval_model=judge)
     sample_indexes = _lane_gate_sample_indexes(tasks, signature, _lane_gate_accessors.resolve_preview_max())
     return {"signature": signature, "sampled_task_indexes": sample_indexes, "sample_size": len(sample_indexes),
             "signature_scope": "Binds intent, shared system instruction, configured lane pool and models, routing options, "
-                               "schema, reasoning, image and model settings, and template identity/version; "
+                               "schema, reasoning, image and model settings, eval judge, and template identity/version; "
                                "does not bind individual task contents. Different task files in this work class "
                                "share authorization within gate.freshness_hours.",
             "lanes": estimate.get("lanes", []), "eval_model": judge,

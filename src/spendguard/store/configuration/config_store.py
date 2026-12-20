@@ -39,6 +39,7 @@ RT_LOG = HOME / "realtime_log.jsonl"          # real-time spend log (per-day-per
 
 
 CONFIG_JSON = HOME / "config.json"             # operational (non-secret) config: caps, budget, emit
+ADVISOR_DEFAULTS_CATALOG_PATH = Path(__file__).resolve().parents[1] / "reference_data" / "model_catalog.json"
 
 
 CODEX_POOL_SIZE_DEFAULT = 20   # warm codex app-servers kept ready per host, fleet-wide default (was 12). The
@@ -805,7 +806,15 @@ def advisor_model():
 def advisor_judge_model():
     """Model for BULK quality reconstruction / judging. Batch API; capped by caps.meta.
     Configurable: env SPENDGUARD_ADVISOR_JUDGE_MODEL > config.json advisor.judge_model > default (Haiku 4.5)."""
-    return os.getenv("SPENDGUARD_ADVISOR_JUDGE_MODEL") or _cfg_get("advisor", "judge_model", "claude-haiku-4-5")
+    import json
+
+    env_model = os.getenv("SPENDGUARD_ADVISOR_JUDGE_MODEL")
+    if env_model:
+        return env_model
+    configured_model = _cfg_get("advisor", "judge_model", None)
+    if configured_model is not None:
+        return configured_model
+    return json.loads(ADVISOR_DEFAULTS_CATALOG_PATH.read_text(encoding="utf-8"))["advisor_defaults"]["judge_model"]
 
 
 def advisor_adjudicator_model():

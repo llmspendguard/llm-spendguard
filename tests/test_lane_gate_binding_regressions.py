@@ -16,6 +16,24 @@ from spendguard.manage.admission.spend_refusal_error import GateBlocked  # noqa:
 
 
 class LaneGateBindingRegressions(unittest.TestCase):
+    def test_eval_judge_changes_signature_and_dispatch_rechecks_selection(self):
+        automatic = ["first"]
+        with (patch.object(lane_balance._lane_gate_accessors, "resolve_mode", return_value="block"),
+              patch.object(lane_balance._lane_gate_accessors, "resolve_preview_max", return_value=1),
+              patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
+              patch.object(lane_balance._lane_gate_accessors, "resolve__log_block"),
+              patch.object(lane_balance._lane_gate_accessors, "resolve_gate_eval_model",
+                           side_effect=lambda model: model or automatic[0])):
+            first = lane_balance.lane_bulk_work_signature("intent", refuse_billed=True, eval_model="first")
+            second = lane_balance.lane_bulk_work_signature("intent", refuse_billed=True, eval_model="second")
+            self.assertNotEqual(first, second)
+            lane_balance.require_lane_bulk_gate("intent", 2, None, None, None, True, None, first)
+            automatic[0] = "second"
+            with self.assertRaises(GateBlocked):
+                lane_balance.require_lane_bulk_gate("intent", 2, None, None, None, True, None, first)
+            lane_balance.require_lane_bulk_gate("intent", 2, None, None, None, True, None, first,
+                                               eval_model="first")
+
     def test_dispatch_axes_change_signature(self):
         base = lane_balance.lane_bulk_work_signature("intent")
         for axis in ({"reasoning": "high"}, {"metered_only": True}, {"images": True},
