@@ -5,6 +5,8 @@ retry an append if that inode is no longer active. Compaction is therefore
 safe for completed writes, including writers paused across rotation.
 """
 
+# Queue archive helpers require serialized writers; this journal supports concurrent single-write appends.
+
 import base64
 import gzip
 import hashlib
