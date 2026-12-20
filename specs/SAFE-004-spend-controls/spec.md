@@ -12,6 +12,8 @@ Source: INTENT.md:126–128.
 
 **Owner decision, 2026-12-11:** translate an unsupported explicitly requested reasoning effort and run with a visible warning. **Owner decision, 2026-12-11:** record requested and effective effort on the call row with a warning, and estimate using the effective effort. The incident is documented in docs/GUARDRAILS_reasoning_overspend.md.
 
+**Owner decision, 2026-12-15 12:45, 13:02, and 15:06:** retain past records, ship working behavior and simplify iteratively, and keep request-path work within time bounds. Lane gate signatures bind the selected evaluation judge, and dispatch checks the judge again before using an authorization.
+
 ## Functional Requirements
 
 - **SAFE-004-FR-01**: Enforce running budgets at the call door; do not cut reasoning mid-thought before measuring its cost; price reasoning tokens as output.

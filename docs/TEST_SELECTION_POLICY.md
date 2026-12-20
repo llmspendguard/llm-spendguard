@@ -33,7 +33,7 @@ The always-full paths and their reasons are:
 | Paths | Reason |
 | --- | --- |
 | `.github/*` | CI configuration changes the suite or its execution environment. |
-| `pyproject.toml`, `**/pyproject.toml`, `requirements*.txt`, `**/requirements*.txt`, `*.lock`, `**/*.lock`, `Pipfile`, `Pipfile.lock` | Packaging and dependency changes can affect every test. |
+| `pyproject.toml`, `**/pyproject.toml`, `setup.py`, `requirements*.txt`, `**/requirements*.txt`, `*.lock`, `**/*.lock`, `Pipfile`, `Pipfile.lock` | Packaging and dependency changes can affect every test. |
 | `tests/conftest*`, `tests/test_runner.py`, `tests/_gate_*` | Shared test setup and gate contracts affect suite execution globally. |
 | `scripts/test/chunked_suite.py`, `scripts/test/prepush_ci_parity_gate.py` | These run the suite and its pre-push legs. |
 | `scripts/test/shadow_test_selection.py`, `scripts/test/test_selection_plan.py`, `scripts/test/test_selection_policy.py`, `scripts/test/test_dependency_recording.py`, `scripts/test/test_dependency_map_reader.py`, `scripts/test/dependency_execution_coverage.ini` | These select tests or define and interpret dependency evidence. |
@@ -47,10 +47,83 @@ The former always-full test included `scripts/catalog/build_catalog_db.py` in
 its global-path tuple. That assertion encoded the old broad `scripts/catalog/*`
 rule; the test now verifies selection through recorded dependencies instead.
 
+On push, schedule, and workflow_dispatch, CI records dependency evidence during
+the existing full-suite test shards, then checks every expected shard before
+publishing the same exact-commit map. The gate-plan job publishes the shared
+selection-plan artifact, including timings.json, on each event. A missing shard
+or conflicting evidence refuses publication. The aggregate job is required by
+tests-passed on those events, allowing a branch dispatch to exercise the complete
+map before merge. This implements the owner
+directions of 2026-12-15 13:02 (ship working behavior and simplify) and 15:06
+(keep testing within its time bounds).
+
+Each shard captures its commit and dirty status at pytest session start, before
+duration records or the JUnit report are generated. The aggregate still rejects
+a map whose source tree was dirty at that point. This snapshot supports the
+owner's 2026-12-15 13:02 and 15:06 directions above.
+
+The pytest runner uses the same process-group boundary with recording on or off.
+On timeout it terminates, then kills the group and bounds pipe collection; the
+failure includes captured output even when descendants hold pipes open. Recorded
+shards also retain the child PID for dependency aggregation.
+With coverage enabled, the runner uses the repository coverage configuration;
+an inherited configuration is retained only for an active outer dependency
+recorder whose startup module, environment and active tracer configuration match
+this repository. A conflicting inherited configuration fails before launching a
+test, including when dependency recording is enabled. A nested pytest
+sample run clears the outer shard index before selecting its own sample, so
+the outer partition cannot discard that sample. These contracts support the
+owner's 2026-12-15 13:02 and 15:06 directions above.
+
+Following the owner's 2026-12-15 13:02 and 15:06 directions, coverage startup
+must not create or remove files in an interpreter's
+site-packages, including in nested controllers. Recording uses coverage's
+installed startup support and verifies it before collecting dependency evidence;
+an unavailable startup hook must not silently produce a complete map.
+
 Aggregation reads each process START and EXIT record and unions evidence by
-test. It reads and parses each distinct source only once per aggregation;
-the source-scope cache is discarded when aggregation finishes. Missing exit
+test. Each pytest worker reuses its source-text and source-scope caches across
+test aggregations; the caches are discarded when the worker exits. Missing exit
 records use precomputed per-PID counts instead of rescanning all STARTs.
+The shard test step uses the same source import path as the serial recorder.
+The reusable dependency-map safety comparison reports every lost path and unit
+for shared tests, exempting only source paths changed between the clean map
+commits. These measures follow the owner's 2026-12-15 13:02 and 15:06
+directions to ship working behavior and keep testing within its time bounds.
+The comparison also fails for each baseline test still in the candidate commit's
+test inventory that is absent from the candidate map; deleted tests are exempt,
+and candidate-only tests are reported separately without failing the comparison.
+The comparison CLI supports both direct script execution and module execution;
+both forms load the same selection policy and validate the same map evidence.
+Catalog opens also retain the catalog compiler inputs and all scopes in the
+reviewed compiler files, so a warm cache does not omit the cold compile path.
+Recording any catalog connection line retains all its scopes. Every test also
+retains all scopes in the reviewed ledger cleanup files: garbage collection
+may execute them in a test that never otherwise touches the ledger. These
+expansions do not establish complete map equivalence; compare complete maps to
+detect other omissions.
+
+Untracked editable-install `entry_points.txt` and `direct_url.json` metadata
+are represented by the packaging configuration paths in both map envelopes
+and safety comparisons; tracked files retain their identity. Every test retains
+those configuration paths, which both force full selection. This accounts for
+generated entry points and installer provenance even when metadata is absent or
+removed between tests. Observing the setup, bounded ledger read, owner liveness,
+or expected-output execution files retains all scopes in the observed file:
+their branches depend respectively on install state, read progress, observer
+scheduling, and prior history. These conservative rules follow the owner's
+2026-12-15 13:02 and 15:06 directions above.
+
+Following the owner's 2026-12-15 13:02 and 15:06 directions, test shards create
+fresh editable installations, matching the serial recorder's install mode.
+The reviewed state-dependent execution files retain all scopes when observed;
+the token-operation import group is retained together, and ledger cleanup
+files remain unconditional because cleanup can run asynchronously. Map
+envelopes and safety comparisons exclude the reviewed runtime artifact
+locations (pytest caches, Hypothesis data, duration records, bytecode and
+temporary test directories). Tracked files are protected, as are files in the
+recorded test's own temporary directory. Temporary-looking untracked source remains an ambiguity of
+this convention and must not be treated as independently proven source coverage.
 
 A synthetic full-inventory run on 2026-12-17 merged 1,342 process records
 with 100 source references each in 2.716 seconds. It read and parsed 100

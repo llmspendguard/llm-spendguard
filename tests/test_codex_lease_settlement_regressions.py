@@ -27,7 +27,7 @@ LEASE_TEST_BIRTH_SHIFT_S = 10
 @pytest.mark.parametrize("failure", ["timeout", "dead_pipe"])
 def test_warm_failed_call_settles_registered_lease(failure):
     worker = codex_daemon._CodexDaemon()
-    def lease_failure_write(process, message):
+    def lease_failure_write(process, message, *, task_deadlines=None):
         if failure == "dead_pipe":
             raise BrokenPipeError()
     with patch.object(worker, "ensure_running", return_value=SimpleNamespace(pid=os.getpid())), \
@@ -87,7 +87,9 @@ def test_connection_refusal_does_not_fail_warm_turn(tmp_path, monkeypatch):
     prepare_lease_journal_fixture(tmp_path, monkeypatch)
     worker = codex_daemon._CodexDaemon()
 
-    def reply_to_journal_turn(process, message):
+    def reply_to_journal_turn(process, message, *, task_deadlines=None, admit_write=None):
+        if admit_write is not None:
+            admit_write(lambda descriptor, pending: len(pending), None, b"fixture")
         waiter = worker._waiters[message["id"]]
         if message["method"] == "thread/resume":
             response = {"result": {"thread": {"id": LEASE_TEST_THREAD}, "sandbox": {"type": "readOnly"}}}

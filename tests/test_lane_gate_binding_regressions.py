@@ -20,7 +20,7 @@ from spendguard.manage.admission.spend_refusal_error import GateBlocked  # noqa:
 
 class LaneGateBindingRegressions(unittest.TestCase):
     def test_pinned_gate_binds_the_stored_quality_bar(self):
-        options = {"pinned_model": "model", "refuse_billed": True}
+        options = {"pinned_model": "model", "refuse_billed": True, "eval_model": "judge"}
         first = lane_balance.lane_bulk_work_signature("intent", quality_bar="accurate", **options)
         second = lane_balance.lane_bulk_work_signature("intent", quality_bar="complete", **options)
         self.assertNotEqual(first, second)
@@ -32,12 +32,31 @@ class LaneGateBindingRegressions(unittest.TestCase):
               patch.object(lane_balance._lane_gate_accessors, "resolve_preview_max", return_value=1),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status",
                            return_value={"fresh": True, "eval_bar": "accurate"}),
-              patch.object(lane_balance._lane_gate_accessors, "resolve__log_block")):
+              patch.object(lane_balance._lane_gate_accessors, "resolve__log_block"),
+              patch.object(lane_balance, "resolve_lane_gate_judge", return_value=("judge", "fixture"))):
             lane_balance.require_lane_bulk_gate("intent", 2, None, None, None, True, None, first,
                                                pinned_model="model")
             with self.assertRaises(GateBlocked):
                 lane_balance.require_lane_bulk_gate("intent", 2, None, None, None, True, None, second,
                                                    pinned_model="model")
+
+    def test_eval_judge_changes_signature_and_dispatch_rechecks_selection(self):
+        automatic = ["first"]
+        with (patch.object(lane_balance._lane_gate_accessors, "resolve_mode", return_value="block"),
+              patch.object(lane_balance._lane_gate_accessors, "resolve_preview_max", return_value=1),
+              patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
+              patch.object(lane_balance._lane_gate_accessors, "resolve__log_block"),
+              patch.object(lane_balance, "resolve_lane_gate_judge",
+                           side_effect=lambda model: (model or automatic[0], "fixture"))):
+            first = lane_balance.lane_bulk_work_signature("intent", refuse_billed=True, eval_model="first")
+            second = lane_balance.lane_bulk_work_signature("intent", refuse_billed=True, eval_model="second")
+            self.assertNotEqual(first, second)
+            lane_balance.require_lane_bulk_gate("intent", 2, None, None, None, True, None, first)
+            automatic[0] = "second"
+            with self.assertRaises(GateBlocked):
+                lane_balance.require_lane_bulk_gate("intent", 2, None, None, None, True, None, first)
+            lane_balance.require_lane_bulk_gate("intent", 2, None, None, None, True, None, first,
+                                               eval_model="first")
 
     def test_dispatch_axes_change_signature(self):
         base = lane_balance.lane_bulk_work_signature("intent")
@@ -55,10 +74,16 @@ class LaneGateBindingRegressions(unittest.TestCase):
 
     def test_actual_dispatch_arguments_are_recomputed(self):
         with (patch.object(lane_balance._lane_gate_accessors, "resolve_mode", return_value="block"),
+              patch.object(lane_balance, "resolve_lane_gate_judge", return_value=(None, "fixture")),
               patch.object(lane_balance._lane_gate_accessors, "resolve_preview_max", return_value=1),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
               patch.object(lane_balance._lane_gate_accessors, "resolve__log_block")):
             signed = lane_balance.lane_bulk_work_signature("intent", refuse_billed=True)
+            # Even with a ready judge and a fresh status, absent authorization is refused.
+            with patch.object(lane_balance, "_preflight_lane_gate_judge", return_value=None):
+                lane_balance._preflight_lane_gate_judge("fixture-judge")
+                with self.assertRaisesRegex(GateBlocked, "signature missing or belongs to a different lane work class"):
+                    lane_balance.require_lane_bulk_gate("intent", 2, None, None, None, True, None, None)
             with self.assertRaises(GateBlocked):
                 lane_balance.require_lane_bulk_gate("intent", 2, None, None, None, True, None, signed,
                                                    reasoning="different")
@@ -146,6 +171,7 @@ class LaneGateBindingRegressions(unittest.TestCase):
     def test_fan_recomputes_signature_from_dispatch_reasoning(self):
         arms = [("lane", "model")]
         with (patch.object(lane_balance, "_bulk_arms", return_value=arms),
+              patch.object(lane_balance, "resolve_lane_gate_judge", return_value=(None, "fixture")),
               patch.object(lane_balance.bulk_resilience, "require_resilient"),
               patch.object(lane_balance._lane_gate_accessors, "resolve_mode", return_value="block"),
               patch.object(lane_balance._lane_gate_accessors, "resolve_preview_max", return_value=1),
@@ -160,6 +186,7 @@ class LaneGateBindingRegressions(unittest.TestCase):
         configured = ["first"]
         with (patch.object(lane_balance.config, "_cfg_get", side_effect=lambda *args: configured
                            if args[:2] == ("advisor", "delegate_lanes") else None),
+              patch.object(lane_balance, "resolve_lane_gate_judge", return_value=(None, "fixture")),
               patch.object(lane_balance, "_bulk_arms", side_effect=lambda intent, lanes=None:
                            [(lane, "model") for lane in (lanes or configured)]),
               patch.object(lane_balance.bulk_resilience, "require_resilient"),
@@ -192,7 +219,7 @@ class LaneGateBindingRegressions(unittest.TestCase):
             dispatched.extend(kwargs["prompt_for"](item) for item in tasks)
             return [output]
         with (patch.object(lane_balance, "_preflight_lane_gate_judge"),
-              patch.object(lane_balance._lane_gate_accessors, "resolve_gate_eval_model", return_value="judge"),
+              patch.object(lane_balance, "resolve_lane_gate_judge", return_value=("judge", "fixture")),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gated_batch", return_value=CaptureLaneGateJob()),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
               patch.object(routing_accessors, "resolve_lane_fan_estimate", return_value=estimate),

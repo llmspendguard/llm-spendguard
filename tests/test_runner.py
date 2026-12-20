@@ -7,15 +7,15 @@ and guarantees none touch the real ~/.spendguard. `pytest` from the repo root ru
 import os
 import sys
 import glob
+import hashlib
 import json
 import time
-import atexit
 import tempfile
-import sysconfig
 import subprocess
 import math
 import pathlib
 import shutil
+import signal
 from datetime import datetime, timezone
 
 import conftest
@@ -37,6 +37,7 @@ from _runner_budget_calibration import (
 # Reference-machine seconds; runner compute calibration scales this tight budget.
 FILE_BUDGET_S = 120
 RUNNER_SUBPROCESS_TIMEOUT_S = 600
+RUNNER_TIMEOUT_PIPE_COLLECTION_S = 5
 RUNNER_ORDINARY_FILE_MULTIPLIER = 1.0
 # Perf tier: unchanged full-ledger containment proof (120k+ rows). Coverage
 # -n auto measured 176.465s versus 92.029s focused (1.918x contention).
@@ -77,7 +78,11 @@ SCRIPTS = sorted(
     if os.path.basename(f) != "test_runner.py"
 )
 
+RUNNER_DEPENDENCY_MAP_ENV = "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP"
 RUNNER_SELECTION_ENV = "SPENDGUARD_TEST_SELECTION_FILE"
+RUNNER_DEPENDENCY_STARTUP_MODULE = "spendguard_test_dependency_startup"
+RUNNER_DEPENDENCY_RECORDER_PATH = pathlib.Path(REPO) / "scripts" / "test" / "test_dependency_recording.py"
+RUNNER_DEPENDENCY_SOURCE_SCOPE_CACHE = {}
 if os.environ.get(RUNNER_SELECTION_ENV):
     selection = json.loads(pathlib.Path(os.environ[RUNNER_SELECTION_ENV]).read_text())
     selected_paths = set(selection["tests"])
@@ -87,15 +92,32 @@ if os.environ.get(RUNNER_SELECTION_ENV):
     SCRIPTS = [path for path in SCRIPTS if os.path.relpath(path, REPO) in selected_paths]
 
 # Optional coverage: SPENDGUARD_COVERAGE=1 measures each subprocess-isolated script. After pytest:
-# coverage combine && coverage report. We use coverage's startup hook (below) rather than `coverage run` so
+# coverage combine && coverage report. We use coverage's distribution startup hook rather than `coverage run` so
 # code imported DURING interpreter startup is counted too.
 COVERAGE_ENABLED = "1"
 COVERAGE = os.environ.get("SPENDGUARD_COVERAGE") == COVERAGE_ENABLED
-COVERAGE_HOOK_ENV = "SPENDGUARD_COVERAGE_HOOK"
 RCFILE = os.path.join(REPO, ".coveragerc")
-RUNNER_COVERAGE_STARTUP_PTH_FILENAME = "_spendguard_cov_subprocess.pth"
 RUNNER_DURATION_DIRECTORY_ENV = "SPENDGUARD_GATE_DURATION_DIRECTORY"
 RUNNER_DURATION_RECORD_SUFFIX = ".json"
+
+
+def runner_has_verified_dependency_recorder(env):
+    """Preserve coverage only when this process actually started the repository recorder."""
+    recorder = sys.modules.get(RUNNER_DEPENDENCY_STARTUP_MODULE)
+    coverage_module = sys.modules.get("coverage")
+    active_coverage = coverage_module.Coverage.current() if coverage_module is not None else None
+    if recorder is None or active_coverage is None:
+        return False
+    config_path = RUNNER_DEPENDENCY_RECORDER_PATH.with_name(recorder.DEPENDENCY_COVERAGE_CONFIG_NAME)
+    return (
+        pathlib.Path(recorder.__file__).resolve() == RUNNER_DEPENDENCY_RECORDER_PATH.resolve()
+        and active_coverage.config.config_file is not None
+        and pathlib.Path(active_coverage.config.config_file).resolve() == config_path.resolve()
+        and env.get("COVERAGE_PROCESS_START") == str(config_path)
+        and env.get(recorder.DEPENDENCY_COVERAGE_CONFIG_ENV) == str(config_path)
+        and bool(env.get(recorder.DEPENDENCY_PROCESS_DIR_ENV))
+        and bool(env.get(recorder.DEPENDENCY_COVERAGE_DATA_ENV))
+    )
 
 
 def write_runner_duration_record(script, seconds):
@@ -123,30 +145,41 @@ def write_runner_duration_record(script, seconds):
             os.unlink(temporary_path)
 
 
-def _enable_startup_coverage():
-    """Install a controller-owned .pth that runs `coverage.process_startup()` at interpreter start.
-    Isolated children inherit the controller's hook and must not install one. .pth files execute BEFORE
-    sitecustomize, so on a gated venv (whose sitecustomize imports + install()s spendguard at startup) the
-    tracer is already attached — gate.py / pricing.py / __init__.py import-time lines get counted instead of
-    being missed by a later-attaching `coverage run`. Activated per-subprocess via COVERAGE_PROCESS_START.
-    An existing hook is left untouched; only a hook created here is removed at exit. Returns the .pth path,
-    or None if site-packages isn't writable (then we fall back to `coverage run`, which still works but
-    undercounts startup imports)."""
+def run_runner_subprocess(cmd, env, slot_fds, timeout, budget_scale):
+    """Run an isolated script and bound collection even when descendants retain pipes."""
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               env=env, cwd=REPO, pass_fds=slot_fds, start_new_session=True)
     try:
-        pth = os.path.join(sysconfig.get_paths()["purelib"], RUNNER_COVERAGE_STARTUP_PTH_FILENAME)
-        with open(pth, "x") as f:
-            f.write("import coverage; coverage.process_startup()\n")
-        atexit.register(lambda: os.path.exists(pth) and os.remove(pth))
-        return pth
-    except FileExistsError:
-        return pth
-    except OSError:
-        return None
-
-
-# The pytest controller owns the hook for the entire session. Workers and
-# scripts importing this module must never rewrite or remove that shared file.
-_COV_PTH = os.environ.get(COVERAGE_HOOK_ENV) or None if COVERAGE else None
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as initial_timeout:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            stdout, stderr = process.communicate(timeout=RUNNER_TIMEOUT_PIPE_COLLECTION_S * budget_scale)
+        except subprocess.TimeoutExpired as termination_timeout:
+            stdout, stderr = termination_timeout.output, termination_timeout.stderr
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            stdout, stderr = process.communicate(timeout=RUNNER_TIMEOUT_PIPE_COLLECTION_S * budget_scale)
+        except subprocess.TimeoutExpired as collection_timeout:
+            stdout, stderr = collection_timeout.output, collection_timeout.stderr
+            process.stdout.close()
+            process.stderr.close()
+            process.poll()
+        def timeout_text(value):
+            return value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
+        raise AssertionError(
+            f"{os.path.basename(cmd[-1])} timed out after {timeout}s\n"
+            f"stdout:\n{timeout_text(stdout or initial_timeout.output)}\n"
+            f"stderr:\n{timeout_text(stderr or initial_timeout.stderr)}"
+        ) from initial_timeout
+    return subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr), process.pid
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=[os.path.basename(s) for s in SCRIPTS])
@@ -159,22 +192,40 @@ def test_script(script, runner_budget_scale):
         scratch_tmpdir = tempfile.mkdtemp(prefix=RUNNER_SCRATCH_TMPDIR_PREFIX, dir=GATE_SHORT_TMPDIR_BASE)
         validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir)
         env = _child_env(scratch_home, scratch_tmpdir, runner_budget_scale)
+        inherited_coverage = env.get("COVERAGE_PROCESS_START")
+        if (COVERAGE and inherited_coverage
+                and pathlib.Path(inherited_coverage).resolve() != pathlib.Path(RCFILE).resolve()
+                and not runner_has_verified_dependency_recorder(env)):
+            raise RuntimeError(f"conflicting COVERAGE_PROCESS_START: {inherited_coverage}")
+        # Only the pytest controller owns the shard output; nested pytest sessions
+        # inside a test script must not attempt to initialize the same directory.
+        env.pop(RUNNER_DEPENDENCY_MAP_ENV, None)
         audit_path = pathlib.Path(scratch_tmpdir) / RUNNER_COMPRESSED_READ_AUDIT_NAME
-        if COVERAGE:
-            env["COVERAGE_PROCESS_START"] = RCFILE
-            # with the .pth hook → plain python (coverage starts at startup, traces sitecustomize imports);
-            # without it → `coverage run` (attaches after startup, misses those import-time lines).
-            cmd = ([sys.executable, script] if _COV_PTH
-                   else [sys.executable, "-m", "coverage", "run", "-p", "--rcfile", RCFILE, script])
-        else:
-            cmd = [sys.executable, script]
+        map_output = os.environ.get(RUNNER_DEPENDENCY_MAP_ENV) if script in SCRIPTS else None
+        record_dir = None
+        if map_output:
+            from scripts.test.test_dependency_recording import dependency_recording_environment
+            test_key = os.path.relpath(script, REPO)
+            record_dir = pathlib.Path(map_output + ".records") / hashlib.sha256(os.fsencode(test_key)).hexdigest()
+            env = dependency_recording_environment(env, record_dir)
+        if COVERAGE and not map_output:
+            if not runner_has_verified_dependency_recorder(env):
+                env["COVERAGE_PROCESS_START"] = RCFILE
+        cmd = [sys.executable, script]
         with host_test_subprocess_slot(script) as (slot_fds, slot_name):
             set_host_test_slot_environment(env, slot_fds, slot_name)
             t0 = time.monotonic()
-            r = subprocess.run(cmd, capture_output=True, text=True, env=env,
-                               timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale, cwd=REPO,
-                               pass_fds=slot_fds)
+            r, process_pid = run_runner_subprocess(
+                cmd, env, slot_fds, RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale, runner_budget_scale)
             took = time.monotonic() - t0
+            if record_dir is not None:
+                from scripts.test.test_dependency_recording import merge_dependency_process_records
+                record = merge_dependency_process_records(
+                    record_dir, process_pid, source_scope_cache=RUNNER_DEPENDENCY_SOURCE_SCOPE_CACHE)
+                (record_dir / "result.json").write_text(json.dumps({test_key: record}, sort_keys=True))
+                if COVERAGE:
+                    for data_file in record_dir.glob(".coverage.*"):
+                        shutil.copyfile(data_file, pathlib.Path(REPO) / data_file.name)
             write_runner_duration_record(script, took)
         compressed_read_violations = audit_path.read_text() if audit_path.exists() else ""
     finally:
@@ -208,8 +259,9 @@ def runner_scratch_entries():
             if entry.name.startswith(RUNNER_SCRATCH_PREFIXES)}
 
 
-def test_runner_subprocess_scratch_has_no_net_growth(runner_budget_scale):
-    """A real runner-dispatched subprocess must leave no scratch after its result is collected."""
+def test_runner_subprocess_scratch_has_no_net_growth(runner_budget_scale, monkeypatch):
+    """A nested runner ignores the controller shard and leaves no scratch."""
+    monkeypatch.setenv(conftest.GATE_SHARD_INDEX_ENV, str(conftest.GATE_SHARD_FIRST_INDEX - 1))
     scratch_before = runner_scratch_entries()
     test_script(__file__, runner_budget_scale)
     scratch_after = runner_scratch_entries()
@@ -229,3 +281,129 @@ def test_session_temp_leak_guard_rejects_deliberate_directory(tmp_path):
             conftest.assert_no_new_owned_temp_entries(initial_entries, tmp_path)
     finally:
         deliberate_leak.rmdir()
+
+
+@pytest.mark.parametrize("recording", [False, True])
+@pytest.mark.parametrize("detached", [False, True])
+def test_runner_timeout_bounds_pipe_holding_descendant(tmp_path, recording, detached, runner_budget_scale):
+    """A descendant retaining both pipes cannot prevent a bounded timeout report."""
+    budget = 0.5 * runner_budget_scale
+    watchdog = 8.0 * runner_budget_scale
+    readiness_poll_interval = 0.01
+    probe = tmp_path / "timeout_probe.py"
+    pid_file = tmp_path / "probe.pid"
+    ready_file = tmp_path / "probe.ready"
+    descendant_pid_file = tmp_path / "descendant.pid"
+    descendant = (f"import os, pathlib, time; pathlib.Path({str(descendant_pid_file)!r})"
+                  f".write_text(str(os.getpid())); time.sleep({watchdog * 2})")
+    probe.write_text(
+        "import os, pathlib, signal, subprocess, sys, time\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"subprocess.Popen([sys.executable, '-c', {descendant!r}], start_new_session={detached!r})\n"
+        f"while not pathlib.Path({str(descendant_pid_file)!r}).exists(): time.sleep({readiness_poll_interval})\n"
+        "print('timeout stdout marker', flush=True)\n"
+        "print('timeout stderr marker', file=sys.stderr, flush=True)\n"
+        f"pathlib.Path({str(ready_file)!r}).touch()\n"
+        f"time.sleep({watchdog * 2})\n"
+    )
+    driver = (
+        "import os, pathlib, subprocess, sys, time\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import test_runner as runner\n"
+        "original_communicate = subprocess.Popen.communicate\n"
+        "def communicate_after_probe_ready(process, *args, **kwargs):\n"
+        "    if isinstance(process.args, list) and process.args[-1] == sys.argv[2]:\n"
+        "        while not pathlib.Path(sys.argv[6]).exists():\n"
+        "            time.sleep(float(sys.argv[7]))\n"
+        "    return original_communicate(process, *args, **kwargs)\n"
+        "subprocess.Popen.communicate = communicate_after_probe_ready\n"
+        "runner.RUNNER_SUBPROCESS_TIMEOUT_S = float(sys.argv[3])\n"
+        "runner.RUNNER_TIMEOUT_PIPE_COLLECTION_S = float(sys.argv[3])\n"
+        "runner.SCRIPTS.append(sys.argv[2])\n"
+        "os.environ.pop(runner.RUNNER_DEPENDENCY_MAP_ENV, None)\n"
+        "if sys.argv[4] == '1': os.environ[runner.RUNNER_DEPENDENCY_MAP_ENV] = sys.argv[5]\n"
+        "runner.test_script(sys.argv[2], 1.0)\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", driver, HERE, str(probe), str(budget), str(int(recording)), str(tmp_path / "map"),
+         str(ready_file), str(readiness_poll_interval)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=os.environ.copy(), start_new_session=True,
+    )
+    descendant_stopped = False
+    try:
+        stdout, stderr = child.communicate(timeout=watchdog)
+    except subprocess.TimeoutExpired as expired:
+        if detached and descendant_pid_file.exists():
+            try:
+                os.kill(int(descendant_pid_file.read_text()), signal.SIGKILL)
+                descendant_stopped = True
+            except ProcessLookupError:
+                pass
+        if pid_file.exists():
+            try:
+                os.killpg(os.getpgid(int(pid_file.read_text())), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            stdout, stderr = child.communicate(timeout=watchdog)
+        except subprocess.TimeoutExpired as cleanup_expired:
+            stdout, stderr = cleanup_expired.output, cleanup_expired.stderr
+            child.stdout.close()
+            child.stderr.close()
+            child.poll()
+        pytest.fail(f"runner watchdog expired after {watchdog}s: ready={ready_file.exists()}, "
+                    f"probe_pid={pid_file.read_text() if pid_file.exists() else None}, "
+                    f"returncode={child.returncode}, partial_stdout={expired.output!r}, "
+                    f"partial_stderr={expired.stderr!r}, stdout={stdout!r}, stderr={stderr!r}")
+    finally:
+        if detached and not descendant_stopped and descendant_pid_file.exists():
+            try:
+                os.kill(int(descendant_pid_file.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    assert child.returncode != 0
+    diagnostic = stdout + stderr
+    assert "timed out" in diagnostic
+    assert "timeout stdout marker" in diagnostic
+    assert "timeout stderr marker" in diagnostic
+
+
+@pytest.mark.parametrize("recording", [False, True])
+def test_runner_rejects_conflicting_inherited_coverage_config(tmp_path, monkeypatch, recording):
+    """An inherited foreign configuration must not silently change measured coverage."""
+    monkeypatch.setattr(sys.modules[__name__], "COVERAGE", True)
+    monkeypatch.setattr(sys.modules[__name__], "run_runner_subprocess",
+                        lambda *args: pytest.fail("conflicting coverage reached subprocess"))
+    monkeypatch.setenv("COVERAGE_PROCESS_START", str(tmp_path / "foreign-coverage.ini"))
+    if recording:
+        monkeypatch.setenv(RUNNER_DEPENDENCY_MAP_ENV, str(tmp_path / "dependency-map"))
+    else:
+        monkeypatch.delenv(RUNNER_DEPENDENCY_MAP_ENV, raising=False)
+    with pytest.raises(RuntimeError, match="conflicting COVERAGE_PROCESS_START"):
+        test_script(SCRIPTS[0], MIN_RUNNER_SCALE)
+
+
+def test_runner_rejects_recorder_with_wrong_active_coverage_config(tmp_path, monkeypatch):
+    """Matching environment metadata cannot authenticate an unrelated active tracer."""
+    import coverage
+    from scripts.test import test_dependency_recording as recorder
+
+    recorded_env = recorder.dependency_recording_environment(os.environ, tmp_path / "records")
+    foreign_config = tmp_path / "foreign.ini"
+    foreign_config.write_text("[run]\n")
+    foreign_tracer = coverage.Coverage(config_file=str(foreign_config))
+    monkeypatch.setattr(coverage.Coverage, "current", lambda: foreign_tracer)
+    monkeypatch.setitem(sys.modules, RUNNER_DEPENDENCY_STARTUP_MODULE, recorder)
+    assert not runner_has_verified_dependency_recorder(recorded_env)
+
+
+if __name__ == "__main__":
+    # This nested pytest executes the complete standalone timeout contract, not
+    # a partition of the outer controller's collection.
+    os.environ.pop(conftest.GATE_SHARD_INDEX_ENV, None)
+    raise SystemExit(pytest.main([f"{__file__}::{test_runner_timeout_bounds_pipe_holding_descendant.__name__}"]))

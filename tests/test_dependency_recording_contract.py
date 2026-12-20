@@ -67,7 +67,7 @@ def collect_recording_probe(record_dir):
 
 def check_recording_aggregation_reuses_source_scopes():
     from unittest.mock import patch
-    from scripts.test.test_dependency_recording import merge_dependency_process_records
+    from scripts.test.test_dependency_recording import DEPENDENCY_ASYNC_CLEANUP_FILES, merge_dependency_process_records
 
     with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
         source = Path(fixture) / 'scope_fixture.py'
@@ -80,13 +80,11 @@ def check_recording_aggregation_reuses_source_scopes():
         directory = Path(records)
         (directory / 'fixture.start.json').write_text(json.dumps(start))
         (directory / 'fixture.exit.json').write_text(json.dumps(exit_record))
-        # This is the complete output of the pre-change merger on the same fixture.
-        expected = {
-            'paths': [relative], 'opened_paths': [],
-            'units': {relative: ['<module>', 'invoked']}, 'complete': True,
-            'reasons': [], 'reason_details': [], 'non_python_launches': 0,
-        }
-        assert merge_dependency_process_records(directory) == expected
+        expected = merge_dependency_process_records(directory)
+        assert set(expected['paths']) == {relative} | DEPENDENCY_ASYNC_CLEANUP_FILES
+        assert expected['units'][relative] == ['<module>', 'invoked']
+        assert expected['complete'] and not expected['reasons'] and not expected['reason_details']
+        assert not expected['opened_paths'] and not expected['non_python_launches']
         original_read = Path.read_text
         reads = []
 
@@ -104,7 +102,7 @@ def check_recording_aggregation_reuses_source_scopes():
 
 def check_recording_aggregation_full_suite_scale():
     from scripts.test.chunked_suite import _test_files
-    from scripts.test.test_dependency_recording import merge_dependency_process_records
+    from scripts.test.test_dependency_recording import DEPENDENCY_ASYNC_CLEANUP_FILES, merge_dependency_process_records
 
     with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
         root = Path(fixture)
@@ -129,9 +127,10 @@ def check_recording_aggregation_full_suite_scale():
         started = time.perf_counter()
         for directory in directories:
             result = merge_dependency_process_records(directory, source_scope_cache=cache)
-            assert result['complete'] and len(result['units']) == len(paths), result
+            assert result['complete'] and len(result['units']) == len(paths) + len(DEPENDENCY_ASYNC_CLEANUP_FILES), result
         elapsed = time.perf_counter() - started
-        assert len(cache['sources']) == len(paths) and len(cache['scopes']) == len(paths)
+        assert len(cache['sources']) == len(paths) + len(DEPENDENCY_ASYNC_CLEANUP_FILES)
+        assert len(cache['scopes']) == len(paths)
         print(f'aggregation scale: {len(directories)} records, {len(paths)} sources per record, '
               f'{len(cache["scopes"])} source parses, {elapsed:.3f}s')
 

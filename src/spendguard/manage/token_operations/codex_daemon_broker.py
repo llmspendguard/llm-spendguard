@@ -606,7 +606,8 @@ class _CodexDaemonBroker:
             except (OSError, TimeoutError) as exc:
                 _close_broker_client_connection(connection)
                 if committed:
-                    return {"error": f"codex broker transport failed after admission: {exc}"}
+                    return {"reason": "broker_connection_lost_after_admission",
+                            "error": f"codex broker transport failed after admission: {exc}"}
                 if kwargs.get("admission_deadline") is not None and time.monotonic() >= kwargs["admission_deadline"]:
                     return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
                 if getattr(exc, "errno", None) in (errno.EMFILE, errno.ENFILE):

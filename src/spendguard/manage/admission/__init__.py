@@ -29,6 +29,7 @@ install_domain_context_surface(globals(), {
     "exact_route_preflight": "spendguard.manage.admission.model_preflight:_preflight_one",
     "route_metered_readiness": "spendguard.manage.admission.model_preflight:metered_call_readiness",
     "estimate_eval_billed_cost": "spendguard.manage.admission.billed_ceiling_door:estimate_eval_billed_cost",
+    "gate_eval_model": "spendguard.manage.admission.billed_ceiling_scope:gate_eval_model",
     "scoped_sdk_retry_count": "spendguard.manage.admission.billed_ceiling_scope:scoped_sdk_retry_count",
     "LaneUnavailableRefusal": "spendguard.manage.admission.spend_refusal_error:LaneUnavailableRefusal",
     "SpendGateRefused": "spendguard.manage.admission.spend_refusal_error:SpendGateRefused",

@@ -862,6 +862,9 @@ def lease(n, worker=None, lease_s=None, row_ids=None):
         return []
 
 
+QUEUE_AMBIGUOUS_ADMISSION = "broker_connection_lost_after_admission"
+
+
 def settle(row_id, result, *, worker=None, lease_until=None, owner_finished=False):
     """Record the outcome of one leased task from a bulk_delegate result dict {text,lane,use_name,billed,error,reason}.
     Success (text and no error) → `done`. A task that could NOT get a governor slot (reason='dispatch_saturated') never
@@ -933,6 +936,7 @@ def settle(row_id, result, *, worker=None, lease_until=None, owner_finished=Fals
                 hold_owner_finished = owner_finished or bool(result.get("_free_hold_owner_finished"))
                 deterministic_failure = (
                     hold_owner_finished
+                    or result.get("reason") == QUEUE_AMBIGUOUS_ADMISSION
                     or
                     bool(result.get("shape_miss"))
                     or result.get("reason") == "shape_miss"
@@ -951,7 +955,9 @@ def settle(row_id, result, *, worker=None, lease_until=None, owner_finished=Fals
             if state == "done":
                 terminal_reason = "completed"
             elif state == "failed":
-                if saturated:
+                if result.get("reason") == QUEUE_AMBIGUOUS_ADMISSION:
+                    terminal_reason = QUEUE_AMBIGUOUS_ADMISSION
+                elif saturated:
                     terminal_reason = "parking_limit_or_deadline"
                 elif result.get("shape_miss") or result.get("reason") == "shape_miss":
                     terminal_reason = "shape_miss"

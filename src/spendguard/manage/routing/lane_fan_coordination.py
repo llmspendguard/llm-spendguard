@@ -11,6 +11,9 @@ def _fan_runtime_dependencies():
     return time, concurrent.futures
 
 
+HEDGE_AMBIGUOUS_ADMISSION = "broker_connection_lost_after_admission"
+
+
 def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, refuse_billed,
                             attempt_on_lane, lane_deadline, coordinator_bound, execution,
                             dispatch, reference_data, futures, clock, admission_bound=0, admitted_at=None,
@@ -59,6 +62,8 @@ def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, 
             for future in done:
                 completed_lane, leg_admission = pending.pop(future)
                 result = future.result()
+                if (result[1] or {}).get("reason") == HEDGE_AMBIGUOUS_ADMISSION:
+                    return result
                 if (result[1] or {}).get("text"):
                     if launched > 1:
                         row = dict(result[1])

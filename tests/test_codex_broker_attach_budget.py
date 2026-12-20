@@ -861,3 +861,22 @@ def test_broker_legacy_owner_wait_respects_request_lifetime():
 
 if __name__ == "__main__":
     test_broker_legacy_owner_wait_respects_request_lifetime()
+
+
+def test_broker_connection_loss_after_admission_is_named_and_not_retried():
+    broker = codex_daemon_broker._CodexDaemonBroker(
+        Mock(CALL_TIMEOUT_S=ATTACH_TEST_START_BUDGET, STARTUP_TIMEOUT_S=ATTACH_TEST_START_BUDGET))
+    version = codex_daemon_broker._PROTOCOL_VERSION
+    frames = [{"version": version, "admission_supported": True, "two_phase_admission": True},
+              {"version": version, "admission_reserved": True}, ConnectionError("disconnected")]
+    with patch.object(codex_daemon_broker.socket, "socket", return_value=Mock()), \
+            patch.object(codex_daemon_broker, "_connect_broker_with_missing_cache") as connect, \
+            patch.object(codex_daemon_broker, "_send_frame"), \
+            patch.object(codex_daemon_broker, "_receive_frame", side_effect=frames):
+        result = broker._call_owner({"admission_timeout": ATTACH_TEST_ADMISSION_BUDGET})
+    assert result["reason"] == "broker_connection_lost_after_admission"
+    connect.assert_called_once()
+
+
+if __name__ == "__main__":
+    test_broker_connection_loss_after_admission_is_named_and_not_retried()

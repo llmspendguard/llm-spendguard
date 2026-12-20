@@ -44,7 +44,9 @@ def test_fan_cutoff_preserves_finished_once_and_cancels_unstarted():
               patch.object(concurrent.futures, "ThreadPoolExecutor", CutoffExecutor),
               patch.object(lane_balance.FanAdmissionClock, "expired", return_value="dispatch_saturated"),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True})):
-            signature = lane_balance.lane_bulk_work_signature(TEST_INTENT, effective_arms=[("fake", "fake-model")])
+            signature = lane_balance.lane_bulk_work_signature(
+                TEST_INTENT, effective_arms=[("fake", "fake-model")],
+                eval_model=lane_balance.resolve_lane_gate_judge(None)[0])
             rows = lane_balance.bulk_delegate(
                 [str(i) for i in range(FAN_SIZE)], TEST_INTENT, checkpoint=str(checkpoint),
                 max_workers=FAN_SIZE, chunk_size=FAN_SIZE, gate_sig=signature,

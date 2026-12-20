@@ -8,6 +8,7 @@ source = spendguard
 branch = true
 
 [report]
+include = */src/spendguard/*
 omit = */tests/*
 exclude_lines =
     pragma: no cover
