@@ -38,7 +38,7 @@ def test_reacquisition_timeout_preserves_rate_limit_cause():
           patch.object(adapters, "call", side_effect=limited_provider) as call):
         rows = lane_balance.bulk_delegate(["task"], TEST_INTENT, force=True, deadline_s=TASK_DEADLINE_S,
                                           model_for=lambda task: "test-provider:test-model", executor="api")
-    assert acquire.call_count == 2
+    assert acquire.call_count == 1
     assert call.call_count == 1
     assert rows[0]["reason"] == "rate_limit", rows
     assert rows[0].get("outcome") != "dispatch_saturated", rows
@@ -85,7 +85,7 @@ def test_fallback_admission_failure_preserves_attempted_lane_cause():
             rows = lane_balance.bulk_delegate(["task"], TEST_INTENT, force=True, refuse_billed=True,
                                                deadline_s=TASK_DEADLINE_S, hedge_ms=0)
         assert rows[0]["reason"] == "lane_error", rows
-        assert acquire.call_count == 2
+        assert acquire.call_count == 1
 
 
 

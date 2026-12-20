@@ -10,7 +10,7 @@ from spendguard.store.money_ledger import ledger_writer
 from spendguard.store.spend_search import ledger_read_accessors
 
 
-QUEUE_OBSERVATION_ROW = "lane-failure-queue-observation"
+QUEUE_OBSERVATION_ROW = lane_queue.QueueOwnedRowId(1, "fixture-worker", "fixture-lease")
 
 
 class FailureQueueObservation:
@@ -47,6 +47,13 @@ class FailureQueueObservation:
         self.states[QUEUE_OBSERVATION_ROW] = {"state": "leased"}
         return QUEUE_OBSERVATION_ROW
 
+    def admit_owned_row(self, row):
+        state = self.states.get(row["id"])
+        if not state or state["state"] != "leased":
+            return False
+        state["state"] = "admitted"
+        return True
+
     def record_close(self, row_id, result):
         if self.write_error is not None:
             raise self.write_error
@@ -76,6 +83,7 @@ def observe_failure_queue(write_error=None):
         stack.enter_context(patch.object(lane_queue, "hold_free_recovery", virtual_hold))
         stack.enter_context(patch.object(lane_queue, "record_open", observation.record_open))
         stack.enter_context(patch.object(lane_queue, "record_close", observation.record_close))
+        stack.enter_context(patch.object(lane_queue, "admit_queue_owned_row", observation.admit_owned_row))
         stack.enter_context(patch.object(lane_queue, "row_results", observation.row_results))
         stack.enter_context(patch.object(lane_recovery, "time", observation))
         stack.enter_context(patch.object(ledger_read_accessors, "resolve_ledger_request_scope",

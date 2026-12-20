@@ -1,14 +1,13 @@
-"""Discovery must see a DROPPED parameter, or it reports a capability nobody has.
+"""Discovery must see a typed rejection or a dropped parameter.
 
-WHY THIS GUARD EXISTS. adapters.call has a fallback: if an endpoint rejects `reasoning_effort`, it drops the
-parameter and retries, so the call succeeds. That fallback is right — it keeps a non-reasoning endpoint
-working. But it made the first capability probe report that ALL FOUR vendors supported ALL SIX effort tiers,
+WHY THIS GUARD EXISTS. A previous fallback dropped a rejected `reasoning_effort` and retried. That made the
+first capability probe report that ALL FOUR vendors supported ALL SIX effort tiers,
 including anthropic (whose request shape has no such parameter at all) and z.ai (which had rejected `auto`
 in a direct test minutes earlier). The probe was measuring "did the call eventually work", not "was the
 value accepted".
 
-The fallback that keeps the system robust is exactly what blinds the probe. So a drop is now RECORDED on the
-result, and a capability nobody can exercise is never reported as present.
+An admitted rejection now returns its typed parameter without retrying. Discovery also recognizes recorded
+drops from compatible results, so a capability nobody can exercise is never reported as present.
 
 Ground truth after the fix, all probed and none hardcoded:
     anthropic   n/a — the anthropic request shape carries no reasoning_effort
@@ -49,7 +48,7 @@ def check(label, ok, extra=""):
     print(f"  [{'OK' if ok else 'FAIL'}] {label}" + (f"  — {extra}" if not ok and extra else ""))
 
 
-def test_a_dropped_parameter_is_reported_on_the_result():
+def test_a_typed_rejection_is_reported_on_the_result():
     """DRIVE IT, DON'T GREP IT.
 
     This read adapters._call_once's SOURCE and looked for the substring `pop("reasoning_effort"`. That is a
@@ -90,13 +89,10 @@ def test_a_dropped_parameter_is_reported_on_the_result():
     finally:
         _openai_mod.OpenAI = _orig
 
-    check("an endpoint that refuses the parameter still gets its answer",
-          r.get("error") is None and r.get("text") == "ok", f"error={r.get('error')}")
-    check("dropping reasoning_effort is recorded on the result, not silent",
-          "reasoning_effort" in (r.get("dropped") or []),
-          f"dropped={r.get('dropped')!r} — a silently-dropped parameter makes every capability probe answer yes")
-    check("the retry actually went out WITHOUT the refused parameter",
-          len(seen) >= 2 and "reasoning_effort" not in seen[-1],
+    check("the provider's typed rejection is returned",
+          r.get("error") and r.get("rejected_param") == "reasoning_effort", str(r))
+    check("an admitted rejection does not cause a second provider call",
+          len(seen) == 1,
           f"requests={len(seen)} last={ {k: v for k, v in (seen[-1] if seen else {}).items() if k != 'messages'} }")
 
 
@@ -109,6 +105,18 @@ def test_discovery_counts_a_drop_as_a_rejection():
     finally:
         adapters.call, vc._write_efforts = original_call, original_write
     check("a dropped reasoning_effort is rejected rather than accepted",
+          bool(measured.get("rejected")) and not measured.get("accepted"), str(measured))
+
+
+def test_discovery_counts_typed_rejection_without_retry():
+    original_call, original_write = adapters.call, vc._write_efforts
+    adapters.call = lambda *args, **kwargs: {"error": "rejected", "rejected_param": "reasoning_effort"}
+    vc._write_efforts = lambda *args, **kwargs: None
+    try:
+        measured = vc.discover_efforts("openai", "typed-rejection-probe", refresh=True)
+    finally:
+        adapters.call, vc._write_efforts = original_call, original_write
+    check("a typed effort rejection is recorded without a retry",
           bool(measured.get("rejected")) and not measured.get("accepted"), str(measured))
 
 

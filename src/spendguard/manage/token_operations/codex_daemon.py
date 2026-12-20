@@ -386,8 +386,8 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                  task_deadlines=None):
         """Run a delegation over a shared app-server and settle all acquired leases.
 
-        A caller deadline ends its request. An in-flight turn is interrupted and
-        remains attached until completion; the pool watchdog handles a wedged worker.
+        A caller deadline ends its request. A timed-out turn discards its process
+        so an incomplete write or running turn cannot contaminate another request.
         """
         if recycle_on_timeout is None:
             recycle_on_timeout = config.codex_daemon_admission_settings()["recycle_on_timeout"]
@@ -513,6 +513,7 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                                             "params": turn_params}, admit_write=admit_codex_turn_write,
                                         task_deadlines=task_deadlines)
                     except TimeoutError:
+                        self.shutdown()
                         return {"text": None, "thread": new_thread, "error": "codex task deadline expired",
                                 "timed_out": task_deadlines.execution_deadline is not None,
                                 "reason": "dispatch_saturated" if task_deadlines.execution_deadline is None else None}
@@ -532,6 +533,10 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                     self._drop_turn_waiter(turn_waiter)
                 if turn_waiter["dead"]:
                     self.shutdown()
+                    if task_deadlines.execution_deadline is not None:
+                        return {"text": None, "thread": new_thread,
+                                "error": "codex connection lost after admission",
+                                "reason": "broker_connection_lost_after_admission", **policy_receipt}
                     if attempt == 2:
                         return {"text": None, "thread": new_thread,
                                 "error": "codex app-server turn failed after restart", **policy_receipt}
@@ -539,6 +544,7 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                 if turn_msg is not None and turn_msg.get("error"):
                     return {**_codex_pool_error_result(turn_msg["error"], new_thread), **policy_receipt}
                 if caller_timed_out:
+                    self.shutdown()
                     return {"text": None, "thread": new_thread,
                             "error": f"codex warm call timeout ({eff_timeout:.0f}s)", "timed_out": True,
                             **policy_receipt}
@@ -879,7 +885,8 @@ class _CodexDaemonPool:
                 attempted_workers.add(id(worker))
             try:
                 if self._size > 1 and time.monotonic() >= pool_task_deadline():
-                    return {"text": None, "thread": kwargs.get("thread"), "error": "codex pool checkout timeout"}
+                    return {"text": None, "thread": kwargs.get("thread"), "error": "codex pool checkout timeout",
+                            "reason": "dispatch_saturated" if task_deadlines.execution_deadline is None else None}
                 call_kwargs = {**kwargs, "task_deadlines": task_deadlines, "admission_callback": admission_callback}
                 if kwargs.get("recycle_on_timeout") or self._size > 1:
                     call_kwargs["recycle_on_timeout"] = False
@@ -910,9 +917,12 @@ class _CodexDaemonPool:
                             if remaining_s <= 0:
                                 lease_reads.cancel_ledger_request()
                                 transferred = True
-                                threading.Thread(target=self._pool_finish_expired_lease,
-                                                 args=(worker, completed, admission_settings["lease_idle_s"]),
-                                                 daemon=True).start()
+                                if task_deadlines.execution_deadline is not None:
+                                    self._pool_start_recovery(worker, retire=True)
+                                else:
+                                    threading.Thread(target=self._pool_finish_expired_lease,
+                                                     args=(worker, completed, admission_settings["lease_idle_s"]),
+                                                     daemon=True).start()
                                 result = {"text": None, "thread": kwargs.get("thread"),
                                           "error": "codex caller deadline expired", "timed_out": True}
                                 break
@@ -939,7 +949,7 @@ class _CodexDaemonPool:
                 if result.get("error"):
                     with self._pool_lock:
                         self._pool_last_errors[id(worker)] = result["error"]
-                retry_auth = bool(result.get("auth_error"))
+                retry_auth = bool(result.get("auth_error")) and task_deadlines.execution_deadline is None
                 recycle = (result.pop("_recycle_worker", False) or retire or retry_auth
                            or (hasattr(worker, "running") and not worker.running()))
             except BaseException:

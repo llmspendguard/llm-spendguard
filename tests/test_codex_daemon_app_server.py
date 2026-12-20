@@ -272,6 +272,124 @@ def test_codex_dead_pipe_retry_cannot_restart_execution_budget():
         daemon.shutdown()
 
 
+@patch.dict(os.environ)
+def test_timed_out_codex_turn_write_discards_process():
+    os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
+    daemon = new_daemon()
+    original_write = daemon._write_rpc
+
+    def timeout_turn_write(process, message, **options):
+        if message["method"] == "turn/start":
+            assert options["admit_write"](lambda *_: True, None, None)
+            raise TimeoutError("partial write")
+        return original_write(process, message, **options)
+
+    try:
+        process = daemon.ensure_running()
+        with patch.object(daemon, "_write_rpc", side_effect=timeout_turn_write):
+            result = daemon.run_warm("hello", timeout=ADMISSION_SETUP_WAIT_S)
+        assert result["timed_out"]
+        assert process.poll() is not None
+    finally:
+        daemon.shutdown()
+
+
+@patch.dict(os.environ)
+def test_timed_out_codex_running_turn_discards_process():
+    os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
+    daemon = new_daemon()
+    original_write = daemon._write_rpc
+
+    def stall_codex_turn(process, message, **options):
+        if message["method"] == "turn/start":
+            assert options["admit_write"](lambda *_: True, None, None)
+            return
+        return original_write(process, message, **options)
+
+    try:
+        process = daemon.ensure_running()
+        with patch.object(daemon, "_write_rpc", side_effect=stall_codex_turn):
+            result = daemon.run_warm("hello", timeout=ADMISSION_SETUP_DEADLINE_S,
+                                     admission_deadline=time.monotonic() + ADMISSION_SETUP_WAIT_S)
+        assert result["timed_out"]
+        assert process.poll() is not None
+    finally:
+        daemon.shutdown()
+
+
+@patch.dict(os.environ)
+def test_codex_deadline_expiring_after_checkout_reports_saturation():
+    os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
+    pool = codex_daemon._CodexDaemonPool(new_daemon, size=2)
+    class ExpiringIdleWorkers(list):
+        def remove(self, worker):
+            super().remove(worker)
+            time.sleep(ADMISSION_SETUP_DEADLINE_S * 2)
+
+    pool._idle_workers = ExpiringIdleWorkers(pool._idle_workers)
+    try:
+        result = pool.run_warm("hello", admission_timeout=ADMISSION_SETUP_DEADLINE_S,
+                               recycle_on_timeout=False)
+        assert result["reason"] == "dispatch_saturated", result
+        assert result["error"], result
+    finally:
+        pool.shutdown()
+
+
+@patch.dict(os.environ)
+def test_codex_admitted_dead_pipe_never_retries_turn():
+    os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
+    daemon = new_daemon()
+    original_write = daemon._write_rpc
+    turn_attempts = []
+
+    def break_admitted_codex_write(process, message, **options):
+        if message["method"] == "turn/start":
+            turn_attempts.append(message["method"])
+            def failed_write(*_args):
+                raise BrokenPipeError("connection lost")
+            return options["admit_write"](failed_write, None, None)
+        return original_write(process, message, **options)
+
+    try:
+        assert daemon.ensure_running()
+        with patch.object(daemon, "_write_rpc", side_effect=break_admitted_codex_write):
+            result = daemon.run_warm("hello", timeout=ADMISSION_SETUP_WAIT_S)
+        assert result["reason"] == "broker_connection_lost_after_admission", result
+        assert len(turn_attempts) == 1, turn_attempts
+    finally:
+        daemon.shutdown()
+
+
+@patch.dict(os.environ)
+def test_codex_pool_admitted_timeout_retires_inflight_process():
+    os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
+    worker = new_daemon()
+    workers = iter((worker, new_daemon()))
+    pool = codex_daemon._CodexDaemonPool(lambda: next(workers), size=1)
+    original_write = worker._write_rpc
+    release = threading.Event()
+
+    def stall_admitted_pool_turn(process, message, **options):
+        if message["method"] == "turn/start":
+            assert options["admit_write"](lambda *_: True, None, None)
+            release.wait(ADMISSION_SETUP_WAIT_S)
+            return
+        return original_write(process, message, **options)
+
+    try:
+        process = worker.ensure_running()
+        with patch.object(worker, "_write_rpc", side_effect=stall_admitted_pool_turn):
+            result = pool.run_warm("hello", timeout=ADMISSION_SETUP_DEADLINE_S,
+                                   admission_timeout=ADMISSION_SETUP_WAIT_S,
+                                   recycle_on_timeout=True)
+            assert result["timed_out"], result
+            process.wait(timeout=ADMISSION_SETUP_WAIT_S)
+            assert process.poll() is not None
+    finally:
+        release.set()
+        pool.shutdown()
+
 if __name__ == "__main__":
     tests = [test_agent_message, test_concurrent_turns_are_demultiplexed,
              test_real_notifications_racing_before_turn_response_are_replayed,
@@ -282,7 +400,12 @@ if __name__ == "__main__":
              test_pool_blocked_setup_send_expires_without_late_commit,
              test_pool_admitted_turn_uses_execution_budget_after_setup,
              test_codex_turn_admission_waits_until_write_is_ready,
-             test_codex_dead_pipe_retry_cannot_restart_execution_budget]
+             test_codex_dead_pipe_retry_cannot_restart_execution_budget,
+             test_timed_out_codex_turn_write_discards_process,
+             test_timed_out_codex_running_turn_discards_process,
+             test_codex_deadline_expiring_after_checkout_reports_saturation,
+             test_codex_admitted_dead_pipe_never_retries_turn,
+             test_codex_pool_admitted_timeout_retires_inflight_process]
     for test in tests:
         test()
         print(f"PASS {test.__name__}")

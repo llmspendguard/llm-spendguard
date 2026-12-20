@@ -451,6 +451,8 @@ def submit_offload(intent, rows, batch_model, *, cap_dollars=None, expires_at=No
     # step 2 — first attempt: submit (estimate-first + $-capped), then mark + register. The exactly-once tag differs by
     # provider: OpenAI stamps the key in batch metadata; Anthropic (no metadata) writes a local pending record BEFORE the
     # paid create so a crash-retry adopts it / recovers the orphan.
+    if not lane_queue.admit_queue_offload_rows(rows):
+        return {"batch_id": None, "marked": 0, "error": "queue admission refused"}
     tasks = [{"custom_id": r["id"], "content": r["task"], **({"system": r["system"]} if r.get("system") else {})}
              for r in rows]
     try:

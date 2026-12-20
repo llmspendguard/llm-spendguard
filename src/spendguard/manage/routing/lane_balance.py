@@ -56,10 +56,11 @@ BULK_DELEGATE_DEFAULT_DEADLINE_S = 120.0
 BULK_TASK_DEADLINE_PHASE_COUNT = 2
 BULK_COORDINATOR_SCHEDULING_MARGIN = 1.25
 SETTLEMENT_CALLBACK_WORKERS = 4
+SETTLEMENT_CALLBACK_ABANDONED_CAP_DEFAULT = 16
 
 
 class _SettlementCallbackExecutor:
-    """A shared, bounded daemon pool; stuck callbacks cannot create more workers."""
+    """Run callbacks with replaceable slots and a bound on abandoned threads."""
 
     def __init__(self):
         from collections import deque
@@ -67,30 +68,53 @@ class _SettlementCallbackExecutor:
 
         self._tasks = deque()
         self._pending = {}
+        self._abandoned = set()
+        self._timed_out_count = 0
+        self._abandoned_cap = max(1, int(config._cfg_get(
+            "advisor", "settlement_callback_abandoned_cap", SETTLEMENT_CALLBACK_ABANDONED_CAP_DEFAULT)))
         self._condition = threading.Condition()
         for _ in range(SETTLEMENT_CALLBACK_WORKERS):
             threading.Thread(target=self._run_settlement_tasks, daemon=True).start()
 
     def _run_settlement_tasks(self):
+        import threading
+        import time
+
         while True:
             with self._condition:
-                while not self._tasks:
+                while not self._tasks or len(self._abandoned) >= self._abandoned_cap:
                     self._condition.wait()
-                token, task = self._tasks.popleft()
-            try:
-                task()
-            finally:
-                with self._condition:
-                    del self._pending[token]
+                token, task, deadline = self._tasks.popleft()
+            finished = threading.Event()
 
-    def submit_settlement(self, task):
+            def run_callback(callback=task, callback_token=token, done=finished):
+                try:
+                    callback()
+                finally:
+                    with self._condition:
+                        self._pending.pop(callback_token, None)
+                        self._abandoned.discard(callback_token)
+                        done.set()
+                        self._condition.notify_all()
+
+            threading.Thread(target=run_callback, daemon=True).start()
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            if not finished.wait(remaining):
+                with self._condition:
+                    if token in self._pending:
+                        self._abandoned.add(token)
+                        self._timed_out_count += 1
+                        self._condition.notify_all()
+
+    def submit_settlement(self, task, deadline_s=None):
         import time
 
         with self._condition:
             token = object()
             self._pending[token] = time.monotonic()
-            self._tasks.append((token, task))
-            self._condition.notify()
+            deadline = None if deadline_s is None else time.monotonic() + max(0.0, deadline_s)
+            self._tasks.append((token, task, deadline))
+            self._condition.notify_all()
 
     def settlement_backlog(self):
         import time
@@ -98,7 +122,12 @@ class _SettlementCallbackExecutor:
         with self._condition:
             count = len(self._pending)
             age = max(0.0, time.monotonic() - next(iter(self._pending.values()))) if count else 0.0
-            return {"count": count, "oldest_age_s": age}
+            abandoned = len(self._abandoned)
+            health = {"count": count, "oldest_age_s": age, "abandoned": abandoned,
+                      "callback_timeout_count": self._timed_out_count}
+            if abandoned >= self._abandoned_cap:
+                health.update(status="RED", reason="settlement_callback_abandoned_cap")
+            return health
 
 
 _settlement_callback_executor = None
@@ -170,7 +199,7 @@ def _settle_callback_with_bound(callback, index, row, bound_s):
 
     callback_context = contextvars.copy_context()
     executor = _shared_settlement_callback_executor()
-    executor.submit_settlement(lambda: callback_context.run(invoke_settlement_callback))
+    executor.submit_settlement(lambda: callback_context.run(invoke_settlement_callback), bound_s)
     if not finished.wait(bound_s):
         row["settlement_failure"] = "callback_timeout"
         backlog = executor.settlement_backlog()
@@ -647,7 +676,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                   hedge_ms=None, strategy=None, metered_only=False, sla_class=None, record_route=True,
                   budget_usd=None, auth_over_quota=False, executor=None, lanes_or_default=False,
                   pinned_model=None, settled_result_callback=None, template_id=None, template_version=None,
-                  eval_model=None):
+                  eval_model=None, admission_callback=None):
     """Fan a LIST of similar tasks across ALL viable idle lanes CONCURRENTLY — the right shape for a BULK job (e.g.
     symgrep's ~6k one-sentence symbol descriptions) that the per-call bandit would trickle one at a time. Each task
     runs on a lane (round-robin across the lanes the bandit rates GOOD for this intent), each admission BOUNDED by
@@ -1201,7 +1230,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             if _raised is not None:
                 return i, {**_b, "reason": "call_raised", "error": str(_raised)[:80]}
             r = r if isinstance(r, dict) else {}
-            if r.get("status_code") in (429, 529):   # ANY rate-limit → the window already backed off in _call_guarded
+            if r.get("status_code") in (429, 529) and _fan_clock.admitted_at(i) is None:
                 _cr += 1                             # (the single LOSS point, run inside this _execution_accessors.resolve_call); loop to
                 continue                             # RE-ADMIT (WAIT) under the tightened window until served or deadline
             break
@@ -1434,7 +1463,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     return _last_free_miss
                 _last_free_miss = _next_free_miss
                 if ((_last_free_miss[1] or {}).get("text") or
-                        (_last_free_miss[1] or {}).get("reason") == FAN_AMBIGUOUS_ADMISSION):
+                        (_last_free_miss[1] or {}).get("reason") == FAN_AMBIGUOUS_ADMISSION or
+                        _fan_clock.admitted_at(i) is not None):
                     return _last_free_miss
             return _last_free_miss
         if not fan_hedging_enabled(_hedge_ms, arms):            # hedging off, or only one lane → the plain single attempt (unchanged path)
@@ -1455,6 +1485,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     _budget = float(budget_usd) if budget_usd else None
     _spent = 0.0
     _stopped_at = None
+    _task_fan_clocks = {}
     # CHUNKED: bound how many futures are in flight at once, and make each chunk's results durable before the next.
     for c0 in range(0, len(todo), max(1, int(chunk_size))):
         if _budget is not None and _spent >= _budget:    # cap committed → issue no more (in-flight already ran)
@@ -1494,7 +1525,9 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             _admission_bound_s = (_bulk_fan_coordinator_bound_s(_plan_deadline_s, len(chunk), _capacity)
                                   / BULK_COORDINATOR_SCHEDULING_MARGIN)
             _fan_clock = FanAdmissionClock(chunk, admission_bound=_admission_bound_s,
-                                           execution_bound=_task_bound_s, monotonic=_time.monotonic)
+                                           execution_bound=_task_bound_s, monotonic=_time.monotonic,
+                                           admission_callback=admission_callback)
+            _task_fan_clocks.update(dict.fromkeys(chunk, _fan_clock))
             ex = _cf.ThreadPoolExecutor(max_workers=_fan_worker_count)
             _fan_timed_out = False
             _fan_deliberate_stop = None
@@ -1603,22 +1636,28 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     if _r.get("error"):
                         raise RuntimeError(_r["error"])   # → misses left batch_eligible + loud notice, never falsely queued
                     return _r.get("batch_id")
-        miss_idx = [i for i in range(len(tasks)) if not (results[i] or {}).get("text")]
+        miss_idx = [i for i in range(len(tasks)) if not (results[i] or {}).get("text")
+                    and i in _task_fan_clocks and _task_fan_clocks[i].admitted_at(i) is None]
         if miss_idx:
-            handle, _submitted = None, False
+            handle, _submitted, _batch_failed = None, False, False
             if callable(batch_submit):
                 try:
-                    handle = batch_submit([tasks[i] for i in miss_idx])   # ONE batch for the whole remainder
-                    _submitted = True
+                    miss_idx = [i for i in miss_idx if _task_fan_clocks[i].record_fan_admission(i)]
+                    if miss_idx:
+                        handle = batch_submit([tasks[i] for i in miss_idx])
+                        _submitted = True
                 except _STOP_TYPES:
                     raise
                 except Exception as _e:
+                    _batch_failed = True
                     _bulk_notify(f"on_miss=batch: batch_submit raised ({type(_e).__name__}: {str(_e)[:60]}) — "
-                                 f"{len(miss_idx)} miss(es) left batch_eligible, not queued")
+                                 f"{len(miss_idx)} admitted miss(es) have an unknown submission outcome")
             for i in miss_idx:
                 row = dict(results[i] or {})
                 if _submitted:
                     row["reason"], row["batch"] = "queued_batch", handle
+                elif _batch_failed:
+                    row["reason"] = "batch_submission_failed_after_admission"
                 else:
                     row["reason"] = "batch_eligible"
                 results[i] = row

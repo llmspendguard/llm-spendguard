@@ -52,6 +52,9 @@ def test_task_execution_never_builds_a_deadline_from_clock_plus_budget():
             if not clock_call and not clock_alias:
                 continue
             name = getattr(parent, "name", "<module>")
+            if (path.name == "lane_balance.py" and name == "submit_settlement"
+                    and ast.unparse(node) == "time.monotonic() + max(0.0, deadline_s)"):
+                continue  # Callback pool lifecycle deadline, independent of provider task execution.
             if name == "run_hedged_lane_attempt" and ast.unparse(node) == "clock.monotonic() + window":
                 continue  # Hedge launch scheduling; not a provider execution deadline.
             if name in LIFECYCLE_CLOCKS or (path.name == "lane_fan_coordination.py" and name in {

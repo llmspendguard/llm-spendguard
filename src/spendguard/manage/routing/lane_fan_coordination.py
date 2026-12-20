@@ -149,7 +149,8 @@ class TaskDeadlines:
 class FanAdmissionClock:
     """Track each task's admission and execution deadlines separately."""
 
-    def __init__(self, indices, *, admission_bound, execution_bound, monotonic, admission_deadline=None):
+    def __init__(self, indices, *, admission_bound, execution_bound, monotonic, admission_deadline=None,
+                 admission_callback=None):
         import threading
 
         self.monotonic = monotonic
@@ -161,15 +162,20 @@ class FanAdmissionClock:
         self._task_clocks = {index: TaskDeadlines(self.admission_deadline) for index in self.admitted}
         self.event = threading.Event()
         self.lock = threading.Lock()
+        self.admission_callback = admission_callback
 
     def record_fan_admission(self, index, execution_bound=None):
         with self.lock:
             state = self.admitted[index]
-            if state is _FAN_ADMISSION_REFUSED:
+            if state is not None:
                 return False
             if state is None:
                 now = self.monotonic()
                 if now >= self.admission_deadline:
+                    self.admitted[index] = _FAN_ADMISSION_REFUSED
+                    self.event.set()
+                    return False
+                if self.admission_callback is not None and not self.admission_callback(index):
                     self.admitted[index] = _FAN_ADMISSION_REFUSED
                     self.event.set()
                     return False

@@ -897,8 +897,7 @@ def discover_efforts(vendor, model, refresh=False):
     # below passes metered_only=True (skip the lane, hit the metered API) INSTEAD of mutating the process-global
     # SPENDGUARD_ADVISOR_EXECUTOR env var: that global forced the API path for the WHOLE process, and two concurrent
     # probes raced on it (one's finally-restore clobbering the other's set). metered_only scopes it to this leaf call.
-    execution_accessors.resolve__heal_guard().on = True  # while probing, the rung must DROP a rejected effort (so we SEE the rejection),
-    #                                    never heal it — else the probe self-heals and discovery learns the opposite.
+    execution_accessors.resolve__heal_guard().on = True  # do not heal a rejected effort while probing
     ok, rejected, unknown = [], [], []
     try:
         from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors  # imported at use (this file tags every internal call locally)
@@ -913,10 +912,10 @@ def discover_efforts(vendor, model, refresh=False):
                                   max_tokens=16, reasoning=eff, timeout_s=45, no_substitution=True,
                                   metered_only=True)   # SKIP THE LANE → probe the metered API's real capability (see above)
                 err = str(r.get("error") or "")
-                # THE PARAMETER MAY HAVE BEEN DROPPED AND THE CALL RETRIED. That returns no error and looks exactly
-                # like acceptance — it is how the first version of this probe reported that every vendor supported
-                # every tier, including one that had rejected `auto` minutes earlier in a direct test.
-                if "reasoning_effort" in (r.get("dropped") or []):
+                # A typed rejection is evidence even though an admitted call cannot be retried. Also recognize
+                # recorded drops on compatible results, which would otherwise look like acceptance.
+                if (r.get("rejected_param") == "reasoning_effort"
+                        or "reasoning_effort" in (r.get("dropped") or [])):
                     rejected.append(eff)
                 elif not err:
                     ok.append(eff)
@@ -926,8 +925,7 @@ def discover_efforts(vendor, model, refresh=False):
                     # is wrong, both silent: a rejection worded without the word "effort" ("invalid parameter:
                     # reasoning") got filed as unknown, and any unrelated error that happened to mention effort
                     # got filed as a REJECTION — which is a claim about vendor capability, recorded as fact.
-                    # The structured signal already exists: adapters records `dropped` when it identifies the
-                    # rejected parameter from the provider's typed `param` field, and that is the branch above.
+                    # The branch above uses the provider's typed `param` field or a recorded drop.
                     # Everything else is genuinely unknown, and unknown is the honest answer.
                     unknown.append(eff)                # transport/other/unattributable: evidence of nothing
     finally:

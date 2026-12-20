@@ -49,11 +49,17 @@ from .lane_health import (  # noqa: F401  (compatibility re-exports remain publi
 )
 from .providers import (  # noqa: F401  (compatibility re-exports remain public from adapters)
     provider_for, register_provider, llm_capability_import_names, provider_base_model,
-    safe_input_chars, _oai_compat_client, _sdk_client_max_retries, _sdk_timeout_cls, _http_timeout,
+    safe_input_chars, _oai_compat_client, _sdk_timeout_cls, _http_timeout,
     CONNECT_TIMEOUT_S, deadline_for, metered_fallback_id, _served_dated_id, _is_dated_variant,
     _split_gemini_reasoning, _compose_gemini_reasoning, _GEMINI_REASONING_TIERS,
     was_substituted, served_by, panel_providers, _cacheable_system,
 )
+
+
+def _adapter_provider_already_admitted():
+    admission = _execution_accessors.bulk_fan_admission_context.get()
+    return bool(admission is not None and len(admission) > 2
+                and admission[2].task_admitted_at is not None)
 
 
 def _executor():
@@ -1035,6 +1041,8 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     _routed = (_route and (intent or sig) and not _no_guard and not _probe
                and not getattr(_route_guard, "on", False) and _route_through_queue_enabled())
     _qrid = None
+    _queue_clock = None
+    _queue_admission_token = None
     r = None
     if _routed:
         _route_guard.on = True
@@ -1042,6 +1050,18 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         if _routed:
             from ... import lane_queue as _route_lq
             _qrid = _route_lq.record_open(intent or sig, prompt, lease_s=timeout_s)
+        if _execution_accessors.bulk_fan_admission_context.get() is None:
+            from ...manage.routing import FanAdmissionClock
+            _queue_bound = float(timeout_s or LANE_MIN_TIMEOUT_S)
+            _queue_row = ({"id": _qrid, "worker": _qrid.worker, "lease_until": _qrid.lease_until}
+                          if _qrid is not None else None)
+            _queue_clock = FanAdmissionClock([_qrid], admission_bound=_queue_bound,
+                execution_bound=_queue_bound, monotonic=time.monotonic,
+                admission_callback=(lambda _index: _route_lq.admit_queue_owned_row(_queue_row))
+                if _queue_row is not None else None)
+            _queue_admission_token = _execution_accessors.bulk_fan_admission_context.set(
+                (_queue_clock.admission_deadline, lambda: _queue_clock.record_fan_admission(_qrid),
+                 _queue_clock.task_deadlines(_qrid)))
         try:
             if _storm_deadline_at is not None:
                 timeout_s = _storm_deadline_at - time.monotonic()
@@ -1068,6 +1088,8 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             if _adm is not None:
                 _adm.release()                  # free the governor slot (idempotent; no-op when ungoverned)
     finally:
+        if _queue_admission_token is not None:
+            _execution_accessors.bulk_fan_admission_context.reset(_queue_admission_token)
         if _routed:
             _route_guard.on = False             # always clear the re-entry guard (even if record_open raised a stop)
             if _qrid is not None:
@@ -1088,7 +1110,9 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     # Never the _no_guard recursion or a probe, and NOT inside a fan's slot (dispatch.holding() → the fan re-admits
     # itself). A rate-limit is NOT an availability failure, so it is handled HERE and excluded from base-fallback below
     # (the base model shares the same account limits).
-    if (isinstance(r, dict) and r.get("status_code") in (429, 529)
+    _already_admitted = ((_queue_clock is not None and _queue_clock.admitted_at(_qrid) is not None)
+                         or _adapter_provider_already_admitted())
+    if (not _already_admitted and isinstance(r, dict) and r.get("status_code") in (429, 529)
             and not _no_guard and not _probe and not dispatch.holding()):
         from ... import config as _cfgm
         _ct = _conn_tries if _conn_tries is not None else int(_cfgm._cfg_get("dispatch", "conn_retry_max", 8))
@@ -1107,7 +1131,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         print(f"[spendguard] connection rate-limit on {model} NOT cleared within the retransmit budget "
               f"(tries_left={_ct}, elapsed={time.monotonic() - _t_conn0:.0f}s / deadline {timeout_s}) — surfacing the 429; "
               f"raise dispatch.conn_retry_max or the deadline.", file=_sysc.stderr)
-    if base_fallback and not _no_guard and isinstance(r, dict) and r.get("error") and not r.get("truncated") \
+    if base_fallback and not _already_admitted and not _no_guard and isinstance(r, dict) and r.get("error") and not r.get("truncated") \
             and not no_metered_fallback and r.get("status_code") not in (429, 529):
         _bprov = provider_for(model)
         _base = provider_base_model(_bprov)
@@ -1724,11 +1748,16 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 if not _s.get("error") and schema is not None:
                     from ... import output_contract as _recovery_contract
                     if not _recovery_contract.check_item((_s.get("text") or "").strip(), schema)[0]:
-                        if _json_reasks_used < lane_recovery.recovery_setting("lane_json_reask", 1):
+                        if (not _adapter_provider_already_admitted()
+                                and _json_reasks_used < lane_recovery.recovery_setting("lane_json_reask", 1)):
                             _json_reasks_used += 1
                             _recovery.recovery_event("json_reask", attempt=_json_reasks_used)
                             continue
                         _s = {**_s, "error": "lane output did not satisfy requested shape", "shape_miss": True}
+                if _adapter_provider_already_admitted() and (_s.get("error") or not (_s.get("text") or "").strip()):
+                    _s = {**_s, "error": _s.get("error") or "provider returned no usable text",
+                          "reason": _s.get("reason") or "provider_failed_after_admission",
+                          "_admitted_no_retry": True}
                 return _s
         try:                                          # count once per logical lane call, never on the transient retry
             import spendguard.manage.admission.admission_accessors as bulkgate
@@ -1741,6 +1770,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         from ... import lane_recovery
         _recovery = lane_recovery.LaneRecoveryProof(lane_name)
         s = lane_recovery.retry_free_lane(_call_lane, _recovery)
+        if s.get("_admitted_no_retry"):
+            return {**base, **s, "executor": lane_name, "lane_recovery": _recovery.events}
         if s.get("reason") in ("dispatch_saturated", lane_recovery.LANE_RECOVERY_AMBIGUOUS_ADMISSION):
             return {**base, "text": None, "error": s.get("error"), "reason": s["reason"],
                     "executor": lane_name, "lane_recovery": _recovery.events}
@@ -2081,8 +2112,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # single attempt — invisible to the caller's deadline, which is how the 3h30m run stayed hidden.
             # Vision omits the httpx timeout: measured image calls failed with it. The worker deadline
             # requests client closure after a timed join; a blocked worker read may outlive both.
-            anthropic_retry_count = _sdk_client_max_retries(timeout_s)
-            anthropic_client_options = {} if anthropic_retry_count is None else {"max_retries": anthropic_retry_count}
+            # An SDK retry bypasses the task admission CAS and can bill twice.
+            anthropic_client_options = {"max_retries": 0}
             if timeout_s and not images:
                 anthropic_client_options["timeout"] = _http_timeout(timeout_s, anthropic_sdk_base_client)
             c = anthropic.Anthropic(api_key=key, **anthropic_client_options)
@@ -2177,6 +2208,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             except _CallDeadline:
                 raise                                         # a wall-clock deadline HALTS — never a caching retry
             except Exception:
+                if _adapter_provider_already_admitted():
+                    raise
                 # FAIL-OPEN once: strip the two OPTIONAL enrichments a model/endpoint might reject — a cached system
                 # BLOCK (→ plain string) and the THINKING budget (→ drop it) — so a caching or thinking hiccup can
                 # never break the call. If neither was set, there is nothing to relax → re-raise the real error.
@@ -2210,8 +2243,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             openai_sdk_base_client = getattr(openai, "_base_client", None)
             # Same fast-connect / no-SDK-retry discipline as the anthropic branch: a blackholed OpenAI-compatible
             # endpoint (z.ai, moonshot) must fail on CONNECT in ~10s, not hold the slot for the whole read budget.
-            openai_retry_count = _sdk_client_max_retries(timeout_s)
-            openai_client_options = {} if openai_retry_count is None else {"max_retries": openai_retry_count}
+            # An SDK retry bypasses the task admission CAS and can bill twice.
+            openai_client_options = {"max_retries": 0}
             if timeout_s:
                 openai_client_options["timeout"] = _http_timeout(timeout_s, openai_sdk_base_client)
             c = OpenAI(api_key=key, base_url=spec["base_url"], **openai_client_options)
@@ -2421,6 +2454,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     raise                                   # a WALL-CLOCK deadline HALTS — it is a timeout, not a param to drop
                 if isinstance(e, _og.resolve_deliberate_stop_types()):
                     raise                                   # a spend refusal / deadline must NOT enter the retry ladder
+                if _adapter_provider_already_admitted():
+                    raise                                   # preserve the provider's first error; no second write
                 _bad = _mp._rejected_param(e)
                 # THE LADDER. Each rung removes ONE optional thing and retries. Which rung to take comes
                 # from the provider's typed `param` when it supplies one; when it supplies none there is
@@ -2641,6 +2676,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 "error_module": type(e).__module__, "error_origin": _exception_origin_frame(e),
                 "failure_kind": _failure_kind,
                 "status_code": _status, "provider_error": _perr, "retry_after": _retry,
+                "rejected_param": send_model_catalog._rejected_param(e),
                 "executor": "api", "cause": _exc_cause(e)}
 
 
@@ -2916,6 +2952,8 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
                 _sub_guard.on = False
             if not r.get("error"):
                 return {**r, "substituted_from": model, "substitution": _why, "prompt_adapted": _adapt is not None}
+            if _adapter_provider_already_admitted():
+                return r
             # THE SUBSTITUTE FAILED (a non-deliberate error — a deliberate stop already re-raised above) — do NOT strand
             # the caller (7thsense 2026-09-25). The PROACTIVE bandit moved this work OFF the model the caller named onto
             # a substitute whose OWN metered fallback was unavailable on THIS box (no provider key / transport error),
@@ -3039,7 +3077,8 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
         # the `retries` bound. A probe never grows (it is one deliberate tiny shot). Crucially, the heal that finally
         # succeeds records a NON-truncated out_tok via note_response above, so bulkgate.resolve_maxtokens LEARNS the real need
         # → the next call of this class STARTS high enough and never empties again (this is what ends the every-run re-fire).
-        _can_grow = budget < int(_cap) and not _probe and (_empty or attempt <= retries)
+        _can_grow = (not _adapter_provider_already_admitted() and budget < int(_cap)
+                     and not _probe and (_empty or attempt <= retries))
         if not _can_grow:
             import sys as _sys
             _why = "empty (reasoning consumed the budget)" if _empty else "truncated"

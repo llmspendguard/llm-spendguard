@@ -208,7 +208,7 @@ def test_task_deadlines_are_immutable_and_committed_once():
     else:
         raise AssertionError("task deadline snapshot must be immutable")
     now[0] += TASK_DEADLINE
-    assert clock.record_fan_admission(0)
+    assert not clock.record_fan_admission(0)
     assert clock.task_deadlines(0) is committed
     assert clock.deadline(0) == committed.execution_deadline
 
