@@ -106,6 +106,19 @@ res3 = lane_balance.bulk_delegate(["x", "y", "z"], "myintent", checkpoint=ckpath
 fails += ck("re-run made ZERO new calls (fully resumed from checkpoint)", len(_rec.calls) == n_before)
 fails += ck("resumed results are intact", all(r.get("text") for r in res3))
 
+print("\n-- expired checkpoint remains terminal on resume --")
+import json as _checkpoint_json
+with open(ckpath) as checkpoint_file:
+    checkpoint_rows = [_checkpoint_json.loads(line) for line in checkpoint_file]
+checkpoint_rows[0]["r"].update(text=None, outcome="deadline_exceeded", reason="past_grace")
+with open(ckpath, "w") as checkpoint_file:
+    for checkpoint_row in checkpoint_rows:
+        checkpoint_file.write(_checkpoint_json.dumps(checkpoint_row) + "\n")
+n_before = len(_rec.calls)
+res_expired = lane_balance.bulk_delegate(["x", "y", "z"], "myintent", checkpoint=ckpath)
+fails += ck("expired task remains failed without redispatch", len(_rec.calls) == n_before
+            and sum(row.get("outcome") == "deadline_exceeded" for row in res_expired) == 1)
+
 print("\n-- rows carry the MODEL that answered (provenance for trust-labeled artifacts) --")
 resm = lane_balance.bulk_delegate(["m0", "m1"], "myintent")
 fails += ck("every row has a 'model' field", all(r.get("model") for r in resm))

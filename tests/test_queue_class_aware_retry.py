@@ -1,5 +1,5 @@
 """Item 3 — CLASS-AWARE durable queue retry: settle() spends the retry-to-10 budget ONLY on TRANSIENT outcomes
-(vendor_call.RETRYABLE — transport_error / overloaded / deadline) and fails a DETERMINISTIC one FAST
+(vendor_call.RETRYABLE — transport_error / overloaded) and fails a DETERMINISTIC one FAST
 (payload_rejected / refused / unfunded / truncated / empty), instead of retrying every failure class equally.
 
 Offline + deterministic ($0, no provider call): drives the REAL lane_queue (enqueue → lease → settle) with synthetic
@@ -61,7 +61,7 @@ def main():
          str(lq.MAX_ATTEMPTS_DEFAULT))
 
     # ── TRANSIENT (RETRYABLE) → retries the FULL budget, then fails only after 10 attempts ──
-    for oc in (vc.OVERLOADED, vc.TRANSPORT_ERROR, vc.DEADLINE_EXCEEDED):
+    for oc in (vc.OVERLOADED, vc.TRANSPORT_ERROR):
         st, att, rounds = _run_to_terminal("transient-%s" % oc, oc)
         c.ck("transient %s: retried to the budget then failed" % oc,
              st == "failed" and att == lq.MAX_ATTEMPTS_DEFAULT and rounds == lq.MAX_ATTEMPTS_DEFAULT,
@@ -69,10 +69,29 @@ def main():
 
     # ── DETERMINISTIC → fails FAST on the FIRST attempt, budget untouched ──
     for oc in (vc.PAYLOAD_REJECTED, vc.REFUSED, vc.UNFUNDED, vc.TRUNCATED,
-               vc.EMPTY, vc.PREFLIGHT_UNMET, vc.SCHEMA_VIOLATION, vc.GATE_REFUSED):
+               vc.EMPTY, vc.PREFLIGHT_UNMET, vc.SCHEMA_VIOLATION, vc.GATE_REFUSED, vc.DEADLINE_EXCEEDED):
         st, att, rounds = _run_to_terminal("determ-%s" % oc, oc)
         c.ck("deterministic %s: failed fast at attempt 1 (no wasted retries)" % oc,
              st == "failed" and att == 1 and rounds == 1, "state=%s attempts=%s rounds=%s" % (st, att, rounds))
+
+    rid = lq.enqueue("expired-saturated", "task")
+    r = _lease("expired-saturated")
+    lq.settle(r["id"], {"error": "expired", "outcome": vc.DEADLINE_EXCEEDED,
+                        "reason": "dispatch_saturated"})
+    st, att = _row(rid)
+    with lq._queue_op() as deadline_queue_connection:
+        terminal_reason = deadline_queue_connection.execute(
+            "SELECT terminal_reason FROM lane_queue WHERE id=?", (rid,)).fetchone()[0]
+    c.ck("deadline remains terminal even with a saturation reason",
+         st == "failed" and att == 1 and terminal_reason == "non_retryable:" + vc.DEADLINE_EXCEEDED,
+         "state=%s attempts=%s reason=%s" % (st, att, terminal_reason))
+
+    rid = lq.enqueue("expired-with-text", "task")
+    r = _lease("expired-with-text")
+    lq.settle(r["id"], {"text": "partial output", "outcome": vc.DEADLINE_EXCEEDED})
+    st, att = _row(rid)
+    c.ck("deadline takes precedence over returned text", st == "failed" and att == 1,
+         "state=%s attempts=%s" % (st, att))
 
     # ── SUCCESS still settles done ──
     st, att, rounds = _run_to_terminal("success-path", vc.OK)

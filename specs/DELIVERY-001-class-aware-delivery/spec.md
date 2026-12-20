@@ -42,6 +42,7 @@ Open items: lease expiry could reclaim a still-running execution and cause a sec
 - **DELIVERY-001-FR-02**: Record every attempt and terminal disposition, including kind, HTTP status, provider error, attempts and root-linked `retry_of`, on the queryable ledger (INTENT.md:59–65, 95–111).
 - **DELIVERY-001-FR-03**: Preserve whole embedding inputs through chunking and provider rejection/recovery; account for each logical input (INTENT.md:124; docs/INCIDENTS.md:19–40).
 - **DELIVERY-001-FR-04**: Each submitter has a distinct plain-data claim; a bare row ID cannot acknowledge it. Retain a finished result until every submitter collects; atomically record the outcome and delete the row on the last acknowledgement. Count finished reuse and submissions after collection.
+- **DELIVERY-001-FR-05**: Per owner decision 2026-12-20 11:30, task execution times are estimates; one admission-time deadline permits a configured grace of 20–50% (default 30%) beyond the estimate. Record the estimate, elapsed execution time and whether completion was within the estimate, within grace or past grace. Past grace is a named, non-retryable outcome. Already-started work may still execute. The 2026-12-15 13:02 and 15:06 decisions require working behavior within time bounds.
 
 
 ## Acceptance Scenarios

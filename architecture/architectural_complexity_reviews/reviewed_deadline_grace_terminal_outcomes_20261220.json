@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; task deadline grace and terminal expired outcomes",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/routing/lane_balance.py": {
+      "old": {
+        "max_cc": 170,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 175,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/routing/lane_fan_coordination.py": {
+      "old": {
+        "max_cc": 32,
+        "mi": 28.9521343500791
+      },
+      "new": {
+        "max_cc": 32,
+        "mi": 23.899288679590683
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_queue.py": {
+      "old": {
+        "max_cc": 56,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 58,
+        "mi": 0.0
+      }
+    }
+  }
+}

@@ -182,7 +182,8 @@ def _run_child():
         chunk_size=FAN_TASK_COUNT, deadline_s=INJECTED_DEADLINE_S,
         settled_result_callback=lambda index, row: settled_fan_rows.update({index: row}))
     report["fan_clock_s"] = deadline_clock_monotonic()
-    assert fan_rows[0]["reason"] == "fan_coordinator_timeout"
+    assert fan_rows[0]["reason"] == "past_grace"
+    assert fan_rows[0]["outcome"] == execution_accessors.DEADLINE_EXCEEDED
     assert settled_fan_rows[0] == fan_rows[0]
     assert fan_rows[0]["text"] is None and fan_rows[0]["billed"] is False
     assert [row["text"] for row in fan_rows[1:]] == ["served:fan-ok-a", "served:fan-ok-b"]
