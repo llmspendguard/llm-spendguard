@@ -702,12 +702,14 @@ def _health_operation_until_deadline(args, deadline, progress, reasons=None):
     if ledger_health and ledger_health.get("error"):
         reasons.record_sweep_reason(f"health reconciliation failed: {ledger_health['error']}")
     res["outcome_reasons"] = reasons.snapshot_sweep_reasons()
-    outcome_input = {**res, "partial": bool(res.get("partial") or any(a.get("timed_out") for a in (actions or [])))}
+    outcome_input = {**res, "partial": bool(res.get("partial") or health_read_error or health_write_error
+                                            or (ledger_health and ledger_health.get("error"))
+                                            or any(a.get("timed_out") for a in (actions or [])))}
     outcome = reliability.sweep_outcome(outcome_input, read_error=health_read_error, write_failed=health_write_error)
     return {"warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
             "partial_reason": "; ".join(outcome_input["outcome_reasons"]) or None,
             "outcome_reasons": outcome_input["outcome_reasons"],
-            "partial": bool(res.get("partial") or health_read_error or health_write_error or any(a.get("timed_out") for a in (actions or []))),
+            "partial": outcome_input["partial"],
             "outcome": outcome,
             **({"setup_error": res["setup_error"]} if res.get("setup_error") else {}),
             **({"health_read_error": health_read_error} if health_read_error else {}),

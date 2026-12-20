@@ -196,6 +196,12 @@ No additional owner decision is recorded for this guarantee.
   - Proving tests: `tests/test_reliability_unmeasured_health.py` (`test_stale_healthy_snapshot_reads_only_old_successes`, `test_stale_health_snapshot_uses_ledger_read_api`, `test_health_read_failure_is_unreviewed_in_alert_and_sweep`).
   - Owner 12:45: retain past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
+- **DELIVERY-002-AS-sweep-exception-boundaries** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Each lane and metered probe has an exception boundary: an ordinary exception becomes an ordered cause containing its type and message, and the sweep continues. Process interrupts are not caught.
+  - Every sweep and remediation return renders the complete accumulated causes through the shared outcome. A reconciliation exception yields UNREVIEWED and partial on every surface, with the exception appended even after healthy probes.
+  - Proving tests: `tests/test_reliability_exception_boundaries.py`, `tests/test_health_sweep_phase_contract.py`.
+  - Owner 12:45: retain past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 - **DELIVERY-002-AS-health-sweep-probe-seam** (owner 2026-12-15 13:02, 15:06)
   - Given: A reliability sweep includes registered lanes, including disabled lanes.
   - When: Metered probes finish and lane probing begins.

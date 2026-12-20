@@ -301,6 +301,7 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
     import queue
     warmup_started = time.monotonic()
     setup_result = queue.Queue(maxsize=1)
+    sdk_errors = {}
 
     def _health_sweep_setup():
         token = _SWEEP_SETUP_REASON_SINK.set(shared_reasons)
@@ -314,6 +315,8 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
                         importlib.import_module(sdk)
                     except ImportError:
                         pass  # The adapter reports a missing optional SDK.
+                    except Exception as error:
+                        sdk_errors[sdk] = error
                 _platform_accessors.resolve_register_consumer()
             setup_result.put((pl, estimate, None))
         except Exception as exc:
@@ -347,16 +350,22 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
     def _timed_health_metered_probe(prov, mid, budget):
         token = _METERED_REASON_SINK.set(shared_reasons)
         try:
-            try:
-                result = _probe_metered_one(prov, mid, budget)
-            except Exception as error:
-                shared_reasons.record_sweep_reason(f"metered probe failed: {type(error).__name__}: {error}")
-                raise
+            if prov in sdk_errors:
+                raise sdk_errors[prov]
+            result = _probe_metered_one(prov, mid, budget)
             if not result[1].get("reachable"):
                 shared_reasons.record_sweep_reason(result[1].get("reason"))
             return result, time.monotonic()
         finally:
             _METERED_REASON_SINK.reset(token)
+
+    def _capture_health_probe(probe, label, *args, **kwargs):
+        try:
+            return probe(*args, **kwargs), None
+        except Exception as error:
+            reason = f"{label} probe failed: {type(error).__name__}: {error}"
+            shared_reasons.record_sweep_reason(reason)
+            return None, reason
 
     for prov, mid in pl["metered"]:
         if not mid:
@@ -367,13 +376,15 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
             continue
         began = time.monotonic()
         budget = min(timeout_s, max(0.0, deadline - began))
-        futures[pool.submit(contextvars.copy_context().run, _timed_health_metered_probe, prov, mid, budget)] = ("metered", (prov, mid, budget < timeout_s), began)
+        futures[pool.submit(contextvars.copy_context().run, _capture_health_probe,
+                            _timed_health_metered_probe, "metered", prov, mid, budget)] = ("metered", (prov, mid, budget < timeout_s), began)
     try:
         done, unfinished = wait(futures, timeout=max(0.0, deadline - time.monotonic()))
         # Do not start CPU-heavy CLIs while metered requests are in flight.
         if pl["lanes"] and not unfinished and time.monotonic() < deadline:
             started = time.monotonic()
-            lane_future = pool.submit(contextvars.copy_context().run, _platform_accessors.resolve_probe, timeout_s=timeout_s, deadline=deadline,
+            lane_future = pool.submit(contextvars.copy_context().run, _capture_health_probe,
+                                      _platform_accessors.resolve_probe, "lane", timeout_s=timeout_s, deadline=deadline,
                                       scheduling=out["lane_scheduling"], include_disabled=True, record_reason=shared_reasons.record_sweep_reason)
             futures[lane_future] = ("lanes", None, started)
             lane_done, lane_unfinished = wait([lane_future], timeout=max(0.0, deadline - time.monotonic()))
@@ -387,15 +398,19 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
                     "latency": 0.0, "latency_s": 0.0, "timed_out": True, "timeout_clipped": True}
             out["partial"] |= bool(pl["lanes"])
         for future in done:
-            kind, _, _ = futures[future]
+            kind, target, _ = futures[future]
+            probe_result, reason = future.result()
+            if reason is not None:
+                out["partial"] = True
+                if kind == "lanes":
+                    out["partial_reason"] = reason
+                else:
+                    prov, mid, _ = target
+                    out["metered"][prov] = {"model": mid, "reachable": False, "cost": None,
+                                            "executor": None, "reason": reason}
+                continue
             if kind == "lanes":
-                try:
-                    lane_rows = future.result()
-                except Exception as error:
-                    out["partial"] = True
-                    out["partial_reason"] = f"lane probe failed: {type(error).__name__}: {error}"
-                    shared_reasons.record_sweep_reason(out["partial_reason"])
-                    continue
+                lane_rows = probe_result
                 for row in lane_rows:
                     if not row.get("skipped"):
                         if not row.get("ok"):
@@ -407,7 +422,7 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
                             "timeout_clipped": row.get("timeout_clipped", False)}
                         out["partial"] |= row.get("error") == "overall deadline exceeded"
             else:
-                (prov, result), completed = future.result()
+                (prov, result), completed = probe_result
                 if result.get("timed_out") and futures[future][1][2] and completed >= deadline:
                     shared_reasons.record_sweep_reason("overall deadline exceeded")
                     result = {**result, "reason": "overall deadline exceeded", "timeout_clipped": True}
@@ -1116,6 +1131,7 @@ def main(argv=None):
         import json as _json
         result = sweep(run=run, reasons=shared_reasons)
         if result.get("setup_error"):
+            result["outcome"] = sweep_outcome(result, reasons=shared_reasons)
             print(_json.dumps(result, indent=2))
             return 1
         stale_hours = config._cfg_get("reliability", "health_stale_hours", HEALTH_STALE_DEFAULT_HOURS)
@@ -1135,7 +1151,10 @@ def main(argv=None):
     try:
         est = sweep_estimate()
     except Exception as exc:
-        print(f"⚠ UNREVIEWED — setup failed: {type(exc).__name__}: {exc}.")
+        shared_reasons.record_sweep_reason(f"setup failed: {type(exc).__name__}: {exc}")
+        result = {"lanes": {}, "metered": {}, "partial": True}
+        outcome = sweep_outcome(result, reasons=shared_reasons)
+        print(f"⚠ {outcome.upper()} — {'; '.join(result['outcome_reasons'])}.")
         return 1
     finally:
         _SWEEP_SETUP_REASON_SINK.reset(setup_token)
@@ -1152,7 +1171,8 @@ def main(argv=None):
     deadline = time.monotonic() + HEALTH_OVERALL_DEADLINE_S
     res = sweep(run=True, deadline=deadline, reasons=shared_reasons)
     if res.get("setup_error"):
-        print(f"\n  ⚠ UNREVIEWED — {res['partial_reason']}.")
+        outcome = sweep_outcome(res, reasons=shared_reasons)
+        print(f"\n  ⚠ {outcome.upper()} — {'; '.join(res['outcome_reasons'])}.")
         return 1
     stale_hours = config._cfg_get("reliability", "health_stale_hours", HEALTH_STALE_DEFAULT_HOURS)
     read_error = _read_health_alert_snapshot(stale_hours, reasons=shared_reasons)[2]

@@ -102,6 +102,18 @@ class HealthSweepPhaseContract(unittest.TestCase):
             result = mcp_server.capability_health_operation({"run": True})
         self.assertEqual(result["outcome"], "UNREVIEWED")
 
+    def test_mcp_reconciliation_exception_makes_healthy_result_partial(self):
+        from spendguard import ledger_sync
+
+        sweep_result = {"lanes": {"example": {"reachable": True}}, "metered": {}, "partial": False}
+        with mock.patch.object(reliability, "sweep", return_value=sweep_result), \
+             mock.patch.object(ledger_sync, "cached_batch_verdict", side_effect=OSError("reconciliation evidence")):
+            result = mcp_server.capability_health_operation({"run": False})
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["outcome"], "UNREVIEWED")
+        self.assertTrue(any("OSError" in reason and "reconciliation evidence" in reason
+                            for reason in result["outcome_reasons"]))
+
     def test_slow_warmup_is_bounded_and_named(self):
         plan = {"lanes": [], "metered": [("example", "model")]}
         deadline = HEALTH_SWEEP_TEST_NOW + HEALTH_SWEEP_TEST_BUDGET
