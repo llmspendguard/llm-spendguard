@@ -93,14 +93,17 @@ def test_snapshot_verification_completes_after_budget_growth():
         home = Path(temporary)
         directory = home / "snapshots"
         older, newer = _make_verification_snapshots(directory)
+        retry_clock = [0.0]
         with patch("spendguard.store.configuration.home_dir", return_value=home), \
-                patch("spendguard.store.configuration.advisor_float", side_effect=_snapshot_test_settings):
+                patch("spendguard.store.configuration.advisor_float", side_effect=_snapshot_test_settings), \
+                patch.object(time, "time", side_effect=lambda: retry_clock[0]):
             for _ in range(MAXIMUM_ATTEMPTS):
                 outcome = budget.retain_verified_full_snapshots(directory, _start_verifier=_run_metered_snapshot_attempt)
                 attempts = _snapshot_attempts(home)
                 if outcome.get("status") != "deferred":
                     break
                 assert older.exists(), "no copy may be pruned before a completed check is consumed"
+                retry_clock[0] += retention.FULL_SNAPSHOT_RETRY_MAX_SECONDS
             else:
                 raise AssertionError("verification never completed despite increasing budgets")
         assert outcome["removed"] == 1 and not older.exists() and newer.exists()
@@ -255,7 +258,7 @@ def test_scheduled_snapshot_retention_verified_successor():
             assert budget.retain_verified_full_snapshots(directory)["removed"] == 0
             newer.write_bytes(b"incomplete")
             assert budget.retain_verified_full_snapshots(directory, _start_verifier=_run_immediate_snapshot_attempt)["status"] == "deferred"
-            assert _snapshot_attempts(home)[-1]["outcome"] == "error"
+            assert _snapshot_attempts(home)[-1]["outcome"] == "integrity_failure"
             assert older.exists() and newer.exists()
             newer.unlink()
             with sqlite3.connect(newer) as connection:

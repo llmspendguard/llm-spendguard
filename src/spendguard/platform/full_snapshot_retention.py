@@ -10,11 +10,19 @@ FULL_SNAPSHOT_VERIFY_GROWTH = 2.0
 FULL_SNAPSHOT_MINIMUM_SECONDS = 0.001
 FULL_SNAPSHOT_MINIMUM_GROWTH = 1.001
 FULL_SNAPSHOT_PROGRESS_OPERATIONS = 1000
+FULL_SNAPSHOT_RETRY_INITIAL_SECONDS = 60.0
+FULL_SNAPSHOT_RETRY_MAX_SECONDS = 3600.0
+FULL_SNAPSHOT_RETRY_GROWTH = 2.0
 FULL_SNAPSHOT_REMOVALS_PER_TICK = 1
+FULL_SNAPSHOT_BACKLOG_LIMIT = 10
 FULL_SNAPSHOT_VERIFICATION_STATE = "full_snapshot_verification.sqlite3"
 FULL_SNAPSHOT_VERIFICATION_LEASE = "full_snapshot_verification.lock"
 FULL_SNAPSHOT_LEASE_MODE = 0o600
 BACKGROUND_OWNER_LOCK_MODE = 0o644
+
+
+class FullSnapshotIntegrityError(Exception):
+    """The snapshot contents failed an integrity check."""
 
 
 def acquire_background_owner_file_lock(path, *, mode=BACKGROUND_OWNER_LOCK_MODE):
@@ -141,7 +149,7 @@ def _check_full_snapshot(path, deadline):
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='spend_events'"
         ).fetchone()
         if not schema or connection.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
-            raise sqlite3.DatabaseError("newest full snapshot failed verification")
+            raise FullSnapshotIntegrityError("newest full snapshot failed verification")
 
 
 @contextmanager
@@ -179,15 +187,24 @@ def _execute_full_snapshot_attempt(state_path, *, checker=None, monotonic=None):
     try:
         path = Path(attempt["identity"][0])
         with _full_snapshot_writer_exclusion(path) as connection:
-            if connection is None or _full_snapshot_identity(path) != attempt["identity"]:
+            if connection is None:
+                attempt["outcome"] = "error"
+                attempt["error"] = "snapshot writer exclusion unavailable"
+            elif _full_snapshot_identity(path) != attempt["identity"]:
                 attempt["outcome"] = "changed"
             else:
                 checker(path, started + attempt["budget_seconds"])
                 attempt["outcome"] = ("ok" if _full_snapshot_identity(path) == attempt["identity"]
                                       else "changed")
-    except sqlite3.OperationalError as error:
+    except FullSnapshotIntegrityError as error:
+        attempt["outcome"] = "integrity_failure"
+        attempt["error"] = str(error)
+    except sqlite3.DatabaseError as error:
         if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
             attempt["outcome"] = "interrupted"
+        elif (getattr(error, "sqlite_errorcode", 0) or 0) & 0xff in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            attempt["outcome"] = "integrity_failure"
+            attempt["error"] = str(error)
         else:
             attempt["outcome"] = "error"
             attempt["error"] = str(error)
@@ -196,6 +213,7 @@ def _execute_full_snapshot_attempt(state_path, *, checker=None, monotonic=None):
         attempt["error"] = str(error)
     finally:
         attempt["elapsed_seconds"] = max(0.0, monotonic() - started)
+        attempt["finished_at"] = time.time()
         _write_full_snapshot_verification(state_path, state)
 
 
@@ -223,7 +241,7 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
     import os
     import time
 
-    from spendguard.store.configuration import home_dir
+    from spendguard.store.configuration import advisor_float, home_dir
 
     directory = Path(directory) if directory is not None else home_dir() / "snapshots"
     if not directory.is_dir():
@@ -251,6 +269,7 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
         if attempts and attempts[-1]["outcome"] == "running":
             attempts[-1]["outcome"] = "interrupted"
             attempts[-1]["elapsed_seconds"] = max(0.0, time.time() - attempts[-1]["started_at"])
+            attempts[-1]["finished_at"] = time.time()
             _write_full_snapshot_verification(state_path, state)
         if attempts and attempts[-1]["outcome"] == "ok":
             verified_identity = attempts[-1]["identity"]
@@ -260,24 +279,36 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
                     candidates = candidates[index:]
                     break
         verified = _last_full_snapshot_attempt(state_path, identity)
-        if verified and verified["outcome"] == "error":
+        if verified and verified["outcome"] == "integrity_failure":
             raise RuntimeError("full snapshot verification failed: " + verified.get("error", "unknown error"))
         if not verified or verified["outcome"] != "ok":
+            initial_retry = max(FULL_SNAPSHOT_MINIMUM_SECONDS, advisor_float(
+                "full_snapshot_retry_initial_seconds", FULL_SNAPSHOT_RETRY_INITIAL_SECONDS))
+            maximum_retry = max(initial_retry, advisor_float(
+                "full_snapshot_retry_max_seconds", FULL_SNAPSHOT_RETRY_MAX_SECONDS))
+            retry_growth = max(FULL_SNAPSHOT_MINIMUM_GROWTH, advisor_float(
+                "full_snapshot_retry_growth", FULL_SNAPSHOT_RETRY_GROWTH))
+            transient = verified and verified["outcome"] in ("error", "interrupted")
+            prior_retry = verified.get("retry_seconds", initial_retry) if transient else initial_retry
+            if transient and time.time() < verified.get("finished_at", 0) + prior_retry:
+                return {"status": "deferred", "reason": "verification retry backoff", "removed": 0}
+            retry_seconds = min(maximum_retry, prior_retry * retry_growth) if transient else initial_retry
             previous = ([verified] if verified else []) + attempts[-1:]
             attempt_budget = _full_snapshot_attempt_budget(
                 previous, identity, budget_seconds, completed_bytes=state["completed_bytes"],
                 completed_seconds=state["completed_seconds"],
                 interrupted_budget=state.get("interrupted_budget_seconds", 0))
             state["attempts"] = [{"identity": identity, "outcome": "running", "started_at": time.time(),
-                                  "budget_seconds": attempt_budget}]
+                                  "budget_seconds": attempt_budget, "retry_seconds": retry_seconds}]
             _write_full_snapshot_verification(state_path, state)
             try:
                 (_start_verifier or _start_full_snapshot_verifier)(state_path, lease)
             except Exception:
                 state["attempts"][-1]["outcome"] = "interrupted"
                 state["attempts"][-1]["elapsed_seconds"] = 0.0
+                state["attempts"][-1]["finished_at"] = time.time()
                 _write_full_snapshot_verification(state_path, state)
-                raise
+                return {"status": "deferred", "reason": "verification start failed", "removed": 0}
             return {"status": "deferred", "reason": "verification scheduled", "removed": 0}
         with _full_snapshot_writer_exclusion(newest) as snapshot_lock:
             if snapshot_lock is None or _full_snapshot_identity(newest) != identity:
@@ -289,18 +320,22 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
 
 def _prune_verified_full_snapshot_candidates(candidates, newest, identity, deadline):
     import time
+    from spendguard.store.configuration import advisor_num
 
     removed = 0
-    for old in candidates[1:FULL_SNAPSHOT_REMOVALS_PER_TICK + 1]:
+    limit = max(0, advisor_num("full_snapshot_removals_per_tick", FULL_SNAPSHOT_REMOVALS_PER_TICK))
+    for old in candidates[1:limit + 1]:
         if time.monotonic() >= deadline:
-            return {"status": "deferred", "reason": "snapshot prune budget exhausted", "removed": removed}
+            return {"status": "deferred", "reason": "snapshot prune budget exhausted", "removed": removed,
+                    "prunable_backlog": len(candidates) - removed - 1}
         if _full_snapshot_identity(newest) != identity:
             return {"status": "deferred", "reason": "snapshot identity changed", "removed": removed}
         old.unlink()
         for suffix in ("-wal", "-shm"):
             old.with_name(old.name + suffix).unlink(missing_ok=True)
         removed += 1
-    return {"removed": removed, "remaining": len(candidates) - removed}
+    return {"removed": removed, "remaining": len(candidates) - removed,
+            "prunable_backlog": len(candidates) - removed - 1}
 
 def collect_full_snapshot_candidates(directory, deadline):
     """Find eligible full snapshots within the shared verification deadline."""
@@ -338,6 +373,11 @@ def snapshot_retention_deferral_health(now):
     from spendguard.store.configuration import advisor_float, advisor_num
 
     result = (read_snapshot_maintenance_status()["latest"].get("full_snapshot_retention") or {}).get("result") or {}
+    backlog = result.get("prunable_backlog", 0)
+    backlog_limit = advisor_num("full_snapshot_backlog_limit", FULL_SNAPSHOT_BACKLOG_LIMIT)
+    if result.get("prunable_backlog_growing") or backlog > backlog_limit:
+        return {"label": "full_snapshot_retention", "status": "RED",
+                "detail": f"snapshot pruning backlog {backlog} (limit {backlog_limit})"}
     if result.get("status") != "deferred":
         return None
     count = result.get("deferral_count", 1)

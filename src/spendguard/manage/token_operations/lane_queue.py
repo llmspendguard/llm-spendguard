@@ -2329,11 +2329,22 @@ def record_background_maintenance_outcome(name, result, duration, error=None):
         fcntl.flock(status_lock, fcntl.LOCK_EX)
         status = read_background_maintenance_status()
         timestamp = _iso(_utcnow())
-        if name == "full_snapshot_retention" and isinstance(result, dict) and result.get("status") == "deferred":
+        if name == "full_snapshot_retention" and isinstance(result, dict):
             previous = (status["latest"].get(name) or {}).get("result") or {}
             result = dict(result)
-            result["deferral_count"] = previous.get("deferral_count", 0) + 1
-            result["deferral_started_at"] = previous.get("deferral_started_at") or timestamp
+            if result.get("status") == "deferred":
+                result["deferral_count"] = previous.get("deferral_count", 0) + 1
+                result["deferral_started_at"] = previous.get("deferral_started_at") or timestamp
+                if "prunable_backlog" not in result:
+                    result["prunable_backlog"] = previous.get("prunable_backlog", 0)
+                    result["prunable_backlog_growing"] = previous.get("prunable_backlog_growing", False)
+                else:
+                    result["prunable_backlog_growing"] = result["prunable_backlog"] > previous.get(
+                        "prunable_backlog", result["prunable_backlog"])
+            else:
+                backlog = result.get("prunable_backlog", 0)
+                result["prunable_backlog"] = backlog
+                result["prunable_backlog_growing"] = backlog > previous.get("prunable_backlog", backlog)
         outcome = {"name": name, "timestamp": timestamp, "duration_seconds": duration,
                    "result": result, "error": error if isinstance(error, dict) or error is None else
                    {"class": type(error).__name__, "message": str(error)}}
