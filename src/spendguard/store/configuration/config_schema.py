@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 
 from . import config
+from .config_store import advisor_judge_schema_default
 from .config import CODEX_POOL_SIZE_DEFAULT
 from spendguard.manage.admission.admission_accessors import WEEKLY_CAP_GUARD_BLOCKED_SPAWN_TOOLS_DEFAULT, WEEKLY_CAP_GUARD_ENABLED_DEFAULT, WEEKLY_CAP_GUARD_ON_UNKNOWN_DEFAULT, WEEKLY_CAP_GUARD_THRESHOLD_DEFAULT
 from spendguard.manage.admission.admission_accessors import RESIDENCY_HOOK_TIMEOUT_SECONDS_DEFAULT, RESIDENCY_JUDGE_OUTPUT_TOKENS_DEFAULT, RESIDENCY_JUDGE_RATIONALE_MAX_CHARS_DEFAULT, RESIDENCY_MIN_CONTEXT_TOKENS_DEFAULT, RESIDENCY_MIN_RESULT_BYTES_DEFAULT, RESIDENCY_MIN_TURNS_DEFAULT, RESIDENCY_NUDGE_ENABLED_DEFAULT, RESIDENCY_RECEIPT_TOP_CONTRIBUTORS_DEFAULT, RESIDENCY_REMAINING_TURNS_DEFAULT, RESIDENCY_SUBAGENT_RETURN_TOKENS_DEFAULT, RESIDENCY_VERDICT_CACHE_ENTRIES_DEFAULT
@@ -202,8 +203,7 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
               "false to fall back to the estimate+test-only gate while a repo adopts evals."),
     dict(section="gate", key="eval_model", store="config.json:gate.eval_model", env="SPENDGUARD_EVAL_MODEL",
          default=None, kind="str|null", secret=False,
-         desc="Model for the eval JUDGE (bulkgate.eval_job) — a cheap-but-capable class is right (Haiku / a mini "
-              "model). Unset → falls back to config.advisor_judge_model. Config, never hardcoded."),
+         desc="Explicit model for the eval judge. Unset uses the catalog default judge."),
 
     # ── subscription (flat plan fees — a REAL cost line, and the denominator the est-value axis sits against) ──
     dict(section="subscription", key="plan_usd", store="config.json:subscription.plan_usd", env="SPENDGUARD_PLAN_USD",
@@ -312,7 +312,7 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
          desc="Auto-refresh Learnings from RECENT activity (caged review of the top intents, caps.meta-bounded) "
               "when the daily report runs. off = manual `spendguard review --run` only."),
     dict(section="advisor", key="judge_model", store="config.json:advisor.judge_model", env="SPENDGUARD_ADVISOR_JUDGE_MODEL",
-         default="claude-haiku-4-5", kind="string", secret=False,
+         default=advisor_judge_schema_default(), kind="string", secret=False,
          desc="Model for BULK quality reconstruction/judging. Batch API; must exist in pricing.py."),
     dict(section="advisor", key="lane_models", store="config.json:advisor.lane_models", default=None,
          kind="json|null", secret=False,

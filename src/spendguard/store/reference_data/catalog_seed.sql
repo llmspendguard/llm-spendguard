@@ -274,6 +274,8 @@ INSERT INTO catalog_section_shapes (section, is_object) VALUES ('_doc', 0);
 INSERT INTO catalog_sections (section, entry_key, value, provenance) VALUES ('_doc', 'value', '"SSOT for per-model data (models) AND per-vendor metered-API data (vendors). Authored here (curated edits welcome); fast price tables derive in memory through model_catalog read APIs. See docs/CANONICAL_CONCERNS.json concern ''model_catalog''."', 'sourced');
 INSERT INTO catalog_section_shapes (section, is_object) VALUES ('_seeded_from', 0);
 INSERT INTO catalog_sections (section, entry_key, value, provenance) VALUES ('_seeded_from', 'value', '"scripts/migrate/seed_model_catalog.py (current resolved values)"', 'sourced');
+INSERT INTO catalog_section_shapes (section, is_object) VALUES ('advisor_defaults', 1);
+INSERT INTO catalog_sections (section, entry_key, value, provenance) VALUES ('advisor_defaults', 'judge_model', '"claude-haiku-4-5"', 'sourced');
 INSERT INTO catalog_section_shapes (section, is_object) VALUES ('cache_modifiers', 1);
 INSERT INTO catalog_sections (section, entry_key, value, provenance) VALUES ('cache_modifiers', 'anthropic', '{"read":0.1,"source":"https://platform.claude.com/docs/en/about-claude/pricing","verified":"2026-08-12","write_1h":2.0,"write_5m":1.25}', 'sourced');
 INSERT INTO catalog_section_shapes (section, is_object) VALUES ('pricing_conversion', 1);

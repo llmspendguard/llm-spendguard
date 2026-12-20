@@ -79,7 +79,8 @@ def test_fifty_row_cli_hedges_and_preserves_finished_rows():
         prompts = [f"row-{index}" for index in range(FIFTY_FAN_COUNT)]
         input_path.write_text("".join(json.dumps(prompt) + "\n" for prompt in prompts))
         signature = lane_balance.lane_bulk_work_signature(
-            FIFTY_FAN_INTENT, None, None, None, True, None, effective_arms=FIFTY_FAN_ARMS)
+            FIFTY_FAN_INTENT, None, None, None, True, None, effective_arms=FIFTY_FAN_ARMS,
+            eval_model=lane_balance.resolve_lane_gate_judge(None)[0])
         arguments = ["--bulk", FIFTY_FAN_INTENT, "--jsonl", "--file", str(input_path),
                      "--out", str(output_path), "--checkpoint", str(checkpoint_path), "--refuse-billed",
                      "--gate-sig", signature, "--hedge-ms", str(FIFTY_FAN_HEDGE_MILLISECONDS)]

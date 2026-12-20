@@ -15,6 +15,10 @@ Source: INTENT.md:104–105.
 ## Functional Requirements
 
 Owner 2026-12-15 12:45 and 13:02: preserve records and ship working behavior; 15:06: complete efficiency work within time bounds. Comprehend must expose the existing bulk gate's separate estimate and sample/evaluation flow, and bind its reusable signature to the normalized question and prompt template.
+The judge selected for a comprehend evaluation must also be forwarded to the subsequent dispatch, so the same judge-bound signature can authorize that run.
+
+Owner 2026-12-15 12:45, 13:02 and 15:06: doctor reads bounded recorded lane observations, retaining the latest event regardless of age. A latest failure is NOT READY with its recorded reason and timestamp (or an unknown-time label); stale failures are marked stale. A stale success is NOT READY and identified as stale. Only an absent observation is reported as not checked; an unavailable store is reported as unavailable.
+The advisor judge's shipped default is read from the model catalog for configuration help and compaction advice, while configured overrides retain precedence.
 
 - **SAFE-003-FR-01**: Each paid batch has a separate zero-spend estimate and projections above the applicable cap are refused; prices come from the pricing authority.
 
@@ -27,6 +31,11 @@ Owner 2026-12-15 12:45 and 13:02: preserve records and ship working behavior; 15
   Batch estimates count Responses input as generation, apply each request's own model to context-window checks, image rules and prices, and include image-only input in the caller's cap. Mixed-model batches are not calibrated using only the first model. Regression: `tests/test_mixed_batch_model_windows.py`. For an uncapped file-image batch, the warned fallback also follows normal provisional batch accounting. Regression: `tests/test_file_image_reference_admission.py`.
 
   TypeSafe's published regional multiplier is recorded in the catalogue, but runtime pricing has no regional input. Applying it requires a region-aware price selection before cost calculation; until then regional estimates remain a known gap.
+- **SAFE-003-FR-05**: A lane eval uses the explicit `--eval-model` or `gate.eval_model`, otherwise the catalog default. Doctor reports the effective judge's recorded lane state and age without probing; missing, stale, malformed or non-ready records are red. A recorded success is ready only when its boolean is true and its age is within the lane-health freshness window. The latest timestamped probe or health event decides, including successful sweeps and event-auth failures. With no recorded event in an absent or empty store and no probe cache, doctor reports not checked and remains NOT READY, with pinning candidates. A present but unreadable or corrupt health store is NOT READY and reports health store unreadable with the error. A recorded failure, dated, undated or stale, remains NOT READY; a missing or malformed timestamp is reported as time unknown and cannot be superseded by a timestamped success. A recorded success is ready only while fresh; a stale success is NOT READY. An interrupted catalog transaction reports not checked: catalog pending recovery and leaves the catalog and journal untouched. Candidate models exclude unserved and cooling models and identify each exclusion in the refusal. Doctor and refusal health reads use bounded keyed lookups for the relevant resources; retained historical rows do not expand request-path reads. An admission refusal includes the same candidates. Recorded readiness is historical evidence, not a live admission guarantee. Owner 2026-12-15 12:45, 13:02, and 15:06: retain records, ship working behavior, and complete efficiency work within time bounds.
+
+Default-judge catalog lookup is read-only on every request path. An interrupted transaction is reported for the background owner to recover; a request never performs recovery. Owner 2026-12-15 12:45, 13:02, and 15:06.
+
+An undated or malformed-timestamp failure from either the probe cache or health records takes precedence over a dated success from the other source; a health failure's recorded reason is retained. Probe records do not contain a failure reason. Owner 2026-12-15 12:45, 13:02, and 15:06.
 
 ## Acceptance Scenarios
 

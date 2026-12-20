@@ -8,6 +8,9 @@ silent hang + several redundant full-suite runs on 2026-07-11). This hook turns 
 immediate, explanatory error."""
 import os
 import importlib.util
+import json
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -121,11 +124,14 @@ def pytest_configure(config):
             os.environ.pop(RUNNER_CALIBRATION_COVERAGE_ENV, None)
         else:
             os.environ[RUNNER_CALIBRATION_COVERAGE_ENV] = prior_coverage
+    map_output = os.environ.get(calibration_module.RUNNER_DEPENDENCY_MAP_ENV)
+    if map_output or prior_coverage == calibration_module.COVERAGE_ENABLED:
+        from scripts.test.test_dependency_recording import require_dependency_coverage_startup
+        require_dependency_coverage_startup()
+    if map_output:
+        records = Path(map_output + ".records")
+        records.mkdir(parents=True, exist_ok=False)
     config._spendguard_runner_budget_scale = calibration_module.measure_runner_budget_scale()
-    if (prior_coverage == calibration_module.COVERAGE_ENABLED
-            and calibration_module.COVERAGE_HOOK_ENV not in os.environ):
-        hook = calibration_module._enable_startup_coverage()
-        os.environ[calibration_module.COVERAGE_HOOK_ENV] = hook or ""
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -172,3 +178,41 @@ def pytest_collectstart(collector):
             f"hijacks pytest). Run `pytest` bare (the runner picks it up), or run the script itself: "
             f"python tests/{name}"
         )
+
+
+def pytest_sessionstart(session):
+    """Capture the source state before tests generate their own CI evidence."""
+    if hasattr(session.config, "workerinput") or not os.environ.get("SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP"):
+        return
+    from scripts.test.chunked_suite import REPO
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+    dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=REPO, text=True))
+    session.config._spendguard_dependency_source_state = (commit, dirty)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Publish one dependency map after all shard workers have finished."""
+    if hasattr(session.config, "workerinput"):
+        return
+    output = os.environ.get("SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP")
+    if not output:
+        return
+    from scripts.test.chunked_suite import (_chunked_atomic_json, chunked_dependency_map_envelope,
+                                            chunked_recording_survivors)
+    directory = Path(output + ".records")
+    if exitstatus:
+        return
+    records = {}
+    for result in sorted(directory.glob("*/result.json")):
+        entry = json.loads(result.read_text())
+        if len(entry) != 1 or records.keys() & entry.keys():
+            raise RuntimeError("duplicate or malformed shard dependency record")
+        records.update(entry)
+    if not records or len(records) != len(list(directory.iterdir())):
+        raise RuntimeError("missing shard dependency record")
+    commit, dirty = session.config._spendguard_dependency_source_state
+    _chunked_atomic_json(os.path.abspath(output), chunked_dependency_map_envelope(records, commit, dirty))
+    survivors = chunked_recording_survivors({name: str(path) for name, path in
+                                            ((path.name, path) for path in directory.iterdir())})
+    if not survivors:
+        shutil.rmtree(directory)

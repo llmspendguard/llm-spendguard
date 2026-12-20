@@ -8,12 +8,15 @@
       "surface_module": "spendguard.store.reference_data",
       "layer": "L0",
       "published_names": [
+        "CatalogRecoveryNeeded",
         "NANO_USD_PER_USD",
         "UnboundedRequestCost",
         "all_lanes",
         "apply_model_call_params",
         "batch_cost",
         "canonical_model_id",
+        "catalog_read_only_inspection",
+        "catalog_seed_document",
         "evaluate_image_patch_rule",
         "evaluate_image_tile_rule",
         "image_rule_model_facts",
@@ -212,7 +215,7 @@
         "receipt_closed_days_ready",
         "receipt_ledger_scope_matches",
         "receipt_rollups_are_required",
-      "reporting_rollup_open_day",
+        "reporting_rollup_open_day",
         "require_ready_receipt_rollups",
         "run_ledger_write"
       ]
@@ -470,6 +473,7 @@
         "encode_receipt_settlement_slice",
         "estimate_eval_billed_cost",
         "exact_route_preflight",
+        "gate_eval_model",
         "intent_family_budget_lines",
         "intent_family_budget_statuses",
         "maintain_true_down_restore_index_batch",
@@ -581,7 +585,9 @@
       "surface_module": "spendguard.analyze.measurement",
       "layer": "L2",
       "published_names": [
+        "LANE_HEALTH_FRESHNESS_HOURS",
         "format_retired_successor_line",
+        "health_reds",
         "item_id",
         "launchd_receipt_health",
         "observed_lane_models",

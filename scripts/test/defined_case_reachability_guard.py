@@ -20,6 +20,9 @@ REACHABILITY_EXEMPTIONS = (
     ("test_runner.py", "test_script", "pytest suite orchestrator requires parametrized fixtures"),
     ("test_runner.py", "test_runner_subprocess_scratch_has_no_net_growth", "pytest runner fixture and subprocess orchestration"),
     ("test_runner.py", "test_session_temp_leak_guard_rejects_deliberate_directory", "pytest runner fixture"),
+    ("test_runner.py", "test_runner_timeout_reaps_pipe_holding_descendant", "pytest parametrization and tmp_path fixture"),
+    ("test_runner.py", "test_runner_rejects_conflicting_inherited_coverage_config", "pytest parametrization and fixtures"),
+    ("test_runner.py", "test_runner_rejects_recorder_with_wrong_active_coverage_config", "pytest fixtures"),
 )
 
 

@@ -498,10 +498,11 @@ def _gate_setting(name, default, cast, *, raise_on_error=False):
         return default
 
 
-def gate_eval_model(model=None):
+def gate_eval_model(model=None, *, read_only=False):
     """Resolve the judge once using the gate's configured precedence."""
     from spendguard.store.configuration import advisor_judge_model
-    return model or _gate_setting("eval_model", None, str) or advisor_judge_model()
+    return (model or _gate_setting("eval_model", None, str) or
+            (advisor_judge_model(read_only=True) if read_only else advisor_judge_model()))
 
 
 def _eval_prompt_fits(judge, prompt, schema):
