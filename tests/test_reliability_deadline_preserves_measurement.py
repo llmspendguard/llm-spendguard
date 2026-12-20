@@ -231,3 +231,20 @@ def test_completed_probe_timeouts_are_failed_in_both_cli_modes():
 
 if __name__ == "__main__":
     test_completed_probe_timeouts_are_failed_in_both_cli_modes()
+
+
+def test_changed_failure_discards_prior_remedy():
+    lane = "remedy-current-reason-fixture"
+    auth = {"lanes": {lane: {"reachable": False, "reason": "authentication failed"}}, "metered": {}}
+    timeout = {"lanes": {lane: {"reachable": False, "reason": "probe timed out"}}, "metered": {}}
+    acts = [{"kind": "lane", "resource": lane, "fix": "log in", "command": "login"}]
+    reliability._persist_health(auth, acts)
+    reliability._persist_health(auth)
+    db = reliability._health_db()
+    assert db.execute("SELECT fix, command FROM lane_health WHERE resource=?", (lane,)).fetchone() == ("log in", "login")
+    reliability._persist_health(timeout)
+    assert db.execute("SELECT reason, fix, command FROM lane_health WHERE resource=?", (lane,)).fetchone() == ("probe timed out", None, None)
+
+
+if __name__ == "__main__":
+    test_changed_failure_discards_prior_remedy()

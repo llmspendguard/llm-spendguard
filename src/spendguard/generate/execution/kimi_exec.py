@@ -258,7 +258,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         #                                                        meta prompt needs no repo, and a throwaway dir keeps an
         #                                                        agentic step from ever touching the caller's working tree
         try:
-            r = kimi_exec_delegate_process_runner(cmd, capture_output=True, text=True, timeout=timeout, env=env,
+            r = kimi_exec_delegate_process_runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=timeout, env=env,
                                cwd=cwd if agentic else tmpdir,
                                stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:

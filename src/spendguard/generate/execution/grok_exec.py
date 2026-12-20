@@ -194,7 +194,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         run_directory = completion_context["neutral_directory"]
     try:
         try:
-            completed = process_runner(command, capture_output=True, text=True, timeout=timeout,
+            completed = process_runner(command, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=timeout,
                                        env=environment, stdin=subprocess.DEVNULL,
                                        cwd=run_directory)
         except subprocess.TimeoutExpired:

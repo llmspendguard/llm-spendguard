@@ -1299,6 +1299,7 @@ LANE_REFUSAL_CHARS_PER_ESTIMATED_TOKEN = 4.0
 
 
 LANE_REFUSAL_ERROR_INLINE_BYTES_DEFAULT = 1024
+LANE_REFUSAL_EVIDENCE_JSON_MARKER = "[spendguard evidence: JSON string] "
 
 
 def _lane_refusal_error_detail(error):
@@ -1308,8 +1309,14 @@ def _lane_refusal_error_detail(error):
     from spendguard.store.configuration import publish_verified_gzip_segment
 
     text = str(error)
-    payload = text.encode("utf-8", errors="backslashreplace")
-    text = payload.decode("utf-8")
+    try:
+        payload = text.encode("utf-8")
+    except UnicodeEncodeError:
+        payload = None
+    if payload is None or text.startswith(LANE_REFUSAL_EVIDENCE_JSON_MARKER):
+        # A marked JSON string distinguishes actual surrogates from literal backslash escapes.
+        text = LANE_REFUSAL_EVIDENCE_JSON_MARKER + json.dumps(text, ensure_ascii=True)
+        payload = text.encode("utf-8")
     limit = max(0, int(config._cfg_get("advisor", "lane_refusal_error_inline_bytes",
                                        LANE_REFUSAL_ERROR_INLINE_BYTES_DEFAULT)))
     if len(payload) <= limit:

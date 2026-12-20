@@ -84,6 +84,7 @@ _route_guard = threading.local()    # while a call is inside a routed durable RE
                                     # logical call, no double-record and no loop.
 _lane_echoed = set()             # lanes already announced this run — echo "a plan is serving these prompts" ONCE per
                                  # lane so the user KNOWS their work rode a subscription (not once per call = spam).
+_LANE_RECOVERY_ERROR_LIMIT = 16  # Retain a bounded number of distinct errors plus the final poll.
 
 
 def _lane_for(prov, executor=None):
@@ -1878,11 +1879,27 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         if _shed_result is not None:
             return _shed_result
 
+        _recovery_errors = [s.get("error")] if s.get("error") else []
+        _omitted_recovery_errors = 0
+        _last_poll_error_omitted = False
+        _last_polled_error = None
+
         def _poll_free_recovery():
+            nonlocal _omitted_recovery_errors, _last_poll_error_omitted, _last_polled_error
             _primary_result = _call_lane()
             if not _primary_result.get("error") and (_primary_result.get("text") or "").strip():
                 return _primary_result
-            return _shed_free_recovery() or _primary_result
+            _poll_result = _shed_free_recovery() or _primary_result
+            _poll_error = _poll_result.get("error")
+            _last_polled_error = _poll_error
+            _last_poll_error_omitted = False
+            if _poll_error and _poll_error not in _recovery_errors:
+                if len(_recovery_errors) < _LANE_RECOVERY_ERROR_LIMIT:
+                    _recovery_errors.append(_poll_error)
+                else:
+                    _omitted_recovery_errors += 1
+                    _last_poll_error_omitted = True
+            return _poll_result
         # Reuse the durable synchronous queue. Re-probe the primary directly so its cooldown cannot
         # turn a recoverable transport failure into a paid skip. No running invocation is cancelled.
         from ... import lane_queue
@@ -1923,8 +1940,18 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         _initial_lane_error = s.get("error")
         _final_lane_error = _held.get("error")
         _decision_lane_error = _initial_lane_error
-        if _final_lane_error and _final_lane_error != _initial_lane_error:
-            _decision_lane_error = f"initial: {_initial_lane_error}; final poll: {_final_lane_error}"
+        if _final_lane_error and _final_lane_error not in _recovery_errors:
+            _recovery_errors.append(_final_lane_error)
+            if _last_poll_error_omitted and _final_lane_error == _last_polled_error:
+                _omitted_recovery_errors -= 1
+        if len(_recovery_errors) > 1:
+            _decision_lane_error = f"initial: {_recovery_errors[0]}"
+            for _poll_error in _recovery_errors[1:]:
+                _poll_label = "final poll" if _poll_error == _final_lane_error else "poll"
+                _decision_lane_error += f"; {_poll_label}: {_poll_error}"
+        if _omitted_recovery_errors:
+            _decision_lane_error = (f"{_decision_lane_error}; {_omitted_recovery_errors} more "
+                                    "omitted poll error observations")
         _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
                                            allow_metered_fallback and not no_metered_fallback,
                                            lane_error=_decision_lane_error)

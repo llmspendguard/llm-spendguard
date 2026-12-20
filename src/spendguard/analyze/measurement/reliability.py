@@ -178,6 +178,18 @@ def _probe_metered_one(prov, mid, timeout_s):
                   "failure_kind": _failure_kind}
 
 
+def sweep_outcome(result, *, read_error=None, write_failed=False):
+    """Classify a completed sweep consistently across all reporting surfaces."""
+    lanes = result.get("lanes") or {}
+    if (result.get("partial") or not lanes or read_error or write_failed
+            or all(row.get("reason") == "overall deadline exceeded" for row in lanes.values())):
+        return "UNREVIEWED"
+    if any(not row.get("reachable") for group in ("lanes", "metered")
+           for row in (result.get(group) or {}).values()):
+        return "failed"
+    return "ok"
+
+
 def sweep(run=False, timeout_s=20, deadline=None):
     """Estimate or concurrently probe lanes and metered providers within one monotonic deadline."""
     from concurrent.futures import ThreadPoolExecutor, wait
@@ -185,8 +197,15 @@ def sweep(run=False, timeout_s=20, deadline=None):
     if deadline is None:
         deadline = time.monotonic() + HEALTH_OVERALL_DEADLINE_S
     if not run:
-        pl = plan()
-        return {"estimate": sweep_estimate(pl), "lanes": {}, "metered": {}, "partial": False,
+        try:
+            pl = plan()
+            estimate = sweep_estimate(pl)
+        except Exception as exc:
+            result = {"estimate": None, "lanes": {}, "metered": {}, "partial": True,
+                      "setup_error": f"{type(exc).__name__}: {exc}"}
+            result["outcome"] = sweep_outcome(result)
+            return result
+        return {"estimate": estimate, "lanes": {}, "metered": {}, "partial": False,
                 "warmup_s": 0.0, "lane_scheduling": {}}
     from spendguard.platform import platform_accessors as _platform_accessors
     import queue
@@ -214,11 +233,18 @@ def sweep(run=False, timeout_s=20, deadline=None):
     try:
         pl, estimate, setup_error = setup_result.get(timeout=min(HEALTH_WARMUP_DEADLINE_S, max(0.0, deadline - time.monotonic())))
     except queue.Empty:
-        return {"estimate": None, "lanes": {}, "metered": {}, "partial": True,
-                "partial_reason": "warm-up deadline exceeded", "warmup_s": time.monotonic() - warmup_started,
-                "lane_scheduling": {}}
+        result = {"estimate": None, "lanes": {}, "metered": {}, "partial": True,
+                  "partial_reason": "warm-up deadline exceeded", "warmup_s": time.monotonic() - warmup_started,
+                  "lane_scheduling": {}}
+        result["outcome"] = sweep_outcome(result)
+        return result
     if setup_error is not None:
-        raise setup_error
+        result = {"estimate": None, "lanes": {}, "metered": {}, "partial": True,
+                  "partial_reason": f"setup failed: {type(setup_error).__name__}: {setup_error}",
+                  "setup_error": f"{type(setup_error).__name__}: {setup_error}",
+                  "warmup_s": time.monotonic() - warmup_started, "lane_scheduling": {}}
+        result["outcome"] = sweep_outcome(result)
+        return result
     out = {"estimate": estimate, "lanes": {}, "metered": {}, "partial": False,
            "warmup_s": time.monotonic() - warmup_started, "lane_scheduling": {}}
     pool = ThreadPoolExecutor(max_workers=HEALTH_PROBE_WORKERS)
@@ -287,6 +313,7 @@ def sweep(run=False, timeout_s=20, deadline=None):
             future.cancel()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+    out["outcome"] = sweep_outcome(out)
     return out
 
 
@@ -615,7 +642,7 @@ def _persist_health(sweep_result, acts=None):
 
     A sweep is AUTHORITATIVE for REACHABILITY (source=sweep, clears an event row too), but it must NOT clobber a
     cached remediation fix/command (paid, from a prior --remediate) with NULL just because THIS plain sweep carried
-    no acts: a resource that is STILL unreachable keeps its known fix until a fresh remediation replaces it; a
+    no acts: a resource with the same failure reason keeps its known fix until a fresh remediation replaces it; a
     resource that RECOVERED clears its fix (a healthy lane has no fix). So fix loss is impossible from a bare sweep."""
     import datetime
     import spendguard.manage.admission.admission_accessors as budget
@@ -625,11 +652,11 @@ def _persist_health(sweep_result, acts=None):
     with budget.resolve__lock():
         legacy = _health_legacy_schema(db)
         health_table = "lane_health_v2" if legacy else "lane_health"
-        prior = {(r[1], r[0]): (r[2], r[3]) for r in db.execute(
-            "SELECT resource, kind, fix, command FROM lane_health").fetchall()}
+        prior = {(r[1], r[0]): (r[2], r[3], r[4]) for r in db.execute(
+            "SELECT resource, kind, fix, command, reason FROM lane_health").fetchall()}
         if legacy:
-            prior.update({(r[1], r[0]): (r[2], r[3]) for r in db.execute(
-                "SELECT resource, kind, fix, command FROM lane_health_v2").fetchall()})
+            prior.update({(r[1], r[0]): (r[2], r[3], r[4]) for r in db.execute(
+                "SELECT resource, kind, fix, command, reason FROM lane_health_v2").fetchall()})
 
     def _health_row(res, kind, d):
         reachable = bool(d.get("reachable"))
@@ -637,8 +664,10 @@ def _persist_health(sweep_result, acts=None):
             fix = cmd = None                             # healthy → clear any stale fix (a reachable lane needs none)
         else:
             f = fixes.get((kind, res), {})
-            _pf, _pc = prior.get((kind, res), (None, None))
-            fix = f.get("fix") if f.get("fix") is not None else _pf      # still-down → keep a KNOWN fix, never NULL it
+            _pf, _pc, prior_reason = prior.get((kind, res), (None, None, None))
+            if prior_reason != d.get("reason"):
+                _pf = _pc = None
+            fix = f.get("fix") if f.get("fix") is not None else _pf
             cmd = f.get("command") if f.get("command") is not None else _pc
         return (res, kind, 1 if reachable else 0, d.get("reason"), fix, cmd, ts, "sweep", None,
                 d.get("failure_kind"))
@@ -916,23 +945,27 @@ def main(argv=None):
     if registered_cli_option_token('reliability/--json') in argv:                                 # machine-readable status of every lane + metered provider
         import json as _json
         result = sweep(run=run)
+        if result.get("setup_error"):
+            print(_json.dumps(result, indent=2))
+            return 1
         stale_hours = config._cfg_get("reliability", "health_stale_hours", HEALTH_STALE_DEFAULT_HOURS)
         read_error = _read_health_alert_snapshot(stale_hours)[2] if run else None
         if run and not read_error:
             read_error = _attach_deadline_prior_results(result)
         write_failed = run and _persist_health(result) is False
-        incomplete = run and (result.get("partial") or not result["lanes"] or all(
-            d.get("reason") == "overall deadline exceeded" for d in result["lanes"].values()) or bool(read_error) or write_failed)
-        if incomplete:
-            result["outcome"] = "UNREVIEWED"
+        if run:
+            result["outcome"] = sweep_outcome(result, read_error=read_error, write_failed=write_failed)
         if read_error:
             result["health_read_error"] = read_error
         if write_failed:
             result["health_write_error"] = "health write failed; results were not persisted"
         print(_json.dumps(result, indent=2))
-        failed = run and any(not d.get("reachable") for group in ("lanes", "metered") for d in result[group].values())
-        return 1 if incomplete else 2 if failed else 0
-    est = sweep_estimate()
+        return {"UNREVIEWED": 1, "failed": 2, "ok": 0}[result["outcome"]] if run else 0
+    try:
+        est = sweep_estimate()
+    except Exception as exc:
+        print(f"⚠ UNREVIEWED — setup failed: {type(exc).__name__}: {exc}.")
+        return 1
     print(f"Reliability sweep — {est['n_lanes']} lanes ($0 probe) + {est['n_metered']} metered providers "
           f"(estimate ~${est['metered_cost']:.4f} total, tiny per-provider):")
     for prov, mid, c in est["rows"]:
@@ -943,6 +976,9 @@ def main(argv=None):
         return 0
     deadline = time.monotonic() + HEALTH_OVERALL_DEADLINE_S
     res = sweep(run=True, deadline=deadline)
+    if res.get("setup_error"):
+        print(f"\n  ⚠ UNREVIEWED — {res['partial_reason']}.")
+        return 1
     stale_hours = config._cfg_get("reliability", "health_stale_hours", HEALTH_STALE_DEFAULT_HOURS)
     read_error = _read_health_alert_snapshot(stale_hours)[2]
     if not read_error:
@@ -951,7 +987,7 @@ def main(argv=None):
         from . import measurement_accessors
         measurement_accessors.resolve_refresh_lane_servability(reprobe=True)
     _print_reliability_sweep_results(res)
-    unreviewed = bool(read_error) or not res["lanes"] or all(d.get("reason") == "overall deadline exceeded" for d in res["lanes"].values())
+    unreviewed = sweep_outcome(res, read_error=read_error) == "UNREVIEWED"
     if unreviewed:
         reason = f"health read failed: {read_error}" if read_error else res.get("partial_reason") or "no lane probe completed"
         print(f"\n  ⚠ UNREVIEWED — {reason}.")
@@ -981,8 +1017,8 @@ def main(argv=None):
             _notify_macos("spendguard: %d lane/API down" % len(reds),
                           (reds[0].get("fix") or "run: spendguard reliability --run --remediate")
                           + " — " + ", ".join(r["resource"] for r in reds[:5]))
-    failed = any(not d.get("reachable") for group in ("lanes", "metered") for d in res[group].values())
-    return 1 if unreviewed or res.get("partial", False) or write_failed else 2 if failed else 0
+    return {"UNREVIEWED": 1, "failed": 2, "ok": 0}[
+        sweep_outcome(res, read_error=read_error, write_failed=write_failed)]
 
 
 

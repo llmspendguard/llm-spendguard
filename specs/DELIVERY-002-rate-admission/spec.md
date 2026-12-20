@@ -242,3 +242,15 @@ None recorded.
 - **Decided under owner delegation, 2026-12-11 — infrastructure errors:** Block if enforcement was required and otherwise warn and proceed; see SAFE-002. Cross-process propagation remains proposed.
 
 The architecture claim at line 38 conflicts with `src/spendguard/manage/token_operations/lane_queue.py:234` and `tests/test_lane_queue_result_durability.py:35`, which store and retrieve full payloads; deployed behavior remains unverified.
+
+- **DELIVERY-002-AS-sweep-outcome-and-bulk-exit** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A sweep is empty, partial, failed, or complete, its setup fails, a lane's failure reason changes, or a combined lane probe and bulk operation returns an error.
+  - Then: CLI, API and MCP share the sweep outcome; deadline and setup errors are UNREVIEWED, with setup error evidence in text and JSON. A saved remedy survives only while its failure reason remains current. A nonzero bulk exit takes precedence over the probe status, retaining specific refusal and input-error codes; otherwise the probe status is returned.
+  - Proving tests: `tests/test_health_sweep_phase_contract.py`, `tests/test_mcp_health_deadline_partial.py`, `tests/test_reliability_failed_exit.py`, `tests/test_reliability_deadline_preserves_measurement.py`, `tests/test_lane_probe_exit_status.py`.
+  - Owner 12:45: retain past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+- **DELIVERY-002-AS-provider-evidence-retention** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: Provider errors contain invalid UTF-8, literal escape text, or distinct errors across recovery polls.
+  - Then: Executor decoding preserves the original bytes; stored evidence distinguishes escaped bytes from literal escape text and round-trips losslessly. Recovery retains distinct errors in order, bounds the retained count, reports omitted observations, and preserves the final error.
+  - Proving tests: `tests/test_lane_executor_timeout_contract.py`, `tests/test_lane_refusal_error_retention.py`, `tests/test_lane_executor_decision_evidence.py`.
+  - Owner 12:45: retain compact past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.

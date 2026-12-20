@@ -33,6 +33,15 @@ def test_lane_probe_help_describes_exit_status():
     assert "2 measured failure" in help_text
 
 
+def test_lane_bulk_refusal_takes_precedence_over_probe():
+    skipped = {"lane": "fixture-skipped", "skipped": "disabled"}
+    with patch.object(lanes, "probe", return_value=[skipped]), \
+         patch.object(lanes, "lane_summary_lines", return_value=[]), \
+         patch.object(lanes, "_run_lane_bulk_cli", return_value=27):
+        assert lanes.main(["--probe", "--bulk"]) == 27
+
+
 if __name__ == "__main__":
     test_lane_probe_cli_exit_status()
     test_lane_probe_help_describes_exit_status()
+    test_lane_bulk_refusal_takes_precedence_over_probe()

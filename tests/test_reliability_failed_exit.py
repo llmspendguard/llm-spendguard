@@ -56,3 +56,56 @@ def test_reliability_health_write_failure_is_unreviewed():
 if __name__ == "__main__":
     test_reliability_failed_resource_exit_codes()
     test_reliability_health_write_failure_is_unreviewed()
+
+
+def test_reliability_setup_failure_is_unreviewed_in_both_modes():
+    estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
+    for json_mode in (False, True):
+        output = io.StringIO()
+        with patch.object(reliability, "plan", side_effect=OSError("setup evidence")), \
+             patch.object(reliability, "sweep_estimate", return_value=estimate), \
+             patch.object(reliability, "_read_health_alert_snapshot", return_value=([], [], None)), \
+             patch.object(reliability, "_persist_health") as persist, \
+             contextlib.redirect_stdout(output):
+            assert reliability.main(["--run"] + (["--json"] if json_mode else [])) == 1
+        persist.assert_not_called()
+        result = output.getvalue()
+        assert "UNREVIEWED" in result and "setup evidence" in result
+        if json_mode:
+            assert json.loads(result)["outcome"] == "UNREVIEWED"
+
+
+def test_reliability_estimate_setup_failure_is_json():
+    output = io.StringIO()
+    with patch.object(reliability, "plan", side_effect=OSError("estimate setup evidence")), \
+         contextlib.redirect_stdout(output):
+        assert reliability.main(["--json"]) == 1
+    result = json.loads(output.getvalue())
+    assert result["outcome"] == "UNREVIEWED" and "estimate setup evidence" in result["setup_error"]
+
+
+if __name__ == "__main__":
+    test_reliability_setup_failure_is_unreviewed_in_both_modes()
+    test_reliability_estimate_setup_failure_is_json()
+
+
+def test_sweep_outcome_is_shared_with_api_and_cli():
+    cases = [
+        ({"lanes": {}, "metered": {}, "partial": False}, "UNREVIEWED"),
+        ({"lanes": {"lane": {"reachable": True}}, "metered": {}, "partial": True}, "UNREVIEWED"),
+        ({"lanes": {"lane": {"reachable": False, "reason": "failed"}}, "metered": {}, "partial": False}, "failed"),
+        ({"lanes": {"lane": {"reachable": True}}, "metered": {}, "partial": False}, "ok"),
+    ]
+    for result, outcome in cases:
+        assert reliability.sweep_outcome(result) == outcome
+        output = io.StringIO()
+        with patch.object(reliability, "sweep", return_value=dict(result)), \
+             patch.object(reliability, "_read_health_alert_snapshot", return_value=([], [], None)), \
+             patch.object(reliability, "_persist_health"), contextlib.redirect_stdout(output):
+            code = reliability.main(["--run", "--json"])
+        assert json.loads(output.getvalue())["outcome"] == outcome
+        assert code == {"UNREVIEWED": 1, "failed": 2, "ok": 0}[outcome]
+
+
+if __name__ == "__main__":
+    test_sweep_outcome_is_shared_with_api_and_cli()

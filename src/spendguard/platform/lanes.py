@@ -1026,7 +1026,9 @@ def main(argv=None):
     if registered_cli_option_token('lanes/--bulk') in argv:
         bulk_exit = _run_lane_bulk_cli(argv)
         if bulk_exit is not None:
-            return probe_exit or bulk_exit
+            # A bulk error/refusal identifies the operation that could not run;
+            # retain its specific exit code ahead of any probe status.
+            return bulk_exit or probe_exit
     if registered_cli_option_token('lanes/--enqueue') in argv:                               # DURABLY append tasks (never blocks) — drain them later
         from .. import lane_queue
         rest = argv[argv.index(registered_cli_option_token('lanes/--enqueue')) + 1:]

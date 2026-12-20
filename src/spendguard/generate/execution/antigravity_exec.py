@@ -302,7 +302,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         if not agentic:
             neutral_cwd = tempfile.mkdtemp(prefix=ANTIGRAVITY_WORK_DIRECTORY_PREFIX)
         try:
-            r = antigravity_exec_delegate_process_runner(cmd, capture_output=True, text=True, timeout=timeout, env=env,
+            r = antigravity_exec_delegate_process_runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=timeout, env=env,
                                stdin=subprocess.DEVNULL, cwd=cwd if agentic else neutral_cwd)
         except subprocess.TimeoutExpired:
             if antigravity_exec_durable_dispatch_id:

@@ -571,6 +571,7 @@ def capability_health_operation(args: dict):
                 "warmup_s": None, "lane_scheduling": {}, "partial_reason": "health operation deadline exceeded",
                 "summary": {"lanes_up": 0, "lanes_total": 0, "metered_up": 0, "metered_total": 0, "down": []},
                 "note": "Health operation exceeded its overall deadline; results are partial."}
+    progress["outcome"] = reliability.sweep_outcome(progress)
     completed = threading.Event()
 
     def run_health_operation():
@@ -579,6 +580,7 @@ def capability_health_operation(args: dict):
         except Exception as exc:
             logging.getLogger(__name__).exception("Health MCP operation failed")
             progress.update({"partial": True, "error": repr(exc)})
+            progress["outcome"] = reliability.sweep_outcome(progress)
         finally:
             completed.set()
 
@@ -586,7 +588,7 @@ def capability_health_operation(args: dict):
                      name="spendguard-mcp-health", daemon=True).start()
     completed.wait(max(0.0, response_deadline - time.monotonic()))
     if not completed.is_set():
-        return {**progress, "partial": True,
+        return {**progress, "partial": True, "outcome": reliability.sweep_outcome({**progress, "partial": True}),
                 "note": "Health operation exceeded its overall deadline; results are partial."}
     return dict(progress)
 
@@ -629,6 +631,7 @@ def _health_operation_until_deadline(args, deadline, progress):
     except Exception as e:
         logging.getLogger(__name__).exception("Health-check sweep failed")
         return {"warmup_s": None, "lane_scheduling": {}, "partial": True,
+                "outcome": reliability.sweep_outcome({"partial": True, "lanes": {}, "metered": {}}),
                 "partial_reason": "health sweep internal error", "error": f"health-check internal error: {e!r}",
                 "diagnostic": {"exception": repr(e), "traceback": traceback.format_exc()},
                 "note": "the reachability surface hit an internal error and DEGRADED (it did not crash); fix the error "
@@ -637,7 +640,7 @@ def _health_operation_until_deadline(args, deadline, progress):
                 "summary": {"lanes_up": 0, "lanes_total": 0, "metered_up": 0, "metered_total": 0, "down": []}}
     progress.update({"lanes": res["lanes"], "metered": res["metered"], "partial": True,
                      "warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
-                     "partial_reason": res.get("partial_reason")})
+                     "partial_reason": res.get("partial_reason"), "setup_error": res.get("setup_error")})
     lanes_up = sum(1 for d in res["lanes"].values() if d.get("reachable"))
     met_up = sum(1 for d in res["metered"].values() if d.get("reachable"))
     down = ([f"lane:{k}" for k, d in res["lanes"].items() if not d.get("reachable")]
@@ -651,7 +654,7 @@ def _health_operation_until_deadline(args, deadline, progress):
         progress.update({"actions": actions or [], "summary": {"lanes_up": lanes_up,
                          "lanes_total": len(res["lanes"]), "metered_up": met_up,
                          "metered_total": len(res["metered"]), "down": down}})
-        if run:
+        if run and not res.get("setup_error"):
             if reliability._persist_health(res, actions) is False:
                 health_write_error = "health write failed; results were not persisted"
     except Exception as e:
@@ -663,11 +666,15 @@ def _health_operation_until_deadline(args, deadline, progress):
     return {"warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
             "partial_reason": "; ".join(filter(None, (res.get("partial_reason"), health_write_error))) or None,
             "partial": bool(res.get("partial") or health_write_error or any(a.get("timed_out") for a in (actions or []))),
-            **({"outcome": "UNREVIEWED", "health_write_error": health_write_error} if health_write_error else {}),
+            "outcome": reliability.sweep_outcome(
+                {**res, "partial": bool(res.get("partial") or any(a.get("timed_out") for a in (actions or [])))},
+                write_failed=bool(health_write_error)),
+            **({"setup_error": res["setup_error"]} if res.get("setup_error") else {}),
+            **({"health_write_error": health_write_error} if health_write_error else {}),
             **({"diagnostic": health_diagnostic} if health_diagnostic is not None else {}),
             "note": ("live reachability + the FIX for each down resource (agentic, cached) — lanes $0, the metered "
                      "pings cost ~a few $0.0001; each probe is bounded by timeout_s so a dead endpoint fails fast. "
-                     + ("The result is also cached so a down lane surfaces in the receipt" if not health_write_error
+                     + ("The result is also cached so a down lane surfaces in the receipt" if not (health_write_error or res.get("setup_error"))
                         else "The result could not be cached for the receipt") if run
                      else "estimate only (run=false) — $0, no probe"),
             "lanes": res["lanes"], "metered": res["metered"], "ledger": ledger_health,

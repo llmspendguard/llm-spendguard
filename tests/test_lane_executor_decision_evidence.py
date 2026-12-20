@@ -26,11 +26,41 @@ def test_queue_final_error_and_initial_error_reach_decision():
     assert initial in result["recorded_reason"] and final in result["recorded_reason"], result
 
 
+def test_queue_intermediate_errors_reach_decision_in_order():
+    errors = ["initial failure A", "poll failure B", "poll failure C"]
+    result = observe_lane_failure_cell(refuse_billed=True, changing_errors=[errors[0], *errors])
+    reason = result["recorded_reason"]
+    assert all(error in reason for error in errors), result
+    assert [reason.index(error) for error in errors] == sorted(reason.index(error) for error in errors), result
+    assert f"final poll: {errors[-1]}" in reason, result
+
+
+def test_queue_error_limit_reports_omissions_and_final_error():
+    from spendguard.generate.execution import adapters
+
+    errors = ["initial A", "poll B", "poll C", "final D"]
+    with patch.object(adapters, "_LANE_RECOVERY_ERROR_LIMIT", 2, create=True):
+        result = observe_lane_failure_cell(refuse_billed=True, changing_errors=[errors[0], *errors])
+    reason = result["recorded_reason"]
+    assert all(error in reason for error in (errors[0], errors[1], errors[-1])), result
+    assert "more omitted poll error observations" in reason, result
+
+
+def test_repeated_final_queue_error_is_not_duplicated():
+    initial, middle = "initial A", "poll B"
+    result = observe_lane_failure_cell(refuse_billed=True, changing_errors=[initial, initial, middle, initial])
+    reason = result["recorded_reason"]
+    assert reason.count(initial) == 1 and reason.count(middle) == 1, result
+
+
 if __name__ == "__main__":
     import traceback
     failures = []
     for case in (test_subscription_executor_retains_error_through_decision,
-                 test_queue_final_error_and_initial_error_reach_decision):
+                 test_queue_final_error_and_initial_error_reach_decision,
+                 test_queue_intermediate_errors_reach_decision_in_order,
+                 test_queue_error_limit_reports_omissions_and_final_error,
+                 test_repeated_final_queue_error_is_not_duplicated):
         try:
             case()
         except AssertionError:

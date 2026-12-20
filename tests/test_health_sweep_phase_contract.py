@@ -62,6 +62,46 @@ class HealthSweepPhaseContract(unittest.TestCase):
         self.assertIn("health write failed", result["health_write_error"])
         self.assertNotIn("result is also cached", result["note"])
 
+    def test_mcp_sweep_outcomes_cover_empty_partial_failure_and_success(self):
+        cases = [({}, False, "UNREVIEWED"),
+                 ({"example": {"reachable": True}}, True, "UNREVIEWED"),
+                 ({"example": {"reachable": False}}, False, "failed"),
+                 ({"example": {"reachable": True}}, False, "ok")]
+        for lane_rows, partial, outcome in cases:
+            sweep_result = {"lanes": lane_rows, "metered": {}, "partial": partial}
+            with self.subTest(outcome=outcome), \
+                 mock.patch.object(reliability, "sweep", return_value=sweep_result), \
+                 mock.patch.object(mcp_server, "_cached_health_reconciliation_lines", return_value=({}, {})):
+                result = mcp_server._health_operation_until_deadline({"run": False}, time.monotonic() + 1, {})
+                self.assertEqual(result["outcome"], outcome)
+
+    def test_mcp_setup_error_is_reported_without_overwriting_health(self):
+        setup_error = "OSError: setup evidence"
+        sweep_result = {"lanes": {}, "metered": {}, "partial": True,
+                        "partial_reason": "setup failed", "setup_error": setup_error}
+        for run in (False, True):
+            with self.subTest(run=run), \
+                 mock.patch.object(reliability, "sweep", return_value=sweep_result), \
+                 mock.patch.object(reliability, "_persist_health") as persist, \
+                 mock.patch.object(mcp_server, "_cached_health_reconciliation_lines", return_value=({}, {})):
+                progress = {}
+                result = mcp_server._health_operation_until_deadline({"run": run}, time.monotonic() + 1, progress)
+                self.assertEqual(result["outcome"], "UNREVIEWED")
+                self.assertEqual(result["setup_error"], setup_error)
+                self.assertEqual(progress["setup_error"], setup_error)
+                persist.assert_not_called()
+                self.assertNotIn("result is also cached", result["note"])
+
+    def test_mcp_sweep_exception_is_unreviewed(self):
+        with mock.patch.object(reliability, "sweep", side_effect=RuntimeError("setup failed")):
+            result = mcp_server._health_operation_until_deadline({"run": True}, time.monotonic() + 1, {})
+        self.assertEqual(result["outcome"], "UNREVIEWED")
+
+    def test_mcp_outer_exception_is_unreviewed(self):
+        with mock.patch.object(mcp_server, "_health_operation_until_deadline", side_effect=RuntimeError("failure")):
+            result = mcp_server.capability_health_operation({"run": True})
+        self.assertEqual(result["outcome"], "UNREVIEWED")
+
     def test_slow_warmup_is_bounded_and_named(self):
         plan = {"lanes": [], "metered": [("example", "model")]}
         deadline = HEALTH_SWEEP_TEST_NOW + HEALTH_SWEEP_TEST_BUDGET

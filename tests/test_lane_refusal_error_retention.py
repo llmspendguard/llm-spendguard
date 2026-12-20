@@ -6,6 +6,7 @@ align_test_startup_home(prefix="sg-test-lane-refusal-error-")
 
 import gzip
 import hashlib
+import json
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -14,6 +15,30 @@ from spendguard.generate.execution import vendor_call
 
 GZIP_DEFLATE_FIRST_BYTE = 10
 DEFLATE_INVALID_BLOCK_TYPE = 0x06
+EVIDENCE_JSON_MARKER = "[spendguard evidence: JSON string] "
+
+
+def test_lane_refusal_distinguishes_surrogate_from_literal_escape():
+    raw = b"provider-detail\xfftail"
+    errors = (raw.decode("utf-8", "surrogateescape"), r"provider-detail\udcfftail")
+    with patch.object(vendor_call.config, "_cfg_get", return_value=1024):
+        details = [vendor_call._lane_refusal_error_detail(error) for error in errors]
+    assert details[0] != details[1]
+    assert details[0].startswith(EVIDENCE_JSON_MARKER)
+    assert json.loads(details[0][len(EVIDENCE_JSON_MARKER):]).encode("utf-8", "surrogateescape") == raw
+    assert details[1] == errors[1]
+    with patch.object(vendor_call.config, "_cfg_get", return_value=0):
+        archived = [vendor_call._lane_refusal_error_detail(error) for error in errors]
+    for original, detail in zip(errors, archived):
+        path = Path(detail.split("copy=", 1)[1].removesuffix("]"))
+        with gzip.open(path, "rt", encoding="utf-8") as saved:
+            retained = saved.read()
+        decoded = json.loads(retained[len(EVIDENCE_JSON_MARKER):]) if retained.startswith(EVIDENCE_JSON_MARKER) else retained
+        assert decoded == original
+    marker_literal = EVIDENCE_JSON_MARKER + '"literal"'
+    with patch.object(vendor_call.config, "_cfg_get", return_value=1024):
+        marked = vendor_call._lane_refusal_error_detail(marker_literal)
+    assert json.loads(marked[len(EVIDENCE_JSON_MARKER):]) == marker_literal
 
 
 def test_lane_executor_error_is_recorded_on_refusal_and_fallback():
@@ -158,6 +183,7 @@ def test_lane_routing_and_admission_refusals_describe_their_remedies():
 
 
 if __name__ == "__main__":
+    test_lane_refusal_distinguishes_surrogate_from_literal_escape()
     test_lane_executor_error_is_recorded_on_refusal_and_fallback()
     test_raised_lane_error_retains_its_tail_in_decisions()
     test_lane_refusal_error_detail_retains_oversized_payload()
