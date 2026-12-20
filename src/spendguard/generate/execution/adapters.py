@@ -1827,10 +1827,12 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # `_no_sub` (caller's no_substitution=True) pins the vendor: the requested model answers or errors, never a
         # silent swap — for calls where the vendor IS the measurement (a cross-vendor panel / adjudication).
         _failed_free_lanes = [lane_name]
-        _recovery_errors = [s.get("error")] if s.get("error") else []
+        _recovery_errors = {}
         def _retain_recovery_error(error):
-            if error and error not in _recovery_errors:
-                _recovery_errors.append(error)
+            if error:
+                _recovery_errors.setdefault((type(error), str(error)), error)
+
+        _retain_recovery_error(s.get("error"))
 
         _recovery.shed_checked = True
         _recovery.recovery_event("shed", pinned=bool(_no_sub))
@@ -1940,13 +1942,13 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         _initial_lane_error = s.get("error")
         _final_lane_error = _held.get("error")
         _decision_lane_error = _initial_lane_error
-        if _final_lane_error and _final_lane_error not in _recovery_errors:
-            _recovery_errors.append(_final_lane_error)
+        _retain_recovery_error(_final_lane_error)
         if len(_recovery_errors) > 1:
-            _decision_lane_error = f"initial: {_recovery_errors[0]}"
-            for _poll_error in _recovery_errors[1:]:
-                _poll_label = "final poll" if _poll_error == _final_lane_error else "poll"
-                _decision_lane_error += f"; {_poll_label}: {_poll_error}"
+            _final_error_key = (type(_final_lane_error), str(_final_lane_error))
+            _decision_lane_error = "; ".join(
+                f"{'initial' if index == 0 else 'final poll' if key == _final_error_key else 'poll'}: {error}"
+                for index, (key, error) in enumerate(_recovery_errors.items())
+            )
         _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
                                            allow_metered_fallback and not no_metered_fallback,
                                            lane_error=_decision_lane_error,

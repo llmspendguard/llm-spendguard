@@ -2833,9 +2833,9 @@ def _report_doctor_eval_judge_policy():
             kind = "failure"
             label = "NOT READY: malformed recorded state"
         else:
-            kind = "unreviewed"
-            label = "not checked: no recorded state"
-        marker = "🟢" if state is True else "🔴"
+            kind = "warning"
+            label = "eval judge readiness not checked yet; run spendguard lanes --probe"
+        marker = "🟢" if kind == "ok" else "🟡" if kind == "warning" else "🔴"
         detail = f"  {marker} eval judge {judge} ({basis}), lane {lane or 'none'}: {label} ({age})"
         if state is not True:
             detail += (f"; recorded READY candidates: {lane_balance.format_recorded_judge_candidates(candidates)}; "

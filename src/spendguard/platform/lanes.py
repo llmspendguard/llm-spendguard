@@ -1254,7 +1254,10 @@ def main(argv=None):
             command_exit = 1
         else:
             print(f"queue-db migration: {r.get('note')}")
-    return command_exit or probe_exit
+    if command_exit:
+        return command_exit
+    from .. import reliability
+    return reliability.derive_health_outcome(probe_causes)["exit_code"]
 
 
 from . import platform_accessors as _platform_accessors

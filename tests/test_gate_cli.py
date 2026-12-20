@@ -58,21 +58,27 @@ import time
 import contextlib
 from spendguard import ledger_sync, setup
 from spendguard import metadata_audit as _ma
-from spendguard import reliability
 from spendguard.manage.admission import gate as admission_gate
 from unittest.mock import patch
 
 buf = io.StringIO()
 t0 = time.monotonic()
-unchecked_judge = {"kind": "unreviewed", "source": "eval judge", "reason": "no recorded state"}
+unchecked_judge = {"kind": "warning", "source": "eval judge", "reason": "no recorded state"}
 with (patch.object(setup, "_startup_gate_active", return_value=True),
       patch.object(admission_gate, "_report_doctor_eval_judge_policy", return_value=unchecked_judge),
       contextlib.redirect_stdout(buf)):
     rc = gate._cli("doctor")
 took = time.monotonic() - t0
-record_script_check(fails, "_cli('doctor') reports unchecked eval judge as UNREVIEWED",
-                    rc == reliability.derive_health_outcome([unchecked_judge])["exit_code"]
-                    and "readiness : UNREVIEWED" in buf.getvalue())
+record_script_check(fails, "_cli('doctor') reports unchecked eval judge as WARN",
+                    rc == 0 and "readiness : WARN" in buf.getvalue())
+failed_judge = {"kind": "failure", "source": "eval judge", "reason": "recorded failure"}
+failed_buf = io.StringIO()
+with (patch.object(setup, "_startup_gate_active", return_value=True),
+      patch.object(admission_gate, "_report_doctor_eval_judge_policy", return_value=failed_judge),
+      contextlib.redirect_stdout(failed_buf)):
+    failed_rc = gate._cli("doctor")
+record_script_check(fails, "_cli('doctor') returns nonzero for a recorded judge failure",
+                    failed_rc != 0 and "readiness : FAIL" in failed_buf.getvalue())
 record_script_check(fails, "doctor completes within the scheduling-tolerant hang guard", took < DOCTOR_PROMPTNESS_SECONDS * runner_budget_scale)
 record_script_check(fails, "no cache → leak status reads UNKNOWN (never a silent skip)", "UNKNOWN" in buf.getvalue())
 

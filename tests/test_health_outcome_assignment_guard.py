@@ -62,16 +62,52 @@ def _health_derived_field_writes(tree, *, allow_ledger_status=False):
     return found
 
 
-def _health_independent_exit_or_label(tree):
+def _health_independent_exit_or_label(tree, *, strict_exit=True, strict_sys_exit=False, allow_status_delegate=False):
     """Find literal exit decisions and printed overall health labels."""
     findings = []
     labels = {"OK", "WARN", "FAILED", "UNREVIEWED", "LIVE"}
     exit_parameters = {"exit_code", "returncode", "return_code", "exit_status", "status_code"}
     signatures = {}
+    bindings = {}
     for function in ast.walk(tree):
         if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
             arguments = function.args.posonlyargs + function.args.args
             signatures.setdefault(function.name, []).append([argument.arg for argument in arguments])
+
+    for assignment in ast.walk(tree):
+        if isinstance(assignment, (ast.Assign, ast.AnnAssign)):
+            targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    bindings.setdefault(target.id, []).append(assignment.value)
+
+    outcome_mutations = {call.args[0].id for call in ast.walk(tree)
+                         if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                         and call.func.id == "sweep_outcome" and call.args and isinstance(call.args[0], ast.Name)}
+
+    def outcome_mapping(expression, seen=frozenset()):
+        if isinstance(expression, ast.Call):
+            function = expression.func
+            name = function.id if isinstance(function, ast.Name) else (
+                function.attr if isinstance(function, ast.Attribute) else "")
+            return name in {"derive_health_outcome", "sweep", "_tool_health", "health_cli_exception_outcome"}
+        if isinstance(expression, ast.Name) and expression.id not in seen:
+            if expression.id in outcome_mutations:
+                return True
+            values = bindings.get(expression.id, ())
+            return bool(values) and all(outcome_mapping(value, seen | {expression.id}) for value in values)
+        return False
+
+    def outcome_exit(expression, seen=frozenset()):
+        if isinstance(expression, ast.Subscript):
+            return (isinstance(expression.slice, ast.Constant) and expression.slice.value == "exit_code"
+                    and outcome_mapping(expression.value))
+        if allow_status_delegate and isinstance(expression, ast.Call):
+            return ast.unparse(expression) == "cli_core_status(rest, cmd, argv)"
+        if isinstance(expression, ast.Name) and expression.id not in seen:
+            values = bindings.get(expression.id, ())
+            return bool(values) and all(outcome_exit(value, seen | {expression.id}) for value in values)
+        return False
 
     def integer_choice(expression):
         if isinstance(expression, ast.Constant):
@@ -99,14 +135,18 @@ def _health_independent_exit_or_label(tree):
                     if isinstance(target, ast.Name) and target.id in printed_names:
                         if any(contains_health_label(part) for part in ast.walk(value)):
                             findings.append(("label assignment", node.lineno))
-        if isinstance(node, ast.Return) and node.value and integer_choice(node.value):
+        if isinstance(node, ast.Return) and ((strict_exit and not outcome_exit(node.value))
+                                             or (not strict_exit and node.value and integer_choice(node.value))):
             findings.append(("return", node.lineno))
         if isinstance(node, ast.Call):
             function = node.func
             name = function.id if isinstance(function, ast.Name) else (
                 function.attr if isinstance(function, ast.Attribute) else "")
             if name in {"exit", "SystemExit"} or name.endswith("_exit"):
-                if node.args and (integer_choice(node.args[0]) or isinstance(node.args[0], ast.Constant)):
+                strict_call = strict_exit or (strict_sys_exit and name in {"exit", "SystemExit"})
+                if ((strict_call and (len(node.args) != 1 or not outcome_exit(node.args[0])))
+                        or (not strict_call and node.args and
+                            (integer_choice(node.args[0]) or isinstance(node.args[0], ast.Constant)))):
                     findings.append(("exit", node.lineno))
             for parameters in signatures.get(name, ()):
                 offset = 1 if isinstance(function, ast.Attribute) and parameters[:1] in (["self"], ["cls"]) else 0
@@ -130,7 +170,7 @@ class HealthOutcomeAssignmentGuardTests(unittest.TestCase):
         for node in module.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name != "derive_health_outcome":
                 self.assertEqual(_health_derived_field_writes(node), [], node.name)
-                self.assertEqual(_health_independent_exit_or_label(node), [], node.name)
+                self.assertEqual(_health_independent_exit_or_label(node, strict_exit=False, strict_sys_exit=True), [], node.name)
         for function in (mcp_server._tool_health, mcp_server.capability_health_operation,
                          mcp_server.health_cli_exception_outcome,
                          mcp_server._health_operation_until_deadline, mcp_server._cached_health_reconciliation_lines,
@@ -147,7 +187,7 @@ class HealthOutcomeAssignmentGuardTests(unittest.TestCase):
                 tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
                 self.assertEqual(_health_derived_field_writes(
                     tree, allow_ledger_status=function is mcp_server._cached_health_reconciliation_lines), [], name)
-                self.assertEqual(_health_independent_exit_or_label(tree), [], name)
+                self.assertEqual(_health_independent_exit_or_label(tree, strict_exit=False, strict_sys_exit=True), [], name)
 
     def test_guard_rejects_independent_writes_and_accepts_serialization(self):
         prohibited = (
@@ -191,7 +231,8 @@ class HealthOutcomeAssignmentGuardTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertTrue(_health_independent_exit_or_label(ast.parse(source)))
         self.assertEqual(_health_independent_exit_or_label(ast.parse(
-            "def command():\n    print(result['label'])\n    return result['exit_code']\n")), [])
+            "def command():\n    result = derive_health_outcome(causes)\n"
+            "    print(result['label'])\n    return result['exit_code']\n")), [])
         self.assertEqual(_health_independent_exit_or_label(ast.parse(
             "def sample(count): pass\ndef command():\n    sample(1)\n")), [])
 
@@ -202,14 +243,28 @@ class HealthOutcomeAssignmentGuardTests(unittest.TestCase):
                          lanes.probe, lanes._probe_lane_set, gate.control_gate_runtime,
                          gate._report_doctor_eval_judge_policy):
             tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
-            self.assertEqual(_health_independent_exit_or_label(tree), [], function.__name__)
+            self.assertEqual(_health_independent_exit_or_label(
+                tree, strict_exit=function in (cli.cli_health_command, gate.control_gate_runtime),
+                strict_sys_exit=True), [], function.__name__)
+
+        reliability_tree = ast.parse(textwrap.dedent(inspect.getsource(reliability.main)))
+        self.assertEqual(_health_independent_exit_or_label(reliability_tree), [])
 
         lane_tree = ast.parse(textwrap.dedent(inspect.getsource(lanes.main)))
+        self.assertEqual(_health_independent_exit_or_label(lane_tree.body[0].body[-1]), [])
         probe_branches = [node for node in ast.walk(lane_tree) if isinstance(node, ast.If)
                           and any(isinstance(part, ast.Constant) and part.value == "lanes/--probe"
                                   for part in ast.walk(node.test))]
         self.assertTrue(probe_branches)
         for branch in probe_branches:
+            self.assertEqual(_health_independent_exit_or_label(branch, strict_exit=False), [])
+
+        estimate_branches = [node for node in ast.walk(lane_tree) if isinstance(node, ast.If)
+                             and any(isinstance(part, ast.Constant) and part.value == "lanes/--estimate"
+                                     for part in ast.walk(node.test))
+                             and any(isinstance(part, ast.Return) for part in ast.walk(node))]
+        self.assertTrue(estimate_branches)
+        for branch in estimate_branches:
             self.assertEqual(_health_independent_exit_or_label(branch), [])
 
         dispatch_tree = ast.parse(textwrap.dedent(inspect.getsource(cli._dispatch)))
@@ -217,12 +272,18 @@ class HealthOutcomeAssignmentGuardTests(unittest.TestCase):
                            and any(isinstance(part, ast.Constant) and part.value == "doctor"
                                    for part in ast.walk(node.test))]
         self.assertTrue(doctor_branches)
+        self.assertIs(gate._cli, gate.control_gate_runtime)
+        status_tree = ast.parse(textwrap.dedent(inspect.getsource(cli.cli_core_status)))
+        self.assertEqual([ast.unparse(node.value) for node in ast.walk(status_tree) if isinstance(node, ast.Return)],
+                         ["gate._cli(cmd, live=registered_cli_option_token('doctor+status/--live') in rest)"])
         for branch in doctor_branches:
-            self.assertEqual(_health_independent_exit_or_label(branch), [])
+            self.assertEqual(_health_independent_exit_or_label(branch, strict_exit=False), [])
+            self.assertEqual(_health_independent_exit_or_label(branch, allow_status_delegate=True), [])
 
     def test_scratch_health_handler_violations_are_rejected(self):
         source = textwrap.dedent(inspect.getsource(cli.cli_health_command))
-        violations = ("return 2", "return failed and 2 or 0", "send(exit_code=1)", "send(exit_status=-1)", "sys.exit(1)",
+        violations = ("return 2", "return failed and 2 or 0", "return failed", "return int(failed)",
+                      "send(exit_code=1)", "send(exit_status=-1)", "sys.exit(1)", "sys.exit(failed)", "sys.exit(int(failed))",
                       "def send(exit_code): pass\n    send(1)",
                       "print('FAILED' if failed else 'OK')")
         with tempfile.TemporaryDirectory() as directory:
@@ -231,6 +292,24 @@ class HealthOutcomeAssignmentGuardTests(unittest.TestCase):
                 with self.subTest(violation=violation):
                     scratch.write_text(source + "    " + violation + "\n", encoding="utf-8")
                     self.assertTrue(_health_independent_exit_or_label(ast.parse(scratch.read_text(encoding="utf-8"))))
+
+    def test_exit_allowlist_rejects_non_outcome_values(self):
+        for expression in ("1", "failed and 1 or 0", "failed", "int(failed)"):
+            for statement in (f"return {expression}", f"sys.exit({expression})"):
+                with self.subTest(statement=statement):
+                    tree = ast.parse(f"def command():\n    failed = True\n    {statement}\n")
+                    self.assertTrue(_health_independent_exit_or_label(tree))
+                    if statement.startswith("sys.exit"):
+                        self.assertTrue(_health_independent_exit_or_label(tree, strict_exit=False, strict_sys_exit=True))
+        for statement in ("return result['exit_code']", "sys.exit(code)"):
+            tree = ast.parse(f"def command():\n    result = derive_health_outcome(causes)\n"
+                             f"    code = result['exit_code']\n    {statement}\n")
+            self.assertEqual(_health_independent_exit_or_label(tree), [])
+        overwritten = ast.parse("def command():\n    result = derive_health_outcome(causes)\n"
+                                "    code = result['exit_code']\n    code = failed\n    return code\n")
+        self.assertTrue(_health_independent_exit_or_label(overwritten))
+        invented = ast.parse("def command():\n    result = {'exit_code': 0}\n    return result['exit_code']\n")
+        self.assertTrue(_health_independent_exit_or_label(invented))
 
 
 if __name__ == "__main__":

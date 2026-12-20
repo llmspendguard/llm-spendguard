@@ -55,6 +55,16 @@ def test_repeated_final_queue_error_is_not_duplicated():
     assert reason.count(initial) == 1 and reason.count(middle) == 1, result
 
 
+def test_queue_keeps_equal_messages_from_distinct_error_types():
+    class RecoveryEvidenceText(str):
+        pass
+
+    message = "same recovery evidence"
+    result = observe_lane_failure_cell(refuse_billed=True,
+                                       changing_errors=[message, message, RecoveryEvidenceText(message)])
+    assert result["recorded_reason"].count(message) == 2, result
+
+
 def test_failed_alternate_errors_survive_recovery_polls():
     errors = ["primary initial", "primary retry", "alternate attempt", "alternate retry",
               "primary poll", "alternate poll attempt", "alternate poll retry"]
@@ -87,6 +97,7 @@ if __name__ == "__main__":
                  test_queue_intermediate_errors_reach_decision_in_order,
                  test_queue_retains_all_distinct_errors,
                  test_repeated_final_queue_error_is_not_duplicated,
+                 test_queue_keeps_equal_messages_from_distinct_error_types,
                  test_failed_alternate_errors_survive_recovery_polls,
                  test_alternate_typed_causes_reach_final_refusal):
         try:
