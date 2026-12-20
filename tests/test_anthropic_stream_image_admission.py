@@ -58,7 +58,20 @@ def test_anthropic_stream_unruled_image_refusal():
         assert not calls
 
 
+def test_anthropic_stream_disabled_skips_admission():
+    for wrapper in (gate._wrap_stream, gate._wrap_async_stream):
+        calls = []
+        def provider_stream(_self, *, calls=calls, **kwargs):
+            calls.append(kwargs)
+            return object()
+        wrapped = wrapper(provider_stream, "get_final_message", gate._est_anth_msg, gate._act_anth_msg)
+        with patch.dict("os.environ", {"GATE_DISABLE": "1"}), gate.refuse_metered():
+            wrapped(None, **stream_image_request(RULED_MODEL))
+        assert len(calls) == 1
+
+
 if __name__ == "__main__":
     test_anthropic_stream_image_admission()
     test_anthropic_stream_unruled_image_refusal()
+    test_anthropic_stream_disabled_skips_admission()
     print("[OK] Anthropic stream image admission")

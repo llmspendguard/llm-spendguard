@@ -88,6 +88,23 @@ def test_file_image_admission_warns_or_refuses():
                 else:
                     raise AssertionError("budget-capped file image must be refused")
 
+
+def test_unruled_image_obeys_refuse_metered():
+    request = {"model": OPENAI_MODEL, "input": [IMAGE_FORMS[0][1]]}
+    with patch.object(gate, "_rt_budget", return_value=float("inf")), \
+         patch.object(gate, "_calls_cap_applies", return_value=False), \
+         patch.object(gate._call_corpus_accessors, "resolve_calls_current", return_value={}), \
+         patch("spendguard.config.class_cap", return_value=None), \
+         patch("spendguard.config.daily_cap", return_value=None), \
+         patch("spendguard.config.monthly_cap", return_value=None), \
+         patch("spendguard.config.scoped_intent_authorizations", return_value=[]), gate.refuse_metered():
+        try:
+            gate._rt_precheck_guard(gate._est_oai_resp, request)
+        except gate.MeteredCallRefused:
+            pass
+        else:
+            raise AssertionError("unruled image bypassed refuse_metered")
+
 def test_file_images_follow_batch_admission_policy():
     openai_image = IMAGE_FORMS[0][1]
     anthropic_image = IMAGE_FORMS[1][1]
@@ -211,6 +228,7 @@ if __name__ == "__main__":
     test_responses_batch_submit_does_not_treat_image_as_embedding()
     test_batch_estimators_use_each_request_model()
     test_uncapped_file_image_batches_account_fallback()
+    test_unruled_image_obeys_refuse_metered()
     test_file_images_follow_batch_admission_policy()
     test_provider_image_source_forms_are_media()
     test_file_image_admission_warns_or_refuses()

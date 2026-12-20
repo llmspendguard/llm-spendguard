@@ -1497,20 +1497,8 @@ def _stream_out_estimate(model, kw, est_fn):
     return in_tok, out_tok
 
 
-def _estimate_realtime_unknown_image(est_fn, kw, error):
-    from ... import content_tokens
-    if not isinstance(error, content_tokens.ImageTokenRuleMissing) or not getattr(error, "unknown_dimensions", False):
-        raise error
-    token = _unknown_image_fallback.set(True)
-    try:
-        return est_fn(kw)[1:]
-    finally:
-        _unknown_image_fallback.reset(token)
-
-
 _rt_account = functools.partial(
     _admission_accessors.resolve__rt_account,
-    estimate_fallback=_estimate_realtime_unknown_image,
     record_rt=lambda *a, **k: _record_rt(*a, **k),
 )
 
@@ -1547,7 +1535,6 @@ _pull_usage = _admission_accessors.resolve__pull_usage
 
 _observe_stream = functools.partial(
     _admission_accessors.resolve__observe_stream,
-    estimate_fallback=_estimate_realtime_unknown_image,
     record_rt=lambda *a, **k: _record_rt(*a, **k),
 )
 
@@ -1840,6 +1827,12 @@ def _rt_precheck_guard(est_fn, kw):
         raise                                                 # deliberate refusal — propagate
     except content_tokens.ImageTokenRuleMissing as error:
         _handle_unruled_image(error)
+        try:
+            _rt_precheck(None, kw.get("model"), 0, 0)
+        except SpendGateRefused:
+            raise
+        except Exception as e:
+            print(f"[spend_gate] WARN realtime precheck error ({e}); allowing (fail-open)", file=sys.stderr)
         if getattr(error, "unknown_dimensions", False):
             _warn_unknown_image_fallback(est_fn, kw)
     except Exception as e:
@@ -2081,7 +2074,8 @@ def _wrap_async_stream(orig, final_attr, est_fn, act_fn):
         from .billed_ceiling_door import scoped_sdk_stream_reservation, wrap_billed_stream_manager
         reservation = None
         if final_attr != _STREAM_PASSTHROUGH:
-            _rt_precheck_guard(est_fn, kw)
+            if not _disabled():
+                _rt_precheck_guard(est_fn, kw)
             reservation = scoped_sdk_stream_reservation(self, a, kw)
         mgr = orig(self, *a, **kw)                    # NOT awaited: .stream() returns the manager directly
         if final_attr == _STREAM_PASSTHROUGH:
@@ -2107,7 +2101,8 @@ def _wrap_stream(orig, final_attr, est_fn, act_fn):
         from .billed_ceiling_door import scoped_sdk_stream_reservation, wrap_billed_stream_manager
         reservation = None
         if final_attr != _STREAM_PASSTHROUGH:
-            _rt_precheck_guard(est_fn, kw)
+            if not _disabled():
+                _rt_precheck_guard(est_fn, kw)
             reservation = scoped_sdk_stream_reservation(self, a, kw)
         mgr = orig(self, *a, **kw)
         if final_attr == _STREAM_PASSTHROUGH:
