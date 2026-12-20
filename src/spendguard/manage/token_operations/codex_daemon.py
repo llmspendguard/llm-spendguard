@@ -805,7 +805,8 @@ class _CodexDaemonPool:
             except DispatchTimeout as exc:
                 failure = {"text": None, "thread": kwargs.get("thread"), "error": str(exc)}
                 if admission_timeout is not None and not admitted:
-                    failure["reason"] = "admission_timeout"
+                    failure["reason"] = "dispatch_saturated"
+                    failure["error"] = f"codex admission wait exhausted {admission_timeout:.3f}s bound"
                 return failure
             with self._pool_lock:
                 available = self._pool_lock.wait_for(
@@ -815,7 +816,8 @@ class _CodexDaemonPool:
                     self._slots.release()
                     failure = {"text": None, "thread": kwargs.get("thread"), "error": "codex pool checkout timeout"}
                     if admission_timeout is not None and not admitted:
-                        failure["reason"] = "admission_timeout"
+                        failure["reason"] = "dispatch_saturated"
+                        failure["error"] = f"codex admission wait exhausted {admission_timeout:.3f}s bound"
                     return failure
                 worker = next(candidate for candidate in self._idle_workers
                               if id(candidate) not in attempted_workers)

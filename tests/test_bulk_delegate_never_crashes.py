@@ -7,7 +7,7 @@ through dispatch.acquire_or_none() — acquire(), but a queue-slot TIMEOUT retur
 saturated lane becomes a per-task MISS row; a belt-and-suspenders in the result loop contains any UNEXPECTED per-task
 raise; and a genuine SPEND REFUSAL (SpendGateRefused) still PROPAGATES (refusal-containment). Three claims:
 
-(a) acquire_or_none() returns None (no slot within the deadline) → EVERY task is a MISS row (reason=admission_timeout)
+(a) acquire_or_none() returns None (no slot within the deadline) → EVERY task is a MISS row (reason=dispatch_saturated)
       and bulk_delegate RETURNS — the exact crash, now a graceful miss the caller's on_miss/queue handles;
   (b) an UNEXPECTED per-task exception (raised OUTSIDE a runner's own try) → contained as a task_crashed miss row by
       the result-loop belt, the fan still RETURNS — 'no crashes EVER', not just 'no DispatchTimeout crash';
@@ -76,8 +76,8 @@ try:
        isinstance(res, list) and len(res) == len(TASKS))
     record_script_check(fails, "every row is a MISS (text=None) — a saturated vendor never fakes a served answer",
        bool(res) and all((r or {}).get("text") is None for r in res))
-    record_script_check(fails, "every miss is reason=admission_timeout (a queue timeout, distinct from a model/shape miss)",
-       bool(res) and all((r or {}).get("reason") == "admission_timeout" for r in res))
+    record_script_check(fails, "every miss is reason=dispatch_saturated (a queue timeout, distinct from a model/shape miss)",
+       bool(res) and all((r or {}).get("reason") == "dispatch_saturated" for r in res))
 
     # ── (b) an UNEXPECTED per-task exception (raised OUTSIDE a runner try) → contained by the belt, still returns ──
     print("\n-- (b) an unexpected per-task raise is contained by the result-loop belt, never crashes the fan --")

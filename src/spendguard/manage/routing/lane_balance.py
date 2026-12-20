@@ -71,13 +71,39 @@ def _bulk_sized_lane_deadline(lane, model, prompt, intent, base_s):
 
 def _bulk_task_coordinator_bound_s(deadline_s):
     """Finite acquire-plus-call bound used by bulk coordinators, including for a falsy caller deadline."""
+    import math
+
     try:
         effective_deadline_s = float(deadline_s)
     except (TypeError, ValueError):
         effective_deadline_s = BULK_DELEGATE_DEFAULT_DEADLINE_S
-    if effective_deadline_s <= 0:
+    if not math.isfinite(effective_deadline_s) or effective_deadline_s <= 0:
         effective_deadline_s = BULK_DELEGATE_DEFAULT_DEADLINE_S
     return effective_deadline_s * BULK_TASK_DEADLINE_PHASE_COUNT
+
+
+def _settle_callback_with_bound(callback, index, row, bound_s):
+    """Run a settlement callback without allowing it to hold the fan indefinitely."""
+    import contextvars
+    import threading
+
+    finished = threading.Event()
+    failures = []
+
+    def invoke_settlement_callback():
+        try:
+            callback(index, row)
+        except BaseException as exc:
+            failures.append(exc)
+        finally:
+            finished.set()
+
+    callback_context = contextvars.copy_context()
+    threading.Thread(target=callback_context.run, args=(invoke_settlement_callback,), daemon=True).start()
+    if not finished.wait(bound_s):
+        row["settlement_failure"] = "callback_timeout"
+    elif failures:
+        raise failures[0]
 
 
 def _bulk_fan_coordinator_bound_s(deadline_s, task_count, worker_count):
@@ -671,6 +697,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     from ... import dispatch
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
 
+    # The executor must receive the same finite deadline used to bound its coordinator.
+    deadline_s = _bulk_task_coordinator_bound_s(deadline_s) / BULK_TASK_DEADLINE_PHASE_COUNT
     _bulk_who = (_call_corpus_accessors.resolve_calls_current() or {}).get("who") or _call_corpus_accessors.resolve_calls_caller()   # ORIGINATING caller, captured on THIS submitting
     #   thread (the app frame is on the stack here). The lane/API worker threads below have no app frame, so carry who
     #   into their set_context exactly like intent — else a worker's metered-fallback wall-clock daemon attributes the
@@ -1044,7 +1072,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                           else deadline_s - (_time.monotonic() - _fan_clock.admitted[i]))
             if _remaining <= 0.0:
                 if _fan_clock.admitted[i] is None:
-                    return i, {**_b, "reason": "admission_timeout", "error": "queue admission deadline exceeded"}
+                    return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
                 if (r.get("status_code") if isinstance(r, dict) else None) in (429, 529):
                     _bulk_notify(f"{_raw}: connection rate-limit NOT cleared within deadline {deadline_s:.0f}s after "
                                  f"{_cr} ratchet+re-admit(s) — surfacing a miss (burst exceeded what the account drains "
@@ -1058,7 +1086,9 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             except Exception as e:
                 return i, {**_b, "reason": "dispatch", "error": f"dispatch: {type(e).__name__}: {e}"}   # a NON-deliberate governor error
             if _waited is None:                             # queue-slot TIMEOUT within the remaining budget → THIS task's MISS
-                return i, {**_b, "reason": "admission_timeout", "error": f"queue full: no slot within {_remaining:.0f}s"}
+                if _fan_clock.admitted[i] is not None:
+                    break                                   # preserve the already-attempted call's real failure
+                return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
             _api_lane = _execution_accessors.resolve__lane_for(_prov) if not metered_only else None
             if not _api_lane or _api_lane[0] != "codex" or executor == "api":
                 _fan_clock.record_fan_admission(i)
@@ -1077,7 +1107,10 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                                   _coalesce_eligible=False,   # explicit fan: already connection-window-governed + has its own
                                   #                             batch offload → never re-route through the 4b storm coalescer
                                   _route=record_route)   # already a governed queue row when drain/submit set record_route=False
-            except _STOP_TYPES:
+            except _STOP_TYPES as e:
+                from spendguard.manage.admission.spend_refusal_error import SpendGateRefused
+                if isinstance(e, SpendGateRefused) and getattr(e, "reason", None) == "dispatch_saturated":
+                    return i, {**_b, "reason": "dispatch_saturated", "error": str(e)}
                 raise                                       # (the finally releases THIS slot before the halt propagates)
             except Exception as e:
                 r, _raised = {}, e
@@ -1164,8 +1197,12 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         prov = _reference_data_accessors.resolve_lane_provider(lane)
         model = f"{prov}:{use_name}"
         _lane_deadline_s = _bulk_task_lane_deadline(task, lane, use_name)
+        _remaining = _fan_clock.admission_remaining()
+        if _remaining <= 0.0:
+            return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
+                       "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
         try:
-            _waited = dispatch.acquire_or_none(prov, use_name, _fan_clock.admission_remaining(), sla_class=sla_class)     # governor: bounds per-lane in-flight (fills, never swarms; sla_class="batch" respects the realtime reserve)
+            _waited = dispatch.acquire_or_none(prov, use_name, _remaining, sla_class=sla_class)     # governor: bounds per-lane in-flight (fills, never swarms; sla_class="batch" respects the realtime reserve)
         except _STOP_TYPES:
             raise                                            # a genuine SPEND REFUSAL halts the fan (refusal-containment)
         except Exception as e:
@@ -1174,7 +1211,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                        "reason": "dispatch", "error": f"dispatch: {type(e).__name__}: {e}"}
         if _waited is None:                                  # queue-slot TIMEOUT → THIS task's MISS (batched/queued/retried),
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
-                       "reason": "admission_timeout", "error": "queue full: admission deadline exceeded"}
+                       "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
         if lane != "codex":
             _fan_clock.record_fan_admission(i)
         _admission_token = _execution_accessors.bulk_fan_admission_context.set(
@@ -1209,7 +1246,10 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             #                                                                      set record_route=False → don't re-record
             # (receipt suppressed via set_context above, not the context manager)  each reply feeds that measurement
         except _STOP_TYPES as e:
-            from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
+            from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused, SpendGateRefused
+            if isinstance(e, SpendGateRefused) and getattr(e, "reason", None) == "dispatch_saturated":
+                return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
+                           "reason": "dispatch_saturated", "error": str(e)}
             if no_fallback and isinstance(e, MeteredCallRefused):
                 lane_refusal_record = _lane_gate_accessors.resolve_lane_refusal_record
                 refusal, _ = lane_refusal_record(e, intent=intent, count=len(tasks), threshold=None,
@@ -1295,7 +1335,11 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             _ordered_arms = [(lane, use_name)] + [arm for arm in arms if arm != (lane, use_name)]
             _last_free_miss = None
             for _free_lane, _free_model in _ordered_arms:
-                _last_free_miss = _attempt_with_clock(i, task, _free_lane, _free_model, True)
+                _already_admitted = _fan_clock.admitted[i] is not None
+                _next_free_miss = _attempt_with_clock(i, task, _free_lane, _free_model, True)
+                if (_already_admitted and (_next_free_miss[1] or {}).get("reason") == "dispatch_saturated"):
+                    return _last_free_miss
+                _last_free_miss = _next_free_miss
                 if (_last_free_miss[1] or {}).get("text"):
                     return _last_free_miss
             return _last_free_miss
@@ -1362,7 +1406,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             import contextvars
             _fut_idx = {ex.submit(contextvars.copy_context().run, _run_task_on_lane, i, tasks[i], _fan_clock): i for i in chunk}
 
-            def _settle_fan_future(fut, future_indices=_fut_idx):
+            def _settle_fan_future(fut, future_indices=_fut_idx, callback_bound=_task_bound_s):
                 nonlocal _spent
                 try:
                     i, res = fut.result()
@@ -1377,9 +1421,11 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                                              "reason": "task_crashed", "error": f"{type(_e).__name__}: {str(_e)[:70]}"}
                 results[i] = res
                 _spent += float(res.get("cost") or 0.0)      # ACTUAL cost drives the cap — never an estimate
-                _checkpoint(i, res)
-                if settled_result_callback is not None:
-                    settled_result_callback(i, res)
+                try:
+                    if settled_result_callback is not None:
+                        _settle_callback_with_bound(settled_result_callback, i, res, callback_bound)
+                finally:
+                    _checkpoint(i, res)
 
             try:
                 _pending = dict(_fut_idx)
@@ -1403,11 +1449,15 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                                 fut.cancel()
                                 res = {"text": None, "lane": None, "use_name": None, "model": None,
                                        "billed": False, "reason": _reason,
-                                       "error": f"fan coordinator exceeded derived {_reason} bound"}
+                                       "error": (f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"
+                                                 if _reason == "dispatch_saturated" else
+                                                 f"fan coordinator exceeded derived {_reason} bound")}
                                 results[i] = res
-                                _checkpoint(i, res)
-                                if settled_result_callback is not None:
-                                    settled_result_callback(i, res)
+                                try:
+                                    if settled_result_callback is not None:
+                                        _settle_callback_with_bound(settled_result_callback, i, res, _task_bound_s)
+                                finally:
+                                    _checkpoint(i, res)
                     if _pending:
                         _next = min(_fan_clock.deadline(i) for i in _pending.values())
                         _fan_clock.event.wait(max(0.0, _next - _time.monotonic()))
@@ -1426,9 +1476,11 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             results[i] = {"text": None, "lane": None, "use_name": None, "model": None, "billed": False,
                           "reason": "budget_exhausted",
                           "error": "budget cap $%.2f reached (spent $%.2f) — task unissued" % (_budget, _spent)}
-            _checkpoint(i, results[i])
-            if settled_result_callback is not None:
-                settled_result_callback(i, results[i])
+            try:
+                if settled_result_callback is not None:
+                    _settle_callback_with_bound(settled_result_callback, i, results[i], _task_bound_s)
+            finally:
+                _checkpoint(i, results[i])
 
     # on_miss="batch": the lanes ran with NO realtime fallback; take the MISS SET (rows with no text) as ONE group
     # and degrade it toward BATCH, not per-task realtime. With batch_submit, submit the whole remainder ONCE and
@@ -1960,11 +2012,12 @@ def _lane_gate_effective_pool(lanes):
 
 def lane_bulk_work_signature(intent, system=None, lanes=None, tier=None, refuse_billed=False, schema=None,
                              reasoning=None, metered_only=False, images=False, template_id=None,
-                             template_version=None, vision_model=None, pinned_model=None, effective_arms=None):
+                             template_version=None, vision_model=None, pinned_model=None, effective_arms=None,
+                             *, _legacy_pool_models=False):
     """Bind shared instructions and routing configuration, not individual chunks, to the gate."""
     import hashlib
     pool = sorted(_lane_gate_effective_pool(lanes))
-    models = (pinned_model if pinned_model else
+    models = (pinned_model if pinned_model and not _legacy_pool_models else
               {lane: reference_data_accessors.resolve_lane_model_for_tier(lane, tier) for lane in pool}
               if tier else sorted(effective_arms if effective_arms is not None else _bulk_arms(intent, lanes=pool)))
     work = {"intent": intent, "system": system, "lanes": pool, "tier": tier,
@@ -1994,11 +2047,23 @@ def require_lane_bulk_gate(intent, count, system, lanes, tier, refuse_billed, sc
     expected = lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
                                         metered_only, images, template_id, template_version, vision_model, pinned_model,
                                         effective_arms)
+    accepted = {expected}
+    legacy = None
+    if pinned_model:
+        legacy = lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
+                                          metered_only, images, template_id, template_version, vision_model,
+                                          pinned_model, effective_arms, _legacy_pool_models=True)
+        accepted.add(legacy)
     if callable_work and not (template_id and template_version):
         status = {"fresh": False, "reason": "callable work requires template_id and template_version"}
     else:
-        status = _lane_gate_accessors.resolve_gate_status(gate_sig) if gate_sig == expected else {
+        status = _lane_gate_accessors.resolve_gate_status(gate_sig) if gate_sig in accepted else {
             "fresh": False, "reason": "signature missing or belongs to a different lane work class"}
+        if gate_sig in accepted and legacy is not None and not status.get("fresh"):
+            other = legacy if gate_sig == expected else expected
+            other_status = _lane_gate_accessors.resolve_gate_status(other)
+            if other_status.get("fresh"):
+                status = other_status
     if status.get("fresh"):
         return
     _lane_gate_accessors.resolve__log_block(gate_sig or "lane-bulk", "lanes", count, None,

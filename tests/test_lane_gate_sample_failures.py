@@ -24,7 +24,7 @@ def test_lane_sample_timeouts_skip_judge():
             return {"pass": True}
     job = SampleFailureJob()
     failures = [{"text": None, "reason": reason, "error": "failed"} for reason in
-                ("fan_coordinator_timeout", "fan_coordinator_timeout", "admission_timeout")]
+                ("fan_coordinator_timeout", "fan_coordinator_timeout", "dispatch_saturated")]
     with (patch.object(lane_balance, "_preflight_lane_gate_judge"),
           patch.object(lane_balance._lane_gate_accessors, "resolve_gate_eval_model", return_value="judge"),
           patch.object(lane_balance._lane_gate_accessors, "resolve_gated_batch", return_value=job),
@@ -39,7 +39,7 @@ def test_lane_sample_timeouts_skip_judge():
             message = str(exc)
         else:
             raise AssertionError("failed sample must block")
-    assert "2/3 fan_coordinator_timeout" in message and "1/3 admission_timeout" in message, message
+    assert "2/3 fan_coordinator_timeout" in message and "1/3 dispatch_saturated" in message, message
     assert not eval_calls
 
 
@@ -66,7 +66,7 @@ def _check_lane_partial_sample_evaluation(reject):
         def eval(self, bar, sample, **kwargs):
             judged.extend(sample)
             return {"pass": not reject, "rationale": "quality below bar"}
-    replies = [{"text": "answer"}, {"text": None, "reason": "admission_timeout", "error": "failed"}]
+    replies = [{"text": "answer"}, {"text": None, "reason": "dispatch_saturated", "error": "failed"}]
     with (patch.object(lane_balance, "_preflight_lane_gate_judge"),
           patch.object(lane_balance._lane_gate_accessors, "resolve_gate_eval_model", return_value="judge"),
           patch.object(lane_balance._lane_gate_accessors, "resolve_gated_batch", return_value=PartialSampleJob()),
@@ -87,7 +87,7 @@ def _check_lane_partial_sample_evaluation(reject):
             result = lane_balance.lane_bulk_gate_workflow(list(range(len(replies))), "intent", refuse_billed=True,
                                                           quality_bar="correct")
     assert len(judged) == 1 and judged[0]["output"] == replies[0]
-    assert "1/2 admission_timeout" in result["sample_excluded"]
+    assert "1/2 dispatch_saturated" in result["sample_excluded"]
 
 
 def test_lane_partial_sample_only_evaluates_returned_text():

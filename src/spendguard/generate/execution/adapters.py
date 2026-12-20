@@ -1213,8 +1213,13 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                 r.get("call_id"), prompt, system, dict(r))
     if (not _no_guard and intent and isinstance(r, dict) and r.get("lane_recovery")
             and (r.get("error") or not (r.get("text") or "").strip())):
-        raise _admission_refusal_errors.SpendGateRefused(
-            f"free recovery and same-provider metered recovery exhausted for {model}")
+        message = f"free recovery and same-provider metered recovery exhausted for {model}"
+        if r.get("reason") == "dispatch_saturated":
+            message = r.get("error") or message
+        refusal = _admission_refusal_errors.SpendGateRefused(message)
+        if r.get("reason") == "dispatch_saturated":
+            refusal.reason = "dispatch_saturated"
+        raise refusal
     return r
 
 
@@ -1735,8 +1740,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         from ... import lane_recovery
         _recovery = lane_recovery.LaneRecoveryProof(lane_name)
         s = lane_recovery.retry_free_lane(_call_lane, _recovery)
-        if s.get("reason") == "admission_timeout":
-            return {**base, "text": None, "error": s.get("error"), "reason": "admission_timeout",
+        if s.get("reason") == "dispatch_saturated":
+            return {**base, "text": None, "error": s.get("error"), "reason": "dispatch_saturated",
                     "executor": lane_name, "lane_recovery": _recovery.events}
         # A "$0 plan reply" is only a real answer if it has CONTENT and — when a shape was requested — SATISFIES it.
         # WHITESPACE-only counts as empty; a non-empty reply that fails the requested schema is a lane MISS, not a

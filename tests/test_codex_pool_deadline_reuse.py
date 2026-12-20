@@ -105,15 +105,15 @@ def test_pool_fan_never_admitted_has_named_reason():
             patch.object(pool, "_slots", slots):
         result = pool.pool_run_warm(_TEST_PROMPT, timeout=_TEST_EXECUTION_BUDGET_S,
                                     admission_timeout=_TEST_ADMISSION_BUDGET_S, admission_callback=admitted)
-    assert result["reason"] == "admission_timeout"
+    assert result["reason"] == "dispatch_saturated"
     admitted.assert_not_called()
 
 
 def test_fan_admission_timeout_does_not_retry_lane():
-    invoke = Mock(return_value={"error": "admission expired", "reason": "admission_timeout"})
+    invoke = Mock(return_value={"error": "admission expired", "reason": "dispatch_saturated"})
     with patch.object(lane_recovery.time, "sleep") as sleep:
         result = lane_recovery.retry_free_lane(invoke, lane_recovery.LaneRecoveryProof("fixture"))
-    assert result["reason"] == "admission_timeout"
+    assert result["reason"] == "dispatch_saturated"
     invoke.assert_called_once_with()
     sleep.assert_not_called()
 
@@ -122,25 +122,25 @@ def test_codex_exec_forwards_fan_admission_and_reason():
     admission_context = contextvars.ContextVar("fixture_admission", default=None)
     callback = Mock()
     admission_context.set((_TEST_ADMISSION_BUDGET_S, callback))
-    reply = {"error": "admission expired", "reason": "admission_timeout"}
+    reply = {"error": "admission expired", "reason": "dispatch_saturated"}
     with patch.object(execution_accessors, "bulk_fan_admission_context", admission_context, create=True), \
             patch.object(codex_exec, "_daemon_enabled", return_value=True), \
             patch.object(token_operations_accessors, "resolve_run_warm", return_value=reply) as run:
         result = codex_exec._run_prompt_in_cwd(_TEST_PROMPT)
-    assert result["reason"] == "admission_timeout"
+    assert result["reason"] == "dispatch_saturated"
     assert run.call_args.kwargs["admission_timeout"] == _TEST_ADMISSION_BUDGET_S
     assert run.call_args.kwargs["admission_callback"] is callback
 
 
 def test_adapter_preserves_fan_admission_timeout():
     lane = Mock(TIMEOUT_S=10, MIN_TIMEOUT_S=1)
-    reply = {"error": "admission expired", "reason": "admission_timeout"}
+    reply = {"error": "admission expired", "reason": "dispatch_saturated"}
     with patch.object(adapters, "_lane_for", return_value=("codex", lane)), \
             patch.object(lane_recovery, "retry_free_lane", return_value=reply), \
             patch.object(adapters, "_authoritative_lane_auth_status", return_value={}):
         result = adapters._call_once("openai:fixture", _TEST_PROMPT, max_tokens=len(_TEST_PROMPT),
                                      no_metered_fallback=True)
-    assert result["reason"] == "admission_timeout"
+    assert result["reason"] == "dispatch_saturated"
 
 
 def test_pool_lifecycle_status_counts_and_bounds_events():

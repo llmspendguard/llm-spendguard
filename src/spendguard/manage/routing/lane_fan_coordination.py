@@ -139,4 +139,4 @@ class FanAdmissionClock:
                     else admitted + self.execution_bound)
         if self.monotonic() < deadline:
             return None
-        return "admission_timeout" if admitted is None else "fan_coordinator_timeout"
+        return "dispatch_saturated" if admitted is None else "fan_coordinator_timeout"

@@ -12,7 +12,7 @@ LATE_ADMISSION = 6.0
 TASKS = ("first", "second", "delayed")
 
 
-def _run_admission_clock_fan(*, never_admitted):
+def _run_admission_clock_fan(*, never_admitted, refuse_admission=False):
     from spendguard import adapters, dispatch, lane_balance, lane_bandit, lane_catalog, lane_economics
 
     now = [0.0]
@@ -64,10 +64,15 @@ def _run_admission_clock_fan(*, never_admitted):
 
     def injected_clock(*args, **kwargs):
         clock = clock_type(*args, **kwargs)
-        clock.event = threading.Event() if never_admitted else InjectedAdmissionEvent()
+        clock.event = threading.Event() if never_admitted or refuse_admission else InjectedAdmissionEvent()
         return clock
 
     def fake_call(model, prompt, **kwargs):
+        if refuse_admission:
+            from spendguard.manage.admission.spend_refusal_error import SpendGateRefused
+            refusal = SpendGateRefused("codex admission wait exceeded bound")
+            refusal.reason = "dispatch_saturated"
+            raise refusal
         with lock:
             state["replied"] += 1
             if state["replied"] == len(TASKS) - 1:
@@ -77,6 +82,8 @@ def _run_admission_clock_fan(*, never_admitted):
     def dispatch_admission(provider, model, timeout, **kwargs):
         if never_admitted:
             return None
+        if refuse_admission:
+            return 0.0
         with lock:
             state["dispatched"] += 1
             waiting = state["dispatched"] == len(TASKS)
@@ -121,12 +128,18 @@ def test_lane_fan_completes_after_old_ceiling_before_admission():
     assert state["waiting_budget"] > LATE_ADMISSION
 
 
-def test_lane_fan_unadmitted_call_names_admission_timeout():
+def test_lane_fan_unadmitted_call_names_dispatch_saturated():
     rows, _ = _run_admission_clock_fan(never_admitted=True)
-    assert [row["reason"] for row in rows] == ["admission_timeout"] * len(TASKS), rows
+    assert [row["reason"] for row in rows] == ["dispatch_saturated"] * len(TASKS), rows
+
+
+def test_lane_fan_contains_codex_admission_refusal():
+    rows, _ = _run_admission_clock_fan(never_admitted=False, refuse_admission=True)
+    assert [row["reason"] for row in rows] == ["dispatch_saturated"] * len(TASKS), rows
 
 
 if __name__ == "__main__":
     test_lane_fan_completes_after_old_ceiling_before_admission()
-    test_lane_fan_unadmitted_call_names_admission_timeout()
+    test_lane_fan_unadmitted_call_names_dispatch_saturated()
+    test_lane_fan_contains_codex_admission_refusal()
     print("OK test_lane_fan_admission_clock")

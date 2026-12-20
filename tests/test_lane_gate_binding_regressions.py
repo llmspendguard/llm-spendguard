@@ -4,6 +4,8 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-lane-gate-binding-regressions-")
 import os
+import hashlib
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,6 +14,7 @@ os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp(prefix="lane-gate-bind
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 
 from spendguard.manage.routing import lane_balance, routing_accessors  # noqa: E402
+from spendguard.manage.admission import bulkgate  # noqa: E402
 from spendguard.manage.admission.spend_refusal_error import GateBlocked  # noqa: E402
 
 
@@ -63,6 +66,35 @@ class LaneGateBindingRegressions(unittest.TestCase):
         self.assertEqual(first, expanded)
         self.assertNotEqual(first, changed)
         self.assertNotEqual(first, changed_effort)
+
+    def test_legacy_pinned_gate_accepts_only_unchanged_work(self):
+        arms = [("lane", "model"), ("lane", "unused")]
+        work = {"intent": "intent", "system": None, "lanes": ["lane"], "tier": None,
+                "models": sorted(arms), "refuse_billed": True, "schema": None, "reasoning": "high",
+                "metered_only": False, "images": False, "vision_model": None, "pinned_model": "model"}
+        digest = hashlib.sha256(json.dumps(work, sort_keys=True, default=str).encode()).hexdigest()
+        legacy = lane_balance._lane_gate_accessors.resolve_sig(f"{lane_balance.LANE_FAN_MODEL}:{digest}",
+                                                                template_id=None, template_version=None)
+        bulkgate.record_estimate(legacy, lane_balance.LANE_FAN_MODEL, est_usd=0, est_count=2)
+        bulkgate.record_tested(legacy, test_n=1, verified=True)
+        bulkgate.record_eval(legacy, bar="correct", verdict=True, method="whole")
+        self.assertTrue(bulkgate.gate_status(legacy)["fresh"])
+        with (patch.object(lane_balance._lane_gate_accessors, "resolve_mode", return_value="block"),
+              patch.object(lane_balance._lane_gate_accessors, "resolve_preview_max", return_value=1),
+              patch.object(lane_balance._lane_gate_accessors, "resolve__log_block")):
+            current = lane_balance.lane_bulk_work_signature("intent", lanes=["lane"], refuse_billed=True,
+                                                            reasoning="high", pinned_model="model",
+                                                            effective_arms=arms)
+            lane_balance.require_lane_bulk_gate("intent", 2, None, ["lane"], None, True, None, current,
+                                               reasoning="high", pinned_model="model", effective_arms=arms)
+            lane_balance.require_lane_bulk_gate("intent", 2, None, ["lane"], None, True, None, legacy,
+                                               reasoning="high", pinned_model="model", effective_arms=arms)
+            with self.assertRaises(GateBlocked):
+                lane_balance.require_lane_bulk_gate("intent", 2, None, ["lane"], None, True, None, legacy,
+                                                   reasoning="low", pinned_model="model", effective_arms=arms)
+            with self.assertRaises(GateBlocked):
+                lane_balance.require_lane_bulk_gate("intent", 2, None, ["lane"], None, True, None, legacy,
+                                                   reasoning="high", pinned_model="other", effective_arms=arms)
 
     def test_fan_recomputes_signature_from_dispatch_reasoning(self):
         arms = [("lane", "model")]

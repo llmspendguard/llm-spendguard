@@ -1,0 +1,63 @@
+"""A stalled settlement callback cannot stall the bulk fan."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-fan-settlement-")
+
+import threading
+from unittest.mock import patch
+
+from spendguard.manage.routing import lane_balance
+
+CALLBACK_BOUND_S = 0.05
+TEST_INTENT = "fan-settlement-bound"
+
+
+def test_stalled_settlement_callback_is_named_failure():
+    release = threading.Event()
+    entered = threading.Event()
+    exited = threading.Event()
+
+    def stalled_callback(index, row):
+        entered.set()
+        release.wait(CALLBACK_BOUND_S * 10)
+        exited.set()
+
+    def serve(model, prompt, **kwargs):
+        return {"text": prompt, "provider": "fake", "model": model, "executor": "fake"}
+
+    try:
+        with (patch.object(lane_balance, "_bulk_arms", return_value=[("fake", "fake-model")]),
+              patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
+              patch.object(lane_balance._execution_accessors, "resolve_call", side_effect=serve),
+              patch.object(lane_balance, "_bulk_task_coordinator_bound_s", return_value=CALLBACK_BOUND_S)):
+            signature = lane_balance.lane_bulk_work_signature(TEST_INTENT, effective_arms=[("fake", "fake-model")])
+            rows = lane_balance.bulk_delegate(["task"], TEST_INTENT, gate_sig=signature,
+                                              settled_result_callback=stalled_callback)
+        assert entered.is_set()
+        assert rows[0]["settlement_failure"] == "callback_timeout"
+    finally:
+        release.set()
+        assert exited.wait(CALLBACK_BOUND_S * 10)
+
+
+def test_zero_deadline_keeps_executor_timeout_enabled():
+    observed = []
+
+    def serve(model, prompt, **kwargs):
+        observed.append(kwargs["timeout_s"])
+        return {"text": prompt, "provider": "fake", "model": model, "executor": "fake"}
+
+    with (patch.object(lane_balance, "_bulk_arms", return_value=[("fake", "fake-model")]),
+          patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
+          patch.object(lane_balance._execution_accessors, "resolve_call", side_effect=serve)):
+        signature = lane_balance.lane_bulk_work_signature(TEST_INTENT, effective_arms=[("fake", "fake-model")])
+        lane_balance.bulk_delegate(["task"], TEST_INTENT, deadline_s=0, gate_sig=signature)
+        lane_balance.bulk_delegate(["task"], TEST_INTENT, deadline_s=0, model_for=lambda task: "fake:fake-model",
+                                   force=True)
+    assert len(observed) == 2
+    assert all(timeout > 0 for timeout in observed)
+
+
+if __name__ == "__main__":
+    test_stalled_settlement_callback_is_named_failure()
+    test_zero_deadline_keeps_executor_timeout_enabled()
