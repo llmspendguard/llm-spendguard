@@ -1,5 +1,9 @@
 """Exercise one independent portion of capability catalog currency."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-sqlite-registry-currency-")
+
 from _capability_sqlite_currency_checks import (
     CATALOG_REGISTRY_CHECKS,
     run_capability_sqlite_currency_checks,
