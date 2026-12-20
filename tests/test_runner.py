@@ -325,52 +325,57 @@ def test_runner_timeout_bounds_pipe_holding_descendant(tmp_path, recording, deta
         "if sys.argv[4] == '1': os.environ[runner.RUNNER_DEPENDENCY_MAP_ENV] = sys.argv[5]\n"
         "runner.test_script(sys.argv[2], 1.0)\n"
     )
-    child = subprocess.Popen(
-        [sys.executable, "-c", driver, HERE, str(probe), str(budget), str(int(recording)), str(tmp_path / "map"),
-         str(ready_file), str(readiness_poll_interval)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=os.environ.copy(), start_new_session=True,
-    )
-    descendant_stopped = False
-    try:
-        stdout, stderr = child.communicate(timeout=watchdog)
-    except subprocess.TimeoutExpired as expired:
-        if detached and descendant_pid_file.exists():
-            try:
-                os.kill(int(descendant_pid_file.read_text()), signal.SIGKILL)
-                descendant_stopped = True
-            except ProcessLookupError:
-                pass
-        if pid_file.exists():
-            try:
-                os.killpg(os.getpgid(int(pid_file.read_text())), signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    # Reserve or inherit admission before starting the watchdog, and pass its lock
+    # through the driver so its nested runner does not compete for another slot.
+    with host_test_subprocess_slot(str(probe)) as (slot_fds, slot_name):
+        driver_env = os.environ.copy()
+        set_host_test_slot_environment(driver_env, slot_fds, slot_name)
+        child = subprocess.Popen(
+            [sys.executable, "-c", driver, HERE, str(probe), str(budget), str(int(recording)), str(tmp_path / "map"),
+             str(ready_file), str(readiness_poll_interval)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=driver_env, start_new_session=True, pass_fds=slot_fds,
+        )
+        descendant_stopped = False
         try:
             stdout, stderr = child.communicate(timeout=watchdog)
-        except subprocess.TimeoutExpired as cleanup_expired:
-            stdout, stderr = cleanup_expired.output, cleanup_expired.stderr
-            child.stdout.close()
-            child.stderr.close()
-            child.poll()
-        pytest.fail(f"runner watchdog expired after {watchdog}s: ready={ready_file.exists()}, "
-                    f"probe_pid={pid_file.read_text() if pid_file.exists() else None}, "
-                    f"returncode={child.returncode}, partial_stdout={expired.output!r}, "
-                    f"partial_stderr={expired.stderr!r}, stdout={stdout!r}, stderr={stderr!r}")
-    finally:
-        if detached and not descendant_stopped and descendant_pid_file.exists():
+        except subprocess.TimeoutExpired as expired:
+            if detached and descendant_pid_file.exists():
+                try:
+                    os.kill(int(descendant_pid_file.read_text()), signal.SIGKILL)
+                    descendant_stopped = True
+                except ProcessLookupError:
+                    pass
+            if pid_file.exists():
+                try:
+                    os.killpg(os.getpgid(int(pid_file.read_text())), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             try:
-                os.kill(int(descendant_pid_file.read_text()), signal.SIGKILL)
+                os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-    assert child.returncode != 0
-    diagnostic = stdout + stderr
-    assert "timed out" in diagnostic
-    assert "timeout stdout marker" in diagnostic
-    assert "timeout stderr marker" in diagnostic
+            try:
+                stdout, stderr = child.communicate(timeout=watchdog)
+            except subprocess.TimeoutExpired as cleanup_expired:
+                stdout, stderr = cleanup_expired.output, cleanup_expired.stderr
+                child.stdout.close()
+                child.stderr.close()
+                child.poll()
+            pytest.fail(f"runner watchdog expired after {watchdog}s: ready={ready_file.exists()}, "
+                        f"probe_pid={pid_file.read_text() if pid_file.exists() else None}, "
+                        f"returncode={child.returncode}, partial_stdout={expired.output!r}, "
+                        f"partial_stderr={expired.stderr!r}, stdout={stdout!r}, stderr={stderr!r}")
+        finally:
+            if detached and not descendant_stopped and descendant_pid_file.exists():
+                try:
+                    os.kill(int(descendant_pid_file.read_text()), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        assert child.returncode != 0
+        diagnostic = stdout + stderr
+        assert "timed out" in diagnostic
+        assert "timeout stdout marker" in diagnostic
+        assert "timeout stderr marker" in diagnostic
 
 
 @pytest.mark.parametrize("recording", [False, True])
