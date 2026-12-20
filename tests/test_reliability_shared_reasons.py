@@ -1,4 +1,8 @@
 """The sweep shares observed reasons across deadline-bounded workers."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-reliability-boundaries-")
 from unittest.mock import patch
 import contextlib
 import io

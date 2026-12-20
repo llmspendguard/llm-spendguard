@@ -1,4 +1,8 @@
 """Probe exceptions and setup exits preserve all observed causes."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-reliability-boundaries-")
 import contextlib
 import io
 import importlib
@@ -87,7 +91,7 @@ def test_sweep_and_remediation_return_paths_preserve_collected_causes():
         assert prior in result["outcome_reasons"], case
 
     down = {"lanes": {"lane": {"reachable": False, "reason": "probe cause"}}, "metered": {}}
-    for case in ("no failures", "normal", "deadline", "abort"):
+    for case in ("no failures", "normal", "deadline", "abort", "timeout exception"):
         reasons = reliability.SweepReasonAccumulator()
         reasons.record_sweep_reason(prior)
         release = threading.Event()
@@ -97,18 +101,20 @@ def test_sweep_and_remediation_return_paths_preserve_collected_causes():
                 release_event.wait(REMEDIATION_WAIT_SECONDS)
             if selected_case == "abort":
                 raise OSError("remediation error")
+            if selected_case == "timeout exception":
+                raise TimeoutError("remediation timeout")
             return {"issue": "issue", "fix": "fix"}
 
         try:
             with patch.object(reliability, "_classify_remediation", side_effect=classify):
-                try:
-                    result = reliability.remediate({"lanes": {}, "metered": {}} if case == "no failures" else down,
-                                                   deadline=time.monotonic() if case == "deadline" else None,
-                                                   reasons=reasons)
-                    assert case != "abort"
-                    assert bool(result) == (case != "no failures")
-                except OSError:
-                    assert case == "abort"
+                result = reliability.remediate({"lanes": {}, "metered": {}} if case == "no failures" else down,
+                                               deadline=time.monotonic() if case == "deadline" else None,
+                                               reasons=reasons)
+                assert bool(result) == (case != "no failures")
+                if case == "abort":
+                    assert "OSError: remediation error" in result[0]["issue"]
+                if case == "timeout exception":
+                    assert result[0]["timed_out"] is True
                 rendered = {"lanes": down["lanes"], "metered": {}, "partial": case in ("deadline", "abort")}
                 reliability.sweep_outcome(rendered, reasons=reasons)
                 assert prior in rendered["outcome_reasons"], case
@@ -124,3 +130,22 @@ if __name__ == "__main__":
     test_cli_setup_failure_renders_earlier_causes()
     test_sweep_and_remediation_return_paths_preserve_collected_causes()
     test_optional_sdk_load_exception_is_scoped_to_its_metered_probe()
+
+
+def test_remediation_exception_does_not_abort_other_resources():
+    reasons = reliability.SweepReasonAccumulator()
+    down = {"lanes": {name: {"reachable": False, "reason": "probe failed"} for name in ("broken", "working")}, "metered": {}}
+    def classify(kind, resource, *args):
+        if resource == "broken":
+            raise OSError("remediation evidence")
+        return {"issue": "working issue", "fix": "working fix"}
+    with patch.object(reliability, "_classify_remediation", side_effect=classify):
+        actions = reliability.remediate(down, reasons=reasons)
+    by_resource = {action["resource"]: action for action in actions}
+    assert by_resource["working"]["fix"] == "working fix"
+    assert "OSError: remediation evidence" in by_resource["broken"]["issue"]
+    assert any("OSError: remediation evidence" in reason for reason in reasons.snapshot_sweep_reasons())
+
+
+if __name__ == "__main__":
+    test_remediation_exception_does_not_abort_other_resources()

@@ -398,3 +398,35 @@ def test_mcp_sweep_abort_retains_previously_observed_failure():
 
 if __name__ == "__main__":
     test_mcp_sweep_abort_retains_previously_observed_failure()
+
+
+def test_reliability_text_status_matches_exit_for_all_outcomes():
+    estimate = {"n_lanes": 1, "n_metered": 0, "metered_cost": 0, "rows": []}
+    scenarios = (
+        ("OK", 0, {"reachable": True}, [], False),
+        ("WARN", 0, {"reachable": True}, ["configuration warning"], False),
+        ("FAILED", 2, {"reachable": False, "reason": "probe failed"}, [], False),
+        ("UNREVIEWED", 1, {"reachable": False, "reason": "probe failed"}, [], True),
+    )
+    mismatches = []
+    for status, expected_code, row, reasons, timeout in scenarios:
+        result = {"lanes": {"lane": row.copy()}, "metered": {}, "partial": False, "outcome_reasons": reasons.copy()}
+        actions = [{"kind": "lane", "resource": "lane", "issue": "deadline", "fix": "retry", "timed_out": True}] if timeout else []
+        output = io.StringIO()
+        with patch.object(reliability, "sweep_estimate", return_value=estimate), \
+             patch.object(reliability, "sweep", return_value=result), \
+             patch.object(reliability, "_read_health_alert_snapshot", return_value=([], [], None)), \
+             patch.object(reliability, "_persist_health"), \
+             patch.object(reliability, "remediate", return_value=actions), \
+             patch("spendguard.analyze.measurement.measurement_accessors.resolve_refresh_lane_servability"), \
+             contextlib.redirect_stdout(output):
+            code = reliability.main(["--run", "--remediate"])
+        if code != expected_code or status not in output.getvalue():
+            mismatches.append((status, code, output.getvalue()))
+        if timeout and "remediation" not in output.getvalue().lower():
+            mismatches.append((status, "missing remediation reason", output.getvalue()))
+    assert not mismatches, mismatches
+
+
+if __name__ == "__main__":
+    test_reliability_text_status_matches_exit_for_all_outcomes()

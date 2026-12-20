@@ -41,7 +41,91 @@ def test_lane_bulk_refusal_takes_precedence_over_probe():
         assert lanes.main(["--probe", "--bulk"]) == 27
 
 
+
+
+def test_lane_probe_exception_preserves_other_lane_results():
+    def scheduled(name, *args, **kwargs):
+        if name == "broken":
+            raise OSError("lane collection failed")
+        return {"lane": name, "ok": True, "latency_s": 0, "timed_out": False}
+
+    status = {"lanes": [{"lane": name, "enabled": True} for name in ("broken", "healthy")]}
+    reasons = []
+    with patch.object(lanes, "_lane_mods", return_value={"broken": object(), "healthy": object()}), \
+         patch.object(lanes, "lanes_status", return_value=status), \
+         patch.object(lanes, "_scheduled_lane_probe", side_effect=scheduled), \
+         patch.object(lanes, "_record_probe"):
+        rows = lanes.probe(record_reason=reasons.append)
+    by_lane = {row["lane"]: row for row in rows}
+    assert by_lane["healthy"]["ok"]
+    assert not by_lane["broken"]["ok"]
+    assert "OSError: lane collection failed" in by_lane["broken"]["error"]
+    assert by_lane["broken"]["error"] in reasons
+
+
+def test_lane_executor_import_exception_is_scoped():
+    specs = {name: {"lane": name, "provider": name, "login": "login"} for name in ("broken", "healthy")}
+
+    def load(spec):
+        if spec["lane"] == "broken":
+            raise OSError("executor import failed")
+        return object()
+
+    with patch.object(lanes.lane_registry, "all_lanes", return_value=list(specs)), \
+         patch.object(lanes.lane_registry, "lane_spec", side_effect=specs.get), \
+         patch.object(lanes, "_import_executor_module", side_effect=load), \
+         patch.object(lanes, "_lane_auth", return_value="ok"):
+        modules = lanes._lane_mods()
+        rows = lanes.lanes_status()["lanes"]
+    assert isinstance(modules["broken"], OSError)
+    assert modules["healthy"] is not None
+    assert "executor import failed" in rows[0]["auth"]
+    assert rows[1]["auth"] == "ok"
+
+
+def test_lane_command_failure_messages_return_nonzero():
+    from spendguard import lane_balance, lane_queue
+
+    with patch.object(lanes, "lane_summary_lines", return_value=[]), \
+         patch.object(lane_queue, "purge", return_value={"error": "storage error"}), \
+         patch.object(lane_queue, "migrate_from_ledger", return_value={"error": "storage error"}), \
+         patch.object(lane_balance, "delegate", return_value={"error": "delegate error"}):
+        for args in (["--purge"], ["--migrate-queue-db"], ["--delegate", "task"]):
+            assert lanes.main(args) != 0, args
+
+
+def test_lane_probe_timeout_distinguishes_target_and_collection_deadline():
+    from contextlib import redirect_stdout
+    from io import StringIO
+
+    output = StringIO()
+    row = {"lane": "timed-out", "ok": False, "timed_out": True, "error": "probe timed out"}
+    with patch.object(lanes, "probe", return_value=[row]), \
+         patch.object(lanes, "lane_summary_lines", return_value=[]), \
+         redirect_stdout(output):
+        result = lanes.main(["--probe"])
+    assert result == 2
+    assert "probe timed out" in output.getvalue()
+
+
+def test_lane_unsuccessful_operations_return_nonzero():
+    from spendguard import lane_balance, lane_bandit
+
+    with patch.object(lanes, "lane_summary_lines", return_value=[]), \
+         patch.object(lanes, "_read_lane_bulk_input", return_value="task"), \
+         patch.object(lane_balance, "estimate_fan", return_value={"viable": False}), \
+         patch.object(lane_bandit, "run_bakeoff", return_value=None):
+        for args in (["--bulk", "intent", "--file", "input", "--estimate"],
+                     ["--bakeoff", "intent", "task"]):
+            assert lanes.main(args) != 0, args
+
+
 if __name__ == "__main__":
     test_lane_probe_cli_exit_status()
     test_lane_probe_help_describes_exit_status()
     test_lane_bulk_refusal_takes_precedence_over_probe()
+    test_lane_probe_exception_preserves_other_lane_results()
+    test_lane_executor_import_exception_is_scoped()
+    test_lane_command_failure_messages_return_nonzero()
+    test_lane_probe_timeout_distinguishes_target_and_collection_deadline()
+    test_lane_unsuccessful_operations_return_nonzero()

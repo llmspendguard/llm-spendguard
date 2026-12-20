@@ -134,9 +134,13 @@ def plan():
     lanes = [(lane, lane_models.get(lane)) for _p, (lane, _m) in sorted(_execution_accessors.resolve__LANES().items())]
     metered = []
     for prov in sorted(_execution_accessors.PROVIDERS):
-        if not config.api_key((_execution_accessors.PROVIDERS[prov].get("key_env") or "")):
-            continue
-        t = _metered_target(prov)
+        try:
+            if not config.api_key((_execution_accessors.PROVIDERS[prov].get("key_env") or "")):
+                continue
+            t = _metered_target(prov)
+        except Exception as exc:
+            _record_sweep_setup_exception(f"probe target planning failed for {prov}", exc)
+            t = None
         metered.append((prov, t))
     return {"lanes": lanes, "metered": metered}
 
@@ -270,7 +274,7 @@ def sweep_outcome(result, *, read_error=None, write_failed=False, reasons=None):
     if any(not row.get("reachable") for group in ("lanes", "metered")
            for row in (result.get(group) or {}).values()):
         return "failed"
-    return "ok"
+    return "warn" if reasons else "ok"
 
 
 def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
@@ -558,7 +562,7 @@ def _classify_remediation(kind, resource, reason, model=None, fields=None, deadl
             collector.enrich_sweep_reason(initial_reason, f"{initial_reason}\n{diagnostic['traceback']}")
         logging.getLogger(__name__).exception("Resource remediation failed")
         return {"issue": str(reason), "fix": "inspect the lane's auth/quota/model config", "command": "", "cached": False,
-                "diagnostic": diagnostic}
+                "diagnostic": diagnostic, **({"timed_out": True} if isinstance(e, TimeoutError) else {})}
     j = _execution_accessors.resolve_structured_reply(r)
     if not isinstance(j, dict) or not j.get("issue"):
         return {"issue": str(reason), "fix": "inspect the lane's auth/quota/model config", "command": "", "cached": False}
@@ -584,15 +588,20 @@ def remediate(sweep_result, model=None, deadline=None, reasons=None):
     import time
     import contextvars
     from concurrent.futures import ThreadPoolExecutor, wait
+    import spendguard.manage.admission.admission_accessors as gate
 
     def _recorded_remediation(kind, name, fields):
         token = _REMEDIATION_REASON_SINK.set(reasons)
         try:
             result = _classify_remediation(kind, name, fields.get("reason"), model, fields, deadline)
         except Exception as error:
+            if gate.resolve_is_deliberate_stop(error):
+                raise
+            detail = f"remediation failed: {type(error).__name__}: {error}"
             if reasons is not None:
-                reasons.record_sweep_reason(f"remediation failed: {type(error).__name__}: {error}")
-            raise
+                reasons.record_sweep_reason(detail)
+            return {"issue": detail, "fix": "Run remediation again", "command": "", "cached": False,
+                    **({"timed_out": True} if isinstance(error, TimeoutError) else {})}
         finally:
             _REMEDIATION_REASON_SINK.reset(token)
         if reasons is not None:
@@ -612,21 +621,23 @@ def remediate(sweep_result, model=None, deadline=None, reasons=None):
     pending = {pool.submit(contextvars.copy_context().run, _recorded_remediation, kind, name, fields):
                (kind, name, fields) for kind, name, fields in down}
     timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
-    done, unfinished = wait(pending, timeout=timeout)
-    actions = []
-    for future in done:
-        kind, name, fields = pending[future]
-        actions.append({"kind": kind, "resource": name, "reason": fields.get("reason"), **future.result()})
-    for future in unfinished:
-        if reasons is not None:
-            reasons.record_sweep_reason("Remediation did not finish before the health deadline")
-        kind, name, fields = pending[future]
-        future.cancel()
-        actions.append({"kind": kind, "resource": name, "reason": fields.get("reason"),
-                        "issue": "Remediation did not finish before the health deadline",
-                        "fix": "Run remediation again", "command": "", "cached": False, "timed_out": True})
-    pool.shutdown(wait=False, cancel_futures=True)
-    return actions
+    try:
+        done, unfinished = wait(pending, timeout=timeout)
+        actions = []
+        for future in done:
+            kind, name, fields = pending[future]
+            actions.append({"kind": kind, "resource": name, "reason": fields.get("reason"), **future.result()})
+        for future in unfinished:
+            if reasons is not None:
+                reasons.record_sweep_reason("Remediation did not finish before the health deadline")
+            kind, name, fields = pending[future]
+            future.cancel()
+            actions.append({"kind": kind, "resource": name, "reason": fields.get("reason"),
+                            "issue": "Remediation did not finish before the health deadline",
+                            "fix": "Run remediation again", "command": "", "cached": False, "timed_out": True})
+        return actions
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def lane_login_hint(lane):
@@ -1146,7 +1157,7 @@ def main(argv=None):
         if write_failed:
             result["health_write_error"] = "health write failed; results were not persisted"
         print(_json.dumps(result, indent=2))
-        return {"UNREVIEWED": 1, "failed": 2, "ok": 0}[result["outcome"]] if run else 0
+        return {"UNREVIEWED": 1, "failed": 2, "warn": 0, "ok": 0}[result["outcome"]] if run else 0
     setup_token = _SWEEP_SETUP_REASON_SINK.set(shared_reasons)
     try:
         est = sweep_estimate()
@@ -1182,22 +1193,18 @@ def main(argv=None):
         from . import measurement_accessors
         measurement_accessors.resolve_refresh_lane_servability(reprobe=True)
     _print_reliability_sweep_results(res)
-    unreviewed = sweep_outcome(res, read_error=read_error, reasons=shared_reasons) == "UNREVIEWED"
-    if unreviewed:
-        print(f"\n  ⚠ UNREVIEWED — {'; '.join(res['outcome_reasons'])}.")
-    elif res["outcome_reasons"]:
-        print(f"\n  ⚠ FAILED — {'; '.join(res['outcome_reasons'])}.")
     acts = None
     if registered_cli_option_token('reliability/--remediate') in argv:                            # tell the user EXACTLY what to fix for each down resource
         acts = remediate(res, deadline=deadline, reasons=shared_reasons)         # agentic + cached — $0 when all healthy, only pays for NEW failures
+    if any(action.get("timed_out") for action in (acts or [])):
+        res["partial"] = True
+        shared_reasons.record_sweep_reason("Remediation did not finish before the health deadline")
     write_failed = _persist_health_with_reasons(res, acts, shared_reasons) is False  # cache for the receipt and notifier
-    prior_reasons = list(res["outcome_reasons"])
     final_outcome = sweep_outcome(res, read_error=read_error, write_failed=write_failed, reasons=shared_reasons)
-    new_reasons = [reason for reason in res["outcome_reasons"] if reason not in prior_reasons]
-    if new_reasons:
-        print(f"\n  ⚠ {final_outcome.upper()} — {'; '.join(new_reasons)}.")
+    detail = f" — {'; '.join(res['outcome_reasons'])}" if res["outcome_reasons"] else ""
+    print(f"\n  {final_outcome.upper()}{detail}.")
     if registered_cli_option_token('reliability/--remediate') in argv:
-        if not acts and not unreviewed and not write_failed and not res.get("partial") and all(
+        if not acts and final_outcome in ("ok", "warn") and all(
             row.get("reachable") for group in ("lanes", "metered") for row in res[group].values()
         ):
             print("\n  ✅ ALL HEALTHY — no action needed.")
@@ -1214,7 +1221,7 @@ def main(argv=None):
             _notify_macos("spendguard: %d lane/API down" % len(reds),
                           (reds[0].get("fix") or "run: spendguard reliability --run --remediate")
                           + " — " + ", ".join(r["resource"] for r in reds[:5]))
-    return {"UNREVIEWED": 1, "failed": 2, "ok": 0}[final_outcome]
+    return {"UNREVIEWED": 1, "failed": 2, "warn": 0, "ok": 0}[final_outcome]
 
 
 
