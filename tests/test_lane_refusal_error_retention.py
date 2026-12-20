@@ -70,6 +70,47 @@ def test_lane_transition_records_oversized_error_copy():
         assert saved.read() == payload
 
 
+def test_lane_refusal_preserves_invalid_executor_bytes():
+    from spendguard.manage.admission import LaneUnavailableRefusal
+    from test_lane_failure_decision_grid import LANE_GRID_LANE
+
+    error = b"executor invalid byte: \xff".decode("utf-8", "surrogateescape")
+    decisions = []
+    with patch("spendguard.analyze.measurement.record_decision", side_effect=lambda **row: decisions.append(row)):
+        for allowed in (False, True):
+            try:
+                vendor_call._record_lane_metering_transition(LANE_GRID_LANE, "miss:lane_error",
+                                                            allow_metered=allowed, lane_error=error)
+                assert allowed
+            except LaneUnavailableRefusal:
+                assert not allowed
+    assert len(decisions) == 2
+    assert all(r"\udcff" in row["why"] for row in decisions)
+
+
+def test_lane_refusal_preserves_evidence_when_archive_fails():
+    from spendguard.manage.admission import LaneUnavailableRefusal
+    from test_lane_failure_decision_grid import LANE_GRID_LANE
+
+    error = "whole executor evidence " * 20
+    for target, failure in (("tempfile.mkstemp", OSError("disk full")),
+                            ("gzip.open", OSError("verification failed"))):
+        decisions = []
+        with (patch.object(vendor_call.config, "_cfg_get", return_value=12),
+              patch(f"spendguard.store.configuration.compressed_segment.{target}", side_effect=failure),
+              patch("spendguard.analyze.measurement.record_decision",
+                    side_effect=lambda decisions=decisions, **row: decisions.append(row))):
+            for allowed in (False, True):
+                try:
+                    vendor_call._record_lane_metering_transition(LANE_GRID_LANE, "miss:lane_error",
+                                                                allow_metered=allowed, lane_error=error)
+                    assert allowed
+                except LaneUnavailableRefusal:
+                    assert not allowed
+        assert len(decisions) == 2
+        assert all(error in row["why"] and str(failure) in row["why"] for row in decisions)
+
+
 def test_lane_routing_and_admission_refusals_describe_their_remedies():
     from test_lane_failure_decision_grid import LANE_GRID_LANE
 
@@ -88,5 +129,7 @@ if __name__ == "__main__":
     test_lane_refusal_error_detail_retains_oversized_payload()
     test_lane_refusal_error_detail_keeps_small_error_inline()
     test_lane_transition_records_oversized_error_copy()
+    test_lane_refusal_preserves_evidence_when_archive_fails()
+    test_lane_refusal_preserves_invalid_executor_bytes()
     test_lane_routing_and_admission_refusals_describe_their_remedies()
     print("PASS: lane refusal error evidence")

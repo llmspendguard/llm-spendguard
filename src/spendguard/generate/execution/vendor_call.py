@@ -1307,14 +1307,19 @@ def _lane_refusal_error_detail(error):
     from spendguard.store.configuration import publish_verified_gzip_segment
 
     text = str(error)
-    payload = text.encode("utf-8")
+    payload = text.encode("utf-8", errors="backslashreplace")
+    text = payload.decode("utf-8")
     limit = max(0, int(config._cfg_get("advisor", "lane_refusal_error_inline_bytes",
                                        LANE_REFUSAL_ERROR_INLINE_BYTES_DEFAULT)))
     if len(payload) <= limit:
         return text
     digest = hashlib.sha256(payload).hexdigest()
     destination = Path(config.HOME) / "lane-refusal-oversized" / (digest + ".txt.gz")
-    publish_verified_gzip_segment(destination, payload)
+    try:
+        publish_verified_gzip_segment(destination, payload)
+    except (OSError, EOFError) as exc:
+        failure = str(exc).encode("utf-8", errors="backslashreplace").decode("utf-8")
+        return f"{text} [full error copy failed: {failure}; sha256={digest}]"
     preview = payload[:limit].decode("utf-8", errors="ignore")
     return f"{preview} [full error sha256={digest}; copy={destination}]"
 

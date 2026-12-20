@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve refusal evidence despite encoding or storage failure",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/vendor_call.py": {
+      "old": {
+        "max_cc": 43,
+        "mi": 2.6369909205542617
+      },
+      "new": {
+        "max_cc": 43,
+        "mi": 2.444908458116468
+      }
+    }
+  }
+}

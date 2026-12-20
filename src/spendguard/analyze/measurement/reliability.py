@@ -223,6 +223,11 @@ def sweep(run=False, timeout_s=20, deadline=None):
            "warmup_s": time.monotonic() - warmup_started, "lane_scheduling": {}}
     pool = ThreadPoolExecutor(max_workers=HEALTH_PROBE_WORKERS)
     futures = {}
+
+    def _timed_health_metered_probe(prov, mid, budget):
+        result = _probe_metered_one(prov, mid, budget)
+        return result, time.monotonic()
+
     for prov, mid in pl["metered"]:
         if not mid:
             out["metered"][prov] = {"model": None, "reachable": False, "cost": None,
@@ -231,7 +236,7 @@ def sweep(run=False, timeout_s=20, deadline=None):
             continue
         began = time.monotonic()
         budget = min(timeout_s, max(0.0, deadline - began))
-        futures[pool.submit(contextvars.copy_context().run, _probe_metered_one, prov, mid, budget)] = ("metered", (prov, mid, budget < timeout_s), began)
+        futures[pool.submit(contextvars.copy_context().run, _timed_health_metered_probe, prov, mid, budget)] = ("metered", (prov, mid, budget < timeout_s), began)
     try:
         done, unfinished = wait(futures, timeout=max(0.0, deadline - time.monotonic()))
         # Do not start CPU-heavy CLIs while metered requests are in flight.
@@ -253,8 +258,6 @@ def sweep(run=False, timeout_s=20, deadline=None):
             if kind == "lanes":
                 for row in future.result():
                     if not row.get("skipped"):
-                        if row.get("timed_out") and row.get("timeout_clipped"):
-                            row = {**row, "error": "overall deadline exceeded"}
                         out["lanes"][row["lane"]] = {"reachable": bool(row.get("ok")), "cost": 0.0,
                             "reason": row.get("error"), "latency": row.get("latency_s"),
                             "latency_s": row.get("latency_s"), "timed_out": row.get("timed_out", False),
@@ -262,10 +265,10 @@ def sweep(run=False, timeout_s=20, deadline=None):
                             "timeout_clipped": row.get("timeout_clipped", False)}
                         out["partial"] |= bool(row.get("timed_out"))
             else:
-                prov, result = future.result()
-                if result.get("timed_out") and futures[future][1][2]:
+                (prov, result), completed = future.result()
+                out["partial"] |= bool(result.get("timed_out"))
+                if result.get("timed_out") and futures[future][1][2] and completed >= deadline:
                     result = {**result, "reason": "overall deadline exceeded", "timeout_clipped": True}
-                    out["partial"] = True
                 out["metered"][prov] = result
         for future in unfinished:
             kind, target, began = futures[future]

@@ -66,10 +66,10 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except Exception as error:
             if durable_id:
                 raise
-            return {"error": str(error)[:200]}
+            return {"error": str(error)}
 
         if completed.returncode != 0:
-            return {"error": (completed.stderr or completed.stdout or "zcode exited non-zero").strip()[:200]}
+            return {"error": completed.stderr or completed.stdout or "zcode exited non-zero"}
         try:
             document = json.loads(completed.stdout)
             response_text = (document.get("response") or "").strip()

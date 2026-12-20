@@ -6,8 +6,6 @@ def _health_red_is_superseded(resource, kind, source, row_ts, read_only, reliabi
     try:
         if source == "event" and kind == "lane":
             return "recovered" if not reliability._execution_accessors.resolve__lane_cooling(resource) else None
-        if source == "sweep" and kind == "metered":
-            return "stale" if reliability._metered_target(resource) is None else None
         if source == "sweep" and kind == "lane":
             ok, timestamp = (platform_accessors.resolve__last_probe_ok(resource, strict=True) if read_only else
                              platform_accessors.resolve__last_probe_ok(resource))

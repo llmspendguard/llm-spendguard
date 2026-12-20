@@ -204,9 +204,9 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except Exception as error:
             if durable_id:
                 raise
-            return {"error": str(error)[:200]}
+            return {"error": str(error)}
         if completed.returncode != 0:
-            return {"error": (completed.stderr or completed.stdout or "grok exited non-zero").strip()[:200]}
+            return {"error": completed.stderr or completed.stdout or "grok exited non-zero"}
         response_text = completed.stdout.strip()
         if not response_text:
             return {"error": "grok produced no response"}

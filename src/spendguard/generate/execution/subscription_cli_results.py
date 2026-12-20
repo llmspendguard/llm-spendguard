@@ -27,7 +27,7 @@ def kimi_warm_prompt_result(full, model, reasoning, timeout, durable_dispatch_id
     except Exception as _e:                            # an exception must NEVER bypass the cold/API fallback below
         if durable_dispatch_id:
             raise
-        _r = {"error": f"kimi daemon raised: {str(_e)[:150]}"}
+        _r = {"error": f"kimi daemon raised: {_e}"}
     if durable_dispatch_id:
         append_evidence(
             durable_dispatch_id, stdout=json.dumps(_r) + "\n")
@@ -40,7 +40,7 @@ def kimi_warm_prompt_result(full, model, reasoning, timeout, durable_dispatch_id
         # adapter fall back to the metered API + back off the lane. NEVER surface the refusal text as `text`. (A
         # merely TRANSIENT daemon problem — would-not-start / dead pipe / timeout — has no tool_error, so it still
         # falls through to one cold `kimi -p` below.)
-        return {"error": (_r.get("error") or "kimi acp refused the request")[:200]}
+        return {"error": (_r.get("error") or "kimi acp refused the request")}
     return None
 
 

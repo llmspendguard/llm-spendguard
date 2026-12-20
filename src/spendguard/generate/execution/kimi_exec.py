@@ -268,9 +268,9 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except Exception as e:
             if kimi_exec_durable_dispatch_id:
                 raise
-            return {"error": str(e)[:200]}
+            return {"error": str(e)}
         if r.returncode != 0:
-            return {"error": (r.stderr or r.stdout or "kimi exited non-zero").strip()[:200]}
+            return {"error": r.stderr or r.stdout or "kimi exited non-zero"}
         text = _kimi_assistant_text(r.stdout)
         if not text.strip():
             return {"error": "kimi produced no assistant message"}

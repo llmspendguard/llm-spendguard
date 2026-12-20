@@ -1920,9 +1920,14 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                         in_tok=_held.get("in_tok", 0), out_tok=_held.get("out_tok"),
                                         executor=lane_name, outcome="ok", disposition="served")
             return {**base, **_held, "cost": 0.0, "executor": lane_name, "lane_recovery": _recovery.events}
+        _initial_lane_error = s.get("error")
+        _final_lane_error = _held.get("error")
+        _decision_lane_error = _initial_lane_error
+        if _final_lane_error and _final_lane_error != _initial_lane_error:
+            _decision_lane_error = f"initial: {_initial_lane_error}; final poll: {_final_lane_error}"
         _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
                                            allow_metered_fallback and not no_metered_fallback,
-                                           lane_error=s.get("error"))
+                                           lane_error=_decision_lane_error)
         # No substitute (or it also failed) → fall back to the API on the SAME prompt (this recurses with the lane
         # disabled, so the existing API path runs once, unchanged) and let its OUTCOME settle whether the lane was
         # unsuitable for this prompt (keep it) or genuinely down (cool it).
@@ -2906,7 +2911,7 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
                 import spendguard.manage.admission.admission_accessors as _gsub
                 if _gsub.resolve_is_deliberate_stop(_se):  # …but a SpendGateRefused / deadline / containment HALTS: it is NEVER
                     raise                          # swallowed into a substitute error and continued on the original.
-                r = {"error": f"substitute {_sub} raised: {type(_se).__name__}: {str(_se)[:130]}",
+                r = {"error": f"substitute {_sub} raised: {type(_se).__name__}: {_se}",
                      "error_type": type(_se).__name__}
             finally:
                 _sub_guard.on = False

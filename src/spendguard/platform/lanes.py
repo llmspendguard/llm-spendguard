@@ -277,6 +277,8 @@ def _scheduled_lane_probe(name, mod, timeout_s, deadline):
                     timed_out=True, timeout_clipped=True, configuration_warning=warning)
     row = _run_lane_probe(name, mod, min(budget, remaining) if clipped else budget)
     row["timeout_clipped"] = clipped
+    if row.get("timed_out") and clipped and time.monotonic() >= deadline:
+        row["error"] = "overall deadline exceeded"
     if warning:
         row["configuration_warning"] = warning
     return row
@@ -296,8 +298,11 @@ def _run_lane_probe(ln, mod, timeout_s):
         r = {"error": f"{type(e).__name__}: {e}",
              "timed_out": isinstance(e, (TimeoutError, subprocess.TimeoutExpired))}
     elapsed = time.monotonic() - started
-    ok = not r.get("error") and not r.get("timed_out")
-    return dict(lane=ln, ok=ok, error=r.get("error"), text=(r.get("text") or "")[:40],
+    error = r.get("error")
+    if not error and not r.get("timed_out") and not (r.get("text") or "").strip():
+        error = "empty probe response"
+    ok = not error and not r.get("timed_out")
+    return dict(lane=ln, ok=ok, error=error, text=(r.get("text") or "")[:40],
                 latency=round(elapsed, 2), latency_s=elapsed, timed_out=bool(r.get("timed_out")),
                 status_code=r.get("status_code"), exit_status=r.get("exit_status"))
 

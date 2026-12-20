@@ -144,7 +144,8 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                               substitute_failure=False, caller_intent=False, tier_declared=False,
                               prior_announcement=False, invalid_recovery=False, avoid_lane=False,
                               proactive_substitute=False, lane_cooling=False,
-                              queue_deadline="default", retry_backoff="default", raised_error=None):
+                              queue_deadline="default", retry_backoff="default", raised_error=None,
+                              executor_result=None, changing_errors=None):
     """Drive a single call and record transport, policy, scheduling and persistence effects."""
     from lane_failure_queue_fixture import observe_failure_queue
     from lane_failure_history_fixture import install_lane_failure_history
@@ -199,6 +200,10 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
         @staticmethod
         def run_prompt(prompt, **kwargs):
             dispatches.append(kwargs["model"])
+            if executor_result is not None:
+                return executor_result()
+            if changing_errors:
+                return {"error": changing_errors[min(len(dispatches) - 1, len(changing_errors) - 1)]}
             if raised_error is not None:
                 raise RuntimeError(raised_error)
             if kwargs["model"] in (LANE_GRID_SUBSTITUTE, LANE_GRID_TIER_SUBSTITUTE, LANE_GRID_BASE, LANE_GRID_ALTERNATE):

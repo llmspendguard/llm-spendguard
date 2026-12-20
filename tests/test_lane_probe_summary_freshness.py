@@ -45,7 +45,7 @@ class LaneProbeSummaryFreshnessTests(unittest.TestCase):
     def test_lane_probe_summary_reads_recorded_success(self):
         spec = {"lane": SUMMARY_FIXTURE_LANE, "provider": "fixture-provider", "kind": "cli",
                 "creds": (), "keychain": SUMMARY_FIXTURE_KEYCHAIN, "login": "fixture-login"}
-        module = SimpleNamespace(run_prompt=lambda *args, **kwargs: {"text": "", "error": None})
+        module = SimpleNamespace(run_prompt=lambda *args, **kwargs: {"text": "ready", "error": None})
         output = io.StringIO()
         with (tempfile.TemporaryDirectory() as directory,
               patch.object(config, "HOME", Path(directory)),
@@ -67,5 +67,13 @@ class LaneProbeSummaryFreshnessTests(unittest.TestCase):
         self.assertNotIn("login unverified", output.getvalue())
 
 
+def test_empty_probe_is_not_live():
+    module = SimpleNamespace(run_prompt=lambda *args, **kwargs: {"text": "", "error": None})
+    row = lanes._run_lane_probe(SUMMARY_FIXTURE_LANE, module, None)
+    assert not row["ok"]
+    assert row["error"]
+
+
 if __name__ == "__main__":
+    test_empty_probe_is_not_live()
     unittest.main()
