@@ -104,7 +104,7 @@ def verify_gate_observation_budget():
             Path(env['SPENDGUARD_TEST_SHADOW_RESULT']).write_text(json.dumps({'failing_files': [label]}))
             return 1 if label == shadow.SHADOW_MODES[0] else 0
         def slow(*args, **kwargs):
-            assert len(marker.read_text().splitlines()) == len(shadow.SHADOW_MODES)
+            assert len(marker.read_text().splitlines()) == 1
             entered.touch()
             os.read(read_fd, 1)
         with (patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),
@@ -118,7 +118,7 @@ def verify_gate_observation_budget():
         assert status == 1 and entered.exists()
         os.close(write_fd)
         os.close(read_fd)
-        assert len(marker.read_text().splitlines()) == len(shadow.SHADOW_MODES)
+        assert len(marker.read_text().splitlines()) == 1
         assert output.getvalue().index('[gate] FAIL') < output.getvalue().index('shadow observation timed out')
         assert json.loads((root / shadow.SHADOW_LOG_NAME).read_text())['error'] == 'shadow observation timed out'
         summary = io.StringIO()
@@ -167,7 +167,7 @@ def verify_failed_first_leg_observed_after_verdict():
               redirect_stdout(io.StringIO())):
             assert gate.prepush_parity_main() == 1
         records = [json.loads(line) for line in (root / shadow.SHADOW_LOG_NAME).read_text().splitlines()]
-        assert [record['mode'] for record in records] == list(shadow.SHADOW_MODES)
+        assert [record['mode'] for record in records] == [shadow.SHADOW_MODES[0]]
         assert records[0]['failing_files'] == [shadow.SHADOW_MODES[0]]
 
 

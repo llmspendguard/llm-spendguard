@@ -206,6 +206,18 @@ system threat model: [THREAT-MODEL.md](https://github.com/llmspendguard/llm-spen
 - **Schedule:** `spendguard schedule [--daily]` wires the OS-native scheduler (macOS launchd / Linux crontab /
   Windows schtasks) to run `saas sync --if-due` — snapshot GPU every run, push the roll-up when due. Idempotent +
   removable, zero deps; credentials resolve from home-based config so it works in a minimal cron environment.
+- **Launchd health:** report failed, unknown, and observed-but-unverified jobs separately with their reasons.
+- **Launchd evidence continuity:** report snapshot retention deferrals and recorded maintenance errors even when the LaunchAgents directory or inventory is unavailable; the latest maintenance outcome determines retention health and a recorded error is RED with its reason. A periodic job with recent observed launchd activity and no independent success marker is OBSERVED. This supports the owner direction of 2026-12-15 12:45 (retain records), 13:02 (ship working behaviour, simplify iteratively) and 15:06 (bounded time and space efficiency).
+- **Snapshot maintenance evidence:** publish only newer latest state under the owner lock; contention writes nothing and deferral cannot supersede an error. A lock mechanism failure propagates as a nonzero process exit reported by launchd health. Health reads the latest state and launchd status without listing. This implements the owner directions of 2026-12-15 12:45, 13:02 and 15:06.
+- **Launchd restart churn:** configure the observation window, restart threshold, and sustained restart-free recovery period; retain a churn warning until stability has been demonstrated for that period, including after the observation window resets.
+  A loaded KeepAlive job requires a stable observed PID for the configured stability period. When restart timing spans
+  a window boundary and cannot be established, report UNKNOWN until stability. A zero exit without an
+  independent success marker is observed, not a verified fresh run; a shared marker is not independent evidence.
+  Attempt logs do not prove logical success, and a launch count alone does not prove repeated failures. These rules
+  implement owner direction 2026-12-15 13:02 and 15:06.
+- **Snapshot retention:** verification is deferred outside the bounded queue tick. A later tick may prune older
+  snapshots against an unchanged verified successor even if newer snapshots have arrived; recheck its identity under
+  the lease and writer exclusion. Fractional deferral ages are honored. Owner direction 2026-12-15 12:45, 13:02 and 15:06.
 - **Control:** `GATE_DISABLE=1` / `spendguard off` (kill switch); `GATE_CAP` and per-class caps via env/config.
 
 ## 12. Extensibility

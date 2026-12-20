@@ -1,0 +1,30 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; reconcile snapshot journal removal and concurrent failure folding",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/full_snapshot_retention.py": {
+      "old": {
+        "max_cc": 36,
+        "mi": 12.250227742494607
+      },
+      "new": {
+        "max_cc": 36,
+        "mi": 3.035550456709864
+      }
+    },
+    "src/spendguard/platform/snapshot_compact_store.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 41.088905380038305
+      },
+      "new": null
+    },
+    "src/spendguard/platform/snapshot_event_journal.py": {
+      "old": {
+        "max_cc": 28,
+        "mi": 27.393117518708117
+      },
+      "new": null
+    }
+  }
+}

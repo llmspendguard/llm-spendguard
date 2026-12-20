@@ -29,6 +29,7 @@ sqlite operational failures degrade loudly where the caller can retry. Knobs are
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from spendguard.manage.routing import routing_accessors
 import datetime
+import errno
 import contextlib
 import contextvars
 import json
@@ -43,6 +44,7 @@ import uuid
 
 from ... import config
 
+_MAINTENANCE_STATUS_DEADLINE = contextvars.ContextVar("maintenance_status_deadline", default=None)
 _RECEIPT_QUEUE_READ_STRICT = contextvars.ContextVar("receipt_queue_read_strict", default=False)
 LANE_DRAIN_NEVER_RAN = -math.inf
 MAINTENANCE_HISTORY_LIMIT = 100
@@ -50,6 +52,7 @@ MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
 MAINTENANCE_MIGRATION_BUDGET_SECONDS = 20.0
 RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT = 300.0
 QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT = 20.0
+QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT = 300.0
 RECEIPT_MAINTENANCE_SHARE = 0.25
 MAINTENANCE_LOCK_RETRY_SECONDS = 0.05
 QUEUE_ARCHIVE_INDEX_PREFIX = "queue_archive_index_"
@@ -2429,24 +2432,73 @@ def queue_management_plan(stale_days=None, retain_days=None):
 def read_background_maintenance_status():
     """Read compact background maintenance outcomes without opening the ledger."""
     from ...store.configuration import home_dir
+    from ...platform import read_snapshot_maintenance_status
     path = pathlib.Path(home_dir()) / MAINTENANCE_STATUS_FILENAME
-    if not path.exists():
-        return {"latest": {}, "history": []}
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        status = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        status = {"latest": {}, "history": []}
+    status.setdefault("latest", {}).update(read_snapshot_maintenance_status(path)["latest"])
+    status.setdefault("history", [])
+    return status
 
 
-def record_background_maintenance_outcome(name, result, duration, error=None):
+def record_background_maintenance_outcome(name, result, duration, error=None, *, deadline_at=None):
     """Atomically retain the latest outcome and a bounded history under the home."""
-    import fcntl
     from ...store.configuration import home_dir
     path = pathlib.Path(home_dir()) / MAINTENANCE_STATUS_FILENAME
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_suffix(path.suffix + ".lock").open("a") as status_lock:
-        fcntl.flock(status_lock, fcntl.LOCK_EX)
+    from ...platform import BackgroundOwnerLockError
+    try:
+        import fcntl
+    except ImportError as lock_error:
+        raise BackgroundOwnerLockError(f"maintenance status lock: unavailable: {lock_error}") from lock_error
+    if deadline_at is None:
+        deadline_at = _MAINTENANCE_STATUS_DEADLINE.get()
+    if deadline_at is None:
+        deadline_at = time.monotonic() + QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT
+    try:
+        status_lock = path.with_suffix(path.suffix + ".lock").open("a")
+    except OSError as lock_error:
+        raise BackgroundOwnerLockError(f"maintenance status lock: open: {lock_error}") from lock_error
+    try:
+        while True:
+            try:
+                fcntl.flock(status_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as lock_error:
+                if lock_error.errno not in (errno.EAGAIN, errno.EACCES):
+                    raise BackgroundOwnerLockError(f"maintenance status lock: acquire: {lock_error}") from lock_error
+                remaining = deadline_at - time.monotonic()
+                if remaining <= 0:
+                    return
+                time.sleep(min(remaining, MAINTENANCE_LOCK_RETRY_SECONDS))
+                if time.monotonic() >= deadline_at:
+                    return
         status = read_background_maintenance_status()
-        outcome = {"name": name, "timestamp": _iso(_utcnow()), "duration_seconds": duration,
+        timestamp = _iso(_utcnow())
+        if name == "full_snapshot_retention" and isinstance(result, dict):
+            previous = (status["latest"].get(name) or {}).get("result") or {}
+            result = dict(result)
+            if result.get("status") == "deferred":
+                result["deferral_count"] = previous.get("deferral_count", 0) + 1
+                result["deferral_started_at"] = previous.get("deferral_started_at") or timestamp
+                if "prunable_backlog" not in result:
+                    result["prunable_backlog"] = previous.get("prunable_backlog", 0)
+                    result["prunable_backlog_growing"] = previous.get("prunable_backlog_growing", False)
+                else:
+                    result["prunable_backlog_growing"] = result["prunable_backlog"] > previous.get(
+                        "prunable_backlog", result["prunable_backlog"])
+            else:
+                backlog = result.get("prunable_backlog", 0)
+                result["prunable_backlog"] = backlog
+                result["prunable_backlog_growing"] = backlog > previous.get("prunable_backlog", backlog)
+        outcome = {"name": name, "timestamp": timestamp, "duration_seconds": duration,
                    "result": result, "error": error if isinstance(error, dict) or error is None else
                    {"class": type(error).__name__, "message": str(error)}}
+        if name == "full_snapshot_retention":
+            _publish_snapshot_maintenance_outcome(path, outcome)
+            return
         status["latest"][name] = outcome
         if name == "ledger_space" and isinstance(result, dict) and result.get("status") == "complete":
             status["ledger_space_last_complete"] = outcome
@@ -2455,6 +2507,18 @@ def record_background_maintenance_outcome(name, result, duration, error=None):
         temporary.write_text(json.dumps(status, separators=(",", ":")), encoding="utf-8")
         os.replace(temporary, path)
 
+    finally:
+        try:
+            status_lock.close()
+        except OSError as lock_error:
+            raise BackgroundOwnerLockError(f"maintenance status lock: close: {lock_error}") from lock_error
+
+
+def _publish_snapshot_maintenance_outcome(path, outcome):
+    """Publish while the snapshot owner lock is held."""
+    from ...platform import publish_snapshot_maintenance_outcome
+    return publish_snapshot_maintenance_outcome(path, outcome)
+
 
 def run_recorded_background_maintenance(name, operation):
     """Run one background operation and persist success or its exception."""
@@ -2462,6 +2526,9 @@ def run_recorded_background_maintenance(name, operation):
     try:
         result = operation()
     except Exception as error:
+        from ...platform import BackgroundOwnerLockError
+        if isinstance(error, BackgroundOwnerLockError):
+            raise
         record_background_maintenance_outcome(
             name, getattr(error, "archive_maintenance_progress", None), time.monotonic() - started, error)
         raise
@@ -2625,6 +2692,9 @@ def maintain_retired_ledger_storage(*, deadline_at=None):
             except Exception as error:
                 if connection.in_transaction:
                     connection.rollback()
+                from ...platform import BackgroundOwnerLockError
+                if isinstance(error, BackgroundOwnerLockError):
+                    raise
                 failures.append(error)
         if time.monotonic() < deadline_at:
             connection.execute("PRAGMA wal_checkpoint(PASSIVE)")
@@ -2636,13 +2706,29 @@ def maintain_retired_ledger_storage(*, deadline_at=None):
 
 
 def run_queue_background_maintenance(*, deadline_at=None):
-    """Serialize background work using the queue owner's existing drain lock."""
+    """Run the serialized maintenance tick with one shared deadline."""
+    if deadline_at is None:
+        deadline_at = time.monotonic() + float(_qcfg(
+            "maintenance_tick_budget_seconds", QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT))
+    token = _MAINTENANCE_STATUS_DEADLINE.set(deadline_at)
+    try:
+        return _run_queue_background_maintenance_locked(deadline_at=deadline_at)
+    finally:
+        _MAINTENANCE_STATUS_DEADLINE.reset(token)
+
+
+def _run_queue_background_maintenance_locked(*, deadline_at):
+    """Serialize tick work with drains; verify snapshots under a separate owner lock."""
     lock_fd = _acquire_drain_lock()
-    if lock_fd is None or lock_fd < 0:
-        raise RuntimeError("queue maintenance writer lock unavailable")
+    if lock_fd is None:
+        return []
+    if lock_fd < 0:
+        from ...platform import BackgroundOwnerLockError
+        raise BackgroundOwnerLockError("queue maintenance writer lock unavailable")
     try:
         errors = []
-        from ...platform import maintain_gate_audit_index_batch, maintain_legacy_submission_archive, run_scheduled_home_reclaim
+        from ...platform import (maintain_gate_audit_index_batch,
+                                 maintain_legacy_submission_archive, run_scheduled_home_reclaim)
         from ...store.configuration import LOG
         from ...analyze.spend_reporting import refresh_receipt_render_snapshot
         from ...manage.admission import retain_verified_full_snapshots
@@ -2669,7 +2755,6 @@ def run_queue_background_maintenance(*, deadline_at=None):
                                     deadline_s=max(0.0, deadline_at - time.monotonic()) * RECEIPT_MAINTENANCE_SHARE,
                                     maintenance_interval_s=interval)),
                                 ("home_reclaim", lambda: run_scheduled_home_reclaim(deadline_at=deadline_at)),
-                                ("full_snapshot_retention", lambda: retain_verified_full_snapshots(deadline_at=deadline_at)),
                                 ("delegate_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
                                     lambda: maintain_delegate_archive_index_batch(durable_execution_store_root()),
                                     status_name="delegate_archive_index_backfill", deadline_at=deadline_at)),
@@ -2704,11 +2789,41 @@ def run_queue_background_maintenance(*, deadline_at=None):
                     if name == "closed_day_rollup_backfill":
                         backfill_result = result
             except Exception as error:
+                from ...platform import BackgroundOwnerLockError
+                if isinstance(error, BackgroundOwnerLockError):
+                    raise
                 errors.append({"class": type(error).__name__, "message": str(error)})
                 logging.getLogger(__name__).exception("Background maintenance failed: %s", name)
-        return errors
     finally:
         _release_drain_lock(lock_fd)
+    if time.monotonic() >= deadline_at:
+        return errors
+    from ...store.configuration import home_dir
+    snapshot_home = pathlib.Path(home_dir())
+    from ...platform import BackgroundOwnerLockError
+    try:
+        snapshot_home.mkdir(parents=True, exist_ok=True)
+        snapshot_lock = _acquire_queue_file_lock(snapshot_home / "lane_queue.snapshot_retention.lock")
+    except (OSError, ValueError) as error:
+        raise BackgroundOwnerLockError(f"snapshot retention writer lock: {error}") from error
+    if snapshot_lock is not None and snapshot_lock < 0:
+        raise BackgroundOwnerLockError("snapshot retention writer lock unavailable")
+    if snapshot_lock is None:
+        return errors
+    try:
+        run_recorded_background_maintenance("full_snapshot_retention", lambda: retain_verified_full_snapshots(
+            budget_seconds=float(_qcfg("full_snapshot_verification_budget_seconds",
+                                       QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT)),
+            deadline_at=deadline_at))
+    except Exception as error:
+        from ...platform import BackgroundOwnerLockError
+        if isinstance(error, BackgroundOwnerLockError):
+            raise
+        errors.append({"class": type(error).__name__, "message": str(error)})
+        logging.getLogger(__name__).exception("Background maintenance failed: full_snapshot_retention")
+    finally:
+        _release_queue_file_lock(snapshot_lock)
+    return errors
 
 
 def manage_queue_tick(execute=False, process=True, stale_days=None, *, background_maintenance=False):
@@ -2728,14 +2843,18 @@ def manage_queue_tick(execute=False, process=True, stale_days=None, *, backgroun
     if background_maintenance:
         maintenance_started = time.monotonic()
         try:
-            maintenance_errors = run_queue_background_maintenance(deadline_at=maintenance_started + float(_qcfg(
-                "maintenance_tick_budget_seconds", QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT)))
+            maintenance_deadline = maintenance_started + float(_qcfg(
+                "maintenance_tick_budget_seconds", QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT))
+            maintenance_errors = run_queue_background_maintenance(deadline_at=maintenance_deadline)
         except Exception as error:
+            from ...platform import BackgroundOwnerLockError
+            if isinstance(error, BackgroundOwnerLockError):
+                raise
             maintenance_errors = [{"class": type(error).__name__, "message": str(error)}]
         report["maintenance_errors"] = maintenance_errors
         record_background_maintenance_outcome(
             "queue_maintenance", maintenance_errors, time.monotonic() - maintenance_started,
-            maintenance_errors[0] if maintenance_errors else None)
+            maintenance_errors[0] if maintenance_errors else None, deadline_at=maintenance_deadline)
     report["reclaim"] = reclaim_expired_leases()
     if report["reclaim"].get("error"):
         report["error"] = report["reclaim"]["error"]
@@ -2800,40 +2919,32 @@ def _overloaded(ceiling):
 
 
 def _acquire_drain_lock():
-    """NON-BLOCKING single-instance guard so two drains never run at once. launchd single-instances per Label but
-    RELAUNCHES an overrun run on exit (and a manual `--drain` can race the LaunchAgent), so overlap IS possible — two
-    drains each spinning up the lane pool was part of the always-on CPU. Returns: an int fd (lock HELD — close to
-    release), -1 (locking unavailable on this platform / infra error → proceed WITHOUT a guard, fail-open so a lock
-    hiccup never blocks real draining), or None (another drain already holds it → caller returns immediately)."""
-    try:
-        import fcntl as _fcntl
-        import os as _os
-    except ImportError:
-        return -1                                           # non-POSIX → no flock; degrade to unguarded, never block work
-    try:
-        fd = _os.open(str(config.HOME / "lane_queue.drain.lock"), _os.O_CREAT | _os.O_RDWR, 0o644)
-    except OSError:
-        return -1
-    try:
-        _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-    except OSError:
-        try:
-            _os.close(fd)
-        except OSError:
-            pass
-        return None                                         # held by another drain → don't churn a second one
-    return fd
+    """Return the drain lock, or None when another owner holds it."""
+    return _acquire_queue_file_lock(config.HOME / "lane_queue.drain.lock")
+
+
+def _acquire_queue_file_lock(path):
+    """Acquire a nonblocking queue owner lock; return the existing drain sentinels on failure."""
+    from spendguard.platform import acquire_background_owner_file_lock
+
+    return acquire_background_owner_file_lock(path)
 
 
 def _release_drain_lock(fd):
-    """Release the single-instance lock (closing the fd drops its flock). No-op for the -1/None sentinels."""
+    """Release the drain owner lock."""
+    _release_queue_file_lock(fd)
+
+
+def _release_queue_file_lock(fd):
+    """Close a queue owner lock, ignoring unavailable-lock sentinels."""
     if fd is None or fd < 0:
         return
     try:
         import os as _os
         _os.close(fd)
-    except OSError:
-        pass
+    except OSError as error:
+        from ...platform import BackgroundOwnerLockError
+        raise BackgroundOwnerLockError(f"queue owner lock release: {error}") from error
 
 
 def drain(worker=None, batch=None, lease_s=None, idle_rounds=None, idle_sleep=None,

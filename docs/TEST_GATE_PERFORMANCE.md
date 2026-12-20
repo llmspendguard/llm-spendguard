@@ -27,6 +27,14 @@ The calibration mutation exercises the original and mutated comparators with
 the same simulated child and clock, retaining the honest-runner and hog checks.
 These follow the owner's 2026-12-15 13:02 and 15:06 directions above.
 
+## Local pre-push
+
+The owner decision of 2026-12-20 09:09 sets a target below five minutes for
+local pre-push: run the dependency-map-selected tests once in hook-less CI
+mode. The exact merge-base artifact is downloaded via authenticated `gh`;
+unavailable or unsafe evidence falls back to the full suite with a reason.
+The existing CI gate remains unchanged; the target is not a measured guarantee.
+
 ## Run the gate
 
 Use a gated repo virtualenv and point `PYTHONPATH` at the current worktree's `src`

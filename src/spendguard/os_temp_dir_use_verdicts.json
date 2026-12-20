@@ -308,6 +308,13 @@
     "reason": "Identifies the OS temporary root to refuse registration of transient interpreters; no data is stored there."
   },
   {
+    "module": "spendguard.platform.fleet",
+    "qualname": "launchd_health_record_run_observation",
+    "callee": "tempfile.NamedTemporaryFile",
+    "verdict": "ephemeral_by_design",
+    "reason": "Stages a sibling in the configured home before atomic replacement of the launchd observation record."
+  },
+  {
     "module": "spendguard.platform.lanes",
     "qualname": "_write_lane_fan_results_atomically",
     "callee": "tempfile.NamedTemporaryFile",

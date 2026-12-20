@@ -55,19 +55,13 @@ def check_selection_policy_contract():
 
 def check_always_full_policy_paths():
     evidence = selection_fixture()
-    paths = ('.github/workflows/ci.yml', 'pyproject.toml', 'requirements-dev.txt', 'uv.lock',
-             'tests/conftest.py', 'tests/test_runner.py', 'tests/_gate_shard_plan.py',
-             'scripts/test/chunked_suite.py', 'sitecustomize.py', 'src/usercustomize.py',
-             'src/spendguard/platform/setup.py', 'src/spendguard/platform/runner.py',
-             'src/spendguard/interface/capability_registry.py',
-             'src/spendguard/interface/capability_surface_generation.py',
-             'src/spendguard/interface/capability_cli_help_generation.py',
-             'src/spendguard/interface/capability_catalog_regeneration.py',
-             'scripts/test/regenerate_capability_reference.py',
+    paths = ('tests/conftest.py', 'tests/test_runner.py', 'tests/_gate_shard_plan.py',
+             'tests/_real_registry_guard.py', 'tests/_runner_budget_calibration.py',
+             'scripts/test/chunked_suite.py',
              'scripts/test/dependency_execution_coverage.ini')
     for path in paths:
         result = choose_test_selection(evidence, SUITE, {path: 'M'}, BASE, base_suite=SUITE)
-        assert result['full'] and path in result['reason'], (path, result)
+        assert result['full'] and result['reason'] == f'always-full path: {path}', (path, result)
 
 
 def check_recorded_test_helpers_are_selected_by_dependency():
@@ -79,7 +73,22 @@ def check_recorded_test_helpers_are_selected_by_dependency():
         assert not result['full'] and MAPPED in result['tests'] and UNRELATED not in result['tests'], result
 
 
+def check_non_global_paths_use_recorded_dependencies():
+    evidence = selection_fixture()
+    paths = ('pyproject.toml', '.github/workflows/ci.yml',
+             'src/spendguard/capability_cli_manual_schema_data.json',
+             'src/spendguard/platform/setup.py')
+    for path in paths:
+        evidence['tests'][MAPPED]['paths'] = [path]
+        result = choose_test_selection(evidence, SUITE, {path: 'M'}, BASE, base_suite=SUITE)
+        assert not result['full'] and MAPPED in result['tests'] and UNRELATED not in result['tests'], result
+        evidence['tests'][MAPPED]['paths'] = []
+        result = choose_test_selection(evidence, SUITE, {path: 'M'}, BASE, base_suite=SUITE)
+        assert result['full'] and 'unmapped paths' in result['reason'], result
+
+
 if __name__ == '__main__':
+    check_non_global_paths_use_recorded_dependencies()
     check_selection_policy_contract()
     check_always_full_policy_paths()
     check_recorded_test_helpers_are_selected_by_dependency()

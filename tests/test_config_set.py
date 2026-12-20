@@ -75,6 +75,11 @@ config.CONFIG_JSON.write_text("{}"); fresh()          # that sweep dirtied confi
 
 print("-- the footnote's own fix command must actually work (it pointed at an unregistered knob) --")
 by = {f"{s['section']}.{s['key']}" for s in config_schema.SETTINGS}
+for knob in ("full_snapshot_verification_budget_seconds", "full_snapshot_deferral_count_limit",
+             "full_snapshot_deferral_age_limit_seconds"):
+    dotted = f"advisor.{knob}"
+    check(f"{dotted} is discoverable and settable",
+          dotted in by and setup.cmd_config(["set", dotted, "2"]) == 0 and float(cfg()["advisor"][knob]) == 2)
 check("subscription.plan_usd is a registered, settable knob", "subscription.plan_usd" in by)
 check("subscription.plans is registered too", "subscription.plans" in by)
 

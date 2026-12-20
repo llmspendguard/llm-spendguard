@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; publish recorded snapshot verifier errors during retry",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/full_snapshot_retention.py": {
+      "old": {
+        "max_cc": 36,
+        "mi": 2.3366578156204203
+      },
+      "new": {
+        "max_cc": 39,
+        "mi": 8.88967057004374
+      }
+    }
+  }
+}
