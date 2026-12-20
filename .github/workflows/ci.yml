@@ -84,22 +84,18 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: pyproject.toml
-      - name: Cache resolved environment and tiktoken vocabulary
+      - name: Cache tiktoken vocabulary
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
-            ${{ env.CI_TEST_VENV }}
             ${{ env.TIKTOKEN_CACHE_DIR }}
-          key: ${{ env.CI_TEST_CACHE_REVISION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', '.github/workflows/ci.yml') }}
+          key: ${{ env.CI_TEST_CACHE_REVISION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', '.github/workflows/ci.yml') }}-tiktoken-only
       - name: Install (with provider SDKs + test deps)
         run: |
-          if [ ! -x "${CI_TEST_VENV}/bin/python" ]; then
-            uv venv --python "${{ steps.python.outputs.python-path }}" "$CI_TEST_VENV"
-          fi
+          uv venv --python "${{ steps.python.outputs.python-path }}" "$CI_TEST_VENV"
           echo "${PWD}/${CI_TEST_VENV}/bin" >> "$GITHUB_PATH"
           # pydantic>=2 is declared on the SDK extras too (see pyproject); pinned here as well so CI resolution stays
           # deterministic — a backtracking resolve once pulled pydantic 1.x and broke `import anthropic` (httpx2.Timeout).
-          # Refresh the editable install even on a cache hit, so checkout metadata always matches the current tree.
           uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"
       - name: Prepare the tiktoken cache for the offline suite
         run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache

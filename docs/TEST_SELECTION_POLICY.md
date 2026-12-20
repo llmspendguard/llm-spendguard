@@ -95,6 +95,17 @@ may execute them in a test that never otherwise touches the ledger. These
 expansions do not establish complete map equivalence; compare complete maps to
 detect other omissions.
 
+Following the owner's 2026-12-15 13:02 and 15:06 directions, test shards create
+fresh editable installations, matching the serial recorder's install mode.
+The reviewed state-dependent execution files retain all scopes when observed;
+the token-operation import group is retained together, and ledger cleanup
+files remain unconditional because cleanup can run asynchronously. Map
+envelopes and safety comparisons exclude the reviewed runtime artifact
+locations (pytest caches, Hypothesis data, duration records, bytecode and
+temporary test directories). Tracked files are protected, as are files in the
+recorded test's own temporary directory. Temporary-looking untracked source remains an ambiguity of
+this convention and must not be treated as independently proven source coverage.
+
 A synthetic full-inventory run on 2026-12-17 merged 1,342 process records
 with 100 source references each in 2.716 seconds. It read and parsed 100
 distinct sources, with operation counts asserted rather than a wall-clock

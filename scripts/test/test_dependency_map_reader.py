@@ -1,6 +1,37 @@
 """Read recorded test dependencies without imposing a test-selection policy."""
 
 
+def dependency_is_reviewed_test_artifact(path, tracked_paths=()):
+    """Recognize repository-local runtime artifact locations, not source files."""
+    from pathlib import PurePosixPath
+
+    parts = PurePosixPath(path).parts
+    if not parts or path in tracked_paths:
+        return False
+    # tempfile's generated directory names have a fixed-format random suffix.
+    import tempfile
+    suffix = parts[1].removeprefix(tempfile.gettempprefix()) if len(parts) > 1 else ''
+    random_names = tempfile._RandomNameSequence
+    temporary_test_directory = (len(parts) > 1 and parts[0] == 'tests'
+                                and parts[1].startswith(tempfile.gettempprefix())
+                                and len(suffix) == len(next(random_names()))
+                                and all(char in random_names.characters for char in suffix))
+    return ('__pycache__' in parts or parts[0] == '.hypothesis'
+            or parts[0] == 'gate-duration-records'
+            or parts[0].startswith('pytest-cache-files-')
+            or temporary_test_directory)
+
+
+def dependency_tracked_source_paths():
+    """Protect every tracked source, including names resembling temporary files."""
+    from pathlib import Path
+    import subprocess
+
+    root = Path(__file__).resolve().parents[2]
+    output = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root)
+    return frozenset(output.decode().split('\0'))
+
+
 def dependency_evidence_for_test(dependency_map, test_file):
     """Return recorded paths and completeness; absent evidence is incomplete."""
     record = dependency_map["tests"].get(test_file)

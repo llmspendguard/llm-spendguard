@@ -54,10 +54,23 @@ DEPENDENCY_CATALOG_COMPILER_FILES = frozenset({
 DEPENDENCY_ASYNC_CLEANUP_FILES = frozenset({
     'src/spendguard/store/configuration/ledger_connection.py',
     'src/spendguard/store/spend_search/ledger_request_cursor.py',
+    'src/spendguard/store/money_ledger/ledger_daily_rollup.py',
+    'src/spendguard/store/money_ledger/ledger_rollup_capture.py',
+    'src/spendguard/store/money_ledger/ledger_wal_maintenance.py',
+})
+DEPENDENCY_TOKEN_OPERATION_IMPORT_FILES = frozenset({
+    'src/spendguard/manage/token_operations/codex_broker_owner.py',
+    'src/spendguard/manage/token_operations/lane_queue.py',
+    'src/spendguard/manage/token_operations/token_operations_accessors.py',
+    'src/spendguard/manage/token_operations/token_operations_resolver_bootstrap.py',
 })
 DEPENDENCY_UNSTABLE_EXECUTION_FILES = DEPENDENCY_CATALOG_COMPILER_FILES | DEPENDENCY_ASYNC_CLEANUP_FILES | frozenset({
     DEPENDENCY_CATALOG_CONNECTION,
-})
+    'scripts/test/test_selection_plan.py',
+    'src/spendguard/platform/fleet.py',
+    'src/spendguard/manage/token_operations/delegate_jobs.py',
+    'src/spendguard/manage/token_operations/execution_journal.py',
+}) | DEPENDENCY_TOKEN_OPERATION_IMPORT_FILES
 DEPENDENCY_PYTHON_NAME = re.compile(r"(?:python(?:\d+(?:\.\d+)?)?|pypy.*)", re.IGNORECASE)
 DEPENDENCY_SHORT_OPTIONS_WITH_ARGUMENTS = frozenset('WX')
 DEPENDENCY_SHORT_OPTIONS_WITHOUT_ARGUMENTS = frozenset('bBdEhiIOPqRsSuvVx')
@@ -605,6 +618,10 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
     for path in DEPENDENCY_ASYNC_CLEANUP_FILES:
         paths.add(path)
         lines_by_path.setdefault(path, set())
+    if paths & DEPENDENCY_TOKEN_OPERATION_IMPORT_FILES:
+        for path in DEPENDENCY_TOKEN_OPERATION_IMPORT_FILES:
+            paths.add(path)
+            lines_by_path.setdefault(path, set())
     if DEPENDENCY_CATALOG_CONNECTION in lines_by_path:
         try:
             sources = {} if source_scope_cache is None else source_scope_cache.setdefault('sources', {})

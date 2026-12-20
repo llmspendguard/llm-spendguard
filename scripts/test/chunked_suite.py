@@ -687,6 +687,19 @@ def chunked_recording_survivors(test_directories):
 
 def chunked_dependency_map_envelope(records, commit, dirty):
     """Build the shared serial and shard map format."""
+    from test_dependency_map_reader import dependency_is_reviewed_test_artifact, dependency_tracked_source_paths
+
+    tracked_paths = dependency_tracked_source_paths()
+    for test_path, record in records.items():
+        test_directory = os.path.dirname(test_path)
+        test_is_artifact = dependency_is_reviewed_test_artifact(test_path, tracked_paths)
+        for field in ('paths', 'opened_paths'):
+            record[field] = [path for path in record[field]
+                             if (test_is_artifact and path.startswith(test_directory + '/'))
+                             or not dependency_is_reviewed_test_artifact(path, tracked_paths)]
+        record['units'] = {path: units for path, units in record['units'].items()
+                           if (test_is_artifact and path.startswith(test_directory + '/'))
+                           or not dependency_is_reviewed_test_artifact(path, tracked_paths)}
     dynamic_calls, scan_failures = dependency_dynamic_code_scope(os.path.join(REPO, "src"))
     return {
         "commit": commit, "dirty": dirty,
