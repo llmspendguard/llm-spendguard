@@ -438,18 +438,15 @@ def _replace_snapshot_maintenance_json(path, value):
         temporary.unlink(missing_ok=True)
 
 
-def publish_snapshot_maintenance_outcome(path, outcome, *, locked_started_ns):
-    """Publish a newer decisive snapshot outcome while holding the owner lock."""
-    import time
-
+def publish_snapshot_maintenance_outcome(path, outcome):
+    """Publish the last serialized snapshot outcome, with a diagnostic sequence."""
     path = Path(path)
-    outcome = dict(outcome, sequence=time.time_ns())
     previous = read_snapshot_maintenance_status(path)["latest"].get("full_snapshot_retention") or {}
-    result = outcome.get("result") or {}
-    if previous.get("error") and not outcome.get("error") and result.get("status") == "deferred":
-        return outcome
-    if outcome["sequence"] > previous.get("sequence", 0):
-        _replace_snapshot_maintenance_json(path.with_name(path.name + SNAPSHOT_LATEST_SUFFIX), outcome)
+    sequence = previous.get("sequence", 0)
+    if not isinstance(sequence, int) or sequence < 0:
+        sequence = 0
+    outcome = dict(outcome, sequence=sequence + 1)
+    _replace_snapshot_maintenance_json(path.with_name(path.name + SNAPSHOT_LATEST_SUFFIX), outcome)
     return outcome
 
 

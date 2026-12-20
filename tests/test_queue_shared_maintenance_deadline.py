@@ -229,14 +229,14 @@ def test_snapshot_deferral_streak_is_persisted_and_reset():
             patch("spendguard.store.configuration.home_dir", return_value=Path(directory)):
         for _ in range(2):
             lane_queue.record_background_maintenance_outcome(
-                "full_snapshot_retention", {"status": "deferred"}, 0, snapshot_locked_started_ns=time.time_ns())
+                "full_snapshot_retention", {"status": "deferred"}, 0)
         result = lane_queue.read_background_maintenance_status()["latest"]["full_snapshot_retention"]["result"]
         assert result["deferral_count"] == 2
         assert result["deferral_started_at"]
         lane_queue.record_background_maintenance_outcome(
-            "full_snapshot_retention", {"status": "complete"}, 0, snapshot_locked_started_ns=time.time_ns())
+            "full_snapshot_retention", {"status": "complete"}, 0)
         lane_queue.record_background_maintenance_outcome(
-            "full_snapshot_retention", {"status": "deferred"}, 0, snapshot_locked_started_ns=time.time_ns())
+            "full_snapshot_retention", {"status": "deferred"}, 0)
         result = lane_queue.read_background_maintenance_status()["latest"]["full_snapshot_retention"]["result"]
         assert result["deferral_count"] == 1
 

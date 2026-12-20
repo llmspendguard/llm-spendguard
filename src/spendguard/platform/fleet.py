@@ -1603,6 +1603,8 @@ def launchd_health_record_run_observation(label, uid, now, runs, pid, interval):
             observations = json.loads(path.read_text())
         except FileNotFoundError:
             observations = {}
+        if not isinstance(observations, dict):
+            raise ValueError("launchd observation JSON must be an object")
         key = f"{uid}:{label}"
         previous = observations.get(key)
         if not isinstance(previous, dict):
@@ -1718,8 +1720,9 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
     result["last_exit_code"] = exit_code
     try:
         timing = launchd_health_record_run_observation(label, uid, now, runs, pid, interval)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError) as observation_error:
         timing = None
+        result["observation_error"] = f"launchd observation unavailable: {observation_error}"
     if timing is not None and exit_code in (None, 0):
         if plist.get("KeepAlive") and timing["churn_detected"]:
             return {**result, "status": "RED", "detail": "repeated launchd restarts observed"}

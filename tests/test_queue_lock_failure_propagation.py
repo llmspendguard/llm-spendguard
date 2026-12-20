@@ -48,7 +48,7 @@ def test_shared_status_lock_failure_escapes_snapshot_publication():
             patch.object(lane_queue, "_release_queue_file_lock"), \
             patch.object(lane_queue, "maintain_ledger_space_report"), \
             patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=lambda name, operation, **kwargs: operation() if name == "full_snapshot_retention" else {}), \
-            patch("spendguard.manage.admission.retain_verified_full_snapshots", side_effect=lambda **kwargs: lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {}, 0, snapshot_locked_started_ns=1)), \
+            patch("spendguard.manage.admission.retain_verified_full_snapshots", side_effect=lambda **kwargs: lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {}, 0)), \
             patch.object(fcntl, "flock", side_effect=OSError(errno.ENOLCK, LOCK_FAILURE_MESSAGE)):
         assert_queue_lock_failure(lambda: lane_queue.run_queue_background_maintenance(deadline_at=float("inf")))
 

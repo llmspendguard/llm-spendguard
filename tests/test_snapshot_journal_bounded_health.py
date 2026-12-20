@@ -19,7 +19,7 @@ def test_snapshot_health_reads_only_latest_state_file():
     with tempfile.TemporaryDirectory() as directory, \
             patch("spendguard.store.configuration.home_dir", return_value=Path(directory)):
         lane_queue.record_background_maintenance_outcome(
-            SNAPSHOT_OWNER, None, 0, RuntimeError("recorded"), snapshot_locked_started_ns=time.time_ns())
+            SNAPSHOT_OWNER, None, 0, RuntimeError("recorded"))
         status = Path(directory) / lane_queue.MAINTENANCE_STATUS_FILENAME
         latest = status.with_name(status.name + LATEST_SUFFIX)
         original_open = Path.open
