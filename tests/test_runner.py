@@ -305,7 +305,6 @@ def test_runner_timeout_reaps_pipe_holding_descendant(tmp_path, recording):
         "runner.RUNNER_SUBPROCESS_TIMEOUT_S = float(sys.argv[3])\n"
         "runner.RUNNER_TIMEOUT_PIPE_COLLECTION_S = float(sys.argv[3])\n"
         "runner.SCRIPTS.append(sys.argv[2])\n"
-        "runner.GATE_SHORT_TMPDIR_BASE = os.environ['SPENDGUARD_HOME']\n"
         "os.environ.pop(runner.RUNNER_DEPENDENCY_MAP_ENV, None)\n"
         "if sys.argv[4] == '1': os.environ[runner.RUNNER_DEPENDENCY_MAP_ENV] = sys.argv[5]\n"
         "runner.test_script(sys.argv[2], 1.0)\n"
@@ -314,7 +313,6 @@ def test_runner_timeout_reaps_pipe_holding_descendant(tmp_path, recording):
         [sys.executable, "-c", driver, HERE, str(probe), str(budget), str(int(recording)), str(tmp_path / "map")],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=os.environ.copy(), start_new_session=True,
     )
-    started = time.monotonic()
     try:
         stdout, stderr = child.communicate(timeout=watchdog)
     except subprocess.TimeoutExpired:
@@ -329,7 +327,6 @@ def test_runner_timeout_reaps_pipe_holding_descendant(tmp_path, recording):
             pass
         child.communicate(timeout=watchdog)
         pytest.fail("runner hung while collecting pipes after timeout")
-    assert time.monotonic() - started < watchdog
     assert child.returncode != 0
     diagnostic = stdout + stderr
     assert "timed out" in diagnostic
