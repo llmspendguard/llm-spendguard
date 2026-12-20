@@ -93,6 +93,8 @@ directions to ship working behavior and keep testing within its time bounds.
 The comparison also fails for each baseline test still in the candidate commit's
 test inventory that is absent from the candidate map; deleted tests are exempt,
 and candidate-only tests are reported separately without failing the comparison.
+The comparison CLI supports both direct script execution and module execution;
+both forms load the same selection policy and validate the same map evidence.
 Catalog opens also retain the catalog compiler inputs and all scopes in the
 reviewed compiler files, so a warm cache does not omit the cold compile path.
 Recording any catalog connection line retains all its scopes. Every test also

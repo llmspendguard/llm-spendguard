@@ -2,7 +2,10 @@
 
 from fnmatch import fnmatchcase
 
-from .test_dependency_map_reader import intersecting_dependency_evidence
+if __package__:
+    from .test_dependency_map_reader import intersecting_dependency_evidence
+else:
+    from test_dependency_map_reader import intersecting_dependency_evidence
 
 # Repo-wide contracts must be checked even when no runtime dependency is observed.
 CORE_TEST_REASONS = {

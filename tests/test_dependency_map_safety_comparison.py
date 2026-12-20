@@ -104,6 +104,19 @@ def test_dependency_map_safety_cli_fails_for_inventory_omission():
     assert test_path in ' '.join(str(call) for call in output.call_args_list)
 
 
+def test_dependency_map_safety_cli_supports_script_and_module_entrypoints():
+    import subprocess
+
+    root = Path(__file__).resolve().parent.parent
+    script = Path('scripts/test/dependency_map_safety_comparison.py')
+    module = '.'.join(script.with_suffix('').parts)
+    for entrypoint in ([str(script)], ['-m', module]):
+        result = subprocess.run([sys.executable, *entrypoint, '--help'], cwd=root,
+                                capture_output=True, text=True, check=False)
+        assert result.returncode == 0, result.stderr
+        assert 'baseline' in result.stdout and 'candidate' in result.stdout
+
+
 def test_dependency_recording_keeps_state_dependent_scopes():
     import json
     import tempfile
@@ -177,6 +190,7 @@ if __name__ == '__main__':
     test_dependency_map_safety_exempts_deleted_test()
     test_dependency_map_safety_cli_reports_new_tests_without_failure()
     test_dependency_map_safety_cli_fails_for_inventory_omission()
+    test_dependency_map_safety_cli_supports_script_and_module_entrypoints()
     test_dependency_recording_keeps_state_dependent_scopes()
     test_shared_dependency_envelope_excludes_artifacts()
     test_generated_install_metadata_maps_to_always_full_configuration()

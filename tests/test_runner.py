@@ -259,8 +259,9 @@ def runner_scratch_entries():
             if entry.name.startswith(RUNNER_SCRATCH_PREFIXES)}
 
 
-def test_runner_subprocess_scratch_has_no_net_growth(runner_budget_scale):
-    """A real runner-dispatched subprocess must leave no scratch after its result is collected."""
+def test_runner_subprocess_scratch_has_no_net_growth(runner_budget_scale, monkeypatch):
+    """A nested runner ignores the controller shard and leaves no scratch."""
+    monkeypatch.setenv(conftest.GATE_SHARD_INDEX_ENV, str(conftest.GATE_SHARD_FIRST_INDEX - 1))
     scratch_before = runner_scratch_entries()
     test_script(__file__, runner_budget_scale)
     scratch_after = runner_scratch_entries()
@@ -402,4 +403,7 @@ def test_runner_rejects_recorder_with_wrong_active_coverage_config(tmp_path, mon
 
 
 if __name__ == "__main__":
+    # This nested pytest executes the complete standalone timeout contract, not
+    # a partition of the outer controller's collection.
+    os.environ.pop(conftest.GATE_SHARD_INDEX_ENV, None)
     raise SystemExit(pytest.main([f"{__file__}::{test_runner_timeout_bounds_pipe_holding_descendant.__name__}"]))
