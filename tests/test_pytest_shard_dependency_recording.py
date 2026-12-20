@@ -54,12 +54,11 @@ def test_package_coverage_ignores_nonpackage_and_missing_sources():
         assert str(script_file) not in core_report.getvalue()
 
 
-def test_pytest_runner_without_recording_uses_run():
+def test_pytest_runner_without_recording_uses_subprocess_boundary():
     """Unrecorded runs retain the subprocess boundary used by isolation tests."""
     result = SimpleNamespace(returncode=0, stdout="", stderr="")
     with patch.dict(os.environ, {PYTEST_SHARD_MAP_ENV: ""}), \
-            patch.object(shard_pytest_runner.subprocess, "run", return_value=result) as run_child, \
-            patch.object(shard_pytest_runner.subprocess, "Popen", side_effect=AssertionError("unexpected Popen")):
+            patch.object(shard_pytest_runner, "run_runner_subprocess", return_value=(result, os.getpid())) as run_child:
         shard_pytest_runner.test_script(__file__, shard_pytest_runner.MIN_RUNNER_SCALE)
     assert any(__file__ in call.args[0] for call in run_child.call_args_list)
 
@@ -127,12 +126,14 @@ def test_recording_timeout_reaps_descendant_holding_pipes():
                 patch.object(shard_pytest_runner, "SCRIPTS", [str(script)]), \
                 patch.object(shard_pytest_runner, "RUNNER_SUBPROCESS_TIMEOUT_S", PYTEST_SHARD_TIMEOUT_S), \
                 patch.object(shard_pytest_runner.os, "killpg", side_effect=kill_recorded_descendant_group) as kill_group:
-            with pytest.raises(subprocess.TimeoutExpired):
+            with pytest.raises(AssertionError, match="timed out"):
                 shard_pytest_runner.test_script(str(script), shard_pytest_runner.MIN_RUNNER_SCALE)
         assert marker.exists(), "the descendant was not started before the timeout"
-        kill_group.assert_called_once()
-        assert descendant_groups == [kill_group.call_args.args[0]]
-        assert kill_group.call_args.args[1] == shard_pytest_runner.signal.SIGKILL
+        assert [entry.args[1] for entry in kill_group.call_args_list] == [
+            shard_pytest_runner.signal.SIGTERM, shard_pytest_runner.signal.SIGKILL]
+        assert descendant_groups
+        assert all(group == kill_group.call_args_list[0].args[0] for group in descendant_groups)
+        assert all(entry.args[0] == descendant_groups[0] for entry in kill_group.call_args_list)
 
 
 def test_recording_timeout_bounds_pipe_collection():
@@ -144,7 +145,7 @@ def test_recording_timeout_bounds_pipe_collection():
             patch.object(shard_pytest_runner, "_child_env", return_value=os.environ.copy()), \
             patch.object(shard_pytest_runner.subprocess, "Popen", return_value=child), \
             patch.object(shard_pytest_runner.os, "killpg"):
-        with pytest.raises(subprocess.TimeoutExpired):
+        with pytest.raises(AssertionError, match="timed out"):
             shard_pytest_runner.test_script(__file__, shard_pytest_runner.MIN_RUNNER_SCALE)
     assert child.communicate.call_args_list[-1].kwargs["timeout"] == shard_pytest_runner.RUNNER_TIMEOUT_PIPE_COLLECTION_S
     child.stdout.close.assert_called_once()
@@ -153,7 +154,7 @@ def test_recording_timeout_bounds_pipe_collection():
 
 if __name__ == "__main__":
     test_package_coverage_ignores_nonpackage_and_missing_sources()
-    test_pytest_runner_without_recording_uses_run()
+    test_pytest_runner_without_recording_uses_subprocess_boundary()
     test_pytest_worker_reuses_source_scopes_between_recorded_scripts()
     test_pytest_shard_records_selected_scripts_with_coverage()
     test_recording_timeout_reaps_descendant_holding_pipes()

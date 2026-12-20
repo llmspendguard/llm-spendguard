@@ -105,11 +105,14 @@ def runner_has_verified_dependency_recorder(env):
     """Preserve coverage only when this process actually started the repository recorder."""
     recorder = sys.modules.get(RUNNER_DEPENDENCY_STARTUP_MODULE)
     coverage_module = sys.modules.get("coverage")
-    if recorder is None or coverage_module is None or coverage_module.Coverage.current() is None:
+    active_coverage = coverage_module.Coverage.current() if coverage_module is not None else None
+    if recorder is None or active_coverage is None:
         return False
     config_path = RUNNER_DEPENDENCY_RECORDER_PATH.with_name(recorder.DEPENDENCY_COVERAGE_CONFIG_NAME)
     return (
         pathlib.Path(recorder.__file__).resolve() == RUNNER_DEPENDENCY_RECORDER_PATH.resolve()
+        and active_coverage.config.config_file is not None
+        and pathlib.Path(active_coverage.config.config_file).resolve() == config_path.resolve()
         and env.get("COVERAGE_PROCESS_START") == str(config_path)
         and env.get(recorder.DEPENDENCY_COVERAGE_CONFIG_ENV) == str(config_path)
         and bool(env.get(recorder.DEPENDENCY_PROCESS_DIR_ENV))
@@ -189,6 +192,11 @@ def test_script(script, runner_budget_scale):
         scratch_tmpdir = tempfile.mkdtemp(prefix=RUNNER_SCRATCH_TMPDIR_PREFIX, dir=GATE_SHORT_TMPDIR_BASE)
         validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir)
         env = _child_env(scratch_home, scratch_tmpdir, runner_budget_scale)
+        inherited_coverage = env.get("COVERAGE_PROCESS_START")
+        if (COVERAGE and inherited_coverage
+                and pathlib.Path(inherited_coverage).resolve() != pathlib.Path(RCFILE).resolve()
+                and not runner_has_verified_dependency_recorder(env)):
+            raise RuntimeError(f"conflicting COVERAGE_PROCESS_START: {inherited_coverage}")
         # Only the pytest controller owns the shard output; nested pytest sessions
         # inside a test script must not attempt to initialize the same directory.
         env.pop(RUNNER_DEPENDENCY_MAP_ENV, None)
@@ -298,6 +306,7 @@ def test_runner_timeout_reaps_pipe_holding_descendant(tmp_path, recording):
         "runner.RUNNER_TIMEOUT_PIPE_COLLECTION_S = float(sys.argv[3])\n"
         "runner.SCRIPTS.append(sys.argv[2])\n"
         "runner.GATE_SHORT_TMPDIR_BASE = os.environ['SPENDGUARD_HOME']\n"
+        "os.environ.pop(runner.RUNNER_DEPENDENCY_MAP_ENV, None)\n"
         "if sys.argv[4] == '1': os.environ[runner.RUNNER_DEPENDENCY_MAP_ENV] = sys.argv[5]\n"
         "runner.test_script(sys.argv[2], 1.0)\n"
     )
@@ -326,3 +335,32 @@ def test_runner_timeout_reaps_pipe_holding_descendant(tmp_path, recording):
     assert "timed out" in diagnostic
     assert "timeout stdout marker" in diagnostic
     assert "timeout stderr marker" in diagnostic
+
+
+@pytest.mark.parametrize("recording", [False, True])
+def test_runner_rejects_conflicting_inherited_coverage_config(tmp_path, monkeypatch, recording):
+    """An inherited foreign configuration must not silently change measured coverage."""
+    monkeypatch.setattr(sys.modules[__name__], "COVERAGE", True)
+    monkeypatch.setattr(sys.modules[__name__], "run_runner_subprocess",
+                        lambda *args: pytest.fail("conflicting coverage reached subprocess"))
+    monkeypatch.setenv("COVERAGE_PROCESS_START", str(tmp_path / "foreign-coverage.ini"))
+    if recording:
+        monkeypatch.setenv(RUNNER_DEPENDENCY_MAP_ENV, str(tmp_path / "dependency-map"))
+    else:
+        monkeypatch.delenv(RUNNER_DEPENDENCY_MAP_ENV, raising=False)
+    with pytest.raises(RuntimeError, match="conflicting COVERAGE_PROCESS_START"):
+        test_script(SCRIPTS[0], MIN_RUNNER_SCALE)
+
+
+def test_runner_rejects_recorder_with_wrong_active_coverage_config(tmp_path, monkeypatch):
+    """Matching environment metadata cannot authenticate an unrelated active tracer."""
+    import coverage
+    from scripts.test import test_dependency_recording as recorder
+
+    recorded_env = recorder.dependency_recording_environment(os.environ, tmp_path / "records")
+    foreign_config = tmp_path / "foreign.ini"
+    foreign_config.write_text("[run]\n")
+    foreign_tracer = coverage.Coverage(config_file=str(foreign_config))
+    monkeypatch.setattr(coverage.Coverage, "current", lambda: foreign_tracer)
+    monkeypatch.setitem(sys.modules, RUNNER_DEPENDENCY_STARTUP_MODULE, recorder)
+    assert not runner_has_verified_dependency_recorder(recorded_env)
