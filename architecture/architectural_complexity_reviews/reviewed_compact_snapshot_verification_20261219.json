@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; compact indexed snapshot verification history and adaptive detached checks",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/full_snapshot_retention.py": {
+      "old": {
+        "max_cc": 21,
+        "mi": 19.774148814621253
+      },
+      "new": {
+        "max_cc": 20,
+        "mi": 17.565181066985996
+      }
+    }
+  }
+}

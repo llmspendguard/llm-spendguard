@@ -58,10 +58,7 @@ def install_codex_broker_owner_launchd(*, deployed_python, authority=None):
                 "SoftResourceLimits": {"NumberOfFiles": CODEX_BROKER_OWNER_NUMBER_OF_FILES_SOFT_LIMIT},
                 "StandardErrorPath": str(log_path), "StandardOutPath": str(log_path)}
     encoded = plistlib.dumps(document)
-    try:
-        current = path.read_bytes()
-    except FileNotFoundError:
-        current = None
+    current = host_scheduler.read_host_scheduler_bytes_if_present(path)
     if current != encoded:
         host_scheduler.write_host_scheduler_bytes(path, encoded, authority, interpreter=deployed_python)
     return path

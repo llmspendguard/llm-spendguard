@@ -1,0 +1,13 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; compact snapshot failure history",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/snapshot_compact_store.py": {
+      "old": null,
+      "new": {
+        "max_cc": 6,
+        "mi": 45.204134843757515
+      }
+    }
+  }
+}
