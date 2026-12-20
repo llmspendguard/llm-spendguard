@@ -245,7 +245,16 @@ def test_missing_probe_target_persists_until_real_measurement():
     assert "last reported healthy" in alert
     reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": False, "reason": "overall deadline exceeded"}}})
     assert reliability.metered_key_ok(provider) is None
-    assert "not measured (no probe target)" in reliability.health_alert()
+    from spendguard.analyze.measurement import health_read_only
+    attempt = next(row for row in health_read_only._read_unmeasured_health_attempts() if row["resource"] == provider)
+    assert attempt["ts"] == before[1]
+    assert attempt["attempt_ts"] == reliability._health_db().execute(
+        "SELECT ts FROM lane_health_unmeasured WHERE resource=? AND kind=?", (provider, "metered")).fetchone()[0]
+    assert attempt["attempt_reason"] == "overall deadline exceeded"
+    assert attempt["conservative_reason"] == "no probe target"
+    alert = reliability.health_alert()
+    assert "not measured (no probe target); last reported healthy" in alert
+    assert "latest attempt: overall deadline exceeded at " in alert
     reliability._persist_health(healthy)
     assert reliability.metered_key_ok(provider) is True
     assert provider not in (reliability.health_alert() or "")
@@ -253,6 +262,24 @@ def test_missing_probe_target_persists_until_real_measurement():
 
 if __name__ == "__main__":
     test_missing_probe_target_persists_until_real_measurement()
+
+
+def test_deadline_after_missing_target_without_measurement_reports_latest_attempt():
+    from spendguard.analyze.measurement import health_read_only
+
+    provider = "unmeasured-provider"
+    for reason in ("no probe target", "overall deadline exceeded"):
+        reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": False, "reason": reason}}})
+    attempt = next(row for row in health_read_only._read_unmeasured_health_attempts() if row["resource"] == provider)
+    assert attempt["last_reachable"] is None and attempt["ts"] is None
+    assert attempt["conservative_reason"] == "no probe target"
+    assert attempt["attempt_reason"] == "overall deadline exceeded"
+    assert reliability.metered_key_ok(provider) is None
+    assert f"latest attempt: {attempt['attempt_reason']} at {attempt['attempt_ts']}" in reliability.health_alert()
+
+
+if __name__ == "__main__":
+    test_deadline_after_missing_target_without_measurement_reports_latest_attempt()
 
 
 def test_same_name_lane_success_preserves_unmeasured_provider():
@@ -347,7 +374,7 @@ def test_legacy_writer_keeps_same_name_provider_attempt_when_lane_succeeds():
                     resource: {"reachable": False, "reason": "overall deadline exceeded"}}})
                 attempts = health_read_only._read_unmeasured_health_attempts()
                 assert [(row["kind"], row["attempt_reason"], row["last_reachable"]) for row in attempts] == [
-                    ("metered", "no probe target", 0)]
+                    ("metered", "overall deadline exceeded", 0)]
                 reliability._prune_superseded_lane_health([resource], [], [resource])
                 rows = health_read_only._read_unmeasured_health_attempts()
                 assert rows[0]["kind"] == "metered" and rows[0]["last_reachable"] == 0

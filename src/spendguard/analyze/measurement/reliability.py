@@ -676,12 +676,16 @@ def _persist_health(sweep_result, acts=None):
                                [(resource, resource, kind, resource, kind) for resource, kind in touched])
             db.executemany("DELETE FROM lane_health_unmeasured WHERE resource=? AND kind=?", touched)
         db.executemany(f"INSERT OR REPLACE INTO {attempt_table} (resource,kind,ts) VALUES (?,?,?)", attempts)
+        db.executemany("INSERT OR REPLACE INTO lane_health_latest_attempt_reason (resource,kind,reason) VALUES (?,?,?)",
+                       [(resource, kind, data.get("reason")) for resource, kind, data in entries
+                        if data.get("reason") in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)])
         db.executemany(f"INSERT INTO {reason_table} (resource,kind,reason) VALUES (?,?,?) "
                        f"ON CONFLICT(kind,resource) DO UPDATE SET reason=excluded.reason "
                        f"WHERE {reason_table}.reason != ?", attempt_reasons)
         keys = [(resource, kind) for resource, kind, _ in measured]
         db.executemany(f"DELETE FROM {attempt_table} WHERE resource=? AND kind=?", keys)
         db.executemany(f"DELETE FROM {reason_table} WHERE resource=? AND kind=?", keys)
+        db.executemany("DELETE FROM lane_health_latest_attempt_reason WHERE resource=? AND kind=?", keys)
         db.executemany(f"INSERT OR REPLACE INTO {health_table} "
                        "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts,failure_kind) "
                        "VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
@@ -813,9 +817,10 @@ def health_alert():
         parts = []
         for row in reds:
             if row.get("unmeasured_attempt"):
-                label = "not measured (no probe target)" if row.get("attempt_reason") == _HEALTH_NO_PROBE_TARGET else "not measured (deadline)"
+                label = "not measured (no probe target)" if row.get("conservative_reason") == _HEALTH_NO_PROBE_TARGET else "not measured (deadline)"
                 if row.get("last_reachable") is not None:
                     label += "; last reported " + ("healthy" if row["last_reachable"] else "unreachable")
+                label += f"; latest attempt: {row['attempt_reason']} at {row['attempt_ts']}"
             elif row.get("healthy_snapshot"):
                 label = "last reported healthy"
             elif row in unmeasured:
@@ -1016,6 +1021,8 @@ def _health_db():
         db.execute("CREATE TABLE IF NOT EXISTS lane_health_unmeasured "
                    "(resource TEXT, kind TEXT, ts TEXT, PRIMARY KEY(kind,resource))")
         db.execute("CREATE TABLE IF NOT EXISTS lane_health_unmeasured_reason "
+                   "(resource TEXT, kind TEXT, reason TEXT, PRIMARY KEY(kind,resource))")
+        db.execute("CREATE TABLE IF NOT EXISTS lane_health_latest_attempt_reason "
                    "(resource TEXT, kind TEXT, reason TEXT, PRIMARY KEY(kind,resource))")
         cols = [r[1] for r in db.execute("PRAGMA table_info(lane_health)")]
         for c in ("source", "notified_ts", "failure_kind"):  # migrate tables created before typed health failures

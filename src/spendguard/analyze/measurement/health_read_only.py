@@ -129,10 +129,16 @@ def _read_unmeasured_health_attempts():
         else:
             attempts = f"SELECT a.resource,a.kind,a.ts,{reason_select} AS reason FROM lane_health_unmeasured a {reason_join}"
         snapshot = _health_snapshot_overlay(db, "lane_health")
-        rows = db.execute(f"SELECT a.resource,a.kind,h.reachable,h.ts,a.reason FROM ({attempts}) a "
-                          f"LEFT JOIN {snapshot} h ON h.resource=a.resource AND h.kind=a.kind").fetchall()
+        has_latest = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_health_latest_attempt_reason'").fetchone()
+        latest_join = ("LEFT JOIN lane_health_latest_attempt_reason l ON l.resource=a.resource AND l.kind=a.kind"
+                       if has_latest else "")
+        latest_reason = "COALESCE(l.reason,a.reason)" if has_latest else "a.reason"
+        rows = db.execute(f"SELECT a.resource,a.kind,h.reachable,h.ts,a.reason,{latest_reason},a.ts FROM ({attempts}) a "
+                          f"LEFT JOIN {snapshot} h ON h.resource=a.resource AND h.kind=a.kind {latest_join}").fetchall()
     return [{"resource": resource, "kind": kind, "last_reachable": reachable, "ts": ts,
-             "unmeasured_attempt": True, "attempt_reason": reason} for resource, kind, reachable, ts, reason in rows]
+             "unmeasured_attempt": True, "conservative_reason": conservative_reason,
+             "attempt_reason": reason or "overall deadline exceeded", "attempt_ts": attempt_ts}
+            for resource, kind, reachable, ts, conservative_reason, reason, attempt_ts in rows]
 
 
 def _read_deadline_prior_measurements(resources):
