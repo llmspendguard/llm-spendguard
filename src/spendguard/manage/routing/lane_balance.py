@@ -1450,7 +1450,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                 return run_hedged_lane_attempt(
                     i, task, lane, use_name, arms=arms, hedge_ms=_hedge_ms, intent=intent,
                     refuse_billed=refuse_billed, attempt_on_lane=_attempt_with_clock,
-                    lane_deadline=_bulk_task_lane_deadline, coordinator_bound=_bulk_task_coordinator_bound_s,
+                    lane_deadline=_bulk_task_lane_deadline,
                     execution=_execution_accessors, dispatch=dispatch, reference_data=_reference_data_accessors,
                     futures=_cf, clock=_time, admission_bound=_fan_clock.admission_remaining(),
                     admitted_at=_fan_clock.admitted_at, task_deadlines=_fan_clock.task_deadlines(i))
@@ -1472,7 +1472,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         return run_hedged_lane_attempt(
                     i, task, lane, use_name, arms=arms, hedge_ms=_hedge_ms, intent=intent,
                     refuse_billed=refuse_billed, attempt_on_lane=_attempt_with_clock,
-                    lane_deadline=_bulk_task_lane_deadline, coordinator_bound=_bulk_task_coordinator_bound_s,
+            lane_deadline=_bulk_task_lane_deadline,
                     execution=_execution_accessors, dispatch=dispatch, reference_data=_reference_data_accessors,
                     futures=_cf, clock=_time, admission_bound=_fan_clock.admission_remaining(),
                     admitted_at=_fan_clock.admitted_at, task_deadlines=_fan_clock.task_deadlines(i))
@@ -1623,7 +1623,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             # request-caps inside guarded_submit (`batch_cap=` / advisor.batch_cap_usd = the optional $ ceiling). No
             # batch model → batch_submit stays None → misses fall through to batch_eligible below: an uncapped
             # auto-submit never happens by omission. A submit ERROR (incl. a non-OpenAI model) RAISES here so the
-            # existing handler leaves those misses batch_eligible with a loud notice — never falsely "queued".
+            # existing handler records the admitted submission as unknown, with a loud notice.
             from ... import config as _config
             _bm = batch_model or _config._cfg_get("advisor", "batch_model", None)
             if _bm:
@@ -1634,7 +1634,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     _r = _sm.submit_chat_tasks(_miss, _m, system=system, schema=schema,
                                                intent=intent, cap_dollars=_cap)
                     if _r.get("error"):
-                        raise RuntimeError(_r["error"])   # → misses left batch_eligible + loud notice, never falsely queued
+                        raise RuntimeError(_r["error"])   # admitted submission outcome is unknown
                     return _r.get("batch_id")
         miss_idx = [i for i in range(len(tasks)) if not (results[i] or {}).get("text")
                     and i in _task_fan_clocks and _task_fan_clocks[i].admitted_at(i) is None]

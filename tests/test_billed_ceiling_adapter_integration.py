@@ -64,7 +64,7 @@ def verify_adapter_ceiling_at_sdk_transport():
         client.close()
 
 
-def verify_adapter_healing_ceiling_propagates():
+def verify_admitted_rejection_preserves_ceiling_reservation():
     from spendguard.store.reference_data import models
 
     hits = []
@@ -92,25 +92,12 @@ def verify_adapter_healing_ceiling_propagates():
                 patch.object(openai, "OpenAI", return_value=client), patch.object(gate, "_disabled", return_value=True), \
                 patch.object(models, "mark_gen_unsupported"):
             with billed_request_ceiling(1) as scope:
-                adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
+                result = adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
                 state = scope.billed_ceiling_snapshot()
-                assert len(hits) == 2, len(hits)
-                assert state["admitted"] == 2
-                assert [record["outcome"] for record in state["requests"]] == ["unknown_charge", "reported_usage"]
-                total = state["requests"][0]["reserved"] + sum(charges)
-                assert math.isclose(state["settled"] + state["outstanding"], total) and total <= state["ceiling"]
-                first_bound = state["requests"][0]["reserved"]
-            hits.clear()
-            charges.clear()
-            with billed_request_ceiling(first_bound) as scope:
-                try:
-                    adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
-                except BilledCeilingRefused:
-                    pass
-                else:
-                    raise AssertionError("healing swallowed the ceiling refusal")
-                state = scope.billed_ceiling_snapshot()
-                assert len(hits) == 1 and state["admitted"] == 1 and state["refused"] == 1
+                assert len(hits) == 1, len(hits)
+                assert result["status_code"] == 400 and result["rejected_param"] == "temperature"
+                assert state["admitted"] == 1
+                assert [record["outcome"] for record in state["requests"]] == ["unknown_charge"]
                 total = state["requests"][0]["reserved"] + sum(charges)
                 assert math.isclose(state["settled"] + state["outstanding"], total) and total <= state["ceiling"]
     finally:
@@ -158,7 +145,7 @@ def verify_effort_discovery_scope_intent():
                 else:
                     raise AssertionError("discovery retry escaped its ceiling")
                 state = scope.billed_ceiling_snapshot()
-                assert len(hits) == 1 and state["refused"] == 1
+                assert hits and len(hits) == state["admitted"] and state["refused"] == 1, state
                 assert math.isclose(state["settled"], sum(charges)) and sum(charges) <= state["ceiling"]
             hits.clear()
             charges.clear()
@@ -174,7 +161,7 @@ def verify_effort_discovery_scope_intent():
         client.close()
 
 
-def verify_unsafe_legacy_heal_is_refused():
+def verify_admitted_output_cap_rejection_stops_healing():
     hits = []
 
     def reject_output_cap(request):
@@ -189,19 +176,16 @@ def verify_unsafe_legacy_heal_is_refused():
         with patch.object(pricing, "price", return_value=_RATES), patch.object(adapters.config, "api_key", return_value=_KEY), \
                 patch.object(openai, "OpenAI", return_value=client), patch.object(gate, "_disabled", return_value=True):
             with billed_request_ceiling(1) as scope:
-                try:
-                    adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
-                except UnboundedBilledRequestRefused as exc:
-                    assert exc.reason == "reasoning_outside_cap"
-                else:
-                    raise AssertionError("unsafe legacy budget rung was not refused")
+                result = adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
                 state = scope.billed_ceiling_snapshot()
-                assert len(hits) == 1 and state["admitted"] == 1 and state["refused"] == 1
+                assert result["status_code"] == 400 and result["rejected_param"] == "max_completion_tokens", result
+                assert len(hits) == 1 and state["admitted"] == 1 and state["refused"] == 0
+                assert state["requests"][0]["outcome"] == "unknown_charge"
     finally:
         client.close()
 
 
-def verify_adapter_retransmit_reservations():
+def verify_admitted_rate_limit_retains_reservation():
     hits = []
     charges = []
 
@@ -229,25 +213,10 @@ def verify_adapter_retransmit_reservations():
             with billed_request_ceiling(1) as scope:
                 result = adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
                 state = scope.billed_ceiling_snapshot()
-                assert result["truncated"], result
-                assert len(hits) == 2 and state["admitted"] == 2
-                assert [row["outcome"] for row in state["requests"]] == ["unknown_charge", "reported_usage"]
-                total = state["requests"][0]["reserved"] + sum(charges)
-                assert math.isclose(state["settled"] + state["outstanding"], total) and total <= state["ceiling"]
-                first_bound = state["requests"][0]["reserved"]
-            hits.clear()
-            charges.clear()
-            with billed_request_ceiling(first_bound) as scope:
-                try:
-                    adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
-                except BilledCeilingRefused:
-                    pass
-                else:
-                    raise AssertionError("retransmit escaped its ceiling")
-                state = scope.billed_ceiling_snapshot()
-                assert len(hits) == 1 and state["refused"] == 1
-                total = state["requests"][0]["reserved"] + sum(charges)
-                assert math.isclose(state["settled"] + state["outstanding"], total) and total <= state["ceiling"]
+                assert result["status_code"] == 429, result
+                assert len(hits) == 1 and state["admitted"] == 1 and state["refused"] == 0
+                assert state["requests"][0]["outcome"] == "unknown_charge"
+                assert state["outstanding"] == state["requests"][0]["reserved"] <= state["ceiling"]
     finally:
         client.close()
 
@@ -280,23 +249,11 @@ def verify_adapter_truncation_reservations(empty=False):
             with billed_request_ceiling(1) as scope:
                 result = adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
                 state = scope.billed_ceiling_snapshot()
-                assert result["text"] == "answer", result
-                assert len(hits) == 2 and state["admitted"] == 2
-                assert all(row["outcome"] == "reported_usage" for row in state["requests"])
-                assert math.isclose(state["settled"], sum(charges))
-                assert sum(charges) <= state["ceiling"]
-                first_bound = state["requests"][0]["reserved"]
-            hits.clear()
-            charges.clear()
-            with billed_request_ceiling(first_bound) as scope:
-                try:
-                    adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
-                except BilledCeilingRefused:
-                    pass
-                else:
-                    raise AssertionError("truncation retry escaped its ceiling")
-                state = scope.billed_ceiling_snapshot()
-                assert len(hits) == 1 and state["refused"] == 1
+                assert not result["text"], result
+                if not empty:
+                    assert result["truncated"], result
+                assert len(hits) == 1 and state["admitted"] == 1 and state["refused"] == 0
+                assert state["requests"][0]["outcome"] == "reported_usage"
                 assert math.isclose(state["settled"], sum(charges)) and sum(charges) <= state["ceiling"]
     finally:
         client.close()
@@ -331,10 +288,10 @@ def verify_adapter_timeout_retains_reservation():
 
 if __name__ == "__main__":
     verify_adapter_ceiling_at_sdk_transport()
-    verify_adapter_healing_ceiling_propagates()
+    verify_admitted_rejection_preserves_ceiling_reservation()
     verify_effort_discovery_scope_intent()
-    verify_unsafe_legacy_heal_is_refused()
-    verify_adapter_retransmit_reservations()
+    verify_admitted_output_cap_rejection_stops_healing()
+    verify_admitted_rate_limit_retains_reservation()
     verify_adapter_truncation_reservations()
     verify_adapter_truncation_reservations(empty=True)
     verify_adapter_timeout_retains_reservation()

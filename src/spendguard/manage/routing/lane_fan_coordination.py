@@ -15,7 +15,7 @@ HEDGE_AMBIGUOUS_ADMISSION = "broker_connection_lost_after_admission"
 
 
 def run_hedged_lane_attempt(i, task, lane, use_name, *, arms, hedge_ms, intent, refuse_billed,
-                            attempt_on_lane, lane_deadline, coordinator_bound, execution,
+                            attempt_on_lane, lane_deadline, execution,
                             dispatch, reference_data, futures, clock, admission_bound=0, admitted_at=None,
                             task_deadlines):
     import contextvars

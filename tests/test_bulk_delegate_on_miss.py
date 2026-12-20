@@ -6,7 +6,7 @@ path wants: lanes first, batch the remainder. Pins (with an always-missing mocke
     the returned batch handle (async — bulk_delegate never blocks on the 24h window);
   · on_miss="batch" WITHOUT batch_submit → misses become reason="batch_eligible" (a structured routing signal);
   · pairs with return_keyed (queued rows re-associated by key, never position);
-  · a DELIBERATE stop from batch_submit PROPAGATES; a plain failure leaves misses batch_eligible (never a false
+  · a DELIBERATE stop from batch_submit PROPAGATES; a plain failure reports an unknown admitted submission (never a false
     "queued");
   · an invalid on_miss raises at the door.
 Offline: arms / adapters.call / dispatch are monkeypatched — no lanes, no network, no spend."""
@@ -79,11 +79,11 @@ try:
 except gate.SpendGateRefused:
     ck("deliberate stop raised (SpendGateRefused)", True)
 
-print("-- a PLAIN batch_submit failure leaves misses batch_eligible (not falsely queued) --")
+print("-- a PLAIN batch_submit failure has an unknown admitted outcome --")
 _boom = partial(raise_test_exception, exception_factory=partial(RuntimeError, "submit endpoint down"))
 rows3 = lane_balance.bulk_delegate(TASKS, "t", on_miss="batch", batch_submit=_boom, force=True)
-ck("a failed submit → misses are batch_eligible, never queued_batch",
-   all(r.get("reason") == "batch_eligible" for r in rows3))
+ck("a failed submit → admitted misses have unknown submission outcome",
+   all(r.get("reason") == "batch_submission_failed_after_admission" for r in rows3))
 
 print("-- an invalid on_miss raises at the door --")
 try:
