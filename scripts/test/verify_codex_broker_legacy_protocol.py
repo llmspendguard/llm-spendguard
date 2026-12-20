@@ -34,31 +34,52 @@ def verify_archived_codex_broker_protocol(archived_path):
         return request
 
     for admission in (False, True):
-        server, client = socket.socketpair()
-        owner._handler_slots.acquire()
+        pairs = [socket.socketpair() for _ in range(2)]
+        servers = {id(client): server for server, client in pairs}
+        clients = iter(client for _, client in pairs)
+        workers = []
+        committed = []
+
+        def attach_archived_broker(connection, _path, servers=servers, workers=workers):
+            owner._handler_slots.acquire()
+            worker = threading.Thread(target=owner._serve_one, args=(servers.pop(id(connection)),))
+            worker.start()
+            workers.append(worker)
+
+        def commit_archived_broker_handoff(committed=committed):
+            committed.append(True)
+            return True
+
+        def run_archived_broker_provider(admission=admission, committed=committed, **kwargs):
+            assert not admission or committed, "legacy provider ran before handoff admission"
+            assert "admission_timeout" not in kwargs and "admission_deadline" not in kwargs
+            return {"text": "served"}
+
+        local.run_warm.side_effect = run_archived_broker_provider
         with patch.object(archived_broker, "_receive_frame", side_effect=record_archived_broker_request), \
              patch.object(archived_broker, "_broker_request_ledger_lifetime", return_value=contextlib.nullcontext()), \
              patch.object(execution_journal, "durable_execution_scope", return_value=contextlib.nullcontext()), \
-             patch.object(current_broker.socket, "socket", return_value=client), \
-             patch.object(current_broker, "_connect_broker_with_missing_cache"):
-            worker = threading.Thread(target=owner._serve_one, args=(server,))
-            worker.start()
+             patch.object(current_broker.socket, "socket", side_effect=lambda *args, clients=clients: next(clients)), \
+             patch.object(current_broker, "_connect_broker_with_missing_cache", side_effect=attach_archived_broker):
             try:
                 kwargs = {"admission_timeout": _LEGACY_ADMISSION_TIMEOUT} if admission else {"prompt": "fixture"}
-                result = current_broker._CodexDaemonBroker(local)._call_owner(kwargs, admission_callback=Mock())
+                result = current_broker._CodexDaemonBroker(local)._call_owner(
+                    kwargs, admission_callback=commit_archived_broker_handoff)
             finally:
-                worker.join(timeout=_LEGACY_CALL_TIMEOUT)
-            assert not worker.is_alive(), "archived broker worker did not stop"
-        if admission:
-            assert "admission" in result["error"]
-            assert requests[-1] == {"version": archived_broker._PROTOCOL_VERSION,
-                                    "method": current_broker._ADMISSION_HANDSHAKE_METHOD, "kwargs": {}}
-        else:
-            assert result == {"text": "served"}
-            assert requests[-1] == {"version": archived_broker._PROTOCOL_VERSION, "method": "run_warm",
-                                    "kwargs": {"prompt": "fixture"}}
-    local.run_warm.assert_called_once_with(prompt="fixture")
-    print("Archived broker accepts legacy traffic; admission request refused before extended kwargs or execution.")
+                for worker in workers:
+                    worker.join(timeout=_LEGACY_CALL_TIMEOUT)
+                    assert not worker.is_alive(), "archived broker worker did not stop"
+                for server in servers.values():
+                    server.close()
+                for _, client in pairs:
+                    client.close()
+        assert result == {"text": "served"}, result
+        assert bool(committed) is admission
+        assert requests[-1]["method"] == "run_warm"
+        assert "admission_timeout" not in requests[-1]["kwargs"]
+        assert "admission_deadline" not in requests[-1]["kwargs"]
+    assert local.run_warm.call_count == 2
+    print("Archived broker handoff commits before dispatch, without an admission budget.")
 
 
 if __name__ == "__main__":

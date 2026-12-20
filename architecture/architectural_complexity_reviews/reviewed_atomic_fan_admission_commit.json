@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; atomic fan admission and two-phase broker commit",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/routing/lane_fan_coordination.py": {
+      "old": {
+        "max_cc": 24,
+        "mi": 39.01545957688964
+      },
+      "new": {
+        "max_cc": 24,
+        "mi": 35.502510310005384
+      }
+    },
+    "src/spendguard/manage/token_operations/codex_daemon_broker.py": {
+      "old": {
+        "max_cc": 26,
+        "mi": 12.090958661141853
+      },
+      "new": {
+        "max_cc": 32,
+        "mi": 9.634359231464027
+      }
+    }
+  }
+}

@@ -1068,10 +1068,11 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         r = {}
         _cr = 0
         while True:
-            _remaining = (_fan_clock.admission_remaining() if _fan_clock.admitted[i] is None
-                          else deadline_s - (_time.monotonic() - _fan_clock.admitted[i]))
+            _admitted_at = _fan_clock.admitted_at(i)
+            _remaining = (_fan_clock.admission_remaining() if _admitted_at is None
+                          else deadline_s - (_time.monotonic() - _admitted_at))
             if _remaining <= 0.0:
-                if _fan_clock.admitted[i] is None:
+                if _fan_clock.admitted_at(i) is None:
                     return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
                 if (r.get("status_code") if isinstance(r, dict) else None) in (429, 529):
                     _bulk_notify(f"{_raw}: connection rate-limit NOT cleared within deadline {deadline_s:.0f}s after "
@@ -1086,15 +1087,16 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             except Exception as e:
                 return i, {**_b, "reason": "dispatch", "error": f"dispatch: {type(e).__name__}: {e}"}   # a NON-deliberate governor error
             if _waited is None:                             # queue-slot TIMEOUT within the remaining budget → THIS task's MISS
-                if _fan_clock.admitted[i] is not None:
+                if _fan_clock.admitted_at(i) is not None:
                     break                                   # preserve the already-attempted call's real failure
                 return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
-            if _fan_clock.admitted[i] is None and _fan_clock.admission_remaining() <= 0:
+            if _fan_clock.admitted_at(i) is None and _fan_clock.admission_remaining() <= 0:
                 dispatch.release(_prov, _raw, sla_class=sla_class)
                 return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
             _api_lane = _execution_accessors.resolve__lane_for(_prov) if not metered_only else None
-            if not _api_lane or _api_lane[0] != "codex" or executor == "api":
-                _fan_clock.record_fan_admission(i)
+            if (not _api_lane or _api_lane[0] != "codex" or executor == "api") and not _fan_clock.record_fan_admission(i):
+                dispatch.release(_prov, _raw, sla_class=sla_class)
+                return i, {**_b, "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
             _admission_token = _execution_accessors.bulk_fan_admission_context.set(
                 (_fan_clock.started + _fan_clock.admission_bound, lambda: _fan_clock.record_fan_admission(i)))
             _raised = None
@@ -1219,8 +1221,10 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             dispatch.release(prov, use_name, sla_class=sla_class)
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
                        "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
-        if lane != "codex":
-            _fan_clock.record_fan_admission(i)
+        if lane != "codex" and not _fan_clock.record_fan_admission(i):
+            dispatch.release(prov, use_name, sla_class=sla_class)
+            return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
+                       "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
         _admission_token = _execution_accessors.bulk_fan_admission_context.set(
             (_fan_clock.started + _fan_clock.admission_bound, lambda: _fan_clock.record_fan_admission(i)))
         try:
@@ -1342,7 +1346,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             _ordered_arms = [(lane, use_name)] + [arm for arm in arms if arm != (lane, use_name)]
             _last_free_miss = None
             for _free_lane, _free_model in _ordered_arms:
-                _already_admitted = _fan_clock.admitted[i] is not None
+                _already_admitted = _fan_clock.admitted_at(i) is not None
                 _next_free_miss = _attempt_with_clock(i, task, _free_lane, _free_model, True)
                 if (_already_admitted and (_next_free_miss[1] or {}).get("reason") == "dispatch_saturated"):
                     return _last_free_miss

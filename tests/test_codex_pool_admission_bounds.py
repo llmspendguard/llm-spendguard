@@ -34,6 +34,20 @@ ADMISSION_TEST_REPLY = {"text": "admitted", "error": None}
 
 
 class CodexAdmissionBoundsGuards(unittest.TestCase):
+    def test_pool_refused_commit_releases_slot_without_provider_call(self):
+        worker = SimpleNamespace(run_warm=Mock(return_value=dict(ADMISSION_TEST_REPLY)),
+                                 ensure_running=Mock(return_value=object()), shutdown=Mock(),
+                                 running=Mock(return_value=True))
+        pool = codex_daemon._CodexDaemonPool(lambda: worker, size=ADMISSION_TEST_POOL_SIZE)
+        try:
+            result = pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_WAIT_S,
+                                   admission_callback=lambda: False, recycle_on_timeout=False)
+            self.assertEqual(result.get("reason"), "dispatch_saturated")
+            worker.run_warm.assert_not_called()
+            self.assertEqual(pool.run_warm(ADMISSION_TEST_PROMPT, recycle_on_timeout=False), ADMISSION_TEST_REPLY)
+        finally:
+            pool.shutdown()
+
     def test_admission_config_defaults_overrides_and_validation(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(config_store, "_cfg", return_value={}):
             settings = config.codex_daemon_admission_settings()
@@ -254,6 +268,10 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
             first_client.settimeout(ADMISSION_TEST_WAIT_S)
             excess_client.settimeout(ADMISSION_TEST_WAIT_S)
             try:
+                codex_daemon_broker._send_frame(excess_client, {
+                    "version": codex_daemon_broker._PROTOCOL_VERSION,
+                    "method": "run_warm", "kwargs": {},
+                })
                 broker._serve_connections()
                 refusal = codex_daemon_broker._receive_frame(excess_client)
                 self.assertIn("waiter limit", refusal["result"]["error"])

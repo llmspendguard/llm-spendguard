@@ -166,8 +166,8 @@ No additional owner decision is recorded for this guarantee.
 
 - **DELIVERY-002-AS-fan-admission-deadline** (owner 2026-12-15 12:45, 13:02, 15:06)
   - Given: A fan task has a single coordinator admission deadline, including a zero or negative budget.
-  - When: The governor, broker client, broker or warm pool reaches admission after that deadline, or the broker's handler slots are full.
-  - Then: The task is refused as `dispatch_saturated` without starting a turn. Brokers advertising absolute deadlines receive that same monotonic deadline; older admission-capable brokers receive the remaining duration computed immediately before the request.
+  - When: The coordinator's deadline races a local worker or a broker reservation, or the broker's handler slots are full.
+  - Then: One locked state transition decides admission or refusal. A refused task never starts a provider turn; an admitted task uses the execution clock and cannot subsequently be refused by the coordinator. A two-phase broker reserves a slot and starts only after the client commits admission; a legacy broker is admitted at handoff, without an admission deadline. A legacy client receives the broker's legacy refusal format.
   - Proving tests: `tests/test_lane_balance_expired_deadline.py`, `tests/test_codex_pool_deadline_reuse.py`, `tests/test_codex_broker_attach_budget.py`, `tests/test_codex_pool_admission_bounds.py`.
   - Owner 12:45: keep compact history and drop unfinished work older than 24 hours while retaining its record; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 

@@ -97,7 +97,7 @@ def _receive_broker_admission_request(connection, read_timeout):
     if (request.get("version") == _PROTOCOL_VERSION
             and request.get("method") == _ADMISSION_HANDSHAKE_METHOD):
         _send_frame(connection, {"version": _PROTOCOL_VERSION, "admission_supported": True,
-                                 "admission_deadline_supported": True})
+                                 "admission_deadline_supported": True, "two_phase_admission": True})
         request = _receive_frame(connection, time.monotonic() + read_timeout)
     return request
 
@@ -333,10 +333,12 @@ class _CodexDaemonBroker:
                 with contextlib.closing(connection):
                     try:
                         connection.settimeout(config.codex_daemon_admission_settings()["request_read_timeout_s"])
+                        _receive_broker_admission_request(
+                            connection, config.codex_daemon_admission_settings()["request_read_timeout_s"])
                         _send_frame(connection, {"version": _PROTOCOL_VERSION,
                                                 "result": {"reason": "dispatch_saturated",
                                                            "error": "codex broker waiter limit reached"}})
-                    except OSError:
+                    except (OSError, ValueError):
                         pass
                 continue
             try:
@@ -375,8 +377,15 @@ class _CodexDaemonBroker:
                             execution.get("id"), root=execution.get("root")):
                     if method == "run_warm":
                         if kwargs.get("admission_timeout") is not None or kwargs.get("admission_deadline") is not None:
-                            kwargs["admission_callback"] = lambda: _send_frame(
-                                connection, {"version": _PROTOCOL_VERSION, "admitted": True})
+                            if request.get("two_phase_admission") is True:
+                                def commit_reserved_broker_slot():
+                                    _send_frame(connection, {"version": _PROTOCOL_VERSION, "admission_reserved": True})
+                                    reply = _receive_frame(connection)
+                                    return reply.get("version") == _PROTOCOL_VERSION and reply.get("admission_go") is True
+                                kwargs["admission_callback"] = commit_reserved_broker_slot
+                            else:
+                                kwargs["admission_callback"] = lambda: _send_frame(
+                                    connection, {"version": _PROTOCOL_VERSION, "admitted": True})
                         result = self._local.run_warm(**kwargs)
                     elif method == "read_rate_limits":
                         result = self._local.read_rate_limits(**kwargs)
@@ -416,6 +425,7 @@ class _CodexDaemonBroker:
             if time.monotonic() >= deadline:
                 return None
             connection = None
+            committed = False
             try:
                 connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 connection.settimeout(max(0.0, deadline - time.monotonic()))
@@ -424,27 +434,45 @@ class _CodexDaemonBroker:
                 with contextlib.closing(connection):
                     send_kwargs = dict(kwargs)
                     admission_deadline = send_kwargs.pop("admission_deadline", None)
+                    two_phase = False
                     if admission_deadline is not None or send_kwargs.get("admission_timeout") is not None:
                         handshake = _negotiate_broker_admission(connection)
                         if isinstance(handshake.get("result"), dict):
                             return handshake["result"]
-                        if handshake.get("version") != _PROTOCOL_VERSION or handshake.get("admission_supported") is not True:
-                            return {"error": "codex broker does not support bounded admission; request refused"}
-                        if admission_deadline is not None:
-                            remaining = admission_deadline - time.monotonic()
-                            if remaining <= 0:
-                                return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
-                            if handshake.get("admission_deadline_supported") is True:
-                                send_kwargs["admission_deadline"] = admission_deadline
-                                send_kwargs.pop("admission_timeout", None)
-                            else:
-                                send_kwargs["admission_timeout"] = remaining
-                    _send_frame(connection, {"version": _PROTOCOL_VERSION, "method": method, "kwargs": send_kwargs})
-                    response = _receive_frame(connection)
-                    if response.get("admitted"):
-                        if admission_callback is not None:
-                            admission_callback()
+                        if handshake.get("version") != _PROTOCOL_VERSION:
+                            return {"error": "codex broker protocol incompatible; request refused"}
+                        two_phase = handshake.get("two_phase_admission") is True
+                        if admission_deadline is not None and admission_deadline - time.monotonic() <= 0:
+                            return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
+                        if two_phase:
+                            send_kwargs["admission_deadline"] = admission_deadline
+                            send_kwargs.pop("admission_timeout", None)
+                        else:
+                            if admission_callback is not None and admission_callback() is False:
+                                return {"reason": "dispatch_saturated", "error": "codex admission refused"}
+                            committed = True
+                            send_kwargs.pop("admission_timeout", None)
+                            if handshake.get("admission_supported") is not True:
+                                connection.close()
+                                connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                                connection.settimeout(max(0.0, deadline - time.monotonic()))
+                                _connect_broker_with_missing_cache(connection, _socket_path())
+                                connection.settimeout(_broker_response_timeout(kwargs, self._local))
+                    request = {"version": _PROTOCOL_VERSION, "method": method, "kwargs": send_kwargs}
+                    if two_phase:
+                        request["two_phase_admission"] = True
+                    try:
+                        _send_frame(connection, request)
                         response = _receive_frame(connection)
+                        if response.get("admission_reserved"):
+                            admitted = admission_callback is None or admission_callback() is not False
+                            committed = admitted
+                            _send_frame(connection, {"version": _PROTOCOL_VERSION, "admission_go": admitted})
+                            response = _receive_frame(connection)
+                        elif response.get("admitted"):
+                            response = _receive_frame(connection)
+                    finally:
+                        _close_broker_client_connection(connection)
                 return _broker_response_result(response)
             except ValueError as exc:
                 _close_broker_client_connection(connection)
@@ -454,6 +482,8 @@ class _CodexDaemonBroker:
                 return _BrokerAttachImportFailure(exc)
             except (OSError, TimeoutError) as exc:
                 _close_broker_client_connection(connection)
+                if committed:
+                    return {"error": f"codex broker transport failed after admission: {exc}"}
                 if getattr(exc, "errno", None) in (errno.EMFILE, errno.ENFILE):
                     return {"error": f"codex broker socket descriptor exhaustion refused: {exc}"}
                 remaining = deadline - time.monotonic()
@@ -465,6 +495,8 @@ class _CodexDaemonBroker:
                 from .execution_journal import DurableExecutionPersistenceError
                 if isinstance(exc, DurableExecutionPersistenceError):
                     raise
+                if committed:
+                    return {"error": f"codex broker failed after admission: {exc}"}
                 return None
         return None
 
@@ -479,8 +511,8 @@ class _CodexDaemonBroker:
             config.warn_once("[spendguard] nested-codex-lease -> cold-exec divert")
             if admission_deadline is not None and admission_deadline - time.monotonic() <= 0:
                 return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
-            if admission_callback is not None:
-                admission_callback()
+            if admission_callback is not None and admission_callback() is False:
+                return {"reason": "dispatch_saturated", "error": "codex admission refused"}
             return _execution_accessors.resolve_run_cold_prompt(
                 prompt, model=model, thread=thread, reasoning=reasoning, sandbox=sandbox, cwd=cwd,
                 timeout=timeout, recycle_on_timeout=recycle_on_timeout)

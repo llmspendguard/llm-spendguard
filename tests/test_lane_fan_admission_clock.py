@@ -138,8 +138,121 @@ def test_lane_fan_contains_codex_admission_refusal():
     assert [row["reason"] for row in rows] == ["dispatch_saturated"] * len(TASKS), rows
 
 
+
+
+
+def test_refused_admission_cannot_later_commit():
+    from spendguard.manage.routing.lane_fan_coordination import FanAdmissionClock
+
+    now = [0.0]
+    clock = FanAdmissionClock([0], admission_bound=TASK_DEADLINE, execution_bound=TASK_DEADLINE,
+                              monotonic=lambda: now[0])
+    paused = threading.Event()
+    resume = threading.Event()
+    provider_calls = []
+
+    def paused_worker():
+        assert clock.admission_remaining() > 0
+        paused.set()
+        resume.wait()
+        if clock.record_fan_admission(0):
+            provider_calls.append('called')
+
+    worker = threading.Thread(target=paused_worker)
+    worker.start()
+    try:
+        assert paused.wait(TASK_DEADLINE)
+        now[0] = TASK_DEADLINE
+        assert clock.expired(0) == 'dispatch_saturated'
+    finally:
+        resume.set()
+        worker.join(TASK_DEADLINE)
+    assert not worker.is_alive()
+    assert provider_calls == []
+    assert clock.expired(0) == 'dispatch_saturated'
+
+
+def test_admitted_task_cannot_be_refused_at_admission_deadline():
+    from spendguard.manage.routing.lane_fan_coordination import FanAdmissionClock
+
+    now = [0.0]
+    clock = FanAdmissionClock([0], admission_bound=TASK_DEADLINE, execution_bound=TASK_DEADLINE,
+                              monotonic=lambda: now[0])
+    now[0] = TASK_DEADLINE / 2
+    assert clock.record_fan_admission(0) is True
+    now[0] = TASK_DEADLINE
+    assert clock.expired(0) is None
+
+
+def test_paused_local_worker_never_calls_after_coordinator_refusal():
+    from contextlib import ExitStack
+    from spendguard import adapters, dispatch, lane_balance, lane_bandit, lane_catalog, lane_economics
+
+    def run_local_admission_scenario(pinned):
+        now = [0.0]
+        paused = threading.Event()
+        resume = threading.Event()
+        worker_done = threading.Event()
+        clocks = []
+        original_clock = lane_balance.FanAdmissionClock
+
+        def injected_clock(*args, **kwargs):
+            clock = original_clock(*args, **kwargs)
+            original_commit = clock.record_fan_admission
+
+            def paused_commit(index):
+                paused.set()
+                resume.wait()
+                return original_commit(index)
+            clock.record_fan_admission = paused_commit
+            clocks.append(clock)
+            return clock
+
+        def expire_pending():
+            assert paused.wait(TASK_DEADLINE)
+            now[0] = clocks[0].started + clocks[0].admission_bound
+            clocks[0].event.set()
+
+        patches = [patch.object(lane_catalog, "arms", return_value=[("test-lane", "test-model")]),
+                   patch.object(lane_catalog, "lane_provider", return_value="test-provider"),
+                   patch.object(lane_bandit, "arm_stats", return_value={}),
+                   patch.object(lane_bandit, "_arm_cooling", return_value=False),
+                   patch.object(lane_economics, "prompt_lane_reserved", return_value=False),
+                   patch.object(adapters, "_lane_cooling", return_value=False),
+                   patch.object(dispatch, "lane_free", return_value=1),
+                   patch.object(dispatch, "_configured_lane_capacity", return_value=1),
+                   patch.object(dispatch, "acquire_or_none", return_value=0),
+                   patch.object(dispatch, "release", side_effect=lambda *args, **kwargs: worker_done.set()),
+                   patch.object(lane_balance, "FanAdmissionClock", side_effect=injected_clock),
+                   patch.object(lane_balance, "_fan_runtime_dependencies", return_value=(
+                       types.SimpleNamespace(monotonic=lambda: now[0]), concurrent.futures))]
+        controller = threading.Thread(target=expire_pending)
+        with ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            provider = stack.enter_context(patch.object(lane_balance._execution_accessors, "resolve_call"))
+            controller.start()
+            try:
+                options = {"model_for": lambda task: "test-provider:test-model"} if pinned else {}
+                rows = lane_balance.bulk_delegate(["task"], "admission-race", force=True,
+                                                  deadline_s=TASK_DEADLINE, hedge_ms=0, **options)
+                assert rows[0]["reason"] == "dispatch_saturated", rows
+            finally:
+                resume.set()
+                controller.join(TASK_DEADLINE)
+                assert worker_done.wait(TASK_DEADLINE)
+            assert not controller.is_alive()
+            assert provider.call_count == 0
+
+    for pinned in (False, True):
+        run_local_admission_scenario(pinned)
+
+
 if __name__ == "__main__":
     test_lane_fan_completes_after_old_ceiling_before_admission()
     test_lane_fan_unadmitted_call_names_dispatch_saturated()
     test_lane_fan_contains_codex_admission_refusal()
+    test_paused_local_worker_never_calls_after_coordinator_refusal()
+    test_refused_admission_cannot_later_commit()
+    test_admitted_task_cannot_be_refused_at_admission_deadline()
     print("OK test_lane_fan_admission_clock")

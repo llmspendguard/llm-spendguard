@@ -836,10 +836,11 @@ class _CodexDaemonPool:
                 attempted_workers.add(id(worker))
             try:
                 if admission_deadline is not None and not admitted:
+                    if admission_callback is not None and admission_callback() is False:
+                        return {"text": None, "thread": kwargs.get("thread"), "reason": "dispatch_saturated",
+                                "error": "codex admission refused"}
                     admitted = True
                     deadline = time.monotonic() + deadline_s
-                    if admission_callback is not None:
-                        admission_callback()
                 if self._size > 1 and time.monotonic() >= deadline:
                     return {"text": None, "thread": kwargs.get("thread"), "error": "codex pool checkout timeout"}
                 call_kwargs = kwargs if not kwargs.get("recycle_on_timeout") and self._size == 1 else {

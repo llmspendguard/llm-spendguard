@@ -103,6 +103,9 @@ def fan_lane_capacities(arms, dispatch):
     return {lane: dispatch._configured_lane_capacity(lane) for lane, _ in arms}
 
 
+_FAN_ADMISSION_REFUSED = object()
+
+
 class FanAdmissionClock:
     """Track each task's admission and execution deadlines separately."""
 
@@ -119,24 +122,43 @@ class FanAdmissionClock:
 
     def record_fan_admission(self, index):
         with self.lock:
-            if self.admitted[index] is None:
-                self.admitted[index] = self.monotonic()
+            state = self.admitted[index]
+            if state is _FAN_ADMISSION_REFUSED:
+                return False
+            if state is None:
+                now = self.monotonic()
+                if now >= self.started + self.admission_bound:
+                    self.admitted[index] = _FAN_ADMISSION_REFUSED
+                    self.event.set()
+                    return False
+                self.admitted[index] = now
         self.event.set()
+        return True
+
+    def admitted_at(self, index):
+        with self.lock:
+            state = self.admitted[index]
+            return None if state is _FAN_ADMISSION_REFUSED else state
 
     def deadline(self, index):
         with self.lock:
-            admitted = self.admitted[index]
-        return ((self.started + self.admission_bound) if admitted is None
-                else (admitted + self.execution_bound))
+            state = self.admitted[index]
+        return ((self.started + self.admission_bound) if state is None or state is _FAN_ADMISSION_REFUSED
+                else (state + self.execution_bound))
 
     def admission_remaining(self):
         return max(0.0, self.started + self.admission_bound - self.monotonic())
 
     def expired(self, index):
         with self.lock:
-            admitted = self.admitted[index]
-        deadline = (self.started + self.admission_bound if admitted is None
-                    else admitted + self.execution_bound)
-        if self.monotonic() < deadline:
-            return None
-        return "dispatch_saturated" if admitted is None else "fan_coordinator_timeout"
+            state = self.admitted[index]
+            if state is _FAN_ADMISSION_REFUSED:
+                return "dispatch_saturated"
+            deadline = (self.started + self.admission_bound if state is None
+                        else state + self.execution_bound)
+            if self.monotonic() < deadline:
+                return None
+            if state is None:
+                self.admitted[index] = _FAN_ADMISSION_REFUSED
+                return "dispatch_saturated"
+            return "fan_coordinator_timeout"
