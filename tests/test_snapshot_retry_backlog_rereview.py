@@ -5,7 +5,6 @@ align_test_startup_home(prefix=__name__)
 
 import sqlite3
 import tempfile
-import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
