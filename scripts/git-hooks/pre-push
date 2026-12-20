@@ -35,8 +35,8 @@ if [ ! -f "$prepush_gate" ]; then
     exit 0
 fi
 
-# The gate's hooked leg runs <toplevel>/.venv.nosync. A worktree has none of its own,
-# so link it to the main checkout's dev venv (the name is gitignored).
+# Use the existing development interpreter to launch the gate; the suite itself runs
+# only in the gate's hook-free CI interpreter.
 if [ ! -e "$prepush_toplevel/$prepush_venv_name" ]; then
     if [ -x "$prepush_main_checkout/$prepush_venv_name/bin/python" ]; then
         ln -s "$prepush_main_checkout/$prepush_venv_name" "$prepush_toplevel/$prepush_venv_name"
@@ -48,7 +48,7 @@ if [ ! -e "$prepush_toplevel/$prepush_venv_name" ]; then
 fi
 
 # The dev venv's editable install points at the main checkout's src; put THIS checkout's src
-# first so both legs test the code being pushed.
+# first so the gate tests the code being pushed.
 echo "[pre-push] running parity gate for $prepush_toplevel (bypass: git push --no-verify)" >&2
 cd "$prepush_toplevel"
 PYTHONPATH="$prepush_toplevel/src${PYTHONPATH:+:$PYTHONPATH}" \

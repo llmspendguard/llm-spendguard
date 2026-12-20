@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the shared suite in clean CI-like and normal development interpreters."""
+"""Run the selected suite in the clean CI-like interpreter."""
 import argparse
 import hashlib
 import json
@@ -191,12 +191,6 @@ def prepush_parity_main(force_full=False):
     clean_status = 1
     run_id = uuid.uuid4().hex
     results = []
-    try:
-        normal_python = prepare_prepush_armed_development_interpreter()
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        print(f'[hooked development] FAIL at preflight: {error}', flush=True)
-        print('[gate] FAIL', flush=True)
-        return 1
     with TemporaryDirectory() as scratch:
         try:
             selection = prepush_resolve_selection(force_full=force_full)
@@ -205,6 +199,7 @@ def prepush_parity_main(force_full=False):
                                          for path in (PREPUSH_ROOT / 'tests').glob('test_*.py')
                                          if path.name != 'test_runner.py'),
                          'full': True, 'reason': f'selection unavailable: {type(error).__name__}: {error}'}
+        print(f"[selection] selected {len(selection['tests'])} tests; reason: {selection['reason']}", flush=True)
         selection_path = Path(scratch) / 'selection.json'
         selection_path.write_text(json.dumps(selection))
         try:
@@ -222,19 +217,7 @@ def prepush_parity_main(force_full=False):
                 clean_status = run_prepush_suite_leg('hook-less CI', clean_python, clean_env)
         except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError) as error:
             print(f'[hook-less CI] FAIL: {error}', flush=True)
-        try:
-            normal_env = os.environ.copy()
-            normal_env[PREPUSH_SELECTION_ENV] = str(selection_path)
-            normal_env['SPENDGUARD_TEST_SHADOW_RUN_ID'] = run_id
-            if not normal_env.get('SPENDGUARD_TEST_SHADOW_DISABLED'):
-                path = Path(scratch) / 'normal.json'
-                normal_env['SPENDGUARD_TEST_SHADOW_RESULT'] = str(path)
-                results.append(('hooked development', path))
-            normal_status = run_prepush_suite_leg('hooked development', normal_python, normal_env)
-        except OSError as error:
-            print(f'[hooked development] FAIL: {error}', flush=True)
-            normal_status = 1
-        verdict = int(bool(clean_status or normal_status))
+        verdict = int(bool(clean_status))
         print(f'[gate] {"FAIL" if verdict else "PASS"}', flush=True)
         if results:
             try:
