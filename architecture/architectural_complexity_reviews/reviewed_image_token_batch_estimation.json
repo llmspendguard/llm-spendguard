@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; price Responses image requests in batch estimates",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/submit.py": {
+      "old": {
+        "max_cc": 27,
+        "mi": 23.013140818761563
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 21.25772811402216
+      }
+    }
+  }
+}

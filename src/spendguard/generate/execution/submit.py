@@ -112,7 +112,6 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
     `intent`), NOT the send ceiling — the ceiling over-stated ~100x and made the cap unusable. A caller's measured
     `avg_out_tokens` declares expected output per request, like Anthropic's `expected_out_tokens`."""
     from ... import content_tokens, expected_output
-    n = 0
     in_tok = 0
     out_est = 0        # Σ per-request EXPECTED output (measured/declared/ceiling basis) — the realistic estimate, NOT the ceiling
     media = False
@@ -130,7 +129,6 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
         import tiktoken  # noqa
     except Exception:
         used_heuristic = True
-    tt = lambda s: _count_tokens(s, model)                        # noqa: E731 — one-line adapter for the counter
     # errors="replace", not "ignore": this is a COST estimate — silently DROPPING invalid bytes undercounts the
     # tokens (and the $), whereas replace keeps a placeholder per bad byte so the count can't shrink below reality.
     with open(jsonl_path, errors="replace") as fh:     # (also: was an unclosed open() — one leaked fd per estimate)
@@ -138,15 +136,17 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
         line = line.strip()
         if not line:
             continue
-        n += 1
-        body = json.loads(line).get("body", {})
+        row = json.loads(line)
+        body = row.get("body", {})
         row_model = body.get("model") or model
+        tt = lambda s, _model=row_model: _count_tokens(s, _model)  # noqa: E731
         slot = by_model.setdefault(row_model, {"in": 0, "out": 0, "n": 0})
         slot["n"] += 1
         # EMBEDDINGS batch bodies carry `input` (a str, a list of strs, or pre-tokenized int arrays), NOT `messages`,
         # and output tokens are always 0 — priced by input alone. Counting only `messages` estimated these at $0, so
         # the cap could never see an embeddings batch coming (same fix as gate._estimate_openai_jsonl).
-        if body.get("input") is not None and not body.get("messages"):
+        is_response = row.get("url", "").rstrip("/").endswith("/responses")
+        if not is_response and body.get("input") is not None and not body.get("messages"):
             _inp = body["input"]
             for s in (_inp if isinstance(_inp, list) else [_inp]):
                 t = tt(s) if isinstance(s, str) else (len(s) if isinstance(s, (list, tuple)) else 0)
@@ -154,8 +154,18 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
                 slot["in"] += t
             out_basis = "embeddings(out=0)"
             continue                                       # no output tokens, no expected-output rung for embeddings
-        for m in body.get("messages", []):
-            t, d = content_tokens.count_detail(m.get("content", ""), provider=provider,
+        contents = [m.get("content", "") for m in body.get("messages", [])]
+        if is_response:
+            if body.get("instructions"):
+                contents.append(body["instructions"])
+            response_input = body.get("input")
+            if isinstance(response_input, str):
+                contents.append(response_input)
+            elif isinstance(response_input, list):
+                contents.extend(item.get("content", item if item.get("type") == "input_image" else item.get("text", item))
+                                if isinstance(item, dict) else str(item) for item in response_input)
+        for content in contents:
+            t, d = content_tokens.count_detail(content, provider=provider,
                                                model=row_model, text_tokens=tt)
             in_tok += t
             slot["in"] += t
@@ -164,7 +174,7 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
         # Use the same per-request measured/declared/ceiling ladder as the upload gate.
         _o, out_basis = expected_output.batch_output_estimate(
             row_model, intent=intent, declared_out=declared,
-            ceiling=(body.get("max_tokens") or body.get("max_completion_tokens")))
+            ceiling=(body.get("max_tokens") or body.get("max_completion_tokens") or body.get("max_output_tokens")))
         out_est += _o
         slot["out"] += _o
     out_tok = out_est
@@ -175,7 +185,8 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
         m_out = slot["out"]
         cost += cost_fn(mdl, slot["in"], m_out)
     models_seen = sorted(by_model)
-    return dict(requests=n, in_tok=in_tok, out_tok=out_tok, cost=cost, media=media, media_units=img,
+    return dict(requests=sum(slot["n"] for slot in by_model.values()),
+                in_tok=in_tok, out_tok=out_tok, cost=cost, media=media, media_units=img,
                 out_basis=out_basis,
                 token_basis=("char/4 heuristic — install tiktoken for accuracy" if used_heuristic else "tiktoken"),
                 model=(normalize(models_seen[0]) if len(models_seen) == 1 else normalize(model)),

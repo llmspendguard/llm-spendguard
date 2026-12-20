@@ -24,6 +24,8 @@ Owner 2026-12-15 12:45 and 13:02: preserve records and ship working behavior; 15
 
 - **SAFE-003-FR-04**: Image input estimates identify the published or measured rule and its source for the provider, canonical model, detail, and dimensions. An absent rule or dimensions beyond a measured range are unruled and follow the unpriceable-call admission policy. Images whose dimensions are unknown, including provider file references, are unruled: refuse budget-capped requests and name the file reference; otherwise warn and show the configured unknown-dimensions fallback estimate. Responses batches and Anthropic streams use the same image admission rules as realtime calls. A measured rule can be authored only when it reproduces every supplied measurement. Owner 2026-12-15 12:45, 13:02, and 15:06: retain records, ship working behavior, and complete efficiency work within time bounds.
 
+  Batch estimates count Responses input as generation, apply each request's own model to image rules and prices, and include image-only input in the caller's cap. For an uncapped file-image batch, the warned fallback also follows normal provisional batch accounting. Regression: `tests/test_file_image_reference_admission.py`.
+
   TypeSafe's published regional multiplier is recorded in the catalogue, but runtime pricing has no regional input. Applying it requires a region-aware price selection before cost calculation; until then regional estimates remain a known gap.
 
 ## Acceptance Scenarios
