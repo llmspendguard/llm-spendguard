@@ -1624,7 +1624,10 @@ def launchd_health_record_run_observation(label, uid, now, runs, pid, interval):
             last_restart = current.get("last_restart_at", previous["observed_at"])
             sparse_restarts = (runs != previous["runs"] and
                                now - previous["observed_at"] > churn_window)
-            current["churn_uncertain"] = (sparse_restarts or
+            boundary_uncertain = (elapsed > churn_window and
+                                  runs > previous["window_runs"] and
+                                  now - previous["observed_at"] <= churn_window)
+            current["churn_uncertain"] = (sparse_restarts or boundary_uncertain or
                 (previous.get("churn_uncertain", False) and
                  (pid is None or now - last_restart < churn_stability)))
             newly_churning = runs - previous["window_runs"] >= churn_threshold * max(1, elapsed / churn_window)
@@ -1640,6 +1643,7 @@ def launchd_health_record_run_observation(label, uid, now, runs, pid, interval):
             if now - previous["window_at"] > churn_window:
                 current["window_at"], current["window_runs"] = now, runs
             current.update(runs=runs, observed_at=now, pid=pid)
+            current["pid_stable"] = pid is not None and now - last_restart >= churn_stability
         observations[key] = current
         if len(observations) > LAUNCHD_HEALTH_OBSERVATION_LIMIT:
             oldest = min((entry for entry in observations if entry != key),
@@ -1674,10 +1678,11 @@ def launchd_health_freshness_evidence(label, plist):
         arguments = plist.get("ProgramArguments", [])
         try:
             index = arguments.index(LAUNCHD_HEALTH_BOUNDED_LOG_OPTION)
-            return pathlib.Path(arguments[index + 1]).stat().st_mtime, None
+            return (pathlib.Path(arguments[index + 1]).stat().st_mtime,
+                    "attempt log and zero exit do not establish logical success")
         except (ValueError, IndexError, OSError, TypeError) as error:
             return None, f"bounded log unavailable: {error}"
-    return None, "no reliable success marker recorded"
+    return None, "no reliable success marker recorded; logical success unproven"
 
 
 def launchd_health_recorded_skip(label, plist):
@@ -1720,6 +1725,8 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
             return {**result, "status": "RED", "detail": "repeated launchd restarts observed"}
         if plist.get("KeepAlive") and timing.get("churn_uncertain", False):
             return {**result, "detail": "restart timing uncertain after an observation gap"}
+        if plist.get("KeepAlive") and pid is not None and not timing.get("pid_stable", False):
+            return {**result, "detail": "waiting for stable PID observation"}
         if interval is not None and pid is not None and now - timing["pid_at"] > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:
             return {**result, "status": "RED", "detail": "scheduled run appears hung"}
         if interval is not None and now - timing["activity_at"] > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:
@@ -1754,7 +1761,9 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
     if plist.get("KeepAlive") and pid is not None:
         return {**result, "status": "OK", "detail": f"running (pid {pid}); last exit 0"}
     success, gap = launchd_health_freshness_evidence(label, plist)
-    result["last_success"] = success
+    result["last_success"] = success if not gap else None
+    if gap and success is not None and interval is not None and now - success > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:
+        return {**result, "status": "RED", "detail": "last recorded attempt is stale; logical success unproven"}
     if gap or interval is None:
         status = ("OBSERVED" if interval is not None and timing is not None
                   and not timing.get("activity_uncertain", True) else "UNKNOWN")

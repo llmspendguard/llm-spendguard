@@ -213,7 +213,13 @@ def _start_full_snapshot_verifier(state_path, lease_fd):
 
 def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_seconds=FULL_SNAPSHOT_VERIFY_SECONDS,
                                    _start_verifier=None):
-    """Schedule a full check outside the queue tick; prune only a verified identity."""
+    """Schedule verification outside the caller and prune on a later invocation.
+
+    ``budget_seconds`` bounds the caller's scan and pruning work and supplies the
+    initial verifier budget; ``deadline_at`` may impose an earlier monotonic
+    deadline. Verification is deferred, so a call can return without pruning.
+    Pruning requires an unchanged verified successor under the verification lease.
+    """
     import os
     import time
 
@@ -246,6 +252,13 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
             attempts[-1]["outcome"] = "interrupted"
             attempts[-1]["elapsed_seconds"] = max(0.0, time.time() - attempts[-1]["started_at"])
             _write_full_snapshot_verification(state_path, state)
+        if attempts and attempts[-1]["outcome"] == "ok":
+            verified_identity = attempts[-1]["identity"]
+            for index, candidate in enumerate(candidates[:-1]):
+                if str(candidate.resolve()) == verified_identity[0] and _full_snapshot_identity(candidate) == verified_identity:
+                    newest, identity = candidate, verified_identity
+                    candidates = candidates[index:]
+                    break
         verified = _last_full_snapshot_attempt(state_path, identity)
         if verified and verified["outcome"] == "error":
             raise RuntimeError("full snapshot verification failed: " + verified.get("error", "unknown error"))
@@ -322,7 +335,7 @@ def read_snapshot_maintenance_status(path=None):
 def snapshot_retention_deferral_health(now):
     """Summarize the current verification deferral streak for health displays."""
     import datetime
-    from spendguard.store.configuration import advisor_num
+    from spendguard.store.configuration import advisor_float, advisor_num
 
     result = (read_snapshot_maintenance_status()["latest"].get("full_snapshot_retention") or {}).get("result") or {}
     if result.get("status") != "deferred":
@@ -331,7 +344,7 @@ def snapshot_retention_deferral_health(now):
     started = result.get("deferral_started_at")
     age = max(0.0, now - datetime.datetime.fromisoformat(started).timestamp()) if started else 0.0
     count_limit = advisor_num("full_snapshot_deferral_count_limit", SNAPSHOT_DEFERRAL_COUNT_LIMIT_DEFAULT)
-    age_limit = advisor_num("full_snapshot_deferral_age_limit_seconds", SNAPSHOT_DEFERRAL_AGE_LIMIT_SECONDS_DEFAULT)
+    age_limit = advisor_float("full_snapshot_deferral_age_limit_seconds", SNAPSHOT_DEFERRAL_AGE_LIMIT_SECONDS_DEFAULT)
     status = "RED" if count >= count_limit or age >= age_limit else "OBSERVED"
     return {"label": "full_snapshot_retention", "status": status,
             "detail": f"verification deferred {count} times over {age:.0f} seconds"}

@@ -24,6 +24,7 @@ def test_deferral_health_count_age_and_receipt():
             patch.object(configuration, "advisor_num", side_effect=lambda name, default: {
                 "full_snapshot_deferral_count_limit": COUNT_LIMIT,
                 "full_snapshot_deferral_age_limit_seconds": AGE_LIMIT_SECONDS}.get(name, default)), \
+            patch.object(configuration, "advisor_float", return_value=AGE_LIMIT_SECONDS), \
             patch.object(fleet, "periodic_launchd_job_registry", return_value=[]), \
             patch.object(fleet, "launchd_health_owned_labels", return_value=set()):
         def health(now=None):

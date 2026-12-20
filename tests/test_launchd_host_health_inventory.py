@@ -227,7 +227,7 @@ def test_launchd_receipt_separates_statuses_and_reasons():
 def test_launchd_live_keepalive_and_prior_failure():
     plist = {"ProgramArguments": [sys.executable], "KeepAlive": True}
     for output, expected in (("pid = 123\nruns = 1\n", "UNKNOWN"),
-                             ("pid = 123\nruns = 2\nlast exit code = 0\n", "OK"),
+                             ("pid = 123\nruns = 2\nlast exit code = 0\n", "UNKNOWN"),
                              ("pid = 123\nruns = 4\nlast exit code = 1\n", "RED")):
         completed = subprocess.CompletedProcess([], 0, output, "")
         with mock.patch.object(host_scheduler_boundary, "read_launchd_job_print", return_value=completed):

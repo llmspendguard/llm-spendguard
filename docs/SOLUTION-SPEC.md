@@ -209,10 +209,14 @@ system threat model: [THREAT-MODEL.md](https://github.com/llmspendguard/llm-spen
 - **Launchd health:** report failed, unknown, and observed-but-unverified jobs separately with their reasons.
 - **Launchd evidence continuity:** report snapshot retention deferral even when the LaunchAgents directory or inventory is unavailable, retaining the failure severity; a periodic job with recent observed launchd activity and no independent success marker is OBSERVED. This supports the owner direction of 2026-12-15 13:02 (ship working behaviour, simplify iteratively) and 15:06 (bounded time and space efficiency).
 - **Launchd restart churn:** configure the observation window, restart threshold, and sustained restart-free recovery period; retain a churn warning until stability has been demonstrated for that period, including after the observation window resets.
-  A loaded KeepAlive job with a live PID is running unless its last exit reports failure. A zero exit without an
+  A loaded KeepAlive job requires a stable observed PID for the configured stability period. When restart timing spans
+  a window boundary and cannot be established, report UNKNOWN until stability. A zero exit without an
   independent success marker is observed, not a verified fresh run; a shared marker is not independent evidence.
-  A launch count alone does not prove repeated failures. This follows the owner's 2026-12-15 13:02 direction to ship
-  working behavior and 15:06 direction to meet time bounds.
+  Attempt logs do not prove logical success, and a launch count alone does not prove repeated failures. These rules
+  implement owner direction 2026-12-15 13:02 and 15:06.
+- **Snapshot retention:** verification is deferred outside the bounded queue tick. A later tick may prune older
+  snapshots against an unchanged verified successor even if newer snapshots have arrived; recheck its identity under
+  the lease and writer exclusion. Fractional deferral ages are honored. Owner direction 2026-12-15 12:45, 13:02 and 15:06.
 - **Control:** `GATE_DISABLE=1` / `spendguard off` (kill switch); `GATE_CAP` and per-class caps via env/config.
 
 ## 12. Extensibility
