@@ -216,3 +216,5 @@ With:
 > The ONE deliberate exception: a lane that is infrastructure-DOWN (auth expired / CLI crash / rejected model) fails over to another $0 lane first, then uses metered service only within the confirmed caps when eligible; it must never be open-ended. Which case it is remains a STRUCTURAL split on the miss reason (`lane_error`/`auth` vs an unsuitable-task reason), never a parse of the error prose (that is the agentic remediation's job).
 
 Lane probe result integrity (Owner 2026-12-15 13:02 and 15:06): An overall-deadline-aborted lane probe is unmeasured and leaves prior cached probe evidence unchanged. `lanes --probe` exits 0 for healthy measurements, 1 when none are measured or a deadline leaves the probe incomplete, and 2 for measured failures; the help states these outcomes.
+
+Lane status and refusal evidence (Owner 2026-12-15 13:02 and 15:06): A status view without a probe exits successfully without a probe health verdict. When free-lane retries fail, the refusal preserves each distinct attempt error in observation order. The health outcome guard rejects independently computed probe exits, including boolean exits.

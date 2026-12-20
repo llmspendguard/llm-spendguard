@@ -41,6 +41,16 @@ def test_lane_refusal_distinguishes_surrogate_from_literal_escape():
     assert json.loads(marked[len(EVIDENCE_JSON_MARKER):]) == marker_literal
 
 
+def test_lane_retry_refusal_retains_each_attempt_in_order():
+    from test_lane_failure_decision_grid import observe_lane_failure_cell
+
+    errors = ["first attempt evidence", "retry attempt evidence"]
+    outcome = observe_lane_failure_cell(refuse_billed=True, changing_errors=errors, retry_backoff="zero",
+                                        queue_deadline="zero")
+    detail = outcome["recorded_reason"]
+    assert detail.index(errors[0]) < detail.index(errors[1]), outcome
+
+
 def test_lane_executor_error_is_recorded_on_refusal_and_fallback():
     from test_lane_failure_decision_grid import LANE_GRID_FAILURE, observe_lane_failure_cell
     from spendguard.generate.execution import adapters
@@ -184,6 +194,7 @@ def test_lane_routing_and_admission_refusals_describe_their_remedies():
 
 if __name__ == "__main__":
     test_lane_refusal_distinguishes_surrogate_from_literal_escape()
+    test_lane_retry_refusal_retains_each_attempt_in_order()
     test_lane_executor_error_is_recorded_on_refusal_and_fallback()
     test_raised_lane_error_retains_its_tail_in_decisions()
     test_lane_refusal_error_detail_retains_oversized_payload()

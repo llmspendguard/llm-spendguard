@@ -10,6 +10,7 @@ import pathlib
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 from spendguard import reliability
 from spendguard.generate.execution import vendor_call
@@ -257,7 +258,7 @@ class HealthOutcomeAssignmentGuardTests(unittest.TestCase):
                                   for part in ast.walk(node.test))]
         self.assertTrue(probe_branches)
         for branch in probe_branches:
-            self.assertEqual(_health_independent_exit_or_label(branch, strict_exit=False), [])
+            self.assertEqual(_health_independent_exit_or_label(branch), [])
 
         estimate_branches = [node for node in ast.walk(lane_tree) if isinstance(node, ast.If)
                              and any(isinstance(part, ast.Constant) and part.value == "lanes/--estimate"
@@ -279,6 +280,18 @@ class HealthOutcomeAssignmentGuardTests(unittest.TestCase):
         for branch in doctor_branches:
             self.assertEqual(_health_independent_exit_or_label(branch, strict_exit=False), [])
             self.assertEqual(_health_independent_exit_or_label(branch, allow_status_delegate=True), [])
+
+    def test_probe_branch_enforces_outcome_exit_allowlist(self):
+        original_getsource = inspect.getsource
+        source = original_getsource(lanes.main)
+        marker = "    if registered_cli_option_token('lanes/--probe') in argv:\n"
+        self.assertIn(marker, source)
+        mutated = source.replace(marker, marker + "        return bool(failed)\n", 1)
+        def source_with_probe_violation(function):
+            return mutated if function is lanes.main else original_getsource(function)
+        with patch.object(inspect, "getsource", side_effect=source_with_probe_violation):
+            with self.assertRaises(AssertionError):
+                self.test_health_entrypoints_do_not_choose_exit_codes_or_labels()
 
     def test_scratch_health_handler_violations_are_rejected(self):
         source = textwrap.dedent(inspect.getsource(cli.cli_health_command))

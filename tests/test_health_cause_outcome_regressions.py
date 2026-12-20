@@ -13,6 +13,19 @@ from spendguard.manage.admission import LaneUnavailableRefusal
 
 
 class HealthCauseRegressionTests(unittest.TestCase):
+    def test_lane_status_views_succeed_without_probe_verdict(self):
+        import contextlib
+        import io
+        for arguments in ([], ["--usage"]):
+            output = io.StringIO()
+            with self.subTest(arguments=arguments), patch.object(lanes, "lane_summary_lines", return_value=[]), \
+                 patch.object(lanes, "lane_headroom", return_value=[]), \
+                 patch("spendguard.analyze.treasury.lane_quota_cost.measured_lane_token_cost", return_value={}), \
+                 patch.object(lanes, "probe", side_effect=AssertionError("unexpected probe")), \
+                 contextlib.redirect_stdout(output):
+                self.assertEqual(lanes.main(arguments), 0)
+                self.assertNotIn("UNREVIEWED", output.getvalue())
+
     def test_timeout_does_not_replace_measured_health(self):
         resource = "cause-regression-timeout"
         reliability._persist_health({"lanes": {resource: {"reachable": True}}, "metered": {}})
@@ -68,6 +81,7 @@ class HealthCauseRegressionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     cases = (
+        "test_lane_status_views_succeed_without_probe_verdict",
         "test_timeout_does_not_replace_measured_health",
         "test_timeout_outcome_is_unreviewed_and_partial",
         "test_auth_status_exception_is_visible_to_probe",

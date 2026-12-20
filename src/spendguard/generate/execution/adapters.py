@@ -1696,6 +1696,11 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         _lane_model = _compose_gemini_reasoning(raw, reasoning) if prov == "gemini" else raw
 
         _json_reasks_used = 0
+        _recovery_errors = {}
+
+        def _retain_recovery_error(error):
+            if error:
+                _recovery_errors.setdefault((type(error), str(error)), error)
 
         def _call_lane():
             nonlocal _json_reasks_used
@@ -1723,6 +1728,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                             _recovery.recovery_event("json_reask", attempt=_json_reasks_used)
                             continue
                         _s = {**_s, "error": "lane output did not satisfy requested shape", "shape_miss": True}
+                _retain_recovery_error(_s.get("error"))
                 return _s
         try:                                          # count once per logical lane call, never on the transient retry
             import spendguard.manage.admission.admission_accessors as bulkgate
@@ -1811,12 +1817,14 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 _lane_reason = "auth"
                 _recovery.classification = "permanent"
                 _recovery.recovery_event("classified", classification="permanent", evidence=_astat)
+        _retain_recovery_error(s.get("error"))
         if no_metered_fallback and getattr(_sub_guard, "on", False):
             # EXPLICIT $0-ONLY caller (--refuse-billed): EVERY lane miss stays a free error, including an executor/auth
             # outage. This is deliberately the rare exception to ensure-success; without this opt-in, the ladder below
             # exhausts quality-proven free lanes and then uses the metered twin. The structured reason is preserved so
             # a caller can distinguish task-unsuitable from infrastructure-down without parsing prose.
-            _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model, lane_error=s.get("error"),
+            _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
+                                               lane_error="; ".join(str(error) for error in _recovery_errors.values()),
                                                **({"causes": _auth_causes} if _auth_causes else {}))
         if _lane_reason == "lane_error" and not no_metered_fallback:
             _surface_lane_down(lane_name, s.get("error"))  # empty); the ladder below reroutes + cools via _learn_from_fallback
@@ -1827,12 +1835,6 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # `_no_sub` (caller's no_substitution=True) pins the vendor: the requested model answers or errors, never a
         # silent swap — for calls where the vendor IS the measurement (a cross-vendor panel / adjudication).
         _failed_free_lanes = [lane_name]
-        _recovery_errors = {}
-        def _retain_recovery_error(error):
-            if error:
-                _recovery_errors.setdefault((type(error), str(error)), error)
-
-        _retain_recovery_error(s.get("error"))
 
         _recovery.shed_checked = True
         _recovery.recovery_event("shed", pinned=bool(_no_sub))

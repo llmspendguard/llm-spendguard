@@ -994,7 +994,7 @@ def main(argv=None):
     _operator_view = not any(registered_cli_option_token(flag) in argv for flag in
                              ('lanes/--drain', 'lanes/--gate', 'lanes/--jsonl', 'lanes/--json'))
     probe_exit = 0
-    probe_causes = []
+    probe_causes = None
     command_exit = 0
     if registered_cli_option_token('lanes/--probe') in argv:
         print("probe (one tiny plan-billed prompt per enabled lane, $0):")
@@ -1176,6 +1176,7 @@ def main(argv=None):
         if bulk_exit is not None:
             if bulk_exit == 1 and registered_cli_option_token('lanes/--estimate') in argv:
                 from .. import reliability
+                probe_causes = probe_causes or []
                 probe_causes.append({"kind": "unreviewed", "source": "bulk estimate",
                                      "reason": "bulk estimate was not runnable"})
                 return reliability.derive_health_outcome(probe_causes)["exit_code"]
@@ -1256,6 +1257,8 @@ def main(argv=None):
             print(f"queue-db migration: {r.get('note')}")
     if command_exit:
         return command_exit
+    if probe_causes is None:
+        return 0
     from .. import reliability
     return reliability.derive_health_outcome(probe_causes)["exit_code"]
 
