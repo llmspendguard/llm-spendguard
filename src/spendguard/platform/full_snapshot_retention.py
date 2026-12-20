@@ -106,14 +106,14 @@ def _last_full_snapshot_attempt(path, identity):
 def _full_snapshot_attempt_budget(attempts, identity, initial_budget, *, completed_bytes=None, completed_seconds=None,
                                   interrupted_budget=0):
     """Use observed throughput for new identities and grow interrupted budgets."""
-    from spendguard.store.configuration import advisor_num
+    from spendguard.store.configuration import advisor_float
 
     maximum = max(FULL_SNAPSHOT_MINIMUM_SECONDS,
-                  advisor_num("full_snapshot_verify_max_seconds", FULL_SNAPSHOT_VERIFY_MAX_SECONDS))
+                  advisor_float("full_snapshot_verify_max_seconds", FULL_SNAPSHOT_VERIFY_MAX_SECONDS))
     initial = max(FULL_SNAPSHOT_MINIMUM_SECONDS,
-                  advisor_num("full_snapshot_verify_initial_seconds", initial_budget))
+                  advisor_float("full_snapshot_verify_initial_seconds", initial_budget))
     growth = max(FULL_SNAPSHOT_MINIMUM_GROWTH,
-                 advisor_num("full_snapshot_verify_growth", FULL_SNAPSHOT_VERIFY_GROWTH))
+                 advisor_float("full_snapshot_verify_growth", FULL_SNAPSHOT_VERIFY_GROWTH))
     interrupted_budget = max([interrupted_budget] + [attempt["budget_seconds"] for attempt in attempts
                                                        if attempt["outcome"] == "interrupted"])
     if interrupted_budget:

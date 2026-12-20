@@ -94,7 +94,7 @@ def test_snapshot_verification_completes_after_budget_growth():
         directory = home / "snapshots"
         older, newer = _make_verification_snapshots(directory)
         with patch("spendguard.store.configuration.home_dir", return_value=home), \
-                patch("spendguard.store.configuration.advisor_num", side_effect=_snapshot_test_settings):
+                patch("spendguard.store.configuration.advisor_float", side_effect=_snapshot_test_settings):
             for _ in range(MAXIMUM_ATTEMPTS):
                 outcome = budget.retain_verified_full_snapshots(directory, _start_verifier=_run_metered_snapshot_attempt)
                 attempts = _snapshot_attempts(home)
@@ -190,7 +190,7 @@ def test_snapshot_initial_budget_uses_completed_throughput():
         completed = [{"identity": identity, "outcome": "ok", "elapsed_seconds": elapsed}]
         new_identity = list(identity)
         new_identity[7] *= BUDGET_GROWTH
-        with patch("spendguard.store.configuration.advisor_num", side_effect=_snapshot_test_settings):
+        with patch("spendguard.store.configuration.advisor_float", side_effect=_snapshot_test_settings):
             measured = retention._full_snapshot_attempt_budget(completed, new_identity, INITIAL_BUDGET)
         assert measured == elapsed * BUDGET_GROWTH * BUDGET_GROWTH
 

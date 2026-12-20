@@ -13,6 +13,14 @@ from unittest.mock import patch
 
 from spendguard.platform import full_snapshot_retention as retention
 
+FRACTIONAL_SNAPSHOT_INITIAL = 0.5
+FRACTIONAL_SNAPSHOT_MAXIMUM = 0.75
+FRACTIONAL_SNAPSHOT_GROWTH = 1.5
+FRACTIONAL_SNAPSHOT_INTEGER_CALL_BUDGET = 1
+FRACTIONAL_SNAPSHOT_PRIOR_BUDGET = 0.25
+FRACTIONAL_SNAPSHOT_GROWN_BUDGET = 0.375
+FRACTIONAL_SNAPSHOT_CAPPED_PRIOR_BUDGET = 0.6
+
 
 def test_snapshot_live_wal_never_authorizes_pruning():
     with tempfile.TemporaryDirectory() as temporary:
@@ -45,7 +53,7 @@ def test_snapshot_budget_grows_across_successor_identities():
     previous = {"identity": identity, "outcome": "interrupted", "budget_seconds": 32.0}
     successor = list(identity)
     successor[0] = "successor"
-    with patch("spendguard.store.configuration.advisor_num", side_effect=lambda _name, default: default):
+    with patch("spendguard.store.configuration.advisor_float", side_effect=lambda _name, default: default):
         budget = retention._full_snapshot_attempt_budget([previous], successor, 32.0)
     assert budget > previous["budget_seconds"]
 
@@ -62,7 +70,7 @@ def test_snapshot_verification_budget_survives_repeated_successors():
         directory = home / "snapshots"
         older, newest = _make_verification_snapshots(directory)
         with patch("spendguard.store.configuration.home_dir", return_value=home), \
-                patch("spendguard.store.configuration.advisor_num", side_effect=_snapshot_test_settings):
+                patch("spendguard.store.configuration.advisor_float", side_effect=_snapshot_test_settings):
             for number in range(MAXIMUM_ATTEMPTS):
                 retention.retain_verified_full_snapshots(directory, _start_verifier=_run_metered_snapshot_attempt)
                 attempt = _snapshot_attempts(home)[-1]
@@ -119,7 +127,7 @@ def test_snapshot_budget_retains_latest_host_evidence_with_prior_identity_attemp
                 patch.object(retention, "_read_full_snapshot_verification", return_value=state), \
                 patch.object(retention, "_last_full_snapshot_attempt", return_value=old_attempt), \
                 patch.object(retention, "_write_full_snapshot_verification"), \
-                patch("spendguard.store.configuration.advisor_num", side_effect=lambda _key, default: default):
+                patch("spendguard.store.configuration.advisor_float", side_effect=lambda _key, default: default):
             retention.retain_verified_full_snapshots(directory, _start_verifier=capture_attempt)
         assert captured[-1]["budget_seconds"] > latest_attempt["budget_seconds"]
 
@@ -150,7 +158,33 @@ def test_snapshot_no_directory_does_not_require_fcntl():
         assert retention.retain_verified_full_snapshots(Path(temporary) / "absent") == {"removed": 0}
 
 
+def test_snapshot_fractional_settings_with_integer_api_budget():
+    from test_scheduled_snapshot_retention import _make_verification_snapshots
+
+    settings = {"full_snapshot_verify_initial_seconds": FRACTIONAL_SNAPSHOT_INITIAL,
+                "full_snapshot_verify_max_seconds": FRACTIONAL_SNAPSHOT_MAXIMUM,
+                "full_snapshot_verify_growth": FRACTIONAL_SNAPSHOT_GROWTH}
+    with tempfile.TemporaryDirectory() as temporary:
+        home = Path(temporary)
+        directory = home / "snapshots"
+        _make_verification_snapshots(directory)
+        with patch("spendguard.store.configuration.home_dir", return_value=home), \
+                patch("spendguard.store.configuration.config_store._cfg_get",
+                      side_effect=lambda _section, key, default: settings.get(key, default)):
+            result = retention.retain_verified_full_snapshots(directory, budget_seconds=FRACTIONAL_SNAPSHOT_INTEGER_CALL_BUDGET,
+                                                               _start_verifier=lambda *_args: None)
+            state = retention._read_full_snapshot_verification(home / retention.FULL_SNAPSHOT_VERIFICATION_STATE)
+            assert result["status"] == "deferred"
+            assert state["attempts"][-1]["budget_seconds"] == FRACTIONAL_SNAPSHOT_INITIAL
+            identity = state["attempts"][-1]["identity"]
+            assert retention._full_snapshot_attempt_budget([], identity, FRACTIONAL_SNAPSHOT_INTEGER_CALL_BUDGET,
+                                                           interrupted_budget=FRACTIONAL_SNAPSHOT_PRIOR_BUDGET) == FRACTIONAL_SNAPSHOT_GROWN_BUDGET
+            assert retention._full_snapshot_attempt_budget([], identity, FRACTIONAL_SNAPSHOT_INTEGER_CALL_BUDGET,
+                                                           interrupted_budget=FRACTIONAL_SNAPSHOT_CAPPED_PRIOR_BUDGET) == FRACTIONAL_SNAPSHOT_MAXIMUM
+
+
 if __name__ == "__main__":
+    test_snapshot_fractional_settings_with_integer_api_budget()
     test_snapshot_live_wal_never_authorizes_pruning()
     test_snapshot_budget_grows_across_successor_identities()
     test_snapshot_verification_budget_survives_repeated_successors()
