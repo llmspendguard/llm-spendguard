@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; retain sweep outcomes and provider evidence",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/vendor_call.py": {
+      "old": {
+        "max_cc": 43,
+        "mi": 2.4333514418415056
+      },
+      "new": {
+        "max_cc": 43,
+        "mi": 1.916132321159067
+      }
+    },
+    "src/spendguard/interface/mcp_server.py": {
+      "old": {
+        "max_cc": 32,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 35,
+        "mi": 0.0
+      }
+    }
+  }
+}

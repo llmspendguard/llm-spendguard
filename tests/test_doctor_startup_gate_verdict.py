@@ -28,6 +28,7 @@ def _run_doctor_with_startup_probe_result(startup_gate_active, enforcement_armed
         patch.object(gate, "install"),
         patch.object(gate, "_enforcement_armed", return_value=enforcement_armed),
         patch.object(setup, "_startup_gate_active", return_value=startup_gate_active),
+        patch("spendguard.manage.admission.bulkgate.require_eval", return_value=False),
         contextlib.redirect_stdout(doctor_output),
     ):
         return gate._cli("doctor"), doctor_output.getvalue()

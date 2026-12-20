@@ -1,0 +1,34 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; merge eval-judge readiness with typed health causes",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/measurement/health_read_only.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 32.533728600106215
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 30.717489204229345
+      },
+      "merge_parents": [
+        {
+          "max_cc": 16,
+          "mi": 41.55329616214729
+        },
+        {
+          "max_cc": 15,
+          "mi": 40.74254751177717
+        },
+        {
+          "max_cc": 16,
+          "mi": 38.8060507803044
+        },
+        {
+          "max_cc": 16,
+          "mi": 37.042025406652556
+        }
+      ]
+    }
+  }
+}

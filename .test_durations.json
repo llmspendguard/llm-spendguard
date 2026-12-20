@@ -674,7 +674,6 @@
     "tests/test_runner.py::test_script[test_guardrail_d_path_independence.py]": 0.8692920409999942,
     "tests/test_runner.py::test_script[test_guardrail_e_schema.py]": 0.6625238199999899,
     "tests/test_runner.py::test_script[test_health_keyed_read_bound.py]": 0.5024715200000003,
-    "tests/test_runner.py::test_script[test_health_reds_drops_unprobed_metered_residue.py]": 0.6589555519999948,
     "tests/test_runner.py::test_script[test_health_remediation_preserves_exception.py]": 1.060669378,
     "tests/test_runner.py::test_script[test_health_surface_degrades.py]": 0.7262290070000006,
     "tests/test_runner.py::test_script[test_health_sweep_phase_contract.py]": 5.290813871000012,

@@ -6,7 +6,6 @@ import time as _time_surface
 
 from ... import config, resource_state
 
-
 def _pool_cooldown_s():
     import os as _os
     try:
@@ -152,8 +151,10 @@ def _authoritative_lane_auth_status(lane):
     try:
         from spendguard.platform import platform_accessors as _platform_accessors
         return _platform_accessors.resolve_lane_auth_status(lane, ttl=0)
-    except Exception:
-        return None
+    except Exception as error:
+        return {"authed": None, "cmd": "", "causes": [{"kind": "unreviewed", "source": "lane_auth_status",
+                "reason": f"lane auth status failed: {type(error).__name__}: {error}",
+                "exception_type": type(error).__name__, "exception_message": str(error)}]}
 
 
 def _surface_confirmed_lane_logout(lane, auth_status):
@@ -284,4 +285,3 @@ def _codex_auth_failure(exc):
     if isinstance(exc, OSError) and exc.errno in (errno.EMFILE, errno.ENFILE):
         return {"authed": None, "error": f"codex auth pipe descriptor exhaustion refused: {exc}"}
     return {"authed": None}
-

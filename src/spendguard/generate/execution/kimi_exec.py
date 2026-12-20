@@ -283,7 +283,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         #                                                        meta prompt needs no repo, and a throwaway dir keeps an
         #                                                        agentic step from ever touching the caller's working tree
         try:
-            r = kimi_exec_delegate_process_runner(cmd, admit_spawn=execution_accessors.admit_prepared_provider_call, capture_output=True, text=True, timeout=timeout, env=env,
+            r = kimi_exec_delegate_process_runner(cmd, admit_spawn=execution_accessors.admit_prepared_provider_call, capture_output=True, timeout=timeout, env=env,
                                cwd=cwd if agentic else tmpdir,
                                stdin=subprocess.DEVNULL)
         except SpendGateRefused:
@@ -295,9 +295,11 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except Exception as e:
             if kimi_exec_durable_dispatch_id:
                 raise
-            return {"error": str(e)[:200]}
+            return {"error": str(e)}
+        from .subscription_cli_results import decode_lane_completed_output
+        r = decode_lane_completed_output(r)
         if r.returncode != 0:
-            return {"error": (r.stderr or r.stdout or "kimi exited non-zero").strip()[:200]}
+            return {"error": r.stderr or r.stdout or "kimi exited non-zero"}
         text = _kimi_assistant_text(r.stdout)
         if not text.strip():
             return {"error": "kimi produced no assistant message"}

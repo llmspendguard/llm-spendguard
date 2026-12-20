@@ -3,6 +3,7 @@ from spendguard.domain_context_surface import install_domain_context_surface
 install_domain_context_surface(globals(), {
     'launchd_receipt_health': 'spendguard.analyze.measurement.reliability:launchd_receipt_health',
     'health_reds': 'spendguard.analyze.measurement.reliability:health_reds',
+    'derive_health_outcome': 'spendguard.analyze.measurement.reliability:derive_health_outcome',
     'LANE_HEALTH_FRESHNESS_HOURS': 'spendguard.analyze.measurement.reliability:LANE_HEALTH_FRESHNESS_HOURS',
     'item_id': 'spendguard.analyze.measurement.measurement:item_id',
     'record_decision': 'spendguard.analyze.measurement.guard:record_decision',

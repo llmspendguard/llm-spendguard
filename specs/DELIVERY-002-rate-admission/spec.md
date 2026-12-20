@@ -184,6 +184,57 @@ No additional owner decision is recorded for this guarantee.
   - Then: One locked state transition decides admission or refusal. A refused task never starts a provider turn; an admitted task uses the execution clock and cannot subsequently be refused by the coordinator. A warm Codex worker commits immediately before `turn/start`, after checkout and thread setup; setup failure or expiry leaves admission unconsumed, and refusal returns the worker to the pool. A two-phase broker reserves a slot and starts only after the client commits admission; its request send and reservation wait are bounded by the absolute admission deadline, releasing the connection on expiry. For a legacy broker, the client reconnects if needed, checks the deadline and commits immediately before sending the handoff; the old broker receives no admission deadline. A legacy client receives the broker's legacy refusal format.
   - Proving tests: `tests/test_lane_balance_expired_deadline.py`, `tests/test_codex_pool_deadline_reuse.py`, `tests/test_codex_broker_attach_budget.py`, `tests/test_codex_pool_admission_bounds.py`.
   - Owner 12:45: keep compact history and drop unfinished work older than 24 hours while retaining its record; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+- **DELIVERY-002-AS-health-read-unreviewed** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A health snapshot cannot be read, or a sweep's setup exceeds its warm-up deadline.
+  - When: A receipt or reliability sweep reports health.
+  - Then: The failure and its reason are reported as UNREVIEWED; a sweep does not declare all healthy or exit successfully. Existing records remain intact.
+  - Proving tests: `tests/test_reliability_unmeasured_health.py` (`test_health_read_failure_is_unreviewed_in_alert_and_sweep`, `test_reliability_empty_warmup_reports_actual_reason`).
+  - Owner 12:45: retain compact past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+- **DELIVERY-002-AS-unmeasured-probe-target-and-timeout** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A keyed provider has no derivable probe target, or a probe times out with a budget clipped by the overall deadline.
+  - When: The reliability sweep reports and persists its results.
+  - Then: A deadline-aborted resource is unmeasured, the sweep is UNREVIEWED and exits 1, and any previous measurement and its age remain intact. A missing probe target is reported on receipts and its prior healthy key is not actionable until a real measurement replaces the unmeasured state; a later deadline does not erase that state. A completed timeout, including one with a clipped budget that finishes before the deadline, is a measured failure and exits 2 when the sweep is otherwise complete. Health records and their reads distinguish resource kind as well as name, including existing records.
+  - Proving tests: `tests/test_reliability_deadline_preserves_measurement.py`, `tests/test_reliability_unmeasured_health.py`.
+  - Implementation status: kind-qualified health storage and legacy compatibility are implemented, including an overlay that retains legacy rows while preferring kind-qualified writes.
+
+- **DELIVERY-002-AS-health-outcome-reasons** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: Multiple probe, target, health read, write, or deadline failures occur during a sweep.
+  - Then: The shared outcome accumulates their reasons in order without duplicates; CLI text, CLI JSON, API and MCP retain every cause, including when an MCP deadline interrupts a health read.
+  - Proving tests: `tests/test_reliability_failed_exit.py` (`test_pairwise_outcome_sources_are_preserved_on_every_surface`, `test_missing_target_and_probe_exception_accumulate_across_surfaces`, `test_mcp_deadline_preserves_probe_exception`).
+  - Owner 12:45: retain records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+- **DELIVERY-002-AS-health-write-failure** (owner 2026-12-15 13:02)
+  - Given: A completed health sweep cannot persist its results.
+  - Then: The CLI exits 1 and reports UNREVIEWED; the shared API and MCP health operation reports UNREVIEWED, partial results and the storage failure without claiming the result was cached.
+  - Proving test: `tests/test_health_sweep_phase_contract.py`.
+
+- **DELIVERY-002-AS-stale-health-ledger-read** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A health alert examines stale successful lane snapshots in the ledger.
+  - When: The ledger and health table exist, the reader uses the public deadline-bounded ledger-read API to select successful snapshots older than the configured cutoff; absent data produces no rows.
+  - Then: The read does not initialize or modify the ledger, and read failures remain visible as UNREVIEWED.
+  - Proving tests: `tests/test_reliability_unmeasured_health.py` (`test_stale_healthy_snapshot_reads_only_old_successes`, `test_stale_health_snapshot_uses_ledger_read_api`, `test_health_read_failure_is_unreviewed_in_alert_and_sweep`).
+  - Owner 12:45: retain past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+- **DELIVERY-002-AS-sweep-exception-boundaries** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Each lane and metered probe has an exception boundary: an ordinary exception becomes an ordered cause containing its type and message, and the sweep continues. Process interrupts are not caught.
+  - Every sweep and remediation return renders the complete accumulated causes through the shared outcome. A reconciliation exception yields UNREVIEWED and partial on every surface, with the exception appended even after healthy probes.
+  - Proving tests: `tests/test_reliability_exception_boundaries.py`, `tests/test_health_sweep_phase_contract.py`.
+  - Owner 12:45: retain past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+- **DELIVERY-002-AS-health-sweep-probe-seam** (owner 2026-12-15 13:02, 15:06)
+  - Given: A reliability sweep includes registered lanes, including disabled lanes.
+  - When: Metered probes finish and lane probing begins.
+  - Then: The sweep requests all registered lanes through the same injectable lane probe used elsewhere, preserving offline fixtures and deadline scheduling.
+  - Proving tests: `tests/test_reliability_unmeasured_health.py` (`test_reliability_requests_disabled_lanes`, `test_reliability_probes_disabled_registered_lane`); `tests/test_health_sweep_phase_contract.py`.
+  - Owner 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+- **DELIVERY-002-AS-health-sweep-write-failure** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A completed reliability sweep cannot persist its health results.
+  - When: The sweep reports in text or JSON mode.
+  - Then: It reports the write failure and UNREVIEWED, exits 1, and does not notify using stale health rows.
+  - Proving test: `tests/test_reliability_failed_exit.py` (`test_reliability_health_write_failure_is_unreviewed`).
+  - Owner 12:45: retain past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
 ## Known Gaps
 
@@ -223,3 +274,21 @@ None recorded.
 - **Decided under owner delegation, 2026-12-11 — infrastructure errors:** Block if enforcement was required and otherwise warn and proceed; see SAFE-002. Cross-process propagation remains proposed.
 
 The architecture claim at line 38 conflicts with `src/spendguard/manage/token_operations/lane_queue.py:234` and `tests/test_lane_queue_result_durability.py:35`, which store and retrieve full payloads; deployed behavior remains unverified.
+
+- **DELIVERY-002-AS-sweep-outcome-and-bulk-exit** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: A sweep is empty, partial, failed, or complete, its setup fails, a lane's failure reason changes, or a combined lane probe and bulk operation returns an error.
+  - Then: CLI, API and MCP share the sweep outcome; deadline, setup and probe-resolution errors are UNREVIEWED with their evidence on CLI text, CLI JSON, API and MCP. The shared outcome preserves every cause of an UNREVIEWED result in order, including a probe-resolution failure followed by a failed health read and any health write failure; CLI text, CLI JSON, API and MCP expose those causes. A saved remedy survives only while its failure reason remains current. A bulk-estimate failure contributes an unreviewed cause alongside probe causes, with the shared outcome giving a measured failure precedence. Other nonzero bulk exits retain their specific refusal and input-error codes; otherwise the probe status is returned.
+  - Proving tests: `tests/test_health_sweep_phase_contract.py`, `tests/test_mcp_health_deadline_partial.py`, `tests/test_reliability_failed_exit.py`, `tests/test_reliability_deadline_preserves_measurement.py`, `tests/test_lane_probe_exit_status.py`.
+  - Owner 12:45: retain past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+- **DELIVERY-002-AS-provider-evidence-retention** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: Provider errors contain CR, CRLF, invalid UTF-8, literal escape text, or distinct primary and alternate-lane errors across recovery polls.
+  - Then: Executors capture bytes without newline translation and decode reversibly at the boundary, preserving the original bytes; stored evidence distinguishes escaped bytes from literal escape text and round-trips losslessly. Recovery retains distinct errors in order, bounds the retained count, reports omitted observations, and preserves the final error.
+  - Proving tests: `tests/test_lane_executor_timeout_contract.py`, `tests/test_lane_refusal_error_retention.py`, `tests/test_lane_executor_decision_evidence.py`.
+  - Owner 12:45: retain compact past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+### Reliability boundary and outcome contract
+
+Owner 2026-12-15 12:45, 13:02 and 15:06: preserve observed causes, ship working behaviour and keep checks bounded. Recovery errors retain each distinct type and message once in encounter order and are rendered once. A failure collecting, planning or remediating one resource retains its cause and does not discard other resources. An unfinished remediation is UNREVIEWED with its timeout reason. Healthy probes with a configuration warning are WARN and exit zero; FAILED always exits nonzero. The displayed status and exit code derive from the same final outcome. Lane commands that report unsuccessful delegation, queue migration, purge, an unrunnable bulk estimate or a bakeoff without a winner exit nonzero. Proving tests: `tests/test_lane_probe_exit_status.py`, `tests/test_lane_status_collection_boundary.py`, `tests/test_reliability_exception_boundaries.py`, `tests/test_reliability_failed_exit.py`, `tests/test_reliability_provider_planning_boundaries.py`.
+
+Owner 2026-12-15 12:45, 13:02 and 15:06: preserve each observed lane failure even when its worker misses the deadline; include the deadline as an unreviewed cause and report FAILED with partial results. Legacy rows without typed causes are UNREVIEWED. Doctor judge readiness and lane probe exits derive from the same causes as their displayed outcomes. A health collection exception remains a cause in JSON as well as text output. These checks retain bounded request paths and existing records.

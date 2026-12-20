@@ -1,0 +1,124 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; merge origin/main #604 typed refusal causes with lane-fan admission and deadlines",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/kimi_exec.py": {
+      "old": {
+        "max_cc": 31,
+        "mi": 43.031757068502564
+      },
+      "new": {
+        "max_cc": 31,
+        "mi": 42.879292160235714
+      }
+    },
+    "src/spendguard/generate/execution/subscription_cli_results.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 61.683756737411684
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 59.63198975277367
+      },
+      "merge_parents": [
+        {
+          "max_cc": 12,
+          "mi": 62.47297245610021
+        }
+      ]
+    },
+    "src/spendguard/generate/execution/subscription_exec.py": {
+      "old": {
+        "max_cc": 27,
+        "mi": 52.24784869462028
+      },
+      "new": {
+        "max_cc": 27,
+        "mi": 52.129414203039566
+      },
+      "merge_parents": [
+        {
+          "max_cc": 26,
+          "mi": 52.499573328205436
+        }
+      ]
+    },
+    "src/spendguard/generate/execution/vendor_call.py": {
+      "old": {
+        "max_cc": 43,
+        "mi": 5.453669419262557
+      },
+      "new": {
+        "max_cc": 43,
+        "mi": 0.9385252007952926
+      },
+      "merge_parents": [
+        {
+          "max_cc": 43,
+          "mi": 2.6369909205542617
+        },
+        {
+          "max_cc": 43,
+          "mi": 1.904530796795516
+        },
+        {
+          "max_cc": 43,
+          "mi": 1.1000719602493627
+        },
+        {
+          "max_cc": 43,
+          "mi": 2.4333514418415056
+        },
+        {
+          "max_cc": 43,
+          "mi": 1.916132321159067
+        },
+        {
+          "max_cc": 43,
+          "mi": 3.662796244262542
+        },
+        {
+          "max_cc": 43,
+          "mi": 2.444908458116468
+        }
+      ]
+    },
+    "src/spendguard/generate/execution/zcode_exec.py": {
+      "old": {
+        "max_cc": 24,
+        "mi": 37.48445168622568
+      },
+      "new": {
+        "max_cc": 24,
+        "mi": 37.37099303420417
+      },
+      "merge_parents": [
+        {
+          "max_cc": 23,
+          "mi": 37.85003153453643
+        }
+      ]
+    },
+    "src/spendguard/manage/admission/gate.py": {
+      "old": {
+        "max_cc": 139,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 140,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/routing/lane_balance.py": {
+      "old": {
+        "max_cc": 168,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 170,
+        "mi": 0.0
+      }
+    }
+  }
+}

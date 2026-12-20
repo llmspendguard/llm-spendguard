@@ -1665,8 +1665,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             _lane_refusal_reason = "not-eligible: image calls are not supported by subscription lanes"
         elif _configured_lane is None:
             _lane_refusal_reason = "not-eligible: provider has no configured subscription lane"
-        elif _executor() not in ("pool", _configured_lane):
-            _lane_refusal_reason = f"ambient-api: executor={_executor()} does not enable {_configured_lane}"
+        elif _eff_executor not in ("pool", _configured_lane):
+            _lane_refusal_reason = f"ambient-api: executor={_eff_executor} does not enable {_configured_lane}"
         else:
             _lane_refusal_reason = "not-eligible"
     if _lane and _lane_too_big(_lane[0], prompt):
@@ -1734,6 +1734,11 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         _lane_model = _compose_gemini_reasoning(raw, reasoning) if prov == "gemini" else raw
 
         _json_reasks_used = 0
+        _recovery_errors = {}
+
+        def _retain_recovery_error(error):
+            if error:
+                _recovery_errors.setdefault((type(error), str(error)), error)
 
         def _call_lane():
             nonlocal _json_reasks_used
@@ -1750,7 +1755,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     import spendguard.manage.admission.admission_accessors as _glane
                     if _glane.resolve_is_deliberate_stop(_le):     # a DELIBERATE stop (deadline / refusal / containment) HALTS —
                         raise                              # never swallowed into an error dict and then retried below
-                    _s = {"error": f"{lane_name} lane raised {type(_le).__name__}: {str(_le)[:120]}",
+                    _s = {"error": f"{lane_name} lane raised {type(_le).__name__}: {_le}",
                           "transport_error": isinstance(_le, (TimeoutError, ConnectionError))}
                 if not isinstance(_s, dict):               # a non-dict is also a broken contract → treat it as an error
                     _s = {"error": f"{lane_name} lane returned {type(_s).__name__}, not a result dict"}
@@ -1767,6 +1772,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     _s = {**_s, "error": _s.get("error") or "provider returned no usable text",
                           "reason": _s.get("reason") or "provider_failed_after_admission",
                           "_admitted_no_retry": True}
+                _retain_recovery_error(_s.get("error"))
                 return _s
         try:                                          # count once per logical lane call, never on the transient retry
             import spendguard.manage.admission.admission_accessors as bulkgate
@@ -1849,18 +1855,26 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # bills the API, the exact gap the user hit), and it fails over like a lane_error even under --refuse-billed (a
         # DOWN lane is not a task the caller opted out of). A lane with no cheap status command answers None → behavior
         # unchanged. Skipped for a quota miss (a known transient, not a logout). Cached, $0 for a lane already checked.
+        _auth_causes = []
         if _lane_reason != "quota":
             _astat = _authoritative_lane_auth_status(lane_name)
+            if isinstance(_astat, dict):
+                _auth_causes = list(_astat.get("causes") or [])
+                if _auth_causes:
+                    _recovery.recovery_event("auth_observation", causes=_auth_causes)
             if _surface_confirmed_lane_logout(lane_name, _astat):
                 _lane_reason = "auth"
                 _recovery.classification = "permanent"
                 _recovery.recovery_event("classified", classification="permanent", evidence=_astat)
+        _retain_recovery_error(s.get("error"))
         if no_metered_fallback and getattr(_sub_guard, "on", False):
             # EXPLICIT $0-ONLY caller (--refuse-billed): EVERY lane miss stays a free error, including an executor/auth
             # outage. This is deliberately the rare exception to ensure-success; without this opt-in, the ladder below
             # exhausts quality-proven free lanes and then uses the metered twin. The structured reason is preserved so
             # a caller can distinguish task-unsuitable from infrastructure-down without parsing prose.
-            _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}")
+            _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
+                                               lane_error="; ".join(str(error) for error in _recovery_errors.values()),
+                                               **({"causes": _auth_causes} if _auth_causes else {}))
         if _lane_reason == "lane_error" and not no_metered_fallback:
             _surface_lane_down(lane_name, s.get("error"))  # empty); the ladder below reroutes + cools via _learn_from_fallback
         # LANE FAILED. REACTIVE FAILOVER FIRST: before paying the metered API, exhaust every $0 arm whose measured
@@ -1870,6 +1884,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # `_no_sub` (caller's no_substitution=True) pins the vendor: the requested model answers or errors, never a
         # silent swap — for calls where the vendor IS the measurement (a cross-vendor panel / adjudication).
         _failed_free_lanes = [lane_name]
+
         _recovery.shed_checked = True
         _recovery.recovery_event("shed", pinned=bool(_no_sub))
         def _shed_free_recovery():
@@ -1912,7 +1927,10 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                             from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
                             if not isinstance(_free_refusal, MeteredCallRefused):
                                 raise
-                            _rr = {"text": None, "error": str(_free_refusal), "cost": None,
+                            for _cause in getattr(_free_refusal, "causes", []):
+                                if _cause not in _auth_causes:
+                                    _auth_causes.append(_cause)
+                            _rr = {"text": None, "error": getattr(_free_refusal, "lane_error", None) or str(_free_refusal), "cost": None,
                                    "executor": _rsub_lane}
                 finally:
                     _sub_guard.on = False
@@ -1920,6 +1938,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     _recovery.recovery_event("served", executor=_rsub_lane)
                     _lane_cool(lane_name, reason="failover")   # primary failed → back off; the substitute carried it
                     return {**_rr, "lane_recovery": _recovery.events, "substituted_from": model, "substitution": _rwhy}
+                _retain_recovery_error(_rr.get("error"))
                 if _rsub_lane and _rsub_lane not in _failed_free_lanes:
                     _failed_free_lanes.append(_rsub_lane)
             return None
@@ -1931,7 +1950,9 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             _primary_result = _call_lane()
             if not _primary_result.get("error") and (_primary_result.get("text") or "").strip():
                 return _primary_result
-            return _shed_free_recovery() or _primary_result
+            _retain_recovery_error(_primary_result.get("error"))
+            _poll_result = _shed_free_recovery() or _primary_result
+            return _poll_result
         # Reuse the durable synchronous queue. Re-probe the primary directly so its cooldown cannot
         # turn a recoverable transport failure into a paid skip. No running invocation is cancelled.
         from ... import lane_queue
@@ -1969,8 +1990,20 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                         in_tok=_held.get("in_tok", 0), out_tok=_held.get("out_tok"),
                                         executor=lane_name, outcome="ok", disposition="served")
             return {**base, **_held, "cost": 0.0, "executor": lane_name, "lane_recovery": _recovery.events}
+        _initial_lane_error = s.get("error")
+        _final_lane_error = _held.get("error")
+        _decision_lane_error = _initial_lane_error
+        _retain_recovery_error(_final_lane_error)
+        if len(_recovery_errors) > 1:
+            _final_error_key = (type(_final_lane_error), str(_final_lane_error))
+            _decision_lane_error = "; ".join(
+                f"{'initial' if index == 0 else 'final poll' if key == _final_error_key else 'poll'}: {error}"
+                for index, (key, error) in enumerate(_recovery_errors.items())
+            )
         _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
-                                           allow_metered_fallback and not no_metered_fallback)
+                                           allow_metered_fallback and not no_metered_fallback,
+                                           lane_error=_decision_lane_error,
+                                           **({"causes": _auth_causes} if _auth_causes else {}))
         # No substitute (or it also failed) → fall back to the API on the SAME prompt (this recurses with the lane
         # disabled, so the existing API path runs once, unchanged) and let its OUTCOME settle whether the lane was
         # unsuitable for this prompt (keep it) or genuinely down (cool it).
@@ -2971,7 +3004,7 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
                 import spendguard.manage.admission.admission_accessors as _gsub
                 if _gsub.resolve_is_deliberate_stop(_se):  # …but a SpendGateRefused / deadline / containment HALTS: it is NEVER
                     raise                          # swallowed into a substitute error and continued on the original.
-                r = {"error": f"substitute {_sub} raised: {type(_se).__name__}: {str(_se)[:130]}",
+                r = {"error": f"substitute {_sub} raised: {type(_se).__name__}: {_se}",
                      "error_type": type(_se).__name__}
             finally:
                 _sub_guard.on = False

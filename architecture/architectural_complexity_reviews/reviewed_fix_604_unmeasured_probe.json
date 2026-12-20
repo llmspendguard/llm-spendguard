@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; report unmeasured reliability probes and preserve prior health.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/measurement/reliability.py": {
+      "old": {
+        "max_cc": 52,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 53,
+        "mi": 0.0
+      }
+    }
+  }
+}

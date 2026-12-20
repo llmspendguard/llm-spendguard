@@ -27,6 +27,37 @@ The infrastructure-down exception in `INTENT.md:117-120` needs the correction be
 
 - **SAFE-001-FR-09**: A size refusal records the measured prompt in characters and estimated tokens, the catalog model window or an explicit unknown naming the model, and recommends a sufficiently large `advisor.lane_models` model or splitting the item. Never prescribe login for a size refusal (Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; 15:06: complete code and tests within time bounds).
 
+- **SAFE-001-FR-10**: A lane refusal identifies its structured cause and appropriate remedy; only an auth refusal suggests login. Preserve the complete lane error on the decision row, including the complete text of an exception raised by the lane, for both refusal and metered fallback. Spill oversized evidence rather than silently cutting it; display may use a preview. Strict-schema routing, lane errors, cooling or quota, unsupported providers, disabled executors, and image requests each name their own remedy (Owner 2026-12-15 12:45: records kept compactly; 13:02: ship working behaviour; 15:06: code and tests within time bounds). `tests/test_lane_refusal_error_retention.py` exercises a raised exception with a distinctive tail.
+
+  If an existing compressed evidence segment is corrupt or cannot be verified, retain the complete lane error inline and report the storage failure; do not replace the refusal with a decompression exception (Owner 2026-12-15 12:45: records kept; 13:02: ship working behaviour; 15:06: complete code and tests within time bounds).
+
+  Refusal-to-remedy inventory:
+
+  | Cause | Remedy |
+  | --- | --- |
+  | `too-big` | Select a lane model with a sufficient window or split the item. |
+  | Model marked unserved, with or without a substitute | Reprobe lane servability. |
+  | `miss:auth` | Authenticate the lane. |
+  | Strict schema | Allow metered dispatch or validate locally. |
+  | Unsupported generation knobs | Allow metered dispatch or remove the knobs. |
+  | Lane admission shed | Retry later or allow metered dispatch. |
+  | Image input | Allow metered service or remove the image. |
+  | Provider without a subscription lane | Choose a supported provider or allow metered service. |
+  | Executor does not enable the lane | Enable the lane in the executor or allow metered service. |
+  | `miss:empty` | Retry the lane or allow metered service. |
+  | `miss:shape_miss` | Adjust the output shape or allow metered service. |
+  | `miss`, `not-eligible` | Choose an eligible lane or allow metered service. |
+  | Cooling, `miss:quota`, `miss:rate_limit` | Retry after the cooldown or quota window clears. |
+  | `miss:lane_error` or an otherwise unrecognized cause | Run the reliability remediation. |
+
+- **SAFE-001-FR-11**: Reliability sweeps enumerate registered lanes even when ordinary dispatch is disabled. A sweep that measures no lanes or whose probes all exceed the overall deadline is UNREVIEWED with exit 1; a completed sweep with any failed resource exits 2 in both text and JSON modes. An aborted probe is recorded separately and does not replace the last real measurement or its timestamp. Status reports deadline-aborted probes as not measured with age and marks rows older than the configured health age stale. A valid Claude result is interpreted according to its structured response, including zero-token stop-sequence results (Owner 2026-12-15 13:02: ship working behaviour; 15:06: code and tests within time bounds).
+
+- **SAFE-001-FR-12**: A missing probe target cannot erase a prior provider measurement when a receipt reads health. An early timeout remains a measured failure even when its timeout was clipped to the overall budget; only actual deadline exhaustion aborts measurement. A lane probe with empty output and no structured proof of a valid stop is not live. Executor evidence reaches the decision intact, including initial and final queue diagnostics; invalid UTF-8 is represented reversibly, and a failed oversized-evidence write or verification is reported without preventing refusal or authorized fallback (Owner 2026-12-15 12:45: retain records; 13:02: ship working behaviour; 15:06: complete code and tests within time bounds).
+
+- **SAFE-001-FR-13**: Health measurements and unmeasured attempts are distinct for each resource kind and name: a lane result must not replace or clear its same-named metered provider's evidence. Legacy measurements and attempts belong to their recorded kind. A legacy reason has no kind and was written alongside a same-name attempt; associate it only with that recorded attempt, never an unrelated kind, and ignore an orphan reason. Historical overwrites mean its original provenance cannot always be established. Keep legacy records without request-path migration (Owner 2026-12-15 12:45: retain records; 13:02: ship working behaviour; 15:06: complete code and tests within time bounds).
+
+- **SAFE-001-FR-14**: Preserve the conservative no-target state until a real measurement, independently of the latest unmeasured attempt's reason and timestamp. A later deadline must appear as the latest attempt in the receipt without replacing the prior measurement or its timestamp (Owner 2026-12-15 12:45: retain records; 13:02: ship working behaviour; 15:06: complete code and tests within time bounds).
+
 - **SAFE-001-FR-07**: Determine the split from the structured miss reason, never error prose (`INTENT.md:119–120`).
 - **SAFE-001-FR-08**: When a caller has requested never to be billed, refuse an image request that cannot use a subscription lane before any provider send, without a bill. The refusal explains why and tells the caller to allow billed service to proceed. This is the unsuitable-task rule, not infrastructure-down capped failover (Owner decision, 2026-12-11).
 
@@ -153,6 +184,8 @@ Table columns: | Architecture evidence | Expected scenario |
 
 ## Traceability
 
+The guarded lane-miss refusal carries the requested model into its decision record and remedy, including model-specific cooldowns. `tests/test_metered_transition_sites.py` covers this path. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 Related registry records include C009 ledger read and C031 ask; a registry declaration is not proof. `tests/test_lane_down_overrides_refuse_billed.py:32` exercises a private path and patched lane, not the public provider and ledger boundary. `tests/test_lane_metered_refusal_contract.py:33` patches routing/provider calls, not the complete CLI flow. Neither proves the new capped failover scenarios. An offline recorded provider boundary is a proposed way to prove sends without paid calls.
 
 Partial evidence: `tests/test_comprehend_p0_constraints.py:64–85`, `tests/test_strict_schema_honors_no_metered_fallback.py:85–94`, and `tests/test_lane_cli_refusal_estimate_regression.py:33–118` cover free-first, schema refusal and CLI resume respectively, not the complete contracts. `tests/test_lane_down_overrides_refuse_billed.py:49–66` and `tests/test_refuse_billed.py:75–86` assert infrastructure refusal with no configured cap; this is not conclusive against capped recovery. Shared reservation semantics are in SAFE-004.
@@ -181,3 +214,7 @@ Replace this exact passage in `INTENT.md:117-120`:
 With:
 
 > The ONE deliberate exception: a lane that is infrastructure-DOWN (auth expired / CLI crash / rejected model) fails over to another $0 lane first, then uses metered service only within the confirmed caps when eligible; it must never be open-ended. Which case it is remains a STRUCTURAL split on the miss reason (`lane_error`/`auth` vs an unsuitable-task reason), never a parse of the error prose (that is the agentic remediation's job).
+
+Lane probe result integrity (Owner 2026-12-15 13:02 and 15:06): An overall-deadline-aborted lane probe is unmeasured and leaves prior cached probe evidence unchanged. `lanes --probe` exits 0 for healthy measurements, 1 when none are measured or a deadline leaves the probe incomplete, and 2 for measured failures; the help states these outcomes.
+
+Lane status and refusal evidence (Owner 2026-12-15 13:02 and 15:06): A status view without a probe exits successfully without a probe health verdict. When free-lane retries fail, the refusal preserves each distinct attempt error in observation order. The health outcome guard rejects independently computed probe exits, including boolean exits.

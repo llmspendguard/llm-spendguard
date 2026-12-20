@@ -15,6 +15,7 @@ from unittest.mock import patch
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+from spendguard.manage import token_operations
 from spendguard.manage.token_operations import lane_recovery
 from lane_failure_home_fixture import isolate_lane_failure_home
 
@@ -143,7 +144,8 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                               substitute_failure=False, caller_intent=False, tier_declared=False,
                               prior_announcement=False, invalid_recovery=False, avoid_lane=False,
                               proactive_substitute=False, lane_cooling=False,
-                              queue_deadline="default", retry_backoff="default"):
+                              queue_deadline="default", retry_backoff="default", raised_error=None,
+                              executor_result=None, changing_errors=None, auth_causes_by_lane=None):
     """Drive a single call and record transport, policy, scheduling and persistence effects."""
     from lane_failure_queue_fixture import observe_failure_queue
     from lane_failure_history_fixture import install_lane_failure_history
@@ -168,8 +170,8 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
     original_recovery_setting = lane_recovery.recovery_setting
 
     def fixture_recovery_setting(key, default):
-        if key == "queue_deadline_s" and queue_deadline == "zero":
-            return LANE_GRID_ZERO_WAIT
+        if key == "queue_deadline_s" and queue_deadline != "default":
+            return LANE_GRID_ZERO_WAIT if queue_deadline == "zero" else queue_deadline
         if key == "backoff_s" and retry_backoff == "zero":
             return LANE_GRID_ZERO_WAIT
         return original_recovery_setting(key, default)
@@ -198,6 +200,12 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
         @staticmethod
         def run_prompt(prompt, **kwargs):
             dispatches.append(kwargs["model"])
+            if executor_result is not None:
+                return executor_result()
+            if changing_errors:
+                return {"error": changing_errors[min(len(dispatches) - 1, len(changing_errors) - 1)]}
+            if raised_error is not None:
+                raise RuntimeError(raised_error)
             if kwargs["model"] in (LANE_GRID_SUBSTITUTE, LANE_GRID_TIER_SUBSTITUTE, LANE_GRID_BASE, LANE_GRID_ALTERNATE):
                 return dict(LANE_GRID_FAILURE) if substitute_failure else {"text": LANE_GRID_ANSWER}
             if failure == "success":
@@ -356,10 +364,11 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             (importlib, "import_module", import_fixture_lane_executor),
             (adapters, "_lane_too_big", lambda *a: lane_too_big),
             (adapters, "_lane_model_cooling", lambda *a: cooling),
-            (adapters, "_authoritative_lane_auth_status", lambda *a: {"authed": {"yes": True, "no": False,
-                                                                                  "unknown": None}[auth]}),
+            (adapters, "_authoritative_lane_auth_status", lambda lane: {"authed": {"yes": True, "no": False,
+                "unknown": None}[auth], "causes": (auth_causes_by_lane or {}).get(lane, [])}),
             (adapters.config, "_cfg_get", fixture_alert_config),
             (lane_recovery, "recovery_setting", fixture_recovery_setting),
+            (token_operations, "cool_until", lambda *a: LANE_GRID_ZERO_WAIT),
             (lane_health, "_lane_announce", announcement_throttle),
             (lane_health, "print", lambda *a, **k: alerts.append(a)),
             (reliability, "note_lane_auth_down", record_auth_down),
@@ -418,7 +427,9 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
         except Exception as error:
             caught = error
     rows.extend("calls" for row in history.calls)
-    return {"type": type(caught).__name__ if caught else type(result).__name__,
+    return {**({"causes": getattr(caught, "causes", []) if caught else []}
+               if auth_causes_by_lane is not None else {}),
+            "type": type(caught).__name__ if caught else type(result).__name__,
             "reason": (getattr(caught, "reason", None) or str(caught)) if caught else result.get("error"),
             "recorded_reason": decisions[-1]["why"] if decisions else None,
             "models": sorted(set(dispatches)), "dispatches": len(dispatches), "backoff": sum(backoff),
@@ -432,7 +443,8 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
 
 
 def test_lane_failure_five_observed_cells(selected=None):
-    expected_reason = f"lane: {LANE_GRID_LANE}; miss:lane_error; fix: advisor.lane_models"
+    expected_reason = (f"lane: {LANE_GRID_LANE}; miss:lane_error; error: {LANE_GRID_FAILURE['error']}; "
+                       "fix: run: spendguard reliability --run --remediate")
     raw = LANE_GRID_MODEL.split(":", 1)[1]
     refusal = {"type": "LaneUnavailableRefusal", "reason": "miss:lane_error",
                "recorded_reason": expected_reason, "models": [raw], "dispatches": 17,

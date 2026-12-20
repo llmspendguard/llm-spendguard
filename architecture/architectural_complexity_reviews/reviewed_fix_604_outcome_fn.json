@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve typed lane health and refusal causes",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/lane_health.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 55.557184998453266
+      },
+      "new": {
+        "max_cc": 8,
+        "mi": 55.50739969595976
+      }
+    },
+    "src/spendguard/generate/execution/vendor_call.py": {
+      "old": {
+        "max_cc": 43,
+        "mi": 1.904530796795516
+      },
+      "new": {
+        "max_cc": 43,
+        "mi": 1.1000719602493627
+      }
+    }
+  }
+}

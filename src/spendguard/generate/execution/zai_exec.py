@@ -199,12 +199,12 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         try:
             zai_saved_error = getattr(exc, "spendguard_durable_error_body", None)
             zai_raw_error = (zai_saved_error if zai_saved_error is not None else exc.read())
-            detail = zai_raw_error.decode("utf-8", "surrogateescape")[:200]    # HTTPError carries the provider's 4xx body
+            detail = zai_raw_error.decode("utf-8", "surrogateescape")    # HTTPError carries the provider's 4xx body
         except execution_journal.DurableExecutionPersistenceError:
             raise
         except Exception:
             pass
-        return {"error": (f"{type(exc).__name__}: {str(exc)[:100]}" + (f" — {detail}" if detail else "")),
+        return {"error": (f"{type(exc).__name__}: {str(exc)}" + (f" — {detail}" if detail else "")),
                 "latency": time.monotonic() - t0}
 
     t0 = time.monotonic()

@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; report failed health persistence on MCP and API",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/interface/mcp_server.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 32,
+        "mi": 0.0
+      }
+    }
+  }
+}

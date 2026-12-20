@@ -71,9 +71,11 @@ class RootExitAndLaneProbeIsolationTests(unittest.TestCase):
                 patch.object(lanes, "_record_probe"), \
                 patch.object(reliability, "plan", return_value={"lanes": list(modules), "metered": []}):
             if isinstance(failure, gate.deliberate_stop_types()):
-                for operation in (lanes.probe, lambda: reliability.sweep(run=True)):
-                    with self.assertRaises(type(failure)):
-                        operation()
+                with self.assertRaises(type(failure)):
+                    lanes.probe()
+                result = reliability.sweep(run=True)
+                self.assertEqual(result["outcome"], "UNREVIEWED")
+                self.assertIn(str(failure), result["partial_reason"])
                 return
             rows = {row["lane"]: row for row in lanes.probe()}
             self.assertFalse(rows[failing_lane]["ok"])

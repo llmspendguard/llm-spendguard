@@ -564,6 +564,16 @@ HEALTH_DEFAULT_TIMEOUT_S = 20
 HEALTH_MCP_RESPONSE_RESERVE_S = 1.0
 
 
+def health_cli_exception_outcome(exc):
+    """Produce the shared outcome when the CLI cannot call the health tool."""
+    from .. import reliability
+    result = {"causes": [{"kind": "unreviewed", "source": "health call",
+                          "reason": f"health call could not run: {exc!r}",
+                          "exception_type": type(exc).__name__, "exception_message": str(exc)}]}
+    reliability.sweep_outcome(result)
+    return result
+
+
 # name → (description, JSON-Schema for arguments, handler)
 def capability_health_operation(args: dict):
     """Bound the complete MCP operation, including persistence and ledger reads."""
@@ -575,8 +585,9 @@ def capability_health_operation(args: dict):
 
     response_deadline = time.monotonic() + reliability.HEALTH_OVERALL_DEADLINE_S
     deadline = max(time.monotonic(), response_deadline - HEALTH_MCP_RESPONSE_RESERVE_S)
+    reasons = reliability.SweepReasonAccumulator()
     progress = {"settlement_backlog": routing.settlement_backlog_health(),
-                "lanes": {}, "metered": {}, "actions": [], "partial": True,
+                "lanes": {}, "metered": {}, "actions": [], "causes": [],
                 "warmup_s": None, "lane_scheduling": {}, "partial_reason": "health operation deadline exceeded",
                 "summary": {"lanes_up": 0, "lanes_total": 0, "metered_up": 0, "metered_total": 0, "down": []},
                 "note": "Health operation exceeded its overall deadline; results are partial."}
@@ -584,10 +595,15 @@ def capability_health_operation(args: dict):
 
     def run_health_operation():
         try:
-            progress.update(_health_operation_until_deadline(args, deadline, progress))
+            progress.update(_health_operation_until_deadline(args, deadline, progress, reasons))
         except Exception as exc:
+            reasons.record_health_cause("unreviewed", "health operation",
+                                        f"health operation failed: {exc!r}", exception=exc)
+            progress.update({"error": repr(exc), "partial_reason": f"health operation failed: {exc!r}"})
+            progress["causes"] = reasons.snapshot_health_causes()
+            progress["outcome_reasons"] = reasons.snapshot_sweep_reasons()
+            reliability.sweep_outcome(progress, reasons=reasons)
             logging.getLogger(__name__).exception("Health MCP operation failed")
-            progress.update({"partial": True, "error": repr(exc)})
         finally:
             completed.set()
 
@@ -595,12 +611,21 @@ def capability_health_operation(args: dict):
                      name="spendguard-mcp-health", daemon=True).start()
     completed.wait(max(0.0, response_deadline - time.monotonic()))
     if not completed.is_set():
-        return {**progress, "partial": True,
-                "note": "Health operation exceeded its overall deadline; results are partial."}
+        result = {**progress, "causes": list(progress.get("causes", []))}
+        for cause in reasons.snapshot_health_causes():
+            if cause not in result["causes"]:
+                result["causes"].append(cause)
+        result["causes"].append({"kind": "unreviewed", "source": "health operation",
+                                               "reason": "health operation deadline exceeded"})
+        reasons.record_sweep_reason("health operation deadline exceeded")
+        result["outcome_reasons"] = reasons.snapshot_sweep_reasons()
+        reliability.sweep_outcome(result, reasons=reasons)
+        result["note"] = "Health operation exceeded its overall deadline; results are partial."
+        return result
     return dict(progress)
 
 
-def _cached_health_reconciliation_lines():
+def _cached_health_reconciliation_lines(reasons=None):
     # Same read-only cached ledger verdict as doctor: never turn health into a live billing pull.
     try:
         from .. import ledger_sync
@@ -619,14 +644,19 @@ def _cached_health_reconciliation_lines():
                           "line": ("STALE — " if cached_ledger_health[1] > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else "") + (cached_ledger_health[0] or "nothing to compare"),
                           "age_s": cached_ledger_health[1]})
     except Exception as exc:
+        if reasons is not None:
+            reasons.record_health_cause("unreviewed", "health reconciliation",
+                                        f"health reconciliation failed: {exc!r}", exception=exc)
         batch_health = {"line": f"batch completeness: not evaluated — check failed ({exc})", "verdict": None}
         ledger_health = {"status": "unknown", "line": "leak status UNKNOWN — check could not run",
                          "age_s": None, "error": repr(exc)}
     return ledger_health, batch_health
 
 
-def _health_operation_until_deadline(args, deadline, progress):
+def _health_operation_until_deadline(args, deadline, progress, reasons=None):
     from .. import reliability
+    if reasons is None:
+        reasons = reliability.SweepReasonAccumulator()
     run = args.get("run", HEALTH_DEFAULT_RUN)
     timeout_s = int(args.get("timeout_s") or HEALTH_DEFAULT_TIMEOUT_S)
     # DEGRADE, NEVER CRASH. The reachability surface is the thing you CALL to learn what is healthy, so it must not be
@@ -634,49 +664,100 @@ def _health_operation_until_deadline(args, deadline, progress):
     # a LABELLED internal-error result, not a raw exception that blanks the whole tool. sweep() is isolated below; the
     # remediate/persist steps are best-effort and never take down a sweep that already succeeded.
     try:
-        res = reliability.sweep(run=run, timeout_s=timeout_s, deadline=deadline)
+        res = reliability.sweep(run=run, timeout_s=timeout_s, deadline=deadline, reasons=reasons)
     except Exception as e:
+        reasons.record_health_cause("unreviewed", "health sweep",
+                                    f"health sweep internal error: {e!r}", exception=e)
+        progress["causes"] = reasons.snapshot_health_causes()
+        progress["outcome_reasons"] = reasons.snapshot_sweep_reasons()
         logging.getLogger(__name__).exception("Health-check sweep failed")
-        return {"warmup_s": None, "lane_scheduling": {}, "partial": True,
-                "partial_reason": "health sweep internal error", "error": f"health-check internal error: {e!r}",
+        failed = {"warmup_s": None, "lane_scheduling": {},
+                "partial_reason": f"health sweep internal error: {e!r}", "error": f"health-check internal error: {e!r}",
                 "diagnostic": {"exception": repr(e), "traceback": traceback.format_exc()},
                 "note": "the reachability surface hit an internal error and DEGRADED (it did not crash); fix the error "
                         "or update a skewed install, then re-run.",
                 "lanes": {}, "metered": {}, "actions": [],
                 "summary": {"lanes_up": 0, "lanes_total": 0, "metered_up": 0, "metered_total": 0, "down": []}}
-    progress.update({"lanes": res["lanes"], "metered": res["metered"], "partial": True,
+        failed["causes"] = reasons.snapshot_health_causes()
+        reliability.sweep_outcome(failed, reasons=reasons)
+        return failed
+    reliability.sweep_outcome(res)
+    for reason in res.get("outcome_reasons", []):
+        reasons.record_sweep_reason(reason)
+    progress.update({"lanes": res["lanes"], "metered": res["metered"], "causes": list(res.get("causes", [])),
                      "warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
-                     "partial_reason": res.get("partial_reason")})
+                     "partial_reason": res.get("partial_reason"), "outcome_reasons": res.get("outcome_reasons", []),
+                     "setup_error": res.get("setup_error")})
     lanes_up = sum(1 for d in res["lanes"].values() if d.get("reachable"))
     met_up = sum(1 for d in res["metered"].values() if d.get("reachable"))
     down = ([f"lane:{k}" for k, d in res["lanes"].items() if not d.get("reachable")]
             + [f"metered:{k}" for k, d in res["metered"].items() if not d.get("reachable")])
     actions = None
     health_diagnostic = None
+    health_write_error = None
+    health_read_error = None
     try:
         if run and down and args.get("remediate", True):
-            actions = reliability.remediate(res, deadline=deadline)  # cached agentic fixes share the sweep deadline
+            actions = reliability.remediate(res, deadline=deadline, reasons=reasons)  # cached agentic fixes share the sweep deadline
         progress.update({"actions": actions or [], "summary": {"lanes_up": lanes_up,
                          "lanes_total": len(res["lanes"]), "metered_up": met_up,
                          "metered_total": len(res["metered"]), "down": down}})
-        if run:
-            reliability._persist_health(res, actions)     # a health check from ANY surface feeds the receipt alert + notifier
+        if run and not res.get("setup_error"):
+            stale_hours = reliability.config._cfg_get(
+                "reliability", "health_stale_hours", reliability.HEALTH_STALE_DEFAULT_HOURS)
+            health_read_error = reliability._read_health_alert_snapshot(stale_hours, reasons=reasons)[2]
+            if not health_read_error:
+                health_read_error = reliability._attach_deadline_prior_results(res, reasons=reasons)
+            if health_read_error:
+                reasons.record_sweep_reason(f"health read failed: {health_read_error}")
+                progress["health_read_error"] = health_read_error
+                reliability.sweep_outcome(progress, read_error=health_read_error)
+            if reliability._persist_health_with_reasons(res, actions, reasons) is False:
+                health_write_error = "health write failed; results were not persisted"
+                reasons.record_sweep_reason(health_write_error)
     except Exception as e:
-        logging.getLogger(__name__).exception("Health-check remediation or persistence failed")
+        health_write_error = f"health remediation or write failed: {e!r}"
+        reasons.record_health_cause("unreviewed", "health remediation or write",
+                                    health_write_error, exception=e)
         health_diagnostic = {"exception": repr(e), "traceback": traceback.format_exc()}
+        logging.getLogger(__name__).exception("Health-check remediation or persistence failed")
         actions = actions or None                         # best-effort: a remediate/persist hiccup never blanks a good sweep
-    ledger_health, batch_health = _cached_health_reconciliation_lines()
+    res["outcome_reasons"] = reasons.snapshot_sweep_reasons()
+    reliability.sweep_outcome(res, read_error=health_read_error, write_failed=health_write_error)
+    progress["outcome_reasons"] = res["outcome_reasons"]
+    progress["causes"] = list(res["causes"])
+    if health_read_error:
+        progress["health_read_error"] = health_read_error
+    if health_write_error:
+        progress["health_write_error"] = health_write_error
+    ledger_health, batch_health = _cached_health_reconciliation_lines(reasons=reasons)
+    if ledger_health and ledger_health.get("error"):
+        reasons.record_sweep_reason(f"health reconciliation failed: {ledger_health['error']}")
+    res["outcome_reasons"] = reasons.snapshot_sweep_reasons()
+    if ledger_health and ledger_health.get("error"):
+        res.setdefault("causes", []).append({"kind": "unreviewed", "source": "health reconciliation",
+                                            "reason": f"health reconciliation failed: {ledger_health['error']}"})
+    for action in actions or []:
+        if action.get("timed_out"):
+            res.setdefault("causes", []).append({"kind": "unreviewed", "source": "health remediation",
+                                                "reason": str(action.get("reason") or "remediation timed out")})
+    reliability.sweep_outcome(res, read_error=health_read_error, write_failed=health_write_error, reasons=reasons)
     return {"warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
-            "partial_reason": res.get("partial_reason"),
-            "partial": bool(res.get("partial") or any(a.get("timed_out") for a in (actions or []))),
+        "partial_reason": res.get("partial_reason") or "; ".join(res["outcome_reasons"]) or None,
+            "outcome_reasons": res["outcome_reasons"],
+            **{key: res[key] for key in ("causes", "outcome", "status", "partial", "exit_code", "label")},
+            **({"setup_error": res["setup_error"]} if res.get("setup_error") else {}),
+            **({"health_read_error": health_read_error} if health_read_error else {}),
+            **({"health_write_error": health_write_error} if health_write_error else {}),
             **({"diagnostic": health_diagnostic} if health_diagnostic is not None else {}),
             "note": ("live reachability + the FIX for each down resource (agentic, cached) — lanes $0, the metered "
                      "pings cost ~a few $0.0001; each probe is bounded by timeout_s so a dead endpoint fails fast. "
-                     "The result is also cached so a down lane surfaces in the receipt" if run
+                     + ("The result is also cached so a down lane surfaces in the receipt" if not (health_write_error or res.get("setup_error"))
+                        else "The result could not be cached for the receipt") if run
                      else "estimate only (run=false) — $0, no probe"),
             "lanes": res["lanes"], "metered": res["metered"], "ledger": ledger_health,
             "batch_completeness": batch_health,
-            "actions": [{"resource": a["resource"], "kind": a["kind"], "issue": a.get("issue"),
+            "actions": [{"resource": a["resource"], "kind": a["kind"], "reason": a.get("reason"), "issue": a.get("issue"),
                          "fix": a.get("fix"), "command": a.get("command"),
                          **({"timed_out": a["timed_out"]} if "timed_out" in a else {}),
                          **({"diagnostic": a["diagnostic"]} if "diagnostic" in a else {})} for a in (actions or [])],

@@ -37,8 +37,9 @@ KEY_ENV = "ANTHROPIC" + "_API_KEY"                     # the env var the child m
 seen = {}
 
 
-def subscription_invocation_result(cmd, capture_output=None, text=None, timeout=None, env=None, stdin=None, cwd=None, admit_spawn=None):
+def subscription_invocation_result(cmd, capture_output=None, text=None, timeout=None, env=None, stdin=None, cwd=None, admit_spawn=None, **kwargs):
     seen["cmd"], seen["env"] = cmd, env
+    seen["admit_spawn"], seen["text"] = admit_spawn, text
     out = json.dumps({"type": "result", "is_error": False, "result": "SYNTHESIZED INSIGHT",
                       "usage": {"input_tokens": 900, "output_tokens": 120}})
     return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
@@ -60,6 +61,8 @@ with patch.dict(os.environ):
        KEY_ENV not in seen["env"] and "PATH" in seen["env"])
     record_script_check(fails, "result + usage parsed", r["text"] == "SYNTHESIZED INSIGHT" and r["in_tok"] == 900 and r["out_tok"] == 120
        and r["error"] is None)
+    record_script_check(fails, "provider spawn is admitted and captured as bytes for safe decoding",
+       callable(seen["admit_spawn"]) and seen["text"] is None)
 
     print("-- plan-window smartness: the requested tier is honored, never upgraded to the default model --")
     se.run_prompt("cheap classify…", model="claude-haiku-4-5-20251001")

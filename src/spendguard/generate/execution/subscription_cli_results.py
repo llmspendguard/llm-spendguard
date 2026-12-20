@@ -3,6 +3,15 @@ import json
 import time
 
 
+def decode_lane_completed_output(completed):
+    """Decode captured bytes reversibly without universal newline translation."""
+    for field in ("stdout", "stderr"):
+        value = getattr(completed, field)
+        if isinstance(value, bytes):
+            setattr(completed, field, value.decode("utf-8", errors="surrogateescape"))
+    return completed
+
+
 def antigravity_completed_response(completed, started_at, decode_result, decode_usage, error_result):
     """Decode the completed CLI transport without changing its provider error/usage contract."""
     if completed.returncode != 0:
@@ -31,7 +40,7 @@ def kimi_warm_prompt_result(full, model, reasoning, timeout, durable_dispatch_id
             raise
         if durable_dispatch_id:
             raise
-        _r = {"error": f"kimi daemon raised: {str(_e)[:150]}"}
+        _r = {"error": f"kimi daemon raised: {_e}"}
     if durable_dispatch_id:
         append_evidence(
             durable_dispatch_id, stdout=json.dumps(_r) + "\n")
@@ -46,7 +55,7 @@ def kimi_warm_prompt_result(full, model, reasoning, timeout, durable_dispatch_id
         # adapter fall back to the metered API + back off the lane. NEVER surface the refusal text as `text`. (A
         # merely TRANSIENT daemon problem — would-not-start / dead pipe / timeout — has no tool_error, so it still
         # falls through to one cold `kimi -p` below.)
-        return {"error": (_r.get("error") or "kimi acp refused the request")[:200]}
+        return {"error": (_r.get("error") or "kimi acp refused the request")}
     return None
 
 
