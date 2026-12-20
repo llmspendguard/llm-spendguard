@@ -1,23 +1,6 @@
-"""FOLLOW-UP to a34ef34 (an explicit timeout_s no longer breaks the Anthropic VISION path). a34ef34 OMITS the httpx
-client timeout for an images= call — so the ONLY remaining wall-clock bound on a vision request is the daemon-thread
-join + c.close() in _call_once._anth_msg. That bound must be PROVEN, not assumed: removing the httpx timeout must not
-have removed the ceiling. This guard pins two things a34ef34's success-path test does not:
+"""Vision requests close at the worker deadline and configure the SDK's read timeout.
 
-  PART 2 — HANG-STILL-BOUNDED. A fake Anthropic transport whose streamed read BLOCKS far past the deadline is still cut
-  at ~timeout_s with a _CallDeadline (NOT a hang), AND its client was built WITHOUT the httpx `timeout` (the omitted-
-  vision path) AND c.close() was invoked (the real billing-cancel). So the daemon-join alone bounds vision.
-
-  PART 3 — SURFACE PARITY. The named vision entry adapters.vision(images=…, timeout_s=…) inherits the fix (its client
-  also OMITS `timeout`) because it funnels through the same call()→_call_once.
-
-Surface parity for the OTHER entries is structural, not something a unit test re-proves per surface (verified by reading,
-recorded in docs/VISION.md): adapters.call(images=…), bulk_delegate(images_for=…) via _run_task_on_api, and
-crossllm.ask_vision (which calls bulk_delegate) all reach the SAME _call_once through adapters.call(images=…). The
-Anthropic BATCH submit path (experiment._promote_batch / submit.guarded_submit) constructs timeout-FREE clients — it
-never hands the SDK a per-call httpx timeout, so it was never subject to this trap. A REGRESSION that re-adds an
-unconditional httpx timeout to _call_once is caught behaviorally by tests/test_anthropic_vision_timeout.py (its "the
-vision client OMITS `timeout`" assertion fails the moment the timeout stops being images-conditioned) — so that class of
-regression is already un-regressable without a fragile source-scan here.
+The named vision entry shares the same client setup and still succeeds for a normal response.
 
 Offline, no network, no spend. Isolated SPENDGUARD_HOME.
 """
@@ -126,9 +109,9 @@ def main():
     ck("the outcome is a _CallDeadline (a wall-clock deadline, not a generic transport error)",
        rv.get("error_type") == "_CallDeadline")
     ck("the deadline reason is surfaced whole", "deadline_exceeded" in (rv.get("error") or ""))
-    ck("the vision client was built WITHOUT the httpx `timeout` (the omitted-vision path a34ef34 introduced)",
-       bool(init_kwargs) and "timeout" not in init_kwargs[-1])
-    ck("c.close() WAS invoked (the real billing-cancel — vision keeps the cancel even without the httpx timeout)",
+    ck("the vision client has the task's read timeout",
+       bool(init_kwargs) and init_kwargs[-1]["timeout"].read == TIMEOUT_S)
+    ck("c.close() WAS invoked at the deadline",
        getattr(_BlockingAnthropic, "last", None) is not None and _BlockingAnthropic.last.closed_flag["closed"])
 
     # ── PART 3: the NAMED vision entry inherits the fix (funnels through call()→_call_once) ──
@@ -154,13 +137,13 @@ def main():
         def close(self):
             pass
 
-    print("\n-- PART 3: adapters.vision(images=…, timeout_s=…) inherits the omit-timeout fix --")
+    print("\n-- PART 3: adapters.vision(images=…, timeout_s=…) inherits the read bound --")
     init_kwargs.clear()
     anthropic.Anthropic = _OkAnthropic
-    rvn = adapters.vision(MODEL, "Describe the image.", [PNG], timeout_s=120)
+    rvn = adapters.vision(MODEL, "Describe the image.", [PNG], timeout_s=TIMEOUT_S)
     ck("the named vision entry succeeds (returns a caption)", not rvn.get("error") and bool(rvn.get("text")))
-    ck("its client OMITS `timeout` too (adapters.vision → call → _call_once, same path)",
-       bool(init_kwargs) and "timeout" not in init_kwargs[-1])
+    ck("its client has the same read timeout",
+       bool(init_kwargs) and init_kwargs[-1]["timeout"].read == TIMEOUT_S)
 
     print(f"\n{'[FAIL]' if fails else 'OK'} test_anthropic_vision_hang_bounded: {len(fails)} failure(s)")
     return 1 if fails else 0

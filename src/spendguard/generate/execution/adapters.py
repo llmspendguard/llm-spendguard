@@ -2078,15 +2078,11 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # timeout: fast-connect / full-read budget (see _http_timeout). max_retries=0: vendor_call owns the
             # retry loop, and the SDK's default of 2 would silently TRIPLE a down vendor's wall time inside a
             # single attempt — invisible to the caller's deadline, which is how the 3h30m run stayed hidden.
-            # The httpx client timeout cancels a dead/slow connection fast — but on a VISION request (large image
-            # body) it surfaces as a spurious "Connection error." (the anthropic-vision-on-timeout_s trap: it failed
-            # a whole bakeoff slate of opus, 40/40, that were fine without it). The daemon-thread join + c.close()
-            # below is the REAL wall-clock cancel and works for vision too, so for an images= call we keep the
-            # deadline via that path and OMIT the httpx client timeout that breaks vision. max_retries=0 whenever
-            # timeout_s (vendor_call owns the retry loop; the SDK default of 2 would triple a down vendor's wall time).
+            # Closing at the worker deadline alone does not bound a blocked read. Image calls need the same read
+            # timeout as text calls so the transport has a finite bound after closure, even on a large request body.
             anthropic_retry_count = _sdk_client_max_retries(timeout_s)
             anthropic_client_options = {} if anthropic_retry_count is None else {"max_retries": anthropic_retry_count}
-            if timeout_s and not images:
+            if timeout_s:
                 anthropic_client_options["timeout"] = _http_timeout(timeout_s, anthropic_sdk_base_client)
             c = anthropic.Anthropic(api_key=key, **anthropic_client_options)
             _uc = ([{"type": "text", "text": prompt}] + _image_parts(images, "anthropic")) if images else prompt

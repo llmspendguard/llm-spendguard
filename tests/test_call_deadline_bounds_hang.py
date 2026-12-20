@@ -41,12 +41,13 @@ def check(label, cond):
 
 _DELAY = {"v": 0.0}
 _CLOSED = {"v": False}
+_CLIENT_OPTIONS = []
 
 
 class _FakeClient:
     """SDK double: completion yields to a controlled timeline; close records cancellation."""
     def __init__(self, **_kw):
-        pass
+        _CLIENT_OPTIONS.append(_kw)
 
     def _create(self, **_kw):
         _timeline.provider_delay(_DELAY["v"])
@@ -63,7 +64,7 @@ class _FakeClient:
         _CLOSED["v"] = True
 
 
-openai.OpenAI = lambda **kw: _FakeClient()                 # every _call_once client is the fake
+openai.OpenAI = lambda **kw: _FakeClient(**kw)             # every _call_once client is the fake
 config.api_key = lambda name: "sk-fake"                    # a truthy key so _call_once reaches the client
 vendor_call.served_check = lambda prov, raw: "unchecked"   # skip the live-catalog preflight (no network in the test)
 
@@ -77,7 +78,14 @@ check("client closed exactly at the deadline", _timeline.closed_at == [t0 + DEAD
 check("returned an error (did not hang, did not fabricate a result)", bool(r.get("error")))
 check("the error is a deadline", "deadline" in (r.get("error") or "").lower() or r.get("error_type") == "_CallDeadline")
 check("the client was CLOSED (in-flight request cancelled → billing stops)", _CLOSED["v"] is True)
+check("OpenAI SDK read timeout equals the task bound", _CLIENT_OPTIONS[-1]["timeout"].read == DEADLINE_BOUND_S)
 check("no text was invented for the timed-out call", not r.get("text"))
+
+_clients_before_compat = len(_CLIENT_OPTIONS)
+adapters._call_once("zai:glm-5.2", "hi", max_tokens=100, timeout_s=DEADLINE_BOUND_S)
+check("OpenAI-compatible SDK read timeout equals the task bound",
+      len(_CLIENT_OPTIONS) == _clients_before_compat + 1
+      and _CLIENT_OPTIONS[-1]["timeout"].read == DEADLINE_BOUND_S)
 
 print("-- a fast create() returns normally with EXACT usage (no cost regression) --")
 _DELAY["v"] = 0.0
@@ -112,7 +120,7 @@ class _FakeAnthStream:
 
 class _FakeAnthropic:
     def __init__(self, **_kw):
-        pass
+        _CLIENT_OPTIONS.append(_kw)
 
     @property
     def messages(self):
@@ -123,7 +131,7 @@ class _FakeAnthropic:
         _CLOSED["v"] = True
 
 
-anthropic.Anthropic = lambda **kw: _FakeAnthropic()
+anthropic.Anthropic = lambda **kw: _FakeAnthropic(**kw)
 _DELAY["v"] = PROVIDER_PENDING_S
 _CLOSED["v"] = False
 t0 = _timeline.now
@@ -132,11 +140,24 @@ check("anthropic hang joins and closes exactly at deadline",
       _timeline.joins[-1] == DEADLINE_BOUND_S and _timeline.closed_at[-1] == t0 + DEADLINE_BOUND_S)
 check("anthropic returns a deadline error", ra.get("error_type") == "_CallDeadline")
 check("anthropic client closed on the deadline", _CLOSED["v"] is True)
+check("Anthropic SDK read timeout equals the task bound", _CLIENT_OPTIONS[-1]["timeout"].read == DEADLINE_BOUND_S)
 _DELAY["v"] = 0.0
 _CLOSED["v"] = False
 ra2 = adapters._call_once("anthropic:claude-opus-4-8", "hi", max_tokens=100, timeout_s=FAST_CALL_BOUND_S)
 check("fast anthropic call succeeds with exact usage", ra2.get("error") is None and ra2.get("text") == "ok"
       and ra2.get("in_tok") == 5 and ra2.get("out_tok") == 3)
+
+print("-- vision calls retain the same read bound --")
+_original_image_parts = adapters._image_parts
+try:
+    adapters._image_parts = lambda images, kind: []
+    adapters._call_once("anthropic:claude-opus-4-8", "hi", max_tokens=100,
+                        timeout_s=DEADLINE_BOUND_S, images=["image"])
+finally:
+    adapters._image_parts = _original_image_parts
+vision_timeout = _CLIENT_OPTIONS[-1].get("timeout")
+check("Anthropic vision SDK read timeout equals the task bound",
+      vision_timeout is not None and vision_timeout.read == DEADLINE_BOUND_S)
 
 print(f"\n{'[FAIL]' if _fails else 'OK'} test_call_deadline_bounds_hang: {len(_fails)} failure(s)")
 sys.exit(1 if _fails else 0)

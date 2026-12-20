@@ -4,11 +4,10 @@ The trap (2026-09-27): `adapters.call(images=…, timeout_s=120)` handed the Ant
 on a vision request (large image body) that surfaced as "Connection error." → the call returned None. A whole bakeoff
 slate of claude-opus-4-8 failed 40/40 on `7thsense-vision-caption` while gpt-5-nano/mini and gemini succeeded; the
 known-good production caller (7thsense vision/openai_backend.py) had ALREADY learned to never forward `timeout` for this
-reason. The fix (adapters._call_once): for an `images=` call, keep the wall-clock deadline via the daemon-thread join +
-c.close() (which cancels billing) but OMIT the httpx client timeout that breaks vision. Text keeps the httpx timeout.
+reason. The worker deadline closes the client, and the SDK read timeout bounds a read that remains blocked after close.
 
 This test fakes the Anthropic SDK client (no network, no spend) and pins BOTH halves: a vision call with timeout_s
-SUCCEEDS (not None / not "Connection error.") and its client is built WITHOUT `timeout`; a text call with the same
+SUCCEEDS (not None / not "Connection error.") and its client has a bounded read timeout; a text call with the same
 timeout_s still passes `timeout` (unchanged). Offline, isolated home.
 """
 
@@ -36,6 +35,7 @@ from spendguard import adapters                                     # noqa: E402
 # a real, tiny 1x1 PNG data URL — adapters._load_image parses it (reads dims), so the vision path runs for real
 PNG = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 MODEL = "anthropic:claude-opus-4-8"                                 # a real catalog model, so pricing/context resolve
+VISION_TASK_BOUND_S = 120
 
 
 def main():
@@ -83,17 +83,17 @@ def main():
 
     anthropic.Anthropic = _FakeAnthropic                          # monkeypatch the SDK class (test setup, like the other vision tests)
 
-    print("-- a VISION call with timeout_s: succeeds AND is built WITHOUT the httpx client timeout --")
+    print("-- a VISION call with timeout_s: succeeds AND has a bounded read timeout --")
     init_kwargs.clear()
-    rv = adapters.call(MODEL, "Describe the image.", images=[PNG], timeout_s=120)
+    rv = adapters.call(MODEL, "Describe the image.", images=[PNG], timeout_s=VISION_TASK_BOUND_S)
     record_script_check(fails, "vision call did NOT collapse to error/None (returns text)", not rv.get("error") and bool(rv.get("text")))
     record_script_check(fails, "an Anthropic client was constructed", len(init_kwargs) >= 1)
-    record_script_check(fails, "the vision client OMITS `timeout` (the httpx timeout that breaks vision)",
-       bool(init_kwargs) and "timeout" not in init_kwargs[-1])
+    record_script_check(fails, "the vision client receives the configured read timeout",
+       bool(init_kwargs) and init_kwargs[-1]["timeout"].read == VISION_TASK_BOUND_S)
 
     print("\n-- a TEXT call with the same timeout_s: unchanged, still passes the httpx client timeout --")
     init_kwargs.clear()
-    rt = adapters.call(MODEL, "Say hello.", timeout_s=120)
+    rt = adapters.call(MODEL, "Say hello.", timeout_s=VISION_TASK_BOUND_S)
     record_script_check(fails, "text call succeeds", not rt.get("error") and bool(rt.get("text")))
     record_script_check(fails, "the text client still receives `timeout` (fast-connect cancel preserved for text)",
        bool(init_kwargs) and "timeout" in init_kwargs[-1])

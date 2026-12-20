@@ -1876,6 +1876,7 @@ class _GatedStreamManager:
         self._inner, self._model, self._kw, self._t0 = inner, model, kw, t0
         self._final_attr, self._est_fn, self._act_fn = final_attr, est_fn, act_fn
         self._recorded = False
+        self._entered_stream = None
 
     def record(self, msg):
         if self._recorded or msg is None:
@@ -1889,20 +1890,34 @@ class _GatedStreamManager:
                              f"this call is MISSING from the ledger.\n")
 
     def __enter__(self):
-        return _GatedMessageStream(self._inner.__enter__(), self, self._final_attr)
+        self._entered_stream = self._inner.__enter__()
+        return _GatedMessageStream(self._entered_stream, self, self._final_attr)
 
     def __exit__(self, *exc):
+        interrupted = bool(exc and exc[0] is not None)
         try:
+            if interrupted and not self._recorded and self._entered_stream is not None:
+                # The SDK accumulates provider-reported usage before a failed read; do not resume that read.
+                snapshot = getattr(self._entered_stream, "current_message_snapshot", None)
+                usage = self._act_fn(snapshot) if snapshot is not None else None
+                if usage:
+                    self._recorded = True
+                    provider_usage = getattr(snapshot, "usage", None)
+                    _record_rt(self._model, self._kw, *usage, cached=_cached_in(snapshot),
+                               cache_creation=_cache_creation(snapshot),
+                               cache_read_tok=getattr(provider_usage, "cache_read_input_tokens", None),
+                               latency=time.monotonic() - self._t0, partial_usage=True)
             # LAST CHANCE. A caller that consumed the stream without calling get_final_message would
             # otherwise slip through; the SDK has already accumulated the message by exit, so this costs
             # nothing and closes the path. Silent on failure — never mask the caller's own exception.
-            if not self._recorded:
+            if not interrupted and not self._recorded:
                 inner = getattr(self._inner, "__stream__", None) or getattr(self._inner, "_stream", None)
                 getter = getattr(inner, self._final_attr, None) if inner is not None else None
                 if callable(getter):
                     self.record(getter())
-        except Exception:
-            pass
+        except Exception as error:
+            if interrupted:
+                sys.stderr.write(f"[spend_gate] WARN interrupted stream usage not recorded ({error})\n")
         return self._inner.__exit__(*exc)
 
 
