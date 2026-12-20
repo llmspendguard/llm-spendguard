@@ -47,9 +47,6 @@ _RECEIPT_QUEUE_READ_STRICT = contextvars.ContextVar("receipt_queue_read_strict",
 LANE_DRAIN_NEVER_RAN = -math.inf
 MAINTENANCE_HISTORY_LIMIT = 100
 MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
-MAINTENANCE_SNAPSHOT_EVENT_SUFFIX = ".snapshot-event"
-MAINTENANCE_EVENT_FILE_MODE = 0o600
-MAINTENANCE_EVENT_COMPACTION_BYTES_DEFAULT = 1024 * 1024
 MAINTENANCE_MIGRATION_BUDGET_SECONDS = 20.0
 RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT = 300.0
 QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT = 20.0
@@ -2319,17 +2316,24 @@ def read_background_maintenance_status():
     """Read compact background maintenance outcomes without opening the ledger."""
     from ...store.configuration import home_dir
     from ...platform import read_snapshot_maintenance_status
-    return read_snapshot_maintenance_status(pathlib.Path(home_dir()) / MAINTENANCE_STATUS_FILENAME)
+    path = pathlib.Path(home_dir()) / MAINTENANCE_STATUS_FILENAME
+    try:
+        status = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        status = {"latest": {}, "history": []}
+    status.setdefault("latest", {}).update(read_snapshot_maintenance_status(path)["latest"])
+    status.setdefault("history", [])
+    return status
 
 
-def record_background_maintenance_outcome(name, result, duration, error=None):
+def record_background_maintenance_outcome(name, result, duration, error=None, *, snapshot_locked_started_ns=None):
     """Atomically retain the latest outcome and a bounded history under the home."""
     from ...store.configuration import home_dir
     path = pathlib.Path(home_dir()) / MAINTENANCE_STATUS_FILENAME
     path.parent.mkdir(parents=True, exist_ok=True)
-    if name == "full_snapshot_retention" and error is not None:
+    if name == "full_snapshot_retention" and snapshot_locked_started_ns is None:
         outcome = {"name": name, "timestamp": _iso(_utcnow()), "duration_seconds": duration,
-                   "result": result, "error": error if isinstance(error, dict) else
+                   "result": result, "error": error if isinstance(error, dict) or error is None else
                    {"class": type(error).__name__, "message": str(error)}}
         _publish_snapshot_maintenance_outcome(path, outcome)
         return
@@ -2364,66 +2368,36 @@ def record_background_maintenance_outcome(name, result, duration, error=None):
             status["latest"][name] = outcome
         if name == "ledger_space" and isinstance(result, dict) and result.get("status") == "complete":
             status["ledger_space_last_complete"] = outcome
-        status["history"] = (status["history"] + [outcome])[-MAINTENANCE_HISTORY_LIMIT:]
+        history = status["history"] + [outcome]
+        recent = history[-MAINTENANCE_HISTORY_LIMIT:]
+        status["history"] = [entry for entry in history[:-MAINTENANCE_HISTORY_LIMIT]
+                             if entry.get("name") == "full_snapshot_retention" and entry.get("error")] + recent
         if name == "full_snapshot_retention":
-            _publish_snapshot_maintenance_outcome(path, outcome)
+            _publish_snapshot_maintenance_outcome(path, outcome, locked_started_ns=snapshot_locked_started_ns)
         temporary = path.with_suffix(path.suffix + ".new")
         temporary.write_text(json.dumps(status, separators=(",", ":")), encoding="utf-8")
         os.replace(temporary, path)
 
 
-def _publish_snapshot_maintenance_outcome(path, outcome):
-    """Append a snapshot event independently of the maintenance writer lock."""
-    destination = path.with_name(path.name + MAINTENANCE_SNAPSHOT_EVENT_SUFFIX)
-    outcome["event_id"] = uuid.uuid4().hex
-    encoded = json.dumps(outcome, separators=(",", ":")).encode("utf-8")
-    detail_path = destination.with_name(destination.name + "." + outcome["event_id"] + ".detail")
-    descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_APPEND, MAINTENANCE_EVENT_FILE_MODE)
-    try:
-        pipe_buf = os.fpathconf(descriptor, "PC_PIPE_BUF")
-        if len(encoded) + 2 > pipe_buf:
-            temporary = detail_path.with_name(detail_path.name + ".new")
-            try:
-                with temporary.open("xb") as detail:
-                    detail.write(encoded)
-                    detail.flush()
-                    os.fsync(detail.fileno())
-                os.replace(temporary, detail_path)
-            finally:
-                temporary.unlink(missing_ok=True)
-            encoded = json.dumps({"event_id": outcome["event_id"], "detail_file": detail_path.name},
-                                 separators=(",", ":")).encode("utf-8")
-        line = b"\n" + encoded + b"\n"
-        if len(line) > pipe_buf:
-            raise ValueError("snapshot maintenance event reference exceeds atomic append size")
-        while True:
-            if os.write(descriptor, line) != len(line):
-                raise OSError("short snapshot maintenance event append")
-            try:
-                active = destination.stat()
-                opened = os.fstat(descriptor)
-                if (active.st_dev, active.st_ino) == (opened.st_dev, opened.st_ino):
-                    break
-            except FileNotFoundError:
-                pass
-            os.close(descriptor)
-            descriptor = None
-            descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_APPEND, MAINTENANCE_EVENT_FILE_MODE)
-    finally:
-        if descriptor is not None:
-            os.close(descriptor)
+def _publish_snapshot_maintenance_outcome(path, outcome, *, locked_started_ns=None):
+    """Publish without depending on the maintenance status lock."""
+    from ...platform import publish_snapshot_maintenance_outcome
+    return publish_snapshot_maintenance_outcome(path, outcome, locked_started_ns=locked_started_ns)
 
 
-def run_recorded_background_maintenance(name, operation):
+def run_recorded_background_maintenance(name, operation, *, snapshot_locked_started_ns=None):
     """Run one background operation and persist success or its exception."""
     started = time.monotonic()
+    snapshot_context = ({} if snapshot_locked_started_ns is None else
+                        {"snapshot_locked_started_ns": snapshot_locked_started_ns})
     try:
         result = operation()
     except Exception as error:
         record_background_maintenance_outcome(
-            name, getattr(error, "archive_maintenance_progress", None), time.monotonic() - started, error)
+            name, getattr(error, "archive_maintenance_progress", None), time.monotonic() - started, error,
+            **snapshot_context)
         raise
-    record_background_maintenance_outcome(name, result, time.monotonic() - started)
+    record_background_maintenance_outcome(name, result, time.monotonic() - started, **snapshot_context)
     return result
 
 
@@ -2600,7 +2574,7 @@ def run_queue_background_maintenance(*, deadline_at=None):
         raise RuntimeError("queue maintenance writer lock unavailable")
     try:
         errors = []
-        from ...platform import (compact_snapshot_maintenance_events, maintain_gate_audit_index_batch,
+        from ...platform import (maintain_gate_audit_index_batch,
                                  maintain_legacy_submission_archive, run_scheduled_home_reclaim)
         from ...store.configuration import LOG
         from ...analyze.spend_reporting import refresh_receipt_render_snapshot
@@ -2611,15 +2585,6 @@ def run_queue_background_maintenance(*, deadline_at=None):
         if deadline_at is None:
             deadline_at = time.monotonic() + float(_qcfg(
                 "maintenance_tick_budget_seconds", QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT))
-        from ...store.configuration import home_dir
-        try:
-            compact_snapshot_maintenance_events(
-                pathlib.Path(home_dir()) / MAINTENANCE_STATUS_FILENAME,
-                byte_budget=int(_qcfg("maintenance_event_compaction_bytes", MAINTENANCE_EVENT_COMPACTION_BYTES_DEFAULT)),
-                deadline=deadline_at)
-        except Exception as error:
-            errors.append({"class": type(error).__name__, "message": str(error)})
-            logging.getLogger(__name__).exception("Background maintenance failed: snapshot event compaction")
         latest = read_background_maintenance_status().get("latest", {}).get("receipt_render_snapshot", {})
         last_refresh = latest.get("timestamp")
         interval = float(_qcfg("receipt_refresh_interval_seconds", RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT))
@@ -2694,11 +2659,15 @@ def run_queue_background_maintenance(*, deadline_at=None):
         record_background_maintenance_outcome(
             "full_snapshot_retention", {"status": "deferred", "reason": "snapshot retention writer lock busy"}, 0.0)
         return errors
+    snapshot_locked_started_ns = time.time_ns()
     try:
-        run_recorded_background_maintenance("full_snapshot_retention", lambda: retain_verified_full_snapshots(
+        snapshot_result = run_recorded_background_maintenance("full_snapshot_retention", lambda: retain_verified_full_snapshots(
             budget_seconds=float(_qcfg("full_snapshot_verification_budget_seconds",
                                        QUEUE_SNAPSHOT_VERIFICATION_BUDGET_SECONDS_DEFAULT)),
-            deadline_at=deadline_at))
+            deadline_at=deadline_at), snapshot_locked_started_ns=snapshot_locked_started_ns)
+        if (snapshot_result or {}).get("status") != "deferred":
+            from ...platform import compact_snapshot_maintenance_events
+            compact_snapshot_maintenance_events(snapshot_home / MAINTENANCE_STATUS_FILENAME, deadline=deadline_at)
     except Exception as error:
         errors.append({"class": type(error).__name__, "message": str(error)})
         logging.getLogger(__name__).exception("Background maintenance failed: full_snapshot_retention")

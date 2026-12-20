@@ -36,8 +36,8 @@ def test_snapshot_verification_lock_failure_reaches_scheduler_health():
         for candidate in candidates:
             candidate.touch()
         original = lane_queue.run_recorded_background_maintenance
-        def run_only_snapshot(name, operation):
-            return original(name, operation) if name == "full_snapshot_retention" else {}
+        def run_only_snapshot(name, operation, **kwargs):
+            return original(name, operation, **kwargs) if name == "full_snapshot_retention" else {}
         for lock_result in (-1, OSError(errno.EIO, "lock I/O error")):
             with patch("spendguard.store.configuration.home_dir", return_value=home), \
                     patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \

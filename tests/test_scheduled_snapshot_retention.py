@@ -271,9 +271,9 @@ def test_scheduled_snapshot_retention_verified_successor():
             from spendguard.manage.token_operations import lane_queue
             original_recorded = lane_queue.run_recorded_background_maintenance
 
-            def run_snapshot_only(name, operation):
+            def run_snapshot_only(name, operation, **kwargs):
                 if name == "full_snapshot_retention":
-                    return original_recorded(name, operation)
+                    return original_recorded(name, operation, **kwargs)
                 return {}
 
             with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \

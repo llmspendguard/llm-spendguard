@@ -388,16 +388,143 @@ def collect_full_snapshot_candidates(directory, deadline):
 SNAPSHOT_DEFERRAL_COUNT_LIMIT_DEFAULT = 3
 SNAPSHOT_DEFERRAL_AGE_LIMIT_SECONDS_DEFAULT = 24 * 60 * 60
 SNAPSHOT_MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
-SNAPSHOT_MAINTENANCE_EVENT_SUFFIX = ".snapshot-event"
+SNAPSHOT_LATEST_SUFFIX = ".snapshot-latest"
+SNAPSHOT_LOCK_MARKER_SUFFIX = ".snapshot-lock-unavailable"
+SNAPSHOT_FAILURE_DIRECTORY_SUFFIX = ".snapshot-failures"
+SNAPSHOT_RECORD_MODE = 0o600
 
 
 def read_snapshot_maintenance_status(path=None):
-    """Read the compact maintenance status without opening the ledger."""
+    """Read only the latest snapshot outcome, independent of retained history."""
+    import json
     from spendguard.store.configuration import home_dir
-    from .snapshot_event_journal import read_snapshot_event_status
 
     path = Path(path) if path is not None else Path(home_dir()) / SNAPSHOT_MAINTENANCE_STATUS_FILENAME
-    return read_snapshot_event_status(path)
+    latest = path.with_name(path.name + SNAPSHOT_LATEST_SUFFIX)
+    records = []
+    for record_path in (latest, path.with_name(path.name + SNAPSHOT_LOCK_MARKER_SUFFIX)):
+        try:
+            with record_path.open(encoding="utf-8") as stream:
+                records.append(json.load(stream))
+        except FileNotFoundError:
+            records.append(None)
+        except (OSError, ValueError, UnicodeError) as error:
+            records.append({"name": "full_snapshot_retention", "error": {
+                "class": "UnreadableSnapshotMaintenanceRecord", "message": str(error)}})
+    outcome, marker = records
+    if marker and (not marker.get("sequence") or marker["sequence"] > (outcome or {}).get("locked_started_ns", 0)):
+        outcome = marker
+    return {"latest": {"full_snapshot_retention": outcome} if outcome else {}, "history": []}
+
+
+def _sync_snapshot_maintenance_directory(directory):
+    import os
+
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _replace_snapshot_maintenance_json(path, value):
+    import json
+    import os
+    import uuid
+
+    temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as stream:
+            json.dump(value, stream, separators=(",", ":"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        _sync_snapshot_maintenance_directory(path.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def publish_snapshot_maintenance_outcome(path, outcome, *, locked_started_ns=None):
+    """Durably retain each failure and publish the newest decisive snapshot state."""
+    import json
+    import os
+    import time
+    import uuid
+
+    path = Path(path)
+    outcome = dict(outcome, event_id=uuid.uuid4().hex, sequence=time.time_ns())
+    if outcome.get("error"):
+        directory = path.with_name(path.name + SNAPSHOT_FAILURE_DIRECTORY_SUFFIX)
+        directory.mkdir(parents=True, exist_ok=True)
+        _sync_snapshot_maintenance_directory(path.parent)
+        name = f"{outcome['sequence']}-{os.getpid()}-{outcome['event_id']}"
+        temporary = directory / ("." + name + ".tmp")
+        destination = directory / (name + ".json")
+        try:
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, SNAPSHOT_RECORD_MODE)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                json.dump(outcome, stream, separators=(",", ":"))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.link(temporary, destination)
+            _sync_snapshot_maintenance_directory(directory)
+        finally:
+            temporary.unlink(missing_ok=True)
+    if locked_started_ns is None:
+        if outcome.get("error"):
+            _replace_snapshot_maintenance_json(path.with_name(path.name + SNAPSHOT_LOCK_MARKER_SUFFIX), outcome)
+        return outcome
+    if not outcome.get("error") and (outcome.get("result") or {}).get("status") != "deferred":
+        outcome["locked_started_ns"] = locked_started_ns
+    latest_path = path.with_name(path.name + SNAPSHOT_LATEST_SUFFIX)
+    previous = read_snapshot_maintenance_status(path)["latest"].get("full_snapshot_retention") or {}
+    result = outcome.get("result") or {}
+    if previous.get("error") and not outcome.get("error") and result.get("status") == "deferred":
+        return outcome
+    if result.get("status") == "deferred" and previous.get("locked_started_ns"):
+        outcome["locked_started_ns"] = previous["locked_started_ns"]
+    if outcome["sequence"] > previous.get("sequence", 0):
+        _replace_snapshot_maintenance_json(latest_path, outcome)
+    return outcome
+
+
+def compact_snapshot_maintenance_events(status_path, *, deadline):
+    """Fold published failures once under the existing status lock, within the tick deadline."""
+    import fcntl
+    import json
+    import time
+
+    path = Path(status_path)
+    directory = path.with_name(path.name + SNAPSHOT_FAILURE_DIRECTORY_SUFFIX)
+    if not directory.exists():
+        return {"status": "complete", "folded": 0}
+    with path.with_suffix(path.suffix + ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with path.open(encoding="utf-8") as stream:
+                status = json.load(stream)
+        except FileNotFoundError:
+            status = {"latest": {}, "history": []}
+        history = status.setdefault("history", [])
+        seen = {entry.get("event_id") for entry in history}
+        folded = 0
+        with __import__("os").scandir(directory) as entries:
+            for entry in entries:
+                if time.monotonic() >= deadline:
+                    return {"status": "deferred", "folded": folded}
+                if not entry.name.endswith(".json") or not entry.is_file(follow_symlinks=False):
+                    continue
+                event_path = Path(entry.path)
+                with event_path.open(encoding="utf-8") as stream:
+                    event = json.load(stream)
+                if event["event_id"] not in seen:
+                    history.append(event)
+                    seen.add(event["event_id"])
+                    _replace_snapshot_maintenance_json(path, status)
+                event_path.unlink()
+                _sync_snapshot_maintenance_directory(directory)
+                folded += 1
+        return {"status": "complete", "folded": folded}
 
 
 def snapshot_retention_deferral_health(now):

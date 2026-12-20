@@ -5,6 +5,7 @@ align_test_startup_home(prefix=__name__)
 
 import datetime
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,15 +33,15 @@ def test_deferral_health_count_age_and_receipt():
 
         with patch.object(schedule, "LABEL", "fixture.schedule"):
             for _ in range(COUNT_LIMIT):
-                lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "deferred"}, 0)
+                lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "deferred"}, 0, snapshot_locked_started_ns=time.time_ns())
             report = health()
             job = next(job for job in report["jobs"] if job["label"] == "full_snapshot_retention")
             assert job["status"] == "RED" and "3" in job["detail"]
             with patch.object(fleet, "launchd_host_health", return_value=report):
                 assert "full_snapshot_retention" in fleet.launchd_receipt_health()
                 assert "RED" in fleet.launchd_receipt_health()
-            lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "complete"}, 0)
-            lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "deferred"}, 0)
+            lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "complete"}, 0, snapshot_locked_started_ns=time.time_ns())
+            lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "deferred"}, 0, snapshot_locked_started_ns=time.time_ns())
             job = next(job for job in health(FIXTURE_NOW.timestamp() + AGE_LIMIT_SECONDS)["jobs"]
                        if job["label"] == "full_snapshot_retention")
             assert job["status"] == "RED" and str(AGE_LIMIT_SECONDS) in job["detail"]
@@ -67,20 +68,20 @@ def test_snapshot_maintenance_error_is_red_until_success():
 
         with patch.object(lane_queue.os, "replace", side_effect=fail_shared_status_replace):
             try:
-                lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "complete"}, 0)
+                lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "complete"}, 0, snapshot_locked_started_ns=time.time_ns())
             except OSError:
                 pass
             else:
                 raise AssertionError("shared status publication should fail")
         report = fleet.launchd_host_health(agents_dir=directory, now=FIXTURE_NOW.timestamp())
         assert all(job["label"] != "full_snapshot_retention" for job in report["jobs"])
-        lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "complete"}, 0)
+        lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "complete"}, 0, snapshot_locked_started_ns=time.time_ns())
         report = fleet.launchd_host_health(agents_dir=directory, now=FIXTURE_NOW.timestamp())
         assert all(job["label"] != "full_snapshot_retention" for job in report["jobs"])
         lane_queue.record_background_maintenance_outcome("full_snapshot_retention", None, 0, error)
-        lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "deferred"}, 0)
+        lane_queue.record_background_maintenance_outcome("full_snapshot_retention", {"status": "deferred"}, 0, snapshot_locked_started_ns=time.time_ns())
         outcome = lane_queue.read_background_maintenance_status()["latest"]["full_snapshot_retention"]
-        assert outcome["error"] is None and outcome["result"]["deferral_count"] == 1
+        assert outcome["error"]["message"] == str(error)
 
 
 if __name__ == "__main__":

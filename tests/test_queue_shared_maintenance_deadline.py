@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix=__name__)
 
 import tempfile
+import time
 import sqlite3
 import contextlib
 import io
@@ -46,9 +47,9 @@ def test_queue_defers_all_steps_after_the_first_unit_spends_deadline():
     retention.assert_not_called()
     for name in ("ledger", "receipt_render_snapshot", "home_reclaim",
                  "delegate_archive_index_backfill", "true_down_restore_index_backfill",
-                 "gate_audit_index_backfill", "legacy_submission_archive_index", "queue_archive_index_backfill",
-                 "full_snapshot_retention"):
+                 "gate_audit_index_backfill", "legacy_submission_archive_index", "queue_archive_index_backfill"):
         assert latest[name]["result"]["status"] == "deferred", (name, latest.get(name))
+    assert "full_snapshot_retention" not in latest
     assert clock.now <= deadline + BOUNDED_UNIT_SECONDS
 
 
@@ -68,11 +69,11 @@ def test_archive_batches_receive_the_shared_tick_deadline():
 def test_scheduled_reclaim_receives_shared_tick_deadline():
     tick_deadline = SHARED_TICK_SECONDS
 
-    def run_reclaim_step(name, operation):
+    def run_reclaim_step(name, operation, **_kwargs):
         if name == "home_reclaim":
             operation()
 
-    with patch.object(lane_queue, "time", SimpleNamespace(monotonic=lambda: 0.0)), \
+    with patch.object(lane_queue, "time", SimpleNamespace(monotonic=lambda: 0.0, time_ns=time.time_ns)), \
             patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
             patch.object(lane_queue, "_release_drain_lock"), \
             patch.object(lane_queue, "maintain_ledger_space_report"), \
@@ -90,12 +91,12 @@ def test_snapshot_verification_uses_tick_deadline_and_its_own_budget():
     def configured_budget(name, default):
         return snapshot_budget if name == "full_snapshot_verification_budget_seconds" else default
 
-    def run_snapshot_step(name, operation):
+    def run_snapshot_step(name, operation, **_kwargs):
         if name == "full_snapshot_retention":
             return operation()
         return {}
 
-    with patch.object(lane_queue, "time", SimpleNamespace(monotonic=lambda: 0.0)), \
+    with patch.object(lane_queue, "time", SimpleNamespace(monotonic=lambda: 0.0, time_ns=time.time_ns)), \
             patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
             patch.object(lane_queue, "_release_drain_lock"), \
             patch.object(lane_queue, "_qcfg", side_effect=configured_budget), \
@@ -214,10 +215,8 @@ def test_snapshot_verification_does_not_hold_drain_lock():
                 lane_queue._release_drain_lock(drain_lock)
             competing = lane_queue.run_queue_background_maintenance(deadline_at=float("inf"))
             assert not competing
-            result = lane_queue.read_background_maintenance_status()["latest"]["full_snapshot_retention"]["result"]
-            assert result["status"] == "deferred"
-            assert result["reason"] == "snapshot retention writer lock busy"
-            assert result["deferral_count"] >= 1
+            latest = lane_queue.read_background_maintenance_status()["latest"]
+            assert "full_snapshot_retention" not in latest
         finally:
             finish.set()
             thread.join(timeout=SHARED_TICK_SECONDS * 10)
@@ -230,14 +229,14 @@ def test_snapshot_deferral_streak_is_persisted_and_reset():
             patch("spendguard.store.configuration.home_dir", return_value=Path(directory)):
         for _ in range(2):
             lane_queue.record_background_maintenance_outcome(
-                "full_snapshot_retention", {"status": "deferred"}, 0)
+                "full_snapshot_retention", {"status": "deferred"}, 0, snapshot_locked_started_ns=time.time_ns())
         result = lane_queue.read_background_maintenance_status()["latest"]["full_snapshot_retention"]["result"]
         assert result["deferral_count"] == 2
         assert result["deferral_started_at"]
         lane_queue.record_background_maintenance_outcome(
-            "full_snapshot_retention", {"status": "complete"}, 0)
+            "full_snapshot_retention", {"status": "complete"}, 0, snapshot_locked_started_ns=time.time_ns())
         lane_queue.record_background_maintenance_outcome(
-            "full_snapshot_retention", {"status": "deferred"}, 0)
+            "full_snapshot_retention", {"status": "deferred"}, 0, snapshot_locked_started_ns=time.time_ns())
         result = lane_queue.read_background_maintenance_status()["latest"]["full_snapshot_retention"]["result"]
         assert result["deferral_count"] == 1
 

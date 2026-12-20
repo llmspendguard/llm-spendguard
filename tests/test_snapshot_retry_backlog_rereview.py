@@ -5,6 +5,7 @@ align_test_startup_home(prefix=__name__)
 
 import sqlite3
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -62,12 +63,12 @@ def test_transient_snapshot_error_retries_after_backoff_and_recovers():
                 clock[0] = moment
                 result = retention.retain_verified_full_snapshots(directory, _start_verifier=finish)
                 assert result["status"] == "deferred"
-                lane_queue.record_background_maintenance_outcome("full_snapshot_retention", result, 0)
+                lane_queue.record_background_maintenance_outcome("full_snapshot_retention", result, 0, snapshot_locked_started_ns=time.time_ns())
             assert len(attempts) == 3
             assert retention.snapshot_retention_deferral_health(clock[0])["status"] == "RED"
             result = retention.retain_verified_full_snapshots(directory, _start_verifier=finish)
             assert result["removed"] == 1
-            lane_queue.record_background_maintenance_outcome("full_snapshot_retention", result, 0)
+            lane_queue.record_background_maintenance_outcome("full_snapshot_retention", result, 0, snapshot_locked_started_ns=time.time_ns())
             assert retention.snapshot_retention_deferral_health(clock[0]) is None
 
 
@@ -121,7 +122,8 @@ def test_snapshot_backlog_health_tracks_growth_and_limit():
             patch("spendguard.store.configuration.config_store._cfg_get", side_effect=_rereview_snapshot_settings):
         def record(count):
             lane_queue.record_background_maintenance_outcome(
-                "full_snapshot_retention", {"removed": REMOVAL_LIMIT, "prunable_backlog": count}, 0)
+                "full_snapshot_retention", {"removed": REMOVAL_LIMIT, "prunable_backlog": count}, 0,
+                snapshot_locked_started_ns=time.time_ns())
         record(1)
         record(2)
         assert retention.snapshot_retention_deferral_health(INITIAL_TIME)["status"] == "RED"
@@ -176,7 +178,7 @@ def test_snapshot_nonpositive_existing_removal_config_defers():
             for _ in range(DEFERRAL_LIMIT):
                 result = retention.retain_verified_full_snapshots(directory, _start_verifier=finish)
                 assert result["status"] == "deferred" and result["removed"] == 0
-                lane_queue.record_background_maintenance_outcome("full_snapshot_retention", result, 0)
+                lane_queue.record_background_maintenance_outcome("full_snapshot_retention", result, 0, snapshot_locked_started_ns=time.time_ns())
             assert retention.snapshot_retention_deferral_health(INITIAL_TIME)["status"] == "RED"
 
 

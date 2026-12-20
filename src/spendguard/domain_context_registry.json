@@ -696,6 +696,7 @@
         "print_declared_lane_catalog",
         "publish_distribution_stream_exclusive",
         "publish_indexed_submission_audit",
+        "publish_snapshot_maintenance_outcome",
         "read_live_mcp_release_status",
         "read_snapshot_maintenance_status",
         "release_version",
