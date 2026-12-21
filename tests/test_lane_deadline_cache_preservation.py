@@ -3,6 +3,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-lane-deadline-cache-")
 
 from unittest.mock import patch
+from concurrent import futures
 import threading
 import time
 from spendguard.platform import lanes
@@ -10,6 +11,8 @@ from spendguard.platform import lanes
 LANE_FAILURE = "fixture probe timeout detail"
 LANE_DEADLINE_REASON = "overall deadline exceeded"
 LANE_TEST_WAIT_SECONDS = 5
+LANE_TEST_CLOCK_START = 0.0
+LANE_TEST_CLOCK_DEADLINE = 1.0
 
 
 def test_completed_deadline_probe_preserves_cached_success():
@@ -40,13 +43,25 @@ def test_lane_failure_is_shared_before_probe_collection_blocks():
     reasons = []
     started = threading.Event()
     release = threading.Event()
+    collection_ready = threading.Event()
+    worker_finished = threading.Event()
     lane = "fixture"
+    real_wait = futures.wait
 
     def blocking_record(reason):
         reasons.append(reason)
         if reason == LANE_FAILURE:
             started.set()
+            collection_ready.set()
             release.wait()
+
+    def wait_for_lane_failure_or_completion(pending, timeout=None):
+        # Simulate deadline expiry only once the failure is shared; completion also
+        # wakes collection so a missing observation fails the assertions.
+        for future in pending:
+            future.add_done_callback(lambda _future: (worker_finished.set(), collection_ready.set()))
+        collection_ready.wait()
+        return real_wait(pending, timeout=0)
 
     class FailedProbe:
         def run_prompt(self, *_args, **_kwargs):
@@ -55,13 +70,17 @@ def test_lane_failure_is_shared_before_probe_collection_blocks():
     try:
         with patch.object(lanes, "_lane_mods", return_value={lane: FailedProbe()}), \
              patch.object(lanes, "_lane_probe_scheduling_facts", return_value={"workers": 1}), \
-             patch.object(lanes, "lanes_status", return_value={"lanes": [{"lane": lane, "enabled": True}]}):
-            result = lanes.probe(deadline=time.monotonic() + 0.2, record_reason=blocking_record)
+             patch.object(lanes, "lanes_status", return_value={"lanes": [{"lane": lane, "enabled": True}]}), \
+             patch.object(lanes, "time") as clock, \
+             patch.object(futures, "wait", side_effect=wait_for_lane_failure_or_completion):
+            clock.monotonic.return_value = LANE_TEST_CLOCK_START
+            result = lanes.probe(deadline=LANE_TEST_CLOCK_DEADLINE, record_reason=blocking_record)
             assert started.is_set()
             assert result[0]["error"] == LANE_DEADLINE_REASON
             assert reasons == [LANE_FAILURE, LANE_DEADLINE_REASON]
     finally:
         release.set()
+        assert worker_finished.wait(LANE_TEST_WAIT_SECONDS)
 
 
 def test_lane_configuration_failure_is_shared_before_probe_runs():
