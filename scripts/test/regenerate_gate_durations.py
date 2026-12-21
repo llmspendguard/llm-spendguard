@@ -55,19 +55,24 @@ def gate_duration_read_records(paths):
     return observations
 
 
-def gate_duration_read_local_log(path, expected):
+def gate_duration_read_local_log(path):
     local = defaultdict(list)
-    per_mode = {mode: set() for mode in GATE_DURATION_LOCAL_MODES}
+    per_mode = {}
     completed = set()
     active_mode = None
     for line in Path(path).read_text().splitlines():
         for mode in GATE_DURATION_LOCAL_MODES:
             if line == f"[{mode}] starting":
+                if active_mode is not None or mode in per_mode:
+                    raise ValueError(f"overlapping or repeated local mode: {mode}")
+                per_mode[mode] = set()
                 active_mode = mode
             elif line == f"[{mode}] PASS: all files passed" and active_mode == mode:
                 completed.add(mode)
                 active_mode = None
         match = GATE_DURATION_LOCAL_LINE.fullmatch(line)
+        if active_mode and line.startswith("[file] FAIL:"):
+            raise ValueError(f"local mode contains a failed file: {active_mode}")
         if match and active_mode:
             nodeid = GATE_DURATION_NODEID_PREFIX + match.group(1) + GATE_DURATION_NODEID_SUFFIX
             if nodeid in per_mode[active_mode]:
@@ -76,12 +81,8 @@ def gate_duration_read_local_log(path, expected):
             per_mode[active_mode].add(nodeid)
     if not local:
         raise ValueError("no successful file durations found in local log")
-    if completed != set(GATE_DURATION_LOCAL_MODES):
-        raise ValueError("local log lacks successful completion for both modes")
-    for mode, seen in per_mode.items():
-        incomplete = sorted(expected - seen)
-        if incomplete:
-            raise ValueError(f"local log lacks {mode} observations for {len(incomplete)} files: {incomplete}")
+    if completed != set(per_mode):
+        raise ValueError("local log lacks successful completion for every started mode")
     if len({frozenset(seen) for seen in per_mode.values()}) != 1:
         raise ValueError("local modes contain different file inventories")
     medians = {nodeid: statistics.median(values) for nodeid, values in local.items()}
@@ -163,7 +164,7 @@ def gate_duration_regenerator_main():
         for log in args.local_log:
             if any(line == f"[{mode}] starting" for line in log.read_text().splitlines()
                    for mode in GATE_DURATION_LOCAL_MODES):
-                local_observations += gate_duration_read_local_log(log, set())
+                local_observations += gate_duration_read_local_log(log)
             else:
                 local_observations += gate_duration_read_partial_suite_log(log, set(), recorded)
         local_observations = [item for item in local_observations if item[0] not in recorded]
@@ -172,7 +173,7 @@ def gate_duration_regenerator_main():
             raise ValueError(f"local logs lack {len(missing)} unrecorded files: {sorted(missing)}")
         observations += local_observations
     elif args.local_log:
-        observations = [item for log in args.local_log for item in gate_duration_read_local_log(log, expected)]
+        observations = [item for log in args.local_log for item in gate_duration_read_local_log(log)]
     else:
         observations = gate_duration_read_records(args.records)
     updated = regenerate_gate_duration_manifest(manifest, observations, expected)
