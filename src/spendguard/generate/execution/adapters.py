@@ -587,11 +587,8 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         pass
     _model_defaulted = not model
     _successor_notice = aliases.pop("_successor_notice", None)
-    # metered_only FORCES the exact model on the metered API, so it must ALSO pin the model: a substitution (best-value,
-    # or a lane-bandit swap) would silently route to a DIFFERENT vendor's $0 lane, defeating BOTH the model choice and
-    # the metered intent. That is the measured warden:tag_provenance_xcheck bypass — metered_only=True still yielded
-    # gpt-5-nano → claude-opus-4-8 via the claude-code lane. metered_only ⟹ no_substitution closes it; there is no
-    # legitimate metered_only-WITH-substitution case (every metered_only caller wants that exact model, metered).
+    # metered_only pins ordinary routing to the named provider and model. Recovery from an unavailable model still
+    # follows the successor contract unless the caller explicitly forbids substitution or requests measurement.
     # ENSURE-SUCCESS INPUT NORMALISATION — accept the kwargs a caller NATURALLY reaches for and translate them to the
     # canonical parameter, instead of a cryptic TypeError (the "users try to use it and fail" class, caught by a live
     # run: a caller wrote reasoning="best-value", intent=… and got `unexpected keyword argument 'intent'`). Aliases are
@@ -654,7 +651,9 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     # gpt-5-nano and was served claude-opus-4-8 via the claude-code lane), collapsing the cross-vendor panel to one
     # vendor — and the swapped model's reply then failed to scatter, so every verdict came back empty. Pinning the vendor
     # for a reproducibility-critical caller cannot harm it and closes the 2026-08-29 "cross-vendor panel was one model"
-    # gap at its structural root, not per-intent in a denylist.
+    # gap at its structural root, not per-intent in a denylist. An unavailable model may still move to its successor;
+    # only an explicit no_substitution or measurement request forbids that recovery.
+    _successor_forbidden = bool(no_substitution or measurement)
     if metered_only:
         no_substitution = True
 
@@ -703,6 +702,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     _gen_knobs = {**_cfg_gen, **_ctx_gen, **_explicit_gen}      # config < scoped context < explicit per-call
     _gen_knobs = {k: v for k, v in _gen_knobs.items() if v is not None}
     if _gen_knobs and not _no_guard:
+        _successor_forbidden = True
         _declared = bool(measurement or _ctx_now.get("measurement") or _ctx_gen or _cfg_gen)
         if _explicit_gen and not _declared:
             raise TypeError(
@@ -773,7 +773,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             _successor_lane = None
         _successor_reason = _successor_vendor.known_unserved_reason(
             _successor_provider, _successor_raw, target_lane=_successor_lane)
-        if _successor_reason and not _caller_model_pin:
+        if _successor_reason and not _successor_forbidden:
             _successor_id, _successor_notice = _successor_vendor.resolve_unserved_model(
                 _successor_provider, _successor_raw, reason=_successor_reason, target_lane=_successor_lane)
             if _successor_notice:
@@ -1003,7 +1003,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     #   • _route=False — the coalescer's OWN realtime re-entry (recursion guard).
     #   • not _probe / not _no_guard / (intent or sig) — skip health probes, internal recursion, and unlabelled calls.
     # storm_route.route returns a result dict, or None when it declines (routing off / no known rate) → fall through.
-    if (metered_only and _route and _coalesce_eligible and not _no_guard and not _probe and (intent or sig)
+    if (metered_only and _route and _coalesce_eligible and not _successor_notice and not _no_guard and not _probe and (intent or sig)
             and not _gen_knobs):   # a DETERMINISTIC measurement must never be storm-coalesced: the coalescer's
         #                            realtime/batch executor re-dispatches WITHOUT the gen knobs (they would silently
         #                            vanish) and a batch divert changes the call's conditions — exactly what a
@@ -1139,7 +1139,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     if not _no_guard and not _probe and isinstance(r, dict):
         from . import vendor_call as _successor_vendor
         if _successor_vendor.is_model_not_found_result(r):
-            if _caller_model_pin:
+            if _successor_forbidden:
                 r["error"] = f"{r.get('error')}; successor search skipped: caller pinned the model"
             elif _successor_notice:
                 r["error"] = f"{r.get('error')}; successor search exhausted after substitution"
@@ -2573,6 +2573,9 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     raise                                   # a WALL-CLOCK deadline HALTS — it is a timeout, not a param to drop
                 if isinstance(e, _og.resolve_deliberate_stop_types()):
                     raise                                   # a spend refusal / deadline must NOT enter the retry ladder
+                from . import vendor_call as _model_error_vendor
+                if _model_error_vendor.is_model_not_found_result({"provider_error": getattr(e, "body", None)}):
+                    raise                                   # parameter healing cannot repair a missing model
                 if _adapter_healing_refused_after_admission(e):
                     raise                                   # unknown outcome: no second write
                 _bad = _mp._rejected_param(e)
@@ -2805,7 +2808,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         return {**base, "latency": time.monotonic() - t0 if t0 is not None else None, "error": str(e), "error_type": type(e).__name__,
                 "error_module": type(e).__module__, "error_origin": _exception_origin_frame(e),
                 "failure_kind": _failure_kind,
-                "status_code": _status, "provider_error": _perr, "retry_after": _retry,
+                "status_code": _status, "provider_error": _perr, "error_code": getattr(e, "code", None), "retry_after": _retry,
                 "rejected_param": send_model_catalog._rejected_param(e),
                 "executor": "api", "cause": _exc_cause(e)}
 

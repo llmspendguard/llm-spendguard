@@ -570,7 +570,7 @@ def batch_status(batch_ids, client=None):
         b = client.batches.retrieve(bid)
         rc = getattr(b, "request_counts", None)
         out[bid] = {"status": getattr(b, "status", None),
-                    "output_ready": bool(getattr(b, "output_file_id", None)),
+                    "output_ready": bool(getattr(b, "output_file_id", None) or getattr(b, "error_file_id", None)),
                     "completed": getattr(rc, "completed", None) if rc else None,
                     "failed": getattr(rc, "failed", None) if rc else None,
                     "total": getattr(rc, "total", None) if rc else None}
@@ -655,42 +655,47 @@ def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
         batch_ids = [batch_ids]
     for bid in batch_ids:
         b = client.batches.retrieve(bid)
-        ofid = getattr(b, "output_file_id", None)
-        if not ofid:
+        file_ids = [fid for fid in (getattr(b, "output_file_id", None),
+                                   getattr(b, "error_file_id", None)) if fid]
+        if not file_ids:
             print(f"[callio] batch {bid} has no output yet (status={getattr(b, 'status', '?')}) — poll "
                   f"batch_status until output_ready before collecting; skipping.", file=sys.stderr)
             continue
-        with client.files.with_streaming_response.content(ofid) as resp:
-            for ln in resp.iter_lines():
-                if not ln or not str(ln).strip():
-                    continue
-                try:
-                    o = json.loads(ln)
-                except Exception:
-                    # A malformed output line is a LOST result on a "pull everything" API — surface it as an anomaly
-                    # row (custom_id None) so the caller can count/log it, never a silent drop.
-                    yield (None, None, {"error": "unparseable batch output line", "raw": str(ln)[:120]})
-                    continue
-                if not isinstance(o, dict):
-                    yield (None, None, {"error": "batch output line is not a JSON object", "raw": str(ln)[:120]})
-                    continue
-                cid = o.get("custom_id")
-                if not cid:
-                    yield (None, None, {"error": "batch output row missing custom_id", "raw": str(ln)[:120]})
-                    continue
-                rsp = o.get("response") if isinstance(o.get("response"), dict) else {}
-                body = rsp.get("body") if isinstance(rsp.get("body"), dict) else {}
-                err = o.get("error") or rsp.get("error") or body.get("error")
-                if err:
-                    yield (cid, None, {"error": err.get("message") if isinstance(err, dict) else str(err)})
-                    continue
-                usage = body.get("usage") or {}
-                msg = ((body.get("choices") or [{}])[0].get("message") or {}).get("content")
-                text = msg if isinstance(msg, str) else (json.dumps(msg) if msg is not None else None)
-                if record_io and text is not None:
-                    record_io_sample(intent, "openai", model, bid, cid, "", text,
-                                 in_tok=usage.get("prompt_tokens"), out_tok=usage.get("completion_tokens"))
-                yield (cid, text, usage)
+        for file_id in file_ids:
+            with client.files.with_streaming_response.content(file_id) as resp:
+                for ln in resp.iter_lines():
+                    if not ln or not str(ln).strip():
+                        continue
+                    try:
+                        o = json.loads(ln)
+                    except Exception:
+                        # A malformed output line is a LOST result on a "pull everything" API — surface it as an anomaly
+                        # row (custom_id None) so the caller can count/log it, never a silent drop.
+                        yield (None, None, {"error": "unparseable batch output line", "raw": str(ln)[:120]})
+                        continue
+                    if not isinstance(o, dict):
+                        yield (None, None, {"error": "batch output line is not a JSON object", "raw": str(ln)[:120]})
+                        continue
+                    cid = o.get("custom_id")
+                    if not cid:
+                        yield (None, None, {"error": "batch output row missing custom_id", "raw": str(ln)[:120]})
+                        continue
+                    rsp = o.get("response") if isinstance(o.get("response"), dict) else {}
+                    body = rsp.get("body") if isinstance(rsp.get("body"), dict) else {}
+                    err = o.get("error") or rsp.get("error") or body.get("error")
+                    if err:
+                        detail = {"error": err.get("message") if isinstance(err, dict) else str(err)}
+                        if isinstance(err, dict):
+                            detail["provider_error"] = err
+                        yield (cid, None, detail)
+                        continue
+                    usage = body.get("usage") or {}
+                    msg = ((body.get("choices") or [{}])[0].get("message") or {}).get("content")
+                    text = msg if isinstance(msg, str) else (json.dumps(msg) if msg is not None else None)
+                    if record_io and text is not None:
+                        record_io_sample(intent, "openai", model, bid, cid, "", text,
+                                     in_tok=usage.get("prompt_tokens"), out_tok=usage.get("completion_tokens"))
+                    yield (cid, text, usage)
 
 
 def collect_chat_tasks(batch_ids, intent, model, require_ready=True, record_io=False):
@@ -731,6 +736,8 @@ def collect_chat_tasks(batch_ids, intent, model, require_ready=True, record_io=F
             out["anomalies"].append(usage if isinstance(usage, dict) else {"error": str(usage)})
         elif text is None:                          # a per-request FAILURE — surface it by id, never lose it
             out["failed"][cid] = (usage or {}).get("error") if isinstance(usage, dict) else str(usage)
+            if isinstance(usage, dict) and usage.get("provider_error") is not None:
+                out.setdefault("failed_details", {})[cid] = usage["provider_error"]
         else:
             out["results"][cid] = text
             out["collected"] += 1

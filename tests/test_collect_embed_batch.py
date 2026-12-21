@@ -403,7 +403,8 @@ class EmbedBatchContractTests(unittest.TestCase):
             client = EmbedBatchClient(path)
             expected = [(f"req-{i}", f"desc {i}", {"prompt_tokens": 3, "completion_tokens": 5})
                         for i in range(1000)]
-            expected += [("req-boom", None, {"error": "context length exceeded"}),
+            expected += [("req-boom", None, {"error": "context length exceeded",
+                                                "provider_error": json.loads(error)["error"]}),
                          (None, None, {"error": "unparseable batch output line", "raw": anomalies[0] + "\n"}),
                          (None, None, {"error": "batch output row missing custom_id", "raw": anomalies[1] + "\n"})]
             self.assertEqual(list(callio.guarded_collect(_BATCH, _INTENT, _MODEL, client=client)), expected)

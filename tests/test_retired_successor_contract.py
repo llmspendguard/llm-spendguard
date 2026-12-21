@@ -54,7 +54,7 @@ def assert_retired_successor_disclosure(result, previous):
     assert row is not None and json.loads(row[0])["substitution_notice"] == notice
 
 
-def test_retired_successor_metered_provider_rejection():
+def test_retired_successor_metered_provider_rejection(metered_only=False):
     sent = []
 
     def respond(request):
@@ -78,11 +78,17 @@ def test_retired_successor_metered_provider_rejection():
             previous = calls._calls_db().execute("SELECT COALESCE(MAX(rowid), 0) FROM calls").fetchone()[0]
             with warnings.catch_warnings(record=True):
                 result = adapters.call(f"{PROVIDER}:{REQUESTED}", PROMPT, max_tokens=OUTPUT_TOKENS,
-                                       intent="retired-successor-metered", retries=0, allow_metered_fallback=True)
+                                       intent="retired-successor-metered", retries=0, allow_metered_fallback=True,
+                                       metered_only=metered_only, _coalesce_eligible=False)
+            assert "substitution_notice" in result, (metered_only, sent, result)
             assert_retired_successor_disclosure(result, previous)
             assert sent[-1][0] == SUCCESSOR and sent[-1][1][0]["content"] == PROMPT
     finally:
         client.close()
+
+
+def test_retired_successor_metered_only_provider_rejection():
+    test_retired_successor_metered_provider_rejection(metered_only=True)
 
 
 def test_retired_successor_codex_lane():
@@ -107,5 +113,6 @@ if __name__ == "__main__":
     gate.install(register_interpreter=False)
     if "--lane" not in sys.argv:
         test_retired_successor_metered_provider_rejection()
+        test_retired_successor_metered_only_provider_rejection()
     if "--metered" not in sys.argv:
         test_retired_successor_codex_lane()
