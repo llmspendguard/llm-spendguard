@@ -76,7 +76,7 @@ CALL_TIMESTAMP_REVIEW = {
     "ledger_read._ledger_read_nullable_call_time_predicate": ("NO_DISCLOSURE", "Pure predicate forwarding wrapper."),
     "ledger_read._route_realized_where_clause": ("NO_DISCLOSURE", "Builds SQL only; the reader attaches disclosure."),
     "ledger_read._read_lane_window_with_disclosure.build_lane_window_request": ("NO_DISCLOSURE", "Builds the request and probes its snapshot; its enclosing reader attaches the disclosure."),
-    "ledger_read.lane_failure_visibility_lines": ("OTHER_TABLE", "decisions"),
+    "ledger_read._read_lane_refusal_decisions": ("OTHER_TABLE", "decisions"),
     "workdone._batch_intents": ("OTHER_TABLE", "call_io"),
     "ledger_read.read_advisor_evidence": ("DAY_GRANULAR", "Bounds the UTC day substring."),
     "ledger_read.stream_advisor_evidence": ("DAY_GRANULAR", "ledger_read.read_advisor_evidence"),

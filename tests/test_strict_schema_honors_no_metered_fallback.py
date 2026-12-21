@@ -106,7 +106,7 @@ def test_strict_schema_uses_metered_path_when_fallback_is_permitted():
         observed["lane_calls"] == 0
         and observed["metered_calls"] == 1
         and observed["decisions"][0]["why"] == ENFORCED_DECISION_WHY
-        and observed["decisions"][1]["basis"] == "lane_metered_fallback"
+        and observed["decisions"][1]["basis"] == "routing_decision"
         and STRICT_VENDOR_LANE in observed["decisions"][1]["why"]
     )
 

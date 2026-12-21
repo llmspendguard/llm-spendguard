@@ -24,7 +24,9 @@ from spendguard import adapters, dispatch, lane_bandit, lane_catalog, lane_econo
 from spendguard.manage.admission import bulkgate  # noqa: E402
 from spendguard.manage.routing import lane_balance  # noqa: E402
 from spendguard.platform import lanes as cli_lanes  # noqa: E402
+from spendguard.store.reference_data import reference_data_accessors  # noqa: E402
 
+reference_data_accessors.resolve_lane_listing_model_ids = lambda lane: ["g-high"] if lane == "gemini" else None
 lane_balance._preflight_lane_gate_judge = lambda model: None
 lane_catalog.arms = lambda flt=None: [("gemini", "g-high")]
 lane_catalog.lane_provider = lambda lane: "gemini"

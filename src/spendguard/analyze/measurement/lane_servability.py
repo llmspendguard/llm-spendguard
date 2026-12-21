@@ -387,7 +387,7 @@ def expire_lane_unserved_marks(lane):
     return expire_servability_marks(lane, _int_cfg, _servability_provider_lanes, _LANE_MARK_TTL_HOURS_DEFAULT)
 
 
-def audit_merge_lane_marks(lane, served, rejected, asof=None):
+def audit_merge_lane_marks(lane, served, rejected, asof=None, *, basis=None):
     """Write one ledger record for each state transition before merging catalog sets."""
     from ._lane_servability_evidence import merge_servability_marks_with_audit
-    return merge_servability_marks_with_audit(lane, served, rejected, _servability_provider_lanes, asof=asof)
+    return merge_servability_marks_with_audit(lane, served, rejected, _servability_provider_lanes, asof=asof, basis=basis)

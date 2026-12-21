@@ -2690,30 +2690,50 @@ LANE_REFUSAL_LOOKBACK_HOURS = 24
 LANE_REFUSAL_BASIS = "lane_refusal"
 
 
+def _read_lane_refusal_decisions(cutoff_normalized):
+    from .ledger_read_accessors import resolve_read_ledger_sql
+    cutoff_bound = bind_ledger_time_bound(cutoff_normalized)
+    request = LedgerSQLReadRequest(
+        "SELECT requested_model, why, COUNT(*) FROM decisions WHERE basis=? AND ts>=? "
+        "GROUP BY requested_model, why ORDER BY requested_model, why",
+        (LANE_REFUSAL_BASIS, cutoff_bound))
+    return resolve_read_ledger_sql(request)
+
+
 def lane_failure_visibility_lines():
     """Return red diagnostics with the recorded fix and the registered reprobe option."""
     import datetime
     from pathlib import Path
     from ... import config
     from ...store.reference_data import LANE_REPROBE_COMMAND, all_lanes, resolve_lane_unserved_ids
-    from ...store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists, resolve_read_ledger_sql
-    from ...store.spend_search.ledger_read_contracts import LedgerSQLReadRequest
+    from ...store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists
+    from .call_time_disclosure import attach_call_time_disclosure, build_call_time_disclosure, get_call_time_disclosure
 
     lines = []
     for lane in all_lanes():
         for model in resolve_lane_unserved_ids(lane) or []:
             lines.append(f"🔴 lane {lane} model {model} marked unserved; fix: {LANE_REPROBE_COMMAND}")
     cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=LANE_REFUSAL_LOOKBACK_HOURS)
-    if Path(config.db_path()).exists() and resolve_ledger_read_table_exists("decisions"):
+    cutoff_normalized = normalize_ledger_time_bound(cutoff.isoformat(timespec="seconds"), "cutoff")
+    disclosure = build_call_time_disclosure(None, ())
+    if Path(config.db_path()).exists() and resolve_ledger_read_table_exists("calls"):
+        fragment, parameters = ledger_time_boundary_predicate("ts", cutoff_normalized)
         request = LedgerSQLReadRequest(
-            "SELECT requested_model, why, COUNT(*) FROM decisions WHERE basis=? AND ts>=? "
-            "GROUP BY requested_model, why ORDER BY requested_model, why",
-            (LANE_REFUSAL_BASIS, bind_ledger_time_bound(normalize_ledger_time_bound(
-                cutoff.isoformat(timespec="seconds"), "cutoff"))))
-        for row in resolve_read_ledger_sql(request):
+            "SELECT COALESCE(NULLIF(disposition_reason,''),'unknown'), executor, model, COUNT(*) "
+            f"FROM calls WHERE outcome=? AND {fragment} GROUP BY disposition_reason, executor, model "
+            "ORDER BY disposition_reason, executor, model", ("lane_failure", *parameters))
+        rows = _read_call_sql_with_disclosure(request, None, (("cutoff", ">=", cutoff_normalized),))
+        disclosure = get_call_time_disclosure(rows)
+        for row in rows:
+            failure_class, lane, model, count = row.values
+            lines.append(f"🔴 lane refusal (last {LANE_REFUSAL_LOOKBACK_HOURS} h) [{failure_class}] "
+                         f"{lane} {model} ({count})")
+    if Path(config.db_path()).exists() and resolve_ledger_read_table_exists("decisions"):
+        for row in _read_lane_refusal_decisions(cutoff_normalized):
             model, why, count = row.values
-            lines.append(f"🔴 lane refusal {model} ({count}): {why}")
-    return lines
+            lines.append(f"🔴 lane refusal (last {LANE_REFUSAL_LOOKBACK_HOURS} h) [unclassified] "
+                         f"{model} ({count}): {why}")
+    return attach_call_time_disclosure(lines, disclosure)
 
 
 def print_lane_failure_visibility(indent="", *, output=None):

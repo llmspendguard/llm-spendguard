@@ -16,7 +16,7 @@ def test_lane_visibility_lines():
     with patch.object(lane_registry, "all_lanes", return_value=["lane-for-test"]), \
          patch.object(reference_data_accessors, "resolve_lane_unserved_ids", return_value=["model-for-test"]), \
          patch.object(Path, "exists", return_value=True), \
-         patch("spendguard.store.spend_search.ledger_read_accessors.resolve_ledger_read_table_exists", return_value=True), \
+         patch("spendguard.store.spend_search.ledger_read_accessors.resolve_ledger_read_table_exists", side_effect=lambda table: table == "decisions"), \
          patch("spendguard.store.spend_search.ledger_read_accessors.resolve_read_ledger_sql", return_value=[recent]), \
          patch("spendguard.capability_cli_parsing.registered_cli_option_token", return_value="--reprobe"):
         lines = lane_failure_visibility_lines()

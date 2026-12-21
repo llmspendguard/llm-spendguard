@@ -26,6 +26,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from _script_checks import record_script_check
 from spendguard import adapters, resource_state, dispatch, lane_balance, lane_queue   # noqa: E402
 
+# The fake lanes must also supply their authentication evidence; the isolated runner forbids real CLI probes.
+adapters._authoritative_lane_auth_status = lambda lane: {"authed": True}
+
 fails = []
 
 

@@ -109,6 +109,36 @@ def test_retired_successor_codex_lane():
         assert lane.sent[-1] == (SUCCESSOR, PROMPT)
 
 
+def test_codex_rejection_persists_classification_and_successor_notice():
+    lane = RetiredSuccessorLaneFixture()
+    substitute = vendor_call.served_substitute
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network disabled")), \
+         patch.object(vendor_call, "served_check", return_value="served"), \
+         patch.object(vendor_call, "known_unserved_reason", return_value=None), \
+         patch.object(vendor_call, "served_substitute", side_effect=lambda *args, **kwargs: substitute(*args, **kwargs) if kwargs.get("force") else (None, None)), \
+         patch.object(reference_data_accessors, "resolve_lane_model_ids", return_value=[REQUESTED, SUCCESSOR]), \
+         patch.object(reference_data_accessors, "resolve_lane_unserved_ids", side_effect=lambda *_: [REQUESTED] if lane.sent else []), \
+         patch.object(adapters, "_executor", return_value="codex"), \
+         patch.object(adapters, "_lane_for", return_value=("codex", lane)), \
+         patch.object(adapters, "_lane_too_big", return_value=False), \
+         patch.object(adapters, "_authoritative_lane_auth_status", return_value={"authed": True}), \
+         patch.object(adapters, "_lane_model_cooling", return_value=False):
+        previous = calls._calls_db().execute("SELECT COALESCE(MAX(rowid), 0) FROM calls").fetchone()[0]
+        with warnings.catch_warnings(record=True):
+            result = adapters.call(f"{PROVIDER}:{REQUESTED}", PROMPT, max_tokens=OUTPUT_TOKENS,
+                                   intent="rejected-codex-successor-classification", retries=0,
+                                   no_metered_fallback=True)
+        assert lane.sent[0] == (REQUESTED, PROMPT) and lane.sent[-1] == (SUCCESSOR, PROMPT), (lane.sent, result)
+        assert_retired_successor_disclosure(result, previous)
+        assert result["substitution_notice"]["reason"] == "model_not_found"
+        failure = calls._calls_db().execute(
+            "SELECT disposition_reason, provider_error FROM calls WHERE rowid > ? AND outcome = ? AND model = ?",
+            (previous, "lane_failure", REQUESTED),
+        ).fetchone()
+        assert failure and failure[0] == "model_not_served", failure
+        assert json.loads(failure[1])["result"]["error_code"] == "model_not_found"
+
+
 if __name__ == "__main__":
     gate.install(register_interpreter=False)
     if "--lane" not in sys.argv:
@@ -116,3 +146,4 @@ if __name__ == "__main__":
         test_retired_successor_metered_only_provider_rejection()
     if "--metered" not in sys.argv:
         test_retired_successor_codex_lane()
+        test_codex_rejection_persists_classification_and_successor_notice()

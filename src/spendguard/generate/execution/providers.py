@@ -227,7 +227,7 @@ def _http_timeout(timeout_s, sdk_base_client):
 # otherwise the tier is silently dropped on the lane, or an agy suffix id is handed to the metered API and 404s
 # ("models/gemini-3.7-flash-medium is not found"). These two converters do the respelling; both PARSE agy's fixed
 # suffix vocabulary (format, not meaning), so no judgement is involved.
-_GEMINI_REASONING_TIERS = ("low", "medium", "high")
+_GEMINI_REASONING_TIERS = ("low", "medium", "high", "xhigh")
 
 
 def _split_gemini_reasoning(model_id):
@@ -240,7 +240,7 @@ def _split_gemini_reasoning(model_id):
     return model_id, None
 
 
-def _compose_gemini_reasoning(model_id, reasoning):
+def _compose_gemini_reasoning(model_id, reasoning, *, listing=...):
     """The agy-style id that carries `reasoning` as a suffix, for the AGY LANE (which reads effort off the id, not
     a parameter, and ignores the reasoning kwarg). A valid explicit tier (low|medium|high) wins and REPLACES any
     existing suffix; an id that already carries a tier is kept. A BASE id with no requestable tier gets the lane's
@@ -249,11 +249,21 @@ def _compose_gemini_reasoning(model_id, reasoning):
     $0 lane and silently falls back to the metered API. The default is the lane's OWN (lane_catalog quirk)."""
     base, existing = _split_gemini_reasoning(model_id)
     tier = str(reasoning or "").strip().lower()
-    if tier in _GEMINI_REASONING_TIERS:                  # explicit valid tier wins (replaces any existing suffix)
-        return base + "-" + tier
-    if existing:                                         # already tier-suffixed → agy serves it, keep it
-        return model_id
-    return base + "-" + (_reference_data_accessors.resolve_quirk("gemini").get("default") or "medium")
+    if tier in _GEMINI_REASONING_TIERS:
+        composed = base + "-" + tier
+    elif existing:
+        composed = model_id
+    else:
+        composed = base + "-" + (_reference_data_accessors.resolve_quirk("gemini").get("default") or "medium")
+    served = (_reference_data_accessors.resolve_lane_listing_model_ids("gemini") if listing is ... else listing)
+    if served and composed not in served:
+        from spendguard.manage.admission import LaneUnavailableRefusal
+        from spendguard.store.reference_data import model_record
+        successor = (model_record(model_id) or {}).get("successor") or {}
+        remedy = (f" Catalogued successor: {successor['id']}; select it explicitly."
+                  if successor.get("id") else " No catalogued successor; select a served lane model.")
+        raise LaneUnavailableRefusal(f"Gemini lane does not list composed model {composed!r}." + remedy)
+    return composed
 
 
 def _is_dated_variant(bare, candidate):

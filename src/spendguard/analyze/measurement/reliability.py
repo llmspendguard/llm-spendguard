@@ -784,17 +784,16 @@ def note_lane_down(lane, reason):
 
 
 @best_effort_ledger_function
-def note_lane_ok(lane):
+def note_lane_ok(lane, *, auth_only=False):
     """RECOVERY signal: a lane just SERVED a call successfully (adapters._lane_note_ok) → any outage is over. Clear an
-    UNRESOLVED event-down row (reachable=1) so the receipt stops surfacing it AND the NEXT down is read as a fresh
-    blip, not 'sustained'. A single conditional UPDATE keyed on the shared row — cross-process correct, and a no-op
-    for a healthy lane (the WHERE matches nothing). Never touches a sweep's authoritative row. NEVER raises."""
+    down row (reachable=1) so the receipt stops surfacing it. A served call supersedes an older sweep as well as an
+    event. A positive authentication check only resolves a confirmed auth event; it does not prove a call can serve."""
     import datetime
     import spendguard.manage.admission.admission_accessors as budget
     db = _health_db()
     with budget.resolve__lock():
         prev = _health_current_event_row(db, "lane", lane)
-        if prev and prev[0] == 0 and (prev[1] or "").startswith("event"):
+        if prev and prev[0] == 0 and (not auth_only or prev[1] == "event-auth"):
             table = "lane_health_v2" if _health_legacy_schema(db) else "lane_health"
             db.execute(f"INSERT OR REPLACE INTO {table} "
                        "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts,failure_kind) "

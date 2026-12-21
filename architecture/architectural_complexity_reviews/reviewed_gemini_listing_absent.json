@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; dispatch Gemini with absent listing and schedule background refresh",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/providers.py": {
+      "old": {
+        "max_cc": 11,
+        "mi": 46.04796783051231
+      },
+      "new": {
+        "max_cc": 11,
+        "mi": 46.019592416703176
+      }
+    },
+    "src/spendguard/store/reference_data/catalog.py": {
+      "old": {
+        "max_cc": 31,
+        "mi": 45.64322246817048
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 39.37686324694018
+      }
+    }
+  }
+}

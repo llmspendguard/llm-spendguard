@@ -242,8 +242,13 @@ class ModelCatalogCompletenessProof(unittest.TestCase):
                         if record.get("price_error") and not record.get("price"))
         altered = copy.deepcopy(runtime[model_id])
         altered["price_error"] = None
-        gaps, _ = inspect_catalog_audit_cells({model_id: altered}, contract)
-        self.assertIn(f"{model_id}: price (missing)", gaps)
+        for price_present, price_gap in ((False, "missing"), (True, "empty/null")):
+            if price_present:
+                altered["price"] = None
+            else:
+                altered.pop("price", None)
+            gaps, _ = inspect_catalog_audit_cells({model_id: altered}, contract)
+            self.assertIn(f"{model_id}: price ({price_gap})", gaps)
 
     def test_catalog_audit_required_cells_are_all_filled(self):
         """G1 closed: every required catalog cell is filled or legitimately exempt (docs/MODEL_CATALOG_SSOT_AUDIT.md).

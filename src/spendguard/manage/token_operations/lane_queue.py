@@ -2743,6 +2743,7 @@ def _run_queue_background_maintenance_locked(*, deadline_at):
         from ...manage.admission import maintain_true_down_restore_index_batch
         from ...manage.token_operations import durable_execution_store_root, maintain_delegate_archive_index_batch
         from ...store.money_ledger import maintain_closed_day_rollups
+        from ...store.reference_data import maintain_requested_lane_listing
         if deadline_at is None:
             deadline_at = time.monotonic() + float(_qcfg(
                 "maintenance_tick_budget_seconds", QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT))
@@ -2753,7 +2754,8 @@ def _run_queue_background_maintenance_locked(*, deadline_at):
         receipt_due = (receipt_deferred or not last_refresh
                        or (_utcnow() - datetime.datetime.fromisoformat(last_refresh)).total_seconds() >= interval)
         backfill_result = {"status": "deferred"}
-        for name, operation in (("ledger_space", lambda: maintain_ledger_space_report(
+        for name, operation in (("lane_listing_refresh", lambda: maintain_requested_lane_listing(deadline_at=deadline_at)),
+                                ("ledger_space", lambda: maintain_ledger_space_report(
                                     budget_seconds=max(0.0, deadline_at - time.monotonic()),
                                     full_tick_available=True)),
                                 ("ledger", lambda: maintain_retired_ledger_storage(deadline_at=deadline_at)),

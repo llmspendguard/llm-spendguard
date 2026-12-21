@@ -5,7 +5,6 @@ This module only carries per-call evidence and parses mechanical transport envel
 """
 import spendguard.manage.admission.spend_refusal_error as _admission_refusal_errors
 import os
-import re
 import time
 import math
 from dataclasses import dataclass, field
@@ -15,6 +14,11 @@ import spendguard.manage.admission.admission_accessors as gate
 
 
 QUEUE_HOLD_DEADLINE_DEFAULT_S = 15.0
+LANE_RATE_LIMIT_STATUS = 429
+LANE_PAYLOAD_TOO_LARGE_STATUS = 413
+LANE_TRANSIENT_STATUS_MIN = 500
+LANE_TRANSIENT_STATUS_MAX = 599
+LANE_MODEL_UNSERVED_CODES = frozenset({"model_not_found", "model_not_served"})
 
 
 class LaneRecoveryViolation(_admission_refusal_errors.SpendGateRefused):
@@ -32,18 +36,30 @@ def recovery_setting(key, default):
     return value
 
 
+def classify_lane_failure(result):
+    """Classify only typed or structured provider evidence; prose remains unknown."""
+    status = result.get("status_code") or result.get("http_status")
+    if result.get("deadline_expired") or result.get("timeout_expired") or result.get("timed_out"):
+        return "deadline_expired"
+    if result.get("auth_confirmed"):
+        return "auth"
+    if str(status) == str(LANE_RATE_LIMIT_STATUS) or result.get("retry_after_s") is not None:
+        return "rate_limited"
+    if str(status) == str(LANE_PAYLOAD_TOO_LARGE_STATUS):
+        return "payload_too_large"
+    if result.get("error_code") in LANE_MODEL_UNSERVED_CODES:
+        return "model_not_served"
+    if result.get("transport_error") or (str(status).isdigit() and
+            LANE_TRANSIENT_STATUS_MIN <= int(status) <= LANE_TRANSIENT_STATUS_MAX):
+        return "transient"
+    return "unknown"
+
+
 def lane_failure_shape(result):
-    """Parse fixed CLI/HTTP failure shapes; unknown prose is explicitly ambiguous."""
+    """Map detailed structured failures onto recovery's existing proof vocabulary."""
     if not result.get("error") and (result.get("text") or "").strip():
         return "ok"
-    status = result.get("status_code") or result.get("http_status")
-    if str(status) == "429" or (str(status).isdigit() and 500 <= int(status) <= 599):
-        return "transient"
-    if result.get("retry_after_s") is not None or result.get("transport_error"):
-        return "transient"
-    error = str(result.get("error") or "")
-    if re.search(r"\b(timeout|timed out|connection reset|ECONNRESET|ECONNREFUSED|not logged in|logged out|"
-                 r"logout|auth-event|cold daemon|daemon unavailable|HTTP (?:429|5\d\d))\b", error, re.I):
+    if classify_lane_failure(result) in {"rate_limited", "transient"}:
         return "transient"
     return "ambiguous"
 
@@ -88,13 +104,19 @@ class LaneRecoveryProof:
             raise LaneRecoveryViolation("metered recovery lacks gate authorization")
 
 
-def retry_free_lane(invoke, proof):
+def retry_free_lane(invoke, proof, deadline=None):
     """Confirm a miss with a bounded configured retry; never kill an invocation in flight."""
     proof.retry_limit = max(1, recovery_setting("attempts", 2))
     result = {}
     for attempt in range(proof.retry_limit):
         if attempt:
             delay = recovery_setting("backoff_s", 1.2) * recovery_setting("backoff_multiplier", 2.0) ** (attempt - 1)
+            retry_after = result.get("retry_after_s")
+            if isinstance(retry_after, (int, float)):
+                delay = max(delay, retry_after)
+            if deadline is not None and time.monotonic() + delay >= deadline:
+                proof.retry_limit = proof.attempts
+                break
             proof.recovery_event("retry", backoff_s=delay)
             time.sleep(delay)
         result = invoke()

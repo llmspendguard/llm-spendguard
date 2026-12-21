@@ -14,6 +14,8 @@ Source: INTENT.md:104–105.
 
 ## Functional Requirements
 
+Owner 2026-12-15 12:45, 13:02 and 15:06: eval judge admission reads the same recorded lane readiness as lane status. When that observation is stale or unmeasured, refresh the needed lane with a bounded probe before deciding admission; continue to enforce its health, authentication, cooling and plan gates.
+
 Owner 2026-12-15 12:45 and 13:02: preserve records and ship working behavior; 15:06: complete efficiency work within time bounds. Comprehend must expose the existing bulk gate's separate estimate and sample/evaluation flow, and bind its reusable signature to the normalized question and prompt template.
 The judge selected for a comprehend evaluation must also be forwarded to the subsequent dispatch, so the same judge-bound signature can authorize that run.
 

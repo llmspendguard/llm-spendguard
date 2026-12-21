@@ -1,0 +1,126 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; durable lane failure evidence and deadline-aware retry classification",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/treasury/balances.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 44.30921065898892
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 43.054176401326416
+      }
+    },
+    "src/spendguard/generate/execution/adapters.py": {
+      "old": {
+        "max_cc": 257,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 260,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/generate/execution/codex_exec.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 7.110634107706948
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 7.099712774699375
+      }
+    },
+    "src/spendguard/generate/execution/kimi_exec.py": {
+      "old": {
+        "max_cc": 31,
+        "mi": 42.879292160235714
+      },
+      "new": {
+        "max_cc": 31,
+        "mi": 42.66693588836001
+      }
+    },
+    "src/spendguard/generate/execution/subscription_cli_results.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 59.37252524061249
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 55.10123460817988
+      }
+    },
+    "src/spendguard/generate/execution/subscription_exec.py": {
+      "old": {
+        "max_cc": 27,
+        "mi": 52.06977697811666
+      },
+      "new": {
+        "max_cc": 28,
+        "mi": 51.661052594672235
+      }
+    },
+    "src/spendguard/generate/execution/vendor_call.py": {
+      "old": {
+        "max_cc": 43,
+        "mi": 0.9384544268900501
+      },
+      "new": {
+        "max_cc": 43,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/generate/execution/zai_exec.py": {
+      "old": {
+        "max_cc": 24,
+        "mi": 58.80264581619308
+      },
+      "new": {
+        "max_cc": 27,
+        "mi": 52.270148736428276
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_recovery.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 47.65866641093371
+      },
+      "new": {
+        "max_cc": 13,
+        "mi": 42.661723733147156
+      }
+    },
+    "src/spendguard/manage/token_operations/warm_stdio_daemon.py": {
+      "old": {
+        "max_cc": 16,
+        "mi": 20.781726393423433
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 20.30325537978061
+      }
+    },
+    "src/spendguard/store/call_corpus/calls.py": {
+      "old": {
+        "max_cc": 69,
+        "mi": 3.5493312090816502
+      },
+      "new": {
+        "max_cc": 71,
+        "mi": 3.2629410876316753
+      }
+    },
+    "src/spendguard/store/reference_data/catalog.py": {
+      "old": {
+        "max_cc": 21,
+        "mi": 49.329619178206954
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 47.161554193433055
+      }
+    }
+  }
+}

@@ -19,11 +19,13 @@ from . import reference_data_accessors as _reference_data_accessors
 import os
 import json
 import datetime
+import time
 
 from ... import config
 
 CATALOG_CACHE = str(config.HOME / "served_model_ids.json")
 DEFAULT_REFRESH_HOURS = 12          # ids rotate over days/weeks, not hours; 12h keeps it fresh without churn
+LANE_LISTING_REFRESH_REQUEST = config.HOME / "lane_listing_refresh.request"
 
 _CACHE_MEM = {"mtime": None, "data": None}     # in-process memo, invalidated by file mtime (dispatch never re-reads disk needlessly)
 _WARNED = set()                                 # warn at most once per provider per process on the "unknown" path
@@ -70,15 +72,24 @@ def pull_live_catalog(providers=None, timeout_s=20):
     # `gemini-` filter is namespace-prefix parsing (agy also serves claude-*/gpt-oss-*), not a meaning judgement —
     # the vendor's own id convention names the family. Fail-soft: agy absent → no lane_models, no regression.
     lane_models = {}
+    lane_listing = {}
     try:
         agy_gemini = sorted({m for m in _execution_accessors.resolve_model_ids() if m.startswith("gemini-")})
         if agy_gemini:
-            lane_models["gemini"] = agy_gemini
+            lane_listing["gemini"] = agy_gemini
+            # A successful listing is authoritative for previously listed lane ids.
+            # An empty/error result is not evidence of an empty subscription.
+            reconcile_lane_listing_marks("gemini", agy_gemini)
     except Exception as e:
         errors["gemini/agy-lane"] = str(e)[:120]          # namespaced so it is not read as a metered-fetch error
-    out = {"_fetched": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+    fetched = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    out = {"_fetched": fetched,
            "models": models, "lane_models": lane_models, "errors": errors, "ceilings": ceilings}
-    config.update_json(CATALOG_CACHE, lambda _d: out,     # the one atomic writer (+~backup), like sync.CACHE
+    config.update_json(CATALOG_CACHE, lambda d: {**(d or {}), **out,
+                       "lane_models": (d or {}).get("lane_models", lane_models),
+                       "lane_listing_fetched": {**((d or {}).get("lane_listing_fetched") or {}),
+                                                **{lane: fetched for lane in lane_listing}},
+                       "lane_listing": {**((d or {}).get("lane_listing") or {}), **lane_listing}},
                        quarantine_unparseable=True)       # rebuildable cache: recover a corrupt file, don't silently decline
     _CACHE_MEM["mtime"] = None                             # force the memo to reload the freshly-written file
     return len(models), sum(len(v) for v in models.values()), errors
@@ -124,6 +135,67 @@ def lane_model_ids(provider):
         return None
     ids = (data.get("lane_models") or {}).get(provider)
     return list(ids) if ids else None
+
+
+def lane_listing_model_ids(lane):
+    """Return a fresh complete subscription CLI listing, distinct from observed successes."""
+    data = _load_catalog() or {}
+    ids = (data.get("lane_listing") or {}).get(lane)
+    fetched = (data.get("lane_listing_fetched") or {}).get(lane)
+    try:
+        age = (datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(fetched)).total_seconds()
+        hours = float(os.environ.get("SPENDGUARD_CATALOG_REFRESH_HOURS")
+                      or config._cfg_get("catalog", "refresh_hours", DEFAULT_REFRESH_HOURS))
+        return list(ids) if ids and hours > 0 and age < hours * 3600 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def request_lane_listing_refresh():
+    """Persist a coalesced request for the queue maintenance owner."""
+    LANE_LISTING_REFRESH_REQUEST.parent.mkdir(parents=True, exist_ok=True)
+    LANE_LISTING_REFRESH_REQUEST.touch(exist_ok=True)
+
+
+def reconcile_lane_listing_marks(lane, ids):
+    """Reconcile a successful complete listing through the audited mark writer."""
+    from spendguard.analyze.measurement import audit_merge_lane_marks
+    from . import model_catalog
+    previous = set(lane_model_ids(lane) or [])
+    for model_id, record in model_catalog.all_records().items():
+        spellings = (record.get("lane_spellings") or {}).get(lane) or []
+        if spellings:
+            previous.update([model_id, *spellings])
+    listed = set(ids)
+    rejected = (set(lane_unserved_ids(lane) or []) | (previous - listed)) - listed
+    audit_merge_lane_marks(lane, ids, sorted(rejected), basis="fresh lane listing")
+
+
+def maintain_requested_lane_listing(*, deadline_at):
+    """Refresh a requested listing within the queue owner's remaining time budget."""
+    if not LANE_LISTING_REFRESH_REQUEST.exists():
+        return {"status": "idle"}
+    remaining = deadline_at - time.monotonic()
+    if remaining <= 0:
+        return {"status": "deferred"}
+    LANE_LISTING_REFRESH_REQUEST.unlink(missing_ok=True)
+    try:
+        ids = sorted({model for model in _execution_accessors.resolve_model_ids(timeout_s=remaining)
+                      if model.startswith("gemini-")})
+        if not ids:
+            request_lane_listing_refresh()
+            return {"status": "deferred", "reason": "listing unavailable"}
+        reconcile_lane_listing_marks("gemini", ids)
+        fetched = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        config.update_json(CATALOG_CACHE, lambda data: {**(data or {}),
+                           "lane_listing": {**((data or {}).get("lane_listing") or {}), "gemini": ids},
+                           "lane_listing_fetched": {**((data or {}).get("lane_listing_fetched") or {}), "gemini": fetched}},
+                           quarantine_unparseable=True)
+        _CACHE_MEM["mtime"] = None
+        return {"status": "complete", "count": len(ids)}
+    except Exception:
+        request_lane_listing_refresh()
+        raise
 
 
 def lane_unserved_ids(lane):
@@ -289,6 +361,8 @@ def main(argv=None):
 
 
 _reference_data_accessors.set_lane_model_ids_resolver(lambda *args, **kwargs: lane_model_ids(*args, **kwargs))
+_reference_data_accessors.set_lane_listing_model_ids_resolver(lane_listing_model_ids)
+_reference_data_accessors.set_request_lane_listing_refresh_resolver(request_lane_listing_refresh)
 _reference_data_accessors.set_lane_unserved_ids_resolver(lambda *args, **kwargs: lane_unserved_ids(*args, **kwargs))
 _reference_data_accessors.set_live_model_ids_resolver(lambda *args, **kwargs: live_model_ids(*args, **kwargs))
 _reference_data_accessors.set_merge_lane_observation_resolver(

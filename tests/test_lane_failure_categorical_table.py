@@ -4,7 +4,7 @@ The fixture header lists the varied request, lane, failure, recovery, quota and
 history inputs, as well as held-constant conditions. Strength T=4 was chosen
 because four simultaneous conditions were the largest combination identified
 in the reviewed findings. The 2,203 probe cells cover all 1,730,691 declared
-four-way tuples; the suite retains 1,176 outcome-and-branch classes in 1,181
+four-way tuples; the suite retains 1,226 outcome-and-branch classes in 1,231
 rows, plus 18 numeric cases. This is not the full product: interactions above
 four dimensions can be missed or masked.
 
