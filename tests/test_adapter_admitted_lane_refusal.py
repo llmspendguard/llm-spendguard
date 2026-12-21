@@ -52,7 +52,6 @@ def test_failed_metered_recovery_preserves_original_lane_failure():
 
 
 if __name__ == "__main__":
-    raise SystemExit(pytest.main([
-        __file__ + "::test_admitted_deadline_refusal_preserves_lane_failure",
-        __file__ + "::test_failed_metered_recovery_preserves_original_lane_failure",
-        "--noconftest", "-o", "addopts=", "-q", "--tb=short"]))
+    test_admitted_deadline_refusal_preserves_lane_failure()
+    test_failed_metered_recovery_preserves_original_lane_failure()
+    print("PASS")
