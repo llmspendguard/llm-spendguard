@@ -21,6 +21,7 @@ align_test_startup_home(prefix="sg-test-gate-consolidation-")
 import os
 import sys
 import tempfile
+from unittest import mock
 from _script_checks import execute_gate_test_call as run, raise_gate_test_error as _boom, record_script_check
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-gateconsol-")
@@ -194,11 +195,12 @@ for name, w in [
     ("rt", gate._wrap_rt(_sync, lambda kw: ("m", 1, 2), lambda kw, r: (1, 2), False)),
     ("units", gate._wrap_rt_units(_sync, _boom, lambda kw, r: None, False)),
 ]:
-    try:
-        result = w(None, model="m")
-        matched = name == "gate" and result is sentinel
-    except gate.RealtimeEstimateUnavailable:
-        matched = name in ("rt", "units")
+    with mock.patch.object(gate, "_disabled", return_value=False):
+        try:
+            result = w(None, model="m")
+            matched = name == "gate" and result is sentinel
+        except gate.RealtimeEstimateUnavailable:
+            matched = name in ("rt", "units")
     record_script_check(fails, f"{name}: non-cost callback errors fail open; cost errors refuse", matched)
 gate._rt_precheck = _noop
 

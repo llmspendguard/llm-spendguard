@@ -126,10 +126,14 @@ def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, sp
                     before_unpriced = budget.unpriced_since('2020-01-01')
                     with patch.dict(os.environ, {'GATE_ALLOW': '1'}), warnings.catch_warnings(record=True) as caught:
                         warnings.simplefilter('always')
-                        allowed_result = adapters.call(f'{PROVIDER}:{REQUESTED}', 'offline', max_tokens=OUTPUT_CAP,
-                                                       metered_only=True, _route=False, retries=0, intent=f'catalog-pin-{synced}-{evidence}-{priced}-{substitute_priced}')
+                        try:
+                            allowed_result = adapters.call(f'{PROVIDER}:{REQUESTED}', 'offline', max_tokens=OUTPUT_CAP,
+                                                           metered_only=True, _route=False, retries=0, intent=f'catalog-pin-{synced}-{evidence}-{priced}-{substitute_priced}')
+                            allowed_error = allowed_result.get('error_type')
+                        except gate.SpendGateRefused as exc:
+                            allowed_error = type(exc).__name__
                     allowed_row = db.execute('SELECT requested_model, served_model, redirect_reason, cost FROM calls WHERE rowid > ? ORDER BY rowid DESC LIMIT 1', (previous_allowed,)).fetchone()
-                    allowed = {'error': allowed_result.get('error_type'), 'row': list(allowed_row) if allowed_row else None,
+                    allowed = {'error': allowed_error, 'row': list(allowed_row) if allowed_row else None,
                                'warnings': [str(w.message) for w in caught if issubclass(w.category, UserWarning)],
                                'unpriced_before': before_unpriced, 'unpriced_after': budget.unpriced_since('2020-01-01')}
                 batch_unpriced = None
@@ -169,6 +173,22 @@ def run_isolated_authored_spelling_case(condition):
         result = subprocess.run([sys.executable, __file__, '--authored-case', json.dumps(condition)],
                                 env=env, capture_output=True, text=True, check=True)
         return json.loads(result.stdout.splitlines()[-1])
+
+
+def regenerate_retired_catalog_observation_fixture(destination):
+    rows = [json.loads(line) for line in FIXTURE.read_text().splitlines() if line.strip()]
+    def observe_row(row):
+        kind = row.get('kind')
+        if kind in (None, 'main_alias'):
+            observed = run_isolated_retired_catalog_case(row['condition'])
+        elif kind == 'main_authored':
+            observed = run_isolated_authored_spelling_case(row['condition'])
+        else:
+            raise ValueError(f'Unknown catalog observation kind: {kind}')
+        return {**row, 'observed': observed}
+    with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
+        output = ''.join(json.dumps(row, sort_keys=True) + '\n' for row in executor.map(observe_row, rows))
+    pathlib.Path(destination).write_text(output)
 
 
 def observe_authored_retired_spelling(model_id, spelling, prefixed=True):
@@ -248,10 +268,13 @@ if __name__ == '__main__':
     elif '--case' in sys.argv:
         print(json.dumps(observe_retired_catalog_call(*json.loads(sys.argv[2])), sort_keys=True))
     elif '--observe' in sys.argv:
-        cases = itertools.product((False, True), ('link', 'identity', 'substitute', 'none', 'identity+substitute', 'link+substitute'), (False, True), (False, True))
-        with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
-            for observed in executor.map(run_isolated_retired_catalog_case, cases):
-                print(json.dumps(observed, sort_keys=True), flush=True)
+        if '--fixture-output' in sys.argv:
+            regenerate_retired_catalog_observation_fixture(sys.argv[sys.argv.index('--fixture-output') + 1])
+        else:
+            cases = itertools.product((False, True), ('link', 'identity', 'substitute', 'none', 'identity+substitute', 'link+substitute'), (False, True), (False, True))
+            with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
+                for observed in executor.map(run_isolated_retired_catalog_case, cases):
+                    print(json.dumps(observed, sort_keys=True), flush=True)
     else:
         verify_retired_catalog_call_observation_table()
         print('retired catalog observation table passed')

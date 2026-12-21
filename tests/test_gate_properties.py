@@ -91,12 +91,13 @@ def p_refuse_estimation_precall(kw, is_async, where):
         if where == "precheck":
             gate._rt_precheck = boom            # an unintended bug in precheck (NOT an enforcement decision)
         w = gate._wrap_rt(orig, est, act_ok, is_async)
-        try:
-            run(w, is_async, **dict(kw))
-        except gate.RealtimeEstimateUnavailable:
-            pass
-        else:
-            raise AssertionError("a pre-call cost error was admitted")
+        with mock.patch.object(gate, "_disabled", return_value=False):
+            try:
+                run(w, is_async, **dict(kw))
+            except gate.RealtimeEstimateUnavailable:
+                pass
+            else:
+                raise AssertionError("a pre-call cost error was admitted")
     finally:
         gate._rt_precheck = saved
 
