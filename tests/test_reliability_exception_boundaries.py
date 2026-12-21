@@ -25,6 +25,7 @@ def test_metered_exception_is_a_probe_cause_and_other_probes_continue():
     plan = {"metered": [("broken", "model"), ("working", "model")], "lanes": [("lane", "model")]}
     with patch.object(reliability, "plan", return_value=plan), \
          patch.object(reliability, "sweep_estimate", return_value={}), \
+         patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
          patch.object(reliability, "_probe_metered_one", side_effect=probe), \
          patch.object(platform_accessors, "resolve_register_consumer"), \
          patch.object(platform_accessors, "resolve_probe", return_value=[{"lane": "lane", "ok": True}]):
@@ -42,6 +43,8 @@ def test_optional_sdk_load_exception_is_scoped_to_its_metered_probe():
     def load_sdk(name, *args, **kwargs):
         if name == "anthropic":
             raise OSError("SDK load error")
+        if name == "openai":
+            return None
         return original_import(name, *args, **kwargs)
 
     plan = {"metered": [("anthropic", "model"), ("other", "model")], "lanes": [("lane", "model")]}
