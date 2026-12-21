@@ -19,6 +19,7 @@ align_test_startup_home(prefix="sg-test-reliability-bounded-")
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-rel-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
@@ -72,7 +73,9 @@ def _fake_call(model, prompt, **kw):
 
 
 adapters.call = _fake_call
-s = reliability.sweep(run=True, timeout_s=9)
+with patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
+     patch("spendguard.platform.platform_accessors.resolve_register_consumer"):
+    s = reliability.sweep(run=True, timeout_s=9)
 record_script_check(fails, "sweep bounds the metered ping with timeout_s", _seen_call.get("timeout_s") == 9)
 record_script_check(fails, "sweep forces metered_only=True (the raw key, never a lane)", _seen_call.get("metered_only") is True)
 record_script_check(fails, "sweep VERIFIES the raw key (api-served) reachable, with latency", s["metered"]["openai"]["reachable"] is True and "latency" in s["metered"]["openai"])
