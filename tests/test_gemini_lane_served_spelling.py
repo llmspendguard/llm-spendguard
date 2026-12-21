@@ -5,9 +5,15 @@ align_test_startup_home(prefix="sg-gemini-spelling-")
 
 from unittest.mock import patch
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
+from spendguard import adapters
 from spendguard.generate.execution import providers
 from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal
+from spendguard.store.call_corpus import call_corpus_accessors
+
+GEMINI_SPELLING_TEST_TIMEOUT_SECONDS = 60
+GEMINI_SPELLING_TEST_OUTPUT_TOKENS = 64
 
 
 def test_gemini_composed_spelling_must_be_served():
@@ -24,17 +30,42 @@ def test_gemini_composed_spelling_must_be_served():
             assert providers._compose_gemini_reasoning(model, None) == model
 
 
-def test_gemini_missing_listing_refuses_with_sync_remedy():
+def test_gemini_missing_listing_composes_for_unverified_dispatch():
     for listing in (None, []):
         with patch.object(providers._reference_data_accessors, "resolve_lane_listing_model_ids",
                           return_value=listing, create=True):
-            try:
-                providers._compose_gemini_reasoning("gemini-3.8-flash", None)
-            except LaneUnavailableRefusal as error:
-                assert "sync-catalog" in str(error)
-                assert "listing" in str(error)
-            else:
-                raise AssertionError("unverified composed id reached lane dispatch")
+            assert providers._compose_gemini_reasoning("gemini-3.8-flash", None) == "gemini-3.8-flash-medium"
+
+
+def test_gemini_unverified_dispatch_records_and_requests_refresh():
+    calls = []
+    lane = SimpleNamespace(TIMEOUT_S=GEMINI_SPELLING_TEST_TIMEOUT_SECONDS, run_prompt=lambda *args, **kwargs:
+                           calls.append(kwargs["model"]) or {"text": "ok", "error": None})
+    with (patch.object(providers._reference_data_accessors, "resolve_lane_listing_model_ids", return_value=None),
+          patch.object(providers._reference_data_accessors, "resolve_request_lane_listing_refresh", create=True) as refresh,
+          patch.object(adapters, "_lane_for", return_value=("gemini", lane)),
+          patch.object(adapters, "_lane_cooling", return_value=False),
+          patch.object(call_corpus_accessors, "resolve_calls_record_call") as record):
+        result = adapters._call_once("gemini:gemini-3.8-flash", "hi", max_tokens=GEMINI_SPELLING_TEST_OUTPUT_TOKENS)
+    assert calls == ["gemini-3.8-flash-medium"]
+    assert result["listing_unverified"] is True
+    assert record.call_args.kwargs["disposition_reason"] == "listing_unverified"
+    refresh.assert_called_once_with()
+
+
+def test_gemini_listed_dispatch_is_verified():
+    lane = SimpleNamespace(TIMEOUT_S=GEMINI_SPELLING_TEST_TIMEOUT_SECONDS,
+                           run_prompt=lambda *args, **kwargs: {"text": "ok", "error": None})
+    with (patch.object(providers._reference_data_accessors, "resolve_lane_listing_model_ids",
+                       return_value=["gemini-3.8-flash-medium"]),
+          patch.object(providers._reference_data_accessors, "resolve_request_lane_listing_refresh", create=True) as refresh,
+          patch.object(adapters, "_lane_for", return_value=("gemini", lane)),
+          patch.object(adapters, "_lane_cooling", return_value=False),
+          patch.object(call_corpus_accessors, "resolve_calls_record_call") as record):
+        result = adapters._call_once("gemini:gemini-3.8-flash", "hi", max_tokens=GEMINI_SPELLING_TEST_OUTPUT_TOKENS)
+    assert result["listing_unverified"] is False
+    assert record.call_args.kwargs["disposition_reason"] is None
+    refresh.assert_not_called()
 
 
 def test_unserved_gemini_reports_catalogued_successor_without_substitution():
@@ -94,7 +125,9 @@ def test_eval_judge_rejects_unserved_composed_spelling_before_lane_work():
 
 if __name__ == "__main__":
     test_gemini_composed_spelling_must_be_served()
-    test_gemini_missing_listing_refuses_with_sync_remedy()
+    test_gemini_missing_listing_composes_for_unverified_dispatch()
+    test_gemini_unverified_dispatch_records_and_requests_refresh()
+    test_gemini_listed_dispatch_is_verified()
     test_unserved_gemini_reports_catalogued_successor_without_substitution()
     test_ready_gemini_candidates_resolve_to_listed_ids()
     test_eval_judge_rejects_unserved_composed_spelling_before_lane_work()

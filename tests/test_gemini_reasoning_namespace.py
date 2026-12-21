@@ -30,13 +30,8 @@ os.environ["GEMINI_API_KEY"] = "test-key-not-real"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from spendguard import adapters, lane_catalog                                          # noqa: E402
-from spendguard.generate.execution import providers                                    # noqa: E402
 
 _gem_default = lane_catalog.quirk("gemini").get("default") or "medium"   # the served tier a bare id resolves to
-_namespace_test_model = "gemini-3.7-flash"
-providers._reference_data_accessors.resolve_lane_listing_model_ids = lambda provider: {
-    f"{_namespace_test_model}-{tier}" for tier in providers._GEMINI_REASONING_TIERS
-} if provider == "gemini" else set()
 
 fails = []
 

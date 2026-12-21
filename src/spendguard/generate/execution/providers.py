@@ -240,7 +240,7 @@ def _split_gemini_reasoning(model_id):
     return model_id, None
 
 
-def _compose_gemini_reasoning(model_id, reasoning):
+def _compose_gemini_reasoning(model_id, reasoning, *, listing=...):
     """The agy-style id that carries `reasoning` as a suffix, for the AGY LANE (which reads effort off the id, not
     a parameter, and ignores the reasoning kwarg). A valid explicit tier (low|medium|high) wins and REPLACES any
     existing suffix; an id that already carries a tier is kept. A BASE id with no requestable tier gets the lane's
@@ -255,12 +255,8 @@ def _compose_gemini_reasoning(model_id, reasoning):
         composed = model_id
     else:
         composed = base + "-" + (_reference_data_accessors.resolve_quirk("gemini").get("default") or "medium")
-    served = _reference_data_accessors.resolve_lane_listing_model_ids("gemini")
-    if not served:
-        from spendguard.manage.admission import LaneUnavailableRefusal
-        raise LaneUnavailableRefusal("Gemini lane model listing is unavailable; run spendguard sync-catalog "
-                                     "to validate the composed model before dispatch.")
-    if composed not in served:
+    served = (_reference_data_accessors.resolve_lane_listing_model_ids("gemini") if listing is ... else listing)
+    if served and composed not in served:
         from spendguard.manage.admission import LaneUnavailableRefusal
         from spendguard.store.reference_data import model_record
         successor = (model_record(model_id) or {}).get("successor") or {}

@@ -4,8 +4,16 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-agy-catalog-reconcile-")
 
 from unittest.mock import patch
+import datetime
+import json
+import tempfile
+import time
+from pathlib import Path
 
 from spendguard import catalog, lane_servability
+
+AGY_TEST_DEADLINE_SECONDS = 10
+AGY_TEST_STALE_AGE_MULTIPLIER = 2
 
 
 def test_agy_catalog_listing_reconciles_and_preserves_marks():
@@ -30,5 +38,68 @@ def test_agy_catalog_listing_reconciles_and_preserves_marks():
         assert set(served).issubset(set(catalog.lane_unserved_ids("gemini")))
 
 
+def test_agy_listing_stale_legacy_and_failed_refresh_remain_unverified():
+    with tempfile.TemporaryDirectory() as directory:
+        cache = Path(directory) / "catalog.json"
+        now = datetime.datetime.now(datetime.timezone.utc)
+        stale = (now - datetime.timedelta(hours=catalog.DEFAULT_REFRESH_HOURS * AGY_TEST_STALE_AGE_MULTIPLIER)).isoformat()
+        data = {"_fetched": now.isoformat(), "lane_listing": {"gemini": ["gemini-example-high"]},
+                "lane_listing_fetched": {"gemini": stale}}
+        cache.write_text(json.dumps(data))
+        with (patch.object(catalog, "CATALOG_CACHE", str(cache)),
+              patch.object(catalog.config, "api_key", return_value=""),
+              patch.object(catalog._execution_accessors, "resolve_model_ids", return_value=[])):
+            catalog._CACHE_MEM["mtime"] = None
+            assert catalog.lane_listing_model_ids("gemini") is None
+            catalog.pull_live_catalog()
+            assert catalog.lane_listing_model_ids("gemini") is None
+            data.pop("lane_listing_fetched")
+            cache.write_text(json.dumps(data))
+            catalog._CACHE_MEM["mtime"] = None
+            assert catalog.lane_listing_model_ids("gemini") is None
+
+
+def test_agy_listing_refresh_request_is_bounded_and_retained_on_failure():
+    with tempfile.TemporaryDirectory() as directory:
+        marker = Path(directory) / "refresh.request"
+        cache = Path(directory) / "catalog.json"
+        with (patch.object(catalog, "CATALOG_CACHE", str(cache)),
+              patch.object(catalog, "LANE_LISTING_REFRESH_REQUEST", marker),
+              patch.object(catalog._execution_accessors, "resolve_model_ids", return_value=[]) as fetch):
+            catalog._CACHE_MEM["mtime"] = None
+            catalog.request_lane_listing_refresh()
+            assert marker.exists()
+            assert catalog.maintain_requested_lane_listing(deadline_at=time.monotonic() - 1)["status"] == "deferred"
+            assert not fetch.called
+            assert catalog.maintain_requested_lane_listing(deadline_at=time.monotonic() + AGY_TEST_DEADLINE_SECONDS)["status"] == "deferred"
+            assert marker.exists()
+            fetch.return_value = ["gemini-example-high"]
+            assert catalog.maintain_requested_lane_listing(deadline_at=time.monotonic() + AGY_TEST_DEADLINE_SECONDS)["status"] == "complete"
+            assert not marker.exists()
+            assert catalog.lane_listing_model_ids("gemini") == fetch.return_value
+
+
+def test_queue_maintenance_runs_requested_listing_refresh():
+    from spendguard.manage.token_operations import lane_queue
+    from spendguard.store import reference_data
+
+    def run_listing_operation(name, operation):
+        return operation() if name == "lane_listing_refresh" else {"status": "complete"}
+
+    with (patch.object(lane_queue, "_acquire_drain_lock", return_value=1),
+          patch.object(lane_queue, "_release_drain_lock"),
+          patch.object(lane_queue, "_acquire_queue_file_lock", return_value=None),
+          patch.object(lane_queue, "read_background_maintenance_status", return_value={}),
+          patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_listing_operation),
+          patch.object(lane_queue, "maintain_ledger_space_report"),
+          patch.object(reference_data, "maintain_requested_lane_listing", return_value={"status": "complete"}) as refresh):
+        deadline = time.monotonic() + AGY_TEST_DEADLINE_SECONDS
+        assert lane_queue._run_queue_background_maintenance_locked(deadline_at=deadline) == []
+        refresh.assert_called_once_with(deadline_at=deadline)
+
+
 if __name__ == "__main__":
     test_agy_catalog_listing_reconciles_and_preserves_marks()
+    test_agy_listing_stale_legacy_and_failed_refresh_remain_unverified()
+    test_agy_listing_refresh_request_is_bounded_and_retained_on_failure()
+    test_queue_maintenance_runs_requested_listing_refresh()

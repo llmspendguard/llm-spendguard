@@ -1765,7 +1765,9 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # AGY namespace: effort rides the MODEL-ID SUFFIX, and agy ignores the reasoning kwarg. So a bare id +
         # reasoning=medium must be respelled gemini-…-flash-medium here, or the tier is silently dropped and the lane
         # runs its default. Non-gemini lanes take the id unchanged.
-        _lane_model = _compose_gemini_reasoning(raw, reasoning) if prov == "gemini" else raw
+        _listing = _reference_data_accessors.resolve_lane_listing_model_ids("gemini") if prov == "gemini" else None
+        _listing_unverified = prov == "gemini" and not _listing
+        _lane_model = _compose_gemini_reasoning(raw, reasoning, listing=_listing) if prov == "gemini" else raw
 
         _json_reasks_used = 0
         _recovery_errors = {}
@@ -1784,6 +1786,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     result = {**result, "auth_status": auth_status,
                               "auth_confirmed": auth_status.get("authed") is False}
             failure = {"result": result, "elapsed_s": elapsed, "budget_s": _lane_timeout,
+                       "listing_unverified": _listing_unverified,
                        "prompt_chars": len(prompt or "") + len(corrected_sys or ""),
                        "concurrency": concurrency, "concurrency_scope": "process"}
             _failure_corpus.resolve_calls_record_call(
@@ -1797,6 +1800,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
 
         def _call_lane():
             nonlocal _json_reasks_used
+            if _listing_unverified:
+                _reference_data_accessors.resolve_request_lane_listing_refresh()
             while True:
                 _attempt_started = time.monotonic()
                 with _lane_attempt_inflight(lane_name) as _inflight_count:
@@ -1890,14 +1895,16 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                              in_tok=s.get("in_tok", 0), out_tok=s.get("out_tok"), latency=s.get("latency"),
                              finish=s.get("finish_reason"),
                              executor=lane_name, effort=_applied_eff,   # the plan that served it + the effort it APPLIED
-                             outcome=_vc.OK, disposition="served")  # forensic parity: a lane SUCCESS carries its outcome,
+                             outcome=_vc.OK, disposition="served",
+                             disposition_reason="listing_unverified" if _listing_unverified else None)
                              #   like the chokepoint records a failure's — every call on the ledger with its full fate
             except Exception:
                 pass
             _recovery.recovery_event("served", executor=lane_name)
             return {**base, "lane_recovery": _recovery.events, "text": s["text"], "in_tok": s.get("in_tok", 0), "out_tok": s.get("out_tok", 0),
                     "latency": s.get("latency", 0.0), "cost": 0.0, "executor": lane_name,
-                    "effort": _applied_eff, "finish_reason": s.get("finish_reason"), "error": None}
+                    "effort": _applied_eff, "finish_reason": s.get("finish_reason"), "error": None,
+                    "listing_unverified": _listing_unverified}
         # STRUCTURED miss reason — a CODE, not the free-form error string — so a consumer splits shed vs shape vs
         # empty vs quota without parsing prose (the lane twin of the vision runner's reason codes). The branch below
         # ALREADY knows the category; this only names it.
