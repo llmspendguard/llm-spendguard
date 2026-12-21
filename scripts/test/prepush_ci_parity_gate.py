@@ -106,6 +106,16 @@ def run_prepush_suite_leg(label, python, env):
     return result.returncode
 
 
+def verify_prepush_script_verdict_identity():
+    """Refuse a gate whose CI and local runners no longer share the verdict."""
+    sys.path.insert(0, str(PREPUSH_ROOT / 'tests'))
+    sys.path.insert(0, str(PREPUSH_ROOT))
+    import test_runner
+    from scripts.test import chunked_suite
+    if test_runner.runner_script_failed is not chunked_suite.runner_script_failed:
+        raise RuntimeError('CI and local script verdict predicates differ')
+
+
 def prepush_observe_results(results, run_id, deadline):
     if __package__:
         from . import shadow_test_selection as shadow
@@ -191,6 +201,7 @@ def prepush_parity_main(force_full=False):
     clean_status = 1
     run_id = uuid.uuid4().hex
     results = []
+    verify_prepush_script_verdict_identity()
     with TemporaryDirectory() as scratch:
         try:
             selection = prepush_resolve_selection(force_full=force_full)

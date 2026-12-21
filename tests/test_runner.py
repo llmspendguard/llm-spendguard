@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 import conftest
 
 from _real_registry_guard import assert_no_home_fleet_registry
+from _runner_script_verdict import runner_script_failed
 
 import pytest
 
@@ -237,8 +238,9 @@ def test_script(script, runner_budget_scale):
                 shutil.rmtree(scratch_tmpdir, ignore_errors=True)
     out = r.stdout + r.stderr
     assert not compressed_read_violations, f"compressed reads outside accessor:\n{compressed_read_violations}"
-    assert r.returncode == 0, f"{os.path.basename(script)} exited {r.returncode}\n{out}"
-    assert "[FAIL]" not in r.stdout and "FAIL:" not in r.stdout, f"{os.path.basename(script)} reported a failure\n{out}"
+    assert not runner_script_failed(r.returncode, r.stdout), (
+        f"{os.path.basename(script)} "
+        f"{'exited ' + str(r.returncode) if r.returncode else 'reported a failure'}\n{out}")
     # PER-FILE TIME BUDGET — the standing gate from incident #25: one file silently spent 213s on live
     # provider billing for weeks because slow ≠ red. Every run measures every file as a byproduct (no
     # separate profiler to remember to run); a hog now FAILS the suite the day it appears. Genuinely

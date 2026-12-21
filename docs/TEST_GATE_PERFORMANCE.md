@@ -35,6 +35,13 @@ mode. The exact merge-base artifact is downloaded via authenticated `gh`;
 unavailable or unsafe evidence falls back to the full suite with a reason.
 The existing CI gate remains unchanged; the target is not a measured guarantee.
 
+The CI and local runners share one standalone-script verdict: a nonzero exit,
+or either `[FAIL]` or `FAIL:` anywhere in stdout, fails the script. Stderr alone
+does not signal failure. The pre-push guard verifies that both runners use the
+same predicate, and shadow observations consume the resulting failure list.
+This supports the owner's 2026-12-15 13:02 direction to ship working behavior
+and the 15:06 direction to complete the gate within its time bounds.
+
 ## Run the gate
 
 Use a gated repo virtualenv and point `PYTHONPATH` at the current worktree's `src`

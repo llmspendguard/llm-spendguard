@@ -68,6 +68,7 @@ from _runner_budget_calibration import (  # noqa: E402
     RUNNER_BUDGET_SCALE_ENV,
     measure_isolated_runner_budget_scale,
 )
+from _runner_script_verdict import runner_script_failed  # noqa: E402
 from defined_case_reachability_guard import defined_case_reachability_failures  # noqa: E402
 from spendguard.config import CLI_TEST_OFFLINE_ENVIRONMENT_KEY, CLI_TEST_OFFLINE_ENABLED_VALUE  # noqa: E402
 from spendguard.manage.admission.budget_ledger_access import SPENDGUARD_STATE_APP_NAME  # noqa: E402
@@ -881,8 +882,9 @@ def main(argv=None):
                 name = os.path.basename(path)
                 durations[CHUNKED_NODEID_TEMPLATE.format(name)] = elapsed
                 total_run += 1
-                print(f"[file] {'FAIL' if rc else 'PASS'}: {name} ({elapsed:.2f}s)", flush=True)
-                if rc:
+                failed = runner_script_failed(rc, out)
+                print(f"[file] {'FAIL' if failed else 'PASS'}: {name} ({elapsed:.2f}s)", flush=True)
+                if failed:
                     total_fail.append((name, rc, out, err))
                     chunked_write_shadow_progress(total_fail, False)
                     print(f"    exit {rc}\n{out}\n    stderr: {err}", flush=True)
@@ -895,7 +897,7 @@ def main(argv=None):
             (rc, out, err), elapsed = _chunked_timed_file(path, runner_budget_scale)
             durations[CHUNKED_NODEID_TEMPLATE.format(os.path.basename(path))] = elapsed
             total_run += 1
-            if rc != 0:
+            if runner_script_failed(rc, out):
                 fails.append((os.path.basename(path), rc, out, err))
                 total_fail.append(fails[-1])
                 chunked_write_shadow_progress(total_fail, False)
