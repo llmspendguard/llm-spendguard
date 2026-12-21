@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; retired successor dispatch precedence",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/adapters.py": {
+      "old": {
+        "max_cc": 297,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 298,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/generate/execution/vendor_call.py": {
+      "old": {
+        "max_cc": 57,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 58,
+        "mi": 0.0
+      }
+    }
+  }
+}

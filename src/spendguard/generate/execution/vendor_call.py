@@ -802,8 +802,6 @@ def served_substitute(vendor, requested, *, target_lane=None, force=False):
         reason = src.split("::", 1)[1].strip() if isinstance(src, str) and "::" in src else None
         if val and val not in cands:
             rejected_reason = f"cached substitute {val} is not served by {target_lane or vendor}"
-        elif not target_lane and not val and not force:
-            return requested, None
     successor = ((model_record(requested) or {}).get("successor") or {}).get("id")
     if successor in cands:
         if rec is not None and rec[0] == successor:
@@ -816,6 +814,8 @@ def served_substitute(vendor, requested, *, target_lane=None, force=False):
         return successor, reason
     if rec is not None and rec[0] and not rejected_reason:
         return rec[0], reason
+    if rec is not None and not rec[0] and not target_lane and not force:
+        return requested, None
     if not cands:
         if rejected_reason:
             config.warn_once(f"[spendguard] {rejected_reason}; no served substitute candidates")

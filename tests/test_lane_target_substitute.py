@@ -35,6 +35,17 @@ def test_lane_target_cached_substitute_and_successor():
     assert written and METERED_ONLY in written[-1][1]["source"]
 
 
+def test_catalog_successor_overrides_cached_no_substitute():
+    facts = {"served_substitute": ("", 0.9, "agentic :: no match", False)}
+    with patch.object(vendor_call, "served_check", return_value="stale"), \
+         patch.object(reference_data_accessors, "resolve_live_model_ids", return_value=[SUCCESSOR]), \
+         patch.object(reference_data, "model_record", return_value={"successor": {"id": SUCCESSOR}}), \
+         patch.object(models, "facts", return_value=facts), \
+         patch.object(models, "add_fact"):
+        picked, _ = vendor_call.served_substitute(PROVIDER, REQUESTED)
+    assert picked == SUCCESSOR
+
+
 def test_lane_target_constrains_agentic_decision():
     calls = []
     written = []
@@ -59,4 +70,5 @@ def test_lane_target_constrains_agentic_decision():
 
 if __name__ == "__main__":
     test_lane_target_cached_substitute_and_successor()
+    test_catalog_successor_overrides_cached_no_substitute()
     test_lane_target_constrains_agentic_decision()

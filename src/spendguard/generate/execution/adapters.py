@@ -788,7 +788,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         # Keep the selected successor stable while retaining the caller's original admission policy.
         no_substitution = True
         _internal_pin = True
-    if not _caller_model_pin and not getattr(_resolve_guard, "on", False):
+    if not _caller_model_pin and not _successor_notice and not getattr(_resolve_guard, "on", False):
         try:
             from . import vendor_call as _vcres
             _rprov = provider_for(model)               # raises for a bare id with no registered provider

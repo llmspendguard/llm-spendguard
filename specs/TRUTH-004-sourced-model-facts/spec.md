@@ -15,6 +15,8 @@ Source: INTENT.md:129–130.
 
 **Owner decision, 2026-12-11:** Retired IDs point to the logical current available model; a cheaper newer generation is preferred; new provider models are included in the catalogue SSOT.
 
+**Owner decision, 2026-12-20:** Prefer the catalog successor when the target path serves it. Use a cached served substitute only when there is no servable successor and the target path serves the substitute. The substitution notice must name the model actually dispatched. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 **PROPOSED — orchestrator interpretation:** Apply the price rule across providers: target a newer generation of at least the same tier that is cheaper than the family’s newest model. Record identity where the same model remains served under another ID. Author a target price only when two sources agree; otherwise record it as unpriced.
 
 ## Functional Requirements
