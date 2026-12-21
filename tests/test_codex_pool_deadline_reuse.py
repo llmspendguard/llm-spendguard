@@ -5,6 +5,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-codex-pool-deadline-reuse-")
 import contextvars
 import threading
+import time
 from unittest.mock import Mock, patch
 
 from spendguard import codex_daemon, config
@@ -19,6 +20,7 @@ _TEST_PROMPT = "pool deadline fixture"
 _TEST_ADMISSION_BUDGET_S = 8.0
 _TEST_EXECUTION_BUDGET_S = 2.0
 _TEST_WAIT_S = 3.0
+_TEST_BACKGROUND_SLEEP_S = 0.001
 
 
 class PoolDeadlineFixtureWorker:
@@ -130,9 +132,19 @@ def test_pool_expired_admission_never_acquires_idle_worker():
 
 
 def test_fan_admission_timeout_does_not_retry_lane():
-    invoke = Mock(return_value={"error": "admission expired", "reason": "dispatch_saturated"})
-    with patch.object(lane_recovery.time, "sleep") as sleep:
+    reply = {"error": "admission expired", "reason": "dispatch_saturated"}
+
+    def invoke_with_background_sleep():
+        background = threading.Thread(target=time.sleep, args=(_TEST_BACKGROUND_SLEEP_S,))
+        background.start()
+        background.join()
+        return reply
+
+    invoke = Mock(side_effect=invoke_with_background_sleep)
+    retry_clock = Mock(wraps=time)
+    with patch.object(lane_recovery, "time", retry_clock):
         result = lane_recovery.retry_free_lane(invoke, lane_recovery.LaneRecoveryProof("fixture"))
+    sleep = retry_clock.sleep
     assert result["reason"] == "dispatch_saturated"
     invoke.assert_called_once_with()
     sleep.assert_not_called()

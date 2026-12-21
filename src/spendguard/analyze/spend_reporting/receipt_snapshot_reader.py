@@ -72,7 +72,8 @@ def _live_stop_compaction(info, home):
         with open(transcript, "rb") as stream:
             stream.seek(0, os.SEEK_END)
             stream.seek(max(0, stream.tell() - _STOP_TRANSCRIPT_TAIL_BYTES))
-            lines = stream.read().decode("utf-8", "ignore").splitlines()
+            # This reader also runs under -S -I without the package on sys.path.
+            lines = stream.read().decode("utf-8", "ignore").split("\n")
         context = 0
         for line in reversed(lines):
             try:

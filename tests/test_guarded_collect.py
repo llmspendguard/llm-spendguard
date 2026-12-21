@@ -69,9 +69,9 @@ class _StreamCM:
     def __exit__(self, *a):
         return False
 
-    def iter_lines(self):
+    def iter_bytes(self):
         for ln in self._lines:
-            yield ln
+            yield (ln + "\n").encode()
 
 
 class _Client:

@@ -194,11 +194,11 @@ with patch.object(ct, "count_tokens", wraps=ct.count_tokens) as shared_content_c
 check("gate delegates media counting to the shared counter", shared_content_counter.call_count == 1)
 
 print("-- end to end through the real gate estimators --")
-line = json.dumps({"body": {"model": "gpt-5.5", "max_tokens": 100,
+line = json.dumps({"url": "/v1/chat/completions", "body": {"model": "gpt-5.5", "max_tokens": 100,
                             "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"},
                                                                       oai_block(png_b64(512, 512))]}]}})
 est = gate._estimate_openai_jsonl(line.encode())
-bare = json.dumps({"body": {"model": "gpt-5.5", "max_tokens": 100,
+bare = json.dumps({"url": "/v1/chat/completions", "body": {"model": "gpt-5.5", "max_tokens": 100,
                             "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}})
 est_bare = gate._estimate_openai_jsonl(bare.encode())
 check("OpenAI batch jsonl: the image adds exactly its model rule, not its payload",

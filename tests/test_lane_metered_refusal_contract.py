@@ -141,3 +141,46 @@ def test_zero_only_calls_explain_ineligible_lane_causes():
 if __name__ == "__main__":
     test_lane_ineligible_refusal_remedies_match_the_cause()
     test_zero_only_calls_explain_ineligible_lane_causes()
+
+
+def test_strict_schema_refusal_names_eval_ceiling():
+    from unittest.mock import patch
+    from spendguard.generate.execution import vendor_call
+
+    with patch("spendguard.analyze.measurement.record_decision"):
+        try:
+            vendor_call._record_lane_metering_transition(
+                "codex", "strict schema requires metered dispatch", "example")
+        except LaneUnavailableRefusal as refusal:
+            assert "approved_eval_billed_usd" in str(refusal)
+        else:
+            raise AssertionError("strict schema unexpectedly reached metered dispatch")
+
+
+if __name__ == "__main__":
+    test_strict_schema_refusal_names_eval_ceiling()
+
+
+def test_eval_plan_lane_refusal_names_ceiling():
+    from unittest.mock import patch
+    from spendguard.generate.execution import vendor_call
+    from spendguard.manage.admission import bulkgate
+
+    def refuse_schema(*args, **kwargs):
+        assert kwargs.get("schema")
+        vendor_call._record_lane_metering_transition(
+            "codex", "strict schema requires metered dispatch", args[0])
+
+    with (patch("spendguard.analyze.measurement.record_decision"),
+          patch.object(bulkgate._execution_accessors, "resolve_call", side_effect=refuse_schema),
+          patch.object(bulkgate, "_eval_prompt_fits", return_value=True, create=True)):
+        try:
+            bulkgate.eval_job("eval-refusal-proof", "Output must answer", ["answer"], model="gpt-5-nano")
+        except LaneUnavailableRefusal as refusal:
+            assert "approved_eval_billed_usd" in str(refusal)
+        else:
+            raise AssertionError("eval strict-schema refusal did not propagate")
+
+
+if __name__ == "__main__":
+    test_eval_plan_lane_refusal_names_ceiling()

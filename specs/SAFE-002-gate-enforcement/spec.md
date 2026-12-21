@@ -16,6 +16,8 @@ Source: INTENT.md:103.
 
 - **SAFE-002-FR-01**: Required enforcement refuses execution if the gate is not enforcing in the actual interpreter. Successful governed calls preserve their provider result.
 - **SAFE-002-FR-02**: Block gate errors when `require()` made enforcement mandatory; otherwise warn and proceed.
+- **SAFE-002-FR-03**: An explicit approved force override on guarded batch submission reaches the bulk gate and is recorded like a `GATE_FORCE` override; absent an override, the bulk gate still refuses. Owner 2026-12-15 12:45, 13:02 and 15:06: retain records, ship working behavior and complete efficiency work within time bounds.
+- **SAFE-002-FR-04**: A batch upload with an unsupported or indeterminate endpoint is deliberately refused through the SDK guard, rather than admitted as an ordinary gate error. A legacy row with messages and no URL is estimated as chat before applying its cap. Owner 2026-12-15 13:02 and 15:06: ship working behavior within time bounds.
 
 ## Acceptance Scenarios
 
