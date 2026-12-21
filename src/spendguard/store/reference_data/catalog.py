@@ -79,16 +79,7 @@ def pull_live_catalog(providers=None, timeout_s=20):
             lane_listing["gemini"] = agy_gemini
             # A successful listing is authoritative for previously listed lane ids.
             # An empty/error result is not evidence of an empty subscription.
-            from spendguard.analyze.measurement import audit_merge_lane_marks
-            from . import model_catalog
-            previous = set(lane_model_ids("gemini") or [])
-            for model_id, record in model_catalog.all_records().items():
-                spellings = (record.get("lane_spellings") or {}).get("gemini") or []
-                if spellings:
-                    previous.update([model_id, *spellings])
-            rejected = set(lane_unserved_ids("gemini") or [])
-            rejected = (rejected | (previous - set(agy_gemini))) - set(agy_gemini)
-            audit_merge_lane_marks("gemini", agy_gemini, sorted(rejected))
+            reconcile_lane_listing_marks("gemini", agy_gemini)
     except Exception as e:
         errors["gemini/agy-lane"] = str(e)[:120]          # namespaced so it is not read as a metered-fetch error
     fetched = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
@@ -166,6 +157,20 @@ def request_lane_listing_refresh():
     LANE_LISTING_REFRESH_REQUEST.touch(exist_ok=True)
 
 
+def reconcile_lane_listing_marks(lane, ids):
+    """Reconcile a successful complete listing through the audited mark writer."""
+    from spendguard.analyze.measurement import audit_merge_lane_marks
+    from . import model_catalog
+    previous = set(lane_model_ids(lane) or [])
+    for model_id, record in model_catalog.all_records().items():
+        spellings = (record.get("lane_spellings") or {}).get(lane) or []
+        if spellings:
+            previous.update([model_id, *spellings])
+    listed = set(ids)
+    rejected = (set(lane_unserved_ids(lane) or []) | (previous - listed)) - listed
+    audit_merge_lane_marks(lane, ids, sorted(rejected), basis="fresh lane listing")
+
+
 def maintain_requested_lane_listing(*, deadline_at):
     """Refresh a requested listing within the queue owner's remaining time budget."""
     if not LANE_LISTING_REFRESH_REQUEST.exists():
@@ -180,6 +185,7 @@ def maintain_requested_lane_listing(*, deadline_at):
         if not ids:
             request_lane_listing_refresh()
             return {"status": "deferred", "reason": "listing unavailable"}
+        reconcile_lane_listing_marks("gemini", ids)
         fetched = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
         config.update_json(CATALOG_CACHE, lambda data: {**(data or {}),
                            "lane_listing": {**((data or {}).get("lane_listing") or {}), "gemini": ids},

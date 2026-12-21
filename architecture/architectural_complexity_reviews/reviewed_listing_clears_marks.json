@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; reconcile fresh background lane listings with durable unserved marks",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/reference_data/catalog.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 39.37686324694018
+      },
+      "new": {
+        "max_cc": 28,
+        "mi": 39.156717451927314
+      }
+    }
+  }
+}

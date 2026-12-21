@@ -14,6 +14,7 @@ from spendguard import catalog, lane_servability
 
 AGY_TEST_DEADLINE_SECONDS = 10
 AGY_TEST_STALE_AGE_MULTIPLIER = 2
+AGY_TEST_OUTPUT_TOKENS = 64
 
 
 def test_agy_catalog_listing_reconciles_and_preserves_marks():
@@ -79,6 +80,50 @@ def test_agy_listing_refresh_request_is_bounded_and_retained_on_failure():
             assert catalog.lane_listing_model_ids("gemini") == fetch.return_value
 
 
+def test_agy_refresh_clears_listed_marks_and_composes_dispatch():
+    from types import SimpleNamespace
+    from spendguard import adapters
+    from spendguard.generate.execution import providers
+    from spendguard.store import call_corpus
+
+    model = "gemini-example-high"
+    absent = "gemini-absent-high"
+    previously_served = "gemini-previous-high"
+    with tempfile.TemporaryDirectory() as directory:
+        with (patch.object(catalog, "CATALOG_CACHE", str(Path(directory) / "catalog.json")),
+              patch.object(catalog, "LANE_LISTING_REFRESH_REQUEST", Path(directory) / "refresh.request"),
+              patch.object(catalog._execution_accessors, "resolve_model_ids", return_value=[]) as fetch,
+              patch.object(call_corpus, "resolve_calls_record_call") as audit):
+            catalog._CACHE_MEM["mtime"] = None
+            lane_servability.audit_merge_lane_marks("gemini", [previously_served], [model, absent])
+            stale = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+                hours=catalog.DEFAULT_REFRESH_HOURS * AGY_TEST_STALE_AGE_MULTIPLIER)).isoformat()
+            catalog.config.update_json(catalog.CATALOG_CACHE, lambda data: {
+                **data, "lane_listing": {"gemini": [model]}, "lane_listing_fetched": {"gemini": stale}})
+            catalog._CACHE_MEM["mtime"] = None
+            assert catalog.lane_listing_model_ids("gemini") is None
+            catalog.request_lane_listing_refresh()
+            catalog.maintain_requested_lane_listing(deadline_at=time.monotonic() + AGY_TEST_DEADLINE_SECONDS)
+            assert set(catalog.lane_unserved_ids("gemini")) == {model, absent}
+            fetch.return_value = [model]
+            catalog.maintain_requested_lane_listing(deadline_at=time.monotonic() + AGY_TEST_DEADLINE_SECONDS)
+            assert model not in catalog.lane_unserved_ids("gemini")
+            assert absent in catalog.lane_unserved_ids("gemini")
+            assert previously_served in catalog.lane_unserved_ids("gemini")
+            clears = [call.kwargs for call in audit.call_args_list
+                      if call.kwargs.get("intent") == "spendguard:lane-unserved-cleared"]
+            assert any(event["model"] == model and "listing" in event["disposition_reason"] for event in clears)
+            assert providers._compose_gemini_reasoning(model, None) == model
+            calls = []
+            lane = SimpleNamespace(TIMEOUT_S=AGY_TEST_DEADLINE_SECONDS,
+                                   run_prompt=lambda *args, **kwargs: calls.append(kwargs["model"]) or
+                                   {"text": "ok", "error": None})
+            with (patch.object(adapters, "_lane_for", return_value=("gemini", lane)),
+                  patch.object(adapters, "_lane_cooling", return_value=False)):
+                adapters._call_once(f"gemini:{model}", "hello", max_tokens=AGY_TEST_OUTPUT_TOKENS)
+            assert calls == [model]
+
+
 def test_queue_maintenance_runs_requested_listing_refresh():
     from spendguard.manage.token_operations import lane_queue
     from spendguard.store import reference_data
@@ -102,4 +147,5 @@ if __name__ == "__main__":
     test_agy_catalog_listing_reconciles_and_preserves_marks()
     test_agy_listing_stale_legacy_and_failed_refresh_remain_unverified()
     test_agy_listing_refresh_request_is_bounded_and_retained_on_failure()
+    test_agy_refresh_clears_listed_marks_and_composes_dispatch()
     test_queue_maintenance_runs_requested_listing_refresh()
