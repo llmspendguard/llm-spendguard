@@ -58,7 +58,7 @@ ck("non-numeric confidence falls back to the 0.4 default",
 ck("an explicit confidence of 0 is NOT silently upgraded to 0.4", captured[1] == 0.0, f"got {captured}")
 
 # ── submit gate: same-named files in different dirs get distinct audit records ─────────────────────────────────
-line = json.dumps({"custom_id": "a", "body": {"model": "gpt-5.5",
+line = json.dumps({"custom_id": "a", "url": "/v1/chat/completions", "body": {"model": "gpt-5.5",
                                               "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10}}) + "\n"
 audit_sources = []
 for d in (tempfile.mkdtemp(), tempfile.mkdtemp()):

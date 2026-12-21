@@ -65,8 +65,8 @@ class _StreamingResponse:
     def __exit__(self, *_exc):
         return False
 
-    def iter_lines(self):
-        return iter(self._lines)
+    def iter_bytes(self):
+        return ((line + "\n").encode() for line in self._lines)
 
 
 class _Files:

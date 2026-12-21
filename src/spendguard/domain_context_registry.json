@@ -397,8 +397,10 @@
       "published_names": [
         "SUBMISSION_AUDIT_DIRECTORY",
         "SUBMISSION_AUDIT_SUFFIX",
+        "UnsupportedBatchEndpoint",
         "cacheable_system",
         "embed_collection_cli_exit_code",
+        "estimate_openai_batch_row",
         "exact_lane_state_gates",
         "exact_route_executor_spec",
         "exact_route_lane_cooling",
@@ -711,6 +713,7 @@
         "bind_accessor_module_function",
         "gate_audit_lock",
         "inspect_live_mcp_service",
+        "iter_jsonl_records",
         "maintain_gate_audit_index_batch",
         "maintain_legacy_submission_archive",
         "print_declared_lane_catalog",

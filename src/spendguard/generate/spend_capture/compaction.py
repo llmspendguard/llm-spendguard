@@ -12,6 +12,8 @@ Two hooks feed this (wired by receipt._install_claude_code):
 
 Everything here is best-effort and NEVER raises — a hook must not break the session. $0, pure parse + tiny state.
 """
+
+from spendguard.platform import iter_jsonl_records
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 import datetime
 import json
@@ -117,7 +119,7 @@ def _recent_convo(transcript_path, max_chars=6000):
     except Exception:
         return ""
     out = []
-    for ln in tail.splitlines():
+    for ln in list(iter_jsonl_records(tail)):
         if '"role"' not in ln and '"type"' not in ln:
             continue
         try:
@@ -221,7 +223,7 @@ def _tail_context(transcript_path):
             sz = f.tell()
             f.seek(max(0, sz - 65536))
             tail = f.read().decode("utf-8", "ignore")
-        for ln in reversed(tail.splitlines()):
+        for ln in reversed(list(iter_jsonl_records(tail))):
             if '"usage"' not in ln:
                 continue
             try:

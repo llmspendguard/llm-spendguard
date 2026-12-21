@@ -102,6 +102,62 @@ def _count_tokens(text, model):
 DEFAULT_OVERRUN_TOLERANCE = 1.2
 
 
+class UnsupportedBatchEndpoint(ValueError):
+    """An endpoint cannot be safely priced by the batch estimator."""
+
+
+def estimate_openai_batch_row(row, fallback_model=None, *, intent=None, declared_out=None, provider="openai",
+                              allow_unknown_images=False):
+    """Count one batch request identically for submission and upload admission."""
+    from ... import content_tokens, expected_output
+    from spendguard.store.reference_data import model_record
+    body = row.get("body", {})
+    model = body.get("model") or fallback_model
+    if not model:
+        raise ValueError("batch request missing model")
+    endpoint = row.get("url")
+    if endpoint is None and "messages" in body:
+        endpoint = "/v1/chat/completions"
+    if endpoint not in ("/v1/chat/completions", "/v1/responses", "/v1/embeddings"):
+        raise UnsupportedBatchEndpoint(f"unsupported batch endpoint: {endpoint!r}")
+    record = model_record(model) or {}
+    kind = (record.get("capabilities") or {}).get("mode")
+    if kind == "embedding" and endpoint != "/v1/embeddings":
+        raise ValueError(f"embedding model {model!r} cannot use batch endpoint {endpoint!r}")
+    if kind and kind != "embedding" and endpoint == "/v1/embeddings":
+        raise ValueError(f"model {model!r} is not an embedding model")
+    count = lambda text: _count_tokens(text, model)  # noqa: E731
+    if endpoint == "/v1/embeddings":
+        value = body.get("input")
+        items = value if isinstance(value, list) else [value]
+        if items and all(isinstance(item, int) for item in items):
+            sizes = [len(items)]
+        else:
+            sizes = [count(item) if isinstance(item, str) else len(item) if isinstance(item, (list, tuple)) else 1 if isinstance(item, int) else 0 for item in items]
+        return dict(model=model, in_tok=sum(sizes), out_tok=0, ceiling_out=0,
+                    request_max=max(sizes, default=0), out_basis="embeddings(out=0)", media_units=0)
+    contents = [m.get("content", "") for m in body.get("messages", [])]
+    if endpoint == "/v1/responses":
+        if body.get("instructions"):
+            contents.append(body["instructions"])
+        value = body.get("input")
+        if isinstance(value, str):
+            contents.append(value)
+        elif isinstance(value, list):
+            contents.extend(item.get("content", item if item.get("type") == "input_image" else item.get("text", item))
+                            if isinstance(item, dict) else str(item) for item in value)
+    in_tok = media_units = 0
+    for content in contents:
+        tokens, details = content_tokens.count_detail(content, provider=provider, model=model, text_tokens=count,
+                                                     allow_unknown_images=allow_unknown_images)
+        in_tok += tokens
+        media_units += details["images"] + details["pdf_pages"]
+    ceiling = body.get("max_tokens") or body.get("max_completion_tokens") or body.get("max_output_tokens") or 0
+    out, basis = expected_output.batch_output_estimate(model, intent=intent, declared_out=declared_out, ceiling=ceiling)
+    return dict(model=model, in_tok=in_tok, out_tok=out, ceiling_out=int(ceiling), request_max=in_tok,
+                out_basis=basis, media_units=media_units)
+
+
 def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens=None, provider="openai", intent=None):
     """Project cost of a /v1/chat/completions batch .jsonl. No paid calls.
 
@@ -111,7 +167,6 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
     OUTPUT is estimated by the measured/declared/ceiling basis (expected_output.batch_output_estimate, keyed by
     `intent`), NOT the send ceiling — the ceiling over-stated ~100x and made the cap unusable. A caller's measured
     `avg_out_tokens` declares expected output per request, like Anthropic's `expected_out_tokens`."""
-    from ... import content_tokens, expected_output
     in_tok = 0
     out_est = 0        # Σ per-request EXPECTED output (measured/declared/ceiling basis) — the realistic estimate, NOT the ceiling
     media = False
@@ -131,52 +186,24 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
         used_heuristic = True
     # errors="replace", not "ignore": this is a COST estimate — silently DROPPING invalid bytes undercounts the
     # tokens (and the $), whereas replace keeps a placeholder per bad byte so the count can't shrink below reality.
+    from spendguard.platform import iter_jsonl_records
     with open(jsonl_path, errors="replace") as fh:     # (also: was an unclosed open() — one leaked fd per estimate)
-      for line in fh:
+      for line in iter_jsonl_records(fh):
         line = line.strip()
         if not line:
             continue
         row = json.loads(line)
-        body = row.get("body", {})
-        row_model = body.get("model") or model
-        tt = lambda s, _model=row_model: _count_tokens(s, _model)  # noqa: E731
+        measured = estimate_openai_batch_row(row, model, intent=intent, declared_out=declared, provider=provider)
+        row_model = measured["model"]
         slot = by_model.setdefault(row_model, {"in": 0, "out": 0, "n": 0})
         slot["n"] += 1
-        # EMBEDDINGS batch bodies carry `input` (a str, a list of strs, or pre-tokenized int arrays), NOT `messages`,
-        # and output tokens are always 0 — priced by input alone. Counting only `messages` estimated these at $0, so
-        # the cap could never see an embeddings batch coming (same fix as gate._estimate_openai_jsonl).
-        is_response = row.get("url", "").rstrip("/").endswith("/responses")
-        if not is_response and body.get("input") is not None and not body.get("messages"):
-            _inp = body["input"]
-            for s in (_inp if isinstance(_inp, list) else [_inp]):
-                t = tt(s) if isinstance(s, str) else (len(s) if isinstance(s, (list, tuple)) else 0)
-                in_tok += t
-                slot["in"] += t
-            out_basis = "embeddings(out=0)"
-            continue                                       # no output tokens, no expected-output rung for embeddings
-        contents = [m.get("content", "") for m in body.get("messages", [])]
-        if is_response:
-            if body.get("instructions"):
-                contents.append(body["instructions"])
-            response_input = body.get("input")
-            if isinstance(response_input, str):
-                contents.append(response_input)
-            elif isinstance(response_input, list):
-                contents.extend(item.get("content", item if item.get("type") == "input_image" else item.get("text", item))
-                                if isinstance(item, dict) else str(item) for item in response_input)
-        for content in contents:
-            t, d = content_tokens.count_detail(content, provider=provider,
-                                               model=row_model, text_tokens=tt)
-            in_tok += t
-            slot["in"] += t
-            img += d["images"] + d["pdf_pages"]
-            media = media or bool(d["images"] or d["pdf_pages"])
-        # Use the same per-request measured/declared/ceiling ladder as the upload gate.
-        _o, out_basis = expected_output.batch_output_estimate(
-            row_model, intent=intent, declared_out=declared,
-            ceiling=(body.get("max_tokens") or body.get("max_completion_tokens") or body.get("max_output_tokens")))
-        out_est += _o
-        slot["out"] += _o
+        slot["in"] += measured["in_tok"]
+        slot["out"] += measured["out_tok"]
+        in_tok += measured["in_tok"]
+        out_est += measured["out_tok"]
+        img += measured["media_units"]
+        media = media or bool(measured["media_units"])
+        out_basis = measured["out_basis"]
     out_tok = out_est
     cost_fn = batch_cost if batch else realtime_cost
     # Price each model's own tokens at its own rate, then sum.
@@ -508,6 +535,7 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
     _call_corpus_accessors.resolve_calls_current().pop("batch_expected_out", None)
     _call_corpus_accessors.resolve_calls_set_context(intent=intent, batch_expected_out=(
         avg_out_tokens if avg_out_tokens is not None and avg_out_tokens > 0 else None), defer_batch_booking=True)
+    _call_corpus_accessors.resolve_calls_current()["batch_force"] = bool(force)
     try:
         from openai import OpenAI
         client = OpenAI(api_key=_api_key("OPENAI_API_KEY"))

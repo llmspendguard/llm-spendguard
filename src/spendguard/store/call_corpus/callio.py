@@ -12,6 +12,7 @@ Storage is BOUNDED: we keep at most `cap` samples per (intent, model) — enough
 confidence interval, not every request. Shares the spendguard db. Quality is written back by the caged
 judge (advisor.reconstruct_advisor_history). RLock — reentrant.
 """
+
 from spendguard.store.call_corpus.content_compression import read_compressed_record_io_sample, read_compressed_unjudged, read_compressed_linked_sample
 
 from ...capability_cli_parsing import add_registered_cli_argument
@@ -407,6 +408,8 @@ def _anthropic_client():
 def fetch_openai(client, batch_id, intent, model, cap, sample_n):
     """Sample one OpenAI batch via STREAMING (stop after sample_n lines — never download the whole
     multi-MB file). Pairs output+input by custom_id. Free."""
+    from spendguard.platform import iter_jsonl_records
+
     b = client.batches.retrieve(batch_id)
     if not getattr(b, "output_file_id", None):
         return 0, "no output_file (expired/failed)"
@@ -416,7 +419,7 @@ def fetch_openai(client, batch_id, intent, model, cap, sample_n):
     want = {}
     scanned = 0
     with client.files.with_streaming_response.content(b.output_file_id) as resp:
-        for ln in resp.iter_lines():
+        for ln in iter_jsonl_records(resp.iter_bytes()):
             if not ln or not ln.strip():
                 continue
             scanned += 1
@@ -439,7 +442,7 @@ def fetch_openai(client, batch_id, intent, model, cap, sample_n):
     if getattr(b, "input_file_id", None) and want:
         need = set(want)
         with client.files.with_streaming_response.content(b.input_file_id) as resp:
-            for ln in resp.iter_lines():
+            for ln in iter_jsonl_records(resp.iter_bytes()):
                 if not need:
                     break
                 if not ln or not ln.strip():
@@ -649,6 +652,8 @@ def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
     empty. A per-request FAILURE yields (custom_id, None, {"error": <message>}) so the caller sees which items
     failed instead of losing them; likewise an unparseable / non-object / custom_id-less output row is surfaced as
     an anomaly (None, None, {"error": …, "raw": …}) — on a pull-EVERYTHING API a lost row is never a silent drop."""
+    from spendguard.platform import iter_jsonl_records
+
     import sys
     client = client or _oai_client()
     if isinstance(batch_ids, str):
@@ -661,7 +666,7 @@ def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
                   f"batch_status until output_ready before collecting; skipping.", file=sys.stderr)
             continue
         with client.files.with_streaming_response.content(ofid) as resp:
-            for ln in resp.iter_lines():
+            for ln in iter_jsonl_records(resp.iter_bytes()):
                 if not ln or not str(ln).strip():
                     continue
                 try:
