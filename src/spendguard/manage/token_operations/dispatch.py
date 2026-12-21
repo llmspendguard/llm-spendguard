@@ -274,6 +274,17 @@ class _LearnedLimits:
         """Drop a vendor's learned limits (or ALL when None) from memory AND the persisted file, so the next read
         cold-starts fresh. Backs reset_connection_window (operator reset after a provider limit change / test
         cold-start). Propagates a deliberate stop (ledger lock); otherwise never raises."""
+        def forget_limits(data):
+            # Slot extent is coordination metadata, not a learned limit. Active holders may
+            # occupy high-numbered slots across a reset and a later ceiling reduction.
+            result = dict(data or {})
+            targets = [vendor.strip().lower()] if vendor else list(result)
+            for key in targets:
+                entry = result.pop(key, {})
+                if key.startswith("lane:") and entry.get("slot_scan_limit"):
+                    result[key] = {"slot_scan_limit": entry["slot_scan_limit"]}
+            return result
+
         with self._lock:
             if vendor:
                 self._d.pop((vendor or "").strip().lower(), None)
@@ -285,12 +296,7 @@ class _LearnedLimits:
                 p = self._path()
                 if not p.exists():
                     return
-                if vendor is None:
-                    config.update_json(p, lambda d: {}, reason="forget-all")   # durable empty-rewrite, NOT a delete
-                else:
-                    vv = (vendor or "").strip().lower()
-                    config.update_json(p, lambda d: {k: val for k, val in (d or {}).items() if k != vv},
-                                       reason="forget-vendor")
+                config.update_json(p, forget_limits, reason="forget-limits")
             except Exception as e:
                 # doctrine: ok — deliberate-refusal containment via the gate's STRUCTURAL isinstance check
                 # (gate.deliberate_stop_types()), the sanctioned primitive used across this module (see learn());
@@ -310,6 +316,101 @@ _RATCHET_AT = {}                   # vendor -> monotonic time of the last connec
 _RATCHET_LOCK = threading.Lock()   # concurrent connection-429s must step the cap ONCE per wave, not N times down to 1)
 _GROW_AT = {}                      # vendor -> monotonic time of the last AIMD grow (debounce the ACK-side increase)
 _GROW_WIN = 0.2                    # grow the connection window at most once per this window (RTT-ish additive increase)
+LANE_AIMD_DECREASE_PERCENT_DEFAULT = 50
+LANE_AIMD_GROW_STEP_DEFAULT = 1
+LANE_AIMD_DECREASE_DEBOUNCE_MS_DEFAULT = 50
+LANE_AIMD_GROW_DEBOUNCE_MS_DEFAULT = 200
+LANE_AIMD_LOCK_TIMEOUT_MS_DEFAULT = 5000
+LANE_AIMD_PERCENT_SCALE = 100
+LANE_AIMD_MILLISECONDS_PER_SECOND = 1000
+LANE_ADMISSION_POLL_MS_DEFAULT = 100
+LANE_ADMISSION_POLL_MS_MINIMUM = 1
+DISPATCH_RATE_RECHECK_S = 0.1
+
+
+def _lane_admission_poll_seconds():
+    return (max(LANE_ADMISSION_POLL_MS_MINIMUM, _limit("lane_admission_poll_ms", LANE_ADMISSION_POLL_MS_DEFAULT)) /
+            LANE_AIMD_MILLISECONDS_PER_SECOND)
+
+
+def _lane_window_ceiling(key):
+    lane = key.removeprefix("lane:")
+    return max(DISPATCH_POSITIVE_CONCURRENCY_MIN, _configured_lane_capacity(lane))
+
+
+def _lane_window_current(key, ceiling):
+    # The cached vendor reader has a 30-second TTL; admission must see another process's 429 immediately.
+    try:
+        data = json.loads(_LEARNED._path().read_text() or "{}")
+        return max(1, min(ceiling, int((data.get(key) or {}).get("conn") or ceiling)))
+    except FileNotFoundError:
+        return ceiling
+
+
+def _lane_slot_scan_limit(key, ceiling):
+    """Remember the largest configured pool so slots held across a ceiling reduction are counted."""
+    from ... import config
+    try:
+        data = json.loads(_LEARNED._path().read_text() or "{}")
+    except FileNotFoundError:
+        data = {}
+    previous = int((data.get(key) or {}).get("slot_scan_limit") or 0)
+    if previous >= ceiling:
+        return previous
+
+    def record_lane_slot_scan_limit(data):
+        data = data or {}
+        entry = dict(data.get(key) or {})
+        entry["slot_scan_limit"] = max(ceiling, int(entry.get("slot_scan_limit") or 0))
+        data[key] = entry
+        return data
+
+    return int(config.update_json(_LEARNED._path(), record_lane_slot_scan_limit,
+                                  reason="lane-slot-scan-limit")[key]["slot_scan_limit"])
+
+
+def _adjust_lane_connection_window(key, grow):
+    """Atomically update the lane's shared connection window and its cross-process debounce."""
+    from ... import config
+    ceiling = _lane_window_ceiling(key)
+    step = max(1, _limit("lane_aimd_grow_step", LANE_AIMD_GROW_STEP_DEFAULT))
+    percent = max(1, min(LANE_AIMD_PERCENT_SCALE, _limit(
+        "lane_aimd_decrease_percent", LANE_AIMD_DECREASE_PERCENT_DEFAULT)))
+    if grow:
+        delay = _limit("lane_aimd_grow_debounce_ms", LANE_AIMD_GROW_DEBOUNCE_MS_DEFAULT)
+    else:
+        delay = _limit("lane_aimd_decrease_debounce_ms", LANE_AIMD_DECREASE_DEBOUNCE_MS_DEFAULT)
+    delay = max(0, delay)
+    stamp = "lane_grow_ts" if grow else "lane_decrease_ts"
+    now = time.time()
+
+    def record_lane_connection_window(data):
+        data = data or {}
+        entry = dict(data.get(key) or {})
+        current = min(ceiling, int(entry.get("conn") or ceiling))
+        if now - float(entry.get(stamp) or 0) >= delay / LANE_AIMD_MILLISECONDS_PER_SECOND:
+            entry["conn"] = (min(ceiling, current + step) if grow else
+                             max(1, current * percent // LANE_AIMD_PERCENT_SCALE))
+            entry[stamp] = now
+            entry["source"] = "aimd-grow" if grow else "429-congestion"
+            data[key] = entry
+        return data
+
+    coordinator = None
+    if not _xp_off():
+        lock_ms = _limit("lane_aimd_lock_timeout_ms", LANE_AIMD_LOCK_TIMEOUT_MS_DEFAULT)
+        try:
+            coordinator = _acquire_xp(key + ":window-admission", 1, max(0, lock_ms) / LANE_AIMD_MILLISECONDS_PER_SECOND)
+        except DispatchTimeout:
+            return
+    try:
+        data = config.update_json(_LEARNED._path(), record_lane_connection_window, reason="lane-connection-window")
+    finally:
+        if coordinator is not None:
+            coordinator.release()
+    if isinstance(data, dict):
+        _LEARNED._d = data
+        _LEARNED._checked = time.monotonic()
 
 
 def _cool_vendor(vendor, seconds):
@@ -383,6 +484,9 @@ def shrink_connection_window(vendor):
     A deliberate stop (spend refusal / ledger lock surfaced by _LEARNED.learn) PROPAGATES; a transient bookkeeping error
     is swallowed (it must never turn a 429 into a crash). The applied cap is enforced live in Governor._conn_admit."""
     try:
+        if (vendor or "").startswith("lane:"):
+            _adjust_lane_connection_window(vendor, False)
+            return
         v = (vendor or "").strip().lower()
         if not v:
             return
@@ -420,6 +524,9 @@ def grow_connection_window(vendor):
     freed slot. Never raises — an ACK-grow bookkeeping miss must not turn a success into a failure. The applied cap is
     enforced live in Governor._conn_admit (cold admission is _vendor_floor; grown admission is the learned cap)."""
     try:
+        if (vendor or "").startswith("lane:"):
+            _adjust_lane_connection_window(vendor, True)
+            return
         v = (vendor or "").strip().lower()
         if not v:
             return
@@ -446,10 +553,10 @@ def grow_connection_window(vendor):
 
 
 def reset_connection_window(vendor=None):
-    """Forget the learned connection cap + cooldown + ratchet/grow debounce + in-flight count for a vendor (or ALL when
+    """Forget the learned connection cap + cooldown + ratchet/grow debounce for a vendor (or ALL when
     None), so subsequent calls cold-start the dynamic connection window afresh. For an operator resetting a vendor after
-    a provider limit change, and for tests exercising independent cold starts. Clears in-process state AND the persisted
-    learned-limits file. Never raises."""
+    a provider limit change, and for tests exercising independent cold starts. Live holders remain counted. Clears
+    learned in-process state AND the persisted learned limits. Never raises."""
     try:
         v = (vendor or "").strip().lower()
         with _RATCHET_LOCK:
@@ -461,16 +568,8 @@ def reset_connection_window(vendor=None):
                 _COOL_UNTIL.clear()
                 _RATCHET_AT.clear()
                 _GROW_AT.clear()
-        with _GOV._conn_meta:
-            if v:
-                _GOV._conn_inflight.pop("vendor:" + v, None)
-            else:
-                _GOV._conn_inflight.clear()
-        with _GOV._lock:
-            if v:
-                _GOV._buckets.pop("vendor:" + v, None)
-            else:
-                _GOV._buckets.clear()
+        # A reset changes the learned window, not live holders. Removing their
+        # counters or semaphores would permit over-admission until they exit.
         _LEARNED.forget(v or None)
     except Exception as e:
         import spendguard.manage.admission.admission_accessors as _g
@@ -617,12 +716,49 @@ def _xp_dir(key):
     return d
 
 
-def _acquire_xp(key, limit, deadline_s):
+def _acquire_xp(key, limit, deadline_s, adaptive=False):
     """Hold one of `limit` cross-process flock slots for `key`, within deadline_s. Returns an _XPSlot, or raises
     DispatchTimeout if every slot is held by OTHER processes for the whole deadline."""
     d = _xp_dir(key)
     t0 = time.monotonic()
     while True:
+        if adaptive:
+            # Serialize counting and claiming so separate processes cannot both observe the same free capacity.
+            coordinator = _acquire_xp(key + ":window-admission", 1, max(0, float(deadline_s) - (time.monotonic() - t0)))
+            available = None
+            try:
+                cap = _lane_window_current(key, min(limit, _lane_window_ceiling(key)))
+                occupied = 0
+                for i in range(_lane_slot_scan_limit(key, max(1, int(limit)))):
+                    fd = os.open(str(d / f"slot-{i}.lock"), os.O_CREAT | os.O_RDWR, 0o644)
+                    try:
+                        _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        occupied += 1
+                        os.close(fd)
+                    except BaseException:
+                        os.close(fd)
+                        raise
+                    else:
+                        if available is None:
+                            available = _XPSlot(fd, d / f"slot-{i}.lock")
+                        else:
+                            _fcntl.flock(fd, _fcntl.LOCK_UN)
+                            os.close(fd)
+                if available is not None and occupied < cap:
+                    result, available = available, None
+                    return result
+            finally:
+                try:
+                    if available is not None:
+                        available.release()
+                finally:
+                    coordinator.release()
+            left = float(deadline_s) - (time.monotonic() - t0)
+            if left <= 0:
+                raise DispatchTimeout(f"'{key}' shared connection window full ({occupied}/{cap})")
+            time.sleep(min(_lane_admission_poll_seconds(), left))
+            continue
         for i in range(max(1, int(limit))):
             try:
                 fd = os.open(str(d / f"slot-{i}.lock"), os.O_CREAT | os.O_RDWR, 0o644)
@@ -643,15 +779,15 @@ def _acquire_xp(key, limit, deadline_s):
         if left <= 0:
             raise DispatchTimeout(f"'{key}' cross-process lane full ({int(limit)} slots held by other "
                                   f"processes) — deadline {float(deadline_s):.0f}s exhausted")
-        time.sleep(min(0.1, left))
+        time.sleep(min(_lane_admission_poll_seconds(), left))
 
 
 class _Bucket:
     """One key's admission state: a bounded-concurrency semaphore + optional requests/minute AND tokens/minute token
     buckets. Thread-safe. Both buckets refill continuously from monotonic time — no background thread, no cron."""
 
-    __slots__ = ("key", "limit", "rpm", "tpm", "reserve", "_sem", "_sem_batch", "_lock", "_tokens", "_last",
-                 "_tpm_tokens", "_tpm_last", "in_flight", "waiting", "_bounded_fifo", "_waiter_limit")
+    __slots__ = ("key", "limit", "rpm", "tpm", "reserve", "_sem", "_sem_batch", "_lock", "_rate_state",
+                 "in_flight", "waiting", "_bounded_fifo", "_waiter_limit")
 
     def __init__(self, key, limit, rpm, reserve=0, tpm=0, max_waiters=None):
         self.key = key
@@ -672,27 +808,28 @@ class _Bucket:
         self._bounded_fifo = (threading.Condition(self._lock), []) if max_waiters is not None else None
         if max_waiters is not None and (max_waiters < 0 or self.reserve or self.rpm or self.tpm):
             raise ValueError("bounded FIFO admission requires a nonnegative bound and unpaced, unreserved slots")
-        self._tokens = float(self.rpm)     # start full so the first burst up to rpm is not paced
-        self._last = time.monotonic()
-        self._tpm_tokens = float(self.tpm)  # token/minute bucket, same continuous refill; starts full
-        self._tpm_last = time.monotonic()
+        now = time.monotonic()
+        self._rate_state = {"lock": threading.Lock(), "rpm": self.rpm, "tpm": self.tpm,
+                            "tokens": float(self.rpm), "tpm_tokens": float(self.tpm), "last": now, "tpm_last": now}
         self.in_flight = 0                 # under _lock, for stats/observability
         self.waiting = 0
 
     def _rpm_wait_s(self):
         """Seconds to wait for one RPM token (0 if a token is available now or pacing is off). Consumes the
         token when it grants immediately; when it must wait, the caller sleeps and re-checks."""
-        if self.rpm <= 0:
-            return 0.0
-        with self._lock:
-            now = time.monotonic()
-            self._tokens = min(float(self.rpm), self._tokens + (now - self._last) * (self.rpm / 60.0))
-            self._last = now
-            if self._tokens >= 1.0:
-                self._tokens -= 1.0
+        state = self._rate_state
+        with state["lock"]:
+            rpm = state["rpm"]
+            if rpm <= 0:
                 return 0.0
-            deficit = 1.0 - self._tokens
-            return deficit / (self.rpm / 60.0)
+            now = time.monotonic()
+            state["tokens"] = min(float(rpm), state["tokens"] + (now - state["last"]) * (rpm / 60.0))
+            state["last"] = now
+            if state["tokens"] >= 1.0:
+                state["tokens"] -= 1.0
+                return 0.0
+            deficit = 1.0 - state["tokens"]
+            return deficit / (rpm / 60.0)
 
     def _tpm_wait_s(self, tokens):
         """Seconds to wait until `tokens` (this call's estimated input+output) fit under the TPM bucket (0 if capacity
@@ -701,19 +838,21 @@ class _Bucket:
         per-minute budget can never fit, so it is admitted immediately (driving the bucket negative, which the next
         calls then wait off) rather than deadlocking forever on a token count it can never reach."""
         t = max(0, int(tokens or 0))
-        if self.tpm <= 0 or t <= 0:
-            return 0.0
-        with self._lock:
+        state = self._rate_state
+        with state["lock"]:
+            tpm = state["tpm"]
+            if tpm <= 0 or t <= 0:
+                return 0.0
             now = time.monotonic()
-            self._tpm_tokens = min(float(self.tpm), self._tpm_tokens + (now - self._tpm_last) * (self.tpm / 60.0))
-            self._tpm_last = now
-            if self._tpm_tokens >= t or t > self.tpm:    # capacity now, OR STRICTLY bigger than the whole budget (can
-                self._tpm_tokens -= t                    # never fit even a full bucket) → admit now, never deadlock. A
+            state["tpm_tokens"] = min(float(tpm), state["tpm_tokens"] + (now - state["tpm_last"]) * (tpm / 60.0))
+            state["tpm_last"] = now
+            if state["tpm_tokens"] >= t or t > tpm:    # capacity now, OR STRICTLY bigger than the whole budget (can
+                state["tpm_tokens"] -= t                    # never fit even a full bucket) → admit now, never deadlock. A
                 return 0.0                               # call EQUAL to the budget still paces (waits a full refill).
-            deficit = t - self._tpm_tokens
-            return deficit / (self.tpm / 60.0)
+            deficit = t - state["tpm_tokens"]
+            return deficit / (tpm / 60.0)
 
-    def acquire(self, deadline_s, sla_class=None, est_tokens=0):
+    def acquire(self, deadline_s, sla_class=None, est_tokens=0, refresh_rate=None):
         """Block until a concurrency slot is free AND (if paced) an RPM token is available, within deadline_s.
         Returns seconds waited. Raises DispatchTimeout if the deadline passes first. sla_class="batch" (with a reserve
         configured) first takes the batch SUB-limit, so it can never consume a realtime-reserved slot; any other value
@@ -749,6 +888,18 @@ class _Bucket:
         finally:
             with self._lock:
                 self.waiting -= 1
+        def refresh_waiting_rate():
+            try:
+                if refresh_rate is not None:
+                    refresh_rate()
+                if time.monotonic() - t0 >= float(deadline_s):
+                    raise DispatchTimeout(f"'{self.key}' rate wait exhausted its deadline")
+            except BaseException:
+                self._sem.release()
+                if _batch:
+                    self._sem_batch.release()
+                raise
+
         # Concurrency slot held. Now pace by RPM, still inside the deadline; on timeout, hand BOTH slots back.
         while True:
             wait = self._rpm_wait_s()
@@ -765,7 +916,8 @@ class _Bucket:
                 raise DispatchTimeout(
                     f"'{self.key}' rate limit ({self.rpm}/min): no token within deadline "
                     f"{float(deadline_s):.0f}s")
-            time.sleep(min(wait, remaining))
+            time.sleep(min(wait, remaining, DISPATCH_RATE_RECHECK_S))
+            refresh_waiting_rate()
         # Then pace by TPM (this call's estimated input+output tokens), still inside the deadline — the axis that
         # actually 429s. Same hand-both-slots-back-on-timeout contract as the RPM loop above.
         while True:
@@ -783,7 +935,8 @@ class _Bucket:
                 raise DispatchTimeout(
                     f"'{self.key}' token rate limit ({self.tpm}/min): {int(est_tokens)} est tokens did not fit "
                     f"within deadline {float(deadline_s):.0f}s")
-            time.sleep(min(wait, remaining))
+            time.sleep(min(wait, remaining, DISPATCH_RATE_RECHECK_S))
+            refresh_waiting_rate()
         with self._lock:
             self.in_flight += 1
         return time.monotonic() - t0
@@ -848,6 +1001,7 @@ class Governor:
         self._buckets = {}
         self._lock = threading.Lock()
         self._global = None
+        self._lane_admissions = {}
         # DYNAMIC CONNECTION WINDOW (the live-shrinkable TCP-style window for metered vendors): a per-vendor in-flight
         # CONNECTION count + a Condition, gated against the LIVE learned connection cap (_learned_conn — shrunk by
         # shrink_connection_window, grown by grow_connection_window). Separate from the fixed _Bucket semaphore so the
@@ -913,7 +1067,35 @@ class Governor:
                                                                           DEFAULT_GLOBAL_CONCURRENCY)))
         return self._global
 
-    def _key_and_limit(self, vendor, model, skip_lane=False):
+    def _lane_transition_admit(self, key, sla_class, deadline_s):
+        """Count holders across bucket replacements, including the batch reservation."""
+        with self._lock:
+            state = self._lane_admissions.setdefault(key, [threading.Condition(), 0, 0])
+        condition = state[0]
+        started = time.monotonic()
+        with condition:
+            while True:
+                left = float(deadline_s) - (time.monotonic() - started)
+                if left <= 0:
+                    raise DispatchTimeout(f"'{key}' lane capacity exhausted during configuration transition")
+                limit = max(1, _configured_lane_capacity(key.removeprefix("lane:")))
+                batch_limit = limit - self._reserve_for(key, limit)
+                window = _lane_window_current(key, limit)
+                if state[1] < window and (sla_class != "batch" or state[2] < batch_limit):
+                    state[1] += 1
+                    if sla_class == "batch":
+                        state[2] += 1
+                    return state
+                condition.wait(min(left, _lane_admission_poll_seconds()))
+
+    def _lane_transition_release(self, state, sla_class):
+        with state[0]:
+            state[1] -= 1
+            if sla_class == "batch":
+                state[2] -= 1
+            state[0].notify_all()
+
+    def _key_and_limit(self, vendor, model, skip_lane=False, explicit_lane=None):
         """(key, concurrency_limit, rpm, is_lane) for this call. Lane vendors collapse to one key + the lane
         budget; metered vendors key by vendor with the vendor budget. `is_lane` is the AUTHORITATIVE signal
         from _execution_accessors.resolve__lane_for (whether this vendor rides an active subscription lane) — returned as data so
@@ -923,8 +1105,8 @@ class Governor:
         taking the METERED path (a lane→metered shed after the lane's own bucket saturated), so it must be gated
         on the metered vendor cap — never re-queued behind the very lane bucket it just timed out of."""
         vendor = (vendor or "").strip().lower()
-        lane = None
-        if not skip_lane:
+        lane = explicit_lane
+        if lane is None and not skip_lane:
             try:
                 got = _execution_accessors.resolve__lane_for(vendor)
                 lane = got[0] if got else None
@@ -964,29 +1146,49 @@ class Governor:
         raw = _limit(f"realtime_reserve_{short}", _limit("realtime_reserve", 0))
         return max(0, min(int(raw or 0), max(1, int(limit)) - 1))
 
-    def _bucket(self, vendor, model, skip_lane=False):
-        key, limit, rpm, _is_lane = self._key_and_limit(vendor, model, skip_lane=skip_lane)
-        reserve = self._reserve_for(key, limit)
-        # TPM pacing is a METERED-vendor ceiling — a $0 subscription LANE (CLI) has no tokens/minute 429, and its key
-        # is shared across vendors, so a per-vendor tpm would thrash one lane bucket. So: 0 for a lane key, else the
-        # per-vendor `tpm_<vendor>` (keyed on the already-normalised vendor in the key, matching _reserve_for).
-        _vk = key.split(":", 1)[-1]                     # the normalised vendor for a vendor: key
-        tpm = 0 if _is_lane else (_limit(f"tpm_{_vk}", DEFAULT_TPM)                 # explicit config >
-                                  or int((_LEARNED.for_vendor(_vk) or {}).get("tpm") or 0))   # SELF-LEARNED (429 header) > 0
-        if not tpm and not _is_lane:                    # STILL unknown → the PROACTIVE catalog cold-cap floor (itpm),
-            tpm = _catalog_rate(_vk, model)[1]          # so a cold metered vendor paces on tokens/min from call #1
+    def _bucket(self, vendor, model, skip_lane=False, explicit_lane=None, resolved=None):
         with self._lock:
+            # Resolve at the serialized update, not before a lane waiter slept: an old
+            # snapshot must never restore a superseded rate to shared token state.
+            current = self._key_and_limit(vendor, model, skip_lane=skip_lane, explicit_lane=explicit_lane)
+            if resolved is not None and current[0] != resolved[0]:
+                raise DispatchTimeout("dispatch routing changed during admission; retry with the current route")
+            key, limit, rpm, _is_lane = current
+            reserve = self._reserve_for(key, limit)
+            # TPM applies only to metered vendors; lane keys share no TPM budget.
+            _vk = key.split(":", 1)[-1]
+            tpm = 0 if _is_lane else (_limit(f"tpm_{_vk}", DEFAULT_TPM)
+                                      or int((_LEARNED.for_vendor(_vk) or {}).get("tpm") or 0))
+            if not tpm and not _is_lane:
+                tpm = _catalog_rate(_vk, model)[1]
             b = self._buckets.get(key)
             # Re-key if the configured limit/rpm/tpm/reserve changed since the bucket was made (config edited at
             # runtime): a stale semaphore size or bucket rate would silently ignore the new limit, the exact
             # "measurement looked up under the wrong key" failure this project keeps hitting.
             if (b is None or b.limit != max(1, int(limit)) or b.rpm != max(0, int(rpm))
                     or b.reserve != reserve or b.tpm != max(0, int(tpm))):
+                previous = b
                 b = _Bucket(key, limit, rpm, reserve, tpm)
+                if previous is not None:
+                    state = previous._rate_state
+                    with state["lock"]:
+                        now = time.monotonic()
+                        for axis, tokens_key, time_key in (("rpm", "tokens", "last"),
+                                                          ("tpm", "tpm_tokens", "tpm_last")):
+                            old_rate = state[axis]
+                            new_rate = getattr(b, axis)
+                            if old_rate > 0:
+                                state[tokens_key] = min(float(old_rate), state[tokens_key] +
+                                                        (now - state[time_key]) * old_rate / 60.0)
+                            elif new_rate > 0:
+                                state[tokens_key] = float(new_rate)
+                            state[axis] = new_rate
+                            state[time_key] = now
+                        b._rate_state = state
                 self._buckets[key] = b
             return b
 
-    def acquire(self, vendor, model, deadline_s, skip_lane=False, sla_class=None, est_tokens=0):
+    def acquire(self, vendor, model, deadline_s, skip_lane=False, sla_class=None, est_tokens=0, explicit_lane=None):
         """Admit one call. Returns seconds waited (0 when uncontended). Raises DispatchTimeout on deadline.
         Order: per-key in-process slot → cross-process slot (lane keys AND metered vendor keys — a per-provider cap
         shared across processes) → metered connection window → GLOBAL slot LAST. The global machine-wide slot is taken
@@ -1015,10 +1217,17 @@ class Governor:
                                       f"{float(deadline_s):.0f}s exhausted")
             time.sleep(_cl)
         key, got_bucket, xp, conn_admitted, g, g_acquired = None, False, None, False, None, False
+        lane_state = None
         try:
-            key, limit, _rpm, _is_lane = self._key_and_limit(vendor, model, skip_lane=skip_lane)
-            _b = self._bucket(vendor, model, skip_lane=skip_lane)
-            _b.acquire(float(deadline_s) - (time.monotonic() - t0), sla_class=sla_class, est_tokens=est_tokens)
+            resolved = self._key_and_limit(vendor, model, skip_lane=skip_lane, explicit_lane=explicit_lane)
+            key, limit, _rpm, _is_lane = resolved
+            if _is_lane:
+                lane_state = self._lane_transition_admit(key, sla_class, float(deadline_s) - (time.monotonic() - t0))
+            _b = self._bucket(vendor, model, skip_lane=skip_lane, explicit_lane=explicit_lane, resolved=resolved)
+            limit = _b.limit
+            _b.acquire(float(deadline_s) - (time.monotonic() - t0), sla_class=sla_class, est_tokens=est_tokens,
+                       refresh_rate=lambda: self._bucket(vendor, model, skip_lane=skip_lane,
+                                                         explicit_lane=explicit_lane, resolved=resolved))
             got_bucket = True
             if not _is_lane:                         # CROSS-PROCESS RATE (metered vendors): the in-process bucket paces
                 # rpm/tpm PER PROCESS and STARTS FULL (burst allowance) — so K processes each admit a burst to one
@@ -1038,7 +1247,9 @@ class Governor:
                 # vendor_concurrency to ONE metered provider (8 in-process × N procs) and 429-STORMED it. Now they share
                 # ONE cross-process cap (`limit` slots, per-vendor tunable) and self-throttle instead. _acquire_xp is
                 # key-generic (lane:/vendor: alike). SPENDGUARD_DISPATCH_XP_OFF=1 disables this whole cross-process layer.
-                xp = _acquire_xp(key, limit, float(deadline_s) - (time.monotonic() - t0))
+                remaining = float(deadline_s) - (time.monotonic() - t0)
+                xp = (_acquire_xp(key, limit, remaining, adaptive=True) if _is_lane else
+                      _acquire_xp(key, limit, remaining))
             if not _is_lane:                         # DYNAMIC CONNECTION WINDOW (metered only; lanes don't hit a
                 # concurrent-CONNECTION 429): WAIT until in-flight connections are under the LIVE learned cap, so a
                 # ratchet throttles HERE with no semaphore rebuild (no orphaned holders). On timeout it raises and the
@@ -1054,42 +1265,47 @@ class Governor:
                 raise DispatchTimeout(f"machine-wide dispatch ceiling ({_limit('global_concurrency', DEFAULT_GLOBAL_CONCURRENCY)}) "
                                       f"full — deadline {float(deadline_s):.0f}s exhausted")
             g_acquired = True
+            if _is_lane and time.monotonic() - t0 >= float(deadline_s):
+                raise DispatchTimeout(f"'{key}' admission deadline exhausted")
         except BaseException:                        # unwind anything already taken, in reverse, then re-raise
-            if g_acquired:
-                g.release()
-            if conn_admitted:
-                self._conn_release(key)
-            if xp is not None:
-                xp.release()
-            if got_bucket:
-                self._bucket(vendor, model, skip_lane=skip_lane).release(sla_class=sla_class)
+            try:
+                if g_acquired:
+                    g.release()
+                if conn_admitted:
+                    self._conn_release(key)
+                if xp is not None:
+                    xp.release()
+                if got_bucket:
+                    _b.release(sla_class=sla_class)
+            finally:
+                if lane_state is not None:
+                    self._lane_transition_release(lane_state, sla_class)
             raise
-        _held().append(xp)
+        arguments = (vendor, model, skip_lane, sla_class, est_tokens, explicit_lane)
+        _held().append((xp, _b, key, conn_admitted, g, sla_class, lane_state, arguments))
         return time.monotonic() - t0
 
-    def release(self, vendor, model, skip_lane=False, sla_class=None):
-        xp = _pop_held()                             # cross-process slot first (or None), always
+    def release(self, vendor, model, skip_lane=False, sla_class=None, explicit_lane=None):
+        held = _pop_held()
+        if held is None:                             # disabled admission, or no matching acquire
+            return
+        xp, bucket, key, conn_admitted, global_sem, acquired_sla_class, lane_state, _arguments = held
         if xp is not None:
             try:
                 xp.release()
             except Exception:
                 pass
-        if _off():
-            return
-        try:                                         # free the dynamic connection-window slot (metered only), paired with
-            _k, _l, _r, _is_lane = self._key_and_limit(vendor, model, skip_lane=skip_lane)   # the _conn_admit in acquire()
-            if not _is_lane:
-                self._conn_release(_k)
-        except Exception:
-            pass                                     # a bookkeeping miss here must never break the caller's release
+        if conn_admitted:
+            self._conn_release(key)
         try:
-            self._bucket(vendor, model, skip_lane=skip_lane).release(sla_class=sla_class)
+            bucket.release(sla_class=acquired_sla_class)
         finally:
             try:
-                if self._global is not None:
-                    self._global.release()
+                global_sem.release()
             except ValueError:
                 pass
+            if lane_state is not None:
+                self._lane_transition_release(lane_state, acquired_sla_class)
 
 _GOV = Governor()
 
@@ -1124,6 +1340,72 @@ def release(vendor, model, skip_lane=False, sla_class=None):
     """Return the dispatch slot acquired for (vendor, model). Safe to call once per successful acquire. Pass the
     SAME skip_lane AND sla_class the paired acquire() used, so the freed bucket/sub-slot is the one that was taken."""
     _GOV.release(vendor, model, skip_lane=skip_lane, sla_class=sla_class)
+
+
+def acquire_explicit_lane(lane, deadline_s):
+    """Admit a direct executor to its named lane even when routing is disabled."""
+    if not lane or not deadline_s or float(deadline_s) <= 0:
+        raise DispatchTimeout("explicit lane admission has no remaining deadline")
+    return _GOV.acquire("", "", deadline_s, explicit_lane=lane)
+
+
+def release_explicit_lane(lane):
+    """Release the named lane admitted by acquire_explicit_lane on this thread."""
+    _GOV.release("", "", explicit_lane=lane)
+
+
+def holding_explicit_lane(lane):
+    """Whether the current admission owns this lane's slot on this thread."""
+    stack = _held()
+    return bool(stack and stack[-1] is not None and stack[-1][2] == f"lane:{lane}")
+
+
+def dispatch_disabled():
+    """Whether the operator explicitly disabled dispatch admission."""
+    return _off()
+
+
+def suspend_current_admission():
+    """Release this thread's admission while preserving the enclosing release pairing."""
+    stack = _held()
+    if not stack:
+        raise RuntimeError("no current dispatch admission")
+    held = stack[-1]
+    if held is None:
+        return None
+    arguments = held[-1]
+    _GOV.release(arguments[0], arguments[1])
+    stack.append(None)
+    return arguments
+
+
+def reacquire_suspended_admission(token, deadline_s):
+    """Reacquire a suspended admission, leaving its placeholder on timeout."""
+    stack = _held()
+    if not stack or stack[-1] is not None:
+        raise RuntimeError("no suspended dispatch admission")
+    if token is None:
+        return True
+    if not deadline_s or float(deadline_s) <= 0:
+        return False
+    stack.pop()
+    vendor, model, skip_lane, sla_class, est_tokens, explicit_lane = token
+    try:
+        _GOV.acquire(vendor, model, deadline_s, skip_lane=skip_lane, sla_class=sla_class,
+                     est_tokens=est_tokens, explicit_lane=explicit_lane)
+    except DispatchTimeout:
+        stack.append(None)
+        return False
+    except BaseException:
+        stack.append(None)
+        raise
+    return True
+
+
+from . import token_operations_accessors as _dispatch_accessors
+_dispatch_accessors.set_acquire_explicit_lane_resolver(acquire_explicit_lane)
+_dispatch_accessors.set_release_explicit_lane_resolver(release_explicit_lane)
+_dispatch_accessors.set_holding_explicit_lane_resolver(holding_explicit_lane)
 
 
 def holding():

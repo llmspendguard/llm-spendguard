@@ -6,6 +6,7 @@ align_test_startup_home(prefix="sg-test-lane-failure-decision-grid-", enabled=__
 import contextlib
 import functools
 import importlib
+import math
 import os
 import socket
 import subprocess
@@ -46,6 +47,7 @@ LANE_GRID_TRANSIENT_ERROR = "connection reset"
 LANE_GRID_INVALID_RECOVERY_ATTEMPTS = -1
 LANE_GRID_PROACTIVE_REASON = "fixture confirmed alternative"
 LANE_GRID_ZERO_WAIT = 0
+LANE_GRID_PACED_DISPATCHES = 6
 
 
 class LaneFixtureExternalIOError(RuntimeError):
@@ -144,7 +146,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                               substitute_failure=False, caller_intent=False, tier_declared=False,
                               prior_announcement=False, invalid_recovery=False, avoid_lane=False,
                               proactive_substitute=False, lane_cooling=False,
-                              queue_deadline="default", retry_backoff="default", raised_error=None,
+                              queue_deadline="default", caller_timeout=None, retry_backoff="default", raised_error=None,
                               executor_result=None, changing_errors=None, auth_causes_by_lane=None, include_call_records=False):
     """Drive a single call and record transport, policy, scheduling and persistence effects."""
     from lane_failure_queue_fixture import observe_failure_queue
@@ -166,6 +168,10 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
 
     dispatches, alerts, events, decisions, rows, metered, backoff = [], [], [], [], [], [], []
     classifications = []
+    def advance_lane_retry_clock(delay):
+        queue.advance(delay)
+        backoff.append(delay)
+
     original_once = adapters._call_once
     original_recovery_setting = lane_recovery.recovery_setting
 
@@ -229,6 +235,9 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             if failure == "rejected":
                 return {**LANE_GRID_FAILURE, "status_code": 400, "error_code": "model_not_found"}
             return dict(LANE_GRID_FAILURE)
+
+    if isinstance(queue_deadline, (int, float)):
+        CellExecutor.TIMEOUT_S = caller_timeout if caller_timeout is not None else queue_deadline
 
     original_import_module = importlib.import_module
 
@@ -382,7 +391,8 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             (content_retention, "enqueue_governed_call_content", record_lane_grid_content),
             (bulkgate, "_rt_window", {}), (bulkgate, "_rt_warned", {}),
             (dispatch_control, "_LEARNED", SimpleNamespace(
-                for_vendor=lambda vendor: learned_limits.get(vendor, {}), learn=fixture_learned_limit)),
+                for_vendor=lambda vendor: learned_limits.get(vendor, {}), learn=fixture_learned_limit,
+                _path=dispatch_control._LearnedLimits()._path)),
             (dispatch_control, "_GROW_AT", {}), (dispatch_control, "_RATCHET_AT", {}),
             (dispatch_control._GOV, "_conn_wake", lambda vendor: None),
             (adapters, "_generation_config_defaults",
@@ -404,6 +414,12 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             (admission_accessors, "resolve_decide", lambda *a, **k: {"action": "allow"}),
             (dispatch_control, "admit", lambda *a, **k: SimpleNamespace(
                 ok=True, shed=False, release=lambda: None)),
+            # The fake admission succeeds, so recovery must observe a held slot.
+            (dispatch_control, "holding", lambda: True),
+            # Executor probes in this grid run inside the same simulated lane admission.
+            (dispatch_control, "holding_explicit_lane", lambda lane: True),
+            (dispatch_control, "suspend_current_admission", lambda: object()),
+            (dispatch_control, "reacquire_suspended_admission", lambda *a: True),
             (admission_accessors, "resolve__best_ready_alt_lane",
              lambda *a: (LANE_GRID_ALTERNATE_LANE, f"anthropic:{LANE_GRID_ALTERNATE}")
              if ready_alternate else None),
@@ -414,13 +430,16 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                                                         "anthropic": (LANE_GRID_ALTERNATE_LANE,
                                                                       LANE_GRID_EXECUTOR_MODULE)}))
         stack.enter_context(patch.object(adapters, "time", SimpleNamespace(
-            **(vars(adapters.time) | {"monotonic": lambda: 0.0}))))
-        stack.enter_context(patch.object(lane_recovery, "time", SimpleNamespace(sleep=backoff.append,
-                                                         monotonic=lambda: 0.0)))
+            **(vars(adapters.time) | {"monotonic": queue.monotonic, "sleep": advance_lane_retry_clock}))))
+        stack.enter_context(patch.object(lane_recovery, "time", SimpleNamespace(sleep=advance_lane_retry_clock,
+                                                         monotonic=queue.monotonic)))
+        stack.enter_context(patch.object(lane_recovery, "random", SimpleNamespace(uniform=lambda *a: 0.0)))
         stack.enter_context(patch.object(call_corpus_accessors._local, "ctx",
                                          {"intent": LANE_GRID_INTENT} if intent_present else {}, create=True))
         try:
             result = adapters.call(LANE_GRID_MODEL, LANE_GRID_PROMPT, max_tokens=LANE_GRID_MAX_TOKENS,
+                                   timeout_s=(caller_timeout if caller_timeout is not None else
+                                              queue_deadline if isinstance(queue_deadline, (int, float)) else None),
                                    _no_guard=not guarded_entry, _route=True, no_substitution=pinned,
                                    no_metered_fallback=refuse_billed, allow_metered_fallback=allow_metered,
                                    measurement=measurement, metered_only=metered_only, base_fallback=base_fallback,
@@ -453,16 +472,16 @@ def test_lane_failure_five_observed_cells(selected=None):
                        "fix: run: spendguard reliability --run --remediate")
     raw = LANE_GRID_MODEL.split(":", 1)[1]
     refusal = {"type": "LaneUnavailableRefusal", "reason": "miss:unknown",
-               "recorded_reason": expected_reason, "models": [raw], "dispatches": 17,
+               "recorded_reason": expected_reason, "models": [raw], "dispatches": LANE_GRID_PACED_DISPATCHES,
                "backoff": 1.2, "poll_sleep": 15.0, "alert": False, "ladder": True,
                "classifications": ["ambiguous", "ambiguous"],
                "metered": False, "metered_models": [], "queue_rows": 1, "substitution": None,
-               "rows": {"decisions": 1, "calls": 17},
+               "rows": {"decisions": 1, "calls": LANE_GRID_PACED_DISPATCHES},
                "ledger_exception": None}
     cases = {
         "authenticated fallback": ({"allow_metered": True}, {
             **refusal, "type": "CallResult", "reason": None, "metered": True,
-            "metered_models": [LANE_GRID_MODEL], "rows": {"decisions": 1, "calls": 17}}),
+            "metered_models": [LANE_GRID_MODEL], "rows": {"decisions": 1, "calls": LANE_GRID_PACED_DISPATCHES}}),
         "unmarked pinned": ({"pinned": True, "refuse_billed": True}, refusal),
         "marked substitute": ({"marked": True}, {
             **refusal, "type": "CallResult", "reason": None, "recorded_reason": None,
@@ -481,6 +500,8 @@ def test_lane_failure_five_observed_cells(selected=None):
         if selected is not None and selected != name:
             continue
         actual = observe_lane_failure_cell(**inputs)
+        assert math.isclose(actual["poll_sleep"], expected["poll_sleep"])
+        actual["poll_sleep"] = expected["poll_sleep"]
         assert actual == expected, (name, {key: (expected[key], actual[key]) for key in expected
                                          if expected[key] != actual[key]})
 

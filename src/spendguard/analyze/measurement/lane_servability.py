@@ -309,7 +309,17 @@ def reprobe_rejected(lane):
     for model in rejected:
         out["probed"] += 1
         try:
-            result = mod.run_prompt(_PROBE_PROMPT, model=model, timeout=_PROBE_TIMEOUT_S)
+            import time
+            import spendguard.manage.token_operations as lane_dispatch
+            started = time.monotonic()
+            lane_dispatch.resolve_acquire_explicit_lane(lane, _PROBE_TIMEOUT_S)
+            try:
+                remaining = _PROBE_TIMEOUT_S - (time.monotonic() - started)
+                if remaining <= 0:
+                    raise TimeoutError("lane reprobe admission exhausted its deadline")
+                result = mod.run_prompt(_PROBE_PROMPT, model=model, timeout=remaining)
+            finally:
+                lane_dispatch.resolve_release_explicit_lane(lane)
         except Exception:
             out["still"].append(model)
             continue

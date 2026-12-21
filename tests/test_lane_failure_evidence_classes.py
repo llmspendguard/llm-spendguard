@@ -10,11 +10,11 @@ from spendguard.manage.token_operations import lane_recovery
 def test_lane_failure_evidence_classes():
     samples = [
         ({"error": "provider", "status_code": 429}, "rate_limited"),
-        ({"error": "provider", "http_status": 429, "retry_after_s": 9}, "rate_limited"),
+        ({"error": "provider", "status_code": 429, "retry_after_s": 9}, "rate_limited"),
         ({"error": "provider", "deadline_expired": True}, "deadline_expired"),
         ({"error": "provider", "auth_confirmed": True}, "auth"),
         ({"error": "provider", "error_code": "model_not_found"}, "model_not_served"),
-        ({"error": "provider", "http_status": 413}, "payload_too_large"),
+        ({"error": "provider", "status_code": 413}, "payload_too_large"),
         ({"error": "provider", "transport_error": True}, "transient"),
         ({"error": "provider"}, "unknown"),
     ]
@@ -69,6 +69,19 @@ def test_retryable_lane_refusal_preserves_retry_after():
                 raise AssertionError("retryable refusal was not raised")
 
 
+def test_lane_retry_preserves_unstructured_retry_after_delay():
+    from unittest.mock import patch
+
+    delay = 3.0
+    waits = []
+    result = {"error": "fixture", "retry_after_s": delay}
+    proof = lane_recovery.LaneRecoveryProof("fixture")
+    with (patch.object(lane_recovery, "recovery_setting", side_effect=lambda key, default: 0 if key == "backoff_s" else default),
+          patch.object(proof, "recovery_event")):
+        lane_recovery.retry_free_lane(lambda: result, proof, wait_for_retry=lambda seconds, deadline: waits.append(seconds))
+    assert waits == [delay]
+
+
 def test_lane_attempt_concurrency_tracks_overlapping_attempts():
     from spendguard.generate.execution import adapters
     with adapters._lane_attempt_inflight("test-lane") as first:
@@ -92,7 +105,7 @@ def test_zai_adapter_managed_attempt_returns_first_http_failure():
           patch.object(execution_accessors, "admit_prepared_provider_call", side_effect=fail_request) as send):
         result = zai_exec.run_prompt("fixture", model="fixture", max_tokens=1, adapter_managed_retry=True)
     assert send.call_count == 1
-    assert result["http_status"] == 429
+    assert result["status_code"] == 429
     assert "whole evidence" in result["error"]
 
 
@@ -122,7 +135,8 @@ def test_zai_direct_retry_records_failure_before_next_attempt():
     def send(*args, **kwargs):
         if send.count == 0:
             send.count += 1
-            raise urllib.error.HTTPError("fixture", 429, "limited", {}, io.BytesIO(evidence.encode()))
+            body = json.dumps({"error": {"code": 1302, "message": evidence}}).encode()
+            raise urllib.error.HTTPError("fixture", 429, "limited", {}, io.BytesIO(body))
         assert any(evidence in str(row.values[0]) for row in read_ledger_sql(request))
         return SuccessResponse()
 
@@ -192,13 +206,16 @@ def test_zai_direct_retry_respects_caller_deadline():
     import urllib.error
     from unittest.mock import patch
     from spendguard.generate.execution import execution_accessors, zai_exec
+    from spendguard.manage.admission.spend_refusal_error import LaneRetryableRefusal
+    import pytest
 
-    error = urllib.error.HTTPError("fixture", 429, "limited", {"Retry-After": "120"}, io.BytesIO(b"limited"))
+    error = urllib.error.HTTPError("fixture", 429, "limited", {"Retry-After": "120"},
+                                   io.BytesIO(b'{"error":{"code":1302}}'))
     with (patch.object(zai_exec, "_key", return_value="fixture"),
           patch.object(zai_exec.time, "sleep") as sleep,
           patch.object(execution_accessors, "admit_prepared_provider_call", side_effect=error)):
-        result = zai_exec.run_prompt("fixture", model="fixture", max_tokens=1, timeout=2)
-    assert result["timed_out"]
+        with pytest.raises(LaneRetryableRefusal):
+            zai_exec.run_prompt("fixture", model="fixture", max_tokens=1, timeout=2)
     sleep.assert_not_called()
 
 
@@ -315,6 +332,7 @@ if __name__ == "__main__":
     test_lane_failure_whole_error_ledger()
     test_lane_failures_do_not_reuse_root_call_id()
     test_retryable_lane_refusal_preserves_retry_after()
+    test_lane_retry_preserves_unstructured_retry_after_delay()
     test_lane_attempt_concurrency_tracks_overlapping_attempts()
     test_zai_adapter_managed_attempt_returns_first_http_failure()
     test_zai_direct_retry_records_failure_before_next_attempt()

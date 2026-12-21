@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bind lane retry evidence to its immediate attempt and release admission during backoff",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/lane_recovery.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 39.00810868409785
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 37.78147168294922
+      }
+    }
+  }
+}

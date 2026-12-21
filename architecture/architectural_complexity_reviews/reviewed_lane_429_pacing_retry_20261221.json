@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; lane 429 admission pacing and retry",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/zai_exec.py": {
+      "old": {
+        "max_cc": 27,
+        "mi": 50.91634318932901
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 43.71356971547889
+      }
+    }
+  }
+}

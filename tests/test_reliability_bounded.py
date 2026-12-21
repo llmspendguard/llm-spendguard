@@ -19,6 +19,7 @@ align_test_startup_home(prefix="sg-test-reliability-bounded-")
 import os
 import sys
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-rel-")
@@ -28,6 +29,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from _script_checks import record_script_check
 from spendguard import lanes, reliability, adapters, antigravity_exec, model_preflight, gate
+import spendguard.manage.token_operations as lane_dispatch
 
 fails = []
 
@@ -48,8 +50,16 @@ lanes._lane_mods = lambda: {"testlane": _fm}
 lanes.lanes_status = lambda: {"lanes": [{"lane": "testlane", "enabled": True}]}
 lanes._record_probe = lambda lane, ok: None
 lanes._PROBE_TIER = {}
-res = lanes.probe(timeout_s=7)
-record_script_check(fails, "lanes.probe passes the tight timeout to the lane's run_prompt", _fm.seen.get("timeout") == 7)
+_clock = [0.0]
+_PROBE_BUDGET_S = 7
+_ADMISSION_DELAY_S = 2
+with patch.object(lanes, "time", SimpleNamespace(monotonic=lambda: _clock[0])), \
+     patch.object(lane_dispatch, "resolve_acquire_explicit_lane", create=True,
+                  new=lambda lane, budget: _clock.__setitem__(0, _clock[0] + _ADMISSION_DELAY_S)), \
+     patch.object(lane_dispatch, "resolve_release_explicit_lane", create=True, new=lambda lane: None):
+    res = lanes.probe(timeout_s=_PROBE_BUDGET_S)
+record_script_check(fails, "lanes.probe passes the remaining timeout after admission",
+                    _fm.seen.get("timeout") == _PROBE_BUDGET_S - _ADMISSION_DELAY_S)
 record_script_check(fails, "lanes.probe reports the lane reachable", res and res[0].get("ok") is True and res[0].get("lane") == "testlane")
 
 # ── antigravity_exec declares a SHORT per-lane floor (agy fails fast), well under the global 150s ──

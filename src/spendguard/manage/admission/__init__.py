@@ -32,6 +32,7 @@ install_domain_context_surface(globals(), {
     "gate_eval_model": "spendguard.manage.admission.billed_ceiling_scope:gate_eval_model",
     "scoped_sdk_retry_count": "spendguard.manage.admission.billed_ceiling_scope:scoped_sdk_retry_count",
     "LaneUnavailableRefusal": "spendguard.manage.admission.spend_refusal_error:LaneUnavailableRefusal",
+    "LaneRetryableRefusal": "spendguard.manage.admission.spend_refusal_error:LaneRetryableRefusal",
     "SpendGateRefused": "spendguard.manage.admission.spend_refusal_error:SpendGateRefused",
     "intent_family_budget_lines": "spendguard.manage.admission.intent_family_visibility:intent_family_budget_lines",
     "intent_family_budget_statuses": "spendguard.manage.admission.intent_family_visibility:intent_family_budget_statuses",

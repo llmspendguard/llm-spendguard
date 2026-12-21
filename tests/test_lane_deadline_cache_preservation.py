@@ -79,21 +79,21 @@ def test_lane_configuration_failure_is_shared_before_probe_runs():
 def test_caught_lane_exception_is_shared_before_latency_measurement():
     reasons = []
     entered = threading.Event()
+    probe_failed = threading.Event()
     release = threading.Event()
     finished = threading.Event()
     real_monotonic = time.monotonic
-    calls = []
     worker = None
 
     class FailedLane:
         def run_prompt(self, *_args, **_kwargs):
+            probe_failed.set()
             raise RuntimeError(LANE_FAILURE)
 
     def delayed_clock():
         if threading.current_thread() is not worker:
             return real_monotonic()
-        calls.append(None)
-        if len(calls) == 2:
+        if probe_failed.is_set():
             entered.set()
             release.wait()
         return real_monotonic()

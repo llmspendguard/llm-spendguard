@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve the unstructured quota retry floor during lane pacing",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/lane_recovery.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 37.78147168294922
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 37.07689223818465
+      }
+    }
+  }
+}

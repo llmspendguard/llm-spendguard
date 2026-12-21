@@ -1,0 +1,66 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; lane 429 admission pacing and retry",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/measurement/lane_servability.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 40.70842908888038
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 40.016696267050705
+      }
+    },
+    "src/spendguard/generate/execution/adapters.py": {
+      "old": {
+        "max_cc": 314,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 317,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/generate/execution/execution_accessors.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 15.484044050775381
+      },
+      "new": {
+        "max_cc": 8,
+        "mi": 15.463383593709567
+      }
+    },
+    "src/spendguard/generate/execution/lane_health.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 55.50739969595976
+      },
+      "new": {
+        "max_cc": 8,
+        "mi": 55.39467795843193
+      }
+    },
+    "src/spendguard/generate/execution/zai_exec.py": {
+      "old": {
+        "max_cc": 27,
+        "mi": 51.428714316605756
+      },
+      "new": {
+        "max_cc": 27,
+        "mi": 50.91634318932901
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_recovery.py": {
+      "old": {
+        "max_cc": 13,
+        "mi": 42.661723733147156
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 39.00810868409785
+      }
+    }
+  }
+}

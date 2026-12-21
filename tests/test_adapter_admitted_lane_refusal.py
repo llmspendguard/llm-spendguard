@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from spendguard import adapters
+from spendguard import dispatch
 from spendguard.manage.admission import LaneUnavailableRefusal
 
 
@@ -51,7 +52,35 @@ def test_failed_metered_recovery_preserves_original_lane_failure():
     assert "metered provider failed" in str(raised.value)
 
 
+def test_caller_deadline_includes_dispatch_wait():
+    now = [100.0]
+    observed = []
+    class ObservedDeadline(Exception):
+        pass
+    def admit(*args, **kwargs):
+        now[0] += 7.0
+        return SimpleNamespace(ok=True, shed=False, release=lambda: None)
+    def guarded(*args, **kwargs):
+        observed.append(kwargs["timeout_s"])
+        raise ObservedDeadline
+    clock = SimpleNamespace(**(vars(adapters.time) | {"monotonic": lambda: now[0]}))
+    with (patch.object(adapters, "time", clock),
+          patch.object(dispatch, "admit", side_effect=admit),
+          patch.object(adapters, "_call_guarded", side_effect=guarded),
+          patch("spendguard.analyze.measurement.record_decision")):
+        with pytest.raises(ObservedDeadline):
+            adapters.call("zai:glm-5.2", "fixture", intent="fixture", timeout_s=10,
+                          executor="pool", governed=True, no_metered_fallback=True,
+                          base_fallback=False, _route=False)
+        with pytest.raises(ObservedDeadline):
+            adapters.call("zai:glm-5.2", "fixture", intent="fixture", timeout_s=10,
+                          executor="pool", metered_only=True, governed=True,
+                          base_fallback=False, _route=False)
+    assert observed == [3.0, 10]
+
+
 if __name__ == "__main__":
     test_admitted_deadline_refusal_preserves_lane_failure()
     test_failed_metered_recovery_preserves_original_lane_failure()
+    test_caller_deadline_includes_dispatch_wait()
     print("PASS")

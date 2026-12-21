@@ -37,7 +37,7 @@ def _lane_cool(lane, seconds=None, reason=""):
     A quota exhaustion passes its (capped) reset window so the lane stays down until it resets, instead of being
     retried every 900s only to re-fail. Delegates to the unified resource_state store — which persists it so a
     FRESH bulk process honours a still-active cool (a quota exhaustion must outlive the process that hit it)."""
-    resource_state.cool(resource_state.lane_key(lane), float(seconds) if seconds else _pool_cooldown_s(), reason)
+    resource_state.cool(resource_state.lane_key(lane), float(seconds) if seconds is not None else _pool_cooldown_s(), reason)
     # EVENT-DRIVEN health: only a 'down' (the lane AND its metered-API fallback BOTH failed to serve this call) is a
     # candidate for a "this lane needs you" alert — and reliability CONFIRMS it with a bounded probe before alarming,
     # so a TRANSIENT blip under load (that recovers on the next call) never toasts. A 'failover' is deliberately NOT
