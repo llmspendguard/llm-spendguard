@@ -24,13 +24,12 @@ from ...ledger_fork_locks import new_fork_reset_ledger_state
 from spendguard.store.money_ledger.ledger_write_decorators import best_effort_ledger_function, serialize_ledger_function
 from .content_compression import compress_retained_text, decompress_retained_text
 from . import call_corpus_accessors as _call_corpus_accessors
+from .batch_result_interpretation import index_batch_recovery_requests
 from spendguard.store.money_ledger import (ensure_ledger_utc_ms_column,
     LEDGER_TIMESTAMP_UTC_MS_COLUMN, CALL_IO_TIMESTAMP_UTC_MS_INDEX)
 
 _lock = new_fork_reset_ledger_state(globals(), "_lock", threading.RLock)
 _callio_logger = logging.getLogger(__name__)
-BATCH_RECOVERY_DIRECTORY_PREFIX = "spendguard-batch-recovery-"
-BATCH_RECOVERY_INDEX_FILENAME = "requests.sqlite"
 # Chars kept per prompt / per output. 800 is enough for the caged JUDGE to rate an answer, and that is what
 # this cap was sized for. It is NOT enough to REPLAY a call: a prompt cut at 800 chars is a different task, so
 # a replay built on truncated rows measures something other than the work it claims to. Callers that need
@@ -638,33 +637,6 @@ def find_live_batch_by_metadata(key_field, key_value, dead_statuses=(), client=N
         if not after or not getattr(page, "has_more", False):   # end of the list, no match → DEFINITIVELY none
             return None
 
-
-def index_batch_recovery_requests(client, input_file_id, cleanup):
-    """Index the complete input once on scratch disk for bounded-memory recovery."""
-    import sqlite3
-    import tempfile
-    from spendguard.platform import iter_jsonl_records
-
-    directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix=BATCH_RECOVERY_DIRECTORY_PREFIX))
-    from pathlib import Path
-    connection = sqlite3.connect(str(Path(directory) / BATCH_RECOVERY_INDEX_FILENAME))
-    cleanup.callback(connection.close)
-    connection.execute("CREATE TABLE requests (custom_id TEXT PRIMARY KEY, payload TEXT)")
-    try:
-        with client.files.with_streaming_response.content(input_file_id) as inputs:
-            for input_line in iter_jsonl_records(inputs.iter_bytes()):
-                try:
-                    request = json.loads(input_line)
-                except (TypeError, ValueError):
-                    continue
-                if isinstance(request, dict) and request.get("custom_id"):
-                    connection.execute(
-                        "INSERT INTO requests VALUES (?, ?) ON CONFLICT(custom_id) DO UPDATE SET payload=NULL",
-                        (request["custom_id"], json.dumps(request)))
-        connection.commit()
-    except (OSError, ValueError, TypeError) as exc:
-        return None, f"batch input could not be read: {exc}"
-    return connection, None
 
 
 def guarded_collect(batch_ids, intent, model, client=None, record_io=False):

@@ -40,6 +40,14 @@ REVIEWED = {
     ("panel_review.py", "run_panel", "lane_balance.bulk_delegate", "metered_only=True"): "explicit pinned metered conformance",
 }
 
+# Multiple calls can have the same static edge key. Each extra occurrence needs
+# its own review; a set membership check alone would silently admit duplicates.
+REVIEWED_EXTRA_OCCURRENCES = {
+    ("adapters.py", "call", "call", "metered_only=metered_only"): (
+        "model-not-found successor retry preserves the caller's paid choice",
+    ),
+}
+
 
 def inventory_lane_paid_edges(sources):
     found, insufficient = [], []
@@ -74,7 +82,10 @@ print(f"Axis-4 paid-routing coverage: {reviewed}/{len(edges)} edges across {len(
       f"UNREVIEWED={len(unreviewed)} INSUFFICIENT={len(insufficient)}")
 assert not insufficient, insufficient
 assert not unreviewed, unreviewed
-assert len(edges) == len(REVIEWED), "reviewed edge removed/duplicated; re-review the call graph"
+edge_counts = {key: sum(edge[0] == key for edge in edges) for key in REVIEWED}
+expected_counts = {key: 1 + len(REVIEWED_EXTRA_OCCURRENCES.get(key, ())) for key in REVIEWED}
+assert not (set(REVIEWED_EXTRA_OCCURRENCES) - set(REVIEWED)), "extra occurrence lacks a reviewed edge"
+assert edge_counts == expected_counts, "reviewed edge removed/duplicated; re-review the call graph"
 
 # Inspect the actual ladder and the two dispatch entrances, not a one-file keyword claim.
 adapter_tree = ast.parse((ROOT / "src/spendguard/generate/execution/adapters.py").read_text())

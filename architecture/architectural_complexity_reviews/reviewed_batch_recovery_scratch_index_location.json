@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; relocate disposable batch input recovery index out of the request ledger reader",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/call_corpus/batch_result_interpretation.py": {
+      "old": {
+        "max_cc": 11,
+        "mi": 45.18614565461915
+      },
+      "new": {
+        "max_cc": 11,
+        "mi": 41.1800447115973
+      }
+    }
+  }
+}

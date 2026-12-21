@@ -7,7 +7,7 @@
     "reason": "The transformed upload is reproducible from the caller's retained input; the provider receives it during submission and the audit retains the original path and substitution notices."
   },
   {
-    "module": "spendguard.store.call_corpus.callio",
+    "module": "spendguard.store.call_corpus.batch_result_interpretation",
     "qualname": "index_batch_recovery_requests",
     "callee": "tempfile.TemporaryDirectory",
     "verdict": "ephemeral_by_design",
