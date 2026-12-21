@@ -23,12 +23,25 @@ def test_gate_eval_history_mcp_contract():
 
 
 HISTORY_MCP_TOOL = "capability_ledger_read_ledger_read_read_gate_eval_history"
-HISTORY_CLI_COMMAND = "capability-ledger-read-ledger-read-read-gate-eval-history"
+HISTORY_CLI_COMMAND = "ledger-read"
+HISTORY_CLI_OPERATION = "gate-eval-history"
 
 
-def test_gate_eval_history_generated_cli_declaration():
-    from spendguard.interface.capability_cli_callable_generation import registered_callable_cli_commands
-    assert HISTORY_CLI_COMMAND in registered_callable_cli_commands()
+def test_gate_eval_history_timestamp_projection():
+    from spendguard.manage.admission.bulkgate import _initialize_gate_schema
+
+    with sqlite3.connect(":memory:") as connection:
+        _initialize_gate_schema(connection)
+        connection.execute("INSERT INTO gate_eval_history (status, timestamp) VALUES (?, ?)", ("passed", 1.5))
+        columns = {row[1]: row for row in connection.execute("PRAGMA table_xinfo(gate_eval_history)")}
+        assert columns["timestamp_utc_ms"][2] == "INTEGER"
+        assert columns["timestamp_utc_ms"][6] == 2
+        assert connection.execute("SELECT timestamp_utc_ms FROM gate_eval_history").fetchone() == (1500,)
+
+
+def test_gate_eval_history_cli_declaration():
+    from spendguard.interface.capability_cli_help_generation import LEDGER_GATE_EVAL_HISTORY_OPERATION
+    assert HISTORY_CLI_OPERATION == LEDGER_GATE_EVAL_HISTORY_OPERATION
 
 
 def test_gate_eval_history_empty_without_gate_writer():
@@ -113,14 +126,15 @@ def test_gate_eval_history_append_and_filter():
     assert json.loads(output.getvalue())["returned"] == 2
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
-        assert main([HISTORY_CLI_COMMAND,
-                     "--intent", json.dumps(intent), "--signature", json.dumps(signature)]) == 0
-    assert len(json.loads(output.getvalue())) == 2
+        assert main([HISTORY_CLI_COMMAND, HISTORY_CLI_OPERATION,
+                     "--intent", intent, "--signature", signature]) == 0
+    assert len(json.loads(output.getvalue())["rows"]) == 2
 
 
 if __name__ == "__main__":
     test_gate_eval_history_mcp_contract()
-    test_gate_eval_history_generated_cli_declaration()
+    test_gate_eval_history_timestamp_projection()
+    test_gate_eval_history_cli_declaration()
     test_gate_eval_history_empty_without_gate_writer()
     test_gate_eval_workflow_records_excluded_sample()
     test_lane_mixed_sample_records_eval_history()

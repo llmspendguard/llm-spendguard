@@ -14,6 +14,8 @@ Source: INTENT.md:104–105.
 
 ## Functional Requirements
 
+Owner 2026-12-15 12:45, 13:02 and 15:06: retain evaluation history and read it efficiently. New history tables project UTC epoch timestamps to integer virtual UTC milliseconds for ordering. Legacy tables retain their numeric UTC epoch ordering and existing indexes without a request-path migration.
+
 Owner 2026-12-15 12:45, 13:02 and 15:06: eval judge admission reads the same recorded lane readiness as lane status. When that observation is stale or unmeasured, refresh the needed lane with a bounded probe before deciding admission; continue to enforce its health, authentication, cooling and plan gates.
 
 Owner 2026-12-15 12:45 and 13:02: preserve records and ship working behavior; 15:06: complete efficiency work within time bounds. Comprehend must expose the existing bulk gate's separate estimate and sample/evaluation flow, and bind its reusable signature to the normalized question and prompt template.

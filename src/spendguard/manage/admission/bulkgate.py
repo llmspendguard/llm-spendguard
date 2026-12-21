@@ -33,6 +33,11 @@ from spendguard.store.money_ledger.ledger_write_decorators import best_effort_le
 from ...money_scale import real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches
 
 GATE_ESTIMATE_NANO_COLUMNS = {column: f"{column}_nano" for column in ("est_usd",)}
+GATE_HISTORY_MILLISECONDS_PER_SECOND = 1000
+GATE_HISTORY_UTC_COLUMN_DECLARATION = (
+    "timestamp_utc_ms INTEGER GENERATED ALWAYS AS "
+    f"(CAST(round(timestamp * {GATE_HISTORY_MILLISECONDS_PER_SECOND}) AS INTEGER)) VIRTUAL"
+)
 
 
 
@@ -120,11 +125,13 @@ def _initialize_gate_schema(c):
     c.execute("CREATE TABLE IF NOT EXISTS gate_eval_history ("
               "id INTEGER PRIMARY KEY, intent TEXT, signature TEXT, judge_model TEXT, bar TEXT, "
               "status TEXT NOT NULL, score REAL, cause TEXT, n_sampled INTEGER, n_judged INTEGER, "
-              "n_excluded INTEGER, timestamp REAL NOT NULL)")
+              "n_excluded INTEGER, timestamp REAL NOT NULL, " + GATE_HISTORY_UTC_COLUMN_DECLARATION + ")")
+    history_columns = {row[1] for row in c.execute("PRAGMA table_xinfo(gate_eval_history)")}
+    history_index_time = "timestamp_utc_ms" if "timestamp_utc_ms" in history_columns else "timestamp"
     c.execute("CREATE INDEX IF NOT EXISTS gate_eval_history_intent_signature "
-              "ON gate_eval_history(intent, signature, timestamp)")
+              f"ON gate_eval_history(intent, signature, {history_index_time})")
     c.execute("CREATE INDEX IF NOT EXISTS gate_eval_history_signature "
-              "ON gate_eval_history(signature, timestamp)")
+              f"ON gate_eval_history(signature, {history_index_time})")
     # Additive, forward-only. `verified` alone said a test HAPPENED; these say what it PROVED —
     # which contract the output was checked against, on which data, and what the sample did.
     # The eval_* columns add the LIFECYCLE checkpoint ABOVE the shape-test: a STATED bar + an AGENTIC

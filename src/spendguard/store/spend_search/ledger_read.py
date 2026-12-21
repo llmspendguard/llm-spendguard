@@ -1536,9 +1536,11 @@ def read_gate_eval_history(intent=None, signature=None, path=None):
         if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                                   ("gate_eval_history",)).fetchone():
             return []
+        history_columns = {row[1] for row in connection.execute("PRAGMA table_xinfo(gate_eval_history)")}
+        history_order = "timestamp_utc_ms" if "timestamp_utc_ms" in history_columns else "timestamp"
         return _consumer_read_rows(connection, "SELECT intent,signature,judge_model,bar,status,score,cause,"
                                    "n_sampled,n_judged,n_excluded,timestamp FROM gate_eval_history"
-                                   + where + " ORDER BY timestamp, id", parameters)
+                                   + where + " ORDER BY " + history_order + ", id", parameters)
 
 
 def read_intent_staged_run_evidence(intent, cap, path=None):
