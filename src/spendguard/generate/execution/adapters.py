@@ -1839,7 +1839,14 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # the miss then cools the lane so subsequent calls skip it. The lane is $0, so the wait costs latency, not money.
         _lane_cap = int(getattr(lane_mod, "TIMEOUT_S", 300))
         _lane_floor = int(getattr(lane_mod, "MIN_TIMEOUT_S", LANE_MIN_TIMEOUT_S))
-        _lane_timeout = min(_lane_cap, float(timeout_s)) if timeout_s else min(_lane_cap, _lane_floor)
+        if timeout_s is not None:
+            _lane_timeout, _lane_budget_basis = min(_lane_cap, float(timeout_s)), "caller"
+        else:
+            from . import vendor_call as _lane_budget_vendor
+            _sized_timeout, _lane_budget_basis = _lane_budget_vendor.time_budget(
+                prov, raw, sig=_lane_budget_vendor.class_sig(raw, intent),
+                in_chars=len(prompt or "") + len(system or ""))
+            _lane_timeout = min(_lane_cap, max(_lane_floor, _sized_timeout or _lane_floor))
         _lane_deadline = time.monotonic() + _lane_timeout
         # AGY namespace: effort rides the MODEL-ID SUFFIX, and agy ignores the reasoning kwarg. So a bare id +
         # reasoning=medium must be respelled gemini-…-flash-medium here, or the tier is silently dropped and the lane
@@ -1865,6 +1872,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     result = {**result, "auth_status": auth_status,
                               "auth_confirmed": auth_status.get("authed") is False}
             failure = {"result": result, "elapsed_s": elapsed, "budget_s": _lane_timeout,
+                       "budget_basis": _lane_budget_basis,
                        "listing_unverified": _listing_unverified,
                        "prompt_chars": len(prompt or "") + len(corrected_sys or ""),
                        "concurrency": concurrency, "concurrency_scope": "process"}

@@ -20,6 +20,8 @@ No additional owner decision is recorded for this guarantee.
 
 ## Acceptance Scenarios
 
+- **DELIVERY-002-AS-lane-sized-deadline**: Under the owner directions of 2026-12-15 at 13:02 and 15:06, an implicit subscription lane deadline uses the shared measured, input-sized vendor budget, floored by the lane minimum and capped by the lane maximum. An explicit caller timeout takes precedence within the cap; an unknown budget uses the lane floor. Retries share the same lifecycle deadline, and failed attempt timing records its budget basis.
+
 - **DELIVERY-002-AS-task-deadlines**: A queued task has one admission deadline. Its execution deadline is set once at the admission commit immediately before the provider request write, after setup and pipe readiness. Retries and broker transport retain that deadline; incremental responses cannot extend it. Proving tests: `tests/test_kimi_daemon_acp_server.py`, `tests/test_codex_daemon_app_server.py`, and `tests/test_codex_broker_attach_budget.py`. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
 - **DELIVERY-002-AS-direct-zai-retry-deadline**: A direct z.ai request uses one lifecycle deadline for the initial request and all retries, including backoff; a retry cannot extend the caller's budget. Proving tests: `tests/test_lane_failure_evidence_classes.py` and `tests/test_lane_task_deadline_ast.py`. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
