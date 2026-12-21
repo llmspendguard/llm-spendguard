@@ -65,7 +65,7 @@ def test_unpriced_covering_cap_sources():
              patch.object(config, "scoped_intent_authorizations", return_value=[UNPRICED_TEST_CAP] if cap_source == "scoped" else []), \
              patch.object(config, "daily_cap", return_value=UNPRICED_TEST_CAP if cap_source == "total_daily" else None), \
              patch.object(config, "monthly_cap", return_value=UNPRICED_TEST_CAP if cap_source == "total_monthly" else None), \
-             patch.object(config, "class_cap", side_effect=lambda cls, window: UNPRICED_TEST_CAP if cap_source == f"{cls}_{window}" else None):
+             patch.object(config, "class_cap", side_effect=lambda cls, window, bound_cap_source=cap_source: UNPRICED_TEST_CAP if bound_cap_source == f"{cls}_{window}" else None):
             try:
                 gate._handle_unpriced_estimate(pricing.PriceUnknownError(UNPRICED_TEST_MODEL), surface="realtime")
             except gate.SpendGateRefused:
