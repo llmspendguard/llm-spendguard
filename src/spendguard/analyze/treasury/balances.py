@@ -185,7 +185,7 @@ def extract_available(vendor, raw, run=True):
             # a content call — the exact truncate-to-wrong-number defect. The sig lets _call_guarded floor + measure
             # the budget and clamp it to the model ceiling, so a tiny JSON reply is never cut off.
             r = _execution_accessors.resolve_call(_meta, prompt, system=_BALANCE_SYS,
-                              schema=_BALANCE_SCHEMA, sig="spendguard:balance-read")
+                              schema=_BALANCE_SCHEMA, sig="spendguard:balance-read", no_metered_fallback=True)
         if r.get("error"):
             return {"available": None, "currency": None, "expiring": None, "note": f"read failed: {r.get('error')}"}
         import re

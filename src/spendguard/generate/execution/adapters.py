@@ -415,7 +415,7 @@ def _exact_lane_gate_reason(*, enabled, marked_unserved, model_cooling):
 
 
 def _resolve_lane_drop_preflight(model, no_substitution, measurement, metered_only, allow_metered_fallback,
-                                 resolved_from, resolution):
+                                 resolved_from, resolution, intent=None):
     # LANE-DROP PREFLIGHT (lane_servability) — a model a $0 LANE is MEASURED to no longer serve (a plan dropped it:
     # codex-cli 0.160.1 dropped gpt-5.6-sol on 2026-10-06 while the metered API kept it) must not be dispatched to
     # that lane: the lane rejects it and the work churns to the paid API, call after call — a temporary (lane,model)
@@ -438,7 +438,8 @@ def _resolve_lane_drop_preflight(model, no_substitution, measurement, metered_on
             _reference_data_accessors.resolve_lane_unserved_ids(_ldlane) or []))
         if _exact_lane_gate_reason(enabled=_ldenabled, marked_unserved=_ldmarked, model_cooling=False) == "marked-unserved":
             if no_substitution or measurement:
-                _raise_no_metered_fallback_refusal(_ldlane, "model marked unserved", model, allow_metered_fallback or metered_only)
+                _raise_no_metered_fallback_refusal(_ldlane, "model marked unserved", model, allow_metered_fallback or metered_only,
+                                                   **({"intent": intent} if intent else {}))
                 metered_only = True
             else:
                 from ... import lane_servability as _ld_ls
@@ -448,7 +449,8 @@ def _resolve_lane_drop_preflight(model, no_substitution, measurement, metered_on
                         resolved_from, resolution = f"{_ldprov}:{_ldraw}", _ldwhy
                     model = f"{_ldprov}:{_ldsub}"
                 else:
-                    _raise_no_metered_fallback_refusal(_ldlane, "model marked unserved and no substitute", model, allow_metered_fallback or metered_only)
+                    _raise_no_metered_fallback_refusal(_ldlane, "model marked unserved and no substitute", model, allow_metered_fallback or metered_only,
+                                                       **({"intent": intent} if intent else {}))
                     metered_only = True
     except _admission_refusal_errors.SpendGateRefused:
         raise
@@ -715,7 +717,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         if not metered_only:
             _gen_lane = _LANES.get(provider_for(model), (None, None))[0]
             _raise_no_metered_fallback_refusal(_gen_lane, "generation knobs require metered dispatch",
-                                               model, allow_metered_fallback)
+                                               model, allow_metered_fallback, intent=intent or sig)
             metered_only = True
             no_substitution = True
             config.warn_once(
@@ -777,7 +779,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             # unknown provider / resolver hiccup → leave the id UNCHANGED and proceed (the honest unresolved path)
     if _route and not _probe and not getattr(_resolve_guard, "on", False):
         model, metered_only, _resolved_from, _resolution = _resolve_lane_drop_preflight(
-            model, no_substitution, measurement, metered_only, allow_metered_fallback, _resolved_from, _resolution)
+            model, no_substitution, measurement, metered_only, allow_metered_fallback, _resolved_from, _resolution, intent=intent or sig)
     # BEST-VALUE RESOLUTION — reasoning="best-value" delegates the (model, effort) choice to the MEASURED frontier:
     # the cheapest (model, effort) whose recorded good_rate for this intent clears the bar (best_value.resolve). It is
     # $0 and makes NO LLM call — the quality was already judged+recorded, so picking the cheapest arm that holds is
@@ -1028,7 +1030,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         if _adm.shed:
             _shed_lane = _LANES.get(_gprov, (None, None))[0]
             try:
-                _raise_no_metered_fallback_refusal(_shed_lane, "lane admission shed", model, allow_metered_fallback)
+                _raise_no_metered_fallback_refusal(_shed_lane, "lane admission shed", model, allow_metered_fallback, intent=intent or sig)
             except BaseException:
                 _adm.release()
                 _call_corpus_accessors._local.ctx = _ctx_before
@@ -1692,7 +1694,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                        if no_metered_fallback else "strict-schema→enforce"))
             if not no_metered_fallback:
                 _raise_no_metered_fallback_refusal(
-                    _lane[0], "strict schema requires metered dispatch", model, allow_metered_fallback)
+                    _lane[0], "strict schema requires metered dispatch", model, allow_metered_fallback, intent=intent)
                 _lane = None
     if _lane is None and prov == "gemini":           # METERED namespace: effort is a PARAMETER, not an id suffix.
         _bare, _tier = metered_fallback_id(prov, raw)  # an agy id (…-medium) 404s on the metered API — the ONE
@@ -1873,6 +1875,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # exhausts quality-proven free lanes and then uses the metered twin. The structured reason is preserved so
             # a caller can distinguish task-unsuitable from infrastructure-down without parsing prose.
             _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
+                                               intent=intent,
                                                lane_error="; ".join(str(error) for error in _recovery_errors.values()),
                                                **({"causes": _auth_causes} if _auth_causes else {}))
         if _lane_reason == "lane_error" and not no_metered_fallback:
@@ -2002,6 +2005,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             )
         _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
                                            allow_metered_fallback and not no_metered_fallback,
+                                           intent=intent,
                                            lane_error=_decision_lane_error,
                                            **({"causes": _auth_causes} if _auth_causes else {}))
         # No substitute (or it also failed) → fall back to the API on the SAME prompt (this recurses with the lane
@@ -2085,6 +2089,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         _raise_no_metered_fallback_refusal(
             _configured_lane, _lane_refusal_reason or "not-eligible", model,
             allow_metered_fallback and not no_metered_fallback,
+            intent=intent,
             **_size_details,
         )
     key = config.api_key(spec["key_env"])

@@ -1331,11 +1331,12 @@ def _lane_refusal_error_detail(error):
 
 
 def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allow_metered=False, *,
-                                    prompt_chars=None, lane_window_chars=None, lane_error=None, causes=None):
+                                    prompt_chars=None, lane_window_chars=None, lane_error=None, causes=None, intent=None):
     """Record and decide every transition from a lane to the metered provider."""
     from spendguard.manage.admission import LaneUnavailableRefusal
     from spendguard.store.reference_data import LANE_REPROBE_COMMAND, lane_spec
     from spendguard.analyze.measurement import record_decision
+    from spendguard.store.call_corpus import call_corpus_accessors
 
     spec = lane_spec(lane_name) or {}
     if refusal_reason == "too-big":
@@ -1392,9 +1393,14 @@ def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allo
     cause_detail = "".join(f"; {cause['reason']}; fix: inspect the reported observation and retry"
                            for cause in (causes or []))
     why = f"lane: {lane_name}; {refusal_reason}{size}{error_detail}; fix: {fix}{cause_detail}"
-    record_decision(intent=None, requested_model=model, chosen_model=model,
+    requested_model = model.split(":", 1)[-1] if model else model
+    routing_decision = refusal_reason in {"strict schema requires metered dispatch",
+                                          "generation knobs require metered dispatch"}
+    record_decision(intent=intent or (call_corpus_accessors.resolve_calls_current() or {}).get("intent"),
+                          requested_model=requested_model, chosen_model=model,
                           counterfactual_usd=None, actual_usd=None, saved_usd=0,
-                          basis="lane_metered_fallback" if allow_metered else "lane_refusal", why=why)
+                          basis=("routing_decision" if routing_decision else
+                                 "lane_metered_fallback" if allow_metered else "lane_refusal"), why=why)
     if not allow_metered:
         refusal_error = (f"; error: {lane_error}; error fix: inspect the executor error and retry the lane"
                          if lane_error else "")

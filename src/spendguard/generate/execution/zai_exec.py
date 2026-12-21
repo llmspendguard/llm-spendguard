@@ -204,8 +204,21 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             raise
         except Exception:
             pass
-        return {"error": (f"{type(exc).__name__}: {str(exc)}" + (f" — {detail}" if detail else "")),
-                "latency": time.monotonic() - t0}
+        result = {"error": (f"{type(exc).__name__}: {str(exc)}" + (f" — {detail}" if detail else "")),
+                  "latency": time.monotonic() - t0}
+        if isinstance(exc, urllib.error.HTTPError):
+            result["http_status"] = exc.code
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
+            if retry_after is not None:
+                try:
+                    result["retry_after_s"] = max(0, int(retry_after))
+                except ValueError:
+                    from email.utils import parsedate_to_datetime
+                    try:
+                        result["retry_after_s"] = max(0.0, parsedate_to_datetime(retry_after).timestamp() - time.time())
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+        return result
 
     t0 = time.monotonic()
     try:
