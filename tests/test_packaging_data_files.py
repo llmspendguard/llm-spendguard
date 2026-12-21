@@ -49,7 +49,7 @@ def check_architectural_fact_archives(directory):
     root = os.path.join(REPO, ARCHITECTURAL_FACT_RELATIVE_ROOT)
     expected = {os.path.relpath(path, REPO).replace(os.sep, "/") for path in glob.glob(os.path.join(root, "**", "*"), recursive=True)
                 if os.path.isfile(path)}
-    actual = {name for name in names if any(part in name.split("/") for part in ARCHIVE_FACT_NAMES)}
+    actual = {name for name in names if name.startswith(str(ARCHITECTURAL_FACT_RELATIVE_ROOT) + "/")}
     guard_present = ARCHIVE_GUARD_TEST in names
     required = expected if guard_present else set()
     assert actual == required, f"sdist complexity facts differ: missing={required - actual}, extra={actual - required}"
@@ -82,8 +82,7 @@ def test_architectural_archive_requires_facts_exactly_with_guard():
         with tarfile.open(os.path.join(directory, ARCHIVE_FIXTURE_SDIST), "w:gz"):
             pass
         check_architectural_fact_archives(directory)
-        facts = [path for name in ARCHIVE_FACT_NAMES
-                 for path in glob.glob(os.path.join(REPO, ARCHITECTURAL_FACT_RELATIVE_ROOT, name, "**", "*"), recursive=True)
+        facts = [path for path in glob.glob(os.path.join(REPO, ARCHITECTURAL_FACT_RELATIVE_ROOT, "**", "*"), recursive=True)
                  if os.path.isfile(path)]
         assert facts, "fixture needs the complete repository fact set"
         for omitted, extra in ((facts[0], False), (None, False), (None, True)):
