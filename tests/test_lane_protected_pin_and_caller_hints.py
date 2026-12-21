@@ -16,7 +16,7 @@ FAILURE_CASES = {
     "deadline_expired": ({"deadline_expired": True}, "deadline"),
     "auth": ({"auth_confirmed": True}, "authentication"),
     "model_not_served": ({"error_code": "model_not_found"}, "probe"),
-    "payload_too_large": ({"http_status": 413}, "request size"),
+    "payload_too_large": ({"status_code": 413}, "request size"),
     "transient": ({"transport_error": True}, "cooldown"),
 }
 

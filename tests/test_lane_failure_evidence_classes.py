@@ -10,11 +10,11 @@ from spendguard.manage.token_operations import lane_recovery
 def test_lane_failure_evidence_classes():
     samples = [
         ({"error": "provider", "status_code": 429}, "rate_limited"),
-        ({"error": "provider", "http_status": 429, "retry_after_s": 9}, "rate_limited"),
+        ({"error": "provider", "status_code": 429, "retry_after_s": 9}, "rate_limited"),
         ({"error": "provider", "deadline_expired": True}, "deadline_expired"),
         ({"error": "provider", "auth_confirmed": True}, "auth"),
         ({"error": "provider", "error_code": "model_not_found"}, "model_not_served"),
-        ({"error": "provider", "http_status": 413}, "payload_too_large"),
+        ({"error": "provider", "status_code": 413}, "payload_too_large"),
         ({"error": "provider", "transport_error": True}, "transient"),
         ({"error": "provider"}, "unknown"),
     ]
@@ -92,7 +92,7 @@ def test_zai_adapter_managed_attempt_returns_first_http_failure():
           patch.object(execution_accessors, "admit_prepared_provider_call", side_effect=fail_request) as send):
         result = zai_exec.run_prompt("fixture", model="fixture", max_tokens=1, adapter_managed_retry=True)
     assert send.call_count == 1
-    assert result["http_status"] == 429
+    assert result["status_code"] == 429
     assert "whole evidence" in result["error"]
 
 

@@ -1880,7 +1880,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 prov, raw, "subscription", 0.0, latency=elapsed, executor=lane_name,
                 intent=intent, outcome="lane_failure", disposition="failed",
                 disposition_reason=_failure_recovery.classify_lane_failure(result),
-                http_status=result.get("http_status") or result.get("status_code"),
+                http_status=result.get("status_code"),
                 retry_after=result.get("retry_after_s"),
                 provider_error=json.dumps(failure, ensure_ascii=True, default=str))
             return {**result, "_lane_failure_recorded": True}
@@ -3275,10 +3275,13 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
         _win_vendor = None
     while True:
         r = call(model, prompt, max_tokens=budget, _no_guard=True, no_substitution=_no_sub, **kw)
+        _executor = r.get("executor")
+        _window_key = (f"lane:{_executor}" if _executor in (entry[0] for entry in _LANES.values())
+                       else _win_vendor)
         if r.get("error"):
-            if _win_vendor and r.get("status_code") in (429, 529):   # ANY rate-limit/overload → CONGESTION backoff: shrink
+            if _window_key and r.get("status_code") in (429, 529):   # ANY rate-limit/overload → CONGESTION backoff: shrink
                 from ... import dispatch as _dsp       # this vendor's dynamic connection window (universal — NOT subtyped);
-                _dsp.shrink_connection_window(_win_vendor)   # the single window-LOSS point (its own handler propagates a stop)
+                _dsp.shrink_connection_window(_window_key)   # the single window-LOSS point (its own handler propagates a stop)
             return {**r, "truncated": None}                   # an errored call was not truncated, it failed
         trunc = bulkgate.resolve_is_truncated(r.get("finish_reason"), r.get("out_tok"), budget)
         # REASONING MODELS SPEND THE BUDGET WHERE YOU CANNOT SEE IT. On gpt-5/o-series the hidden reasoning
@@ -3315,9 +3318,9 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
             except Exception:
                 pass                                          # telemetry must not break the call
         if not trunc:
-            if _win_vendor:                    # ACK (a clean, non-truncated success) → AIMD-grow the vendor's connection
+            if _window_key:                    # ACK (a clean, non-truncated success) → AIMD-grow the connection
                 from ... import dispatch as _dspg   # window toward the default (its own handler propagates a stop)
-                _dspg.grow_connection_window(_win_vendor)
+                _dspg.grow_connection_window(_window_key)
             return {**r, "truncated": False, "max_tokens_used": budget}
         attempt += 1
         _empty = bool(r.get("empty_answer"))

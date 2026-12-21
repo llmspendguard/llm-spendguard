@@ -310,6 +310,94 @@ _RATCHET_AT = {}                   # vendor -> monotonic time of the last connec
 _RATCHET_LOCK = threading.Lock()   # concurrent connection-429s must step the cap ONCE per wave, not N times down to 1)
 _GROW_AT = {}                      # vendor -> monotonic time of the last AIMD grow (debounce the ACK-side increase)
 _GROW_WIN = 0.2                    # grow the connection window at most once per this window (RTT-ish additive increase)
+LANE_AIMD_DECREASE_PERCENT_DEFAULT = 50
+LANE_AIMD_GROW_STEP_DEFAULT = 1
+LANE_AIMD_DECREASE_DEBOUNCE_MS_DEFAULT = 50
+LANE_AIMD_GROW_DEBOUNCE_MS_DEFAULT = 200
+LANE_AIMD_LOCK_TIMEOUT_MS_DEFAULT = 5000
+LANE_AIMD_PERCENT_SCALE = 100
+LANE_AIMD_MILLISECONDS_PER_SECOND = 1000
+
+
+def _lane_window_ceiling(key):
+    lane = key.removeprefix("lane:")
+    ceiling = _limit(f"lane_concurrency_{lane}", _limit("lane_concurrency", DEFAULT_LANE_CONCURRENCY))
+    if lane == "codex":
+        ceiling = effective_codex_concurrency()
+    elif lane == "grok":
+        ceiling = effective_grok_concurrency()
+    return max(DISPATCH_POSITIVE_CONCURRENCY_MIN, ceiling)
+
+
+def _lane_window_current(key, ceiling):
+    # The cached vendor reader has a 30-second TTL; admission must see another process's 429 immediately.
+    try:
+        data = json.loads(_LEARNED._path().read_text() or "{}")
+        return max(1, min(ceiling, int((data.get(key) or {}).get("conn") or ceiling)))
+    except FileNotFoundError:
+        return ceiling
+
+
+def _lane_slot_scan_limit(key, ceiling):
+    """Remember the largest configured pool so slots held across a ceiling reduction are counted."""
+    from ... import config
+    try:
+        data = json.loads(_LEARNED._path().read_text() or "{}")
+    except FileNotFoundError:
+        data = {}
+    previous = int((data.get(key) or {}).get("slot_scan_limit") or 0)
+    if previous >= ceiling:
+        return previous
+
+    def update(data):
+        data = data or {}
+        entry = dict(data.get(key) or {})
+        entry["slot_scan_limit"] = max(ceiling, int(entry.get("slot_scan_limit") or 0))
+        data[key] = entry
+        return data
+
+    return int(config.update_json(_LEARNED._path(), update, reason="lane-slot-scan-limit")[key]["slot_scan_limit"])
+
+
+def _adjust_lane_connection_window(key, grow):
+    """Atomically update the lane's shared connection window and its cross-process debounce."""
+    from ... import config
+    ceiling = _lane_window_ceiling(key)
+    step = max(1, _limit("lane_aimd_grow_step", LANE_AIMD_GROW_STEP_DEFAULT))
+    percent = max(1, min(LANE_AIMD_PERCENT_SCALE, _limit(
+        "lane_aimd_decrease_percent", LANE_AIMD_DECREASE_PERCENT_DEFAULT)))
+    delay = max(0, _limit("lane_aimd_grow_debounce_ms" if grow else "lane_aimd_decrease_debounce_ms",
+                          LANE_AIMD_GROW_DEBOUNCE_MS_DEFAULT if grow else LANE_AIMD_DECREASE_DEBOUNCE_MS_DEFAULT))
+    stamp = "lane_grow_ts" if grow else "lane_decrease_ts"
+    now = time.time()
+
+    def update(data):
+        data = data or {}
+        entry = dict(data.get(key) or {})
+        current = min(ceiling, int(entry.get("conn") or ceiling))
+        if now - float(entry.get(stamp) or 0) >= delay / LANE_AIMD_MILLISECONDS_PER_SECOND:
+            entry["conn"] = (min(ceiling, current + step) if grow else
+                             max(1, current * percent // LANE_AIMD_PERCENT_SCALE))
+            entry[stamp] = now
+            entry["source"] = "aimd-grow" if grow else "429-congestion"
+            data[key] = entry
+        return data
+
+    coordinator = None
+    if not _xp_off():
+        lock_ms = _limit("lane_aimd_lock_timeout_ms", LANE_AIMD_LOCK_TIMEOUT_MS_DEFAULT)
+        try:
+            coordinator = _acquire_xp(key + ":window-admission", 1, max(0, lock_ms) / LANE_AIMD_MILLISECONDS_PER_SECOND)
+        except DispatchTimeout:
+            return
+    try:
+        data = config.update_json(_LEARNED._path(), update, reason="lane-connection-window")
+    finally:
+        if coordinator is not None:
+            coordinator.release()
+    if isinstance(data, dict):
+        _LEARNED._d = data
+        _LEARNED._checked = time.monotonic()
 
 
 def _cool_vendor(vendor, seconds):
@@ -383,6 +471,9 @@ def shrink_connection_window(vendor):
     A deliberate stop (spend refusal / ledger lock surfaced by _LEARNED.learn) PROPAGATES; a transient bookkeeping error
     is swallowed (it must never turn a 429 into a crash). The applied cap is enforced live in Governor._conn_admit."""
     try:
+        if (vendor or "").startswith("lane:"):
+            _adjust_lane_connection_window(vendor, False)
+            return
         v = (vendor or "").strip().lower()
         if not v:
             return
@@ -420,6 +511,9 @@ def grow_connection_window(vendor):
     freed slot. Never raises — an ACK-grow bookkeeping miss must not turn a success into a failure. The applied cap is
     enforced live in Governor._conn_admit (cold admission is _vendor_floor; grown admission is the learned cap)."""
     try:
+        if (vendor or "").startswith("lane:"):
+            _adjust_lane_connection_window(vendor, True)
+            return
         v = (vendor or "").strip().lower()
         if not v:
             return
@@ -617,12 +711,49 @@ def _xp_dir(key):
     return d
 
 
-def _acquire_xp(key, limit, deadline_s):
+def _acquire_xp(key, limit, deadline_s, adaptive=False):
     """Hold one of `limit` cross-process flock slots for `key`, within deadline_s. Returns an _XPSlot, or raises
     DispatchTimeout if every slot is held by OTHER processes for the whole deadline."""
     d = _xp_dir(key)
     t0 = time.monotonic()
     while True:
+        if adaptive:
+            # Serialize counting and claiming so separate processes cannot both observe the same free capacity.
+            coordinator = _acquire_xp(key + ":window-admission", 1, max(0, float(deadline_s) - (time.monotonic() - t0)))
+            available = None
+            try:
+                cap = _lane_window_current(key, limit)
+                occupied = 0
+                for i in range(_lane_slot_scan_limit(key, max(1, int(limit)))):
+                    fd = os.open(str(d / f"slot-{i}.lock"), os.O_CREAT | os.O_RDWR, 0o644)
+                    try:
+                        _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        occupied += 1
+                        os.close(fd)
+                    except BaseException:
+                        os.close(fd)
+                        raise
+                    else:
+                        if available is None:
+                            available = _XPSlot(fd, d / f"slot-{i}.lock")
+                        else:
+                            _fcntl.flock(fd, _fcntl.LOCK_UN)
+                            os.close(fd)
+                if available is not None and occupied < cap:
+                    result, available = available, None
+                    return result
+            finally:
+                try:
+                    if available is not None:
+                        available.release()
+                finally:
+                    coordinator.release()
+            left = float(deadline_s) - (time.monotonic() - t0)
+            if left <= 0:
+                raise DispatchTimeout(f"'{key}' shared connection window full ({occupied}/{cap})")
+            time.sleep(min(0.1, left))
+            continue
         for i in range(max(1, int(limit))):
             try:
                 fd = os.open(str(d / f"slot-{i}.lock"), os.O_CREAT | os.O_RDWR, 0o644)
@@ -1038,7 +1169,9 @@ class Governor:
                 # vendor_concurrency to ONE metered provider (8 in-process × N procs) and 429-STORMED it. Now they share
                 # ONE cross-process cap (`limit` slots, per-vendor tunable) and self-throttle instead. _acquire_xp is
                 # key-generic (lane:/vendor: alike). SPENDGUARD_DISPATCH_XP_OFF=1 disables this whole cross-process layer.
-                xp = _acquire_xp(key, limit, float(deadline_s) - (time.monotonic() - t0))
+                remaining = float(deadline_s) - (time.monotonic() - t0)
+                xp = (_acquire_xp(key, limit, remaining, adaptive=True) if _is_lane else
+                      _acquire_xp(key, limit, remaining))
             if not _is_lane:                         # DYNAMIC CONNECTION WINDOW (metered only; lanes don't hit a
                 # concurrent-CONNECTION 429): WAIT until in-flight connections are under the LIVE learned cap, so a
                 # ratchet throttles HERE with no semaphore rebuild (no orphaned holders). On timeout it raises and the

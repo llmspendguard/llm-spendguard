@@ -38,7 +38,7 @@ def recovery_setting(key, default):
 
 def classify_lane_failure(result):
     """Classify only typed or structured provider evidence; prose remains unknown."""
-    status = result.get("status_code") or result.get("http_status")
+    status = result.get("status_code")
     if result.get("deadline_expired") or result.get("timeout_expired") or result.get("timed_out"):
         return "deadline_expired"
     if result.get("auth_confirmed"):

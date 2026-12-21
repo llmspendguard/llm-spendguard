@@ -225,7 +225,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             result["transport_error"] = isinstance(reason, TimeoutError) or (
                 isinstance(reason, OSError) and reason.errno == errno.ETIMEDOUT)
         if isinstance(exc, urllib.error.HTTPError):
-            result["http_status"] = exc.code
+            result["status_code"] = exc.code
             try:
                 envelope = json.loads(detail)
             except (TypeError, ValueError):
@@ -259,7 +259,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
                 "zai", mdl, "subscription", 0.0, latency=elapsed, executor="zai-coding",
                 outcome="lane_failure", disposition="failed",
                 disposition_reason=classify_lane_failure(result),
-                http_status=result.get("http_status"), retry_after=result.get("retry_after_s"),
+            http_status=result.get("status_code"), retry_after=result.get("retry_after_s"),
                 provider_error=json.dumps(evidence, ensure_ascii=True, default=str))
         except Exception as error:
             raise execution_journal.DurableExecutionPersistenceError(
