@@ -1073,7 +1073,8 @@ class Governor:
                     raise DispatchTimeout(f"'{key}' lane capacity exhausted during configuration transition")
                 limit = max(1, _configured_lane_capacity(key.removeprefix("lane:")))
                 batch_limit = limit - self._reserve_for(key, limit)
-                if state[1] < limit and (sla_class != "batch" or state[2] < batch_limit):
+                window = _lane_window_current(key, limit)
+                if state[1] < window and (sla_class != "batch" or state[2] < batch_limit):
                     state[1] += 1
                     if sla_class == "batch":
                         state[2] += 1

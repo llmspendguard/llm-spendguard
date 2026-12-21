@@ -151,6 +151,26 @@ def test_lane_reconfiguration_counts_holders_across_bucket_generations():
             governor.release(LANE, LANE)
 
 
+def test_local_lane_admission_honors_learned_window():
+    for cross_process_disabled, fcntl in ((True, dispatch._fcntl), (False, None)):
+        governor = dispatch.Governor()
+        with patch.dict(os.environ, {"SPENDGUARD_DISPATCH_XP_OFF": str(int(cross_process_disabled))}), \
+                patch.object(dispatch, "_fcntl", fcntl), \
+                patch.object(dispatch, "_configured_lane_capacity", return_value=CEILING), \
+                patch.object(dispatch, "_lane_window_current", return_value=1):
+            governor.acquire(LANE, LANE, 1, explicit_lane=LANE)
+            try:
+                try:
+                    governor.acquire(LANE, LANE, 0.05, explicit_lane=LANE)
+                except dispatch.DispatchTimeout:
+                    pass
+                else:
+                    governor.release(LANE, LANE)
+                    raise AssertionError("local admission exceeded the learned lane window")
+            finally:
+                governor.release(LANE, LANE)
+
+
 def test_lane_reconfiguration_preserves_rate_debt():
     governor = dispatch.Governor()
     limits = [KEY, 2, 1, True]
@@ -250,6 +270,7 @@ def test_suspended_lane_reacquires_original_admission():
 
 
 if __name__ == "__main__":
+    test_local_lane_admission_honors_learned_window()
     test_cross_process_claim_refreshes_changed_ceiling()
     test_rate_waiter_observes_disabled_pacing()
     test_waiting_lane_uses_current_rate_configuration()

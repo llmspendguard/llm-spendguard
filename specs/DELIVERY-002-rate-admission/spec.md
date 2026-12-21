@@ -20,6 +20,8 @@ No additional owner decision is recorded for this guarantee.
 
 ## Acceptance Scenarios
 
+- **DELIVERY-002-AS-local-lane-window** (owner 2026-12-15 12:45, 13:02, 15:06): When cross-process admission is disabled or unavailable, in-process lane admissions still respect the current learned lane window; existing holders remain counted until release.
+
 - **DELIVERY-002-AS-lane-rate-rejection** (owner 2026-12-15 12:45, 13:02, 15:06; UNPROVEN): A lane rate-limit rejection releases its host-wide slot, records the rejection, reduces the shared lane window, and is retried only after deadline-bounded backoff and renewed admission. A response with usage, a partial body, or completion bytes is not retried. A deadline that cannot accommodate another attempt yields a typed rate-limited refusal with retry timing; the free recovery hold also backs off within the caller's deadline. Successful calls grow the shared window toward its configured ceiling.
   - Retry-safety basis: [Z.ai's error table](https://docs.z.ai/api-reference/api-code) identifies 1302 as an HTTP 429 rate-limit rejection; all 175 observed zai-coding 1302 ledger rows on 2026-12-21 returned in 0.24–0.94 seconds without usage or cost; the existing metered adapter already re-admits provider 429s. Whether Z.ai counts a rejected request against plan quota is undocumented; window reduction and backoff bound repeated rejections.
   - Owner 12:45: preserve compact past records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds. Proving test for hold backoff: `tests/test_hold_free_recovery_admission_budget.py`.
