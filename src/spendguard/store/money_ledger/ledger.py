@@ -648,6 +648,11 @@ class SpendLedger:
         initialize_spend_daily_rollup(self._conn, SPEND_EVENT_NANO_COLUMNS)
         for ddl in (_DDL_EVENTS, _DDL_AUDIT, _DDL_LOCKS):
             self._conn.execute(ddl)
+        self._conn.execute("CREATE TABLE IF NOT EXISTS openai_batch_files ("
+                           "file_id TEXT PRIMARY KEY, booking_id TEXT, estimate_usd REAL, created_at TEXT NOT NULL)")
+        self._conn.execute("CREATE TABLE IF NOT EXISTS openai_batch_file_submissions ("
+                           "file_id TEXT NOT NULL, batch_id TEXT NOT NULL, created_at TEXT NOT NULL, "
+                           "PRIMARY KEY (file_id, batch_id))")
         ensure_ledger_utc_ms_column(self._conn, "spend_events", "occurred_at", LEDGER_OCCURRED_AT_UTC_MS_COLUMN,
                                     SPEND_EVENTS_OCCURRED_AT_UTC_MS_INDEX)
         # Forward-only additive migration: CREATE TABLE IF NOT EXISTS leaves an existing table's columns as
@@ -772,6 +777,42 @@ class SpendLedger:
                            [rec[c] for c in cols])
 
     # ── C: create (a draft event; logged to the audit chain) ──
+    @own_spend_ledger_read_scope
+    def lookup_openai_batch_file(self, file_id):
+        row = self._conn.execute("SELECT booking_id, estimate_usd FROM openai_batch_files WHERE file_id=?",
+                                 (file_id,)).fetchone()
+        return (row[0], row[1]) if row else None
+
+    @serialize_spend_ledger_mutation
+    def record_openai_batch_file(self, file_id, booking_id, estimate):
+        self._conn.execute("INSERT OR IGNORE INTO openai_batch_files VALUES (?, ?, ?, ?)",
+                           (file_id, booking_id, estimate, _now_utc()))
+        if not self._defer:
+            self._conn.commit()
+        row = self._conn.execute("SELECT booking_id, estimate_usd FROM openai_batch_files WHERE file_id=?",
+                                 (file_id,)).fetchone()
+        return row[0], row[1]
+
+    @serialize_spend_ledger_mutation
+    def admit_openai_batch_file(self, file_id, estimate, book):
+        row = self._conn.execute("SELECT booking_id, estimate_usd FROM openai_batch_files WHERE file_id=?",
+                                 (file_id,)).fetchone()
+        if row:
+            return row[0], row[1]
+        booking_id = book()
+        self._conn.execute("INSERT INTO openai_batch_files VALUES (?, ?, ?, ?)",
+                           (file_id, booking_id, estimate, _now_utc()))
+        if not self._defer:
+            self._conn.commit()
+        return booking_id, estimate
+
+    @serialize_spend_ledger_mutation
+    def link_openai_batch_file(self, file_id, batch_id):
+        self._conn.execute("INSERT OR IGNORE INTO openai_batch_file_submissions VALUES (?, ?, ?)",
+                           (file_id, batch_id, _now_utc()))
+        if not self._defer:
+            self._conn.commit()
+
     @serialize_spend_ledger_mutation
     def record_event(self, ev, venv=None):
         """Record a spend event and return its evidence ID.

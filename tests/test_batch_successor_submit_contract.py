@@ -77,6 +77,40 @@ def test_prebuilt_batch_resolves_each_model_before_estimation():
             assert [json.loads(line) for line in stream] == rows
 
 
+def test_successor_estimation_failure_is_recorded_and_refused():
+    import json
+    import os
+    import tempfile
+    from spendguard.manage.admission import admission_accessors
+
+    cause = "successor pricing unavailable"
+    seen = []
+
+    def fail_successor_estimate(path, model, **kwargs):
+        with open(path) as stream:
+            assert json.loads(stream.readline())["body"]["model"] == SUCCESSOR_MODEL
+        assert model == SUCCESSOR_MODEL
+        raise ValueError(cause)
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "requests.jsonl")
+        with open(path, "w") as stream:
+            stream.write(json.dumps({"body": {"model": REQUESTED_MODEL}}) + "\n")
+        with patch.object(vendor_call, "known_unserved_reason", return_value="retired"), \
+             patch.object(vendor_call, "resolve_unserved_model", return_value=(SUCCESSOR_MODEL, NOTICE)), \
+             patch.object(vendor_call, "warn_successor_substitution"), \
+             patch.object(submit, "estimate_submission_jsonl_cost", side_effect=fail_successor_estimate), \
+             patch.object(admission_accessors, "resolve__log", side_effect=seen.append):
+            try:
+                submit.guarded_submit(path, REQUESTED_MODEL, TEST_CAP, submit=False)
+            except ValueError as error:
+                assert cause in str(error)
+            else:
+                raise AssertionError("failed successor estimate must refuse")
+    assert seen[-1]["decision"] == "estimate_unavailable_refused"
+    assert cause in seen[-1]["cause"]
+
+
 def test_unresolved_retired_model_never_reaches_batch_builder():
     with patch.object(vendor_call, "known_unserved_reason", return_value="retired"), \
          patch.object(vendor_call, "resolve_unserved_model", return_value=(REQUESTED_MODEL, None)), \
@@ -109,12 +143,11 @@ def test_unused_default_model_does_not_refuse_explicit_rows():
             submit.guarded_submit(path, REQUESTED_MODEL, TEST_CAP, submit=False)
 
 
-def test_batch_booking_receives_substitution_notice():
+def test_batch_upload_receives_substitution_notice():
     import json
     import os
     import tempfile
     from types import SimpleNamespace
-    from spendguard.manage.admission import admission_accessors
     from spendguard.store.call_corpus import call_corpus_accessors
 
     captured = {}
@@ -122,11 +155,12 @@ def test_batch_booking_receives_substitution_notice():
                 "out_basis": "declared", "token_basis": "test", "cost": TEST_CAP / 2,
                 "model": SUCCESSOR_MODEL}
 
-    def capture_batch_booking(value, **kwargs):
-        captured["estimate"] = value
+    def capture_batch_upload(file, **kwargs):
+        captured["row"] = json.loads(file.readline())
         captured["snapshot"] = call_corpus_accessors.resolve_calls_current().get("routing_snapshot")
+        return SimpleNamespace(id="file")
 
-    fake_client = SimpleNamespace(files=SimpleNamespace(create=lambda **kwargs: SimpleNamespace(id="file")),
+    fake_client = SimpleNamespace(files=SimpleNamespace(create=capture_batch_upload),
                                   batches=SimpleNamespace(create=lambda **kwargs: SimpleNamespace(id="batch")))
     with tempfile.TemporaryDirectory() as directory:
         path = os.path.join(directory, "requests.jsonl")
@@ -139,11 +173,10 @@ def test_batch_booking_receives_substitution_notice():
              patch.object(submit, "estimate_submission_jsonl_cost", return_value=estimate), \
              patch.object(submit.bulk_resilience, "require_resilient"), \
              patch("openai.OpenAI", return_value=fake_client), \
-             patch.object(submit, "_api_key", return_value=None), \
-             patch.object(admission_accessors, "resolve_record_accepted_batch_estimate", side_effect=capture_batch_booking):
+             patch.object(submit, "_api_key", return_value=None):
             result = submit.guarded_submit(path, REQUESTED_MODEL, TEST_CAP, intent="test", preflight=False)
     assert result.substitution_notice == NOTICE
-    assert captured["estimate"]["model"] == SUCCESSOR_MODEL
+    assert captured["row"]["body"]["model"] == SUCCESSOR_MODEL
     assert captured["snapshot"]["substitution_notice"] == NOTICE
 
 
@@ -207,17 +240,19 @@ def test_submission_audit_identifies_original_input_and_substitution():
 
 
 def test_unlabelled_batch_booking_keeps_substitution_metadata():
+    from unittest.mock import sentinel
     from spendguard.manage.admission import gate
     from spendguard.store.call_corpus import call_corpus_accessors
 
     previous = dict(call_corpus_accessors.resolve_calls_current())
     call_corpus_accessors._local.ctx = {"routing_snapshot": {"substitution_notice": NOTICE}}
     try:
-        with patch.object(gate, "_budget_record"), \
+        with patch.object(gate, "_budget_record", return_value=sentinel.booking_id), \
              patch.object(call_corpus_accessors, "resolve_calls_call_recording_consent_enabled", return_value=False), \
              patch.object(call_corpus_accessors, "resolve_calls_record_call", return_value="call") as record:
-            gate.record_accepted_batch_estimate({"cost": TEST_CAP, "model": SUCCESSOR_MODEL, "provider": "openai"})
+            booking_id = gate.record_accepted_batch_estimate({"cost": TEST_CAP, "model": SUCCESSOR_MODEL, "provider": "openai"})
         record.assert_called_once()
+        assert booking_id is sentinel.booking_id
         assert call_corpus_accessors.resolve_calls_current()["routing_snapshot"]["substitution_notice"] == NOTICE
     finally:
         call_corpus_accessors._local.ctx = previous
@@ -248,9 +283,10 @@ def test_unlabelled_batch_booking_persists_notice_in_call_ledger():
 if __name__ == "__main__":
     test_chat_batch_resolves_successor_before_build_and_admission()
     test_prebuilt_batch_resolves_each_model_before_estimation()
+    test_successor_estimation_failure_is_recorded_and_refused()
     test_unresolved_retired_model_never_reaches_batch_builder()
     test_unused_default_model_does_not_refuse_explicit_rows()
-    test_batch_booking_receives_substitution_notice()
+    test_batch_upload_receives_substitution_notice()
     test_successor_actual_price_is_checked_against_cap()
     test_submission_audit_identifies_original_input_and_substitution()
     test_unlabelled_batch_booking_keeps_substitution_metadata()

@@ -87,7 +87,7 @@ def _record_spend_event(provider, model, kind, cost, *, conv_id="", basis="", in
         ev["source"] = ev["recorded_by"] = source
         if invoice_id:                                # FOCUS InvoiceId anchor — set only when reconciled to a bill
             ev["invoice_id"] = invoice_id
-        (maintenance_ledger if maintenance_ledger is not None else _ledger()).record_event(ev, venv=running_venv)
+        return (maintenance_ledger if maintenance_ledger is not None else _ledger()).record_event(ev, venv=running_venv)
     except Exception as e:
         if maintenance_ledger is not None:
             # The offline owner rolls back this entire correction rebuild on every write failure.
@@ -193,7 +193,7 @@ def record_charge(provider, model, kind, cost, project=None, conv_id=None, basis
     except Exception:
         chain = ""
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-    _record_spend_event(provider, model, kind, float(cost), conv_id=conv or "", basis=basis or "",
+    return _record_spend_event(provider, model, kind, float(cost), conv_id=conv or "", basis=basis or "",
                         intent=(intent or "")[:120], actor=(actor or "")[:120], key_fp=fp, chain=chain,
                         project=proj or "", occurred_at=now, source="gate", in_tok=in_tok, out_tok=out_tok,
                         reasoning_tok=reasoning_tok)

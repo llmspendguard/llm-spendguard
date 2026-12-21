@@ -532,7 +532,13 @@ def _submit_resolved_batch_jsonl(jsonl_path, model, cap_dollars, batch=True, avg
     # requests only, never server-side completion. Work requiring an execution deadline must use
     # storm_submit's governed realtime path; native Batch has no execution-deadline channel.
     _batch_admission_options(deadline_at, "admission")
-    est = estimate_submission_jsonl_cost(jsonl_path, model, batch=batch, avg_out_tokens=avg_out_tokens, intent=intent)
+    try:
+        est = estimate_submission_jsonl_cost(jsonl_path, model, batch=batch, avg_out_tokens=avg_out_tokens, intent=intent)
+    except Exception as error:
+        from spendguard.manage.admission import admission_accessors
+        admission_accessors.resolve__log({"decision": "estimate_unavailable_refused", "model": model,
+                                          "cause": f"{type(error).__name__}: {error}"})
+        raise
     from spendguard.store.call_corpus import call_corpus_accessors as _estimate_context
     estimate_result = _estimate_context.resolve_calls_current().get("batch_estimate_result")
     if estimate_result is not None:
@@ -617,8 +623,10 @@ def _submit_resolved_batch_jsonl(jsonl_path, model, cap_dollars, batch=True, avg
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     _prev_ctx = dict(_call_corpus_accessors.resolve_calls_current())
     _call_corpus_accessors.resolve_calls_current().pop("batch_expected_out", None)
+    cap_record_errors = []
     _call_corpus_accessors.resolve_calls_set_context(intent=intent, batch_expected_out=(
-        avg_out_tokens if avg_out_tokens is not None and avg_out_tokens > 0 else None), defer_batch_booking=True)
+        avg_out_tokens if avg_out_tokens is not None and avg_out_tokens > 0 else None))
+    _call_corpus_accessors.resolve_calls_current()["batch_calls_failure"] = cap_record_errors.append
     _call_corpus_accessors.resolve_calls_current()["batch_force"] = bool(force)
     try:
         from openai import OpenAI
@@ -638,13 +646,8 @@ def _submit_resolved_batch_jsonl(jsonl_path, model, cap_dollars, batch=True, avg
             publish_indexed_submission_audit(audit_path, rec)
         except (OSError, ValueError) as error:
             raise RuntimeError(f"Batch {b.id} was accepted but its audit update failed: {error}") from error
-        import spendguard.manage.admission.admission_accessors as _gate
-        cap_record_missing = []
-        def report_calls_failure(error):
-            cap_record_missing.append(True)
+        for error in cap_record_errors:
             report_accepted_batch_calls_gap(b.id, _call_corpus_accessors.resolve_calls_current().get("intent"), error)
-        _gate.resolve_record_accepted_batch_estimate({**est, "provider": "openai", "model": est["model"]},
-                                                     on_calls_failure=report_calls_failure)
     except BatchAdmissionDeadlineRefused:
         raise
     except Exception as exc:
@@ -657,7 +660,7 @@ def _submit_resolved_batch_jsonl(jsonl_path, model, cap_dollars, batch=True, avg
         _call_corpus_accessors._local.ctx = _prev_ctx             # restore the caller's exact context (never leak the submit intent)
     print(f"[submit_gate] SUBMITTED batch {b.id} (projected ${est['cost']:,.2f}). "
           f"Verify after: reconcile_openai_spend.py --estimate {est['cost']:.2f}")
-    return AcceptedBatchIdWithMissingCapRecord(b.id) if cap_record_missing else b.id
+    return AcceptedBatchIdWithMissingCapRecord(b.id) if cap_record_errors else b.id
 
 
 def _assign_batch_ordinals(tasks):

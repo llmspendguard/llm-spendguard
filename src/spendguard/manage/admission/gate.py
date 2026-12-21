@@ -7,8 +7,8 @@ HARD-STOPS a single batch projected over the cap — then, if interactive, asks
 whether to allow it anyway (so you can override and "find a better way" next time).
 
 Design for safety on a live submit path:
-  * FAIL-OPEN on any internal/estimation error — never breaks a job by accident.
-  * Only the deliberate over-cap stop blocks (raises SpendGateRefused).
+  * Batch estimate and cap-check errors refuse the submission, unless explicitly forced.
+  * SQLite busy/locked errors in accepted-batch recording alone fail open.
   * Env knobs (read per-call, so tunable per process):
       GATE_CAP=<dollars>   per-batch cap (default 75)
       GATE_DISABLE=1       skip the gate entirely
@@ -23,11 +23,13 @@ from . import admission_accessors as _admission_accessors
 import io
 import contextvars
 import math
+import sqlite3
 import os, sys, json, functools, datetime, time, threading
 
 from ... import pricing
 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
 _calls = None
+_BATCH_RECORDING_TRANSIENT_SQLITE_CODES = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
 def _set_gate_calls_module_contract(calls_module_contract):
@@ -382,10 +384,7 @@ def _estimate_anthropic_requests(requests, intent=None, declared_out=None):
         n += 1
         params = r.get("params") if isinstance(r, dict) else getattr(r, "params", None)
         if params is None:
-            # a request with no params contributes zero tokens; COUNT it so the estimate is not silently short
-            # (n still counts it, but in_tok would understate the batch with no trace) — surfaced, not dropped.
-            skipped += 1
-            continue
+            raise ValueError("batch request missing params")
         g = (params.get if isinstance(params, dict) else (lambda k, d=None, _p=params: getattr(_p, k, d)))
         model = model or g("model")
         row_model = g("model")
@@ -412,9 +411,6 @@ def _estimate_anthropic_requests(requests, intent=None, declared_out=None):
     # THE ESTIMATE BASIS (what the job will PLAUSIBLY emit) — measured(intent) → measured(model) → declared → ceiling,
     # per request × count. This is DISTINCT from the ceiling we SEND: using the ceiling as the estimate over-stated by
     # ~100x and made a $ cap unusable for authorization. out_basis names the basis honestly (no more 'caller-cap' lie).
-    if skipped:
-        _gate_warn_once(f"[spendguard] anthropic batch estimate: {skipped} of {n} request(s) had no params and were "
-                   f"counted as zero tokens — the estimate may understate this batch.")
     cost = sum(pricing.batch_cost(m, counts[0], counts[1], provider="anthropic") for m, counts in by_model.items())
     # WORST CASE — every request runs to its SEND ceiling. Priced for the SEPARATE ceiling guard (_worst_case_check), a
     # backstop that still catches a genuinely runaway request set; NEVER the authorization estimate.
@@ -439,6 +435,10 @@ def estimate_message_batch(requests, intent=None, declared_out=None):
 
 class GateLogWriteRefusal(BaseException):
     """Refuse a submission when its gate audit record cannot be written."""
+
+
+class BatchEstimateUnavailable(SpendGateRefused):
+    """A batch cannot be admitted because its cost check failed."""
 
 
 def _log(rec):
@@ -673,7 +673,7 @@ def _budget_record(cost, model, provider, kind, quarantine=False, basis=None, in
     from ... import config
     if config.budget_backend() == "sqlite":
         from . import budget
-        budget.record_charge(provider, model, kind, cost, basis=basis,
+        return budget.record_charge(provider, model, kind, cost, basis=basis,
                       conv_id=(budget.QUARANTINE_CONV if quarantine else None), in_tok=in_tok, out_tok=out_tok,
                       reasoning_tok=reasoning_tok)
 
@@ -787,7 +787,7 @@ def _bulkgate_check(est):
     For a bulk batch (> preview_max requests), require a FRESH estimate + verified test for its call-class sig, else
     block. Sig = the consumer's stamped est['sg_sig'] if present, else a fallback from model + intent. Default mode is
     `warn` (logs would-block, allows) so it doesn't break consumers on day one; SPENDGUARD_ENFORCE=block to enforce.
-    Fail-OPEN on any internal error (never break a legit job because the gate itself hiccuped)."""
+    An internal check failure propagates to the batch admission guard."""
     from . import bulkgate
     try:
         n = int(est.get("requests", 0) or 0)
@@ -806,8 +806,6 @@ def _bulkgate_check(est):
                             force=_call_corpus_accessors.resolve_calls_current().get("batch_force", False))
     except bulkgate.GateBlocked:
         raise                                                            # a real block — propagate (stops the batch)
-    except Exception as e:
-        print(f"[spend_gate] WARN bulkgate check failed ({e}); allowing (fail-open)", file=sys.stderr)
 
 
 def _decide_and_account(est):
@@ -820,7 +818,15 @@ def _decide_and_account(est):
     _worst_case_check(est)                                                        # SEPARATE ceiling guard: runaway worst-case (may raise)
     if _call_corpus_accessors.resolve_calls_current().get("defer_batch_booking"):
         return                                                        # submitter books only after provider acceptance
-    record_accepted_batch_estimate(est)
+    try:
+        calls_failure = _call_corpus_accessors.resolve_calls_current().get("batch_calls_failure")
+        if calls_failure is not None:
+            return record_accepted_batch_estimate(est, on_calls_failure=calls_failure)
+        return record_accepted_batch_estimate(est)
+    except sqlite3.OperationalError as error:
+        if getattr(error, "sqlite_errorcode", None) not in _BATCH_RECORDING_TRANSIENT_SQLITE_CODES:
+            raise
+        print(f"[spend_gate] WARN batch recording unavailable ({error}); allowing (fail-open)", file=sys.stderr)
 
 
 def record_metered_success_for_intent_caps(*args, intent=None, on_calls_failure=None, force_record=False, **kwargs):
@@ -843,16 +849,17 @@ def record_metered_success_for_intent_caps(*args, intent=None, on_calls_failure=
 
 
 def record_accepted_batch_estimate(est, *, on_calls_failure=None):
-    """Book a provisional batch estimate only after the provider accepted the submission."""
-    _budget_record(est["cost"], est.get("model"), est.get("provider"), "batch",   # ledger (sqlite)
+    """Book a provisional batch estimate and return its ledger row ID."""
+    booking_id = _budget_record(est["cost"], est.get("model"), est.get("provider"), "batch",   # ledger (sqlite)
                    quarantine=bool(est.get("implausible")), basis=budget_basis_estimate())
     snapshot = _call_corpus_accessors.resolve_calls_current().get("routing_snapshot") or {}
     booking_options = {"force_record": True} if (snapshot.get("substitution_notice") or
                                                    snapshot.get("substitution_notices")) else {}
-    return _admission_accessors.resolve_record_metered_success_for_intent_caps(
+    _admission_accessors.resolve_record_metered_success_for_intent_caps(
         est.get("provider"), est.get("model"), "batch", est["cost"], in_tok=est.get("in_tok", 0),
         out_tok=est.get("out_tok", 0), executor="api", on_calls_failure=on_calls_failure,
         **booking_options)
+    return booking_id
 
 
 def _warn_unknown_image_fallback(estimate, *args, **kwargs):
@@ -864,7 +871,7 @@ def _warn_unknown_image_fallback(estimate, *args, **kwargs):
             raise
         except Exception as error:
             print(f"[spend_gate] WARN UNRULED fallback estimate unavailable: {error}", file=sys.stderr)
-            return None
+            raise
         input_tokens = result.get("in_tok") if isinstance(result, dict) else result[1]
         print(f"[spend_gate] WARN UNRULED unknown-dimensions fallback estimate: {input_tokens} input tokens", file=sys.stderr)
         return result
@@ -872,7 +879,7 @@ def _warn_unknown_image_fallback(estimate, *args, **kwargs):
         _unknown_image_fallback.reset(token)
 
 
-def _gate_openai_files(kw, args=()):
+def _gate_openai_files(kw, args=(), *, admission=None):
     from ... import content_tokens
     from spendguard.generate.execution import UnsupportedBatchEndpoint
     if kw.get("purpose") != "batch":
@@ -888,24 +895,29 @@ def _gate_openai_files(kw, args=()):
     try:
         data = _read_filelike(kw.get("file"))
         est = _estimate_openai_jsonl(data, intent=_intent, declared_out=_declared)
+    except pricing.PriceUnknownError as error:
+        _handle_unpriced_estimate(error, surface="openai batch", batch=True)
+        return
     except UnsupportedBatchEndpoint:
         raise
     except content_tokens.ImageTokenRuleMissing as error:
         _handle_unruled_image(error, batch=True)
         if getattr(error, "unknown_dimensions", False):
-            est = _warn_unknown_image_fallback(_estimate_openai_jsonl, data, intent=_intent, declared_out=_declared)
-            if est is None:
+            try:
+                est = _warn_unknown_image_fallback(_estimate_openai_jsonl, data, intent=_intent, declared_out=_declared)
+            except pricing.PriceUnknownError as unpriced:
+                _handle_unpriced_estimate(unpriced, surface="openai batch", batch=True)
                 return
+            if est is None:
+                raise error
         else:
-            return
+            raise
     except deliberate_stop_types():        # a spend refusal / deadline / refusal-to-ground must HALT, never fail-open
         raise
-    except Exception as e:
-        print(f"[spend_gate] WARN openai estimate failed ({e}); allowing (fail-open)", file=sys.stderr)
-        return
-    if _intent:
+    if isinstance(_intent, str) and _intent:
         _intent_door_gate(_intent, est["cost"], est.get("provider"), est.get("model"))
-    _decide_and_account(est)  # per-batch cap + daily/monthly + the separate worst-case ceiling guard
+    booking = _decide_and_account(est) if admission is None else admission(est)
+    return est, booking
 
 
 def _gate_anthropic(kw, args=()):
@@ -927,20 +939,24 @@ def _gate_anthropic(kw, args=()):
     try:
         requests = list(reqs)
         est = _estimate_anthropic_requests(requests, intent=_intent, declared_out=_declared)
+    except pricing.PriceUnknownError as error:
+        _handle_unpriced_estimate(error, surface="anthropic batch", batch=True)
+        return
     except content_tokens.ImageTokenRuleMissing as error:
         _handle_unruled_image(error, batch=True)
         if getattr(error, "unknown_dimensions", False):
-            est = _warn_unknown_image_fallback(_estimate_anthropic_requests, requests, intent=_intent, declared_out=_declared)
-            if est is None:
+            try:
+                est = _warn_unknown_image_fallback(_estimate_anthropic_requests, requests, intent=_intent, declared_out=_declared)
+            except pricing.PriceUnknownError as unpriced:
+                _handle_unpriced_estimate(unpriced, surface="anthropic batch", batch=True)
                 return
+            if est is None:
+                raise error
         else:
-            return
+            raise
     except deliberate_stop_types():       # a spend refusal / deadline / refusal-to-ground must HALT, never be swallowed
         raise                              # into a fail-open 'allow' (DELIBERATE REFUSAL never fail-open)
-    except Exception as e:
-        print(f"[spend_gate] WARN anthropic estimate failed ({e}); allowing (fail-open)", file=sys.stderr)
-        return
-    if _intent:
+    if isinstance(_intent, str) and _intent:
         _intent_door_gate(_intent, est["cost"], est.get("provider"), est.get("model"))
     _decide_and_account(est)  # per-batch cap + daily/monthly + the separate worst-case ceiling guard
 
@@ -1022,24 +1038,27 @@ def _warn_ungated_fan_once(intent, n):
             pass
 
 
-def _calls_cap_applies(intent, cap=None, families=None):
+def _calls_cap_applies(intent, cap=None, families=None, *, include_budget=False):
     from ... import config
     if cap is None:
         cap = config.intent_cap(intent)
     if families is None:
         families = config.matching_intent_family_caps(intent) if intent else {}
-    return cap is not None or bool(families)
+    if cap is not None or families:
+        return True
+    if include_budget:
+        ledger_caps = (config.class_cap("llm", "daily"), config.class_cap("llm", "monthly"),
+                       config.daily_cap(), config.monthly_cap())
+        return (any(value is not None and math.isfinite(value) for value in ledger_caps)
+                or bool(config.scoped_intent_authorizations(intent)))
+    return False
 
 
 def _refuse_unknown_unit_price(kind, model, variant=None):
     try:
         pricing.unit_price(kind, model, variant)
     except KeyError as error:
-        intent = (_call_corpus_accessors.resolve_calls_current().get("intent") or "")
-        if isinstance(intent, str) and intent and not _allow() and _calls_cap_applies(intent):
-            raise SpendGateRefused(
-                f"Cap cannot be enforced because the {kind} unit price for {model!r} is unknown"
-            ) from error
+        _handle_unpriced_estimate(error, surface=kind, model=model)
 
 
 def refuse_opted_out_capped_intent(intent):
@@ -1150,35 +1169,13 @@ def _rt_precheck(provider, model, in_tok, est_out):
     try:
         # pass provider: a bare model id hosted by several vendors prices to the WRONG vendor without it (pricing._vendor_qualified)
         est = pricing.realtime_cost(model, in_tok, est_out, provider=provider) if model else 0.0
-    except pricing.PriceUnknownError as e:
-        if not _allow():
-            _emit({"kind": "realtime", "provider": provider, "model": model, "cost": None,
-                   "decision": "refused_unpriced"})
-            raise SpendGateRefused(
-                f"Model {model!r} is not in the model_catalog SSOT and could not be mapped to a known model. "
-                "An unknown unmappable model hard-fails rather than spending an unknown amount. "
-                "Author it WITH A SOURCE through model_catalog.author_catalog_records(layer='seed') (or alias / semantic-map it to a "
-                "known id), or set GATE_ALLOW=1 to proceed UNPRICED."
-            ) from e
-        import warnings as _w
-        _w.warn("[spend_gate] realtime precheck could NOT price %r — proceeding UNPRICED under GATE_ALLOW=1 "
-                "(budget precheck skipped; actual usage recorded UNPRICED post-call by _record_rt)."
-                % model, stacklevel=2)
-        est = 0.0
+        _rt_precheck_usd(provider, model, est)
+    except pricing.PriceUnknownError as error:
+        _handle_unpriced_estimate(error, surface="realtime", model=model)
     except Exception as e:
         if is_deliberate_stop(e):
-            raise                                  # a spend refusal is never downgraded to a silent $0 estimate
-        # UNPRICED / AMBIGUOUS model → the precheck cannot estimate. NEVER a silent $0: that would skip the budget
-        # precheck for exactly the model whose cost is unknown (the intent invariant this violated). Surface it LOUD
-        # via the stdlib warnings registry (dedups per message, no shared state); the call still proceeds — the precheck
-        # is ADVISORY and the ACTUAL cost is recorded after it by _record_rt — but the unpriced model is visible, not
-        # hidden as free.
-        import warnings as _w
-        _w.warn("[spend_gate] realtime precheck could NOT price %r (%s) — proceeding UNPRICED (its budget precheck is "
-                "skipped; actual cost is still recorded post-call). Add it to model_catalog / pricing."
-                % (model, type(e).__name__), stacklevel=2)
-        est = 0.0
-    _rt_precheck_usd(provider, model, est)
+            raise
+        _refuse_realtime_estimate_failure(e)
 
 
 def _rt_precheck_usd(provider, model, est):
@@ -1201,11 +1198,8 @@ def _rt_precheck_usd(provider, model, est):
                 raise SpendGateRefused(f"spendguard meta budget ${config.meta_cap():.0f}/day would be exceeded "
                                        f"(projected ${ex[2]:.2f}). Raise caps.meta or set GATE_ALLOW=1.")
         return
-    intent = ""
-    try:
-        intent = (_call_corpus_accessors.resolve_calls_current().get("intent") or "").strip()
-    except Exception:
-        pass
+    intent = _call_corpus_accessors.resolve_calls_current().get("intent")
+    intent = intent.strip() if isinstance(intent, str) else ""
     if intent and not intent.startswith("spendguard:"):
         _intent_door_gate(intent, est, provider, model)   # guardrail D at the door — path-independent; its refusal
         #                                                   MUST propagate, so it runs OUTSIDE the fail-open try below
@@ -1216,8 +1210,6 @@ def _rt_precheck_usd(provider, model, est):
                                     batch_eligible=bool((_call_corpus_accessors.resolve_calls_current() or {}).get("batch_eligible")))
     except bulkgate.GateBlocked:
         raise                                         # untested burst in block mode → stop the loop
-    except Exception:
-        pass                                          # fail-open (never break a legit call on a gate hiccup)
     _budget_check(est, model, provider, "realtime")   # cross-process daily/monthly cap (sqlite backend)
     spent = _admission_accessors.resolve_realtime_spend_total()
     projected = spent + est
@@ -1773,49 +1765,71 @@ def _autotune(kw, model):
               file=sys.stderr)
 
 
-def _handle_unruled_image(error, *, batch=False):
-    from ... import config
+def _handle_unpriced_estimate(error, *, surface, model=None, batch=False):
+    if _refuse_metered_active():
+        raise MeteredCallRefused(f"metered call refused (refuse_metered active): {surface} {model}") from error
     intent = _call_corpus_accessors.resolve_calls_current().get("intent") or ""
+    if not _allow() and _calls_cap_applies(intent, include_budget=True):
+        raise SpendGateRefused(f"Cap cannot be enforced for unpriced {surface} {model or ''}: {error}") from error
+    print(f"[spend_gate] WARN {surface} {model or ''}: cost is NOT captured; {error}. "
+          "Set a unit price with a source using `spendguard price` or `spendguard sync-prices`.", file=sys.stderr)
+
+
+def _handle_unruled_image(error, *, batch=False):
     limit = _cap() if batch else _rt_budget()
-    ledger_caps = (config.class_cap("llm", "daily"), config.class_cap("llm", "monthly"),
-                   config.daily_cap(), config.monthly_cap())
-    capped = (math.isfinite(limit) or any(cap is not None and math.isfinite(cap) for cap in ledger_caps)
-              or _calls_cap_applies(intent) or config.scoped_intent_authorizations(intent))
-    if capped:
+    intent = _call_corpus_accessors.resolve_calls_current().get("intent") or ""
+    if math.isfinite(limit) or _calls_cap_applies(intent, include_budget=True):
         raise SpendGateRefused(f"Cap cannot be enforced: image token estimate is UNRULED: {error}") from error
     print(f"[spend_gate] WARN image token estimate is UNRULED; cost cannot be estimated: {error}", file=sys.stderr)
 
 
+class RealtimeEstimateUnavailable(SpendGateRefused):
+    """The request's realtime cost could not be estimated or checked."""
+
+
+def _refuse_realtime_estimate_failure(error):
+    """Record and refuse an uncheckable cost unless explicitly forced."""
+    cause = f"{type(error).__name__}: {error}"
+    forced = os.getenv("GATE_FORCE") == "1"
+    _log({"kind": "realtime", "decision": "estimate_unavailable_override" if forced else
+          "estimate_unavailable_refused", "cause": cause})
+    if not forced:
+        raise RealtimeEstimateUnavailable(f"realtime estimate unavailable: {cause}") from error
+    print(f"[spend_gate] WARN realtime estimate unavailable ({cause}); forced override", file=sys.stderr)
+
+
 def _rt_precheck_guard(est_fn, kw):
-    """PRE-call: autotune + estimate + realtime precheck + usage injection, FAIL-OPEN. Only a DELIBERATE
-    refusal (SpendGateRefused and its subclasses — e.g. bulkgate.GateBlocked) propagates to block the call;
-    ANY other error — a bug in est_fn, a gate hiccup — is swallowed so a legitimate call is never broken."""
-    from ... import content_tokens
+    """Fail closed on request-cost estimation and cap errors; autotune and usage injection are best effort.
+
+    No infrastructure exception is exempted from the cost decision: SQLite busy/locked is allowed only
+    during accepted-batch recording. Post-call accounting remains independently fail-open.
+    """
+    if _refuse_metered_active():
+        raise MeteredCallRefused("metered call refused (refuse_metered active)")
     try:
         try:
             _autotune(kw, (est_fn(kw) or (None,))[0])
         except Exception:
-            pass                                              # autotune must never affect the call
+            pass  # autotune is optional; the estimator is evaluated again for the cost decision
         m, i, o = est_fn(kw)
         for tool in kw.get("tools") or ():
             if isinstance(tool, dict) and tool.get("type") in ("web_search", "web_search_preview", "web_search_20250305"):
                 _refuse_unknown_unit_price("web_search_call", m)
         _rt_precheck(None, m, i, o)
+    except deliberate_stop_types():
+        raise
+    except pricing.PriceUnknownError as error:
+        _handle_unpriced_estimate(error, surface="realtime", model=kw.get("model"))
+        return
+    except Exception as error:
+        _refuse_realtime_estimate_failure(error)
+        return
+    try:
         _inject_usage(kw, est_fn)
-    except SpendGateRefused:                                  # the CONCEPT (incl. GateBlocked), not an enumerated list
-        raise                                                 # deliberate refusal — propagate
-    except content_tokens.ImageTokenRuleMissing as error:
-        _handle_unruled_image(error)
-        try:
-            _rt_precheck(None, kw.get("model"), 0, 0)
-        except SpendGateRefused:
-            raise
-        except Exception as e:
-            print(f"[spend_gate] WARN realtime precheck error ({e}); allowing (fail-open)", file=sys.stderr)
-        if getattr(error, "unknown_dimensions", False):
-            _warn_unknown_image_fallback(est_fn, kw)
-    except Exception as e:
-        print(f"[spend_gate] WARN realtime precheck error ({e}); allowing (fail-open)", file=sys.stderr)
+    except deliberate_stop_types():
+        raise
+    except Exception as error:
+        print(f"[spend_gate] WARN realtime usage injection error ({error}); allowing", file=sys.stderr)
 
 
 def _account_failopen(r, model, kw, est_fn, act_fn, t0, is_async):
@@ -1840,8 +1854,7 @@ def _wrap_gated(orig, is_async, pre=None, post=None):
     """The ONE spend-gate method wrapper — the shared structure every gated SDK method uses: check the kill-switch,
     run the real call (sync or async), and time it. Each surface supplies only its own two hooks, so _gate_wrap /
     _wrap_rt / _wrap_rt_units cannot drift on that structure (there is one copy of it):
-      pre(self, a, kw)       — pre-call. Only a DELIBERATE SpendGateRefused may propagate to block the call; each
-                               hook owns its OWN fail-open for every other error, so a gate bug never breaks the call.
+      pre(self, a, kw)       — pre-call. Each hook owns its error and refusal policy.
       post(kw, r, t0) -> r   — post-call accounting; returns the (possibly-adjusted) result and never raises.
     Either hook may be None. _disabled() (the kill-switch) is re-checked before each hook, exactly as the three
     hand-written wrappers did. Invariants pinned by tests/test_gate_properties.py + tests/test_gate_consolidation.py."""
@@ -2197,15 +2210,14 @@ RT_INTERCEPTORS = [
 # ── UNIT surfaces (non-token billing: images / transcription / TTS / fine-tune jobs) ──────────────
 # est_usd_fn(kw) → (model, est_usd) for the $-direct precheck; act_fn(kw, result) does its OWN
 # recording (each surface's actuals live in a different place). Unpriced units → the call is still
-# RECORDED at $0 with a loud per-model warn (visibility without guessing) — same discipline as an
-# unpriced model. All fail-open: only deliberate enforcement may block, accounting never breaks a call.
+# recorded as unpriced with a loud per-model warning — unknown cost is never a $0 charge.
 _unit_warned = set()
 
 
 def _warn_unpriced_unit(kind, model):
     if (kind, model) not in _unit_warned:
         _unit_warned.add((kind, model))
-        print(f"[spend_gate] WARN no {kind} unit price for '{model}' — recorded at $0 "
+        print(f"[spend_gate] WARN no {kind} unit price for '{model}' — cost is NOT captured "
               f"(add prices.json unit_prices.{kind} with a source, or `spendguard sync-prices`)", file=sys.stderr)
 
 
@@ -2263,8 +2275,7 @@ _act_finetune = _admission_accessors.resolve__act_finetune
 
 
 def _wrap_rt_units(orig, est_usd_fn, act_fn, is_async):
-    # Unit-priced surfaces (images / audio): a $-estimate precheck and a per-call accounting hook, each fail-open
-    # for everything but a deliberate SpendGateRefused. Same shared structure as _wrap_rt, via _wrap_gated.
+    # Unit-priced surfaces fail closed on pre-call estimates; accounting retains its separate fail-open path.
     def _unit_pre(self, a, kw):
         try:
             m, usd = est_usd_fn(kw)
@@ -2276,17 +2287,15 @@ def _wrap_rt_units(orig, est_usd_fn, act_fn, is_async):
             elif est_usd_fn is _est_usd_transcription:
                 _refuse_unknown_unit_price("audio_second", m)
             _rt_precheck_usd(None, m, usd)
-        except SpendGateRefused:                        # a DELIBERATE refusal blocks the spend — never fail-open
+        except deliberate_stop_types():
             raise
-        except Exception as e:
-            print(f"[spend_gate] WARN unit precheck error ({e}); allowing (fail-open)", file=sys.stderr)
+        except Exception as error:
+            _refuse_realtime_estimate_failure(error)
+
 
     def _unit_post(kw, r, t0):
         try:
             act_fn(kw, r)
-        except SpendGateRefused:                        # doctrine: a deliberate stop is NEVER swallowed, even here —
-            raise                                       # a recorder act_fn does not raise one, but a bare except must
-            #                                             not be the thing that would downgrade it if it ever did.
         except Exception as e:
             print(f"[spend_gate] WARN unit accounting failed ({e}); call unaffected", file=sys.stderr)
         return r
@@ -2310,6 +2319,88 @@ UNIT_INTERCEPTORS = [
 ]
 
 
+def _gate_openai_batch_create(kw, args=()):
+    """Marker for the file-backed batch admission wrapper."""
+
+
+def _openai_batch_ledger():
+    from . import budget
+    return budget._ledger()
+
+
+def _openai_batch_file_check(file_id, data):
+    ledger = _openai_batch_ledger()
+    context = contextvars.copy_context()
+    def admit_external_openai_batch_file(est):
+        return ledger.admit_openai_batch_file(
+            file_id, est["cost"], lambda: context.run(_decide_and_account, est))
+    return _gate_openai_files({"purpose": "batch", "file": io.BytesIO(data)}, admission=admit_external_openai_batch_file)
+
+
+def _openai_batch_error(file_id, error):
+    def fail(_kw, _args):
+        raise ValueError(f"file {file_id}: {error}") from error
+    return _guard(fail, {}, (), cost_estimate=True,
+                  force=bool(_call_corpus_accessors.resolve_calls_current().get("batch_force")))
+
+
+def _openai_batch_post(gate_fn, kw, result, admitted):
+    if gate_fn is _gate_openai_files:
+        if admitted is not None:
+            est, booking_id = admitted
+            _openai_batch_ledger().record_openai_batch_file(result.id, booking_id, est["cost"])
+    elif admitted:
+        _openai_batch_ledger().link_openai_batch_file(kw["input_file_id"], result.id)
+    return result
+
+
+def _wrap_openai_batch_surface(orig, gate_fn, is_async):
+    scoped = _deferred_scoped_gate_orig(orig, is_async, False)
+    async def async_wrapped(self, *args, **kw):
+        admitted = None
+        if not _disabled():
+            if gate_fn is _gate_openai_files:
+                admitted = _guard(gate_fn, kw, args, cost_estimate=True)
+            else:
+                file_id = kw["input_file_id"]
+                try:
+                    admitted = _openai_batch_ledger().lookup_openai_batch_file(file_id)
+                    if admitted is None:
+                        response = await self._client.files.content(file_id)
+                        data = response.read()
+                        import inspect
+                        if inspect.isawaitable(data):
+                            data = await data
+                        admitted = _openai_batch_file_check(file_id, data)
+                except deliberate_stop_types():
+                    raise
+                except Exception as error:
+                    _openai_batch_error(file_id, error)
+        result = await _call_orig_async(scoped, self, args, kw)
+        return _openai_batch_post(gate_fn, kw, result, admitted) if not _disabled() else result
+
+    def sync_wrapped(self, *args, **kw):
+        admitted = None
+        if not _disabled():
+            if gate_fn is _gate_openai_files:
+                admitted = _guard(gate_fn, kw, args, cost_estimate=True)
+            else:
+                file_id = kw["input_file_id"]
+                try:
+                    admitted = _openai_batch_ledger().lookup_openai_batch_file(file_id)
+                    if admitted is None:
+                        admitted = _openai_batch_file_check(file_id, self._client.files.content(file_id).read())
+                except deliberate_stop_types():
+                    raise
+                except Exception as error:
+                    _openai_batch_error(file_id, error)
+        result = _call_orig(scoped, self, args, kw)
+        return _openai_batch_post(gate_fn, kw, result, admitted) if not _disabled() else result
+    wrapped = functools.wraps(orig)(async_wrapped if is_async else sync_wrapped)
+    wrapped._spend_gated = True
+    return wrapped
+
+
 # ── Interceptor registry — adding a provider/surface = one entry + a gate_fn ──
 # Each entry: (module_path, class_name, method, gate_fn(kw, args), is_async)
 # gate_fn estimates from the call's kwargs/args and calls _decide() (which may raise
@@ -2318,45 +2409,59 @@ UNIT_INTERCEPTORS = [
 INTERCEPTORS = [
     ("openai.resources.files", "Files", "create", _gate_openai_files, False),
     ("openai.resources.files", "AsyncFiles", "create", _gate_openai_files, True),
+    ("openai.resources.batches", "Batches", "create", _gate_openai_batch_create, False),
+    ("openai.resources.batches", "AsyncBatches", "create", _gate_openai_batch_create, True),
     ("anthropic.resources.messages.batches", "Batches", "create", _gate_anthropic, False),
     ("anthropic.resources.messages.batches", "AsyncBatches", "create", _gate_anthropic, True),
 ]
 _EXTRA = []
 
 
-def register(module_path: str, class_name: str, method: str, gate_fn, is_async: bool = False) -> None:
-    """Register a new SDK surface to gate (e.g. a future provider). gate_fn(kw, args) -> None|raise."""
-    _EXTRA.append((module_path, class_name, method, gate_fn, is_async))
+def register(module_path: str, class_name: str, method: str, gate_fn, is_async: bool = False,
+             *, cost_estimate: bool = False) -> None:
+    """Register an SDK callback; mark cost-estimating callbacks to fail closed on errors."""
+    _EXTRA.append((module_path, class_name, method, gate_fn, is_async, cost_estimate))
 
 
-def _guard(gate_fn, kw, a):
-    """Run a gate_fn fail-OPEN: only a DELIBERATE refusal blocks; any other error (e.g. a `database is locked`
-    under fleet concurrency, or a third-party register()'d fn) logs and lets the call proceed — the gate must
-    never break a legitimate job by accident. `except SpendGateRefused` names the CONCEPT: it catches every
-    deliberate refusal — SpendGateRefused itself AND its subclasses (bulkgate.GateBlocked, the estimate+test-first
-    lifecycle block) — so a refusal is NEVER mistaken for a malfunction and let through. This is the single
-    chokepoint every gated SDK call passes; a deliberate refusal leaking into the `except Exception` fail-open
-    arm here silently stops the gate from gating (see tests/test_deliberate_refusal_is_never_failopen.py)."""
+def _guard(gate_fn, kw, a, *, cost_estimate=False, force=False):
+    """Refuse failed batch cost checks and record the cause or explicit force override.
+
+    Non-cost third-party callbacks retain fail-open behavior. Only SQLite busy/locked errors from
+    accepted-batch recording are allowed by that recording operation, never from a cost check.
+    Deliberate stops always propagate.
+    """
     from spendguard.generate.execution import UnsupportedBatchEndpoint
+
     try:
-        gate_fn(kw, a)
-    except SpendGateRefused:                 # the CONCEPT — incl. every refusal subclass; NEVER an enumerated list
+        return gate_fn(kw, a)
+    except deliberate_stop_types():
         raise
     except UnsupportedBatchEndpoint as error:
         raise SpendGateRefused(f"Cannot enforce batch cap: {error}") from error
     except Exception as e:
-        print(f"[spend_gate] WARN gate error ({e}); allowing (fail-open)", file=sys.stderr)
+        if not (cost_estimate or gate_fn in (_gate_openai_files, _gate_anthropic)):
+            print(f"[spend_gate] WARN non-cost gate error ({e}); allowing (fail-open)", file=sys.stderr)
+            return
+        cause = f"{type(e).__name__}: {e}"
+        forced = force or os.getenv("GATE_FORCE") == "1"
+        _log({"decision": "estimate_unavailable_override" if forced else "estimate_unavailable_refused",
+              "cause": cause})
+        if not forced:
+            raise BatchEstimateUnavailable(f"batch estimate unavailable: {cause}") from e
+        print(f"[spend_gate] WARN estimate unavailable ({cause}); forced override", file=sys.stderr)
 
 
-def _gate_wrap(orig, gate_fn, is_async):
-    # Batch surfaces: a single pre-call guard (only SpendGateRefused propagates; all else fails open), no accounting.
+def _gate_wrap(orig, gate_fn, is_async, cost_estimate=False):
+    # Batch surfaces: a single pre-call guard, no post-call accounting.
     # Structure shared via _wrap_gated.
+    if gate_fn in (_gate_openai_files, _gate_openai_batch_create):
+        return _wrap_openai_batch_surface(orig, gate_fn, is_async)
     return _wrap_gated(_deferred_scoped_gate_orig(orig, is_async, False), is_async,
-                       pre=lambda self, a, kw: _guard(gate_fn, kw, a))
+                       pre=lambda self, a, kw: _guard(gate_fn, kw, a, cost_estimate=cost_estimate))
 
 
-def _apply(module_path, class_name, method, gate_fn, is_async):
-    _patch_method(module_path, class_name, method, lambda cur: _gate_wrap(cur, gate_fn, is_async))
+def _apply(module_path, class_name, method, gate_fn, is_async, cost_estimate=False):
+    _patch_method(module_path, class_name, method, lambda cur: _gate_wrap(cur, gate_fn, is_async, cost_estimate))
 
 
 def _apply_rt(module_path, class_name, method, est_fn, act_fn, is_async):

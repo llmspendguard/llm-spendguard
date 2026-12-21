@@ -8,7 +8,8 @@ from _script_checks import require_script_core_sdk_packages
 TEST_GATE_CORE_SDK_PACKAGES = ('openai', 'anthropic')
 require_script_core_sdk_packages(TEST_GATE_CORE_SDK_PACKAGES)
 
-import os, sys, io, json, tempfile
+import os, sys, io, json, tempfile, types, uuid
+from unittest.mock import patch
 
 # Isolate the test's data dir so it never pollutes the real ~/.spendguard (gate/realtime logs,
 # flag, cache). The venv's sitecustomize loads the gate at interpreter startup — before any
@@ -21,7 +22,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 # 1) stub the REAL create methods BEFORE install, so the gate wraps the stub (no network)
 from openai.resources import files as of
 from anthropic.resources.messages import batches as ab
-of.Files.create = lambda self, *a, **k: "OPENAI_SUBMIT_OK"
+of.Files.create = lambda self, *a, **k: types.SimpleNamespace(id=str(uuid.uuid4()))
 ab.Batches.create = lambda self, *a, **k: "ANTHROPIC_SUBMIT_OK"
 
 from spendguard import gate as spend_gate
@@ -57,7 +58,26 @@ os.environ.pop("GATE_ALLOW", None); os.environ["GATE_DISABLE"] = "1"
 expect("GATE_DISABLE=1 -> pass (no gate)", lambda: oc.files.create(file=io.BytesIO(small.encode()), purpose="batch"), False)
 os.environ.pop("GATE_DISABLE", None)
 expect("non-batch upload -> pass (not gated)", lambda: oc.files.create(file=io.BytesIO(b"x"), purpose="fine-tune"), False)
-expect("malformed batch file -> fail-open pass", lambda: oc.files.create(file=io.BytesIO(b"not json\n{bad"), purpose="batch"), False)
+# SAFE-002-FR-03 requires the cause of an unavailable batch estimate and any force override to be recorded.
+malformed_records = []
+with patch.dict(os.environ, {"GATE_FORCE": "0"}), patch.object(spend_gate, "_log", malformed_records.append):
+    try:
+        oc.files.create(file=io.BytesIO(b"not json\n{bad"), purpose="batch")
+    except spend_gate.SpendGateRefused as error:
+        assert "JSONDecodeError" in str(error)
+        malformed_refusal = str(error)
+    else:
+        raise AssertionError("malformed batch estimate was admitted")
+    assert len(malformed_records) == 1
+    assert malformed_records[0]["decision"] == "estimate_unavailable_refused"
+    assert "JSONDecodeError" in malformed_records[0]["cause"]
+    assert malformed_records[0]["cause"] in malformed_refusal
+    malformed_records.clear()
+    with patch.dict(os.environ, {"GATE_FORCE": "1"}):
+        assert oc.files.create(file=io.BytesIO(b"not json\n{bad"), purpose="batch").id
+    assert len(malformed_records) == 1
+    assert malformed_records[0]["decision"] == "estimate_unavailable_override"
+    assert "JSONDecodeError" in malformed_records[0]["cause"]
 
 print("\n-- Anthropic messages.batches.create(requests=...) --")
 prior_bulk_enforcement = os.environ.get("SPENDGUARD_ENFORCE")
@@ -88,7 +108,6 @@ e = spend_gate._estimate_anthropic_requests(big_reqs)
 print(f"\n  (anthropic est: {e['requests']} req, in~{e['in_tok']:,} out≤{e['out_tok']:,} -> ${e['cost']:.2f})")
 
 print("\n-- REAL-TIME cumulative budget (chat.completions.create / messages.create) --")
-import types
 # stub the real-time create methods to return an object with .usage (no network)
 from openai.resources.chat import completions as _oc
 _oc.Completions.create = lambda self, *a, **k: types.SimpleNamespace(

@@ -18,7 +18,7 @@ Offline + deterministic ($0). Isolation: SPENDGUARD_HOME → mkdtemp before impo
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-intent-violation-fixes-")
-import os, sys, tempfile, warnings
+import os, sys, tempfile
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-intentfix-")
 
@@ -56,17 +56,17 @@ def main():
          r.get("skipped_ambiguous", 0) >= 1, str(r))
     c.ck("the UNAMBIGUOUS usage block is still counted", r.get("calls", 0) >= 1, str(r))
 
-    # ── #2: an unpriced/ambiguous model in the realtime precheck WARNS — never a silent $0. The path is isolated
-    #        (realtime_cost raises, _rt_precheck_usd is a no-op), so ANY warning surfaced is the unpriced-precheck fix. ──
+    # An unexpected pricing error refuses rather than silently skipping the cost check.
     real_cost, real_usd = gate.pricing.realtime_cost, gate._rt_precheck_usd
     gate.pricing.realtime_cost = lambda *a, **k: (_ for _ in ()).throw(KeyError("no price for 'mystery-model'"))
     gate._rt_precheck_usd = lambda *a, **k: None
     try:
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            gate._rt_precheck("openai", "mystery-model", 1000, 500)   # must NOT raise, MUST surface a warning
-        c.ck("unpriced model in the precheck surfaces a warning (not a silent $0)", len(w) >= 1,
-             "no warning captured")
+        try:
+            gate._rt_precheck("openai", "mystery-model", 1000, 500)
+        except gate.RealtimeEstimateUnavailable as error:
+            c.ck("pricing error refuses with its cause", "KeyError" in str(error))
+        else:
+            c.ck("pricing error refuses with its cause", False)
     finally:
         gate.pricing.realtime_cost, gate._rt_precheck_usd = real_cost, real_usd
 

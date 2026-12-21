@@ -3,9 +3,7 @@ properties no matter what:
 
   1. PASSTHROUGH — the gate returns EXACTLY the underlying call's result (same object for non-stream; the same
      chunks, in order, for a stream). It never substitutes or mutates the result.
-  2. FAIL-OPEN — only a DELIBERATE enforcement decision (SpendGateRefused / GateBlocked) may raise into the caller.
-     ANY other error inside the gate — a bug in the estimator, the precheck, accounting, the stream proxy — is
-     swallowed and the call proceeds. A gate bug must never break a legitimate LLM call.
+  2. COST PRECHECK — estimator and cap-check errors refuse; post-call accounting errors remain fail-open.
 
 Hypothesis drives random kwargs, random injected helper failures, and random stream shapes through the real
 wrappers (`_wrap_rt` realtime + `_wrap` batch), sync and async. Offline, mocked, zero spend."""
@@ -72,16 +70,14 @@ def p_passthrough(kw, is_async):
     if is_async:
         orig = partial(async_return_value, return_value=sentinel)
     w = gate._wrap_rt(orig, est_ok, act_ok, is_async)
-    # The "" / "weird/model:1" fuzz ids are unpriceable, which now triggers a DELIBERATE pricing refusal
-    # (SpendGateRefused) — permitted by invariant #2 and covered by p_enforcement_propagates +
-    # test_gate_unpriced_hardfail. This property asserts PASSTHROUGH for a PERMITTED call, so allow spend.
-    with mock.patch.dict(os.environ, {"GATE_ALLOW": "1"}):
+    # Isolate passthrough from price and cap enforcement, which have separate properties.
+    with mock.patch.object(gate, "_rt_precheck", return_value=None):
         assert run(w, is_async, **dict(kw)) is sentinel, "gate altered the non-stream result"
 
-# ── 2. FAIL-OPEN pre-call: a bug in est_fn / precheck must NOT break the call ──
+# ── 2. FAIL-CLOSED pre-call: an estimator or precheck failure refuses ──
 @given(kw=kw_strat(), is_async=st.booleans(), where=st.sampled_from(["est", "precheck"]))
 @S
-def p_failopen_precall(kw, is_async, where):
+def p_refuse_estimation_precall(kw, is_async, where):
     sentinel = object()
     if is_async:
         orig = partial(async_return_value, return_value=sentinel)
@@ -93,7 +89,13 @@ def p_failopen_precall(kw, is_async, where):
         if where == "precheck":
             gate._rt_precheck = boom            # an unintended bug in precheck (NOT an enforcement decision)
         w = gate._wrap_rt(orig, est, act_ok, is_async)
-        assert run(w, is_async, **dict(kw)) is sentinel, "a pre-call gate bug broke the call"
+        with mock.patch.object(gate, "_disabled", return_value=False):
+            try:
+                run(w, is_async, **dict(kw))
+            except gate.RealtimeEstimateUnavailable:
+                pass
+            else:
+                raise AssertionError("a pre-call cost error was admitted")
     finally:
         gate._rt_precheck = saved
 
@@ -113,9 +115,8 @@ def p_failopen_postcall(kw, is_async, where):
         else:
             gate._record_rt = boom
         w = gate._wrap_rt(orig, est_ok, act_ok, is_async)
-        # Reach the post-call stage for every fuzz id: an unpriceable model would otherwise refuse PRE-call
-        # (a deliberate, separately-tested decision), never exercising the post-call fail-open this asserts.
-        with mock.patch.dict(os.environ, {"GATE_ALLOW": "1"}):
+        # Isolate post-call accounting from the separately tested price and cap precheck.
+        with mock.patch.object(gate, "_rt_precheck", return_value=None):
             assert run(w, is_async, **dict(kw)) is sentinel, "a post-call gate bug broke the call"
     finally:
         gate._rt_account, gate._record_rt = saved_acc, saved_rec

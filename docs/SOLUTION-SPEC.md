@@ -114,6 +114,12 @@ the [server spec](https://github.com/llmspendguard/llm-spendguard-server/blob/ma
    monkey-patched the SDK method (`gate.register` / the interceptor registry), so the call is intercepted first.
 2. **Estimate before spend.** The gate reads the request, counts tokens, and prices it via `pricing.py` (canonical
    rates — never a hardcoded guess). For batches it parses the JSONL/requests to estimate the whole job.
+   For OpenAI, a gated batch file upload estimates and books the entire JSONL once, then durably associates its
+   file ID with the booking. A subsequent synchronous or asynchronous batch creation looks up that ID and records
+   each returned batch ID against the same booking; retries neither download the file nor book it again. If the file
+   ID is unknown, creation reads the file and applies the same row estimator and bulk/budget gate; a failed read or
+   estimate refuses with the file ID and the recorded force escape. This keeps the request path to an indexed lookup
+   for known files, in accordance with the owner's 2026-12-15 13:02 working-behaviour and 15:06 speed requirements.
 3. **Manage.** `_decide` checks the estimate against local and server-pulled caps. Eligible work can then be shed
    (`plan_admission`), best-value routed (`best_value`), or served by an economically bounded substitute
    (`vendor_call.served_substitute`); capped-plan self-contained agentic work can be sent through `spendguard delegate`.

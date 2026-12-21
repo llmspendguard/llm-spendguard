@@ -75,11 +75,12 @@ def test_file_image_admission_warns_or_refuses():
              patch("spendguard.config.daily_cap", return_value=None), \
              patch("spendguard.config.monthly_cap", return_value=None), \
              patch("spendguard.config.scoped_intent_authorizations", return_value=[]):
-            output = StringIO()
-            with redirect_stderr(output):
+            try:
                 gate._rt_precheck_guard(estimator, request)
-            assert FILE_ID in output.getvalue() and "UNRULED" in output.getvalue()
-            assert str(content_tokens.fallback_image_tokens()) in output.getvalue()
+            except gate.RealtimeEstimateUnavailable as error:
+                assert FILE_ID in str(error)
+            else:
+                raise AssertionError("file image without a cost estimate must be refused")
             with patch.object(gate, "_rt_budget", return_value=BUDGET_CAP), patch.object(gate, "_allow", return_value=True):
                 try:
                     gate._rt_precheck_guard(estimator, request)
