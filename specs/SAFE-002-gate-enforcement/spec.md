@@ -168,6 +168,8 @@ Partial evidence: `tests/test_lazy_sdk_enforcement.py:39–88,260–270` checks 
 
 ### Deployment and interpreter ownership
 
+Overlapping convergences for distinct user sites sharing a quarantine root serialize staging publication with audit preflight. Legacy-root marker validation and adoption share that lock, so concurrent creation inside the configured home converges on one authenticated marker. An unmarked existing root outside that home remains a refusal. A live staging directory cannot be mistaken for a missing audit; an abandoned staging directory without an audit remains a refusal.
+
 Owner 2026-12-15 12:45, 13:02 and 15:06: resolving a restore conflict with keep-live preserves the live state even when the counterpart is absent, records the choice and applies the usual quarantine cleanup. Restore-quarantined retains its existing behavior. Conflict listing emits one JSON array, with each textual diff in its conflict's `diff` field.
 
 Interpreter distribution probes use a configurable finite production timeout and report a distinct `probe timed out` cause on expiry. Their read-only regression does not race a wall-clock deadline. The default accommodates measured CPU contention, consistent with owner 2026-12-15 13:02 (ship working behaviour, simplify iteratively) and 15:06 (time and space efficiency).
