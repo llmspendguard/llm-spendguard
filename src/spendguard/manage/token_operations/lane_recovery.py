@@ -146,6 +146,9 @@ def retry_free_lane(invoke, proof, deadline=None, retry_rejection=None, invoke_r
             safe_rejection = lane_rate_limit_rejection_is_retryable(result)
             delay = (result["_rate_limit_delay_s"] if "_rate_limit_delay_s" in result else lane_retry_delay(result, attempt)) if safe_rejection else (
                 recovery_setting("backoff_s", 1.2) * recovery_setting("backoff_multiplier", 2.0) ** (attempt - 1))
+            retry_after = result.get("retry_after_s")
+            if not safe_rejection and isinstance(retry_after, (int, float)):
+                delay = max(delay, retry_after)
             if safe_rejection and retry_rejection is not None:
                 proof.recovery_event("retry", backoff_s=delay)
                 retry_rejection(result, delay, deadline)

@@ -323,7 +323,14 @@ LANE_AIMD_GROW_DEBOUNCE_MS_DEFAULT = 200
 LANE_AIMD_LOCK_TIMEOUT_MS_DEFAULT = 5000
 LANE_AIMD_PERCENT_SCALE = 100
 LANE_AIMD_MILLISECONDS_PER_SECOND = 1000
+LANE_ADMISSION_POLL_MS_DEFAULT = 100
+LANE_ADMISSION_POLL_MS_MINIMUM = 1
 DISPATCH_RATE_RECHECK_S = 0.1
+
+
+def _lane_admission_poll_seconds():
+    return (max(LANE_ADMISSION_POLL_MS_MINIMUM, _limit("lane_admission_poll_ms", LANE_ADMISSION_POLL_MS_DEFAULT)) /
+            LANE_AIMD_MILLISECONDS_PER_SECOND)
 
 
 def _lane_window_ceiling(key):
@@ -750,7 +757,7 @@ def _acquire_xp(key, limit, deadline_s, adaptive=False):
             left = float(deadline_s) - (time.monotonic() - t0)
             if left <= 0:
                 raise DispatchTimeout(f"'{key}' shared connection window full ({occupied}/{cap})")
-            time.sleep(min(0.1, left))
+            time.sleep(min(_lane_admission_poll_seconds(), left))
             continue
         for i in range(max(1, int(limit))):
             try:
@@ -772,7 +779,7 @@ def _acquire_xp(key, limit, deadline_s, adaptive=False):
         if left <= 0:
             raise DispatchTimeout(f"'{key}' cross-process lane full ({int(limit)} slots held by other "
                                   f"processes) — deadline {float(deadline_s):.0f}s exhausted")
-        time.sleep(min(0.1, left))
+        time.sleep(min(_lane_admission_poll_seconds(), left))
 
 
 class _Bucket:
@@ -1079,7 +1086,7 @@ class Governor:
                     if sla_class == "batch":
                         state[2] += 1
                     return state
-                condition.wait(min(left, 0.1))
+                condition.wait(min(left, _lane_admission_poll_seconds()))
 
     def _lane_transition_release(self, state, sla_class):
         with state[0]:

@@ -69,6 +69,19 @@ def test_retryable_lane_refusal_preserves_retry_after():
                 raise AssertionError("retryable refusal was not raised")
 
 
+def test_lane_retry_preserves_unstructured_retry_after_delay():
+    from unittest.mock import patch
+
+    delay = 3.0
+    waits = []
+    result = {"error": "fixture", "retry_after_s": delay}
+    proof = lane_recovery.LaneRecoveryProof("fixture")
+    with (patch.object(lane_recovery, "recovery_setting", side_effect=lambda key, default: 0 if key == "backoff_s" else default),
+          patch.object(proof, "recovery_event")):
+        lane_recovery.retry_free_lane(lambda: result, proof, wait_for_retry=lambda seconds, deadline: waits.append(seconds))
+    assert waits == [delay]
+
+
 def test_lane_attempt_concurrency_tracks_overlapping_attempts():
     from spendguard.generate.execution import adapters
     with adapters._lane_attempt_inflight("test-lane") as first:
@@ -319,6 +332,7 @@ if __name__ == "__main__":
     test_lane_failure_whole_error_ledger()
     test_lane_failures_do_not_reuse_root_call_id()
     test_retryable_lane_refusal_preserves_retry_after()
+    test_lane_retry_preserves_unstructured_retry_after_delay()
     test_lane_attempt_concurrency_tracks_overlapping_attempts()
     test_zai_adapter_managed_attempt_returns_first_http_failure()
     test_zai_direct_retry_records_failure_before_next_attempt()

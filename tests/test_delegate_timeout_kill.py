@@ -26,7 +26,7 @@ os.environ["SPENDGUARD_NO_AUTOINSTALL"] = "1"
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-tmo-")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from spendguard import codex_daemon, delegate_router, delegate_worktrees  # noqa: E402
+from spendguard import codex_daemon, config_schema, delegate_router, delegate_worktrees  # noqa: E402
 
 fails = []
 DELEGATE_KILL_CALLER_TIMEOUT_SECONDS = 0.05
@@ -104,8 +104,13 @@ _cx.run_prompt = _fake_run_prompt
 try:
     delegate_router._route_agentic("codex", "do a thing", "gpt-5.6-sol", None, "/tmp/repo")
     ck("agentic codex route sets recycle_on_timeout=True", captured.get("recycle_on_timeout") is True)
-    ck("agentic codex route with no caller timeout applies the config'd agentic deadline",
-       captured.get("timeout") == float(delegate_router.AGENTIC_DELEGATE_TIMEOUT_S))
+    agentic_timeout_setting = next(setting for setting in config_schema.SETTINGS
+                                   if setting["section"] == "delegate"
+                                   and setting["key"] == "agentic_timeout_s")
+    ck("agentic codex route uses the independently declared default deadline",
+       captured.get("timeout") == float(agentic_timeout_setting["default"]))
+    ck("the declared agentic deadline exceeds the short meta deadline",
+       captured.get("timeout") > codex_daemon.CALL_TIMEOUT_S)
 
     delegate_router._route_agentic("codex", "do a thing", "gpt-5.6-sol", 600, "/tmp/repo")
     ck("an EXPLICIT caller timeout wins over the agentic default", captured.get("timeout") == 600)

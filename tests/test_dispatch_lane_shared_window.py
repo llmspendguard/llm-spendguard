@@ -12,6 +12,42 @@ LANE = "zai-coding"
 KEY = "lane:" + LANE
 CEILING = 4
 RESET_VENDOR = "reset-test-vendor"
+POLL_TEST_MS = 437
+POLL_TEST_DEADLINE_S = 5
+
+
+def test_lane_admission_uses_configured_poll_interval():
+    class PollObserved(Exception):
+        pass
+
+    def observe_poll(seconds):
+        assert seconds == POLL_TEST_MS / dispatch.LANE_AIMD_MILLISECONDS_PER_SECOND
+        raise PollObserved
+
+    with patch.dict(os.environ, {"SPENDGUARD_DISPATCH_LANE_ADMISSION_POLL_MS": str(POLL_TEST_MS)}):
+        held = dispatch._acquire_xp(KEY, 1, POLL_TEST_DEADLINE_S)
+        try:
+            for adaptive in (False, True):
+                try:
+                    with patch.object(dispatch.time, "sleep", side_effect=observe_poll):
+                        dispatch._acquire_xp(KEY, 1, POLL_TEST_DEADLINE_S, adaptive=adaptive)
+                except PollObserved:
+                    pass
+                else:
+                    raise AssertionError("cross-process admission did not poll")
+        finally:
+            held.release()
+        governor = dispatch.Governor()
+        condition = threading.Condition()
+        governor._lane_admissions[KEY] = [condition, 1, 0]
+        try:
+            with patch.object(dispatch, "_lane_window_current", return_value=1), \
+                    patch.object(condition, "wait", side_effect=observe_poll):
+                governor._lane_transition_admit(KEY, "interactive", POLL_TEST_DEADLINE_S)
+        except PollObserved:
+            pass
+        else:
+            raise AssertionError("in-process admission did not poll")
 
 
 def test_lane_shared_window_shrink_grow_and_admission():
@@ -270,6 +306,7 @@ def test_suspended_lane_reacquires_original_admission():
 
 
 if __name__ == "__main__":
+    test_lane_admission_uses_configured_poll_interval()
     test_local_lane_admission_honors_learned_window()
     test_cross_process_claim_refreshes_changed_ceiling()
     test_rate_waiter_observes_disabled_pacing()
