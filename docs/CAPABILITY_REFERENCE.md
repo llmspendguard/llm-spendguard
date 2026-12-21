@@ -16,6 +16,8 @@ Normal adapters.call and vendor_call.call output budgets come from adapters.outp
 
 vendor_call.call requires a positive deadline_s covering the whole call and every retry; attempts and backoff_s govern retry handling. adapters.call timeout_s bounds execution, and retries governs retry handling. Each paid attempt can bill; a shorter output argument is not a money budget.
 
+adapters.call and call_complete results, including failure results, and typed lane refusals report applied_deadline_s (the whole-call deadline in seconds, or None when unknown), deadline_basis, and deadline_attempts. Each attempt records lane or provider, timeout_s and elapsed_s; later attempts receive only the remaining deadline. deadline_basis is caller_timeout, measured_latency, lane_floor, reasoning_floor, lane_cap_clamped, provider_client_default, or provider_default_unknown. An unknown provider default is never invented.
+
 adapters.call measurement pins model attribution. temperature, top_p and seed are measurement controls that force paid execution and a pinned model; production calls reject these controls. Anthropic does not support seed.
 
 ## Capability index
