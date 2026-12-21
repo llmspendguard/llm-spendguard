@@ -1328,7 +1328,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         # failure recorded HERE is captured no matter the path. Reuses vendor_call._classify — ONE outcome vocabulary,
         # never a second taxonomy that could drift. OUTER call only (not the _no_guard recursion or a probe, mirroring
         # capture_live above), metadata only (no prompt/output body), and it NEVER raises into the call.
-        if not _no_guard and not _probe and r.get("error"):
+        if not _no_guard and not _probe and r.get("error") and not r.get("_lane_failure_recorded"):
             try:
                 from ... import vendor_call as _vc
                 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
@@ -1349,13 +1349,20 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                 r.get("call_id"), prompt, system, dict(r))
     if (not _no_guard and intent and isinstance(r, dict) and r.get("lane_recovery")
             and (r.get("error") or not (r.get("text") or "").strip())):
-        message = f"free recovery and same-provider metered recovery exhausted for {model}"
         if r.get("reason") == "dispatch_saturated":
-            message = r.get("error") or message
-        refusal = _admission_refusal_errors.SpendGateRefused(message)
-        if r.get("reason") == "dispatch_saturated":
+            refusal = _admission_refusal_errors.SpendGateRefused(r.get("error") or "lane dispatch saturated")
             refusal.reason = "dispatch_saturated"
-        raise refusal
+            raise refusal
+        from ... import lane_recovery as _refusal_recovery
+        from . import vendor_call as _refusal_vendor
+        _reason = r.get("fell_reason") or _refusal_recovery.classify_lane_failure(r)
+        _refusal_vendor._record_lane_metering_transition(
+            r.get("fell_from") or r.get("executor"), f"miss:{_reason}", model,
+            lane_error=r.get("_lane_failure_error") or r.get("error"),
+            retry_after=r.get("_lane_failure_retry_after", r.get("retry_after_s")),
+            causes=r.get("_lane_failure_causes"), intent=intent, attempt_recorded=True,
+            recovery_detail=(f"same-provider metered recovery failed: {r.get('error')}"
+                             if r.get("fell_from") else None))
     return r
 
 
@@ -1832,7 +1839,14 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # the miss then cools the lane so subsequent calls skip it. The lane is $0, so the wait costs latency, not money.
         _lane_cap = int(getattr(lane_mod, "TIMEOUT_S", 300))
         _lane_floor = int(getattr(lane_mod, "MIN_TIMEOUT_S", LANE_MIN_TIMEOUT_S))
-        _lane_timeout = min(_lane_cap, float(timeout_s)) if timeout_s else min(_lane_cap, _lane_floor)
+        if timeout_s is not None:
+            _lane_timeout, _lane_budget_basis = min(_lane_cap, float(timeout_s)), "caller"
+        else:
+            from . import vendor_call as _lane_budget_vendor
+            _sized_timeout, _lane_budget_basis = _lane_budget_vendor.time_budget(
+                prov, raw, sig=_lane_budget_vendor.class_sig(raw, intent),
+                in_chars=len(prompt or "") + len(system or ""))
+            _lane_timeout = min(_lane_cap, max(_lane_floor, _sized_timeout or _lane_floor))
         _lane_deadline = time.monotonic() + _lane_timeout
         # AGY namespace: effort rides the MODEL-ID SUFFIX, and agy ignores the reasoning kwarg. So a bare id +
         # reasoning=medium must be respelled gemini-…-flash-medium here, or the tier is silently dropped and the lane
@@ -1858,6 +1872,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     result = {**result, "auth_status": auth_status,
                               "auth_confirmed": auth_status.get("authed") is False}
             failure = {"result": result, "elapsed_s": elapsed, "budget_s": _lane_timeout,
+                       "budget_basis": _lane_budget_basis,
                        "listing_unverified": _listing_unverified,
                        "prompt_chars": len(prompt or "") + len(corrected_sys or ""),
                        "concurrency": concurrency, "concurrency_scope": "process"}
@@ -1868,7 +1883,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 http_status=result.get("http_status") or result.get("status_code"),
                 retry_after=result.get("retry_after_s"),
                 provider_error=json.dumps(failure, ensure_ascii=True, default=str))
-            return result
+            return {**result, "_lane_failure_recorded": True}
 
         def _call_lane():
             nonlocal _json_reasks_used
@@ -1941,7 +1956,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         if s.get("_admitted_no_retry"):
             return {**base, **s, "executor": lane_name, "lane_recovery": _recovery.events}
         if s.get("reason") in ("dispatch_saturated", lane_recovery.LANE_RECOVERY_AMBIGUOUS_ADMISSION):
-            return {**base, "text": None, "error": s.get("error"), "reason": s["reason"],
+            return {**base, **s, "text": None, "error": s.get("error"), "reason": s["reason"],
                     "executor": lane_name, "lane_recovery": _recovery.events}
         # A "$0 plan reply" is only a real answer if it has CONTENT and — when a shape was requested — SATISFIES it.
         # WHITESPACE-only counts as empty; a non-empty reply that fails the requested schema is a lane MISS, not a
@@ -2210,6 +2225,10 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         out = out if isinstance(out, dict) else {"error": "metered fallback returned no result dict", "cost": None}
         out["fell_from"] = lane_name
         out["fell_reason"] = _lane_reason
+        if out.get("error"):
+            out["_lane_failure_error"] = _decision_lane_error
+            out["_lane_failure_retry_after"] = _ra
+            out["_lane_failure_causes"] = _auth_causes
         _recovery.recovery_event("metered_outcome", outcome="failed" if out.get("error") else "served")
         if _no_sub and out.get("error"):
             _recovery.recovery_event("coverage_miss", provider=prov, model=raw, reason=_lane_reason, pinned=True)

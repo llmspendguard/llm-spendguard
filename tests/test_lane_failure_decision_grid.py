@@ -556,7 +556,9 @@ def test_lane_failure_guarded_and_proactive_recovery():
     assert set(failed["models"]) == {LANE_GRID_MODEL.split(":", 1)[1], LANE_GRID_SUBSTITUTE}, failed
     args = {"caller_intent": True, "metered_failure": True, "allow_metered_fallback": True}
     assert observe_lane_failure_cell(**args)["type"] == "CallResult"
-    assert observe_lane_failure_cell(**args, guarded_entry=True)["type"] == "SpendGateRefused"
+    guarded = observe_lane_failure_cell(**args, guarded_entry=True)
+    assert guarded["type"] == "LaneUnavailableRefusal"
+    assert guarded["reason"] == "miss:unknown"
 
 
 def test_lane_failure_shared_cooldown_retries_configured_lane():

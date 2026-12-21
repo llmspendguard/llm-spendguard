@@ -7,6 +7,8 @@ align_test_startup_home(prefix="sg-lane-executor-matrix-")
 import io
 import json
 import os
+import errno
+import socket
 import urllib.error
 from unittest.mock import patch
 
@@ -71,6 +73,18 @@ def test_zai_executor_timeout_failure():
     assert lane_recovery.classify_lane_failure(result) == "deadline_expired"
 
 
+def test_zai_executor_wrapped_connect_timeout_is_transient():
+    class ConnectErrnoFailure(OSError):
+        pass
+
+    reasons = (TimeoutError("connect"), socket.timeout("connect"), ConnectErrnoFailure(errno.ETIMEDOUT, "connect"))
+    for reason in reasons:
+        with patch.object(zai_exec, "_key", return_value=os.urandom(16).hex()), patch.object(
+                execution_accessors, "admit_prepared_provider_call", side_effect=urllib.error.URLError(reason)):
+            result = zai_exec.run_prompt("prompt", max_tokens=16, adapter_managed_retry=True)
+        assert lane_recovery.classify_lane_failure(result) == "transient", result
+
+
 def test_executor_failures_record_confirmed_auth_and_deadline():
     for executor in ("codex", "zai"):
         for timeout in (False, True):
@@ -105,4 +119,5 @@ if __name__ == "__main__":
     test_zai_executor_http_failure_matrix()
     test_zai_executor_model_not_served()
     test_zai_executor_timeout_failure()
+    test_zai_executor_wrapped_connect_timeout_is_transient()
     test_executor_failures_record_confirmed_auth_and_deadline()

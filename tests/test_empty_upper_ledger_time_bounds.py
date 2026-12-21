@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from test_ledger_absolute_time_bounds import (
     TIME_BOUND_AT, TIME_BOUND_LATER_DAY, canonical_time_result, load_legacy_time_reader,
-    seed_absolute_time_ledger,
+    project_legacy_time_reader_columns, seed_absolute_time_ledger,
 )
 from spendguard import config
 from spendguard.store.spend_search import ledger_read as ledger
@@ -54,14 +54,15 @@ def check_empty_upper_readers(path):
             options = {"since": "", "path": path}
             if name == "read_calibration_actuals":
                 options.update(intent=INTENT, until=TIME_BOUND_LATER_DAY)
-            assert canonical_time_result(getattr(ledger, name)(**options)) == canonical_time_result(
+            assert project_legacy_time_reader_columns(getattr(ledger, name)(**options), name, legacy) == canonical_time_result(
                 getattr(legacy, name)(**options)), (name, "lower bound")
         connection = config.open_ledger_connection(path)
         connection.execute("UPDATE calls SET ts=NULL WHERE id=?", ("0",))
         connection.commit()
         connection.close()
         assert len(ledger.read_recent_calls(since="", path=path)) + 1 == len(ledger.read_recent_calls(path=path))
-        assert canonical_time_result(ledger.read_recent_calls(since="", path=path)) == canonical_time_result(
+        assert project_legacy_time_reader_columns(ledger.read_recent_calls(since="", path=path),
+                                                  "read_recent_calls", legacy) == canonical_time_result(
             legacy.read_recent_calls(since="", path=path))
         try:
             ledger.read_calibration_actuals(intent=INTENT, since=EARLY, until=None, path=path)

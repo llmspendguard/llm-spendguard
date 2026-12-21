@@ -157,7 +157,7 @@ def capability_ledger_read_operation(args: dict):
             since=args.get("since"), until=args.get("until"), path=path)
         return project_legacy_mcp_envelope(read_filtered_ledger_count, count, {"count": count})
     if operation == "event":
-        event = read_ledger_event(args["event_id"], path=path)
+        event = read_ledger_event(args["event_id"], path=path, table=args.get("table") or LEDGER_EVENTS_TABLE)
         rows = () if event is None else (event,)
     elif operation == "calls":
         rows = read_recent_calls(since=args.get("since"), until=args.get("until"), path=path)

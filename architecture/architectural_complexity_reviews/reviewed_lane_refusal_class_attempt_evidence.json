@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve typed lane refusals, classify wrapped connection timeouts, and record each failed attempt once",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/adapters.py": {
+      "old": {
+        "max_cc": 310,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 314,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/generate/execution/zai_exec.py": {
+      "old": {
+        "max_cc": 27,
+        "mi": 52.1594572536172
+      },
+      "new": {
+        "max_cc": 27,
+        "mi": 51.428714316605756
+      }
+    }
+  }
+}

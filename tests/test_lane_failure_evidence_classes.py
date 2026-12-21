@@ -295,6 +295,21 @@ def test_cli_failed_envelopes_preserve_whole_output():
     assert timed_out["stdout"] == evidence and timed_out["stderr"] == "partial stderr"
 
 
+def test_admitted_lane_failure_has_one_classified_row_per_attempt():
+    from unittest.mock import patch
+    from spendguard.generate.execution import adapters
+    from test_lane_failure_decision_grid import observe_lane_failure_cell
+
+    with patch.object(adapters, "_adapter_provider_already_admitted", return_value=True):
+        observed = observe_lane_failure_cell(guarded_entry=True, caller_intent=True,
+                                             no_metered_fallback=True, failure="timeout",
+                                             include_call_records=True)
+    failures = [row for row in observed["call_records"] if row.get("disposition") == "failed"]
+    assert len(failures) == observed["dispatches"] == 1, failures
+    assert failures[0]["outcome"] == "lane_failure"
+    assert failures[0]["disposition_reason"] == "deadline_expired"
+
+
 if __name__ == "__main__":
     test_lane_failure_evidence_classes()
     test_lane_failure_whole_error_ledger()
@@ -310,3 +325,4 @@ if __name__ == "__main__":
     test_kimi_warm_failure_preserves_complete_result()
     test_kimi_intermediate_failure_written_before_success()
     test_cli_failed_envelopes_preserve_whole_output()
+    test_admitted_lane_failure_has_one_classified_row_per_attempt()
