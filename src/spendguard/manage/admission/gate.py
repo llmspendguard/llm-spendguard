@@ -871,7 +871,7 @@ def _warn_unknown_image_fallback(estimate, *args, **kwargs):
             raise
         except Exception as error:
             print(f"[spend_gate] WARN UNRULED fallback estimate unavailable: {error}", file=sys.stderr)
-            return None
+            raise
         input_tokens = result.get("in_tok") if isinstance(result, dict) else result[1]
         print(f"[spend_gate] WARN UNRULED unknown-dimensions fallback estimate: {input_tokens} input tokens", file=sys.stderr)
         return result
@@ -895,12 +895,19 @@ def _gate_openai_files(kw, args=(), *, admission=None):
     try:
         data = _read_filelike(kw.get("file"))
         est = _estimate_openai_jsonl(data, intent=_intent, declared_out=_declared)
+    except pricing.PriceUnknownError as error:
+        _handle_unpriced_estimate(error, surface="openai batch", batch=True)
+        return
     except UnsupportedBatchEndpoint:
         raise
     except content_tokens.ImageTokenRuleMissing as error:
         _handle_unruled_image(error, batch=True)
         if getattr(error, "unknown_dimensions", False):
-            est = _warn_unknown_image_fallback(_estimate_openai_jsonl, data, intent=_intent, declared_out=_declared)
+            try:
+                est = _warn_unknown_image_fallback(_estimate_openai_jsonl, data, intent=_intent, declared_out=_declared)
+            except pricing.PriceUnknownError as unpriced:
+                _handle_unpriced_estimate(unpriced, surface="openai batch", batch=True)
+                return
             if est is None:
                 raise error
         else:
@@ -932,10 +939,17 @@ def _gate_anthropic(kw, args=()):
     try:
         requests = list(reqs)
         est = _estimate_anthropic_requests(requests, intent=_intent, declared_out=_declared)
+    except pricing.PriceUnknownError as error:
+        _handle_unpriced_estimate(error, surface="anthropic batch", batch=True)
+        return
     except content_tokens.ImageTokenRuleMissing as error:
         _handle_unruled_image(error, batch=True)
         if getattr(error, "unknown_dimensions", False):
-            est = _warn_unknown_image_fallback(_estimate_anthropic_requests, requests, intent=_intent, declared_out=_declared)
+            try:
+                est = _warn_unknown_image_fallback(_estimate_anthropic_requests, requests, intent=_intent, declared_out=_declared)
+            except pricing.PriceUnknownError as unpriced:
+                _handle_unpriced_estimate(unpriced, surface="anthropic batch", batch=True)
+                return
             if est is None:
                 raise error
         else:
@@ -1037,11 +1051,7 @@ def _refuse_unknown_unit_price(kind, model, variant=None):
     try:
         pricing.unit_price(kind, model, variant)
     except KeyError as error:
-        intent = (_call_corpus_accessors.resolve_calls_current().get("intent") or "")
-        if isinstance(intent, str) and intent and not _allow() and _calls_cap_applies(intent):
-            raise SpendGateRefused(
-                f"Cap cannot be enforced because the {kind} unit price for {model!r} is unknown"
-            ) from error
+        _handle_unpriced_estimate(error, surface=kind, model=model)
 
 
 def refuse_opted_out_capped_intent(intent):
@@ -1153,6 +1163,8 @@ def _rt_precheck(provider, model, in_tok, est_out):
         # pass provider: a bare model id hosted by several vendors prices to the WRONG vendor without it (pricing._vendor_qualified)
         est = pricing.realtime_cost(model, in_tok, est_out, provider=provider) if model else 0.0
         _rt_precheck_usd(provider, model, est)
+    except pricing.PriceUnknownError as error:
+        _handle_unpriced_estimate(error, surface="realtime", model=model)
     except Exception as e:
         if is_deliberate_stop(e):
             raise
@@ -1746,15 +1758,27 @@ def _autotune(kw, model):
               file=sys.stderr)
 
 
-def _handle_unruled_image(error, *, batch=False):
+def _unknown_estimate_cap_applies(*, batch=False):
     from ... import config
     intent = _call_corpus_accessors.resolve_calls_current().get("intent") or ""
     limit = _cap() if batch else _rt_budget()
     ledger_caps = (config.class_cap("llm", "daily"), config.class_cap("llm", "monthly"),
                    config.daily_cap(), config.monthly_cap())
-    capped = (math.isfinite(limit) or any(cap is not None and math.isfinite(cap) for cap in ledger_caps)
-              or _calls_cap_applies(intent) or config.scoped_intent_authorizations(intent))
-    if capped:
+    return (math.isfinite(limit) or any(cap is not None and math.isfinite(cap) for cap in ledger_caps)
+            or _calls_cap_applies(intent) or config.scoped_intent_authorizations(intent))
+
+
+def _handle_unpriced_estimate(error, *, surface, model=None, batch=False):
+    if _refuse_metered_active():
+        raise MeteredCallRefused(f"metered call refused (refuse_metered active): {surface} {model}") from error
+    if _unknown_estimate_cap_applies(batch=batch):
+        raise SpendGateRefused(f"Cap cannot be enforced for unpriced {surface} {model or ''}: {error}") from error
+    print(f"[spend_gate] WARN {surface} {model or ''}: cost is NOT captured; {error}. "
+          "Set a unit price with a source using `spendguard price` or `spendguard sync-prices`.", file=sys.stderr)
+
+
+def _handle_unruled_image(error, *, batch=False):
+    if _unknown_estimate_cap_applies(batch=batch):
         raise SpendGateRefused(f"Cap cannot be enforced: image token estimate is UNRULED: {error}") from error
     print(f"[spend_gate] WARN image token estimate is UNRULED; cost cannot be estimated: {error}", file=sys.stderr)
 
@@ -1794,6 +1818,9 @@ def _rt_precheck_guard(est_fn, kw):
         _rt_precheck(None, m, i, o)
     except deliberate_stop_types():
         raise
+    except pricing.PriceUnknownError as error:
+        _handle_unpriced_estimate(error, surface="realtime", model=kw.get("model"))
+        return
     except Exception as error:
         _refuse_realtime_estimate_failure(error)
         return
@@ -2183,15 +2210,14 @@ RT_INTERCEPTORS = [
 # ── UNIT surfaces (non-token billing: images / transcription / TTS / fine-tune jobs) ──────────────
 # est_usd_fn(kw) → (model, est_usd) for the $-direct precheck; act_fn(kw, result) does its OWN
 # recording (each surface's actuals live in a different place). Unpriced units → the call is still
-# RECORDED at $0 with a loud per-model warn (visibility without guessing) — same discipline as an
-# unpriced model. All fail-open: only deliberate enforcement may block, accounting never breaks a call.
+# recorded as unpriced with a loud per-model warning — unknown cost is never a $0 charge.
 _unit_warned = set()
 
 
 def _warn_unpriced_unit(kind, model):
     if (kind, model) not in _unit_warned:
         _unit_warned.add((kind, model))
-        print(f"[spend_gate] WARN no {kind} unit price for '{model}' — recorded at $0 "
+        print(f"[spend_gate] WARN no {kind} unit price for '{model}' — cost is NOT captured "
               f"(add prices.json unit_prices.{kind} with a source, or `spendguard sync-prices`)", file=sys.stderr)
 
 

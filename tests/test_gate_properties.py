@@ -70,10 +70,8 @@ def p_passthrough(kw, is_async):
     if is_async:
         orig = partial(async_return_value, return_value=sentinel)
     w = gate._wrap_rt(orig, est_ok, act_ok, is_async)
-    # The "" / "weird/model:1" fuzz ids are unpriceable, which now triggers a DELIBERATE pricing refusal
-    # (SpendGateRefused) — permitted by invariant #2 and covered by p_enforcement_propagates +
-    # test_gate_unpriced_hardfail. This property asserts PASSTHROUGH for a forced permitted call.
-    with mock.patch.dict(os.environ, {"GATE_FORCE": "1"}):
+    # Isolate passthrough from price and cap enforcement, which have separate properties.
+    with mock.patch.object(gate, "_rt_precheck", return_value=None):
         assert run(w, is_async, **dict(kw)) is sentinel, "gate altered the non-stream result"
 
 # ── 2. FAIL-CLOSED pre-call: an estimator or precheck failure refuses ──
@@ -117,9 +115,8 @@ def p_failopen_postcall(kw, is_async, where):
         else:
             gate._record_rt = boom
         w = gate._wrap_rt(orig, est_ok, act_ok, is_async)
-        # Reach the post-call stage for every fuzz id: an unpriceable model would otherwise refuse PRE-call
-        # (a deliberate, separately-tested decision), never exercising the post-call fail-open this asserts.
-        with mock.patch.dict(os.environ, {"GATE_FORCE": "1"}):
+        # Isolate post-call accounting from the separately tested price and cap precheck.
+        with mock.patch.object(gate, "_rt_precheck", return_value=None):
             assert run(w, is_async, **dict(kw)) is sentinel, "a post-call gate bug broke the call"
     finally:
         gate._rt_account, gate._record_rt = saved_acc, saved_rec

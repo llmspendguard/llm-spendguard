@@ -20,6 +20,7 @@ Source: INTENT.md:103.
 - **SAFE-002-FR-04**: Realtime pre-call estimation and cap-check failures must refuse with the exception class and message recorded, unless an explicit force override is recorded. Only explicitly identified infrastructure failures outside the cost check may fail open. Accounting after a completed call remains fail-open. Owner 2026-12-20 15:42; Owner 2026-12-15 13:02 and 15:06: ship working behavior within time bounds.
 - **SAFE-002-FR-05**: An explicit approved force override on guarded batch submission reaches the bulk gate and is recorded like a `GATE_FORCE` override; absent an override, the bulk gate still refuses. Owner 2026-12-15 12:45, 13:02 and 15:06: retain records, ship working behavior and complete efficiency work within time bounds.
 - **SAFE-002-FR-06**: A batch upload with an unsupported or indeterminate endpoint is deliberately refused through the SDK guard, rather than admitted as an ordinary gate error. A legacy row with messages and no URL is estimated as chat before applying its cap. Owner 2026-12-15 13:02 and 15:06: ship working behavior within time bounds.
+- **SAFE-002-FR-07**: A typed unknown price is distinct from an estimator failure: admit an uncapped call with a warning naming the surface and model, stating that cost is not captured and how to set a price; refuse if an applicable cap or budget cannot be enforced. Do not book an unknown price as zero. Owner 2026-12-14 21:53; Owner 2026-12-20 15:42: estimator errors fail closed.
 
 
 ## Acceptance Scenarios

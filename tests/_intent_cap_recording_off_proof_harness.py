@@ -659,7 +659,7 @@ def proof_check_case(kind, reference, actual):
             chain = outcome['chain']
             print('UNKNOWN_PRICE_REFUSAL ' + outcome['path'] + ' ' + json.dumps({'chain': chain, 'price_exceptions': outcome['price_outcomes'], 'result': outcome['refusal_result']}), flush=True)
             if outcome['path'] == 'unknown_realtime':
-                refused = (bool(chain) and chain[0]['type'] == 'RealtimeEstimateUnavailable'
+                refused = (bool(chain) and chain[0]['type'] == 'SpendGateRefused'
                            and 'PriceUnknownError' in outcome['price_outcomes'])
             else:
                 refusal = outcome['refusal_result'] or {}
