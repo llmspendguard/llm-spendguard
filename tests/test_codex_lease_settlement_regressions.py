@@ -86,6 +86,12 @@ def read_journal_lease_fixture(thread_id):
 def test_connection_refusal_does_not_fail_warm_turn(tmp_path, monkeypatch):
     prepare_lease_journal_fixture(tmp_path, monkeypatch)
     worker = codex_daemon._CodexDaemon()
+    # The fake replies synchronously; host scheduling must not expire its admission.
+    deadlines = SimpleNamespace(admission_deadline=float("inf"), execution_deadline=None)
+
+    def admit_journal_turn():
+        deadlines.execution_deadline = deadlines.admission_deadline
+        return True
 
     def reply_to_journal_turn(process, message, *, task_deadlines=None, admit_write=None):
         if admit_write is not None:
@@ -107,8 +113,9 @@ def test_connection_refusal_does_not_fail_warm_turn(tmp_path, monkeypatch):
             patch.object(worker, "_schedule_idle_shutdown"), \
             patch.object(delegate_jobs, "_open_delegate_jobs_connection",
                          side_effect=config.LedgerConnectionLimitError("fixture connection refusal")):
-        result = worker.run_warm("fixture", thread=LEASE_TEST_THREAD, timeout=LEASE_TEST_TIMEOUT_S)
-    assert result["text"] == "fixture answer" and result["error"] is None
+        result = worker.run_warm("fixture", thread=LEASE_TEST_THREAD, timeout=LEASE_TEST_TIMEOUT_S,
+                                 task_deadlines=deadlines, admission_callback=admit_journal_turn)
+    assert result["text"] == "fixture answer" and result["error"] is None, result
 
 
 def test_journal_pending_lease_prevents_reaping(tmp_path, monkeypatch):

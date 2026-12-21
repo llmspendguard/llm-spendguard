@@ -22,6 +22,8 @@ def test_lane_sample_timeouts_skip_judge():
         def eval(self, *args, **kwargs):
             eval_calls.append(args)
             return {"pass": True}
+        def record_unjudgeable_sample(self, bar, judge, intent, n_sampled, cause):
+            self.unjudgeable = (bar, judge, intent, n_sampled, cause)
     job = SampleFailureJob()
     failures = [{"text": None, "reason": reason, "error": "failed"} for reason in
                 ("fan_coordinator_timeout", "fan_coordinator_timeout", "dispatch_saturated")]
@@ -41,6 +43,7 @@ def test_lane_sample_timeouts_skip_judge():
             raise AssertionError("failed sample must block")
     assert "2/3 fan_coordinator_timeout" in message and "1/3 dispatch_saturated" in message, message
     assert not eval_calls
+    assert job.unjudgeable[3] == len(failures)
 
 
 def test_lane_sample_failure_ledger_reason():

@@ -215,19 +215,23 @@ def _run_whole_sample_eval(sig, bar, sample, judge, no_metered_fallback, META, p
     method = None
     failure = None
     refusal = None
+    error_class = None
+    retry_after = None
     v = None
     try:
         plan = _plan_sample_judge_requests(judge, bar, sample, prompt_fits, eval_schema, shared_context)
         method = plan["method"]
         with calls_context(intent=f"{META}:eval"):
             def judge_eval_part(part_prompt, schema):
-                nonlocal calls
+                nonlocal calls, error_class, retry_after
                 calls += 1
                 metered_options = {"metered_only": True} if approved_ceiling_mode else {}
                 result = call(judge, part_prompt, system=eval_system, schema=schema,
                     max_tokens=output_cap, no_metered_fallback=no_metered_fallback,
                     no_substitution=no_metered_fallback or approved_ceiling_mode, **metered_options)
                 if isinstance(result, dict) and result.get("error"):
+                    error_class = result.get("error_class") or result.get("error")
+                    retry_after = result.get("retry_after")
                     raise RuntimeError(result["error"])
                 return result
 
@@ -240,11 +244,21 @@ def _run_whole_sample_eval(sig, bar, sample, judge, no_metered_fallback, META, p
             else:
                 v, failure = _judge_eval_chunks(judge, bar, plan, prompt_fits, judge_eval_part, parse_object, shared_context)
     except Exception as exc:
-        failure = f"judge call error: {exc}"
+        error_class = error_class or type(exc).__name__
+        if retry_after is None:
+            retry_after = getattr(exc, "retry_after", None)
+        failure = f"judge call error: {error_class}: {exc}"
+        if retry_after is not None:
+            failure += f"; retry after retry_after: {retry_after}"
         if isinstance(exc, refusal_type):
             refusal = exc
     if failure:
-        v = {**(v or {}), "pass": False, "score": 0.0, "rationale": failure}
+        v = {**(v or {}), "pass": None, "score": None, "rationale": failure}
+    v["status"] = "could-not-run" if failure else ("passed" if v["pass"] else "failed")
+    if error_class is not None:
+        v["error_class"] = error_class
+    if retry_after is not None:
+        v["retry_after"] = retry_after
     record(sig, bar, v["pass"], score=v.get("score"), note=v.get("rationale"), model=judge,
                 method=method, calls=calls, failure=failure, exempt_count=v.get("exempt_count"))
     v.update({"method": method, "calls": calls, "model": judge, "failure": failure})

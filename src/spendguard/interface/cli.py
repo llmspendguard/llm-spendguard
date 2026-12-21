@@ -109,15 +109,17 @@ def ledger_read_cli(argv):
     """Parse the CLI skin of the same read operations exposed over MCP."""
     import argparse
     import json
-    from .mcp_server import LEDGER_READ_OPERATIONS, _tool_ledger_read
+    from .capability_cli_help_generation import LEDGER_GATE_EVAL_HISTORY_OPERATION
+    from .mcp_server import LEDGER_READ_OPERATIONS, _tool_ledger_read, capability_gate_eval_history_rows
     parser = argparse.ArgumentParser(prog="spendguard ledger-read")
-    add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/operation', choices=LEDGER_READ_OPERATIONS)
+    add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/operation', choices=(*LEDGER_READ_OPERATIONS, LEDGER_GATE_EVAL_HISTORY_OPERATION))
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--table')
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--event-id')
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--since')
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--since-day')
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--intent-prefix')
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--intent')
+    add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--signature')
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--cap', type=int)
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--allow-unsettled')
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--until')
@@ -131,7 +133,11 @@ def ledger_read_cli(argv):
         parser.error("event requires --event-id")
     from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError
     try:
-        payload = _tool_ledger_read(args)
+        if args["operation"] == LEDGER_GATE_EVAL_HISTORY_OPERATION:
+            rows = capability_gate_eval_history_rows(intent=args["intent"], signature=args["signature"], path=args["path"])
+            payload = {"complete": True, "returned": len(rows), "rows": [dict(row) for row in rows]}
+        else:
+            payload = _tool_ledger_read(args)
     except (LedgerReadError, ValueError) as error:
         print(json.dumps({"error": f"{type(error).__name__}: {error}",
                           "error_type": type(error).__name__}, default=str))

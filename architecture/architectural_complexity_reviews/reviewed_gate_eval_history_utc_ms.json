@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; add indexed millisecond timestamp for gate evaluation history while retaining legacy reads",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/admission/bulkgate.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 4.0567581244368
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 3.65429907989472
+      }
+    }
+  }
+}

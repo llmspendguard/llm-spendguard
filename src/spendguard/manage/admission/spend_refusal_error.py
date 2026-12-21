@@ -40,6 +40,10 @@ class GateBlocked(SpendGateRefused):
     """A bulk paid run was attempted without its required estimate and test."""
 
 
+class GateEvalCouldNotRun(GateBlocked):
+    """A bulk gate evaluation produced no judge verdict and cannot authorize the run."""
+
+
 class LaneUnavailableRefusal(MeteredCallRefused):
     """A subscription lane cannot serve without an explicit metered opt-in."""
 
