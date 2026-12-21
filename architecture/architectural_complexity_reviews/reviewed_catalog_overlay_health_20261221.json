@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; expose sourced catalog overlay conflicts in existing readiness health",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/reference_data/sync_capabilities.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 49.00421819049851
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 43.16855370090395
+      }
+    }
+  }
+}

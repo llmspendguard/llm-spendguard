@@ -83,6 +83,7 @@ DYNAMIC_SQL_INVENTORY = {
     "read_intent_day_token_costs": 1, "read_intent_routing_calls": 1,
     "read_intent_day_model_billed_split": 1, "read_filtered_ledger_count": 1,
     "read_spend_events": 2, "read_recent_calls": 1, "read_spend_aggregates": 1,
+    "read_gate_eval_history": 1,
     "read_call_output_means": 1, "read_call_lane_outcomes": 0,
     "read_prompt_lint_evidence": 0, "read_delegate_overage_evidence": 1,
     "lane_failure_visibility_lines": 1,

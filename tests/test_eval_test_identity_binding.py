@@ -98,13 +98,13 @@ with mock.patch.object(bulkgate._execution_accessors, "resolve_output_budget", s
         failed_setup = bulkgate.eval_job(LATE_SIGNATURE, BAR, ["second"])
     except RuntimeError:
         failed_setup = {}
-check_binding("setup error returns and records failing verdict", failed_setup.get("pass") is False and
+check_binding("setup error records no verdict", failed_setup.get("status") == "could-not-run" and
               not bulkgate.gate_status(LATE_SIGNATURE)["fresh"] and
               bool(bulkgate.gate_status(LATE_SIGNATURE)["eval_failure"]))
 bulkgate.record_eval(LATE_SIGNATURE, BAR, True, method="whole")
 with mock.patch.object(bulkgate, "_gate_test_identity", side_effect=RuntimeError("offline identity error")):
     failed_identity = bulkgate.eval_job(LATE_SIGNATURE, BAR, ["second"])
-check_binding("identity error returns and records failing verdict", failed_identity.get("pass") is False and
+check_binding("identity error records no verdict", failed_identity.get("status") == "could-not-run" and
               not bulkgate.gate_status(LATE_SIGNATURE)["fresh"] and
               bool(bulkgate.gate_status(LATE_SIGNATURE)["eval_failure"]))
 bulkgate.record_eval(LATE_SIGNATURE, BAR, True, method="whole")
@@ -114,7 +114,7 @@ with mock.patch.object(sample_judging, "_run_whole_sample_eval", side_effect=Run
         escaped_runner = bulkgate.eval_job(LATE_SIGNATURE, BAR, ["second"])
     except RuntimeError:
         escaped_runner = {}
-check_binding("escaped runner error records failing verdict", escaped_runner.get("pass") is False and
+check_binding("escaped runner records no verdict", escaped_runner.get("status") == "could-not-run" and
               not bulkgate.gate_status(LATE_SIGNATURE)["fresh"] and
               bool(bulkgate.gate_status(LATE_SIGNATURE)["eval_failure"]))
 bulkgate.record_eval(LATE_SIGNATURE, BAR, True, method="whole")

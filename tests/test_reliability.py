@@ -13,6 +13,7 @@ align_test_startup_home(prefix="sg-test-reliability-")
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-reliab-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
@@ -85,7 +86,11 @@ check("...and returns a metered $ estimate", out["estimate"]["metered_cost"] > 0
 
 print("\n-- (c) sweep(run=True) probes each resource and builds the reachability matrix --")
 _calls["n"] = 0
-res = reliability.sweep(run=True)
+with patch.object(reliability, "plan", return_value=pl), \
+     patch.object(reliability, "sweep_estimate", return_value=out["estimate"]), \
+     patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
+     patch("spendguard.platform.platform_accessors.resolve_register_consumer"):
+    res = reliability.sweep(run=True)
 check("one metered call per keyed provider", _calls["n"] == 2)
 check("lane matrix from the $0 probe (codex reachable, gemini not)",
       res["lanes"]["codex"]["reachable"] is True and res["lanes"]["gemini"]["reachable"] is False)

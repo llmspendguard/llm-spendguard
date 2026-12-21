@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; record bulk gate eval outcome and history",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/admission/bulkgate.py": {
+      "old": {
+        "max_cc": 35,
+        "mi": 4.479017862910724
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 4.0567581244368
+      }
+    },
+    "src/spendguard/manage/admission/sample_judging.py": {
+      "old": {
+        "max_cc": 10,
+        "mi": 26.992511120044103
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 24.792353342007953
+      }
+    }
+  }
+}

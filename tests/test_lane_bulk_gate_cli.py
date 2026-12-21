@@ -60,9 +60,11 @@ adapters.call = fake_lane_call
 expected_schema = None
 judge_identity = "test-judge"
 
-def fake_lane_eval(signature, bar, sample, model=None, no_metered_fallback=False, shared_context=None):
+def fake_lane_eval(signature, bar, sample, model=None, no_metered_fallback=False, shared_context=None,
+                   intent=None, n_sampled=None, n_judged=None, n_excluded=None):
     assert no_metered_fallback and sample and bar
     assert model == judge_identity
+    assert intent and n_judged == len(sample) and n_sampled == n_judged + n_excluded
     bulkgate.record_eval(signature, bar, True, model=model, method="whole")
     return {"pass": True}
 bulkgate.eval_job = fake_lane_eval

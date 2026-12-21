@@ -12,9 +12,9 @@ Surface cells: absent-undeclared 0/897
 Surface cells: unreviewed 690/897
 Bindings: resolved 509/825
 Bindings: raw argv 221/825
-Export bindings: API 378/378
+Export bindings: API 379/379
 Export bindings: CLI 257/257
-Export bindings: MCP 318/318
+Export bindings: MCP 319/319
 Legacy MCP tools: mapped 25/25
 Legacy MCP tools: unmapped 0/25
 Unresolved cells: UNREVIEWED: Invalid star expression (<unknown>, line 1) 33/690

@@ -86,10 +86,13 @@ python scripts/test/regenerate_gate_durations.py --manifest .test_durations.json
 python tests/_gate_shard_plan.py matrix --timings .test_durations.json
 ```
 
-For complete local two-mode gate logs, use `--local-log <log> [<log> ...]` in place of
-`--records`; the tool uses the median of the per-file observations. CI records
+For complete passing local gate logs, use `--local-log <log> [<log> ...]` in place of
+`--records`; every started mode must pass, and the supplied logs together must cover
+the previously timed active files. Modes within a log must have the same inventory.
+The tool uses the median of the observed per-file times, including when only one
+mode ran under the owner's 2026-12-20 pre-push decision. CI records
 are preferred as they accumulate. A passing hook-free selected `chunked_suite.py`
-log or passing two-mode logs may also supplement `--records` by passing both options. Together they must cover every
+log or passing gate logs may also supplement `--records` by passing both options. Together they must cover every
 active file missing from the records and include the successful chaos stage;
 CI records win for overlaps. These supplemental measurements are unscaled local
 wall times because no paired calibration is required. The manifest stores the median of recent

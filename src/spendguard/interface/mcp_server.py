@@ -107,6 +107,12 @@ def project_legacy_mcp_envelope(reader, result, envelope):
     return project_capability_result_disclosure(matches[0], result, envelope)
 
 
+def capability_gate_eval_history_rows(intent=None, signature=None, path=None):
+    """Read gate history through the ledger's registered accessors."""
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_gate_eval_history
+    return resolve_read_gate_eval_history(intent=intent, signature=signature, path=path)
+
+
 def capability_ledger_read_operation(args: dict):
     """Read the local ledger through the bounded library; never open or migrate it."""
     from .. import receipt
