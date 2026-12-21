@@ -34,11 +34,15 @@ def test_lane_prompt_sizes_and_caller_bound():
           patch.object(adapters, "_lane_too_big", return_value=False),
           patch.object(adapters, "_lane_model_cooling", return_value=False),
           patch.object(admission_accessors, "resolve_latency", side_effect=measured_latency)):
-        for prompt, timeout in ((SHORT_PROMPT, None), (LONG_PROMPT, None), (LONG_PROMPT, CALLER_BOUND_S)):
+        for prompt, timeout, basis in ((SHORT_PROMPT, None, "measured_latency"),
+                                       (LONG_PROMPT, None, "measured_latency"),
+                                       (LONG_PROMPT, CALLER_BOUND_S, "caller_timeout")):
             result = adapters.call("zai:glm-5.2", prompt, max_tokens=OUTPUT_TOKENS, timeout_s=timeout,
                                    _no_guard=True, _route=False, no_substitution=True,
                                    no_metered_fallback=True)
             assert result.get("text") == "ok", result
+            assert result["deadline_basis"] == basis
+            assert result["applied_deadline_s"] >= budgets[-1] > 0
     assert budgets[1] - budgets[0] > CALLER_BOUND_S, budgets
     assert 0 < budgets[2] <= CALLER_BOUND_S, budgets
 
@@ -51,11 +55,14 @@ def test_lane_deadline_unknown_cap_and_system_size():
           patch.object(adapters, "_lane_too_big", return_value=False),
           patch.object(adapters, "_lane_model_cooling", return_value=False),
           patch.object(vendor_call, "time_budget", side_effect=[(None, "unknown"), (LANE_CAP_S * 2, "measured")]) as sizing):
-        for timeout in (None, None, LANE_CAP_S * 2):
+        for timeout, basis in ((None, "lane_floor"), (None, "lane_cap_clamped"),
+                               (LANE_CAP_S * 2, "lane_cap_clamped")):
             result = adapters.call("zai:glm-5.2", LONG_PROMPT, system=SYSTEM_TEXT, intent=JOB_INTENT,
                                    max_tokens=OUTPUT_TOKENS, timeout_s=timeout, _no_guard=True, _route=False,
                                    no_substitution=True, no_metered_fallback=True)
             assert result.get("text") == "ok", result
+            assert result["deadline_basis"] == basis
+            assert result["applied_deadline_s"] >= budgets[-1] > 0
     assert 0 < budgets[0] <= adapters.LANE_MIN_TIMEOUT_S
     assert LANE_CAP_S - 1 < budgets[1] <= LANE_CAP_S
     assert LANE_CAP_S - 1 < budgets[2] <= LANE_CAP_S

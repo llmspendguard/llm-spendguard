@@ -20,6 +20,8 @@ No additional owner decision is recorded for this guarantee.
 
 ## Acceptance Scenarios
 
+- **DELIVERY-002-AS-applied-deadline** (owner 2026-12-15 12:45, 13:02, 15:06; 2026-12-21): Adapter success and failure results and typed lane refusals expose the whole-call `applied_deadline_s`, its `deadline_basis`, and `deadline_attempts` recording each lane or provider, timeout and elapsed seconds. A retry, substitute or metered fallback receives only the remaining whole-call deadline. A metered provider whose client default is unknown reports `None` and `provider_default_unknown`; no default is invented. Ledger persistence requires a separate bounded, background-owned migration and is deferred.
+
 - **DELIVERY-002-AS-local-lane-window** (owner 2026-12-15 12:45, 13:02, 15:06): When cross-process admission is disabled or unavailable, in-process lane admissions still respect the current learned lane window; existing holders remain counted until release.
   - Cross-process slot and in-process lane-window admission checks use the configured `dispatch.lane_admission_poll_ms` interval, bounded by the remaining deadline. Regression coverage: `tests/test_dispatch_lane_shared_window.py`. Owner 13:02 directs shipping working behaviour and iterative simplification; 15:06 requires code and tests within time bounds.
 

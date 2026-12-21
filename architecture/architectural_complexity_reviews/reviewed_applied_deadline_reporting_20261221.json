@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; document applied deadline reporting",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/interface/capability_registry.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 52.31171967508359
+      },
+      "new": {
+        "max_cc": 8,
+        "mi": 52.07282325449857
+      }
+    }
+  }
+}
