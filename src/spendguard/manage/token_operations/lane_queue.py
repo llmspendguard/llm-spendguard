@@ -2667,6 +2667,7 @@ def maintain_retired_ledger_storage(*, deadline_at=None):
     from ...store.money_ledger import drain_retired_rollup_journal_batch
     from ...store.call_corpus import migrate_retained_content_batch
     from ...store.call_corpus import backfill_call_io_metadata_batch
+    from ...store.call_corpus import maintain_reasoning_identity_index_batch
     started = time.monotonic()
     if deadline_at is None:
         deadline_at = started + MAINTENANCE_MIGRATION_BUDGET_SECONDS
@@ -2682,7 +2683,8 @@ def maintain_retired_ledger_storage(*, deadline_at=None):
         for name, field, operation in (
                 ("retired_rollup_journal", "retired_rollup_rows", drain_retired_rollup_journal_batch),
                 ("retained_call_content", "content_rows", migrate_retained_content_batch),
-                ("call_io_metadata", "call_io_metadata_rows", backfill_call_io_metadata_batch)):
+                ("call_io_metadata", "call_io_metadata_rows", backfill_call_io_metadata_batch),
+                ("reasoning_identity_index", "reasoning_identity_rows", maintain_reasoning_identity_index_batch)):
             try:
                 remaining = max(0.0, deadline_at - time.monotonic())
                 if not remaining:

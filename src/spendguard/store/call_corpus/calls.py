@@ -494,6 +494,8 @@ def _initialize_call_observation_nano_schema(c):
     #                      down" an operator restores by re-logging that lane in. NULL on a $0-lane hit or a direct call.
     for _col, _decl in (("quality_conf", "REAL"), ("executor", "TEXT"), ("project", "TEXT"),
                         ("effort", "TEXT"), ("suspect", "TEXT"),
+                        ("effort_sent", "TEXT"), ("effort_applied", "TEXT"),
+                        ("effort_basis", "TEXT"), ("effort_reason", "TEXT"), ("reasoning_tokens", "INTEGER"),
         ("settlement_complete", "INTEGER"), ("input_cost_floor", "REAL"),
         ("token_usage_complete", "INTEGER"),
                         ("outcome", "TEXT"), ("http_status", "INTEGER"), ("provider_error", "TEXT"),
@@ -703,7 +705,8 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
            fell_from=None, fell_reason=None, call_id=None, call_class=None, origin_session=None,
            requested_model=None, served_model=None, resolved_lane=None, redirect_reason=None,
            cache_read_tok=None, cache_write_tok=None, routing_snapshot=None, request_schema=None,
-           request_max_tokens=None, request_decomposition=None, input_cost_floor=None, partial_usage=False):
+           request_max_tokens=None, request_decomposition=None, input_cost_floor=None, partial_usage=False,
+           effort_sent=None, effort_applied=None, effort_basis=None, effort_reason=None, reasoning_tokens=None):
     """Record one call's full outcome, success OR failure, and return call_id.
 
     Outcome failures never raise merely because the provider call failed;
@@ -815,8 +818,9 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
                 "quality,quality_src,quality_conf,outcome,http_status,provider_error,retry_after,attempts,disposition,disposition_reason,retry_of,fell_from,fell_reason,"
                 "call_class,origin_session,requested_model,served_model,resolved_lane,redirect_reason,cache_read_tok,cache_write_tok,"
                 "routing_snapshot_json,request_schema_json,request_max_tokens,request_decomposition_json,"
-                "settlement_complete,input_cost_floor,token_usage_complete,cost_nano,input_cost_floor_nano) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "settlement_complete,input_cost_floor,token_usage_complete,cost_nano,input_cost_floor_nano,"
+                "effort_sent,effort_applied,effort_basis,effort_reason,reasoning_tokens) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (cid, ts, chain, intent, who or ctx.get("who") or caller(), provider, model, kind,
                  *settlement_values[:3], latency, ph, psnip, osnip, finish,
                  executor, proj, (effort or None), suspect,
@@ -838,7 +842,8 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
                  routing_audit.encode_audit_json(request_schema),
                  (int(request_max_tokens) if request_max_tokens is not None else None),
                  routing_audit.encode_audit_json(request_decomposition), *settlement_values[3:],
-                 *_call_observation_nano_amounts(settlement_values[2], settlement_values[4])))
+                 *_call_observation_nano_amounts(settlement_values[2], settlement_values[4]),
+                 effort_sent, effort_applied, effort_basis, effort_reason, reasoning_tokens))
             _stamp_call_process_provenance(audit_connection, cid)
             _stamp_call_price_rates(audit_connection, cid, model, kind, ts)
             routing_audit.insert_linked_decision(

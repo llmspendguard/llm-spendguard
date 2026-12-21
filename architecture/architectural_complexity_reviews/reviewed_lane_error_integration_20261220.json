@@ -1,0 +1,32 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; reconcile lane failure retry deadlines and merged call corpus accounting",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/zai_exec.py": {
+      "old": {
+        "max_cc": 27,
+        "mi": 52.270148736428276
+      },
+      "new": {
+        "max_cc": 27,
+        "mi": 52.1594572536172
+      }
+    },
+    "src/spendguard/store/call_corpus/calls.py": {
+      "old": {
+        "max_cc": 69,
+        "mi": 3.5093153287569665
+      },
+      "new": {
+        "max_cc": 71,
+        "mi": 3.223064707103794
+      },
+      "merge_parents": [
+        {
+          "max_cc": 71,
+          "mi": 3.2629410876316753
+        }
+      ]
+    }
+  }
+}

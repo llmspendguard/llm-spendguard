@@ -22,9 +22,13 @@ No additional owner decision is recorded for this guarantee.
 
 - **DELIVERY-002-AS-task-deadlines**: A queued task has one admission deadline. Its execution deadline is set once at the admission commit immediately before the provider request write, after setup and pipe readiness. Retries and broker transport retain that deadline; incremental responses cannot extend it. Proving tests: `tests/test_kimi_daemon_acp_server.py`, `tests/test_codex_daemon_app_server.py`, and `tests/test_codex_broker_attach_budget.py`. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
+- **DELIVERY-002-AS-direct-zai-retry-deadline**: A direct z.ai request uses one lifecycle deadline for the initial request and all retries, including backoff; a retry cannot extend the caller's budget. Proving tests: `tests/test_lane_failure_evidence_classes.py` and `tests/test_lane_task_deadline_ast.py`. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 - **DELIVERY-002-AS-warm-pipe-deadline**: A full warm-worker pipe must respect the absolute admission deadline even when lease watchdog recycling is disabled; expiry refuses admission and transfers the worker to recovery before its slot can be reused. Proving test: `tests/test_codex_pool_admission_bounds.py`. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
 - **DELIVERY-002-AS-pool-recovery-unavailable**: When every Codex pool worker has failed recovery, callers receive a named pool-unavailable cause within their admission deadline while recovery retains exclusive ownership of each worker and retries in the background. Successful recovery restores capacity. Proving test: `tests/test_codex_pool_admission_bounds.py`. Owner 2026-12-15 12:45: retain work and compact records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
+- **DELIVERY-002-AS-pool-recovery-shutdown**: Pool shutdown signals recovery workers, shuts down their workers, and waits a bounded time for recovery threads; process-global pool shutdown also runs at exit. Proving test: `tests/test_codex_pool_recovery_shutdown.py`. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
 - **DELIVERY-002-AS-cold-floor** (cold metered pacing decision)
   - Given: A cold metered governor bucket has its catalog-derived TPM limit, without configured or learned limits.

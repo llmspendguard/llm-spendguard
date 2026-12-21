@@ -118,6 +118,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     from ... import execution_journal
     from . import execution_accessors
     from spendguard.manage.admission import SpendGateRefused
+    from spendguard.manage.routing import FanAdmissionClock
     zai_durable_dispatch_id = execution_journal.current_durable_execution_id()
     key = _key()
     if not key:
@@ -259,8 +260,10 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             raise execution_journal.DurableExecutionPersistenceError(
                 "could not record direct zai failure") from error
 
-    t0 = time.monotonic()
-    deadline = t0 + timeout
+    deadline_clock = FanAdmissionClock([0], admission_bound=timeout, execution_bound=timeout,
+                                       monotonic=time.monotonic)
+    t0 = deadline_clock.started
+    deadline = deadline_clock.task_deadlines(0).admission_deadline
     try:
         d = _post_ratelimited(body)
     except SpendGateRefused:

@@ -57,6 +57,8 @@ except Exception:
     pass
 
 con = sqlite3.connect(config.db_path())
+from spendguard.store.call_corpus import maintain_reasoning_identity_index_batch  # noqa: E402
+maintain_reasoning_identity_index_batch(con)
 tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
 
 
@@ -77,6 +79,7 @@ def indexed_cols(table):
 REQUIRED = {
     "calls": {"chain", "intent", "ts"},
     "gate_calls": {"sig", "model", "truncated"},
+    "reasoning_identity_counts": {"call_id"},
     "graph_edges": {"rel", "src"},
     "cost_predictions": {"paired_ts", "job_id"},
     "savings": {"day"},
@@ -96,7 +99,7 @@ for table, cols in sorted(REQUIRED.items()):
     record_script_check(fails, f"{table}: indexed on {sorted(cols)}", not missing or print(f"      missing: {missing}"))
 
 # ── guard 2: EXPLAIN QUERY PLAN every extractable query in the codebase ──
-WATCHLIST = {"calls", "gate_calls", "spend_events", "call_io", "semcache", "graph_edges"}
+WATCHLIST = {"calls", "gate_calls", "reasoning_identity_counts", "spend_events", "call_io", "semcache", "graph_edges"}
 # whole-corpus reads are scans BY DESIGN (aggregate everything): register them explicitly.
 ALLOWED_SCAN_SNIPPETS = (
     "FROM calls",                # advise/evidence + calibrate corpus reads aggregate the whole (small-col) corpus
