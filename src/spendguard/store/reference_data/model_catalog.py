@@ -455,15 +455,48 @@ _CATALOG_JSON_FIELDS = frozenset(("price", "output_ceiling", "context_window", "
 _CATALOG_BOOLEAN_FIELDS = frozenset(("provider_base", "vision"))
 
 
+def _merge_catalog_overlay_fact(existing, incoming):
+    """Keep known facts; sourced facts outrank unsourced or older sourced facts.
+
+    Null means unknown. Nested fields retain their lower-layer values when
+    absent, even when the incoming sourced fact supplies other fields.
+    """
+    if incoming is None:
+        return copy.deepcopy(existing)
+    if isinstance(existing, dict) and isinstance(incoming, dict):
+        if existing.get("source"):
+            if not incoming.get("source"):
+                return copy.deepcopy(existing)
+            old_date, new_date = existing.get("verified"), incoming.get("verified")
+            if old_date and (not new_date or new_date < old_date):
+                return copy.deepcopy(existing)
+        if incoming.get("source") and existing.get("source"):
+            payload_keys = set(existing) - {"source", "verified"}
+            if payload_keys and not any(incoming.get(key) is not None for key in payload_keys):
+                return copy.deepcopy(existing)
+        merged = copy.deepcopy(existing)
+        for key, value in incoming.items():
+            if key in merged:
+                merged[key] = _merge_catalog_overlay_fact(merged[key], value)
+            elif value is not None:
+                merged[key] = copy.deepcopy(value)
+        return merged
+    return copy.deepcopy(incoming)
+
+
 @functools.lru_cache(maxsize=8)
 def _merged_records(floor_b, legacy_overlay_b, local_b):
-    """Parse + LAYER the two catalog byte-blobs: the shipped curated floor (T1) OVERLAID by the synced/override layer
-    (T2), synced records winning by model id. Keyed by the raw BYTES, so the parse+merge is memoised per exact CONTENT
+    """Merge catalog fields from the shipped floor and synced/override layers.
+
+    Keyed by the raw BYTES, so the parse+merge is memoised per exact CONTENT
     — a restore / rsync / iCloud sync / touch that installs DIFFERENT content (even same-size, even with a reset
     mtime) still re-parses, because the bytes (the cache key) differ. There is no mtime/size reliance to go stale.
     ≤8 blobs held; the hot accessor path re-parses only on a genuine content change."""
     floor = _parse_models(floor_b)
-    merged = {**floor, **_parse_models(legacy_overlay_b), **_parse_models(local_b)}
+    merged = copy.deepcopy(floor)
+    for overlay in (_parse_models(legacy_overlay_b), _parse_models(local_b)):
+        for identifier, record in overlay.items():
+            merged[identifier] = _merge_catalog_overlay_fact(merged.get(identifier, {}), record)
     for identifier, record in merged.items():
         record = dict(record)
         record.pop("successor", None)
@@ -1329,6 +1362,11 @@ def _catalog_layered_bytes():
         # performed after that absence, so a concurrent first author is safe.
         overlay, local = None, None
     return floor, overlay, local
+
+
+def catalog_health_layers():
+    """Return detached shipped, synced, and local model records for read-only audits."""
+    return tuple(_parse_models(raw) for raw in _catalog_layered_bytes())
 
 
 def _clear_catalog_generation_caches():

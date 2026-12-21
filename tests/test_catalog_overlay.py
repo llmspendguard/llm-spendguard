@@ -34,7 +34,8 @@ def _write_overlay(models):
 
 def _emb(model_id, provider, cap):
     return {model_id: {"id": model_id, "provider": provider,
-                       "capabilities": {"mode": "embedding", "embed_max_batch": {"value": cap}}}}
+                       "capabilities": {"mode": "embedding", "embed_max_batch": {
+                           "value": cap, "source": "fixture measurement"}}}}
 
 
 def main():

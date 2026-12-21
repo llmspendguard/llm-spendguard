@@ -51,15 +51,15 @@ def _catalog_price_updates_for_verified_rate(record, current_price, price, verif
             open_intervals[0]["valid_until"] = verified
         intervals.append(price)
         record.pop("price", None)
-        return {"price_intervals": intervals, "price_error": None}
+        return {"price_intervals": intervals}
     if record.get("price_intervals"):
         intervals = [dict(interval) for interval in record["price_intervals"]]
         open_intervals = [interval for interval in intervals if interval.get("valid_until") is None]
         if len(open_intervals) != 1:
             raise ValueError("catalog price history must have exactly one open interval")
         open_intervals[0].update(price)
-        return {"price_intervals": intervals, "price_error": None}
-    return {"price": price, "price_error": None}
+        return {"price_intervals": intervals}
+    return {"price": price}
 
 
 def set_catalog_model_price(model, *, input, output, cached=None, batch_input=None,
@@ -113,6 +113,7 @@ for updates. Corrupt/missing catalogs and failed snapshots fail closed.
         price.pop("valid_until", None)
         price["valid_from"] = verified
         updates = _catalog_price_updates_for_verified_rate(record, current_price, price, verified)
+        record.pop("price_error", None)
         model_catalog.merge_row_updates(record, updates, today=today)
         local_authors = _catalog_local_author_ids(document)
         document[CATALOG_LOCAL_AUTHOR_IDS_KEY] = sorted(local_authors | {canonical})
@@ -154,6 +155,15 @@ def _resolve_catalog_update_json():
     return _catalog_update_json_provider
 
 
+def _catalog_omit_unknown_sync_values(value):
+    """Drop null object properties recursively; an absent bound is still an open interval."""
+    if isinstance(value, dict):
+        return {key: _catalog_omit_unknown_sync_values(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [_catalog_omit_unknown_sync_values(item) for item in value]
+    return value
+
+
 def merge_synced_catalog_layer(models):
     """Refresh server records through the gateway, preserving local authored records."""
     accepted, skipped = [], []
@@ -172,7 +182,11 @@ def merge_synced_catalog_layer(models):
                 skipped.append(identifier)
                 continue
             previous = records.get(identifier, snapshot.get(identifier, {}))
-            merged = model_catalog.merge_curated_sourced_facts(previous, record, identifier)
+            # Null is an unknown model field, not a sourced retraction. Never let
+            # an unknown incoming fact replace one already known by the writer.
+            known_record = _catalog_omit_unknown_sync_values(record)
+            merged = model_catalog.merge_curated_sourced_facts(previous, known_record, identifier)
+            merged = _catalog_omit_unknown_sync_values(merged)
             if previous != merged and (previous or record.get("as_of")):
                 merged["as_of"] = record.get("as_of") or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
             records[identifier] = merged
