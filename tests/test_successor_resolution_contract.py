@@ -1,0 +1,59 @@
+"""Successor resolution honors catalog and stale servability facts."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-successor-resolution-")
+
+import warnings
+from unittest.mock import patch
+
+from spendguard import vendor_call
+from spendguard.store.reference_data import reference_data_accessors
+
+REQUESTED = "gpt-5-nano"
+SUCCESSOR = "gpt-6-luna"
+VENDOR = "openai"
+
+
+def test_forced_catalog_successor_discloses_rate_and_warns_once():
+    with patch.object(vendor_call, "served_check", return_value="served"), \
+         patch.object(reference_data_accessors, "resolve_live_model_ids", return_value=[REQUESTED, SUCCESSOR]):
+        model, notice = vendor_call.resolve_unserved_model(VENDOR, REQUESTED, reason="model_not_found")
+    assert model == SUCCESSOR
+    assert notice["requested_model"] == REQUESTED and notice["model_used"] == SUCCESSOR
+    assert notice["reason"] == "model_not_found" and notice["basis"]
+    assert notice["price_delta_per_mtok"] is not None
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        vendor_call.warn_successor_substitution(notice)
+        vendor_call.warn_successor_substitution(notice)
+    assert len(caught) == 1
+
+
+def test_structured_missing_model_result():
+    assert vendor_call.is_model_not_found_result({"error_code": "model_not_found"})
+    assert vendor_call.is_model_not_found_result({"provider_error": '{"code":"model_not_found"}'})
+    assert vendor_call.is_model_not_found_result({"provider_error": {"error": {"code": "unsupported_model"}}})
+    assert vendor_call.is_model_not_found_result({"error_code": "unsupported-model"})
+    assert not vendor_call.is_model_not_found_result({"error": "model_not_found"})
+
+
+def test_no_servable_successor_remains_unresolved():
+    with patch.object(vendor_call, "served_check", return_value="served"), \
+         patch.object(reference_data_accessors, "resolve_live_model_ids", return_value=[REQUESTED]):
+        model, notice = vendor_call.resolve_unserved_model(VENDOR, REQUESTED, reason="model_not_found")
+    assert (model, notice) == (REQUESTED, None)
+
+
+def test_lane_unserved_fact_is_path_specific():
+    lane = "codex"
+    with patch.object(reference_data_accessors, "resolve_lane_unserved_ids", return_value=[REQUESTED]), \
+         patch.object(vendor_call, "served_check", return_value="served"):
+        assert vendor_call.known_unserved_reason(VENDOR, REQUESTED, lane) == "not_served_on_lane"
+        assert vendor_call.known_unserved_reason(VENDOR, REQUESTED) is None
+
+
+if __name__ == "__main__":
+    test_forced_catalog_successor_discloses_rate_and_warns_once()
+    test_structured_missing_model_result()
+    test_no_servable_successor_remains_unresolved()
+    test_lane_unserved_fact_is_path_specific()

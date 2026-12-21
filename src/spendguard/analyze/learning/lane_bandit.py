@@ -278,7 +278,7 @@ def bakeoff_judge(task, out_a, out_b, arm_a, arm_b, cost_a=None, cost_b=None):
     return None, "tie"                                 # an explicit, DECIDED tie (reason set → recorded 0.5/0.5)
 
 
-def _run_arm(arm, task, system, reasoning, timeout_s, intent):
+def _run_arm(arm, task, system, reasoning, timeout_s, intent, *, max_tokens=None, details=None):
     """Run ONE arm on its lane DIRECTLY (no API fallback — a lane that fails or returns blank just LOSES the bake-off,
     so the judge scores the LANE's own output, never a metered stand-in). Records the successful lane call for
     est-value. Returns (text, out_tok): ('', 0) on any failure; out_tok is the completed call's output-token count
@@ -286,14 +286,11 @@ def _run_arm(arm, task, system, reasoning, timeout_s, intent):
     lane, use_name = arm
     try:
         from ...store.reference_data import reference_data_accessors
-        from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-        import importlib
         prov = reference_data_accessors.resolve_lane_provider(lane)
         entry = _execution_accessors.resolve__LANES().get(prov)
         if not entry:
             config.warn_once(f"[spendguard] lane-bandit {lane}/{use_name}: no lane executor registered")
             return "", 0
-        mod = importlib.import_module("." + entry[1], "spendguard")
         base, level = reference_data_accessors.resolve_parse_use_name(use_name, lane)
         # gemini carries effort in the model SUFFIX (pass the whole use-name); the others take it as `reasoning`
         model = use_name if reference_data_accessors.resolve_quirk(lane)["style"] == "suffix" else base
@@ -307,9 +304,11 @@ def _run_arm(arm, task, system, reasoning, timeout_s, intent):
                 config.warn_once(
                     f"[spendguard] lane-bandit {lane}/{use_name}: best-value has no measured "
                     f"effort basis for intent {intent!r}; using the lane CLI default")
-        cap = int(getattr(mod, "TIMEOUT_S", 300))
-        r = mod.run_prompt(task, system=system, model=model, timeout=min(cap, int(timeout_s or cap)),
-                           reasoning=eff)
+        options = {"system": system, "reasoning": eff, "timeout_s": timeout_s, "intent": intent,
+                   "executor": lane, "no_metered_fallback": True, "base_fallback": False, "_route": False}
+        if max_tokens is not None:
+            options["max_tokens"] = max_tokens
+        r = _execution_accessors.resolve_call(f"{prov}:{model}", task, **options)
         if not isinstance(r, dict) or r.get("error") or not (r.get("text") or "").strip():
             if not isinstance(r, dict):
                 failure_reason = f"invalid reply: {r!r}"
@@ -320,18 +319,20 @@ def _run_arm(arm, task, system, reasoning, timeout_s, intent):
             config.warn_once(f"[spendguard] lane-bandit {lane}/{use_name}: {failure_reason}")
             return "", 0
         out_tok = int(r.get("out_tok") or 0)
-        try:
-            _call_corpus_accessors.resolve_calls_record_call(prov, model, "subscription", 0.0, in_tok=r.get("in_tok", 0), out_tok=r.get("out_tok"),
-                         latency=r.get("latency"), executor=lane, effort=eff)
-        except Exception:
-            pass
+        if details is not None:
+            details.update(model=r.get("model") or model)
+            if r.get("substitution_notice"):
+                details["substitution_notice"] = r["substitution_notice"]
         return (r.get("text") or ""), out_tok
     except Exception as exc:
+        import spendguard.manage.admission.admission_accessors as bandit_admission
+        if isinstance(exc, bandit_admission.resolve_deliberate_stop_types()):
+            raise
         config.warn_once(f"[spendguard] lane-bandit {lane}/{use_name}: exception: {exc!r}")
         return "", 0
 
 
-def run_bakeoff(intent, task, system=None, reasoning=None, timeout_s=None):
+def run_bakeoff(intent, task, system=None, reasoning=None, timeout_s=None, *, max_tokens=None):
     """Run the two LEAST-tried live arms on the SAME task, judge which is better, record the outcome for BOTH, and
     RETURN the winner's text (the caller still gets a usable answer). None if fewer than 2 live arms. This is where
     the bandit LEARNS — two $0 lane calls + one cheap judge call."""
@@ -344,18 +345,19 @@ def run_bakeoff(intent, task, system=None, reasoning=None, timeout_s=None):
     st = arm_stats(intent)
     live.sort(key=lambda a: (st.get(a, {}).get("trials", 0.0), st.get(a, {}).get("last_ts") or ""))
     arm_a, arm_b = live[0], live[1]
-    out_a, _ = _run_arm(arm_a, task, system, reasoning, timeout_s, intent)   # bake-off: out_tok unused here — the value JUDGE
-    out_b, _ = _run_arm(arm_b, task, system, reasoning, timeout_s, intent)   #   weighs realized cost (A2.3's overshoot penalty is exploit-only)
+    details_a, details_b = {}, {}
+    out_a, _ = _run_arm(arm_a, task, system, reasoning, timeout_s, intent, max_tokens=max_tokens, details=details_a)   # bake-off: out_tok unused here — the value JUDGE
+    out_b, _ = _run_arm(arm_b, task, system, reasoning, timeout_s, intent, max_tokens=max_tokens, details=details_b)   #   weighs realized cost (A2.3's overshoot penalty is exploit-only)
     costs = _intent_realized_costs(intent, [arm_a, arm_b])   # realized $/call (incl. reasoning) → the judge weighs VALUE
     winner, reason = bakeoff_judge(task, out_a, out_b, arm_a, arm_b, costs.get(arm_a), costs.get(arm_b))
     if winner == arm_a:
         record_trial(intent, arm_a[0], arm_a[1], 1.0)
         record_trial(intent, arm_b[0], arm_b[1], 0.0)
-        return {"text": out_a, "lane": arm_a[0], "use_name": arm_a[1], "why": "bake-off winner"}
+        return {"text": out_a, "lane": arm_a[0], "use_name": arm_a[1], "why": "bake-off winner", **details_a}
     if winner == arm_b:
         record_trial(intent, arm_b[0], arm_b[1], 1.0)
         record_trial(intent, arm_a[0], arm_a[1], 0.0)
-        return {"text": out_b, "lane": arm_b[0], "use_name": arm_b[1], "why": "bake-off winner"}
+        return {"text": out_b, "lane": arm_b[0], "use_name": arm_b[1], "why": "bake-off winner", **details_b}
     # winner is None. A DECIDED tie (reason set) records 0.5/0.5; a JUDGE FAILURE (reason None — the judge call
     # errored or its reply was empty/truncated) records NOTHING: a broken judge is not evidence about the arms, and
     # logging it as a tie corrupts the learned table. Still return a usable answer either way.
@@ -364,7 +366,8 @@ def run_bakeoff(intent, task, system=None, reasoning=None, timeout_s=None):
         record_trial(intent, arm_a[0], arm_a[1], 0.5)
         record_trial(intent, arm_b[0], arm_b[1], 0.5)
     return {"text": out_a or out_b, "lane": _w[0], "use_name": _w[1],
-            "why": "bake-off tie" if reason is not None else "judge unavailable (not recorded)"}
+            "why": "bake-off tie" if reason is not None else "judge unavailable (not recorded)",
+            **(details_a if out_a else details_b)}
 
 
 def _exploit_overshoot_reward(intent, arm, out_tok, pre_norm):
@@ -403,7 +406,7 @@ def _exploit_overshoot_reward(intent, arm, out_tok, pre_norm):
         return 1.0
 
 
-def bandit_call(intent, task, system=None, reasoning=None, timeout_s=None):
+def bandit_call(intent, task, system=None, reasoning=None, timeout_s=None, *, max_tokens=None):
     """The bandit's ENTRY for a delegatable task: EXPLORE via a bake-off (while cold, or at rate ε) else EXPLOIT the
     learned-winner arm on its lane. Returns {text, lane, use_name, why} of the answering lane, or None if no arm
     could serve it (caller falls back to its normal path). Records outcomes so it keeps learning."""
@@ -411,7 +414,7 @@ def bandit_call(intent, task, system=None, reasoning=None, timeout_s=None):
     dl = config._cfg_get("advisor", "delegate_lanes", None)
     arms = reference_data_accessors.resolve_arms(dl) if dl else reference_data_accessors.resolve_arms()
     if should_bakeoff(intent, arms):
-        res = run_bakeoff(intent, task, system, reasoning, timeout_s)
+        res = run_bakeoff(intent, task, system, reasoning, timeout_s, max_tokens=max_tokens)
         if res and res.get("text"):
             return res
     arm = choose_arm(intent, arms)
@@ -419,11 +422,12 @@ def bandit_call(intent, task, system=None, reasoning=None, timeout_s=None):
         return None
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     pre_norm = _call_corpus_accessors.resolve_calls_mean_out_by_executor_model(intent)   # PRE-call norm (this call not yet recorded) → no self-inflation
-    out, out_tok = _run_arm(arm, task, system, reasoning, timeout_s, intent)
+    details = {}
+    out, out_tok = _run_arm(arm, task, system, reasoning, timeout_s, intent, max_tokens=max_tokens, details=details)
     if out:
         won = _exploit_overshoot_reward(intent, arm, out_tok, pre_norm)   # 1.0, or a PENALTY on a cost-runaway (A2.3)
         record_trial(intent, arm[0], arm[1], won)     # usable answer → keep; a runaway keep is PARTIAL so cheaper arms overtake
-        return {"text": out, "lane": arm[0], "use_name": arm[1], "why": "exploit (learned)"}
+        return {"text": out, "lane": arm[0], "use_name": arm[1], "why": "exploit (learned)", **details}
     record_trial(intent, arm[0], arm[1], 0.0)         # it failed → drop its win-rate so a flaky arm falls out
     return None
 

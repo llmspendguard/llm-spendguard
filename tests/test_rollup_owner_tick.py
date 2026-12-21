@@ -130,7 +130,10 @@ def test_rollup_owner_defers_wrapped_audit_deadline():
 
     def interrupt_audit(*_args, **_kwargs):
         clock.now = deadline
-        raise RuntimeError('snapshot interrupted') from sqlite3.OperationalError('interrupted')
+        error = sqlite3.OperationalError('interrupted')
+        error.maintenance_deadline_interrupted = True
+        error.maintenance_deadline_at = deadline
+        raise RuntimeError('snapshot interrupted') from error
 
     with daily_guard_fixture() as (writer, _days), \
             patch.object(daily, 'time', SimpleNamespace(monotonic=lambda: clock.now)), \

@@ -1,0 +1,72 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; integrate retired model successor routing and maintenance",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/learning/lane_bandit.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 33.106578471562955
+      },
+      "new": {
+        "max_cc": 21,
+        "mi": 32.339822510975885
+      }
+    },
+    "src/spendguard/generate/execution/adapters.py": {
+      "old": {
+        "max_cc": 263,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 295,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/generate/execution/submit.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 18.460911406966858
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 12.897959804090656
+      }
+    },
+    "src/spendguard/generate/execution/vendor_call.py": {
+      "old": {
+        "max_cc": 52,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 57,
+        "mi": 0.0
+      },
+      "merge_parents": [
+        {
+          "max_cc": 43,
+          "mi": 0.9384544268900501
+        }
+      ]
+    },
+    "src/spendguard/store/call_corpus/callio.py": {
+      "old": {
+        "max_cc": 44,
+        "mi": 2.7950161261360376
+      },
+      "new": {
+        "max_cc": 44,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/store/reference_data/catalog.py": {
+      "old": {
+        "max_cc": 21,
+        "mi": 49.329619178206954
+      },
+      "new": {
+        "max_cc": 21,
+        "mi": 48.750874399722434
+      }
+    }
+  }
+}

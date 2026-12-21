@@ -626,14 +626,13 @@ def receipt_closed_days_ready(ledger):
 
 def rebuild_dirty_daily_rollup_days(context, boundary, deadline_at, decimal_sum):
     """Repair dirty daily memos in independently committed, deadline-bound days."""
-    from .ledger_push_rollup import PUSH_ROLLUP_PROGRESS_STEPS
+    from .ledger_push_rollup import PUSH_ROLLUP_PROGRESS_STEPS, deadline_guarded_rollup_sql
     from .ledger_writer_accessors import resolve_active_ledger_writer_connection, run_wired_ledger_write
     boundary_bound = bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<"))
     def rebuild_daily_unit():
         connection = resolve_active_ledger_writer_connection(context.db_path)
         connection.create_aggregate('dec_sum', 1, decimal_sum)
-        connection.set_progress_handler(lambda: int(time.monotonic() >= deadline_at), PUSH_ROLLUP_PROGRESS_STEPS)
-        try:
+        with deadline_guarded_rollup_sql(connection, deadline_at, PUSH_ROLLUP_PROGRESS_STEPS):
             snapshot = SimpleNamespace(**vars(context), _conn=connection)
             money = context._daily_rollup_money_columns
             columns = ('day', 'grain_key', *DAILY_ROLLUP_DIMENSIONS, *money.values(), 'event_count', 'max_event_rowid')
@@ -657,8 +656,6 @@ def rebuild_dirty_daily_rollup_days(context, boundary, deadline_at, decimal_sum)
             connection.execute(f'DELETE FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=? AND revision=?', (day_bound, revision))
             connection.execute(f'UPDATE {ROLLUP_STATE_TABLE} SET publishing=0 WHERE singleton=1')
             return False
-        finally:
-            connection.set_progress_handler(None, 0)
     for _ in range(ROLLUP_AUDIT_DAYS_PER_TICK):
         if time.monotonic() >= deadline_at:
             return False
@@ -701,12 +698,6 @@ def summarize_closed_day_projection_frontiers(connection, boundary, projections)
             "frontier": first, "rollups": rollups}
 
 
-def closed_day_backfill_contention(error):
-    """Expose contention in the recorded maintenance result."""
-    return {"status": "deferred", "reason": "sqlite_contention", "detail": str(error)}
-
-
-
 CLOSED_DAY_FRONTIER_INITIAL_BUDGET_SHARE = 0.05
 
 def first_closed_day_projection_frontier(connection, boundary, projections):
@@ -739,16 +730,15 @@ def capture_closed_day_frontier(context, path, boundary, deadline_at, projection
     try:
         with closing(context._daily_rollup_settings.open_ledger_maintenance_connection(
                 path, read_only=True, timeout=max(0.0, deadline_at - time.monotonic()))) as connection:
-            connection.set_progress_handler(lambda: int(time.monotonic() >= deadline_at), steps)
-            progress['frontier'] = first_closed_day_projection_frontier(connection, boundary, projections)
-            progress.update(summarize_closed_day_projection_frontiers(connection, boundary, projections))
-            return True
+            from .ledger_push_rollup import deadline_guarded_rollup_sql
+            with deadline_guarded_rollup_sql(connection, deadline_at, steps):
+                progress['frontier'] = first_closed_day_projection_frontier(connection, boundary, projections)
+                progress.update(summarize_closed_day_projection_frontiers(connection, boundary, projections))
+                return True
     except BlockingIOError as failure:
         progress.update({"status": "deferred", "reason": "writer_lease_contention", "detail": str(failure)})
     except sqlite3.OperationalError as failure:
-        if getattr(failure, 'sqlite_errorcode', None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-            progress.update(closed_day_backfill_contention(failure))
-        elif time.monotonic() >= deadline_at:
+        if getattr(failure, "maintenance_deadline_interrupted", False):
             progress.update({"status": "deferred", "reason": "deadline", "detail": str(failure)})
         else:
             raise
@@ -803,9 +793,10 @@ def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, de
         progress['seconds'] = time.monotonic() - started
         return progress
     except sqlite3.OperationalError as failure:
-        if time.monotonic() < deadline_at and getattr(failure, 'sqlite_errorcode', None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        if getattr(failure, "maintenance_deadline_interrupted", False):
+            progress.update({"status": "deferred", "reason": "deadline", "detail": str(failure)})
+        else:
             raise
-        progress.update(closed_day_backfill_contention(failure))
         progress['seconds'] = time.monotonic() - started
         return progress
     push_complete = False
@@ -838,14 +829,16 @@ def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, de
     except LedgerReadTimeout as failure:
         progress.update({"reason": "deadline", "detail": str(failure), "operation": maintenance_operation})
     except sqlite3.OperationalError as failure:
-        if time.monotonic() < deadline_at and getattr(failure, 'sqlite_errorcode', None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        if getattr(failure, "maintenance_deadline_interrupted", False):
+            progress.update({"status": "deferred", "reason": "deadline", "detail": str(failure)})
+        else:
             raise
-        progress.update(closed_day_backfill_contention(failure))
     except BlockingIOError as failure:
         progress.update({"reason": "writer_lease_contention", "detail": str(failure)})
     except RuntimeError as failure:
         # Snapshot readers wrap an interrupted SQLite operation in RuntimeError.
-        if time.monotonic() < deadline_at or not isinstance(failure.__cause__, sqlite3.OperationalError):
+        if not (isinstance(failure.__cause__, sqlite3.OperationalError)
+                and getattr(failure.__cause__, "maintenance_deadline_interrupted", False)):
             raise
     if time.monotonic() < deadline_at:
         captured = capture_closed_day_frontier(context, path, boundary, deadline_at, projections, progress,
