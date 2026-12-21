@@ -6,7 +6,6 @@ align_test_startup_home(prefix="sg-test-packaged-resource-resolution-")
 from importlib.resources import files
 from pathlib import Path
 import subprocess
-import shutil
 import tempfile
 import venv
 from zipfile import ZipFile
@@ -17,7 +16,8 @@ from spendguard.analyze.spend_reporting import receipt_cli
 from spendguard import domain_legacy_path_shim
 from spendguard.interface import capability_cli_projection_models, capability_registry
 from spendguard.platform import offline_python_build
-from spendguard.platform.distribution import DISTRIBUTION_WHEEL_BUILD_COMMAND, ignore_distribution_checkout_build_artifacts
+from spendguard.platform.distribution import DISTRIBUTION_WHEEL_BUILD_COMMAND
+from _tracked_checkout_materialization import materialize_tracked_checkout
 from spendguard.store.reference_data import model_catalog
 from spendguard.analyze.treasury import subscription_headroom_surfaces
 
@@ -46,7 +46,7 @@ def verify_packaged_resource_resolution():
         assert resource.exists(), f'missing checkout resource: {resource}'
     with tempfile.TemporaryDirectory() as directory:
         checkout = Path(directory) / 'checkout'
-        shutil.copytree(REPOSITORY_ROOT, checkout, ignore=ignore_distribution_checkout_build_artifacts)
+        materialize_tracked_checkout(REPOSITORY_ROOT, checkout)
         builder = Path(directory) / 'builder'
         builder_environment = venv.EnvBuilder(with_pip=True, system_site_packages=True)
         builder_python = builder_environment.ensure_directories(builder).env_exe
