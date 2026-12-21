@@ -3779,7 +3779,8 @@
       },
       "vision": true,
       "capabilities": {
-        "mode": "chat"
+        "mode": "chat",
+        "aliases_exempt_reason": "No distinct alias was established by supplied evidence."
       },
       "as_of": "2026-12-20"
     },
@@ -3818,7 +3819,8 @@
       },
       "vision": true,
       "capabilities": {
-        "mode": "chat"
+        "mode": "chat",
+        "aliases_exempt_reason": "No distinct alias was established by supplied evidence."
       },
       "as_of": "2026-12-20"
     }

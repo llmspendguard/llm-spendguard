@@ -1,4 +1,8 @@
 """Offline regression for balance routing and lane decision accounting."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-balance-lane-routing-decision-")
+
 from unittest.mock import patch
 
 from spendguard.analyze.treasury import balances

@@ -15,6 +15,7 @@ import os
 import sys
 import tempfile
 import types
+from unittest.mock import patch
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-caproute-")
 os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -22,6 +23,7 @@ os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from spendguard import adapters, resource_state   # noqa: E402
+from spendguard.generate.execution import providers  # noqa: E402
 
 STRICT = {"type": "object", "required": ["issues"],
           "properties": {"issues": {"type": "array", "items": {
@@ -49,8 +51,12 @@ def _lane_called(model, schema):
     adapters.config.api_key = lambda name: None            # metered leg fails fast (no key) — we only read lane-called
     try:
         resource_state._reset()
-        adapters._call_once(model, "review this", max_tokens=300, timeout_s=5, schema=schema,
-                            allow_metered_fallback=True)
+        raw_model = model.split(":", 1)[1]
+        default_tier = providers._reference_data_accessors.resolve_quirk("gemini").get("default") or "medium"
+        with patch.object(providers._reference_data_accessors, "resolve_lane_listing_model_ids",
+                          return_value={f"{raw_model}-{default_tier}"}):
+            adapters._call_once(model, "review this", max_tokens=300, timeout_s=5, schema=schema,
+                                allow_metered_fallback=True)
     finally:
         adapters._lane_for, adapters.config.api_key = _real_lane_for, _real_key
     return state["called"]
