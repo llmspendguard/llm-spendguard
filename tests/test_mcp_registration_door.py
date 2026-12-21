@@ -47,7 +47,9 @@ def verify_mcp_door_and_contracts():
             for variant in capabilities[capability_id].variants
             if not any(surface == "MCP" for surface, _ in variant.surface_restrictions)
         ))
-        assert record["core_bindings"] == references
+        # New generated tools can expose additional variants without changing
+        # the frozen legacy tool. Every recorded legacy binding must remain.
+        assert record["core_bindings"] == [ref for ref in references if ref in record["core_bindings"]]
         if record["classification"] == "SAME":
             dispatch_callable = resolve_capability_callable(contract.reference)
             same_module = (reference for reference in references

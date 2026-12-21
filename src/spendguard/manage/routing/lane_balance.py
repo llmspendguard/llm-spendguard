@@ -2158,7 +2158,7 @@ import contextvars
 import json
 
 from spendguard.manage.admission import admission_accessors as _lane_gate_accessors
-from spendguard.manage.admission.spend_refusal_error import GateBlocked
+from spendguard.manage.admission.spend_refusal_error import GateBlocked, GateEvalCouldNotRun
 from spendguard.store.reference_data import reference_data_accessors
 
 LANE_FAN_MODEL = "subscription-lane-fan"
@@ -2482,6 +2482,7 @@ def lane_bulk_gate_workflow(tasks, intent, system=None, lanes=None, tier=None, r
     else:
         _preflight_lane_gate_judge(judge, deadline=deadline)
     from spendguard.manage.routing import routing_accessors
+    from spendguard.manage.admission.spend_refusal_error import SpendGateRefused
     preview = [tasks[index] for index in sample_indexes]
     prompts = [prompt_for(task) if callable(prompt_for) else task for task in preview]
     indexed_preview = list(enumerate(preview))
@@ -2508,17 +2509,33 @@ def lane_bulk_gate_workflow(tasks, intent, system=None, lanes=None, tier=None, r
             return bool(rows) if rows else (False, excluded_failure)
         sample = job.test(len(preview), run_preview, verify_fn=verify_preview)
         if not sample:
-            error = GateBlocked(f"Lane gate did not pass: {excluded_failure}")
+            job.record_unjudgeable_sample(quality_bar, judge, intent, len(preview), excluded_failure)
+            error = GateEvalCouldNotRun(f"Lane gate eval could not run: {excluded_failure}")
             error.intent, error.count, error.threshold = intent, len(tasks), _lane_gate_accessors.resolve_preview_max()
             error.signature, error.gate_status = signature, _lane_gate_accessors.resolve_gate_status(signature)
             raise error
-        verdict = job.eval(quality_bar, sample=sample, model=judge, no_metered_fallback=True, shared_context=system)
+        try:
+            verdict = job.eval(quality_bar, sample=sample, model=judge, no_metered_fallback=True, shared_context=system,
+                               intent=intent, n_sampled=len(preview), n_judged=len(sample),
+                               n_excluded=len(preview) - len(sample))
+        except SpendGateRefused as exc:
+            cause = f"judge call error: {type(exc).__name__}: {exc}"
+            if getattr(exc, "retry_after", None) is not None:
+                cause += f"; retry after retry_after: {exc.retry_after}"
+            verdict = {"pass": None, "rationale": cause, "failure": cause}
     status = _lane_gate_accessors.resolve_gate_status(signature)
     if not status.get("fresh") or not verdict.get("pass"):
         reason = status.get("reason") or verdict.get("rationale")
+        if verdict.get("failure"):
+            try:
+                candidates = format_recorded_judge_candidates(recorded_lane_gate_judge_state(judge)[3])
+                reason = f"{reason}; pin a judge with catalog facts and a ready lane; recorded READY candidates: {candidates}"
+            except Exception as error:
+                reason = f"{reason}; judge candidates unavailable: {type(error).__name__}: {error}"
         if excluded_failure:
             reason = f"{reason}; {excluded_failure}"
-        error = GateBlocked(f"Lane gate did not pass: {reason}")
+        refusal = GateEvalCouldNotRun if verdict.get("pass") is None else GateBlocked
+        error = refusal(f"Lane gate did not pass: {reason}")
         error.intent, error.count, error.threshold = intent, len(tasks), _lane_gate_accessors.resolve_preview_max()
         error.signature, error.gate_status = signature, status
         raise error

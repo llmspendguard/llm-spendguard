@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; expose bulk gate eval history in CLI help",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/interface/capability_cli_help_generation.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 33.08421681403159
+      },
+      "new": {
+        "max_cc": 28,
+        "mi": 32.094826318621664
+      }
+    }
+  }
+}

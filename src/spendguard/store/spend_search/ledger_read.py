@@ -1524,6 +1524,23 @@ def read_intent_day_model_billed_split(intent_prefix, since=None, path=None):
         """, (intent_prefix, *bound_params)), connection, "since", ">=", _applied_call_time_bound(since), bind_ledger_time_bound)
 
 
+def read_gate_eval_history(intent=None, signature=None, path=None):
+    """Read recorded gate evaluations, optionally scoped by exact intent and signature."""
+    conditions, parameters = [], []
+    for column, value in (("intent", intent), ("signature", signature)):
+        if value is not None:
+            conditions.append(f"{column}=?")
+            parameters.append(value)
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    with _ledger_read_connection(path) as connection:
+        if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                  ("gate_eval_history",)).fetchone():
+            return []
+        return _consumer_read_rows(connection, "SELECT intent,signature,judge_model,bar,status,score,cause,"
+                                   "n_sampled,n_judged,n_excluded,timestamp FROM gate_eval_history"
+                                   + where + " ORDER BY timestamp, id", parameters)
+
+
 def read_intent_staged_run_evidence(intent, cap, path=None):
     """Read bounded staged batches and realtime calls for one literal intent."""
     with _ledger_read_connection(path) as connection:
@@ -2626,6 +2643,7 @@ _ledger_read_accessors.set_read_intent_day_model_billed_split_resolver(lambda *a
 _ledger_read_accessors.set_read_intent_day_token_costs_resolver(lambda *a, **k: read_intent_day_token_costs(*a, **k))
 _ledger_read_accessors.set_read_intent_routing_calls_resolver(lambda *a, **k: read_intent_routing_calls(*a, **k))
 _ledger_read_accessors.set_read_intent_staged_run_evidence_resolver(lambda *a, **k: read_intent_staged_run_evidence(*a, **k))
+_ledger_read_accessors.set_read_gate_eval_history_resolver(lambda *a, **k: read_gate_eval_history(*a, **k))
 _ledger_read_accessors.set_read_invoice_overage_months_resolver(lambda *a, **k: read_invoice_overage_months(*a, **k))
 _ledger_read_accessors.set_read_known_call_intents_resolver(lambda *a, **k: read_known_call_intents(*a, **k))
 _ledger_read_accessors.set_read_lane_cumulative_tokens_resolver(lambda *a, **k: read_lane_cumulative_tokens(*a, **k))

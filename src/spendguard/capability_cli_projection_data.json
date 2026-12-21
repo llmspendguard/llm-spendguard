@@ -5562,37 +5562,83 @@
   },
   {
     "declaration_id": "comprehend/comprehend.cmd/ap/--gate",
-    "commands": ["comprehend"],
-    "names": ["--gate"],
-    "attributes": {"action": {"literal": "store_true"}, "help": {"literal": "estimate or run the bulk quality gate"}},
+    "commands": [
+      "comprehend"
+    ],
+    "names": [
+      "--gate"
+    ],
+    "attributes": {
+      "action": {
+        "literal": "store_true"
+      },
+      "help": {
+        "literal": "estimate or run the bulk quality gate"
+      }
+    },
     "evidence": "src/spendguard/manage/token_operations/comprehend.py:cmd"
   },
   {
     "declaration_id": "comprehend/comprehend.cmd/ap/--estimate",
-    "commands": ["comprehend"],
-    "names": ["--estimate"],
-    "attributes": {"action": {"literal": "store_true"}, "help": {"literal": "estimate the bulk gate without running its sample"}},
+    "commands": [
+      "comprehend"
+    ],
+    "names": [
+      "--estimate"
+    ],
+    "attributes": {
+      "action": {
+        "literal": "store_true"
+      },
+      "help": {
+        "literal": "estimate the bulk gate without running its sample"
+      }
+    },
     "evidence": "src/spendguard/manage/token_operations/comprehend.py:cmd"
   },
   {
     "declaration_id": "comprehend/comprehend.cmd/ap/--gate-sig",
-    "commands": ["comprehend"],
-    "names": ["--gate-sig"],
-    "attributes": {"help": {"literal": "signature from a passed bulk quality gate"}},
+    "commands": [
+      "comprehend"
+    ],
+    "names": [
+      "--gate-sig"
+    ],
+    "attributes": {
+      "help": {
+        "literal": "signature from a passed bulk quality gate"
+      }
+    },
     "evidence": "src/spendguard/manage/token_operations/comprehend.py:cmd"
   },
   {
     "declaration_id": "comprehend/comprehend.cmd/ap/--quality-bar",
-    "commands": ["comprehend"],
-    "names": ["--quality-bar"],
-    "attributes": {"help": {"literal": "quality bar for the bulk gate"}},
+    "commands": [
+      "comprehend"
+    ],
+    "names": [
+      "--quality-bar"
+    ],
+    "attributes": {
+      "help": {
+        "literal": "quality bar for the bulk gate"
+      }
+    },
     "evidence": "src/spendguard/manage/token_operations/comprehend.py:cmd"
   },
   {
     "declaration_id": "comprehend/comprehend.cmd/ap/--eval-model",
-    "commands": ["comprehend"],
-    "names": ["--eval-model"],
-    "attributes": {"help": {"literal": "judge model for the bulk gate"}},
+    "commands": [
+      "comprehend"
+    ],
+    "names": [
+      "--eval-model"
+    ],
+    "attributes": {
+      "help": {
+        "literal": "judge model for the bulk gate"
+      }
+    },
     "evidence": "src/spendguard/manage/token_operations/comprehend.py:cmd"
   },
   {
@@ -5656,6 +5702,17 @@
         "literal": "store_true"
       }
     },
+    "evidence": "src/spendguard/interface/cli.py"
+  },
+  {
+    "declaration_id": "ledger-read/cli.ledger_read_cli/parser/--signature",
+    "commands": [
+      "ledger-read"
+    ],
+    "names": [
+      "--signature"
+    ],
+    "attributes": {},
     "evidence": "src/spendguard/interface/cli.py"
   }
 ]
