@@ -22,6 +22,9 @@ import tempfile
 import threading
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+from _runner_script_verdict import runner_script_failed  # noqa: E402
+
 
 FLAKE_DEFAULT_TOTAL = 1
 FLAKE_DEFAULT_PARALLEL = 1
@@ -271,16 +274,16 @@ def flake_measure_one(index, args, test_file, work_dir, child_env, active_childr
             timed_out = True
             flake_stop_process(process, process_group=True)
         wall_seconds = time.monotonic() - started
-        failure = process.returncode != 0 or timed_out
-        row = {"run_index": index, "exit_code": process.returncode,
+        with descriptor_budget.reserve(FLAKE_READ_DESCRIPTORS):
+            stdout = stdout_path.read_text(errors="replace")
+        failure = runner_script_failed(process.returncode, stdout) or timed_out
+        row = {"run_index": index, "exit_code": process.returncode, "failed": failure,
                "wall_seconds": wall_seconds, "timed_out": timed_out,
                "spendguard_home": str(spendguard_home), "tmpdir": str(temp_home),
                "failure_location": None, "stdout": None, "stderr": None}
         if failure:
             with descriptor_budget.reserve(FLAKE_READ_DESCRIPTORS):
                 stderr = stderr_path.read_text(errors="replace")
-            with descriptor_budget.reserve(FLAKE_READ_DESCRIPTORS):
-                stdout = stdout_path.read_text(errors="replace")
             row["failure_location"] = flake_traceback_location(stderr + "\n" + stdout, test_file)
             failures_dir = args.out_dir / "failures"
             failures_dir.mkdir(exist_ok=True)
@@ -384,10 +387,10 @@ def flake_measure_under_load(args):
         if not args.keep_work:
             flake_remove_run_tree(work_dir)
         signal.signal(signal.SIGTERM, previous_sigterm_handler)
-    failed = sum(row["exit_code"] != 0 or row["timed_out"] for row in rows)
+    failed = sum(row["failed"] for row in rows)
     timed_out = sum(row["timed_out"] for row in rows)
     grouped = Counter(row["failure_location"] or "unknown" for row in rows
-                      if row["exit_code"] != 0 or row["timed_out"])
+                      if row["failed"])
     summary = {"total": len(rows), "passed": len(rows) - failed, "failed": failed,
                "timed_out": timed_out, "failure_rate": failed / len(rows),
                "failures_by_location": dict(grouped),

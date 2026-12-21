@@ -5,6 +5,8 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-prepush-ci-parity-gate-")
 from pathlib import Path
 import json
+import contextlib
+import io
 import os
 import runpy
 import subprocess
@@ -14,6 +16,39 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.test import chunked_suite, prepush_ci_parity_gate  # noqa: E402
+
+
+def verify_chunked_script_output_failure_parity():
+    with TemporaryDirectory() as directory:
+        fixture = Path(directory) / 'fixture.py'
+        for text, expected in (('[FAIL] x', 1), ('FAIL: x', 1), ('PASS', 0)):
+            fixture.write_text(f'print({text!r})\n')
+            for options in ([], ['--sequential']):
+                output = io.StringIO()
+                with (patch.object(chunked_suite, '_test_files', return_value=[str(fixture)]),
+                      patch.object(chunked_suite, 'TESTS', directory),
+                      patch.object(chunked_suite, 'prepare_chunked_tiktoken_cache'),
+                      patch.object(chunked_suite, 'defined_case_reachability_failures', return_value={}),
+                      patch.object(chunked_suite, 'measure_isolated_runner_budget_scale', return_value=(0, 1)),
+                      patch.object(chunked_suite, 'run_chunked_chaos_stage', return_value=0),
+                      patch.object(chunked_suite, '_chunked_write_owned_duration_cache'),
+                      patch.object(chunked_suite, '_chunked_manifest_payload'),
+                      contextlib.redirect_stdout(output)):
+                    result = chunked_suite.main(options)
+                assert result == expected, (text, options, output.getvalue())
+
+
+def verify_prepush_verdict_identity_guard():
+    prepush_ci_parity_gate.verify_prepush_script_verdict_identity()
+    assert chunked_suite.runner_script_failed(1, '')
+    assert not chunked_suite.runner_script_failed(0, 'PASS')
+    with patch.object(chunked_suite, 'runner_script_failed', lambda _rc, _out: False):
+        try:
+            prepush_ci_parity_gate.verify_prepush_script_verdict_identity()
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('divergent script predicates were accepted')
 
 
 def verify_prepush_rejects_startup_hook():
@@ -165,6 +200,8 @@ def verify_prepush_script_uses_real_merge_base_policy():
 
 
 if __name__ == '__main__':
+    verify_chunked_script_output_failure_parity()
+    verify_prepush_verdict_identity_guard()
     verify_prepush_rejects_startup_hook()
     verify_prepush_venv_matches_ci()
     verify_prepush_clean_leg_environment()
