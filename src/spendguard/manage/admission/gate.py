@@ -903,7 +903,7 @@ def _gate_openai_files(kw, args=(), *, admission=None):
             raise
     except deliberate_stop_types():        # a spend refusal / deadline / refusal-to-ground must HALT, never fail-open
         raise
-    if _intent:
+    if isinstance(_intent, str) and _intent:
         _intent_door_gate(_intent, est["cost"], est.get("provider"), est.get("model"))
     booking = _decide_and_account(est) if admission is None else admission(est)
     return est, booking
@@ -938,7 +938,7 @@ def _gate_anthropic(kw, args=()):
             raise
     except deliberate_stop_types():       # a spend refusal / deadline / refusal-to-ground must HALT, never be swallowed
         raise                              # into a fail-open 'allow' (DELIBERATE REFUSAL never fail-open)
-    if _intent:
+    if isinstance(_intent, str) and _intent:
         _intent_door_gate(_intent, est["cost"], est.get("provider"), est.get("model"))
     _decide_and_account(est)  # per-batch cap + daily/monthly + the separate worst-case ceiling guard
 
@@ -1175,7 +1175,8 @@ def _rt_precheck_usd(provider, model, est):
                 raise SpendGateRefused(f"spendguard meta budget ${config.meta_cap():.0f}/day would be exceeded "
                                        f"(projected ${ex[2]:.2f}). Raise caps.meta or set GATE_ALLOW=1.")
         return
-    intent = (_call_corpus_accessors.resolve_calls_current().get("intent") or "").strip()
+    intent = _call_corpus_accessors.resolve_calls_current().get("intent")
+    intent = intent.strip() if isinstance(intent, str) else ""
     if intent and not intent.startswith("spendguard:"):
         _intent_door_gate(intent, est, provider, model)   # guardrail D at the door — path-independent; its refusal
         #                                                   MUST propagate, so it runs OUTSIDE the fail-open try below

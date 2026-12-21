@@ -133,6 +133,8 @@ Table columns: | Architecture | Quoted status and gap |
 
 ## Traceability
 
+Non-string context intents are unattributed for admission, not estimation errors: realtime and batch still perform their price and budget checks. The recording-off proof exercises integer and list contexts and unknown prices. This supports the owner's 2026-12-15 13:02 instruction to ship working behavior and 15:06 instruction to keep tests within their time bounds.
+
 The recording-off intent-cap proof gives each queued scenario its own existing child timeout; queue wait does not consume another scenario's allowance. The isolated runner's file budget still applies. `tests/test_intent_cap_scenario_deadline.py` exercises this with synchronized workers. This supports the owner's 2026-12-15 13:02 instruction to ship working behavior and 15:06 instruction to keep tests within their time bounds.
 
 The runner timeout probe reserves or inherits its host slot before starting its watchdog and passes the slot into its nested runner. The descendant pipe-collection bound remains unchanged, including when the pool has only one slot. `tests/test_host_test_subprocess_slots.py` exercises that admission contract. This supports the owner’s 2026-12-15 13:02 instruction to ship working behavior and 15:06 instruction to keep tests within their time bounds.

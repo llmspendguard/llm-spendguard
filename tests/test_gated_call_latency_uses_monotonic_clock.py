@@ -14,6 +14,7 @@ _GATE_WALL_ORIGIN = 10000.0
 _GATE_MONOTONIC_ORIGIN = 100.0
 _GATE_CLOCK_STEP = 40.0
 _GATE_ZERO_ELAPSED = 0.0
+_GATE_TOKEN_COUNT = 0
 _GATE_MODEL = "clock-test"
 
 
@@ -61,7 +62,8 @@ def _exercise_gated_latency_clock(monkeypatch, wall_step, elapsed_step):
     monkeypatch.setattr(billed_ceiling_door, "wrap_billed_stream_manager", lambda manager, *a: manager)
     for wrapper in (gate._wrap_stream, gate._wrap_async_stream):
         clock.stepped = False
-        manager = wrapper(lambda *a, **kw: object(), "final", None, None)(object())
+        manager = wrapper(lambda *a, **kw: object(), "final",
+                          lambda kw: (None, _GATE_TOKEN_COUNT, _GATE_TOKEN_COUNT), None)(object())
         clock.stepped = True
         manager.record(object())
         assert recorded.pop() == elapsed_step, "stream manager latency followed wall clock"
