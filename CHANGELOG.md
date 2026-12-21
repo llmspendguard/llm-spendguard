@@ -4,6 +4,67 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.80] — 2026-12-21
+
+### Fixed
+- **OpenAI batch submission: priced correctly, read safely, and `force` honoured.**
+  - `/v1/responses` rows are priced as generation (input includes `instructions`), not as embeddings.
+  - The upload gate and `estimate_submission_jsonl_cost` share one row estimator, and an unknown endpoint is refused by name.
+  - Every JSONL reader splits on `\n` only, through one helper, so U+2028/U+2029 inside a string no longer breaks a record.
+  - `guarded_submit(force=True)` reaches the bulk gate, and the override is recorded.
+  - The eval-judge strict-schema refusal names `approved_eval_billed_usd` as the way through. (#613)
+- **The ledger records the reasoning effort that actually ran, with its basis, and reasoning tokens.**
+  - Effort sent and effort applied are separate. Applied is the sent value, else the model's catalogue default with its
+    basis named, else empty with a named reason.
+  - Reasoning tokens are recorded on calls and on spend events.
+  - gpt-6-luna reasons by default (corrected from observed evidence).
+  - The backfill of past reasoning tokens is estimate-only, because old rows have no exact call id. (#615)
+- **Test and codex-pool reliability.**
+  - Packaging tests build from a copy of the tracked source only.
+  - The codex pool stops and joins its recovery threads at shutdown, so a process no longer aborts at exit.
+  - The worker startup bound comes from the lifecycle deadline object. (#616)
+- **Spend gates fail closed when they cannot estimate.**
+  - Batch and real-time pre-call estimation errors refuse with a recorded cause, and `force` is the recorded override.
+    Recording spend after a call stays fail-open.
+  - `batches.create` (sync and async) is admitted against the upload booking for its file id.
+  - An unknown file id is estimated from the file's own content, or refused.
+  - Re-submitting a file never books twice.
+  - A non-string intent stays unattributed, while price and budget are still checked.
+  - Unpriced calls follow the 2026-12-14 rule on every surface, including token-priced realtime calls. An uncapped call is
+    admitted with a warning that its cost is not captured, and no $0 row is written. A call covered by its intent cap, a
+    family or scoped cap, or a global daily or monthly budget is refused. This replaces the hard-fail from #65. (#617)
+- **A retired or unserved model completes on its successor, and the caller is told.**
+  - Applies to metered and lane calls, delegate, bandit delegate and batch submit: `gpt-5-nano` → `gpt-6-luna`.
+  - The result and the ledger row carry the requested model, the model used, the reason, the basis and the price change.
+  - The successor is priced against the caller's cap.
+  - The catalogue successor takes precedence over a cached substitute, and a substitute is chosen only from ids the
+    target lane serves.
+  - The codex pool's JSON-string `model_not_found` is now read, so the lane is marked unserved.
+  - At collect, a failed batch row returns a successor notice and a ready resubmit payload.
+  - Queue maintenance errors name their step. An interrupt from the tick's own deadline is recorded as deferred.
+    (#618)
+- **Lane failures keep their whole error and name their real cause.**
+  - Every failed lane attempt keeps its full error, readable through the ledger read API.
+  - Failures are classified as rate limited (with retry-after), deadline expired, auth (after a positive check), model
+    not served, payload too large, transient or unknown.
+  - The fix hint comes from the class. Rate-limited and transient failures get a bounded backoff within the caller's
+    deadline.
+  - `spendguard lanes` readiness reflects recent real failures, and eval admission re-probes stale readiness.
+  - Strict-schema routing decisions are no longer recorded or shown as refusals, and balance reads no longer return
+    empty.
+  - Gemini input limits come from catalogue facts, and lane ids are checked against what the lane serves.
+  - An absent Gemini listing dispatches as unverified and schedules a refresh; a fresh listing clears stale marks.
+  - A caller pin to a protected (`advisor.shed_lanes`) lane is refused at admission. (#619)
+- **Pre-push judges a test script exactly as CI does.**
+  - One shared check fails a script that exits non-zero or prints a failure marker. Before this, the local runner looked
+    only at exit codes and let scripts through that printed `[FAIL]` and exited 0.
+  - A guard keeps the local and CI checks from drifting apart. (#620)
+
+### Not in this release
+- Attribution of product-runtime spend to its project: planned, not started.
+- Automatic resubmission of failed async batch rows: a follow-up. Collect returns the successor notice and a ready resubmit
+  payload today.
+
 ## [0.16.79] — 2026-12-20
 
 ### Added
