@@ -1758,27 +1758,28 @@ def _autotune(kw, model):
               file=sys.stderr)
 
 
-def _unknown_estimate_cap_applies(*, batch=False):
+def _unknown_estimate_cap_applies():
+    """Whether an intent, family, scoped, or daily/monthly budget covers this call."""
     from ... import config
     intent = _call_corpus_accessors.resolve_calls_current().get("intent") or ""
-    limit = _cap() if batch else _rt_budget()
     ledger_caps = (config.class_cap("llm", "daily"), config.class_cap("llm", "monthly"),
                    config.daily_cap(), config.monthly_cap())
-    return (math.isfinite(limit) or any(cap is not None and math.isfinite(cap) for cap in ledger_caps)
+    return (any(cap is not None and math.isfinite(cap) for cap in ledger_caps)
             or _calls_cap_applies(intent) or config.scoped_intent_authorizations(intent))
 
 
 def _handle_unpriced_estimate(error, *, surface, model=None, batch=False):
     if _refuse_metered_active():
         raise MeteredCallRefused(f"metered call refused (refuse_metered active): {surface} {model}") from error
-    if _unknown_estimate_cap_applies(batch=batch):
+    if _unknown_estimate_cap_applies():
         raise SpendGateRefused(f"Cap cannot be enforced for unpriced {surface} {model or ''}: {error}") from error
     print(f"[spend_gate] WARN {surface} {model or ''}: cost is NOT captured; {error}. "
           "Set a unit price with a source using `spendguard price` or `spendguard sync-prices`.", file=sys.stderr)
 
 
 def _handle_unruled_image(error, *, batch=False):
-    if _unknown_estimate_cap_applies(batch=batch):
+    limit = _cap() if batch else _rt_budget()
+    if math.isfinite(limit) or _unknown_estimate_cap_applies():
         raise SpendGateRefused(f"Cap cannot be enforced: image token estimate is UNRULED: {error}") from error
     print(f"[spend_gate] WARN image token estimate is UNRULED; cost cannot be estimated: {error}", file=sys.stderr)
 

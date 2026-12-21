@@ -42,6 +42,8 @@ BYTE_VOCABULARY_SIZE = 256
 TOKEN_PATTERN = r'(?s).'
 AUTHORED_CASE_CEILING = 1000
 FIXTURE = pathlib.Path(__file__).parent / 'fixtures' / 'retired_catalog_call_observation_table.jsonl'
+LEGACY_UNPRICED_REFUSAL_REASON = 'The unpriced effective model is refused for a single call by default.'
+ADMITTED_UNPRICED_ROW_GAP_REASON = 'The uncapped unpriced effective model is admitted, but no call row records the requested id.'
 
 
 def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, spelling=None, retired_id=None, target_stale=False):
@@ -201,7 +203,10 @@ def regenerate_retired_catalog_observation_fixture(destination):
             observed = run_isolated_authored_spelling_case(row['condition'])
         else:
             raise ValueError(f'Unknown catalog observation kind: {kind}')
-        return {**row, 'observed': observed}
+        updated = {**row, 'observed': observed}
+        if row.get('reason') in (LEGACY_UNPRICED_REFUSAL_REASON, ADMITTED_UNPRICED_ROW_GAP_REASON) and observed['result_error'] is None:
+            updated['reason'] = ADMITTED_UNPRICED_ROW_GAP_REASON
+        return updated
     with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
         output = ''.join(json.dumps(row, sort_keys=True) + '\n' for row in executor.map(observe_row, rows))
     pathlib.Path(destination).write_text(output)
