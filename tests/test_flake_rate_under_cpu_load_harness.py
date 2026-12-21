@@ -48,6 +48,21 @@ FLAKE_READINESS_PUBLISHED = b'R'
 
 
 class FlakeRateUnderCpuLoadHarnessTest(unittest.TestCase):
+    def test_flake_stdout_failure_marker_is_recorded(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / 'fixture.py'
+            fixture.write_text("print('[FAIL] x')\n")
+            out_dir = root / 'out'
+            result = subprocess.run(
+                [sys.executable, str(FLAKE_HARNESS_PATH), '--test-file', str(fixture),
+                 '--out-dir', str(out_dir), '--python', sys.executable],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            summary = json.loads((out_dir / 'summary.json').read_text())
+            self.assertEqual(summary['failed'], 1)
+
     def test_flake_high_inherited_descriptor_does_not_consume_capacity(self):
         program = '''import importlib.util, os, resource, sys
 spec = importlib.util.spec_from_file_location("fd_probe", sys.argv[1])
