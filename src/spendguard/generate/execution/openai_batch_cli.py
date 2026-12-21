@@ -18,6 +18,8 @@ submit); fetch polls batches.retrieve and, on completion, downloads the output (
 stay visible. Nothing hardcoded: tasks/jsonl, system, model, cap, avg-out, max-out, batch id, out path are args.
 """
 
+from spendguard.platform import iter_jsonl_records
+
 from ...capability_cli_parsing import add_registered_cli_argument
 import argparse
 import os
@@ -135,12 +137,12 @@ def _fetch_under_context(client, a):
         return 2
     text = client.files.content(b.output_file_id).text
     _write_preserving(a.out, text, a.force)
-    n = sum(1 for ln in text.splitlines() if ln.strip())
+    n = sum(1 for ln in iter_jsonl_records(text) if ln.strip())
     print(f"batch-fetch: wrote {n:,} result line(s) -> {a.out}")
     # a partial batch also has an error file — download it beside the output so failures are visible, not lost
     if getattr(b, "error_file_id", None):
         etext = client.files.content(b.error_file_id).text
         _write_preserving(a.out + ".errors", etext, a.force)
-        ne = sum(1 for ln in etext.splitlines() if ln.strip())
+        ne = sum(1 for ln in iter_jsonl_records(etext) if ln.strip())
         print(f"batch-fetch: {ne:,} errored request(s) -> {a.out}.errors")
     return 0

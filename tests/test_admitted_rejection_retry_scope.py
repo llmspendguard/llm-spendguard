@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import openai
-from spendguard import adapters
+from spendguard import adapters, models
 from spendguard.generate.execution import execution_accessors
 from spendguard.manage.routing.lane_fan_coordination import FanAdmissionClock
 from test_generation_knob_400_self_heal import (
@@ -35,7 +35,9 @@ def test_admitted_validation_rejection_retries_but_timeout_does_not():
             (clock.admission_deadline, lambda clock=clock: clock.record_fan_admission(0), clock.task_deadlines(0)))
         try:
             client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=provider_create)))
-            with patch.object(adapters.config, "api_key", return_value=object()), patch.object(openai, "OpenAI", return_value=client):
+            with patch.object(models, "reasons_by_default", return_value=False), \
+                 patch.object(adapters.config, "api_key", return_value=object()), \
+                 patch.object(openai, "OpenAI", return_value=client):
                 result = adapters.call(TEST_MODEL, TEST_PROMPT, temperature=UNSUPPORTED_KNOB_VALUE,
                                        max_tokens=adapters.TOKEN_FLOOR, intent=TEST_INTENT, measurement=True,
                                        metered_only=True, no_substitution=True, _route=False, _no_guard=True, retries=0)

@@ -195,6 +195,8 @@ def test_batch_estimators_use_each_request_model():
         def count(content, provider=None, model=None, _seen=seen):
             _seen.append(model)
             return 1
+        def count_detail(content, provider=None, model=None, **kwargs):
+            return count(content, provider=provider, model=model), {"images": 0, "pdf_pages": 0}
         if provider == "openai":
             rows = [{"url": "/v1/chat/completions", "body": {"model": model,
                     "messages": [{"content": "image"}], "max_tokens": 2}} for model in models]
@@ -204,7 +206,8 @@ def test_batch_estimators_use_each_request_model():
             rows = [{"params": {"model": model, "messages": [{"content": "image"}],
                                 "max_tokens": 2}} for model in models]
             estimate = lambda values: gate._estimate_anthropic_requests(values, declared_out=1)  # noqa: E731
-        with patch.object(gate, "_content_tokens", side_effect=count):
+        with patch.object(gate, "_content_tokens", side_effect=count), \
+             patch.object(content_tokens, "count_detail", side_effect=count_detail):
             combined = estimate(rows)
             assert seen == list(models), seen
             singles = [estimate([row]) for row in rows]

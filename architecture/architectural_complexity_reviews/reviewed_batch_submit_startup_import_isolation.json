@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; restore isolated startup and LF-only registry parsing",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/reconciliation/reconcile_anthropic.py": {
+      "old": {
+        "max_cc": 21,
+        "mi": 41.87740650963385
+      },
+      "new": {
+        "max_cc": 21,
+        "mi": 41.81336341117994
+      }
+    },
+    "src/spendguard/interface/capability_registry.py": {
+      "old": {
+        "max_cc": 7,
+        "mi": 52.69292582232469
+      },
+      "new": {
+        "max_cc": 8,
+        "mi": 52.31171967508359
+      }
+    }
+  }
+}

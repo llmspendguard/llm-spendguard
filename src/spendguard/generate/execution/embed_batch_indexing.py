@@ -1,5 +1,7 @@
 """Index submitted requests and vendor rows for embedding collection."""
 
+from spendguard.platform import iter_jsonl_records
+
 import json
 import sqlite3
 
@@ -32,7 +34,7 @@ def _index_embed_requests(client, batch, index):
         if not file_id:
             raise ValueError("vendor input file ID unavailable")
         with client.files.with_streaming_response.content(file_id) as response:
-            for line in response.iter_lines():
+            for line in iter_jsonl_records(response.iter_bytes()):
                 if not line or not str(line).strip():
                     continue
                 row = str(line)

@@ -18,6 +18,9 @@ Source: INTENT.md:103.
 - **SAFE-002-FR-02**: Block gate errors when `require()` made enforcement mandatory; otherwise warn and proceed.
 - **SAFE-002-FR-03**: Batch spend admission must refuse and record an unavailable estimate or cap check, including its exception class and message; an explicit force override must be recorded. Only explicitly identified infrastructure failures outside the cost check may fail open. This applies to batch-purpose uploads and batch creation for both providers. Owner 2026-12-20 15:42: fix all we can; every spend control must be real when it matters or fail loud. Coverage of direct OpenAI batch creation remains unproven.
 - **SAFE-002-FR-04**: Realtime pre-call estimation and cap-check failures must refuse with the exception class and message recorded, unless an explicit force override is recorded. Only explicitly identified infrastructure failures outside the cost check may fail open. Accounting after a completed call remains fail-open. Owner 2026-12-20 15:42; Owner 2026-12-15 13:02 and 15:06: ship working behavior within time bounds.
+- **SAFE-002-FR-05**: An explicit approved force override on guarded batch submission reaches the bulk gate and is recorded like a `GATE_FORCE` override; absent an override, the bulk gate still refuses. Owner 2026-12-15 12:45, 13:02 and 15:06: retain records, ship working behavior and complete efficiency work within time bounds.
+- **SAFE-002-FR-06**: A batch upload with an unsupported or indeterminate endpoint is deliberately refused through the SDK guard, rather than admitted as an ordinary gate error. A legacy row with messages and no URL is estimated as chat before applying its cap. Owner 2026-12-15 13:02 and 15:06: ship working behavior within time bounds.
+
 
 ## Acceptance Scenarios
 

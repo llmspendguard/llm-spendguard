@@ -26,6 +26,8 @@ PURE STATE persisted in the `lane_queue` table (the base sqlite, like lane_bandi
 Queue write guard, deliberate-stop, lock, and programming errors propagate rather than becoming empty data; transient
 sqlite operational failures degrade loudly where the caller can retry. Knobs are named constants + advisor.* config.
 """
+
+from spendguard.platform import iter_jsonl_records
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from spendguard.manage.routing import routing_accessors
 import datetime
@@ -1978,7 +1980,7 @@ def _queue_archive_candidate_lines(candidate, active_archive):
             payload = stream.read(QUEUE_ACTIVE_ARCHIVE_MAX_BYTES + 1)
         if len(payload) > QUEUE_ACTIVE_ARCHIVE_MAX_BYTES:
             raise OSError("active queue archive exceeds its bound; owner rotation required")
-        yield from payload.decode("utf-8").splitlines()
+        yield from iter_jsonl_records(payload.decode("utf-8"))
     else:
         import gzip
         opener = gzip.open if candidate.endswith(".gz") else open
@@ -2665,6 +2667,7 @@ def maintain_retired_ledger_storage(*, deadline_at=None):
     from ...store.money_ledger import drain_retired_rollup_journal_batch
     from ...store.call_corpus import migrate_retained_content_batch
     from ...store.call_corpus import backfill_call_io_metadata_batch
+    from ...store.call_corpus import maintain_reasoning_identity_index_batch
     started = time.monotonic()
     if deadline_at is None:
         deadline_at = started + MAINTENANCE_MIGRATION_BUDGET_SECONDS
@@ -2680,7 +2683,8 @@ def maintain_retired_ledger_storage(*, deadline_at=None):
         for name, field, operation in (
                 ("retired_rollup_journal", "retired_rollup_rows", drain_retired_rollup_journal_batch),
                 ("retained_call_content", "content_rows", migrate_retained_content_batch),
-                ("call_io_metadata", "call_io_metadata_rows", backfill_call_io_metadata_batch)):
+                ("call_io_metadata", "call_io_metadata_rows", backfill_call_io_metadata_batch),
+                ("reasoning_identity_index", "reasoning_identity_rows", maintain_reasoning_identity_index_batch)):
             try:
                 remaining = max(0.0, deadline_at - time.monotonic())
                 if not remaining:

@@ -3140,6 +3140,7 @@
         "effort_ok": true,
         "reasoning_floor": null,
         "reasons_by_default": true,
+        "reasons_by_default_basis": "Observed 3,257,369 reasoning tokens across 2,220 calls; owner accounting evidence 2026-12-20",
         "tokens_param": "max_tokens",
         "style": "param"
       },

@@ -22,6 +22,8 @@ The advisor judge's shipped default is read from the model catalog for configura
 
 - **SAFE-003-FR-01**: Each paid batch has a separate zero-spend estimate and projections above the applicable cap are refused; prices come from the pricing authority.
 
+  Batch submission and the upload gate use the same per-row estimate, selecting generation or embeddings by the declared endpoint and catalog model kind. Responses input includes instructions and input; its output budget uses the requested maximum or the model output cap. Unknown endpoints are refused by name. Owner 2026-12-15 12:45, 13:02 and 15:06: retain records, ship working behavior and complete efficiency work within time bounds.
+
 - **SAFE-003-FR-02**: Estimate execution dispatch cardinality and effective reasoning/output behavior (`INTENT.md:121–128`; owner confirmation, 2026-12-11).
 
 - **SAFE-003-FR-03**: Project bulk lane calls using configured concurrency; unknown quota headroom alone does not refuse admission, regardless of fan size. Runtime completion and health can change the eventual allocation, so this projection is not a guarantee. Owner 2026-12-15 12:45, 13:02, and 15:06: retain records, ship working behavior, and complete efficiency work within time bounds. Regression: `tests/test_unknown_quota_fan_capacity.py`.

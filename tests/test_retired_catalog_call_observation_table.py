@@ -135,12 +135,12 @@ def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, sp
                 batch_unpriced = None
                 with tempfile.TemporaryDirectory(prefix='spendguard-agent-batch-') as batch_dir:
                     batch_file = pathlib.Path(batch_dir) / 'request.jsonl'
-                    batch_file.write_text(json.dumps({'body': {'model': REQUESTED, 'input': 'offline'}}) + '\n')
+                    batch_file.write_text(json.dumps({'url': '/v1/embeddings', 'body': {'model': REQUESTED, 'input': 'offline'}}) + '\n')
                     batch_estimate = submit.estimate_submission_jsonl_cost(str(batch_file), REQUESTED)
                     assert batch_estimate['token_basis'] == 'tiktoken'
                     assert batch_estimate['in_tok'] == len(encoder.encode('offline'))
                     if outcome == 'SpendGateRefused' and checks[0][1] is None:
-                        batch_file.write_text(json.dumps({'body': {'model': checks[0][0], 'input': 'offline'}}) + '\n')
+                        batch_file.write_text(json.dumps({'url': '/v1/embeddings', 'body': {'model': checks[0][0], 'input': 'offline'}}) + '\n')
                         try:
                             with contextlib.redirect_stdout(io.StringIO()):
                                 submit.guarded_submit(str(batch_file), checks[0][0], cap_dollars=0, submit=True, force=True)
