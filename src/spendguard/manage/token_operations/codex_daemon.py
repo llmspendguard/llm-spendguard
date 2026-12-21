@@ -756,10 +756,21 @@ class _CodexDaemonPool:
 
     def _pool_start_recovery(self, worker, retire=False):
         """Transfer exactly one existing lease to the existing asynchronous recovery path."""
-        recovery = threading.Thread(target=self._pool_recover_worker, args=(worker, retire), daemon=True)
+        def supervise_pool_recovery():
+            try:
+                self._pool_recover_worker(worker, retire)
+            except BaseException as exc:
+                with self._pool_lock:
+                    if not self._pool_stopping.is_set():
+                        config.warn_once(f"[spendguard] codex pool recovery failed: {exc}")
+
+        recovery = threading.Thread(target=supervise_pool_recovery, daemon=True)
         with self._pool_lock:
-            recovery.start()
-            self._pool_recoveries.add(recovery)
+            if not self._pool_stopping.is_set():
+                recovery.start()
+                self._pool_recoveries.add(recovery)
+                return
+        self._pool_checkin_worker(worker)
 
     def _pool_recover_worker(self, worker, retire=False):
         """Keep a failed child's lease until its own lifecycle has reaped and replaced it."""
@@ -779,16 +790,24 @@ class _CodexDaemonPool:
                             self._pool_record_lifecycle("retire", "lease no progress", worker)
                         worker.shutdown()
                         reaped = True
+                    if self._pool_stopping.is_set():
+                        break
                     if retire:
                         # A late return must not mutate the next lease's daemon/process registries.
                         replacement = self._pool_worker_factory()
                         self._remove_pool_worker_home(worker)
                         self._configure_pool_worker(slot_index, replacement, settings["isolate_homes"])
                         with self._pool_lock:
-                            lease = self._pool_leases.pop(id(worker), None)
-                            if lease is not None:
-                                self._pool_leases[id(replacement)] = lease
-                            self._workers[slot_index] = replacement
+                            stopping = self._pool_stopping.is_set()
+                            if not stopping:
+                                lease = self._pool_leases.pop(id(worker), None)
+                                if lease is not None:
+                                    self._pool_leases[id(replacement)] = lease
+                                self._workers[slot_index] = replacement
+                        if stopping:
+                            replacement.shutdown()
+                            self._remove_pool_worker_home(replacement)
+                            break
                         worker = replacement
                         retire = False
                     if worker.ensure_running() is not None:
@@ -802,12 +821,14 @@ class _CodexDaemonPool:
                     failure = str(exc)
                     resource_exhausted = isinstance(exc, OSError) and exc.errno == errno.EMFILE
                 with self._pool_lock:
+                    if self._pool_stopping.is_set():
+                        break
                     self._pool_degraded[slot_index] = failure
                     self._pool_lock.notify_all()
+                    config.warn_once(f"[spendguard] DEGRADED codex pool slot {slot_index}: {failure}; retrying respawn")
                 if owns_slot:
                     self._slots.release()
                     owns_slot = False
-                config.warn_once(f"[spendguard] DEGRADED codex pool slot {slot_index}: {failure}; retrying respawn")
                 if resource_exhausted:
                     backoff = max(backoff, settings["resource_exhaustion_backoff_s"])
                 if self._pool_stopping.wait(backoff):
@@ -815,7 +836,6 @@ class _CodexDaemonPool:
                 backoff = min(ceiling, backoff * config.CODEX_POOL_RESPAWN_BACKOFF_MULTIPLIER)
             if self._pool_stopping.is_set():
                 worker.shutdown()
-                self._remove_pool_worker_home(worker)
         finally:
             self._pool_checkin_worker(worker, release_slot=owns_slot)
             with self._pool_lock:
@@ -1030,12 +1050,19 @@ class _CodexDaemonPool:
         return self._pool_restart_requested.is_set()
 
     def pool_shutdown(self):
-        self._pool_stopping.set()
-        for worker in self._workers:
+        with self._pool_lock:
+            self._pool_stopping.set()
+            recoveries = tuple(self._pool_recoveries)
+            workers = tuple(self._workers)
+        for worker in workers:
             if worker.running():
                 self._pool_record_lifecycle("retire", "pool shutdown", worker)
             worker.shutdown()
             self._remove_pool_worker_home(worker)
+        deadline = time.monotonic() + self.STARTUP_TIMEOUT_S
+        for recovery in recoveries:
+            if recovery is not threading.current_thread():
+                recovery.join(max(0, deadline - time.monotonic()))
 
     ensure_running = pool_ensure_running
     run_warm = pool_run_warm
