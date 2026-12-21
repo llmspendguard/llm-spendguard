@@ -13,6 +13,8 @@ response is handled. CONTEXT: `thread/start` returns a thread id; passing it bac
 the conversation; omitting it (the default) starts a FRESH, context-isolated thread per call — that is what makes one
 warm server a POOL of independent prompts rather than one growing conversation.
 """
+
+from spendguard.platform import iter_jsonl_records
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 import atexit
 import contextvars
@@ -1127,7 +1129,7 @@ def codex_event_stream_usage(stdout):
                 in_tok = max(in_tok, int(v))
             elif k == "output_tokens" and isinstance(v, (int, float)):
                 out_tok = max(out_tok, int(v))
-    for ln in (stdout or "").splitlines():
+    for ln in iter_jsonl_records(stdout or ""):
         s = ln.strip()
         if not s.startswith("{"):
             continue

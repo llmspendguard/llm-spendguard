@@ -11,6 +11,7 @@ Owner decision, 2026-12-11: a whole job without a budget runs after an estimate 
 ## Functional Requirements
 
 - **DELIVERY-003-FR-01**: Given jobs and a goal, plan capability-aware routes, estimate, budget-gate and execute. Account for every submitted ID with a result, pending handle, failure, refusal or deliberate-stop disposition; collect pending work eventually where applicable. A stop is not a successful result (SAFE-005).
+  Batch JSONL input and output records are delimited only by newline, including streamed output; Unicode line separators within JSON strings remain part of the record. Owner 2026-12-15 12:45, 13:02 and 15:06: retain records, ship working behavior and complete efficiency work within time bounds.
 - **DELIVERY-003-FR-02**: A supplied `budget_usd` is a running cap enforced at the call door, in addition to refusing an upfront estimate above the cap (INTENT.md:126–128).
 - **DELIVERY-003-FR-03**: For no budget, show an observable estimate event to the caller before the first dispatch and then run. This applies to human CLI, agent MCP `spendguard_run_jobs`, and Python `run_jobs`; a result returned only after dispatch does not establish predispatch display.
 

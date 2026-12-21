@@ -1,5 +1,7 @@
 """Interpret embedding results and preserve provider row errors."""
 
+from spendguard.platform import iter_jsonl_records
+
 EMBED_COLLECTION_INCOMPLETE_STATE = "INCOMPLETE"
 
 
@@ -58,7 +60,7 @@ def stream_missing_embed_ids(client, batch, seen, input_counts):
         raise ValueError("vendor input file ID unavailable")
     seen.execute("CREATE TEMP TABLE submitted (cid TEXT)")
     with client.files.with_streaming_response.content(input_id) as response:
-        for line in response.iter_lines():
+        for line in iter_jsonl_records(response.iter_bytes()):
             if not line or not str(line).strip():
                 continue
             row = json.loads(line)

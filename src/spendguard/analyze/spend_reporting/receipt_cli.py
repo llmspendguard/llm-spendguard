@@ -104,7 +104,7 @@ try:
             f.seek(0, 2); sz = f.tell(); f.seek(max(0, sz - 65536))
             tail = f.read().decode("utf-8", "ignore")
         ctx = 0
-        for ln in reversed(tail.splitlines()):
+        for ln in reversed(tail.split("\n")):
             if '"usage"' not in ln:
                 continue
             try:
