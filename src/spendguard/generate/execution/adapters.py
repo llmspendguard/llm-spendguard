@@ -59,6 +59,26 @@ from .providers import (  # noqa: F401  (compatibility re-exports remain public 
 LANE_MIN_REMAINING_TIMEOUT_S = 0.001
 _LANE_INFLIGHT_LOCK = threading.Lock()
 _LANE_INFLIGHT_COUNTS = {}
+_applied_deadline_context = contextvars.ContextVar("applied_deadline_context", default=None)
+
+
+def _applied_deadline_fields(state):
+    """Build the same public deadline fields for results and lane refusals."""
+    return {"applied_deadline_s": state["seconds"], "deadline_basis": state["basis"],
+            "deadline_attempts": [dict(attempt) for attempt in state["attempts"]]}
+
+
+@contextlib.contextmanager
+def _record_deadline_attempt(kind, target, timeout):
+    state = _applied_deadline_context.get()
+    started = time.monotonic()
+    attempt = {kind: target, "timeout_s": timeout, "elapsed_s": 0.0}
+    if state is not None:
+        state["attempts"].append(attempt)
+    try:
+        yield
+    finally:
+        attempt["elapsed_s"] = time.monotonic() - started
 
 
 @contextlib.contextmanager
@@ -392,8 +412,36 @@ def _returns_callresult(fn):
     `.text`-is-None footgun — the same 'safety must not be opt-in' rule the call() docstring states for truncation."""
     @functools.wraps(fn)
     def _wrapped(*args, **kwargs):
-        r = fn(*args, **kwargs)
-        return CallResult(r) if (isinstance(r, dict) and not isinstance(r, CallResult)) else r
+        state = _applied_deadline_context.get()
+        owner = state is None
+        if owner:
+            timeout = kwargs.get("timeout_s", args[6] if len(args) > 6 else None)
+            seconds = float(timeout) if timeout is not None else None
+            started_at = time.monotonic()
+            state = {"seconds": seconds, "basis": "caller_timeout" if seconds is not None else
+                     "provider_default_unknown", "attempts": [],
+                     "started_at": started_at, "deadline_at": started_at + seconds if seconds is not None else None,
+                     "lane_selected": False}
+            token = _applied_deadline_context.set(state)
+        elif state["deadline_at"] is not None:
+            remaining = max(0.0, state["deadline_at"] - time.monotonic())
+            if len(args) > 6:
+                args = (*args[:6], remaining, *args[7:])
+            else:
+                kwargs["timeout_s"] = remaining
+        try:
+            r = fn(*args, **kwargs)
+            if isinstance(r, dict):
+                r = CallResult({**r, **_applied_deadline_fields(state)})
+            return r
+        except (_admission_refusal_errors.LaneRetryableRefusal,
+                _admission_refusal_errors.LaneUnavailableRefusal) as refusal:
+            for name, value in _applied_deadline_fields(state).items():
+                setattr(refusal, name, value)
+            raise
+        finally:
+            if owner:
+                _applied_deadline_context.reset(token)
     return _wrapped
 
 
@@ -601,6 +649,8 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                     the result alone, on success AND on error.
       in_tok/out_tok/latency/finish_reason  usage + why the reply ended (finish_reason 'length' = truncated)
       substituted_from  present when a lane miss was served by a DIFFERENT lane/model (provenance)
+      applied_deadline_s, deadline_basis, deadline_attempts  applied whole-call deadline, its selection basis,
+                    and per-attempt lane/provider, timeout_s and elapsed_s; an unknown provider default is None.
       on FAILURE (error is non-None): error (one-line message), error_type (the exception CLASS — e.g.
                     APITimeoutError [deadline] vs APIConnectionError [transport] vs NotFoundError [bad model]),
                     status_code (HTTP status if any), provider_error (the real response BODY, not the one-line
@@ -1856,6 +1906,24 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 in_chars=len(prompt or "") + len(system or ""))
             _lane_timeout = min(_lane_cap, max(_lane_floor, _sized_timeout or _lane_floor))
         _lane_deadline = time.monotonic() + _lane_timeout
+        _deadline_state = _applied_deadline_context.get()
+        if _deadline_state is not None and not _deadline_state["lane_selected"]:
+            if timeout_s is not None:
+                _public_basis = "lane_cap_clamped" if float(timeout_s) > _lane_cap else "caller_timeout"
+            elif (_sized_timeout or _lane_floor) > _lane_cap:
+                _public_basis = "lane_cap_clamped"
+            elif not _sized_timeout or _sized_timeout < _lane_floor or _lane_budget_basis == "lane-floor":
+                _public_basis = "lane_floor"
+            elif _lane_budget_basis == "reasoning-floor":
+                _public_basis = "reasoning_floor"
+            else:
+                _public_basis = "measured_latency"
+            if _public_basis != "caller_timeout" or _deadline_state["seconds"] is None:
+                _deadline_state.update(seconds=_lane_timeout,
+                                       deadline_at=_deadline_state["started_at"] + _lane_timeout,
+                                       basis=_public_basis)
+            _lane_deadline = min(_lane_deadline, _deadline_state["deadline_at"])
+            _deadline_state["lane_selected"] = True
         if _lane_timeout <= 0:
             refusal = _admission_refusal_errors.LaneRetryableRefusal(
                 "lane caller deadline exhausted during admission")
@@ -1946,9 +2014,10 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                 refusal.reason, refusal.lane, refusal.retry_after = (
                                     "miss:deadline_expired", lane_name, _attempt_retry_after)
                                 raise refusal
-                            _s = _lane_request(prompt, system=_corrected_sys, model=_lane_model,
-                                               timeout=_remaining_attempt,
-                                               reasoning=reasoning, max_tokens=max_tokens, **_managed_retry)
+                            with _record_deadline_attempt("lane", lane_name, _remaining_attempt):
+                                _s = _lane_request(prompt, system=_corrected_sys, model=_lane_model,
+                                                   timeout=_remaining_attempt,
+                                                   reasoning=reasoning, max_tokens=max_tokens, **_managed_retry)
                         finally:
                             _retry_accessors.provider_retry_evidence.reset(_retry_token)
                         #                                                                        so the escalation ladder can RAISE its cap
@@ -2307,8 +2376,13 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
         with _call_corpus_accessors.resolve_calls_fell_from_context(lane_name, reason=_lane_reason), _call_corpus_accessors.resolve_calls_redirect_context(
                 model, "lane-unavailable: metered fallback", "api"):
+            _remaining_fallback = _lane_deadline - time.monotonic()
+            if _remaining_fallback <= 0:
+                refusal = _admission_refusal_errors.LaneRetryableRefusal("lane deadline exhausted before metered fallback")
+                refusal.reason, refusal.lane, refusal.retry_after = "miss:deadline_expired", lane_name, _ra
+                raise refusal
             out = _call_once(_fb_model, prompt, max_tokens=max_tokens, system=system, reasoning=_fb_reasoning,
-                             schema=schema, timeout_s=timeout_s, _skip_lane=True, _no_sub=_no_sub, _internal_pin=_internal_pin,
+                             schema=schema, timeout_s=_remaining_fallback, _skip_lane=True, _no_sub=_no_sub, _internal_pin=_internal_pin,
                              _recovery_proof=_recovery)
         out = out if isinstance(out, dict) else {"error": "metered fallback returned no result dict", "cost": None}
         out["fell_from"] = lane_name
@@ -2477,6 +2551,16 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # connection → cancels the request, stops billing) and raise _CallDeadline. In-time → the full message,
             # so usage/cost stay EXACT. No timeout_s → the plain stream (unchanged).
             def _anth_msg(_kw):                               # one final message; timeout_s bounds it at wall-clock
+                nonlocal timeout_s
+                state = _applied_deadline_context.get()
+                if state is not None and state["deadline_at"] is not None:
+                    timeout_s = state["deadline_at"] - time.monotonic()
+                    if timeout_s <= 0:
+                        raise _CallDeadline("whole-call deadline exhausted before provider attempt")
+                with _record_deadline_attempt("provider", prov, timeout_s):
+                    return _anth_msg_attempt(_kw)
+
+            def _anth_msg_attempt(_kw):
                 if timeout_s:
                     _abox = {}
                     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
@@ -2718,6 +2802,16 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 _learn_success_limits(prov, _res)        # _res is the RAW wrapper → learn its headers, then parse
                 return _res.parse()
             def _bounded_create(**cw):
+                nonlocal timeout_s
+                state = _applied_deadline_context.get()
+                if state is not None and state["deadline_at"] is not None:
+                    timeout_s = state["deadline_at"] - time.monotonic()
+                    if timeout_s <= 0:
+                        raise _CallDeadline("whole-call deadline exhausted before provider attempt")
+                with _record_deadline_attempt("provider", prov, timeout_s):
+                    return _bounded_create_attempt(**cw)
+
+            def _bounded_create_attempt(**cw):
                 if not timeout_s:
                     return _finish_create(_execution_accessors.admit_prepared_provider_call(_raw_create, **cw))
                 _box = {}
