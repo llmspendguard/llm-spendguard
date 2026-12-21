@@ -84,6 +84,8 @@ def test_early_clipped_metered_timeout_preserves_health():
     def timeout_probe(prov, mid, timeout_s):
         return prov, {"model": mid, "reachable": False, "reason": "probe timed out", "timed_out": True}
     with patch.object(reliability, "plan", return_value={"lanes": [(lane, None)], "metered": [(provider, "fixture")]}), \
+         patch.object(reliability, "sweep_estimate", return_value={}), \
+         patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
          patch.object(reliability, "_probe_metered_one", side_effect=timeout_probe), \
          patch("spendguard.platform.platform_accessors.resolve_register_consumer"), \
          patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[{"lane": lane, "ok": True}]):
@@ -110,6 +112,7 @@ def test_lane_clipped_timeout_and_full_budget_timeout_are_distinct():
         row = {"lane": lane, "ok": False, "error": "probe timed out", "timed_out": True, "timeout_clipped": clipped,
                "causes": [{"kind": "unreviewed", "source": "lane", "reason": "probe timed out"}]}
         with patch.object(reliability, "plan", return_value=plan), \
+             patch.object(reliability, "sweep_estimate", return_value={}), \
              patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[row]):
             return reliability.sweep(run=True, deadline=time.monotonic() + CLIPPED_SWEEP_DEADLINE_S)
     clipped = run_probe(True)
@@ -159,6 +162,8 @@ def test_metered_probe_unfinished_at_deadline_is_unmeasured():
             finished.set()
     try:
         with patch.object(reliability, "plan", return_value={"lanes": [], "metered": [(provider, "fixture")]}), \
+             patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
+             patch.object(reliability, "sweep_estimate", return_value={}), \
              patch.object(reliability, "_probe_metered_one", side_effect=blocked_probe), \
              patch("spendguard.platform.platform_accessors.resolve_register_consumer"):
             result = reliability.sweep(run=True, timeout_s=CLIPPED_PROBE_TIMEOUT_S,
@@ -218,6 +223,7 @@ def test_completed_probe_timeouts_are_unreviewed_in_both_cli_modes():
             output = io.StringIO()
             with patch.object(reliability, "plan", return_value=plan), \
                  patch.object(reliability, "sweep_estimate", return_value=estimate), \
+                 patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
                  patch.object(reliability, "_probe_metered_one", return_value=(provider, provider_row)), \
                  patch("spendguard.platform.platform_accessors.resolve_register_consumer"), \
                  patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[lane_row]), \
@@ -244,7 +250,6 @@ def test_clipped_metered_timeout_preserves_probe_cause():
     from unittest.mock import patch
 
     provider = "clipped-evidence-provider"
-    deadline = time.monotonic() + TEST_CLIPPED_EVIDENCE_DEADLINE_S
     real_wait = concurrent.futures.wait
 
     def timed_out_probe(prov, mid, timeout_s):
@@ -253,9 +258,11 @@ def test_clipped_metered_timeout_preserves_probe_cause():
 
     with patch.object(reliability, "plan", return_value={"lanes": [], "metered": [(provider, "fixture")]}), \
          patch.object(reliability, "sweep_estimate", return_value={}), \
+         patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
          patch.object(reliability, "_probe_metered_one", side_effect=timed_out_probe), \
          patch("spendguard.platform.platform_accessors.resolve_register_consumer"), \
          patch("concurrent.futures.wait", side_effect=lambda futures, timeout: real_wait(futures)):
+        deadline = time.monotonic() + TEST_CLIPPED_EVIDENCE_DEADLINE_S
         result = reliability.sweep(run=True, timeout_s=CLIPPED_PROBE_TIMEOUT_S, deadline=deadline)
     assert result["outcome_reasons"] == ["distinct timeout evidence", "overall deadline exceeded"]
 

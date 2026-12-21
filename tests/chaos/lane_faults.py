@@ -7,6 +7,7 @@ import concurrent.futures
 import os
 import tempfile
 import threading
+import time
 from unittest.mock import patch
 
 isolated_home_owner = tempfile.TemporaryDirectory(prefix="sg-lane-chaos-")
@@ -33,13 +34,16 @@ class RecoveringFaultLane:
     TIMEOUT_S = 30
     MIN_TIMEOUT_S = 1
 
-    def __init__(self, fail_count, shape="timeout"):
+    def __init__(self, fail_count, shape="timeout", delay_s=0):
         self.fail_count = fail_count
         self.shape = shape
+        self.delay_s = delay_s
         self.lock = threading.Lock()
         self.counts = {}
 
     def run_prompt(self, prompt, **kwargs):
+        if self.delay_s:
+            time.sleep(self.delay_s)
         with self.lock:
             n = self.counts.get(prompt, 0) + 1
             self.counts[prompt] = n
@@ -79,8 +83,8 @@ def run_lane_chaos_contract():
             return {"text": "simulated metered reply", "executor": "api", "cost": 0.0, "error": None}
         return real_once(model, prompt, **kwargs)
 
-    def exercise_fault_wave(fail_count, alternate, shape):
-        primary = RecoveringFaultLane(fail_count, shape)
+    def exercise_fault_wave(fail_count, alternate, shape, delay_s=0):
+        primary = RecoveringFaultLane(fail_count, shape, delay_s)
         secondary = RecoveringFaultLane(0)
         mapping = {"openai": ("codex", primary), "anthropic": ("claude-code", secondary)}
         admission = threading.local()
@@ -184,15 +188,11 @@ def run_lane_chaos_contract():
     assert all(any(e["rung"] == "shed" for e in r["lane_recovery"]) for r in results)
     assert not gate_decisions, "ready alternate reached paid door"
 
-    # Allow the configured maximum jitter for all failed polls plus the queue's
-    # storage-write budget; other waves retain the short exhaustion deadline.
-    backoff = lane_recovery.recovery_setting("backoff_s", 1.2)
-    multiplier = lane_recovery.recovery_setting("backoff_multiplier", 2.0)
-    queued_deadline = adapters.config.LEDGER_WRITE_TIMEOUT_S + sum(
-        2 * backoff * multiplier ** n for n in range(CHAOS_QUEUED_FAILURE_COUNT)
-    )
-    with patch.dict(os.environ, {"SPENDGUARD_LANE_QUEUE_DEADLINE_S": str(queued_deadline)}):
-        results, primary = exercise_fault_wave(CHAOS_QUEUED_FAILURE_COUNT, False, "HTTP 429")
+    # Simulate a slow host using the expiry-wave budget, so the old deadline fails reliably.
+    slow_lane_delay_s = float(os.environ["SPENDGUARD_LANE_QUEUE_DEADLINE_S"])
+    # The successful wave owns the fake lane's execution budget; expiry waves stay short.
+    with patch.dict(os.environ, {"SPENDGUARD_LANE_QUEUE_DEADLINE_S": str(RecoveringFaultLane.TIMEOUT_S)}):
+        results, primary = exercise_fault_wave(CHAOS_QUEUED_FAILURE_COUNT, False, "HTTP 429", delay_s=slow_lane_delay_s)
     assert all(r.get("executor") == "codex" and not r.get("error") for r in results), results
     assert all(n == 6 for n in primary.counts.values())
     assert all(any(e["rung"] == "queue" for e in r["lane_recovery"]) for r in results)

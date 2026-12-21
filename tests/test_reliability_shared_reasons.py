@@ -38,6 +38,7 @@ def test_sweep_records_completed_metered_failure_before_lane_deadline():
     try:
         with patch.object(reliability, "plan", return_value={"metered": [("provider", "model")], "lanes": [("lane", "model")]}), \
              patch.object(reliability, "sweep_estimate", return_value={}), \
+             patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
              patch.object(reliability, "_probe_metered_one", return_value=("provider", row)), \
              patch.object(platform_accessors, "resolve_register_consumer"), \
              patch.object(platform_accessors, "resolve_probe", side_effect=blocked_lane_probe):
@@ -60,6 +61,7 @@ def test_metered_exception_survives_deadline_during_traceback_formatting():
     try:
         with patch.object(reliability, "plan", return_value={"metered": [("provider", "model")], "lanes": []}), \
              patch.object(reliability, "sweep_estimate", return_value={}), \
+             patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
              patch.object(platform_accessors, "resolve_register_consumer"), \
              patch.object(reliability._execution_accessors, "resolve_call", side_effect=TimeoutError("probe exception evidence")), \
              patch("traceback.format_exc", side_effect=blocked_traceback):
@@ -83,6 +85,7 @@ def test_metered_error_survives_deadline_during_failure_classification():
     try:
         with patch.object(reliability, "plan", return_value={"metered": [("provider", "model")], "lanes": []}), \
              patch.object(reliability, "sweep_estimate", return_value={}), \
+             patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
              patch.object(platform_accessors, "resolve_register_consumer"), \
              patch.object(reliability._execution_accessors, "resolve_call", return_value={"error": FAILURE_REASON}), \
              patch.object(reliability._execution_accessors, "resolve__exception_failure_kind", side_effect=blocked_classification):
