@@ -27,7 +27,8 @@ def unpriced_admission_context(capped):
     stack.enter_context(patch.object(config, "daily_cap", return_value=UNPRICED_TEST_CAP if capped else None))
     stack.enter_context(patch.object(config, "monthly_cap", return_value=None))
     stack.enter_context(patch.object(config, "scoped_intent_authorizations", return_value=[]))
-    stack.enter_context(patch.object(gate, "_calls_cap_applies", return_value=False))
+    stack.enter_context(patch.object(config, "intent_cap", return_value=None))
+    stack.enter_context(patch.object(config, "matching_intent_family_caps", return_value={}))
     return stack
 
 
@@ -71,6 +72,20 @@ def test_unpriced_covering_cap_sources():
             except gate.SpendGateRefused:
                 continue
             raise AssertionError(f"{cap_source} failed to cover the unpriced call")
+
+
+def test_unpriced_allow_override_and_unrelated_intent_cap():
+    calls_cap_applies = gate._calls_cap_applies
+    for allow_override in (False, True):
+        with unpriced_admission_context(False), \
+             patch.object(gate._call_corpus_accessors, "resolve_calls_current", return_value={"intent": UNPRICED_TEST_INTENT}), \
+             patch.object(gate, "_allow", return_value=allow_override), \
+             patch.object(gate, "_calls_cap_applies", side_effect=calls_cap_applies), \
+             patch.object(config, "intent_cap", side_effect=lambda label, allowed=allow_override: UNPRICED_TEST_CAP if allowed or label != UNPRICED_TEST_INTENT else None), \
+             patch.object(config, "matching_intent_family_caps", return_value={}), \
+             contextlib.redirect_stderr(io.StringIO()) as output:
+            gate._handle_unpriced_estimate(pricing.PriceUnknownError(UNPRICED_TEST_MODEL), surface="realtime")
+            assert "not captured" in output.getvalue().lower()
 
 
 def test_batch_typed_unpriced_follows_cap_policy():
@@ -124,6 +139,7 @@ def test_batch_image_fallback_error_records_cause_and_force():
 if __name__ == "__main__":
     test_realtime_typed_unpriced_follows_cap_policy()
     test_unpriced_covering_cap_sources()
+    test_unpriced_allow_override_and_unrelated_intent_cap()
     test_batch_typed_unpriced_follows_cap_policy()
     test_unpriced_batch_after_image_fallback_is_admitted()
     test_batch_image_fallback_error_records_cause_and_force()
