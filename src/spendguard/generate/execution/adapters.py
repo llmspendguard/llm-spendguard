@@ -586,6 +586,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     except Exception:
         pass
     _model_defaulted = not model
+    _successor_notice = aliases.pop("_successor_notice", None)
     # metered_only FORCES the exact model on the metered API, so it must ALSO pin the model: a substitution (best-value,
     # or a lane-bandit swap) would silently route to a DIFFERENT vendor's $0 lane, defeating BOTH the model choice and
     # the metered intent. That is the measured warden:tag_provenance_xcheck bypass — metered_only=True still yielded
@@ -762,7 +763,28 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     # resolver's own advisor call (_resolve_guard) so it cannot recurse. A DELIBERATE stop from the tiny resolver call
     # propagates (never a silent guess); any other resolver failure leaves the id as-is (the honest unserved path).
     _resolved_from = _resolution = None
-    if not getattr(_resolve_guard, "on", False):
+    if model and not _no_guard and not _probe and not getattr(_resolve_guard, "on", False):
+        from . import vendor_call as _successor_vendor
+        _successor_provider = provider_for(model)
+        _successor_raw = model.split(":", 1)[-1]
+        _successor_lane = _LANES.get(_successor_provider, (None,))[0]
+        _successor_executor = executor.strip().lower() if executor is not None else _executor()
+        if metered_only or images or _successor_executor not in ("pool", _successor_lane):
+            _successor_lane = None
+        _successor_reason = _successor_vendor.known_unserved_reason(
+            _successor_provider, _successor_raw, target_lane=_successor_lane)
+        if _successor_reason and not _caller_model_pin:
+            _successor_id, _successor_notice = _successor_vendor.resolve_unserved_model(
+                _successor_provider, _successor_raw, reason=_successor_reason, target_lane=_successor_lane)
+            if _successor_notice:
+                _resolved_from = model
+                _resolution = _successor_notice["basis"].removeprefix("substitute decision: ")
+                model = f"{_successor_provider}:{_successor_id}"
+    if _successor_notice:
+        # Keep the selected successor stable while retaining the caller's original admission policy.
+        no_substitution = True
+        _internal_pin = True
+    if not _caller_model_pin and not getattr(_resolve_guard, "on", False):
         try:
             from . import vendor_call as _vcres
             _rprov = provider_for(model)               # raises for a bare id with no registered provider
@@ -878,6 +900,9 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                     "error": _plan_redirect["reason"], "plan_risk": _plan_redirect.get("risk"),
                     "call_id": _refused_call_id}
         if _plan_redirect.get("action") == "redirect":
+            if _successor_notice:
+                return {"text": None, "error_type": "PlanAdmissionRefused", "reason": "successor_not_admitted",
+                        "error": "The catalog successor was not admitted under the caller's plan policy."}
             model = _plan_redirect["model"]
             no_substitution = True
             _internal_pin = True
@@ -895,12 +920,16 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         _retained_call_id = _retention_config.uid()
         _call_corpus_accessors.resolve_calls_set_context(root_call=_retained_call_id, attempt=1)
     from ... import routing_audit as _routing_audit
-    _call_corpus_accessors.resolve_calls_set_context(
-        routing_snapshot=_routing_audit.build_routing_snapshot(
+    _successor_notice = _successor_notice or (_ctx_before.get("routing_snapshot") or {}).get("substitution_notice")
+    _routing_snapshot = _routing_audit.build_routing_snapshot(
             intent=intent or sig or _ctx_before.get("intent"),
             plan_decision=_plan_redirect,
             best_value_pick=_pick,
-        ),
+        )
+    if _successor_notice:
+        _routing_snapshot["substitution_notice"] = _successor_notice
+    _call_corpus_accessors.resolve_calls_set_context(
+        routing_snapshot=_routing_snapshot,
         request_schema=schema,
         request_max_tokens=max_tokens,
         request_decomposition=decomposition,
@@ -1107,6 +1136,33 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             if _qrid is not None:
                 from ... import lane_queue as _route_lq2
                 _route_lq2.record_close(_qrid, r if isinstance(r, dict) else {"error": "call produced no result"})
+    if not _no_guard and not _probe and isinstance(r, dict):
+        from . import vendor_call as _successor_vendor
+        if _successor_vendor.is_model_not_found_result(r):
+            if _caller_model_pin:
+                r["error"] = f"{r.get('error')}; successor search skipped: caller pinned the model"
+            elif _successor_notice:
+                r["error"] = f"{r.get('error')}; successor search exhausted after substitution"
+            else:
+                _retry_provider = provider_for(model)
+                _retry_raw = model.split(":", 1)[-1]
+                _retry_lane = _LANES.get(_retry_provider, (None,))[0]
+                _retry_executor = executor.strip().lower() if executor is not None else _executor()
+                if metered_only or images or _retry_executor not in ("pool", _retry_lane):
+                    _retry_lane = None
+                _retry_id, _retry_notice = _successor_vendor.resolve_unserved_model(
+                    _retry_provider, _retry_raw, reason="model_not_found", target_lane=_retry_lane)
+                if _retry_notice:
+                    return call(f"{_retry_provider}:{_retry_id}", prompt, max_tokens=max_tokens, system=system,
+                                reasoning=reasoning, schema=schema, timeout_s=timeout_s, sig=sig, intent=intent,
+                                retries=retries, no_metered_fallback=no_metered_fallback, images=images,
+                                no_substitution=no_substitution, measurement=measurement, metered_only=metered_only,
+                                executor=executor, base_fallback=base_fallback, _route=_route,
+                                _internal_pin=_internal_pin, temperature=temperature, top_p=top_p, seed=seed,
+                                soft_deadline_s=soft_deadline_s, auth_over_quota=auth_over_quota,
+                                decomposition=decomposition, allow_metered_fallback=allow_metered_fallback,
+                                governed=_governed, _successor_notice=_retry_notice)
+                r["error"] = f"{r.get('error')}; successor search found no servable model"
     # TIER-3 — PROVIDER BASE-MODEL FALLBACK (the last hop of lane->metered->base). When the chosen model's whole
     # lane->metered attempt STILL errored on an AVAILABILITY failure, retry the SAME provider's RELIABLE BASE model so
     # the call yields SOME answer instead of an error — clearly LABELLED. base_fallback is default-ON (resolved above),
@@ -1175,6 +1231,10 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     # reach for instead — the metered provider API served it (a lane miss fell through, or there was no lane): executor
     # 'api'/'api-fallback', or (defensively) a cost with no lane executor recorded.
     if isinstance(r, dict):
+        if _successor_notice and not r.get("error"):
+            r["substitution_notice"] = _successor_notice
+            from . import vendor_call as _successor_vendor
+            _successor_vendor.warn_successor_substitution(_successor_notice)
         if not _no_guard and not _probe:
             r["call_id"] = r.get("call_id") or _retained_call_id
         _book_substitution(r)   # linked call_id is now present; book the value proof + learner evidence

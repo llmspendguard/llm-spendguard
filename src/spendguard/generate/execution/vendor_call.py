@@ -28,6 +28,7 @@ import concurrent.futures as cf
 import contextvars
 import threading
 import time
+import warnings
 
 from .execution_accessors import (  # noqa: F401  (public home re-exports include constants unused internally)
     DEADLINE_EXCEEDED, EMPTY, FAILURES, GATE_REFUSED, GOVERNOR_UNAVAILABLE, KINDS, OK, OVERLOADED,
@@ -47,6 +48,7 @@ from ... import config
 IN_PROCESS_RETRY_ATTEMPTS = 3
 
 _lock = threading.RLock()
+_warned_successor_pairs = set()
 # The shed-to-metered + deadline-split policy for a saturated $0 lane lives in ONE place — dispatch.admit (shared by
 # this module's call() and adapters.call(governed=True)). LANE_QUEUE_SHARE moved there with it.
 
@@ -690,7 +692,79 @@ _SYS_SERVED_SUBSTITUTE = (
     "cent.")
 
 
-def served_substitute(vendor, requested, *, target_lane=None):
+def known_unserved_reason(vendor, requested, target_lane=None):
+    """Return the catalog or lane fact that makes this request unservable, if known."""
+    from spendguard.store.reference_data import model_record, reference_data_accessors
+
+    bare = requested.split(":", 1)[-1]
+    record = model_record(bare) or {}
+    if record.get("retired_alias_of") or record.get("retired"):
+        return "retired"
+    if target_lane and bare in (reference_data_accessors.resolve_lane_unserved_ids(target_lane) or ()):
+        return "not_served_on_lane"
+    if not target_lane and served_check(vendor, bare) == "stale":
+        return "model_not_found"
+    return None
+
+
+def is_model_not_found_result(result):
+    """Recognize documented structured provider codes, without interpreting error prose."""
+    if not isinstance(result, dict):
+        return False
+    codes = {"model_not_found", "unsupported_model", "model_not_supported", "unsupported-model"}
+    if result.get("error_code") in codes or result.get("code") in codes:
+        return True
+    detail = result.get("provider_error", result.get("error"))
+    if isinstance(detail, str):
+        try:
+            detail = json.loads(detail)
+        except (TypeError, ValueError):
+            return False
+    return isinstance(detail, dict) and (
+        detail.get("code") in codes or is_model_not_found_result(detail.get("error")))
+
+
+def resolve_unserved_model(vendor, requested, *, reason, target_lane=None):
+    """Resolve a known unavailable model and describe the catalog rate difference."""
+    from ... import pricing
+    from spendguard.store.reference_data import model_record
+
+    requested = requested.split(":", 1)[-1]
+    used, decision = served_substitute(vendor, requested, target_lane=target_lane, force=True)
+    if used == requested:
+        return requested, None
+    successor = (model_record(requested) or {}).get("successor") or {}
+    if successor.get("id") == used:
+        basis = f"catalog:{requested}:successor:{successor.get('decided', 'undated')}"
+    else:
+        basis = f"substitute decision: {decision or 'served candidate'}"
+    def rate(model):
+        try:
+            return pricing.price(model, provider=vendor)
+        except KeyError:
+            return {}
+
+    old_rate, new_rate = rate(requested), rate(used)
+    delta = {label: (new_rate.get(key) - old_rate.get(key)
+                     if old_rate.get(key) is not None and new_rate.get(key) is not None else None)
+             for label, key in (("input", "in_"), ("output", "out"))}
+    return used, {"requested_model": requested, "model_used": used, "reason": reason,
+                  "basis": basis, "price_delta_per_mtok": delta}
+
+
+def warn_successor_substitution(notice):
+    """Warn once per requested and used model pair for this process."""
+    pair = (notice["requested_model"], notice["model_used"])
+    with _lock:
+        if pair in _warned_successor_pairs:
+            return
+        _warned_successor_pairs.add(pair)
+    warnings.warn(f"[spendguard] {pair[0]} was replaced by {pair[1]}: {notice['reason']} "
+                  f"({notice['basis']}); price delta per Mtok: {notice['price_delta_per_mtok']}",
+                  UserWarning, stacklevel=2)
+
+
+def served_substitute(vendor, requested, *, target_lane=None, force=False):
     """(served_id, reason) — the served model that best delivers what `requested` asked for, chosen AGENTICALLY when
     `vendor` does not serve `requested`, or (requested, None) when it is already served (nothing to resolve).
 
@@ -704,7 +778,7 @@ def served_substitute(vendor, requested, *, target_lane=None):
     (requested, None), so a resolver hiccup degrades to the honest unserved path, never a crash."""
     import json as _json
     import re as _re
-    if served_check(vendor, requested) in ("served", "unchecked"):
+    if not force and served_check(vendor, requested) in ("served", "unchecked"):
         return requested, None                        # already callable (or can't-check) — nothing to resolve
     from ... import config, models as _models, pricing
     from spendguard.store.reference_data import reference_data_accessors
@@ -716,6 +790,8 @@ def served_substitute(vendor, requested, *, target_lane=None):
                        - set(reference_data_accessors.resolve_lane_unserved_ids(target_lane) or []) - {None, ""})
     else:
         cands = sorted(set(reference_data_accessors.resolve_live_model_ids(vendor) or []))
+    if force:
+        cands = [candidate for candidate in cands if candidate != requested]
     rec = _models.facts(requested).get("served_substitute")
     rejected_reason = ""
     if rec is not None:
@@ -723,7 +799,7 @@ def served_substitute(vendor, requested, *, target_lane=None):
         reason = src.split("::", 1)[1].strip() if isinstance(src, str) and "::" in src else None
         if val and val not in cands:
             rejected_reason = f"cached substitute {val} is not served by {target_lane or vendor}"
-        elif not target_lane and not val:
+        elif not target_lane and not val and not force:
             return requested, None
     successor = ((model_record(requested) or {}).get("successor") or {}).get("id")
     if successor in cands:

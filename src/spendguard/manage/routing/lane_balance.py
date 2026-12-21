@@ -457,9 +457,12 @@ def delegate(task, system=None, lanes=None, reasoning="low", max_tokens=None, in
                               schema=schema, no_metered_fallback=refuse_billed, **budget_kwargs)
         txt = (r.get("text") or "").strip()
         if txt and not r.get("error"):
-            return {"text": txt, "lane": lane, "model": model, "cost": r.get("cost"),
-                    "billed": bool(r.get("cost")), "executor": r.get("executor"), "tried": tried,
-                    "fell_from": r.get("fell_from"), "fallback_notice": r.get("fallback_notice")}
+            result = {"text": txt, "lane": lane, "model": r.get("model") or model, "cost": r.get("cost"),
+                      "billed": bool(r.get("cost")), "executor": r.get("executor"), "tried": tried,
+                      "fell_from": r.get("fell_from"), "fallback_notice": r.get("fallback_notice")}
+            if "substitution_notice" in r:
+                result["substitution_notice"] = r["substitution_notice"]
+            return result
     # ABSENCE WITH COVERAGE (not a bare zero): `order` is every viable lane that HAD a configured model+provider and
     # was therefore attempted in the loop above; `tried` records the concrete model dispatched per attempt. A viable
     # lane that was DROPPED before the loop (no configured model / unknown provider) is a NAMED GAP, not a silent skip

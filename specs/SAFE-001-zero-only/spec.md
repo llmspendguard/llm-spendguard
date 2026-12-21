@@ -18,6 +18,8 @@ The infrastructure-down exception in `INTENT.md:117-120` needs the correction be
 
 ## Functional Requirements
 
+- **SAFE-001-FR-16**: A retired or unavailable model must resolve to a servable successor under the same admission and budget controls, with the requested model, actual model, reason, decision basis and per-Mtok price delta returned and recorded. The regression guard exercises `gpt-5-nano` to `gpt-6-luna` on both metered OpenAI rejection and the Codex lane, including the ledger notice (owner 2026-12-20; 2026-12-15 13:02 ship working behaviour, simplify iteratively).
+
 - **SAFE-001-FR-01**: An unsuitable-task miss (empty, off-shape, oversized, or transient quota) produces a $0 miss row and no metered retry (`INTENT.md:115-117`).
 - **SAFE-001-FR-02**: Infrastructure-down (expired auth, CLI crash or rejected model) tries another $0 lane first, then uses metered service only within the confirmed caps when eligible (Owner decision, 2026-12-11; `INTENT.md:117-120`).
 - **SAFE-001-FR-03**: Enforce the existing per-intent and total daily metered caps at dispatch and bound metered attempts; zero means no bill and an absent cap refuses loudly with an instruction to set one.
