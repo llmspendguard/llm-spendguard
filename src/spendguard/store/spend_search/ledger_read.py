@@ -463,7 +463,7 @@ def _consumer_ledger_read_target(ledger_path):
     return ledger_path.as_uri() + "?mode=ro"
 
 
-RECENT_CALL_READ_COLUMNS = tuple("id ts chain intent caller provider model kind in_tok out_tok cost latency finish quality executor project effort outcome disposition".split())
+RECENT_CALL_READ_COLUMNS = tuple("id ts chain intent caller provider model kind in_tok out_tok cost latency finish quality executor project effort outcome disposition disposition_reason provider_error retry_after http_status attempts".split())
 LEDGER_READ_ALLOWED_TABLES = (LEDGER_EVENTS_TABLE, LEDGER_CALLS_TABLE, LEDGER_INSIGHTS_TABLE)
 LEDGER_READ_AGGREGATE_DIMENSIONS = (("provider", "day"), ("intent",), ("model",))
 ADVISOR_EVIDENCE_COLUMNS = tuple("provider model intent cost in_tok out_tok quality quality_conf effort".split())
@@ -1700,8 +1700,11 @@ def read_spend_events(since=None, until=None, where=None, category_column=None, 
     return read_ledger_rows(request, path)
 
 
-def read_ledger_event(event_id, path=None):
-    rows = read_ledger_rows(LedgerReadRequest(where_sql="id = ?", parameters=(event_id,)), path)
+def read_ledger_event(event_id, path=None, table=LEDGER_EVENTS_TABLE):
+    if table not in (LEDGER_EVENTS_TABLE, LEDGER_CALLS_TABLE):
+        raise ValueError(f"Unsupported event table {table!r}")
+    columns = RECENT_CALL_READ_COLUMNS if table == LEDGER_CALLS_TABLE else SPEND_EVENT_READ_COLUMNS
+    rows = read_ledger_rows(LedgerReadRequest(table, columns, where_sql="id = ?", parameters=(event_id,)), path)
     return rows[0] if rows else None
 
 

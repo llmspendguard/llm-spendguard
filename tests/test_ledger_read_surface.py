@@ -52,6 +52,10 @@ SURFACE_ESTIMATED_VALUE = "2.0"
 SURFACE_SEED_INTENT = "surface-characterization"
 SURFACE_OVERVIEW_ID_PREFIX = "overview"
 SURFACE_CALL_KIND = "realtime"
+SURFACE_LANE_FAILURE = {
+    "disposition_reason": "deadline_expired", "provider_error": "lane deadline",
+    "retry_after": 3.0, "http_status": 503, "attempts": 1,
+}
 
 
 def seed_surface_conversations(path, conversation_count):
@@ -123,6 +127,10 @@ def run_surface_guards(failures):
             calls.record_call.__wrapped__(
                 SURFACE_SEED_PROVIDER, SURFACE_SEED_SOURCE, SURFACE_CALL_KIND, SURFACE_ESTIMATED_VALUE,
                 intent=SURFACE_SEED_INTENT, project=__name__)
+        writer._conn.execute(
+            "UPDATE calls SET disposition_reason = ?, provider_error = ?, retry_after = ?, http_status = ?, attempts = ?",
+            tuple(SURFACE_LANE_FAILURE.values()))
+        call_id = writer._conn.execute("SELECT id FROM calls").fetchone()[0]
         writer._conn.commit()
         writer._conn.close()
         close_ledger_writers()
@@ -176,6 +184,26 @@ def run_surface_guards(failures):
                             len(call_rows) == SURFACE_EXPECTED_CALLS
                             and dataclasses.is_dataclass(call_rows[0])
                             and call_rows[0]["intent"] == SURFACE_SEED_INTENT, failures)
+        check_surface_guard("recent calls expose complete lane failure evidence",
+                            all(dict(call_rows[0]).get(key) == value for key, value in SURFACE_LANE_FAILURE.items()), failures)
+        try:
+            call_event = ledger_read.read_ledger_event(call_id, path=path, table="calls")
+        except TypeError:
+            call_event = None
+        check_surface_guard("API retrieves call failure evidence by id",
+                            call_event is not None and all(call_event[key] == value
+                            for key, value in SURFACE_LANE_FAILURE.items()), failures)
+        call_args = {"operation": "event", "event_id": call_id, "table": "calls", "path": str(path)}
+        mcp_call_event = mcp_server._tool_ledger_read(call_args)
+        call_stdout = io.StringIO()
+        with contextlib.redirect_stdout(call_stdout):
+            call_cli_result = cli.ledger_read_cli([
+                "event", "--event-id", str(call_id), "--table", "calls", "--path", str(path)])
+        check_surface_guard("CLI and MCP retrieve call failure evidence by id",
+                            call_cli_result == 0 and json.loads(call_stdout.getvalue()) == mcp_call_event
+                            and mcp_call_event["returned"] == 1 and all(
+                                mcp_call_event["rows"][0][key] == value
+                                for key, value in SURFACE_LANE_FAILURE.items()), failures)
         aggregates = ledger_read.read_spend_aggregates(path=path)
         check_surface_guard("aggregates preserve exact separate money axes",
                             len(aggregates) == SURFACE_EXPECTED_GROUPS

@@ -17,6 +17,7 @@ lane is the coding PLAN: a different endpoint (api/anthropic) drawing on the fla
 
 Setup (docs.z.ai/devpack/tool/claude): keys.env ZAI_CODING_API_KEY, else the account's ZAI_API_KEY is used.
 """
+import errno
 import http.client
 import json
 import random
@@ -219,6 +220,10 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             pass
         result = {"error": (f"{type(exc).__name__}: {str(exc)}" + (f" — {detail}" if detail else "")),
                   "latency": time.monotonic() - t0, "timed_out": isinstance(exc, TimeoutError)}
+        if isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError):
+            reason = exc.reason
+            result["transport_error"] = isinstance(reason, TimeoutError) or (
+                isinstance(reason, OSError) and reason.errno == errno.ETIMEDOUT)
         if isinstance(exc, urllib.error.HTTPError):
             result["http_status"] = exc.code
             try:

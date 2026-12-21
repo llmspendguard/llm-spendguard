@@ -1434,7 +1434,7 @@ def _lane_refusal_error_detail(error):
 
 def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allow_metered=False, *,
                                     prompt_chars=None, lane_window_chars=None, lane_error=None, causes=None, intent=None,
-                                    attempt_recorded=False, retry_after=None):
+                                    attempt_recorded=False, retry_after=None, recovery_detail=None):
     """Record and decide every transition from a lane to the metered provider."""
     from spendguard.manage.admission import LaneUnavailableRefusal
     from spendguard.manage.admission.spend_refusal_error import LaneRetryableRefusal
@@ -1518,8 +1518,9 @@ def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allo
         additional_causes = list(causes or [])
         refusal_type = (LaneRetryableRefusal if refusal_reason in {"miss:rate_limited", "miss:transient"}
                         else LaneUnavailableRefusal)
+        recovery_text = f"; {recovery_detail}" if recovery_detail else ""
         refusal = refusal_type(
-            f"{lane_name} cannot serve {model}: {refusal_reason}{size}; fix: {fix}{refusal_error}{cause_detail}")
+            f"{lane_name} cannot serve {model}: {refusal_reason}{size}; fix: {fix}{refusal_error}{cause_detail}{recovery_text}")
         refusal.lane, refusal.model, refusal.reason, refusal.fix = lane_name, model, refusal_reason, fix
         refusal.lane_error = lane_error
         refusal.retry_after = retry_after

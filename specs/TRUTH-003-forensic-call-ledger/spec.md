@@ -24,6 +24,7 @@ Owner decision, 2026-12-10, as narrowed by the 2026-12-11 capped-failover decisi
 - **TRUTH-003-FR-02** Record the reasoning effort sent separately from the effort applied. When none was sent, use only a sourced model-default fact, recording its basis; otherwise leave the applied effort unknown with reason `model_default_unknown`. Preserve a sent Anthropic thinking budget as such.
 - **TRUTH-003-FR-03** Preserve provider-reported reasoning token counts on the call and its spend event, including Anthropic counts when reported. Missing usage remains unknown rather than being inferred.
 - **TRUTH-003-FR-04** Reasoning-token backfill must default to an estimate and report matched and unmatched counts; update only records joined by an exact existing call identity. Never infer identity from model, timestamp or call class.
+- **TRUTH-003-FR-05** The bounded call reader and by-id event lookup expose `disposition_reason`, `provider_error`, `retry_after`, `http_status` and `attempts` consistently through the API, CLI and MCP. The lookup selects the requested calls or spend-events table and does not scan the ledger.
 
 These requirements follow the owner-approved accounting fix of 2026-12-20 and the owner's 2026-12-15 12:45, 13:02 and 15:06 directions on durable records, working behaviour and bounded resource use. Any live migration belongs to an existing background owner and proceeds in bounded, resumable batches.
 

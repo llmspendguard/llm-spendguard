@@ -109,6 +109,13 @@ def canonical_time_result(value):
     return value
 
 
+def project_legacy_time_reader_columns(value, reader_name, legacy):
+    value = canonical_time_result(value)
+    if reader_name == "read_recent_calls":
+        return tuple({key: row[key] for key in legacy.RECENT_CALL_READ_COLUMNS} for row in value)
+    return value
+
+
 def invoke_time_reader(module, reader_name, boundary, bound, path):
     reader = getattr(module, reader_name)
     signature = inspect.signature(reader)
@@ -173,7 +180,9 @@ def check_all_time_reader_equivalences(legacy, path):
                                                    (latest + datetime.timedelta(days=1)).isoformat(), path)
                 else:
                     prior = invoke_time_reader(legacy, reader_name, boundary, original, path)
-                assert current == prior, (reader_name, boundary, original, current, prior)
+                assert project_legacy_time_reader_columns(current, reader_name, legacy) == project_legacy_time_reader_columns(
+                    prior, reader_name, legacy), (
+                    reader_name, boundary, original, current, prior)
             expected = invoke_time_reader(ledger_read, reader_name, boundary, TIME_BOUND_AT, path)
             for equivalent in (TIME_BOUND_EPOCH, int(TIME_BOUND_EPOCH), TIME_BOUND_AWARE):
                 actual = invoke_time_reader(ledger_read, reader_name, boundary, equivalent, path)
@@ -414,8 +423,9 @@ def check_absolute_time_bound_regressions():
                     assert expected
                 else:
                     expected = legacy.read_recent_calls(**options)
-                assert extract_absolute_time_rows(ledger_read.read_recent_calls(**options)) == extract_absolute_time_rows(
-                    expected), options
+                assert project_legacy_time_reader_columns(ledger_read.read_recent_calls(**options),
+                    "read_recent_calls", legacy) == project_legacy_time_reader_columns(
+                    expected, "read_recent_calls", legacy), options
         # A date-only row sorts before the same day's timestamp: since excludes it; until includes it.
         assert TIME_BOUND_DAY not in [row["ts"] for row in legacy.read_recent_calls(since=TIME_BOUND_AT, path=path)]
         assert TIME_BOUND_DAY in [row["ts"] for row in legacy.read_recent_calls(until=TIME_BOUND_AT, path=path)]
