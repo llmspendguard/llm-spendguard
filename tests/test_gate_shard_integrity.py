@@ -4,12 +4,15 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-gate-shard-integrity-")
 import copy
+from contextlib import redirect_stdout
+import io
 import importlib.util
 import json
 import os
 from pathlib import Path
 import statistics
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -104,6 +107,7 @@ SHARD_GUARD_PRODUCTION_RETURN = "    return partitions\n"
 SHARD_GUARD_DROPPED_RETURN = "    partitions[GATE_SHARD_FIRST_INDEX].pop()\n    return partitions\n"
 SHARD_GUARD_OVERSIZED_INTEGER = 1 << 4096
 SHARD_GUARD_EMPTY_PARTIAL = ".coverage.nonmeasuring"
+SHARD_GUARD_ZERO_BYTE_PARTIAL = ".coverage.zero-byte"
 SHARD_GUARD_BRANCH_CONDITION = '''            if data.measured_files():
                 if not data.has_arcs():
                     raise GateShardEvidenceError(f"non-empty coverage partial lacks branch arcs: {path}")
@@ -394,6 +398,30 @@ with tempfile.TemporaryDirectory() as shard_guard_union_temporary:
         shard_plan.snapshot_gate_shard_coverage(shard_guard_union_root)
     # Inject a non-measuring process alongside real branch evidence.
     emit_gate_shard_guard_coverage(shard_guard_union_root)
+    shard_guard_zero_path = shard_guard_union_root / SHARD_GUARD_ZERO_BYTE_PARTIAL
+    shard_guard_zero_path.write_bytes(b"")
+    shard_guard_gap_report = io.StringIO()
+    with redirect_stdout(shard_guard_gap_report):
+        shard_plan.snapshot_gate_shard_coverage(shard_guard_union_root)
+    shard_guard_gap_output = shard_guard_gap_report.getvalue()
+    assert f"coverage gaps: {SHARD_GUARD_ONE + SHARD_GUARD_ONE}" in shard_guard_gap_output
+    for shard_guard_gap_path in (shard_guard_zero_path, shard_guard_union_root / SHARD_GUARD_EMPTY_PARTIAL):
+        assert (f"coverage gap: {shard_guard_gap_path.name} "
+                f"({shard_guard_gap_path.stat().st_size} bytes)") in shard_guard_gap_output
+    shard_guard_zero_inventory = shard_plan.read_gate_shard_coverage_inventory(shard_guard_union_root)
+    assert SHARD_GUARD_ZERO_BYTE_PARTIAL in shard_guard_zero_inventory
+    shard_plan.verify_gate_shard_coverage_inputs(shard_guard_union_root, shard_guard_zero_inventory)
+    shard_guard_combine = subprocess.run(
+        [sys.executable, "-m", "coverage", "combine", "--keep", str(shard_guard_union_root)],
+        cwd=shard_guard_union_root, capture_output=True, text=True, check=False)
+    assert shard_guard_combine.returncode == SHARD_GUARD_ZERO, shard_guard_combine.stderr
+    shard_guard_combined_data = CoverageData(basename=str(shard_guard_union_root / ".coverage"))
+    shard_guard_combined_data.read()
+    assert shard_guard_combined_data.measured_files()
+    assert shard_guard_combined_data.has_arcs()
+    assert shard_guard_zero_path.stat().st_size == SHARD_GUARD_ZERO
+    shard_guard_zero_path.unlink()
+    shard_plan.snapshot_gate_shard_coverage(shard_guard_union_root)
     shard_guard_union_inventory = shard_plan.read_gate_shard_coverage_inventory(shard_guard_union_root)
     assert set(shard_guard_union_inventory) == {SHARD_GUARD_EMPTY_PARTIAL, SHARD_GUARD_COVERAGE_FILENAME}
     assert shard_guard_production_source.count(SHARD_GUARD_BRANCH_CONDITION) == SHARD_GUARD_ONE

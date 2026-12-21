@@ -208,18 +208,29 @@ def verify_gate_shard_coverage_inputs(directory, inventory):
     if not files or {path.name for path in files} != set(inventory):
         raise GateShardEvidenceError(f"incomplete coverage file inventory: {directory}")
     shard_has_measured_branches = False
+    coverage_gaps = []
     for path in files:
         try:
             if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != inventory[path.name]:
                 raise GateShardEvidenceError(f"coverage file digest differs: {path}")
+            size = path.stat().st_size
+            if size == 0:
+                coverage_gaps.append((path.name, size))
+                continue
             data = CoverageData(basename=str(path))
             data.read()
             if data.measured_files():
                 if not data.has_arcs():
                     raise GateShardEvidenceError(f"non-empty coverage partial lacks branch arcs: {path}")
                 shard_has_measured_branches = True
+            if not data.measured_files():
+                coverage_gaps.append((path.name, size))
         except (OSError, CoverageException) as error:
             raise GateShardEvidenceError(f"invalid coverage evidence: {path}: {error}") from error
+    if coverage_gaps:
+        print(f"[gate-shard] coverage gaps: {len(coverage_gaps)}")
+        for gap_name, gap_size in sorted(coverage_gaps):
+            print(f"[gate-shard] coverage gap: {gap_name} ({gap_size} bytes)")
     if not shard_has_measured_branches:
         raise GateShardEvidenceError(f"empty branch coverage union for shard: {directory}")
 
