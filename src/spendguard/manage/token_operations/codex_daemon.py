@@ -1061,7 +1061,11 @@ class _CodexDaemonPool:
                 self._pool_record_lifecycle("retire", "pool shutdown", worker)
             worker.shutdown()
             self._remove_pool_worker_home(worker)
-        deadline = time.monotonic() + self.STARTUP_TIMEOUT_S
+        from spendguard.manage.routing import FanAdmissionClock
+        lifecycle_key = object()
+        lifecycle_clock = FanAdmissionClock([lifecycle_key], admission_bound=self.STARTUP_TIMEOUT_S,
+                                           execution_bound=self.STARTUP_TIMEOUT_S, monotonic=time.monotonic)
+        deadline = lifecycle_clock.task_deadlines(lifecycle_key).admission_deadline
         for recovery in recoveries:
             if recovery is not threading.current_thread():
                 recovery.join(max(0, deadline - time.monotonic()))
