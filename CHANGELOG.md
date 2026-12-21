@@ -4,6 +4,39 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.82] — 2026-12-21
+
+### Fixed
+- **A bulk-gate judge that could not run is its own refusal, not a failed verdict.**
+  - An eval is `passed`, `failed` (the judge's verdict missed the bar) or `could-not-run` (no verdict: the judge was
+    refused, or its call errored).
+  - `could-not-run` still refuses the gate. It names the cause and the fix (ready judges whose catalog facts exist, or
+    `retry_after` for a transient judge error), stores no score, and does not block a fresh eval.
+  - Every eval run is appended to an eval history with its intent, signature, judge, bar, status, score, cause and sample
+    coverage (sampled / judged / excluded). It is readable as `ledger-read gate-eval-history` on the CLI, API and MCP. (#627)
+- **The synced catalog overlay no longer hides sourced shipped facts.**
+  - Overlay records are layered field by field, so a null or absent field never erases a known shipped fact. On one host this
+    had hidden kimi-k3's 1,048,576-token context window, which refused it as a judge, along with context windows on 19
+    models and prices on 4 glm models.
+  - Sync omits unknown fields instead of writing them as null.
+  - A read-only catalog audit names and counts overlay omissions and disagreements. (#628)
+- **Chaos, reliability and host-slot tests own their deadlines,** so host load cannot fail them. (#626)
+
+## [0.16.81] — 2026-12-21
+
+### Fixed
+- **A failed lane call reports what actually failed.**
+  - After admission, a failed lane call raises the typed `LaneRetryableRefusal` or `LaneUnavailableRefusal` (both still
+    `SpendGateRefused` subclasses) carrying `.reason=miss:<class>`, `.retry_after`, `.lane_error`, `.fix` and `.causes`.
+    It no longer claims that a metered recovery was attempted when none was.
+  - A `URLError` wrapping a connect timeout is classified as transient.
+  - Each failed attempt writes one classified ledger row; the duplicate empty `transport_error` row is gone.
+  - The per-attempt failure fields (`disposition_reason`, `provider_error`, `retry_after`, `http_status`, `attempts`) are
+    readable through the ledger read API, and the event lookup finds these rows.
+- **Lane deadlines are sized from the prompt.** Without an explicit `timeout_s`, the lane path sizes the deadline with
+  `time_budget(..., in_chars=...)`, floored at the lane minimum and capped at the provider cap (Z.ai 300 s). Before this,
+  every lane call got a flat 150 s. An explicit `timeout_s` still wins. (#622)
+
 ## [0.16.80] — 2026-12-21
 
 ### Fixed

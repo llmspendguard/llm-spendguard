@@ -14,6 +14,7 @@ class ProviderExecutionEvidence(Enum):
     """Evidence about whether a provider could have executed a request."""
 
     BATCH_UNPROCESSED = "batch_unprocessed"
+    RATE_LIMIT_REJECTED = "rate_limit_rejected"
     UNKNOWN = "unknown"
 
 
@@ -22,7 +23,7 @@ provider_retry_evidence = contextvars.ContextVar("provider_retry_evidence", defa
 
 def provider_definitely_not_executed(evidence: BaseException | ProviderExecutionEvidence | None) -> bool:
     """Only structured rejection or explicit unprocessed batch evidence permits a resend."""
-    if evidence is ProviderExecutionEvidence.BATCH_UNPROCESSED:
+    if evidence in (ProviderExecutionEvidence.BATCH_UNPROCESSED, ProviderExecutionEvidence.RATE_LIMIT_REJECTED):
         return True
     if not isinstance(evidence, BaseException):
         return False

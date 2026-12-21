@@ -7,7 +7,8 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from spendguard import codex_exec, delegate_router
 from spendguard.manage.token_operations import token_operations_accessors
@@ -305,9 +306,14 @@ def test_delegate_claude_route_is_a_brief_defect_without_execution(tmp_path):
 
 def test_delegate_cwd_provider_and_timeout_are_applied(tmp_path):
     from spendguard import delegate_worktrees
+    admission_elapsed = SUBSTRATE_TEST_TIMEOUT_SECONDS / 4
+    admission_clock = SimpleNamespace(monotonic=Mock(side_effect=(0.0, admission_elapsed)))
     with patch.object(delegate_router.lane_registry, "lane_spec",
                       return_value={"exec": "codex_exec", "provider": SUBSTRATE_TEST_PROVIDER,
                                     "agentic": True}), \
+            patch.object(delegate_router, "time", admission_clock), \
+            patch.object(token_operations_accessors, "resolve_acquire_explicit_lane") as acquire, \
+            patch.object(token_operations_accessors, "resolve_release_explicit_lane") as release, \
             patch.object(delegate_worktrees, "run_isolated_delegate",
                          side_effect=lambda executor, cwd, **isolation_dependencies: executor(cwd)), \
             patch.object(codex_exec, "run_prompt",
@@ -317,7 +323,9 @@ def test_delegate_cwd_provider_and_timeout_are_applied(tmp_path):
     arguments = runner.call_args.kwargs
     assert arguments["cwd"] == tmp_path
     assert arguments["model"] == SUBSTRATE_TEST_MODEL
-    assert arguments["timeout"] == SUBSTRATE_TEST_TIMEOUT_SECONDS
+    assert arguments["timeout"] == SUBSTRATE_TEST_TIMEOUT_SECONDS - admission_elapsed
+    acquire.assert_called_once_with(SUBSTRATE_TEST_PLAN, SUBSTRATE_TEST_TIMEOUT_SECONDS)
+    release.assert_called_once_with(SUBSTRATE_TEST_PLAN)
 
 
 if __name__ == "__main__":

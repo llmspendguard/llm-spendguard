@@ -33,6 +33,9 @@ The offline script runner uses zero-duration retry/hold settings; the separate c
 sets positive delays and verifies backoff, concurrency and recovery. A hold's deadline bounds new
 attempt admission. Running calls finish; they are never cancelled by this ladder. Expired holds are
 settled terminally so a later queue drain cannot buy the same work after paid fallback.
+The successful queued-recovery wave delays its fake transport by the expiry-wave deadline and uses
+the fake lane's execution timeout as its hold budget; deliberately exhausted waves retain the short
+deadline. This tests recovery under contention while bounding the test (owner 2026-12-15 13:02 and 15:06).
 
 Recovery facts and rung outcomes are returned as `lane_recovery` and recorded through the existing
 gate audit/telemetry. Missing retry/shed/queue evidence or missing gate authorization raises

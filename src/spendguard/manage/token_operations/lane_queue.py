@@ -1486,7 +1486,7 @@ def record_close(rid, result):
               "row stays open for a later lease, never crashing this caller.", file=_sys.stderr)
 
 
-def hold_free_recovery(intent, task, invoke, *, deadline_s, poll_s):
+def hold_free_recovery(intent, task, invoke, *, deadline_s, poll_s, deadline_at=None, wait_for_poll=None):
     """Hold a synchronous recovery in the existing durable queue until success or deadline.
 
     The active caller owns its lease; the drainer must not duplicate in-flight work. A deadline bounds
@@ -1505,6 +1505,8 @@ def hold_free_recovery(intent, task, invoke, *, deadline_s, poll_s):
             rid = record_open(intent, task, sla_s=deadline_s)
             require_ledger_writer_request_live()
         end = time.monotonic() + deadline_s
+    if deadline_at is not None:
+        end = min(end, deadline_at)
     result = {"error": "free lane recovery deadline exhausted", "outcome": _execution_accessors.DEADLINE_EXCEEDED}
     polls = 0
     started = time.monotonic()
@@ -1538,7 +1540,12 @@ def hold_free_recovery(intent, task, invoke, *, deadline_s, poll_s):
                         break
                     remaining = max(0.0, end - time.monotonic())
                     if remaining:
-                        time.sleep(min(poll_s, remaining))
+                        from . import lane_recovery
+                        delay = max(poll_s, lane_recovery.lane_retry_delay(result, polls))
+                        if wait_for_poll is None:
+                            time.sleep(min(delay, remaining))
+                        else:
+                            wait_for_poll(min(delay, remaining), end, time.sleep)
             finally:
                 _execution_accessors.bulk_fan_admission_context.reset(token)
         succeeded = bool(result.get("text") and not result.get("error"))

@@ -34,7 +34,8 @@ class ZaiLaneHttpFailureEvidenceTests(unittest.TestCase):
                       patch.object(zai_exec, "_ZAI_MAX_429_RETRIES", 0),
                       patch.object(execution_accessors, "admit_prepared_provider_call", side_effect=fail_request)):
                     result = zai_exec.run_prompt("fixture", model="fixture", max_tokens=1)
-                self.assertEqual(result.get("http_status"), RATE_LIMIT_STATUS)
+                self.assertEqual(result.get("status_code"), RATE_LIMIT_STATUS)
+                self.assertNotIn("http_status", result)
                 self.assertEqual(result.get("retry_after_s"), retry_after)
                 self.assertIn(payload.decode(), result["error"])
 

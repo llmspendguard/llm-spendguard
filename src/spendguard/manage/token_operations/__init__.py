@@ -1,6 +1,22 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "acquire_explicit_lane": "spendguard.manage.token_operations.dispatch:acquire_explicit_lane",
+    "release_explicit_lane": "spendguard.manage.token_operations.dispatch:release_explicit_lane",
+    "holding_explicit_lane": "spendguard.manage.token_operations.dispatch:holding_explicit_lane",
+    "dispatch_holding": "spendguard.manage.token_operations.dispatch:holding",
+    "dispatch_disabled": "spendguard.manage.token_operations.dispatch:dispatch_disabled",
+    "DispatchTimeout": "spendguard.manage.token_operations.dispatch:DispatchTimeout",
+    "lane_window_ceiling": "spendguard.manage.token_operations.dispatch:_lane_window_ceiling",
+    "lane_window_current": "spendguard.manage.token_operations.dispatch:_lane_window_current",
+    "suspend_current_admission": "spendguard.manage.token_operations.dispatch:suspend_current_admission",
+    "reacquire_suspended_admission": "spendguard.manage.token_operations.dispatch:reacquire_suspended_admission",
+    "shrink_connection_window": "spendguard.manage.token_operations.dispatch:shrink_connection_window",
+    "grow_connection_window": "spendguard.manage.token_operations.dispatch:grow_connection_window",
+    "lane_rate_limit_rejection_is_retryable": "spendguard.manage.token_operations.lane_recovery:lane_rate_limit_rejection_is_retryable",
+    "lane_retry_delay": "spendguard.manage.token_operations.lane_recovery:lane_retry_delay",
+    "resolve_acquire_explicit_lane": "spendguard.manage.token_operations.token_operations_accessors:resolve_acquire_explicit_lane",
+    "resolve_release_explicit_lane": "spendguard.manage.token_operations.token_operations_accessors:resolve_release_explicit_lane",
     "classify_lane_failure": "spendguard.manage.token_operations.lane_recovery:classify_lane_failure",
     "cool_until": "spendguard.manage.token_operations.resource_state:cool_until",
     "lane_key": "spendguard.manage.token_operations.resource_state:lane_key",

@@ -159,11 +159,33 @@ class HostTestSubprocessSlotPins(unittest.TestCase):
                             "waiter did not report contention")
 
     def test_host_slot_pin_timeout_probe_inherits_the_only_slot(self):
+        sys.path.insert(0, str(PIN_TESTS_ROOT.parent))
+        from scripts.test import chunked_suite
+
         worker, result = self.launch_pin_worker(
             PIN_TIMEOUT_PROBE_WORKER, capacity=PIN_SINGLE_SLOT_CAPACITY, script=PIN_RUNNER_SCRIPT)
-        self.assertEqual(worker.wait(timeout=PIN_BOOTSTRAP_DEADLINE_S), os.EX_OK)
+        # This worker runs an entire nested test file, including the runner's
+        # timeout cleanup, after its own interpreter and slot bootstrap.
+        deadline = (PIN_BOOTSTRAP_DEADLINE_S + chunked_suite.FILE_BUDGET_S
+                    + chunked_suite.TIMEOUT_DUMP_GRACE_S + chunked_suite.TIMEOUT_KILL_GRACE_S)
+        self.assertEqual(worker.wait(timeout=deadline), os.EX_OK)
         verdict = json.loads(result.read_text())
         self.assertEqual(verdict[0], os.EX_OK, verdict[1] + verdict[2])
+
+    def test_host_slot_pin_probe_wait_covers_nested_file_budget(self):
+        from unittest.mock import Mock, patch
+        sys.path.insert(0, str(PIN_TESTS_ROOT.parent))
+        from scripts.test import chunked_suite
+
+        worker = Mock()
+        worker.wait.return_value = os.EX_OK
+        result = self.root / "probe-budget.result"
+        result.write_text(json.dumps([os.EX_OK, "", ""]))
+        with patch.object(self, "launch_pin_worker", return_value=(worker, result)):
+            self.test_host_slot_pin_timeout_probe_inherits_the_only_slot()
+        self.assertGreaterEqual(worker.wait.call_args.kwargs["timeout"],
+                                PIN_BOOTSTRAP_DEADLINE_S + chunked_suite.FILE_BUDGET_S
+                                + chunked_suite.TIMEOUT_DUMP_GRACE_S + chunked_suite.TIMEOUT_KILL_GRACE_S)
 
     def test_host_slot_pin_stale_marker_acquires_a_real_slot(self):
         pool = self.root / "pool"

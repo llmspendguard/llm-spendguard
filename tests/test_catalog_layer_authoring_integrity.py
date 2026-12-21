@@ -43,7 +43,7 @@ def _run_catalog_layer_authoring_integrity():
             for field, value in record.items():
                 if field not in {"price", "price_error", "as_of"}:
                     assert authored[field] == value, f"whole record field lost: {field}"
-            assert model_catalog.model_record(record["aliases"][0]) == authored
+            assert model_catalog.model_record(record["aliases"][0]) == {**record, **authored}
             assert model_catalog.catalog_seed_document() == original
             assert {path.relative_to(layer_workspace): path.read_bytes()
                     for path in layer_workspace.rglob("*") if path.is_file()} == layer_floor_file_snapshot

@@ -7,6 +7,7 @@ import concurrent.futures
 import os
 import tempfile
 import threading
+import time
 from unittest.mock import patch
 
 isolated_home_owner = tempfile.TemporaryDirectory(prefix="sg-lane-chaos-")
@@ -19,26 +20,30 @@ os.environ["SPENDGUARD_LANE_QUEUE_DEADLINE_S"] = "0.12"
 os.environ["SPENDGUARD_LANE_QUEUE_POLL_S"] = "0.002"
 
 import spendguard  # noqa: E402
-from spendguard import adapters, bulkgate, calls, gate, lane_balance, lane_queue, lane_recovery, plan_admission  # noqa: E402
+from spendguard import adapters, bulkgate, calls, dispatch, gate, lane_balance, lane_queue, lane_recovery, plan_admission  # noqa: E402
 from spendguard.generate.execution import execution_accessors  # noqa: E402
 from spendguard.manage.admission.spend_refusal_error import LaneRetryableRefusal  # noqa: E402
 
 CHAOS_RECOVERY_POLICY = {"SPENDGUARD_AVOID_CLAUDE_LANE": "off"}
 CHAOS_RECOVERY_AUTH_STATUS = {"authed": True}
 CHAOS_PERSISTENT_FAILURE_COUNT = 999
+CHAOS_QUEUED_FAILURE_COUNT = 5
 
 
 class RecoveringFaultLane:
     TIMEOUT_S = 30
     MIN_TIMEOUT_S = 1
 
-    def __init__(self, fail_count, shape="timeout"):
+    def __init__(self, fail_count, shape="timeout", delay_s=0):
         self.fail_count = fail_count
         self.shape = shape
+        self.delay_s = delay_s
         self.lock = threading.Lock()
         self.counts = {}
 
     def run_prompt(self, prompt, **kwargs):
+        if self.delay_s:
+            time.sleep(self.delay_s)
         with self.lock:
             n = self.counts.get(prompt, 0) + 1
             self.counts[prompt] = n
@@ -51,7 +56,7 @@ class RecoveringFaultLane:
 def run_lane_chaos_contract():
     mutation = os.getenv("SPENDGUARD_CHAOS_MUTATION", "intact")
     if mutation == "disable_retry":
-        lane_recovery.retry_free_lane = lambda invoke, proof: invoke()
+        lane_recovery.retry_free_lane = lambda invoke, proof, **kwargs: invoke()
     if mutation == "disable_queue":
         lane_queue.hold_free_recovery = lambda *a, **kw: {"error": "queue disabled"}
     if mutation == "allow_ungated_metered":
@@ -78,20 +83,38 @@ def run_lane_chaos_contract():
             return {"text": "simulated metered reply", "executor": "api", "cost": 0.0, "error": None}
         return real_once(model, prompt, **kwargs)
 
-    def exercise_fault_wave(fail_count, alternate, shape):
-        primary = RecoveringFaultLane(fail_count, shape)
+    def exercise_fault_wave(fail_count, alternate, shape, delay_s=0):
+        primary = RecoveringFaultLane(fail_count, shape, delay_s)
         secondary = RecoveringFaultLane(0)
         mapping = {"openai": ("codex", primary), "anthropic": ("claude-code", secondary)}
+        admission = threading.local()
 
         def invoke_fault_caller(n):
-            with calls.context(intent="chaos:lane-recovery"):
-                return adapters._call_once(primary_model, f"fault-{n}", max_tokens=32,
-                                           allow_metered_fallback=True)
+            admission.held = True  # This harness enters _call_once at the already-admitted boundary.
+            try:
+                with calls.context(intent="chaos:lane-recovery"):
+                    return adapters._call_once(primary_model, f"fault-{n}", max_tokens=32,
+                                               allow_metered_fallback=True)
+            finally:
+                admission.held = False
+
+        def suspend_fault_admission():
+            assert admission.held
+            admission.held = False
+            return True
+
+        def reacquire_fault_admission(token, remaining):
+            assert token and not admission.held and remaining > 0
+            admission.held = True
+            return True
 
         substitutes = [alternate_model] if alternate and mutation != "disable_shed" else []
         # The fake alternate must be eligible to prove shedding. Quota-policy acceptance tests separately
         # prove default-on Anthropic refusal; scope this fixture to the mocked wave rather than leaking state.
         with patch.dict(os.environ, CHAOS_RECOVERY_POLICY), \
+                patch.object(dispatch, "holding", side_effect=lambda: getattr(admission, "held", False)), \
+                patch.object(dispatch, "suspend_current_admission", side_effect=suspend_fault_admission), \
+                patch.object(dispatch, "reacquire_suspended_admission", side_effect=reacquire_fault_admission), \
                 patch.object(adapters, "_lane_for", side_effect=lambda p: mapping.get(p)), \
                 patch.object(adapters, "_authoritative_lane_auth_status", return_value=CHAOS_RECOVERY_AUTH_STATUS), \
                 patch.object(plan_admission, "_ready", side_effect=lambda lane: lane == mapping["anthropic"][0]), \
@@ -165,7 +188,11 @@ def run_lane_chaos_contract():
     assert all(any(e["rung"] == "shed" for e in r["lane_recovery"]) for r in results)
     assert not gate_decisions, "ready alternate reached paid door"
 
-    results, primary = exercise_fault_wave(5, False, "HTTP 429")
+    # Simulate a slow host using the expiry-wave budget, so the old deadline fails reliably.
+    slow_lane_delay_s = float(os.environ["SPENDGUARD_LANE_QUEUE_DEADLINE_S"])
+    # The successful wave owns the fake lane's execution budget; expiry waves stay short.
+    with patch.dict(os.environ, {"SPENDGUARD_LANE_QUEUE_DEADLINE_S": str(RecoveringFaultLane.TIMEOUT_S)}):
+        results, primary = exercise_fault_wave(CHAOS_QUEUED_FAILURE_COUNT, False, "HTTP 429", delay_s=slow_lane_delay_s)
     assert all(r.get("executor") == "codex" and not r.get("error") for r in results), results
     assert all(n == 6 for n in primary.counts.values())
     assert all(any(e["rung"] == "queue" for e in r["lane_recovery"]) for r in results)

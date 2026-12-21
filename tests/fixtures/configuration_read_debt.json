@@ -481,15 +481,6 @@
     },
     {
       "section": "delegate",
-      "key": "agentic_timeout_s",
-      "read_sites": 4,
-      "modules": [
-        "src/spendguard/manage/token_operations/delegate_jobs.py",
-        "src/spendguard/manage/token_operations/delegate_router.py"
-      ]
-    },
-    {
-      "section": "delegate",
       "key": "cancel_grace_s",
       "read_sites": 1,
       "modules": [

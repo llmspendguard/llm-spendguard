@@ -20,7 +20,6 @@ Setup (docs.z.ai/devpack/tool/claude): keys.env ZAI_CODING_API_KEY, else the acc
 import errno
 import http.client
 import json
-import random
 import time
 import urllib.error
 import urllib.request
@@ -102,6 +101,36 @@ def _output_budget(mdl):
 
 def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None,
                adapter_managed_retry=False):
+    """Run a coding-plan request under its lane's shared admission window."""
+    from spendguard.manage import token_operations as dispatch
+    from spendguard.manage.admission import LaneRetryableRefusal
+
+    started = time.monotonic()
+    # An operator who explicitly disables dispatch also disables lane window admission.
+    owned = not (dispatch.holding_explicit_lane("zai-coding") or
+                 dispatch.dispatch_disabled() and dispatch.dispatch_holding())
+    if owned:
+        if dispatch.dispatch_holding() and not dispatch.dispatch_disabled():
+            refusal = LaneRetryableRefusal("zai lane cannot nest inside another dispatch admission")
+            refusal.reason, refusal.lane, refusal.retry_after = "miss:lane_admission", "zai-coding", 0.0
+            raise refusal
+        try:
+            dispatch.acquire_explicit_lane("zai-coding", timeout)
+        except dispatch.DispatchTimeout as error:
+            refusal = LaneRetryableRefusal("zai lane admission exceeded the caller deadline")
+            refusal.reason, refusal.lane, refusal.retry_after = "miss:deadline_expired", "zai-coding", 0.0
+            raise refusal from error
+    try:
+        return _run_admitted_zai_prompt(
+            prompt, system=system, model=model, timeout=max(0.0, timeout - (time.monotonic() - started)),
+            reasoning=reasoning, max_tokens=max_tokens, adapter_managed_retry=adapter_managed_retry)
+    finally:
+        if owned:
+            dispatch.release_explicit_lane("zai-coding")
+
+
+def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None,
+                             adapter_managed_retry=False):
     """→ {text, in_tok, out_tok, latency, error} from ONE plan-billed GLM completion over the Anthropic-
     compatible coding endpoint, via RAW HTTP so the spend gate never meters it. `model` = the glm id the caller
     asked for (glm-5.3 etc.), passed through. Same typed contract as the CLI lanes.
@@ -117,9 +146,14 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     so a lane whose endpoint/model does not accept the param never breaks, it degrades to a plain completion. The
     text extraction keeps only text blocks, so any returned `thinking` blocks are naturally ignored."""
     from ... import execution_journal
+    from spendguard.manage import token_operations as dispatch
     from . import execution_accessors
-    from spendguard.manage.admission import SpendGateRefused
+    from spendguard.manage.admission import LaneRetryableRefusal, SpendGateRefused
     from spendguard.manage.routing import FanAdmissionClock
+    deadline_clock = FanAdmissionClock([0], admission_bound=timeout, execution_bound=timeout,
+                                       monotonic=time.monotonic)
+    t0 = deadline_clock.started
+    deadline = deadline_clock.task_deadlines(0).admission_deadline
     zai_durable_dispatch_id = execution_journal.current_durable_execution_id()
     key = _key()
     if not key:
@@ -154,11 +188,13 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         while True:
             try:
                 zai_response_chunk = response.read(zai_chunk_size)
-            except http.client.IncompleteRead as zai_incomplete_response:
-                # read() can consume bytes before raising instead of returning a chunk.
-                # Archive those bytes through the same seam before exposing the transport failure.
-                execution_journal.append_durable_execution_evidence(
-                    zai_durable_dispatch_id, **{evidence_stream: zai_incomplete_response.partial})
+            except Exception as zai_read_error:
+                # Preserve both earlier chunks and bytes consumed by an incomplete read.
+                partial = zai_read_error.partial if isinstance(zai_read_error, http.client.IncompleteRead) else b""
+                if partial:
+                    execution_journal.append_durable_execution_evidence(
+                        zai_durable_dispatch_id, **{evidence_stream: partial})
+                zai_read_error.completion_bytes = b"".join(zai_response_chunks) + partial
                 raise
             if not zai_response_chunk:
                 return b"".join(zai_response_chunks)
@@ -179,8 +215,17 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         ssl_context = config.ssl_context()
         with execution_accessors.admit_prepared_provider_call(
                 urllib.request.urlopen, req, context=ssl_context, timeout=remaining) as resp:
-            zai_raw_response = read_zai_delegated_http_payload(resp, "stdout")
-            return json.loads(zai_raw_response)
+            try:
+                zai_raw_response = read_zai_delegated_http_payload(resp, "stdout")
+            except http.client.IncompleteRead as incomplete:
+                if not hasattr(incomplete, "completion_bytes"):
+                    incomplete.completion_bytes = incomplete.partial
+                raise
+            try:
+                return json.loads(zai_raw_response)
+            except (ValueError, UnicodeError) as invalid_response:
+                invalid_response.completion_bytes = zai_raw_response
+                raise
 
     def _post_ratelimited(b):
         """POST with exponential backoff + jitter on HTTP 429 (the plan's dynamic burst/concurrency cap). Retries
@@ -189,20 +234,39 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         for the caller's fail-safe (thinking-strip) to handle."""
         for attempt in range((0 if adapter_managed_retry else _ZAI_MAX_429_RETRIES) + 1):
             try:
-                return _post(b)
+                retry_token = (execution_accessors.provider_retry_evidence.set(
+                    execution_accessors.ProviderExecutionEvidence.RATE_LIMIT_REJECTED) if attempt else None)
+                try:
+                    return _post(b)
+                finally:
+                    if retry_token is not None:
+                        execution_accessors.provider_retry_evidence.reset(retry_token)
             except urllib.error.HTTPError as he:
-                if zai_durable_dispatch_id:
-                    zai_http_error_payload = read_zai_delegated_http_payload(he, "stderr")
-                    he.spendguard_durable_error_body = zai_http_error_payload
+                try:
+                    he.spendguard_durable_error_body = read_zai_delegated_http_payload(he, "stderr")
+                except http.client.IncompleteRead as incomplete:
+                    if not hasattr(incomplete, "completion_bytes"):
+                        incomplete.completion_bytes = incomplete.partial
+                    raise
                 if he.code == 429 and not adapter_managed_retry and attempt < _ZAI_MAX_429_RETRIES:
                     failure = _errdict(he)
+                    if not dispatch.lane_rate_limit_rejection_is_retryable(failure):
+                        raise
                     _record_direct_zai_failure(failure)
-                    delay = failure.get("retry_after_s")
-                    if delay is None:
-                        delay = _ZAI_BACKOFF_BASE_S * (2 ** attempt) + random.uniform(0, _ZAI_BACKOFF_JITTER_S)
+                    lane_key = "lane:zai-coding"
+                    ceiling = dispatch.lane_window_ceiling(lane_key)
+                    window = dispatch.lane_window_current(lane_key, ceiling)
+                    delay = dispatch.lane_retry_delay(failure, attempt + 1, ceiling / window)
                     if delay >= deadline - time.monotonic():
-                        raise TimeoutError("zai retry exceeds caller deadline") from he
+                        refusal = LaneRetryableRefusal("zai retry exceeds caller deadline")
+                        refusal.reason, refusal.lane, refusal.retry_after = "miss:rate_limited", "zai-coding", delay
+                        raise refusal from he
+                    suspended = dispatch.suspend_current_admission()
                     time.sleep(delay)
+                    if not dispatch.reacquire_suspended_admission(suspended, deadline - time.monotonic()):
+                        refusal = LaneRetryableRefusal("zai retry could not reacquire admission")
+                        refusal.reason, refusal.lane, refusal.retry_after = "miss:rate_limited", "zai-coding", delay
+                        raise refusal from he
                     continue
                 raise
 
@@ -220,20 +284,29 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             pass
         result = {"error": (f"{type(exc).__name__}: {str(exc)}" + (f" — {detail}" if detail else "")),
                   "latency": time.monotonic() - t0, "timed_out": isinstance(exc, TimeoutError)}
+        if getattr(exc, "completion_bytes", None):
+            result["completion_bytes"] = exc.completion_bytes
         if isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError):
             reason = exc.reason
             result["transport_error"] = isinstance(reason, TimeoutError) or (
                 isinstance(reason, OSError) and reason.errno == errno.ETIMEDOUT)
         if isinstance(exc, urllib.error.HTTPError):
-            result["http_status"] = exc.code
+            result["status_code"] = exc.code
             try:
                 envelope = json.loads(detail)
             except (TypeError, ValueError):
                 envelope = None
             if isinstance(envelope, dict):
                 error_envelope = envelope.get("error")
-                if isinstance(error_envelope, dict) and isinstance(error_envelope.get("code"), str):
-                    result["error_code"] = error_envelope["code"]
+                if isinstance(error_envelope, dict) and error_envelope.get("code") is not None:
+                    result["error_code"] = str(error_envelope["code"])
+                if "usage" in envelope:
+                    result["usage"] = envelope["usage"]
+                if any(envelope.get(key) for key in ("content", "choices", "delta", "completion", "text")):
+                    result["partial_body"] = True
+            elif detail:
+                # An unparseable body could contain a partial completion; never assume it was a rejection.
+                result["partial_body"] = True
             retry_after = exc.headers.get("Retry-After") if exc.headers else None
             if retry_after is not None:
                 try:
@@ -250,6 +323,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         from spendguard.manage.token_operations import classify_lane_failure
         from spendguard.store.call_corpus import resolve_calls_record_call
 
+        if result.get("status_code") == 429:
+            dispatch.shrink_connection_window("lane:zai-coding")
         elapsed = time.monotonic() - t0
         result = {**result, "elapsed_s": elapsed, "budget_s": timeout}
         evidence = {"result": result, "elapsed_s": elapsed, "budget_s": timeout,
@@ -259,16 +334,12 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
                 "zai", mdl, "subscription", 0.0, latency=elapsed, executor="zai-coding",
                 outcome="lane_failure", disposition="failed",
                 disposition_reason=classify_lane_failure(result),
-                http_status=result.get("http_status"), retry_after=result.get("retry_after_s"),
+            http_status=result.get("status_code"), retry_after=result.get("retry_after_s"),
                 provider_error=json.dumps(evidence, ensure_ascii=True, default=str))
         except Exception as error:
             raise execution_journal.DurableExecutionPersistenceError(
                 "could not record direct zai failure") from error
 
-    deadline_clock = FanAdmissionClock([0], admission_bound=timeout, execution_bound=timeout,
-                                       monotonic=time.monotonic)
-    t0 = deadline_clock.started
-    deadline = deadline_clock.task_deadlines(0).admission_deadline
     try:
         d = _post_ratelimited(body)
     except SpendGateRefused:
@@ -280,12 +351,15 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         # (no error-prose classification — an anthropic-shape 4xx names the reason only in free text, and reading
         # prose to DECIDE is a meaning-judgement we don't make on a hot lane path). If the plain retry also fails,
         # the failure was not the thinking param → return it. Nothing to relax (no thinking) → return the error.
-        if adapter_managed_retry or "thinking" not in body or isinstance(e, TimeoutError):
-            result = _errdict(e)
+        result = _errdict(e)
+        work_returned = (result.get("usage") is not None or result.get("partial_body")
+                         or result.get("completion_bytes") or result.get("text"))
+        if (adapter_managed_retry or "thinking" not in body or isinstance(e, TimeoutError)
+                or work_returned or isinstance(e, urllib.error.HTTPError) and e.code == 429):
             if not adapter_managed_retry:
                 _record_direct_zai_failure(result)
             return result
-        _record_direct_zai_failure(_errdict(e))
+        _record_direct_zai_failure(result)
         try:
             d = _post_ratelimited({k: v for k, v in body.items() if k != "thinking"})
         except SpendGateRefused:
@@ -294,6 +368,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             result = _errdict(e2)
             _record_direct_zai_failure(result)
             return result
+    if not adapter_managed_retry:
+        dispatch.grow_connection_window("lane:zai-coding")
     text = "".join(b.get("text", "") for b in (d.get("content") or []) if b.get("type") == "text")
     u = d.get("usage") or {}
     observed_input_tokens = u.get("input_tokens")

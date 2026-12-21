@@ -59,6 +59,35 @@ def verify_gate_regenerator_uses_local_file_medians():
         assert actual["durations"][GATE_REGEN_OTHER_CASE] == 7
 
 
+def verify_gate_regenerator_single_mode_is_complete():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "test_example.py").touch()
+        manifest = root / "manifest.json"
+        original = json.dumps({"durations": {GATE_REGEN_NODE_A: 4}, "shard_count": 1, "schema_version": 1})
+        manifest.write_text(original)
+        log = root / "run.log"
+        command = [sys.executable, str(GATE_REGEN_SCRIPT), "--manifest", str(manifest),
+                   "--tests-directory", str(root), "--local-log", str(log)]
+        passing = "[hook-less CI] starting\n[file] PASS: test_example.py (2.00s)\n[hook-less CI] PASS: all files passed\n"
+        log.write_text(passing + "[hooked development] starting\n")
+        assert subprocess.run(command, capture_output=True).returncode != 0
+        assert manifest.read_text() == original
+        log.write_text(passing.replace("[file] PASS:", "[file] FAIL: test_example.py\n[file] PASS:"))
+        assert subprocess.run(command, capture_output=True).returncode != 0
+        assert manifest.read_text() == original
+        log.write_text(passing)
+        subprocess.run(command, check=True)
+        assert json.loads(manifest.read_text())["durations"][GATE_REGEN_NODE_A] == 2
+        (root / "test_other.py").touch()
+        manifest.write_text(json.dumps({"durations": {GATE_REGEN_NODE_A: 4, GATE_REGEN_NODE_B: 8},
+                                        "shard_count": 1, "schema_version": 1}))
+        other_log = root / "other.log"
+        other_log.write_text(passing.replace("test_example.py", "test_other.py").replace("2.00s", "3.00s"))
+        subprocess.run([*command, str(other_log)], check=True)
+        assert json.loads(manifest.read_text())["durations"][GATE_REGEN_NODE_B] == 3
+
+
 def verify_gate_regenerator_refuses_incomplete_refresh():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -143,6 +172,7 @@ def verify_gate_regenerator_supplements_multiple_two_mode_logs():
 if __name__ == "__main__":
     verify_gate_regenerator_recent_ci_median()
     verify_gate_regenerator_uses_local_file_medians()
+    verify_gate_regenerator_single_mode_is_complete()
     verify_gate_regenerator_refuses_incomplete_refresh()
     verify_gate_regenerator_supplements_ci_with_passing_partial_log()
     verify_gate_regenerator_supplements_multiple_two_mode_logs()
