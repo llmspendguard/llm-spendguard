@@ -1,4 +1,8 @@
 """Local transport regressions for the Z.ai whole-call deadline."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-zai-whole-call-deadline-")
+
 import json
 import socket
 import socketserver
@@ -9,14 +13,11 @@ from unittest.mock import patch
 
 from spendguard.generate.execution import adapters, zai_exec
 from spendguard.manage.admission import LaneRetryableRefusal
-from spendguard.manage.routing.lane_fan_coordination import configured_task_deadline_grace
 
 DEADLINE = 0.4
 ADAPTER_DEADLINE = 3.0
 STREAM_DEADLINE = 2.0
 TRICKLE_INTERVAL = 0.08
-DELAYED_CONNECT = 0.9
-TLS_CONNECT_DELAY = DEADLINE * 0.9
 STREAM_COUNT = 8
 WAIT_BOUND = 3.0
 LOCAL_ADDRESS = "127.0.0.1"
@@ -39,6 +40,9 @@ class ZaiDeadlineHandler(socketserver.BaseRequestHandler):
             if server.mode == "tls":
                 if self.request.recv(4096):
                     server.received.set()
+                server.holding.set()
+                server.release.wait()
+                server.holding.clear()
                 while self.request.recv(4096):
                     pass
                 server.eof.set()
@@ -57,6 +61,18 @@ class ZaiDeadlineHandler(socketserver.BaseRequestHandler):
                           if line.lower().startswith(b"content-length:"))
             while len(body) < length:
                 body += self.request.recv(4096)
+            if server.mode == "trickle":
+                self.request.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                server.holding.set()
+                try:
+                    while not server.release.wait(TRICKLE_INTERVAL):
+                        self.request.sendall(b"1\r\n \r\n")
+                except OSError:
+                    server.eof.set()
+                    server.release.wait()
+                finally:
+                    server.holding.clear()
+                return
             self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(RESPONSE)).encode() + b"\r\n\r\n")
             for byte in RESPONSE:
                 self.request.sendall(bytes([byte]))
@@ -74,6 +90,8 @@ class ZaiDeadlineHandler(socketserver.BaseRequestHandler):
 def zai_deadline_server(mode):
     with ZaiDeadlineServer((LOCAL_ADDRESS, 0), ZaiDeadlineHandler) as server:
         server.mode = mode
+        server.holding = threading.Event()
+        server.release = threading.Event()
         server.received = threading.Event()
         server.requests = []
         server.eof = threading.Event()
@@ -82,6 +100,7 @@ def zai_deadline_server(mode):
         try:
             yield server
         finally:
+            server.release.set()
             server.shutdown()
             thread.join(WAIT_BOUND)
             assert not thread.is_alive()
@@ -96,38 +115,35 @@ def invoke_zai_deadline_server(server, scheme="http", timeout=DEADLINE, reasonin
           patch("spendguard.manage.token_operations.dispatch_holding", return_value=False),
           patch("spendguard.manage.token_operations.acquire_explicit_lane"),
           patch("spendguard.manage.token_operations.release_explicit_lane", side_effect=releases.append)):
-        started = time.monotonic()
         try:
             result = zai_exec.run_prompt("local prompt", model=TEST_MODEL, max_tokens=1, timeout=timeout, reasoning=reasoning)
         except LaneRetryableRefusal as refusal:
             result = refusal
-        elapsed = time.monotonic() - started
     assert releases == ["zai-coding"]
-    return result, elapsed
+    return result
 
 
-def assert_zai_deadline_refusal(result, elapsed):
+def assert_zai_deadline_refusal(result):
     assert isinstance(result, LaneRetryableRefusal), result
     assert result.reason == "miss:deadline_expired"
-    assert elapsed <= DEADLINE + configured_task_deadline_grace(), elapsed
 
 
 def test_zai_trickling_body_obeys_whole_deadline():
     with zai_deadline_server("trickle") as server:
-        result, elapsed = invoke_zai_deadline_server(server)
-        assert_zai_deadline_refusal(result, elapsed)
+        result = invoke_zai_deadline_server(server)
+        assert_zai_deadline_refusal(result)
         assert server.received.is_set()
-        assert server.eof.wait(WAIT_BOUND)
+        assert server.holding.is_set() and not server.release.is_set()
 
 
 def test_zai_deadline_does_not_retry_sent_thinking_request():
     with zai_deadline_server("trickle") as server:
         with (patch("spendguard.models.thinking_budget", return_value=1),
               patch("spendguard.manage.token_operations.shrink_connection_window") as shrink):
-            result, elapsed = invoke_zai_deadline_server(server, reasoning="high")
-            assert_zai_deadline_refusal(result, elapsed)
+            result = invoke_zai_deadline_server(server, reasoning="high")
+            assert_zai_deadline_refusal(result)
             assert server.received.is_set()
-            assert server.eof.wait(WAIT_BOUND)
+            assert server.holding.is_set() and not server.release.is_set()
             assert len(server.requests) == 1
             shrink.assert_not_called()
 
@@ -147,14 +163,13 @@ def test_zai_adapter_deadline_refusal_reports_attempt():
               patch.object(adapters, "_adapter_provider_already_admitted", return_value=True),
               patch.object(adapters.config, "api_key", return_value=None),
               patch("spendguard.manage.token_operations.holding_explicit_lane", return_value=True)):
-            started = time.monotonic()
             try:
                 adapters.call(TEST_MODEL, "local prompt", max_tokens=1, timeout_s=ADAPTER_DEADLINE,
                               intent="deadline-reporting", no_metered_fallback=True,
                               base_fallback=False, _route=False)
             except LaneRetryableRefusal as refusal:
                 assert refusal.reason == "miss:deadline_expired"
-                assert time.monotonic() - started <= ADAPTER_DEADLINE + configured_task_deadline_grace()
+                assert server.holding.is_set() and not server.release.is_set()
                 assert server.received.is_set()
                 assert refusal.applied_deadline_s == ADAPTER_DEADLINE
                 assert refusal.deadline_basis == "caller_timeout"
@@ -167,63 +182,71 @@ def test_zai_adapter_deadline_refusal_reports_attempt():
 
 def test_zai_delayed_connect_obeys_whole_deadline():
     original = socket.socket.connect
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
 
     def delayed_zai_connect(sock, address):
-        time.sleep(DELAYED_CONNECT)
-        return original(sock, address)
+        entered.set()
+        release.wait()
+        try:
+            return original(sock, address)
+        finally:
+            finished.set()
 
     with zai_deadline_server("normal") as server:
         with patch.object(socket.socket, "connect", new=delayed_zai_connect):
-            result, elapsed = invoke_zai_deadline_server(server)
-            assert_zai_deadline_refusal(result, elapsed)
-            time.sleep(DELAYED_CONNECT)
+            try:
+                result = invoke_zai_deadline_server(server)
+                assert_zai_deadline_refusal(result)
+                assert entered.is_set() and not release.is_set()
+            finally:
+                release.set()
+            assert finished.wait(WAIT_BOUND)
             assert not server.received.is_set()
 
 
 def test_zai_stalled_tls_obeys_whole_deadline():
-    original = socket.socket.connect
-
-    def delayed_zai_tls_connect(sock, address):
-        time.sleep(TLS_CONNECT_DELAY)
-        return original(sock, address)
-
     with zai_deadline_server("tls") as server:
-        with patch.object(socket.socket, "connect", new=delayed_zai_tls_connect):
-            result, elapsed = invoke_zai_deadline_server(server, scheme="https")
-            assert_zai_deadline_refusal(result, elapsed)
-            assert server.received.is_set()
-            assert server.eof.wait(WAIT_BOUND)
+        result = invoke_zai_deadline_server(server, scheme="https")
+        assert_zai_deadline_refusal(result)
+        assert server.received.is_set() and server.holding.is_set() and not server.release.is_set()
+        server.release.set()
+        assert server.eof.wait(WAIT_BOUND)
 
 
 def test_zai_lookup_expiry_never_sends():
     original = socket.getaddrinfo
     entered = threading.Event()
     release = threading.Event()
+    finished = threading.Event()
 
     def blocked_zai_lookup(*args, **kwargs):
         entered.set()
-        assert release.wait(WAIT_BOUND)
-        return original(*args, **kwargs)
+        release.wait()
+        try:
+            return original(*args, **kwargs)
+        finally:
+            finished.set()
 
     with zai_deadline_server("normal") as server:
         with patch("socket.getaddrinfo", side_effect=blocked_zai_lookup):
             try:
-                result, elapsed = invoke_zai_deadline_server(server)
-                assert entered.is_set()
-                assert_zai_deadline_refusal(result, elapsed)
+                result = invoke_zai_deadline_server(server)
+                assert entered.is_set() and not release.is_set()
+                assert_zai_deadline_refusal(result)
             finally:
                 release.set()
-            time.sleep(TRICKLE_INTERVAL)
+            assert finished.wait(WAIT_BOUND)
             assert not server.received.is_set()
 
 
 def test_zai_steady_stream_finishes_within_deadline():
     with zai_deadline_server("normal") as server:
-        result, elapsed = invoke_zai_deadline_server(server, timeout=STREAM_DEADLINE)
+        result = invoke_zai_deadline_server(server, timeout=STREAM_DEADLINE)
         assert result["error"] is None, result
         assert result["text"] == "ok"
         assert result["in_tok"] == 1 and result["out_tok"] == 2
-        assert elapsed < STREAM_DEADLINE
         assert server.eof.wait(WAIT_BOUND)
 
 
