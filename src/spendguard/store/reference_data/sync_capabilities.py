@@ -155,6 +155,53 @@ def _updates_for(models):
     return updates, summary
 
 
+def catalog_overlay_conflict_report():
+    """Report raw overlay omissions and disagreements against sourced shipped fields, without writing."""
+    floor, synced, local = model_catalog.catalog_health_layers()
+    conflicts = []
+    provenance_keys = frozenset(("source", "verified", "as_of"))
+
+    def fact_payload(value):
+        if isinstance(value, dict):
+            return {key: item for key, item in value.items() if key not in provenance_keys}
+        return value
+
+    missing = object()
+
+    def inspect_overlay_fact(layer, identifier, field, shipped, overlay, inherited_source):
+        sourced = inherited_source or (isinstance(shipped, dict) and
+                                        any(shipped.get(key) for key in provenance_keys))
+        # A sourced wrapper is one fact. Unsourced containers can contain independently sourced facts.
+        if isinstance(shipped, dict) and shipped and not any(shipped.get(key) for key in provenance_keys):
+            for key, value in shipped.items():
+                child = overlay.get(key, missing) if isinstance(overlay, dict) else overlay
+                inspect_overlay_fact(layer, identifier, f"{field}.{key}", value, child, sourced)
+            return
+        if shipped is None or not sourced:
+            return
+        if overlay is missing:
+            kind = "absent"
+        elif overlay is None:
+            kind = "unknown"
+        elif fact_payload(overlay) != fact_payload(shipped):
+            kind = "contradiction"
+        else:
+            return
+        conflicts.append({"layer": layer, "model": identifier, "field": field, "kind": kind})
+
+    for layer, records in (("synced", synced), ("local", local)):
+        for identifier, overlay in records.items():
+            shipped = floor.get(identifier)
+            if not isinstance(shipped, dict) or not isinstance(overlay, dict):
+                continue
+            sourced = any(shipped.get(key) for key in provenance_keys)
+            for field, value in shipped.items():
+                inspect_overlay_fact(layer, identifier, field, value, overlay.get(field, missing), sourced)
+    counts = {kind: sum(item["kind"] == kind for item in conflicts)
+              for kind in ("absent", "unknown", "contradiction")}
+    return {"count": len(conflicts), "counts": counts, "fields": conflicts}
+
+
 def audit_catalog_completeness():
     """COMPLETENESS report — is the catalog a full, current picture vs LiteLLM's daily-fresh list? Read-only, $0.
     Returns {catalog_n, covered, uncovered:[our models LiteLLM has no record for], no_vision:[our models with no
@@ -186,7 +233,8 @@ def audit_catalog_completeness():
     except Exception:
         pass
     return {"catalog_n": len(our_ids), "covered": len(covered), "uncovered": sorted(uncovered),
-            "no_vision": sorted(no_vision), "discover": {p: sorted(v) for p, v in discover.items()}}
+            "no_vision": sorted(no_vision), "discover": {p: sorted(v) for p, v in discover.items()},
+            "overlay_conflicts": catalog_overlay_conflict_report()}
 
 
 def sync_capabilities(dry_run=False):
@@ -230,6 +278,10 @@ def cmd(argv=None):
         r = audit_catalog_completeness()
         print(f"catalog completeness: {r['covered']}/{r['catalog_n']} models have LiteLLM capability data · "
               f"{len(r['uncovered'])} uncovered · {len(r['no_vision'])} with no vision verdict")
+        conflicts = r["overlay_conflicts"]
+        print(f"  overlay vs sourced shipped fields: {conflicts['count']} differences {conflicts['counts']}")
+        for conflict in conflicts["fields"]:
+            print(f"    {conflict['layer']} {conflict['model']} {conflict['field']}: {conflict['kind']}")
         if r["uncovered"]:
             print(f"  uncovered (LiteLLM has no record — custom / too new; the vision guard stays conservative): {r['uncovered']}")
         disc = r["discover"]
