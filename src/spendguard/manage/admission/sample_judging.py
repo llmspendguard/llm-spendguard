@@ -129,7 +129,9 @@ def _plan_sample_judge_requests(judge, bar, sample, prompt_fits, eval_schema, sh
     except ValueError as exc:
         if str(exc) != "unknown_judge_input_limit":
             raise
-        return {"method": None, "requests": [], "failure": "unknown_judge_input_limit"}
+        return {"method": None, "requests": [], "failure": (
+            f"unknown_judge_input_limit: catalog context_window fact missing for {judge!r}; "
+            "add a sourced context_window fact through the model catalog authoring or sync path")}
 
 
 def _eval_chunk_criterion(eligibility, bar):

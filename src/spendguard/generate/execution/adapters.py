@@ -751,6 +751,14 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     # Preserve the CALLER'S contract before best-value or another internal routing choice pins its selected arm.
     # Plan admission may redirect an internally pinned discretionary choice, but never a caller's explicit pin.
     _caller_model_pin = bool(no_substitution or metered_only or measurement)
+    # Owner 2026-12-20: a caller pin cannot override an explicitly protected lane.
+    if _caller_model_pin and not _internal_pin and not metered_only:
+        _pinned_lane = _LANES.get(provider_for(model), (None,))[0]
+        _pinned_executor = executor.strip().lower() if executor is not None else _executor()
+        if _pinned_lane and _pinned_executor in ("pool", _pinned_lane) and _pinned_lane in config.shed_lanes():
+            from spendguard.manage.admission import LaneUnavailableRefusal
+            raise LaneUnavailableRefusal(
+                f"{_pinned_lane} is protected by advisor.shed_lanes; remove its protection before pinning this lane")
 
     # BASE-FALLBACK DEFAULT (tier-3 reliability). Auto-ON so a call yields SOME answer when a model's lane AND its
     # metered API both fail — EXCEPT where the model IS the measurement (no_substitution / metered_only pins it) or a

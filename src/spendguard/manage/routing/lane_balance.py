@@ -2224,6 +2224,13 @@ def recorded_lane_gate_judge_state(model, *, include_details=False):
             unserved = set(_reference_data_accessors.resolve_lane_unserved_ids(lane) or [])
             excluded = [(m, "unserved" if m in unserved else "cooling") for m in sorted(models)
                         if m in unserved or _execution_accessors.resolve__lane_model_cooling(lane, m)]
+            if lane_provider == "gemini":
+                from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal
+                for candidate in sorted(models - {m for m, _ in excluded}):
+                    try:
+                        _execution_accessors.resolve__compose_gemini_reasoning(candidate, None)
+                    except LaneUnavailableRefusal:
+                        excluded.append((candidate, "unserved"))
             available = sorted(models - {m for m, _ in excluded})
             candidates.append((lane, available, excluded) if excluded else (lane, available))
     result = (judge_lane, state, timestamp, candidates)
@@ -2341,23 +2348,37 @@ def _lane_gate_sample_indexes(tasks, signature, limit):
     return sorted(ranked[:limit])
 
 
-def _preflight_lane_gate_judge(model):
+def _preflight_lane_gate_judge(model, *, deadline=None):
     """Require the exact judge to have a ready, admissible subscription lane."""
     from spendguard import lane_quota_cost
+    from spendguard import platform
     from spendguard.manage.admission import admission_accessors as plan_admission
     from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal, SpendGateRefused
 
     try:
         provider = _execution_accessors.resolve_provider_for(model)
         lane = _execution_accessors.resolve__lane_for(provider)
-        if not lane or not plan_admission.resolve__ready(lane[0]):
+        if not lane:
             raise LaneUnavailableRefusal("No ready subscription lane serves the eval judge.")
         raw_model = model.split(":", 1)[-1]
+        if lane[0] == "gemini":
+            _execution_accessors.resolve__compose_gemini_reasoning(raw_model, None)
         _execution_accessors.resolve_expire_judge_lane_marks(lane[0])
         if _execution_accessors.resolve__lane_model_cooling(lane[0], raw_model):
             raise LaneUnavailableRefusal("The eval judge model is cooling on its lane.")
         if raw_model in set(_reference_data_accessors.resolve_lane_unserved_ids(lane[0]) or []):
             raise LaneUnavailableRefusal("The eval judge model is marked unserved on its lane.")
+        ready = plan_admission.resolve__ready(lane[0])
+        _, _, recorded_at, _, details = recorded_lane_gate_judge_state(model, include_details=True)
+        if not details.get("fresh"):
+            refreshed = platform.probe_eval_judge_readiness(lane[0], deadline=deadline)
+            if not refreshed.get("ok"):
+                raise LaneUnavailableRefusal(
+                    f"Lane readiness stale since {recorded_at or 'never measured'}; "
+                    f"re-probe failed: {refreshed.get('error') or 'not ready'}.")
+            ready = plan_admission.resolve__ready(lane[0])
+        if not ready:
+            raise LaneUnavailableRefusal("No ready subscription lane serves the eval judge.")
         lane_quota_cost.apply_anthropic_avoidance([lane[0]])
         from spendguard.advisor import META
         costs = lane_quota_cost.measured_lane_token_cost(f"{META}:eval")
@@ -2441,14 +2462,17 @@ def _lane_sample_execution_failure(rows):
 def lane_bulk_gate_workflow(tasks, intent, system=None, lanes=None, tier=None, refuse_billed=False,
                             quality_bar=None, schema=None, eval_model=None, reasoning=None, metered_only=False,
                             images_for=None, vision_model=None, model_for=None, prompt_for=None,
-                            template_id=None, template_version=None, pinned_model=None):
+                            template_id=None, template_version=None, pinned_model=None, deadline=None):
     """Run the existing gate over a real lane preview, refusing all metered fallbacks."""
     plan = lane_bulk_gate_plan(tasks, intent, system, lanes, tier, refuse_billed, quality_bar, schema, eval_model,
                                reasoning, metered_only, images_for, vision_model, model_for, prompt_for,
                                template_id, template_version, pinned_model)
     judge, signature = plan["eval_model"], plan["signature"]
     sample_indexes = plan["sampled_task_indexes"]
-    _preflight_lane_gate_judge(judge)
+    if deadline is None:
+        _preflight_lane_gate_judge(judge)
+    else:
+        _preflight_lane_gate_judge(judge, deadline=deadline)
     from spendguard.manage.routing import routing_accessors
     preview = [tasks[index] for index in sample_indexes]
     prompts = [prompt_for(task) if callable(prompt_for) else task for task in preview]

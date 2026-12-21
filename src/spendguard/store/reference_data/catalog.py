@@ -70,9 +70,11 @@ def pull_live_catalog(providers=None, timeout_s=20):
     # `gemini-` filter is namespace-prefix parsing (agy also serves claude-*/gpt-oss-*), not a meaning judgement —
     # the vendor's own id convention names the family. Fail-soft: agy absent → no lane_models, no regression.
     lane_models = {}
+    lane_listing = {}
     try:
         agy_gemini = sorted({m for m in _execution_accessors.resolve_model_ids() if m.startswith("gemini-")})
         if agy_gemini:
+            lane_listing["gemini"] = agy_gemini
             # A successful listing is authoritative for previously listed lane ids.
             # An empty/error result is not evidence of an empty subscription.
             from spendguard.analyze.measurement import audit_merge_lane_marks
@@ -90,7 +92,8 @@ def pull_live_catalog(providers=None, timeout_s=20):
     out = {"_fetched": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
            "models": models, "lane_models": lane_models, "errors": errors, "ceilings": ceilings}
     config.update_json(CATALOG_CACHE, lambda d: {**(d or {}), **out,
-                       "lane_models": (d or {}).get("lane_models", lane_models)},
+                       "lane_models": (d or {}).get("lane_models", lane_models),
+                       "lane_listing": {**((d or {}).get("lane_listing") or {}), **lane_listing}},
                        quarantine_unparseable=True)       # rebuildable cache: recover a corrupt file, don't silently decline
     _CACHE_MEM["mtime"] = None                             # force the memo to reload the freshly-written file
     return len(models), sum(len(v) for v in models.values()), errors
@@ -135,6 +138,13 @@ def lane_model_ids(provider):
     if not data:
         return None
     ids = (data.get("lane_models") or {}).get(provider)
+    return list(ids) if ids else None
+
+
+def lane_listing_model_ids(lane):
+    """Return the last complete subscription CLI listing, distinct from observed successes."""
+    data = _load_catalog() or {}
+    ids = (data.get("lane_listing") or {}).get(lane)
     return list(ids) if ids else None
 
 
@@ -292,6 +302,7 @@ def main(argv=None):
 
 
 _reference_data_accessors.set_lane_model_ids_resolver(lambda *args, **kwargs: lane_model_ids(*args, **kwargs))
+_reference_data_accessors.set_lane_listing_model_ids_resolver(lane_listing_model_ids)
 _reference_data_accessors.set_lane_unserved_ids_resolver(lambda *args, **kwargs: lane_unserved_ids(*args, **kwargs))
 _reference_data_accessors.set_live_model_ids_resolver(lambda *args, **kwargs: live_model_ids(*args, **kwargs))
 _reference_data_accessors.set_merge_lane_observation_resolver(

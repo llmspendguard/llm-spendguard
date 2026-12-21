@@ -433,6 +433,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
     return {**({"causes": getattr(caught, "causes", []) if caught else []}
                if auth_causes_by_lane is not None else {}),
             **({"call_records": history.calls} if include_call_records else {}),
+            **({"caller_fix": getattr(caught, "fix", None) if caught else None} if include_call_records else {}),
             "type": type(caught).__name__ if caught else type(result).__name__,
             "reason": (getattr(caught, "reason", None) or str(caught)) if caught else result.get("error"),
             "recorded_reason": decisions[-1]["why"] if decisions else None,

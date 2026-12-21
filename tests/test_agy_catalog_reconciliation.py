@@ -16,12 +16,14 @@ def test_agy_catalog_listing_reconciles_and_preserves_marks():
          patch.object(catalog._execution_accessors, "resolve_model_ids", return_value=served):
         catalog.pull_live_catalog()
         assert set(catalog.lane_model_ids("gemini")) == set(served)
+        assert set(catalog.lane_listing_model_ids("gemini")) == set(served)
         assert old in catalog.lane_unserved_ids("gemini")
         assert "gemini-3.8-flash-high" in catalog.lane_unserved_ids("gemini")
         with patch.object(catalog._execution_accessors, "resolve_model_ids", return_value=[]):
             catalog.pull_live_catalog()
         assert old in catalog.lane_unserved_ids("gemini")
         assert set(catalog.lane_model_ids("gemini")) == set(served)
+        assert set(catalog.lane_listing_model_ids("gemini")) == set(served)
         with patch.object(catalog._execution_accessors, "resolve_model_ids", return_value=[old]):
             catalog.pull_live_catalog()
         assert old not in (catalog.lane_unserved_ids("gemini") or [])

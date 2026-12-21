@@ -718,6 +718,7 @@
         "maintain_gate_audit_index_batch",
         "maintain_legacy_submission_archive",
         "print_declared_lane_catalog",
+        "probe_eval_judge_readiness",
         "publish_distribution_stream_exclusive",
         "publish_indexed_submission_audit",
         "publish_snapshot_maintenance_outcome",

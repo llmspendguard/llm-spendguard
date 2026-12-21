@@ -3742,6 +3742,84 @@
           "valid_until": null
         }
       ]
+    },
+    "gemini-4-hydrogen": {
+      "id": "gemini-4-hydrogen",
+      "provider": "gemini",
+      "aliases": [],
+      "retired_alias_of": null,
+      "metered_id": "gemini-4-hydrogen",
+      "lane_spellings": {
+        "gemini": [
+          "gemini-4-hydrogen-low",
+          "gemini-4-hydrogen-medium",
+          "gemini-4-hydrogen-high",
+          "gemini-4-hydrogen-xhigh"
+        ]
+      },
+      "price": null,
+      "price_error": "Price not verified in this catalog.",
+      "context_window": {
+        "value": 1048576,
+        "source": "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium",
+        "verified": "2026-12-20"
+      },
+      "output_ceiling": {
+        "value": 65536,
+        "source": "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": "none",
+        "reasons_by_default": true,
+        "tokens_param": "max_completion_tokens",
+        "style": "suffix"
+      },
+      "vision": true,
+      "capabilities": {
+        "mode": "chat"
+      },
+      "as_of": "2026-12-20"
+    },
+    "gemini-helium": {
+      "id": "gemini-helium",
+      "provider": "gemini",
+      "aliases": [],
+      "retired_alias_of": null,
+      "metered_id": "gemini-helium",
+      "lane_spellings": {
+        "gemini": [
+          "gemini-helium-low",
+          "gemini-helium-medium",
+          "gemini-helium-high",
+          "gemini-helium-xhigh"
+        ]
+      },
+      "price": null,
+      "price_error": "Price not verified in this catalog.",
+      "context_window": {
+        "value": 1048576,
+        "source": "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium",
+        "verified": "2026-12-20"
+      },
+      "output_ceiling": {
+        "value": 65536,
+        "source": "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": "none",
+        "reasons_by_default": true,
+        "tokens_param": "max_completion_tokens",
+        "style": "suffix"
+      },
+      "vision": true,
+      "capabilities": {
+        "mode": "chat"
+      },
+      "as_of": "2026-12-20"
     }
   }
 }

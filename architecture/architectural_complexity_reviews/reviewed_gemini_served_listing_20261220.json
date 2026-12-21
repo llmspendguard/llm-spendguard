@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; fail closed for missing Gemini served listings",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/providers.py": {
+      "old": {
+        "max_cc": 11,
+        "mi": 46.21647826395801
+      },
+      "new": {
+        "max_cc": 11,
+        "mi": 46.04796783051231
+      }
+    }
+  }
+}

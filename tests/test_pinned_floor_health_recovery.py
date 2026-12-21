@@ -25,6 +25,7 @@ import openai  # noqa: E402
 from spendguard import (adapters, advisor, best_value, config, gate, lane_balance, lane_catalog,  # noqa: E402
                         lane_queue, lane_quota_cost, lanes, plan_admission, pricing, reasoning_equivalence,
                         reliability, route_utility, vendor_call)
+from spendguard.store.reference_data import reference_data_accessors  # noqa: E402
 
 FLOOR_MODELS = {"openai": "openai:gpt-5.6-sol", "anthropic": "anthropic:claude-sonnet-4-6",
                 "gemini": "gemini:gemini-3-flash-preview"}
@@ -93,6 +94,9 @@ def run_pinned_floor_health_guard():
             (best_value, "select_model_effort", floor_health_select_pin),
             (vendor_call, "served_substitute", lambda provider, model: (model, None)),
             (vendor_call, "served_check", lambda *args: "served"),
+            (reference_data_accessors, "resolve_lane_listing_model_ids", lambda lane: [
+                FLOOR_MODELS["gemini"].split(":", 1)[1] + "-" + tier for tier in ("low", "medium", "high")
+            ] if lane == "gemini" else None),
             (lanes, "lane_auth_status", lambda *args: {"authed": True}),
             (lanes, "lane_headroom", floor_health_headroom),
             (lanes, "lanes_status", lambda: {"lanes": [

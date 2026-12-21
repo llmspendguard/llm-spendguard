@@ -24,7 +24,9 @@ os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from spendguard import adapters, antigravity_exec, lane_balance, lane_bandit, lane_catalog, resource_state   # noqa: E402
+from spendguard.store.reference_data import reference_data_accessors  # noqa: E402
 
+reference_data_accessors.resolve_lane_listing_model_ids = lambda lane: ["g-low"] if lane == "gemini" else None
 
 def _gemini_cool_left():
     return resource_state.cool_until(resource_state.lane_key("gemini")) - __import__("time").time()

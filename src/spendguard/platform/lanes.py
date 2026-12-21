@@ -314,6 +314,18 @@ def _record_lane_probe_observation(callback, cause):
             callback(cause["reason"])
 
 
+def probe_eval_judge_readiness(lane, *, deadline=None):
+    """Refresh one judge lane using the same bounded probe cache as lane status."""
+    own_deadline = time.monotonic() + _LANE_DEFAULT_TIMEOUT_S
+    deadline = min(deadline, own_deadline) if deadline is not None else own_deadline
+    if time.monotonic() >= deadline:
+        return {"ok": False, "error": "overall deadline exceeded"}
+    module = _import_executor_module(lane_registry.lane_spec(lane))
+    result = _scheduled_lane_probe(lane, module, None, deadline)
+    _record_probe(lane, result.get("ok"))
+    return result
+
+
 def _scheduled_lane_probe(name, mod, timeout_s, deadline, record_reason=None):
     configured = config._cfg_get("reliability", "lane_timeouts_s", {})
     budget = _LANE_COLD_TIMEOUTS_S.get(name, timeout_s or _LANE_DEFAULT_TIMEOUT_S)

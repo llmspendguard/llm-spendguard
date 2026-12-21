@@ -18,6 +18,8 @@ The infrastructure-down exception in `INTENT.md:117-120` needs the correction be
 
 ## Functional Requirements
 
+- **SAFE-001-FR-protected-pin** (owner 2026-12-20; 2026-12-15 12:45, 13:02 and 15:06): A caller-pinned subscription call targeting a lane protected by `advisor.shed_lanes` is refused before lane work. The refusal names the lane and the protection setting; the post-call leak tripwire remains a separate check.
+
 - **SAFE-001-FR-01**: An unsuitable-task miss (empty, off-shape, oversized, or transient quota) produces a $0 miss row and no metered retry (`INTENT.md:115-117`).
 - **SAFE-001-FR-02**: Infrastructure-down (expired auth, CLI crash or rejected model) tries another $0 lane first, then uses metered service only within the confirmed caps when eligible (Owner decision, 2026-12-11; `INTENT.md:117-120`).
 - **SAFE-001-FR-03**: Enforce the existing per-intent and total daily metered caps at dispatch and bound metered attempts; zero means no bill and an absent cap refuses loudly with an instruction to set one.
@@ -222,3 +224,5 @@ With:
 Lane probe result integrity (Owner 2026-12-15 13:02 and 15:06): An overall-deadline-aborted lane probe is unmeasured and leaves prior cached probe evidence unchanged. `lanes --probe` exits 0 for healthy measurements, 1 when none are measured or a deadline leaves the probe incomplete, and 2 for measured failures; the help states these outcomes.
 
 Lane status and refusal evidence (Owner 2026-12-15 13:02 and 15:06): A status view without a probe exits successfully without a probe health verdict. When free-lane retries fail, the refusal preserves each distinct attempt error in observation order. The health outcome guard rejects independently computed probe exits, including boolean exits.
+
+Gemini lane spelling (Owner 2026-12-15 13:02 and 15:06): A successful nonempty CLI model listing is retained separately from observed model successes. The effort-composed model ID must be present before dispatch and unserved IDs are excluded from judge candidates. A missing listing refuses with the catalog sync remedy. A known successor is named in the refusal for explicit selection.

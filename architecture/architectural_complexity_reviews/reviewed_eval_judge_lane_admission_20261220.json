@@ -1,0 +1,46 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; eval judge lane admission and served catalog facts",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/adapters.py": {
+      "old": {
+        "max_cc": 260,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 267,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/generate/execution/providers.py": {
+      "old": {
+        "max_cc": 11,
+        "mi": 47.04298134119452
+      },
+      "new": {
+        "max_cc": 11,
+        "mi": 46.21647826395801
+      }
+    },
+    "src/spendguard/manage/admission/sample_judging.py": {
+      "old": {
+        "max_cc": 10,
+        "mi": 27.031798645101333
+      },
+      "new": {
+        "max_cc": 10,
+        "mi": 26.992511120044103
+      }
+    },
+    "src/spendguard/store/reference_data/catalog.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 47.161554193433055
+      },
+      "new": {
+        "max_cc": 31,
+        "mi": 45.64322246817048
+      }
+    }
+  }
+}

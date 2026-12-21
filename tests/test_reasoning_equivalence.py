@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from spendguard import (reasoning_equivalence as RE, adapters, lane_catalog,   # noqa: E402
                         config, catalog, vendor_call, models, pricing)
+from spendguard.store.reference_data import reference_data_accessors  # noqa: E402
 
 
 def report_check(name, cond):
@@ -61,6 +62,10 @@ SERVED = {"anthropic": ["claude-haiku-4-5-20251001", "claude-opus-4-8"],
           "zai": ["glm-5.3"]}
 catalog.live_model_ids = lambda v: SERVED.get(v)
 catalog.lane_model_ids = lambda v: None
+reference_data_accessors.resolve_lane_listing_model_ids = lambda lane: (
+    ["gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high"]
+    if lane == "gemini" else None
+)
 
 
 def _served_check(vendor, model):
