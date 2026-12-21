@@ -1,0 +1,43 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; record applied effort and reasoning tokens",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/spend_capture/realtime_spend_recorder.py": {
+      "old": {
+        "max_cc": 46,
+        "mi": 21.68348457875822
+      },
+      "new": {
+        "max_cc": 45,
+        "mi": 19.38643210153414
+      }
+    },
+    "src/spendguard/store/call_corpus/calls.py": {
+      "old": {
+        "max_cc": 69,
+        "mi": 3.5493312090816502
+      },
+      "new": {
+        "max_cc": 69,
+        "mi": 3.5093153287569665
+      }
+    },
+    "src/spendguard/store/call_corpus/reasoning_token_backfill.py": {
+      "old": null,
+      "new": {
+        "max_cc": 13,
+        "mi": 59.71314009085769
+      }
+    },
+    "src/spendguard/store/reference_data/models.py": {
+      "old": {
+        "max_cc": 19,
+        "mi": 33.52451569258569
+      },
+      "new": {
+        "max_cc": 19,
+        "mi": 32.90022470331985
+      }
+    }
+  }
+}

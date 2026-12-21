@@ -84,7 +84,9 @@ def verify_typed_generation_knob_400_learns_drops_and_persists(knob):
 
     import openai
 
-    with patch.object(adapters.config, "api_key", return_value=object()), \
+    # Exercise the provider rejection path with a model whose default permits the knob.
+    with patch.object(models, "reasons_by_default", return_value=False), \
+         patch.object(adapters.config, "api_key", return_value=object()), \
          patch.object(openai, "OpenAI", return_value=fake_client):
         first_result = adapters.call(TEST_MODEL, TEST_PROMPT, **call_kwargs)
 
