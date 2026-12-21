@@ -25,6 +25,7 @@ from ... import pricing
 from ...config import RT_LOG
 from ...manage.admission import admission_accessors as _admission_accessors
 from ...store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+from ...store import reference_data as _reference_data
 
 MEASUREMENT_EFFORT_DEFAULT = "provider-default"
 _rt_lock = threading.Lock()
@@ -88,7 +89,8 @@ def _rt_flush():
         _realtime_append_function(RT_LOG, pending, _record_realtime_log_gap)
 
 
-def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None, per_item_max=None):
+def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None, per_item_max=None,
+               reasoning_tokens=None):
     # LANE PARITY. The impossibility rail was wired into the two BATCH estimators only, which is exactly the
     # asymmetry that lets a bug live: realtime records from actual usage when the SDK returns it, but falls
     # back to the ESTIMATE when it doesn't (see _record_realtime) — the same path that produced the invented
@@ -109,8 +111,9 @@ def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None,
         _rt_since_flush += 1
     _rt_flush()
     _m = pricing.normalize(model) if model else "?"
+    reasoning_observation = {} if reasoning_tokens is None else {"reasoning_tok": reasoning_tokens}
     _budget_record(cost, _m, provider, "realtime", quarantine=bool(_bad),   # cross-process ledger (sqlite)
-                   basis=basis or budget_basis_estimate(), in_tok=in_tok, out_tok=out_tok)
+                   basis=basis or budget_basis_estimate(), in_tok=in_tok, out_tok=out_tok, **reasoning_observation)
     _ev = {"kind": "realtime", "provider": provider, "model": _m, "cost": cost, "decision": "recorded",
            "in_tok": in_tok, "out_tok": out_tok, "cached_in_tok": cached}
     try:                       # the call's PURPOSE rides on the event (intent/chain)
@@ -122,6 +125,30 @@ def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None,
     except Exception:
         pass
     _emit(_ev)
+
+
+def _realtime_effort_observation(model, kw):
+    """Capture wire settings and apply only catalog-supported defaults."""
+    request = kw if isinstance(kw, dict) else {}
+    sent = request.get("reasoning_effort")
+    reasoning = request.get("reasoning")
+    if sent is None and isinstance(reasoning, dict):
+        sent = reasoning.get("effort")
+    output_config = request.get("output_config")
+    if sent is None and isinstance(output_config, dict):
+        sent = output_config.get("effort")
+    thinking = request.get("thinking")
+    if isinstance(thinking, dict):
+        if sent is None:
+            sent = json.dumps(thinking, sort_keys=True, separators=(",", ":"))
+        else:
+            sent = json.dumps({"effort": sent, "thinking": thinking}, sort_keys=True, separators=(",", ":"))
+    if sent is not None:
+        return dict(effort_sent=str(sent), effort_applied=str(sent), effort_basis="request", effort_reason=None)
+    fact = _reference_data.model_default_effort_fact(model)
+    if fact is None:
+        return dict(effort_sent=None, effort_applied=None, effort_basis=None, effort_reason="model_default_unknown")
+    return dict(effort_sent=None, effort_applied=fact["value"], effort_basis=fact["basis"], effort_reason=None)
 
 
 def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, finish=None, cost=None,
@@ -136,6 +163,7 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
     The nullable cache_*_tok observations are separate from estimator defaults: only measured usage with a
     known write tier can support exact integrity reconstruction. Absent evidence stays a coverage gap."""
     prov = provider or _provider_of(model)
+    effort_observation = _realtime_effort_observation(model, kw)
     _call_corpus_accessors.resolve_calls_check_output(output)      # output contracts are independent of monetary/token completeness
     # Normalize NEW split observations only; preserve raw legacy semantics on unmeasured rows. Anthropic
     # reports fresh input, OpenAI reports input inclusive of reads; writes are separate for both.
@@ -154,13 +182,14 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
         _call_corpus_accessors.resolve_calls_record_call(prov, model, "realtime", None, in_tok=call_input, out_tok=out_tok,
                            latency=latency, finish=finish, executor="api",
                            cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
-                           input_cost_floor=input_floor, partial_usage=partial_usage)
+                           input_cost_floor=input_floor, partial_usage=partial_usage,
+                           reasoning_tokens=reasoning_tokens, **effort_observation)
         if input_floor is not None:
             if _meta_intent():
                 _admission_accessors.resolve_budget_record_meta(prov, model, input_floor)
             else:
                 _rt_record(prov, model, input_floor, in_tok=in_tok, out_tok=out_tok, cached=cached,
-                           basis=basis, per_item_max=per_item_max)
+                           basis=basis, per_item_max=per_item_max, reasoning_tokens=reasoning_tokens)
         _gate_warn_once(f"[spend_gate] INCOMPLETE settlement for {model}: token count partial or unreported; "
                         "only the known input floor is booked; total spend remains unknown")
         return
@@ -206,7 +235,7 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
             pass
     # THE EFFORT TIER ACTUALLY SENT — read off the request body (a fixed field, not a judgement), so the calls
     # corpus can slice cost×quality per (intent, model, effort). None when no reasoning_effort rode the request.
-    _effort = kw.get("reasoning_effort") if isinstance(kw, dict) else None
+    _effort = effort_observation["effort_sent"]
     if _effort is None:
         # A MEASUREMENT call that sent NO reasoning_effort (a non-reasoning model has none to send) must not record an
         # ambiguous NULL — a replicate then can't be told from an effort change. Record the EXPLICIT sentinel: the
@@ -223,9 +252,19 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
             return
         _admission_accessors.resolve_record_metered_success_for_intent_caps(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
                       **_content, finish=finish, effort=_effort, executor="api",
-                      cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok)
+                      cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
+                      reasoning_tokens=reasoning_tokens, **effort_observation)
         return
-    _rt_record(prov, model, cost, in_tok=in_tok, out_tok=out_tok, cached=cached, basis=basis, per_item_max=per_item_max)
+    _rt_record(prov, model, cost, in_tok=in_tok, out_tok=out_tok, cached=cached, basis=basis, per_item_max=per_item_max, reasoning_tokens=reasoning_tokens)
+    call_id = None
+    if not unpriced_unit:
+        call_id = _admission_accessors.resolve_record_metered_success_for_intent_caps(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
+                          **_content, finish=finish, effort=_effort,
+                          cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
+                          # EXPLICIT 'api' (not NULL): this is the metered realtime path. A lane call records via the
+                          # adapters subscription path with executor=<lane>, so stamping 'api' here makes EVERY row
+                          # classify $0-lane vs cash-metered with no guessing (legacy NULL rows read as metered too).
+                          executor="api", reasoning_tokens=reasoning_tokens, **effort_observation)
     try:                                              # max_tokens TRUNCATION detection (a fact) + per-sig telemetry
         _intent = (_call_corpus_accessors.resolve_calls_current().get("intent") or "").strip()
         if not _intent.startswith("spendguard:"):
@@ -234,18 +273,11 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
                                    model or "", out_tok,
                                    kw.get("max_tokens") or kw.get("max_completion_tokens") or kw.get("max_output_tokens"),
                                    finish, reasoning_tokens=reasoning_tokens,
-                                   visible_tokens=max(0, out_tok - reasoning_tokens) if reasoning_tokens is not None else None)
+                                   visible_tokens=max(0, out_tok - reasoning_tokens) if reasoning_tokens is not None else None,
+                                   call_id=call_id)
     except Exception:
         pass
-    if unpriced_unit:
-        return
-    _admission_accessors.resolve_record_metered_success_for_intent_caps(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
-                      **_content, finish=finish, effort=_effort,
-                      cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
-                      # EXPLICIT 'api' (not NULL): this is the metered realtime path. A lane call records via the
-                      # adapters subscription path with executor=<lane>, so stamping 'api' here makes EVERY row
-                      # classify $0-lane vs cash-metered with no guessing (legacy NULL rows read as metered too).
-                      executor="api")
+
 
 
 def _rt_account(model, kw, result, est_fn, act_fn, latency=None, record_rt=None, estimate_fallback=None):

@@ -17,7 +17,7 @@ SUCCESSOR = "test-successor-model"
 TASK = "test-task"
 NOTICE = {"requested_model": REQUESTED, "model_used": SUCCESSOR, "reason": "model_not_found"}
 REQUEST = {"custom_id": TASK, "method": "POST", "url": "/v1/chat/completions",
-           "body": {"model": REQUESTED, "messages": [{"role": "user", "content": "hello"}]}}
+           "body": {"model": REQUESTED, "messages": [{"role": "user", "content": "hello\u2028world"}]}}
 
 
 def test_collect_model_not_found_has_recoverable_successor():
@@ -33,8 +33,11 @@ def test_collect_model_not_found_has_recoverable_successor():
         def __exit__(self, *args):
             return False
 
+        def iter_bytes(self):
+            return iter([(json.dumps(self.row, ensure_ascii=False) + "\n").encode()])
+
         def iter_lines(self):
-            return iter([json.dumps(self.row)])
+            return iter(json.dumps(self.row, ensure_ascii=False).splitlines())
 
     client = SimpleNamespace(
         batches=SimpleNamespace(retrieve=lambda _: SimpleNamespace(
@@ -77,6 +80,9 @@ def test_unrecoverable_input_does_not_guess_the_rejected_model():
         def __exit__(self, *args):
             return False
 
+        def iter_bytes(self):
+            return ((line + "\n").encode() for line in self.iter_lines())
+
         def iter_lines(self):
             return iter([json.dumps(error)])
 
@@ -116,6 +122,9 @@ def test_recovery_downloads_the_input_only_once_per_batch():
         def __exit__(self, *args):
             return False
 
+        def iter_bytes(self):
+            return ((line + "\n").encode() for line in self.iter_lines())
+
         def iter_lines(self):
             return (json.dumps(row) for row in self.rows)
 
@@ -151,6 +160,9 @@ def test_recovery_preserves_other_unserved_models_with_stale_reads():
 
         def __exit__(self, *args):
             return False
+
+        def iter_bytes(self):
+            return ((line + "\n").encode() for line in self.iter_lines())
 
         def iter_lines(self):
             return (json.dumps(row) for row in self.rows)

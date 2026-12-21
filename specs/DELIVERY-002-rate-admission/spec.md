@@ -26,6 +26,8 @@ No additional owner decision is recorded for this guarantee.
 
 - **DELIVERY-002-AS-pool-recovery-unavailable**: When every Codex pool worker has failed recovery, callers receive a named pool-unavailable cause within their admission deadline while recovery retains exclusive ownership of each worker and retries in the background. Successful recovery restores capacity. Proving test: `tests/test_codex_pool_admission_bounds.py`. Owner 2026-12-15 12:45: retain work and compact records; 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
+- **DELIVERY-002-AS-pool-recovery-shutdown**: Pool shutdown signals recovery workers, shuts down their workers, and waits a bounded time for recovery threads; process-global pool shutdown also runs at exit. Proving test: `tests/test_codex_pool_recovery_shutdown.py`. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 - **DELIVERY-002-AS-cold-floor** (cold metered pacing decision)
   - Given: A cold metered governor bucket has its catalog-derived TPM limit, without configured or learned limits.
   - When: Two estimates consume most of the initial capacity at a frozen clock, and a third exceeds the remaining capacity.

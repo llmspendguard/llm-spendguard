@@ -25,13 +25,9 @@ from spendguard import adapters, models  # noqa: E402
 CAP_AUTHORITY_LUNA_MODEL = "gpt-6-luna"
 CAP_AUTHORITY_ANTHROPIC_MODEL = "claude-opus-4-8"
 CAP_AUTHORITY_PROMPT = "Return an answer."
-_CAPTURED_WIRE_BODIES = None
 
 
 def capture_catalog_cap_wire_bodies():
-    global _CAPTURED_WIRE_BODIES
-    if _CAPTURED_WIRE_BODIES is not None:
-        return _CAPTURED_WIRE_BODIES
     import anthropic
     import openai
 
@@ -75,8 +71,7 @@ def capture_catalog_cap_wire_bodies():
                                    no_substitution=True, metered_only=True, _route=False,
                                    temperature=0)
             assert not result.get("error"), result
-    _CAPTURED_WIRE_BODIES = wire_bodies
-    return _CAPTURED_WIRE_BODIES
+    return wire_bodies
 
 
 def test_luna_metered_measurement_body_uses_catalog_cap():
@@ -86,11 +81,12 @@ def test_luna_metered_measurement_body_uses_catalog_cap():
 
 
 def test_cap_name_is_independent_of_reasons_by_default():
-    assert models.reasons_by_default(CAP_AUTHORITY_LUNA_MODEL) is False
-    assert models.tokens_param(CAP_AUTHORITY_LUNA_MODEL, dialect="openai") == "max_completion_tokens"
-    wire_bodies = capture_catalog_cap_wire_bodies()
-    assert "max_completion_tokens" in wire_bodies["openai"], wire_bodies
-    assert "max_tokens" not in wire_bodies["openai"], wire_bodies
+    for reasons in (False, True):
+        with patch.object(models, "reasons_by_default", return_value=reasons):
+            assert models.tokens_param(CAP_AUTHORITY_LUNA_MODEL, dialect="openai") == "max_completion_tokens"
+            wire_bodies = capture_catalog_cap_wire_bodies()
+            assert "max_completion_tokens" in wire_bodies["openai"], wire_bodies
+            assert "max_tokens" not in wire_bodies["openai"], wire_bodies
 
 
 def test_anthropic_body_retains_max_tokens():

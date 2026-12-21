@@ -53,11 +53,11 @@ class EmbedStreamingResponse:
     def __exit__(self, *args):
         return False
 
-    def iter_lines(self):
+    def iter_bytes(self):
         with self.path.open() as stream:
             for line in stream:
                 self.counter["read"] += 1
-                yield line
+                yield line.encode()
 
 
 class EmbedBatchClient:
@@ -92,8 +92,8 @@ class EmbedBatchContractTests(unittest.TestCase):
             client.batch.error_file_id = "error"
             client.batch.input_file_id = "input"
             class InterruptedResponse(EmbedStreamingResponse):
-                def iter_lines(self):
-                    yield from super().iter_lines()
+                def iter_bytes(self):
+                    yield from super().iter_bytes()
                     raise OSError("interrupted")
             def open_test_stream(name):
                 client.counter["downloads"] += 1
@@ -405,8 +405,8 @@ class EmbedBatchContractTests(unittest.TestCase):
                         for i in range(1000)]
             expected += [("req-boom", None, {"error": "context length exceeded",
                                                 "provider_error": json.loads(error)["error"]}),
-                         (None, None, {"error": "unparseable batch output line", "raw": anomalies[0] + "\n"}),
-                         (None, None, {"error": "batch output row missing custom_id", "raw": anomalies[1] + "\n"})]
+                         (None, None, {"error": "unparseable batch output line", "raw": anomalies[0]}),
+                         (None, None, {"error": "batch output row missing custom_id", "raw": anomalies[1]})]
             self.assertEqual(list(callio.guarded_collect(_BATCH, _INTENT, _MODEL, client=client)), expected)
 
 

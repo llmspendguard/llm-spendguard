@@ -16,6 +16,8 @@ Source: INTENT.md:103.
 
 - **SAFE-002-FR-01**: Required enforcement refuses execution if the gate is not enforcing in the actual interpreter. Successful governed calls preserve their provider result.
 - **SAFE-002-FR-02**: Block gate errors when `require()` made enforcement mandatory; otherwise warn and proceed.
+- **SAFE-002-FR-03**: An explicit approved force override on guarded batch submission reaches the bulk gate and is recorded like a `GATE_FORCE` override; absent an override, the bulk gate still refuses. Owner 2026-12-15 12:45, 13:02 and 15:06: retain records, ship working behavior and complete efficiency work within time bounds.
+- **SAFE-002-FR-04**: A batch upload with an unsupported or indeterminate endpoint is deliberately refused through the SDK guard, rather than admitted as an ordinary gate error. A legacy row with messages and no URL is estimated as chat before applying its cap. Owner 2026-12-15 13:02 and 15:06: ship working behavior within time bounds.
 
 ## Acceptance Scenarios
 
@@ -183,3 +185,5 @@ Interpreters sharing a user site each require their own dependency preflight; a 
 The selected interpreter's configured probe deadline also applies to startup and SDK gate-state verification, so load does not silently replace that budget with a shorter default (Owner 2026-12-15 13:02 and 15:06).
 
 Installed runtime RECORD verification checks package-file hashes and coverage while allowing installer-owned `INSTALLER`, `REQUESTED`, `direct_url.json`, `RECORD`, and bytecode under `__pycache__` to be rewritten or recorded without hashes. Wheel payload authentication remains strict. This follows the [installed project recording specification](https://packaging.python.org/en/latest/specifications/recording-installed-packages/) and [pip wheel installation](https://github.com/pypa/pip/blob/main/src/pip/_internal/operations/install/wheel.py), consistent with Owner 2026-12-15 13:02 and 15:06.
+
+Distribution packaging proofs materialize only Git-tracked working-tree files in a private checkout, preserving edits while excluding untracked artifacts; tests must not copy the repository root. Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; 15:06: keep code and tests within time bounds.

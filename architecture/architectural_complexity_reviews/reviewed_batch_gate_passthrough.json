@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; enforce batch upload caps for legacy endpointless chat rows",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/submit.py": {
+      "old": {
+        "max_cc": 32,
+        "mi": 18.852094432748384
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 18.460911406966858
+      }
+    }
+  }
+}

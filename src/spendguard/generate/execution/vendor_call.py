@@ -1447,7 +1447,8 @@ def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allo
     elif refusal_reason == "miss:auth":
         fix = spec.get("relogin_cmd") or spec.get("login") or "check lane authentication"
     elif refusal_reason == "strict schema requires metered dispatch":
-        fix = "routing decision: allow metered dispatch or use the lane with local validation"
+        fix = ("routing decision: allow metered dispatch or use the lane with local validation; "
+               "for eval_job, pass an approved_eval_billed_usd ceiling")
     elif refusal_reason == "generation knobs require metered dispatch":
         fix = "routing decision: allow metered dispatch or remove generation knobs unsupported by the lane"
     elif refusal_reason == "lane admission shed":

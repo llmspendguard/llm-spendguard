@@ -27,6 +27,9 @@ def test_batch_collection_preserves_structured_error():
         def __exit__(self, *args):
             return False
 
+        def iter_bytes(self):
+            return ((line + "\n").encode() for line in self.iter_lines())
+
         def iter_lines(self):
             return iter([json.dumps(row)])
 
@@ -62,6 +65,9 @@ def test_batch_collection_reads_error_file_without_output():
 
         def __exit__(self, *args):
             return False
+
+        def iter_bytes(self):
+            return ((line + "\n").encode() for line in self.iter_lines())
 
         def iter_lines(self):
             return iter([json.dumps(error_row)])

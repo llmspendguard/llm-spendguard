@@ -333,61 +333,30 @@ def _warn_implausible(model, in_tok, requests, per_item_max=None):
 
 
 def _estimate_openai_jsonl(data: bytes, intent=None, declared_out=None):
-    from ... import expected_output as _eo
-    in_tok = out = n = 0
+    from spendguard.generate.execution import estimate_openai_batch_row
+    from spendguard.platform import iter_jsonl_records
+    in_tok = out = n = ceiling_out = 0
     model = None
     implausible = {}
-    ceiling_out = 0        # Σ per-request SEND ceilings — the WORST-CASE output, for the separate ceiling guard (NOT the cost estimate)
-    _out_cache = {}        # (row_model, ceiling) -> (per_req_out, basis)
     out_basis = "unknown"
     by_model = {}
-    for line in data.decode("utf-8", "ignore").splitlines():
-        line = line.strip()
-        if not line:
+    for line in iter_jsonl_records(data.decode("utf-8", "replace")):
+        if not line.strip():
             continue
+        measured = estimate_openai_batch_row(json.loads(line), intent=intent, declared_out=declared_out,
+                                              allow_unknown_images=_unknown_image_fallback.get())
+        row_model = measured["model"]
+        model = model or row_model
         n += 1
-        row = json.loads(line)
-        body = row.get("body", {})
-        model = model or body.get("model")
-        row_model = body.get("model")
-        if not row_model:
-            raise ValueError("batch request missing model")
-        line_in = 0        # this chat request's total (all its messages) — the whole request must fit the window
-        for m in body.get("messages", []):
-            t = _content_tokens(m.get("content", ""), provider="openai", model=row_model)
-            in_tok += t; line_in += t
-        request_max = line_in
-        if row.get("url", "").rstrip("/").endswith("/responses"):
-            response_input = _est_oai_resp({**body, "model": row_model})[1]
-            in_tok += response_input
-            request_max = response_input
-        elif not body.get("messages") and body.get("input") is not None:
-            # embeddings batch bodies carry `input`, not `messages` — these used to
-            # estimate as $0, so the cap could never see an embeddings batch coming. The SAME counting as the
-            # realtime path (reused, so the two can never drift): the list is BILLED by its sum, but the context
-            # window bounds each ITEM, so the impossibility bound is the largest single input in this line.
-            inp = body["input"]
-            embedding_in = _est_oai_embeddings({"model": row_model, "input": inp})[1]
-            in_tok += embedding_in
-            line_in += embedding_in
-            pim = _embed_per_item_max({"input": inp})
-            if pim is not None:
-                request_max = pim
-        rc = int(body.get("max_tokens") or body.get("max_completion_tokens") or body.get("max_output_tokens") or 0)   # this request's SEND ceiling
-        ceiling_out += rc
-        # THE ESTIMATE BASIS (measured(intent)→measured(model)→declared→ceiling), per model, honestly labelled — NOT the
-        # send ceiling (which over-stated ~100x as 'caller-cap'). Cached per row_model (constant per (model, intent)).
-        output_key = (row_model, rc)
-        if output_key not in _out_cache:
-            _out_cache[output_key] = _eo.batch_output_estimate(row_model, intent=intent, declared_out=declared_out, ceiling=rc)
-        _o, out_basis = _out_cache[output_key]
-        out += _o
-        if row.get("url", "").rstrip("/").endswith("/responses"):
-            line_in += response_input
-        if row_model:
-            slot = by_model.setdefault(row_model, [0, 0, 0, 0])
-            slot[0] += line_in; slot[1] += _o; slot[2] += rc
-            slot[3] = max(slot[3], request_max)
+        in_tok += measured["in_tok"]
+        out += measured["out_tok"]
+        ceiling_out += measured["ceiling_out"]
+        out_basis = measured["out_basis"]
+        slot = by_model.setdefault(row_model, [0, 0, 0, 0])
+        slot[0] += measured["in_tok"]
+        slot[1] += measured["out_tok"]
+        slot[2] += measured["ceiling_out"]
+        slot[3] = max(slot[3], measured["request_max"])
     cost = sum(pricing.batch_cost(m, counts[0], counts[1], provider="openai") for m, counts in by_model.items())
     # WORST CASE — every request to its SEND ceiling. For the SEPARATE ceiling guard (_worst_case_check), never the estimate.
     worst_case_cost = sum(pricing.batch_cost(m, counts[0], counts[2], provider="openai") for m, counts in by_model.items())
@@ -696,7 +665,8 @@ def _budget_check(cost, model, provider, kind):
                            f"Raise caps.{w.replace('-', '.')}, or set GATE_ALLOW=1.{hint}")
 
 
-def _budget_record(cost, model, provider, kind, quarantine=False, basis=None, in_tok=None, out_tok=None):
+def _budget_record(cost, model, provider, kind, quarantine=False, basis=None, in_tok=None, out_tok=None,
+                   reasoning_tok=None):
     """`quarantine` marks a row the gate PROVED impossible (input > the model's context window). It is still
     written — deleting the forensic record of a bad estimate is how you lose the ability to explain the bug —
     but it is tagged so every total excludes it and the receipt can show it as what it is."""
@@ -704,7 +674,8 @@ def _budget_record(cost, model, provider, kind, quarantine=False, basis=None, in
     if config.budget_backend() == "sqlite":
         from . import budget
         budget.record_charge(provider, model, kind, cost, basis=basis,
-                      conv_id=(budget.QUARANTINE_CONV if quarantine else None), in_tok=in_tok, out_tok=out_tok)
+                      conv_id=(budget.QUARANTINE_CONV if quarantine else None), in_tok=in_tok, out_tok=out_tok,
+                      reasoning_tok=reasoning_tok)
 
 
 def _meta_intent():
@@ -831,7 +802,8 @@ def _bulkgate_check(est):
             return                                                       # our own meta calls — not workload bulk
         model = est.get("model") or ""
         s = est.get("sg_sig") or bulkgate.sig(model, template_id=intent or None, prompt=est.get("prompt_sample"))
-        bulkgate.check_bulk(s, model, n, float(est.get("cost", 0) or 0))  # warn→log+allow; block→raise GateBlocked
+        bulkgate.check_bulk(s, model, n, float(est.get("cost", 0) or 0),
+                            force=_call_corpus_accessors.resolve_calls_current().get("batch_force", False))
     except bulkgate.GateBlocked:
         raise                                                            # a real block — propagate (stops the batch)
     except Exception as e:
@@ -902,6 +874,7 @@ def _warn_unknown_image_fallback(estimate, *args, **kwargs):
 
 def _gate_openai_files(kw, args=()):
     from ... import content_tokens
+    from spendguard.generate.execution import UnsupportedBatchEndpoint
     if kw.get("purpose") != "batch":
         return
     # intent + a caller's declared output ride the recording CONTEXT (the submitter stamps them) → the at-create estimate
@@ -915,6 +888,8 @@ def _gate_openai_files(kw, args=()):
     try:
         data = _read_filelike(kw.get("file"))
         est = _estimate_openai_jsonl(data, intent=_intent, declared_out=_declared)
+    except UnsupportedBatchEndpoint:
+        raise
     except content_tokens.ImageTokenRuleMissing as error:
         _handle_unruled_image(error, batch=True)
         if getattr(error, "unknown_dimensions", False):
@@ -2362,10 +2337,13 @@ def _guard(gate_fn, kw, a):
     lifecycle block) — so a refusal is NEVER mistaken for a malfunction and let through. This is the single
     chokepoint every gated SDK call passes; a deliberate refusal leaking into the `except Exception` fail-open
     arm here silently stops the gate from gating (see tests/test_deliberate_refusal_is_never_failopen.py)."""
+    from spendguard.generate.execution import UnsupportedBatchEndpoint
     try:
         gate_fn(kw, a)
     except SpendGateRefused:                 # the CONCEPT — incl. every refusal subclass; NEVER an enumerated list
         raise
+    except UnsupportedBatchEndpoint as error:
+        raise SpendGateRefused(f"Cannot enforce batch cap: {error}") from error
     except Exception as e:
         print(f"[spend_gate] WARN gate error ({e}); allowing (fail-open)", file=sys.stderr)
 

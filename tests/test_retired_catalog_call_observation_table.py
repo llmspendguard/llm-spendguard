@@ -23,7 +23,7 @@ import openai
 import tiktoken
 
 from spendguard import adapters, calls, config, models, pricing, provider_tokens, vendor_call
-from spendguard.generate.execution import price_identity_judge, submit
+from spendguard.generate.execution import execution_accessors, price_identity_judge, submit
 from spendguard.manage.admission import gate, budget
 from spendguard.manage.admission.model_preflight import preflight_models
 from spendguard.store.reference_data import catalog, model_catalog
@@ -89,6 +89,7 @@ def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, sp
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(gate, '_rt_precheck_usd', side_effect=track_usd_check))
             stack.enter_context(patch.object(socket.socket, 'connect', side_effect=AssertionError('network disabled')))
+            stack.enter_context(patch.object(execution_accessors, 'resolve_call', return_value={'error': 'offline fixture'}))
             stack.enter_context(patch.object(tiktoken, 'get_encoding', return_value=encoder))
             stack.enter_context(patch.object(tiktoken, 'encoding_for_model', return_value=encoder))
             stack.enter_context(patch.dict(provider_tokens._enc_cache, {}, clear=True))
@@ -135,12 +136,12 @@ def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, sp
                 batch_unpriced = None
                 with tempfile.TemporaryDirectory(prefix='spendguard-agent-batch-') as batch_dir:
                     batch_file = pathlib.Path(batch_dir) / 'request.jsonl'
-                    batch_file.write_text(json.dumps({'body': {'model': REQUESTED, 'input': 'offline'}}) + '\n')
+                    batch_file.write_text(json.dumps({'url': '/v1/embeddings', 'body': {'model': REQUESTED, 'input': 'offline'}}) + '\n')
                     batch_estimate = submit.estimate_submission_jsonl_cost(str(batch_file), REQUESTED)
                     assert batch_estimate['token_basis'] == 'tiktoken'
                     assert batch_estimate['in_tok'] == len(encoder.encode('offline'))
                     if outcome == 'SpendGateRefused' and checks[0][1] is None:
-                        batch_file.write_text(json.dumps({'body': {'model': checks[0][0], 'input': 'offline'}}) + '\n')
+                        batch_file.write_text(json.dumps({'url': '/v1/embeddings', 'body': {'model': checks[0][0], 'input': 'offline'}}) + '\n')
                         try:
                             with contextlib.redirect_stdout(io.StringIO()):
                                 submit.guarded_submit(str(batch_file), checks[0][0], cap_dollars=0, submit=True, force=True)

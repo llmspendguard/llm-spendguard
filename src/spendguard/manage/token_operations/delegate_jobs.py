@@ -10,6 +10,8 @@ Workspace metadata is independent of the provider envelope. Cancellation or a
 lost process can leave no completed provider result, but the retained worktree
 must remain discoverable from both status and collection for inspection.
 """
+
+from spendguard.platform import iter_jsonl_records
 import datetime
 import contextlib
 import fcntl
@@ -338,7 +340,7 @@ def read_codex_child_turn_completion(stdout):
     error event, or an unparseable line after the last lifecycle event all mean the turn is not proven complete.
     """
     last_lifecycle_event = None
-    for line in (stdout or "").splitlines():
+    for line in iter_jsonl_records(stdout or ""):
         if not line.strip():
             continue
         try:

@@ -6,6 +6,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from spendguard.platform import iter_jsonl_records
+
 from ... import config
 from spendguard.store.configuration import sync_published_directory
 from .ledger_deadletter_outcomes import (
@@ -301,7 +303,7 @@ def promote_retained_spend_deadletters(source, retained, targets):
 def read_spend_deadletter_lines(retry_path):
     """Read complete spool lines; callers hold the spool lock."""
     with retry_path.open(encoding="utf-8", errors="surrogateescape", newline="") as original_spool:
-        return original_spool.read().splitlines(keepends=True)
+        return list(iter_jsonl_records(original_spool.read(), keepends=True))
 
 
 def replace_spend_deadletter_spool(retry_path, retained):

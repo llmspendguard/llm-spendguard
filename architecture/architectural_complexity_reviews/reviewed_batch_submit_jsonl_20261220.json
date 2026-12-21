@@ -1,0 +1,143 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; unify batch pricing and preserve JSONL record delimiters",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_reader.py": {
+      "old": {
+        "max_cc": 30,
+        "mi": 25.851929038952992
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 25.78175541551364
+      }
+    },
+    "src/spendguard/generate/execution/embed_batch_indexing.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 45.95365654207294
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 45.81119244072467
+      }
+    },
+    "src/spendguard/generate/execution/openai_batch_cli.py": {
+      "old": {
+        "max_cc": 11,
+        "mi": 63.31893735110742
+      },
+      "new": {
+        "max_cc": 11,
+        "mi": 63.15385248333428
+      }
+    },
+    "src/spendguard/generate/execution/submit.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 21.25772811402216
+      },
+      "new": {
+        "max_cc": 32,
+        "mi": 18.852094432748384
+      }
+    },
+    "src/spendguard/generate/execution/subscription_cli_results.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 59.63198975277367
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 59.37252524061249
+      }
+    },
+    "src/spendguard/generate/execution/subscription_exec.py": {
+      "old": {
+        "max_cc": 27,
+        "mi": 52.129414203039566
+      },
+      "new": {
+        "max_cc": 27,
+        "mi": 52.06977697811666
+      }
+    },
+    "src/spendguard/generate/execution/vendor_call.py": {
+      "old": {
+        "max_cc": 43,
+        "mi": 0.9385252007952926
+      },
+      "new": {
+        "max_cc": 43,
+        "mi": 0.9384544268900501
+      }
+    },
+    "src/spendguard/generate/spend_capture/compaction.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 33.533945003276386
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 33.461464739935835
+      }
+    },
+    "src/spendguard/platform/home_reclaim_references.py": {
+      "old": {
+        "max_cc": 37,
+        "mi": 18.03410108842051
+      },
+      "new": {
+        "max_cc": 37,
+        "mi": 17.98219036012405
+      }
+    },
+    "src/spendguard/platform/jsonl_records.py": {
+      "old": null,
+      "new": {
+        "max_cc": 7,
+        "mi": 62.707842082581806
+      }
+    },
+    "src/spendguard/platform/remote.py": {
+      "old": {
+        "max_cc": 26,
+        "mi": 49.869055626025805
+      },
+      "new": {
+        "max_cc": 26,
+        "mi": 49.78144695449587
+      }
+    },
+    "src/spendguard/store/call_corpus/batch_output_rows.py": {
+      "old": {
+        "max_cc": 13,
+        "mi": 80.00341503986746
+      },
+      "new": {
+        "max_cc": 13,
+        "mi": 79.68110641802339
+      }
+    },
+    "src/spendguard/store/call_corpus/batch_result_interpretation.py": {
+      "old": {
+        "max_cc": 11,
+        "mi": 45.31748905910149
+      },
+      "new": {
+        "max_cc": 11,
+        "mi": 45.18614565461915
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_deadletter.py": {
+      "old": {
+        "max_cc": 30,
+        "mi": 19.482621948157565
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 19.442883176307287
+      }
+    }
+  }
+}

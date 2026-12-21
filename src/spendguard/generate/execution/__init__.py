@@ -1,6 +1,8 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "estimate_openai_batch_row": "spendguard.generate.execution.submit:estimate_openai_batch_row",
+    "UnsupportedBatchEndpoint": "spendguard.generate.execution.submit:UnsupportedBatchEndpoint",
     "SUBMISSION_AUDIT_DIRECTORY": "spendguard.generate.execution.submit:SUBMISSION_AUDIT_DIRECTORY",
     "SUBMISSION_AUDIT_SUFFIX": "spendguard.generate.execution.submit:SUBMISSION_AUDIT_SUFFIX",
     "exact_route_executor_spec": "spendguard.generate.execution.adapters:exact_route_executor_spec",

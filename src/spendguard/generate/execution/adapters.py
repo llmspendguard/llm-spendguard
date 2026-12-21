@@ -765,21 +765,25 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     _resolved_from = _resolution = None
     if model and not _no_guard and not _probe and not getattr(_resolve_guard, "on", False):
         from . import vendor_call as _successor_vendor
-        _successor_provider = provider_for(model)
-        _successor_raw = model.split(":", 1)[-1]
-        _successor_lane = _LANES.get(_successor_provider, (None,))[0]
-        _successor_executor = executor.strip().lower() if executor is not None else _executor()
-        if metered_only or images or _successor_executor not in ("pool", _successor_lane):
-            _successor_lane = None
-        _successor_reason = _successor_vendor.known_unserved_reason(
-            _successor_provider, _successor_raw, target_lane=_successor_lane)
-        if _successor_reason and not _successor_forbidden:
-            _successor_id, _successor_notice = _successor_vendor.resolve_unserved_model(
-                _successor_provider, _successor_raw, reason=_successor_reason, target_lane=_successor_lane)
-            if _successor_notice:
-                _resolved_from = model
-                _resolution = _successor_notice["basis"].removeprefix("substitute decision: ")
-                model = f"{_successor_provider}:{_successor_id}"
+        try:
+            _successor_provider = provider_for(model)
+        except ValueError:
+            _successor_provider = None  # Preserve the unresolved path for an unregistered model.
+        if _successor_provider:
+            _successor_raw = model.split(":", 1)[-1]
+            _successor_lane = _LANES.get(_successor_provider, (None,))[0]
+            _successor_executor = executor.strip().lower() if executor is not None else _executor()
+            if metered_only or images or _successor_executor not in ("pool", _successor_lane):
+                _successor_lane = None
+            _successor_reason = _successor_vendor.known_unserved_reason(
+                _successor_provider, _successor_raw, target_lane=_successor_lane)
+            if _successor_reason and not _successor_forbidden:
+                _successor_id, _successor_notice = _successor_vendor.resolve_unserved_model(
+                    _successor_provider, _successor_raw, reason=_successor_reason, target_lane=_successor_lane)
+                if _successor_notice:
+                    _resolved_from = model
+                    _resolution = _successor_notice["basis"].removeprefix("substitute decision: ")
+                    model = f"{_successor_provider}:{_successor_id}"
     if _successor_notice:
         # Keep the selected successor stable while retaining the caller's original admission policy.
         no_substitution = True
