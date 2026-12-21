@@ -4,13 +4,12 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-wheel-ships-every-source-subpackage-")
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
 
-from spendguard.platform.distribution import ignore_distribution_checkout_build_artifacts
+from _tracked_checkout_materialization import materialize_tracked_checkout
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_PACKAGE_DIRECTORY = REPOSITORY_ROOT / "src" / "spendguard"
@@ -21,11 +20,11 @@ REQUIRED_OFFLINE_BUILD_MODULES = ("setuptools", "wheel", "pip")
 RED_PROOF_STALE_STEM_SUFFIX = "_wheel_conformance_stale_probe"
 
 
-def collect_recursive_source_module_paths():
+def collect_recursive_source_module_paths(source_package_directory):
     """Return every Python module below the source package, relative to that package."""
     return {
-        module_path.relative_to(SOURCE_PACKAGE_DIRECTORY)
-        for module_path in SOURCE_PACKAGE_DIRECTORY.rglob(f"*{PYTHON_MODULE_SUFFIX}")
+        module_path.relative_to(source_package_directory)
+        for module_path in source_package_directory.rglob(f"*{PYTHON_MODULE_SUFFIX}")
         if "__pycache__" not in module_path.parts
     }
 
@@ -106,9 +105,6 @@ def build_clean_offline_wheel(wheel_directory, checkout, builder_python):
 
 def run_wheel_source_conformance_proof():
     """Run the RED mutation proof and the clean real-wheel equality proof."""
-    source_modules = collect_recursive_source_module_paths()
-    assert source_modules, f"source module set is empty: {SOURCE_PACKAGE_DIRECTORY}"
-    prove_wheel_conformance_check_rejects_stale_module(source_modules)
     with tempfile.TemporaryDirectory(prefix="spendguard-wheel-conformance-") as temporary_directory:
         temporary_root = Path(temporary_directory)
         builder = temporary_root / "builder"
@@ -118,7 +114,10 @@ def run_wheel_source_conformance_proof():
             print(f"{OFFLINE_BUILD_SKIP_MARKER}: builder missing required tooling {REQUIRED_OFFLINE_BUILD_MODULES!r}")
             return
         checkout = temporary_root / "checkout"
-        shutil.copytree(REPOSITORY_ROOT, checkout, ignore=ignore_distribution_checkout_build_artifacts)
+        materialize_tracked_checkout(REPOSITORY_ROOT, checkout)
+        source_modules = collect_recursive_source_module_paths(checkout / "src" / SOURCE_PACKAGE_DIRECTORY.name)
+        assert source_modules, f"source module set is empty: {checkout}"
+        prove_wheel_conformance_check_rejects_stale_module(source_modules)
         wheel_path = build_clean_offline_wheel(temporary_root / "wheels", checkout, builder_python)
         wheel_modules = collect_built_wheel_module_paths(wheel_path)
         assert wheel_modules, f"built wheel contains no {SOURCE_PACKAGE_DIRECTORY.name} Python modules: {wheel_path}"

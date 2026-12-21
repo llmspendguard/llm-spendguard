@@ -16,7 +16,15 @@ def find_direct_checkout_build_calls(source):
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
-        if not isinstance(node.func.value, ast.Name) or node.func.value.id != "subprocess":
+        if not isinstance(node.func.value, ast.Name):
+            continue
+        if node.func.value.id == "shutil" and node.func.attr in {"copytree", "copy", "copy2"}:
+            source = node.args[0] if node.args else next(
+                (keyword.value for keyword in node.keywords if keyword.arg == "src"), None)
+            if isinstance(source, ast.Name) and source.id in PACKAGING_ROOT_NAMES:
+                violations.append(node.lineno)
+            continue
+        if node.func.value.id != "subprocess":
             continue
         values = {item.value for item in ast.walk(node) if isinstance(item, ast.Constant) and isinstance(item.value, str)}
         names = {item.id for item in ast.walk(node) if isinstance(item, ast.Name)}
@@ -35,5 +43,13 @@ def test_direct_packaging_builds_avoid_checkout():
     assert not violations, violations
 
 
+def test_checkout_copy_guard_examples():
+    for operation in ("copytree", "copy", "copy2"):
+        assert find_direct_checkout_build_calls(f"shutil.{operation}(PROJECT_ROOT, destination)")
+        assert find_direct_checkout_build_calls(f"shutil.{operation}(src=REPO_ROOT, dst=destination)")
+        assert not find_direct_checkout_build_calls(f"shutil.{operation}(PROJECT_ROOT / 'src', destination)")
+
+
 if __name__ == "__main__":
+    test_checkout_copy_guard_examples()
     test_direct_packaging_builds_avoid_checkout()
