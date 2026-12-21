@@ -74,7 +74,7 @@ def test_zai_invalid_json_keeps_whole_http_response(tmp_path, monkeypatch):
     zai_offline_key = secrets.token_urlsafe()
     monkeypatch.setattr(zai_exec, "_key", lambda: zai_offline_key)
     zai_wire_payload = "invalid-json-" * PROVIDER_EVIDENCE_REPEAT_COUNT
-    monkeypatch.setattr(zai_exec.urllib.request, "urlopen",
+    monkeypatch.setattr(zai_exec, "_open_zai_url",
                         lambda *args, **kwargs: io.BytesIO(zai_wire_payload.encode()))
     execution_id = execution_journal.begin_durable_execution()
     try:

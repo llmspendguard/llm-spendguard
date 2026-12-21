@@ -14,8 +14,17 @@ Owner decision, 2026-12-11: a whole job without a budget runs after an estimate 
   Batch JSONL input and output records are delimited only by newline, including streamed output; Unicode line separators within JSON strings remain part of the record. Owner 2026-12-15 12:45, 13:02 and 15:06: retain records, ship working behavior and complete efficiency work within time bounds.
 - **DELIVERY-003-FR-02**: A supplied `budget_usd` is a running cap enforced at the call door, in addition to refusing an upfront estimate above the cap (INTENT.md:126–128).
 - **DELIVERY-003-FR-03**: For no budget, show an observable estimate event to the caller before the first dispatch and then run. This applies to human CLI, agent MCP `spendguard_run_jobs`, and Python `run_jobs`; a result returned only after dispatch does not establish predispatch display.
+- **DELIVERY-003-FR-04**: A Z.ai attempt's deadline bounds the whole call, including name lookup, TCP connection, TLS handshake and response body reads. On expiry, return the typed deadline refusal with the applied deadline, basis and attempt count, release the caller's slot exactly once, and do not mark the lane unhealthy. Close the registered socket to interrupt connection, handshake or reads. Name lookup cannot be interrupted; an abandoned lookup worker must close any socket registered after expiry before it sends. Completion and expiry have one lock-protected winner. An attempt that may have sent a request is not automatically retried, since it may have incurred a charge. Preserve the established HTTP, proxy, TLS, error, rate-limit and usage behavior. Owner 2026-12-15 13:02 (ship working behaviour, simplify iteratively) and 15:06 (complete time and space efficiencies within time bounds).
 
 ## Acceptance Scenarios
+
+- **DELIVERY-003-AS-07** (AS-zai-whole-call-deadline — UNPROVEN:)
+  - Given: A local Z.ai-compatible endpoint trickles a body, delays connection, stalls TLS, or holds name lookup past the applied deadline.
+  - When: An attempt reaches its deadline.
+  - Then: The caller returns the deadline refusal within the deadline and configured grace, closes the registered socket, releases its slot once, and does not retry a possibly billed request or cool the lane.
+  - Oracle: The server observes EOF for an established connection; a lookup released after expiry sends nothing. A steady stream completing inside the deadline succeeds with its normal response and usage. Refusal includes `applied_deadline_s`, `deadline_basis` and `deadline_attempts`.
+  - Entry point: Z.ai lane adapter
+  - Proving test: `tests/test_zai_whole_call_deadline.py` (partial: transport and adapter scenarios)
 
 - **DELIVERY-003-AS-01** (AS-plan — UNPROVEN:)
   - Given: Jobs A and B have distinct supplied schema contracts and goal G.

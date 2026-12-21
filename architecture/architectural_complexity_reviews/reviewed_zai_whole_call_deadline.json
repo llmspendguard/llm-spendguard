@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bound the whole Z.ai HTTP attempt",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/zai_exec.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 43.71356971547889
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 33.53746817042531
+      }
+    }
+  }
+}
