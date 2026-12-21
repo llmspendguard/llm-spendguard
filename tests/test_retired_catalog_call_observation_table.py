@@ -23,7 +23,7 @@ import openai
 import tiktoken
 
 from spendguard import adapters, calls, config, models, pricing, provider_tokens, vendor_call
-from spendguard.generate.execution import price_identity_judge, submit
+from spendguard.generate.execution import execution_accessors, price_identity_judge, submit
 from spendguard.manage.admission import gate, budget
 from spendguard.manage.admission.model_preflight import preflight_models
 from spendguard.store.reference_data import catalog, model_catalog
@@ -44,7 +44,7 @@ AUTHORED_CASE_CEILING = 1000
 FIXTURE = pathlib.Path(__file__).parent / 'fixtures' / 'retired_catalog_call_observation_table.jsonl'
 
 
-def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, spelling=None, retired_id=None):
+def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, spelling=None, retired_id=None, target_stale=False):
     REQUESTED = retired_id or globals()['REQUESTED']
     requested_record = {'id': REQUESTED, 'provider': PROVIDER, 'price': REQUEST_RATE}
     if spelling:
@@ -60,6 +60,8 @@ def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, sp
         substitute_record['price'] = TARGET_RATE
     records = {REQUESTED: requested_record, TARGET: target_record, SUBSTITUTE: substitute_record}
     facts = {REQUESTED: {'served_substitute': (SUBSTITUTE, 1.0, 'fixture:: substitute', True)}} if evidence in ('substitute', 'identity+substitute', 'link+substitute') else {REQUESTED: {'served_substitute': ('', 1.0, 'fixture', True)}}
+    if target_stale:
+        facts[TARGET] = {'served_substitute': (SUBSTITUTE, 1.0, 'fixture:: substitute', True)}
     wire = []
     checks = []
     original_check = gate._rt_precheck
@@ -89,11 +91,19 @@ def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, sp
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(gate, '_rt_precheck_usd', side_effect=track_usd_check))
             stack.enter_context(patch.object(socket.socket, 'connect', side_effect=AssertionError('network disabled')))
+            stack.enter_context(patch.object(execution_accessors, 'resolve_call', return_value={'error': 'offline fixture'}))
             stack.enter_context(patch.object(tiktoken, 'get_encoding', return_value=encoder))
             stack.enter_context(patch.object(tiktoken, 'encoding_for_model', return_value=encoder))
             stack.enter_context(patch.dict(provider_tokens._enc_cache, {}, clear=True))
             stack.enter_context(patch.object(provider_tokens, '_char_ratio', side_effect=AssertionError('tokenizer fallback')))
             stack.enter_context(patch.object(gate, '_rt_precheck', side_effect=track_check))
+            if target_stale:
+                original_substitute = vendor_call.served_substitute
+                def stale_target_substitute(provider, model, **kwargs):
+                    if model == TARGET:
+                        return SUBSTITUTE, 'fixture stale target decision'
+                    return original_substitute(provider, model, **kwargs)
+                stack.enter_context(patch.object(vendor_call, 'served_substitute', side_effect=stale_target_substitute))
             with patch.dict(os.environ, {'SPENDGUARD_CALLS': '1', 'GATE_ALLOW': '0'}), patch.object(model_catalog, '_load_records', return_value=records), \
              patch.object(models, 'facts', side_effect=lambda name: facts.get(name.split(':')[-1], {})), \
              patch.object(catalog, 'live_model_ids', return_value=[TARGET, SUBSTITUTE] if synced else None), \
@@ -112,10 +122,12 @@ def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, sp
                 db = calls._calls_db()
                 previous = db.execute('SELECT COALESCE(MAX(rowid), 0) FROM calls').fetchone()[0]
                 refusal = None
+                notice_model_used = None
                 try:
                     result = adapters.call(f'{PROVIDER}:{spelling or REQUESTED}', 'offline', max_tokens=OUTPUT_CAP,
-                                           metered_only=True, _route=False, retries=0, intent=f'catalog-pin-{synced}-{evidence}-{priced}-{substitute_priced}')
+                                           metered_only=not target_stale, _route=False, retries=0, intent=f'catalog-pin-{synced}-{evidence}-{priced}-{substitute_priced}')
                     outcome = result.get('error_type')
+                    notice_model_used = (result.get('substitution_notice') or {}).get('model_used')
                 except gate.SpendGateRefused as exc:
                     outcome = 'SpendGateRefused'
                     refusal = str(exc)
@@ -124,16 +136,20 @@ def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, sp
                 if outcome == 'SpendGateRefused':
                     previous_allowed = db.execute('SELECT COALESCE(MAX(rowid), 0) FROM calls').fetchone()[0]
                     before_unpriced = budget.unpriced_since('2020-01-01')
+                    allowed_notice_model_used = None
                     with patch.dict(os.environ, {'GATE_ALLOW': '1'}), warnings.catch_warnings(record=True) as caught:
                         warnings.simplefilter('always')
                         try:
                             allowed_result = adapters.call(f'{PROVIDER}:{REQUESTED}', 'offline', max_tokens=OUTPUT_CAP,
                                                            metered_only=True, _route=False, retries=0, intent=f'catalog-pin-{synced}-{evidence}-{priced}-{substitute_priced}')
                             allowed_error = allowed_result.get('error_type')
+                            allowed_notice_model_used = (allowed_result.get('substitution_notice') or {}).get('model_used')
                         except gate.SpendGateRefused as exc:
                             allowed_error = type(exc).__name__
                     allowed_row = db.execute('SELECT requested_model, served_model, redirect_reason, cost FROM calls WHERE rowid > ? ORDER BY rowid DESC LIMIT 1', (previous_allowed,)).fetchone()
                     allowed = {'error': allowed_error, 'row': list(allowed_row) if allowed_row else None,
+                               'dispatch': list(wire),
+                               'notice_model_used': allowed_notice_model_used,
                                'warnings': [str(w.message) for w in caught if issubclass(w.category, UserWarning)],
                                'unpriced_before': before_unpriced, 'unpriced_after': budget.unpriced_since('2020-01-01')}
                 batch_unpriced = None
@@ -151,7 +167,7 @@ def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, sp
                         except (pricing.PriceUnknownError, RuntimeError) as exc:
                             batch_unpriced = type(exc).__name__
                 return {'condition': [synced, evidence, priced, substitute_priced], 'preflight': [pf['served'], pf['corrected'], pf['priced'], pf['usable']],
-                        'guard_estimates': checks[:1], 'dispatch': wire[:1] if outcome != 'SpendGateRefused' else [], 'allowed_unpriced': allowed, 'row': list(row) if row else None, 'result_error': outcome,
+                        'guard_estimates': checks[:1], 'dispatch': wire[:1] if outcome != 'SpendGateRefused' else [], 'notice_model_used': notice_model_used, 'allowed_unpriced': allowed, 'row': list(row) if row else None, 'result_error': outcome,
                         'estimate': estimate, 'historical_rate': history, 'batch_direct_effective_id_unpriced': batch_unpriced, 'refusal': refusal,
                         'batch_direct_effective_id_basis': ('effective ID supplied directly; batch routing from requested ID is unavailable' if batch_unpriced else None),
                         'batch_estimate': batch_estimate}
@@ -249,16 +265,44 @@ def verify_retired_catalog_call_observation_table():
         actual_rows = executor.map(run_isolated_retired_catalog_case, (cell['condition'] for cell in expected))
         for cell, actual in zip(expected, actual_rows):
             assert cell['against_contract'] in ('KEEP', 'CHANGE') and cell['reason']
+            dispatch = actual['allowed_unpriced'] or actual
+            if dispatch['notice_model_used'] is not None:
+                assert dispatch['dispatch'] == [dispatch['notice_model_used']], (cell['condition'], dispatch)
+            synced, evidence_kind, _, _ = cell['condition']
+            if synced and evidence_kind in ('substitute', 'identity+substitute', 'link+substitute') and dispatch['dispatch']:
+                assert dispatch['dispatch'] == [SUBSTITUTE], (cell['condition'], dispatch)
+            else:
+                assert SUBSTITUTE not in dispatch['dispatch'], (cell['condition'], dispatch)
             assert actual == cell['observed'], (cell['condition'], actual, cell['observed'])
     with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
         for cell, actual in zip(aliases, executor.map(run_isolated_retired_catalog_case,
                                                        (cell['condition'] for cell in aliases))):
+            dispatch = actual['allowed_unpriced'] or actual
+            if dispatch['notice_model_used'] is not None:
+                assert dispatch['dispatch'] == [dispatch['notice_model_used']], (cell['condition'], dispatch)
+            if cell['condition'][0] and dispatch['dispatch']:
+                assert dispatch['dispatch'] == [TARGET], (cell['condition'], dispatch)
+            else:
+                assert SUBSTITUTE not in dispatch['dispatch'], (cell['condition'], dispatch)
             assert actual == cell['observed'], (cell['condition'], actual, cell['observed'])
 
     with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
         for cell, actual in zip(authored, executor.map(run_isolated_authored_spelling_case,
                                                         (cell['condition'] for cell in authored))):
             assert actual == cell['observed'], (cell['condition'], actual, cell['observed'])
+
+    # A catalog successor must win over a distinct, served cached substitute.
+    for condition in ((True, 'link+substitute', True, True, 'fixture alias'),
+                      (True, 'link+substitute', False, True, 'fixture alias'),
+                      (True, 'link+substitute', True, True, 'fixture alias', None, True)):
+        actual = run_isolated_retired_catalog_case(condition)
+        dispatched = actual['allowed_unpriced'] or actual
+        if dispatched['dispatch']:
+            assert dispatched['dispatch'] == [TARGET], (condition, dispatched)
+            assert dispatched['notice_model_used'] == TARGET, (condition, dispatched)
+        else:
+            assert actual['result_error'] == 'SpendGateRefused', (condition, actual)
+            assert actual['guard_estimates'] == [[TARGET, None]], (condition, actual)
 
 
 if __name__ == '__main__':
@@ -272,8 +316,10 @@ if __name__ == '__main__':
             regenerate_retired_catalog_observation_fixture(sys.argv[sys.argv.index('--fixture-output') + 1])
         else:
             cases = itertools.product((False, True), ('link', 'identity', 'substitute', 'none', 'identity+substitute', 'link+substitute'), (False, True), (False, True))
+            aliases = (row['condition'] for row in (json.loads(line) for line in FIXTURE.read_text().splitlines())
+                       if row.get('kind') == 'main_alias')
             with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
-                for observed in executor.map(run_isolated_retired_catalog_case, cases):
+                for observed in executor.map(run_isolated_retired_catalog_case, itertools.chain(cases, aliases)):
                     print(json.dumps(observed, sort_keys=True), flush=True)
     else:
         verify_retired_catalog_call_observation_table()

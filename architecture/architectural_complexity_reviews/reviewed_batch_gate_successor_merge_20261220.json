@@ -1,0 +1,22 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; merge successor dispatch with batch admission",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/submit.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 12.897959804090656
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 12.83333313768734
+      },
+      "merge_parents": [
+        {
+          "max_cc": 34,
+          "mi": 18.40008402286635
+        }
+      ]
+    }
+  }
+}

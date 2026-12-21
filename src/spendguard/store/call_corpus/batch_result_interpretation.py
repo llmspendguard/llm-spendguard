@@ -2,6 +2,8 @@
 
 from spendguard.platform import iter_jsonl_records
 
+BATCH_RECOVERY_DIRECTORY_PREFIX = "spendguard-batch-recovery-"
+BATCH_RECOVERY_INDEX_FILENAME = "requests.sqlite"
 EMBED_COLLECTION_INCOMPLETE_STATE = "INCOMPLETE"
 
 
@@ -170,3 +172,32 @@ def write_collected_embeddings_jsonl(batch_id, output_path, *, intent, model, ca
     destination, rows = publish_distribution_stream_exclusive(
         output_path, lines, partial, partial_name_pattern, on_write_failure=handle_embed_stage_failure)
     return summarize_collected_embeddings_stream(destination, rows, partial)
+
+
+def index_batch_recovery_requests(client, input_file_id, cleanup):
+    """Index the complete input once on scratch disk for bounded-memory recovery."""
+    import json
+    import sqlite3
+    import tempfile
+    from spendguard.platform import iter_jsonl_records
+
+    directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix=BATCH_RECOVERY_DIRECTORY_PREFIX))
+    from pathlib import Path
+    connection = sqlite3.connect(str(Path(directory) / BATCH_RECOVERY_INDEX_FILENAME))
+    cleanup.callback(connection.close)
+    connection.execute("CREATE TABLE requests (custom_id TEXT PRIMARY KEY, payload TEXT)")
+    try:
+        with client.files.with_streaming_response.content(input_file_id) as inputs:
+            for input_line in iter_jsonl_records(inputs.iter_bytes()):
+                try:
+                    request = json.loads(input_line)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(request, dict) and request.get("custom_id"):
+                    connection.execute(
+                        "INSERT INTO requests VALUES (?, ?) ON CONFLICT(custom_id) DO UPDATE SET payload=NULL",
+                        (request["custom_id"], json.dumps(request)))
+        connection.commit()
+    except (OSError, ValueError, TypeError) as exc:
+        return None, f"batch input could not be read: {exc}"
+    return connection, None

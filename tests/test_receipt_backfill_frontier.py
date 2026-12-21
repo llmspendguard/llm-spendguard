@@ -5,6 +5,7 @@ align_test_startup_home(prefix=__name__)
 import sqlite3
 import tempfile
 import time
+import pytest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from spendguard.store.money_ledger import ledger_daily_rollup
@@ -64,8 +65,13 @@ def test_frontier_survives_interrupted_day_count():
     progress = {'days_remaining': None}
     projections = [('receipt_est', 'est_state', 'est_dirty', 'spend_events', 'day')]
     with patch.object(ledger_daily_rollup, 'summarize_closed_day_projection_frontiers', side_effect=error):
-        ledger_daily_rollup.capture_closed_day_frontier(SimpleNamespace(_daily_rollup_settings=settings), 'fixture',
-                                                        '2020-01-04', time.monotonic() + 30, projections, progress, 1000)
+        try:
+            ledger_daily_rollup.capture_closed_day_frontier(SimpleNamespace(_daily_rollup_settings=settings), 'fixture',
+                                                            '2020-01-04', time.monotonic() + 30, projections, progress, 1000)
+        except sqlite3.OperationalError as caught:
+            assert caught is error
+        else:
+            raise AssertionError('SQLite contention must propagate as an error')
     assert progress['frontier'] == {'kind': 'receipt_est', 'day': '2020-01-02'}
     assert progress['days_remaining'] is None
 
@@ -126,7 +132,7 @@ def test_completed_receipt_backfill_publishes_during_audit_timeout():
     refresh.assert_called_once()
 
 
-def test_busy_backfill_records_reason():
+def test_busy_backfill_propagates_error():
     error = sqlite3.OperationalError('database is locked')
     error.sqlite_errorcode = sqlite3.SQLITE_BUSY
     from spendguard.store.money_ledger import ledger_receipt_est_rollup
@@ -136,11 +142,10 @@ def test_busy_backfill_records_reason():
     with tempfile.NamedTemporaryFile() as ledger_file, \
          patch.object(ledger_daily_rollup, 'capture_closed_day_frontier'), \
          patch.object(ledger_receipt_est_rollup, 'maintain_receipt_est_rollup', side_effect=error):
-        result = ledger_daily_rollup.advance_closed_day_rollup_maintenance(
-            ledger_file.name, ledger_class, None, deadline_at=time.monotonic() + 30)
-    assert result['status'] == 'deferred'
-    assert result['reason'] == 'sqlite_contention'
-    assert 'locked' in result['detail']
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            ledger_daily_rollup.advance_closed_day_rollup_maintenance(
+                ledger_file.name, ledger_class, None, deadline_at=time.monotonic() + 30)
+    assert caught.value is error
 
 
 def test_frontier_survives_backfill_deadline_and_summary_contention():
@@ -168,9 +173,10 @@ def test_frontier_survives_backfill_deadline_and_summary_contention():
     settings.open_ledger_maintenance_connection = Mock(side_effect=error)
     with tempfile.NamedTemporaryFile() as ledger_file, \
          patch.object(ledger_receipt_est_rollup, 'maintain_receipt_est_rollup', return_value=False):
-        result = ledger_daily_rollup.advance_closed_day_rollup_maintenance(
-            ledger_file.name, ledger_class, None, deadline_at=time.monotonic() + 30)
-    assert result['reason'] == 'sqlite_contention'
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            ledger_daily_rollup.advance_closed_day_rollup_maintenance(
+                ledger_file.name, ledger_class, None, deadline_at=time.monotonic() + 30)
+    assert caught.value is error
 
 
 def test_frontier_read_failure_does_not_starve_backfill():
@@ -223,7 +229,7 @@ if __name__ == '__main__':
     test_frontier_queries_bind_normalized_time_bounds()
     test_frontier_survives_interrupted_day_count()
     test_incomplete_backfill_defers_receipt_without_touching_partial()
-    test_busy_backfill_records_reason()
+    test_busy_backfill_propagates_error()
     test_completed_backfill_resumes_receipt()
     test_completed_receipt_backfill_publishes_during_audit_timeout()
     test_frontier_survives_backfill_deadline_and_summary_contention()

@@ -146,13 +146,15 @@ def lane_unserved_mark_times(lane):
     return model_catalog.catalog_lane_mark_times(_load_catalog(), lane, lane_unserved_ids(lane))
 
 
-def merge_lane_observation(lane, served_ids, rejected_ids, asof=None, *, audit_transition=None):
+def merge_lane_observation(lane, served_ids, rejected_ids, asof=None, *, audit_transition=None,
+                           retain_rejected=False):
     """MERGE a lane's MEASURED served/rejected model sets into the catalog cache (a state-modifying read-modify-write,
     not a log line) — lane_models[lane] (served, UNIONED with any already present so an agy-pulled set is never
     dropped) and lane_unserved[lane] (rejected). A model that is now rejected is removed from served so the two sets
     can never disagree. Additive + idempotent: re-recording rewrites ONLY this lane's two sets + its asof stamp,
     never another lane's and never the metered `models`. The one writer is config.update_json (atomic, +backup),
-    like pull_live_catalog. Returns the written (served, rejected)."""
+    like pull_live_catalog. retain_rejected merges rejected ids under the write lock, so concurrent observations
+    cannot clear one another. Returns the written (served, rejected)."""
     import datetime as _dt
     served_ids = sorted({m for m in (served_ids or []) if m})
     rejected_ids = sorted({m for m in (rejected_ids or []) if m})
@@ -160,15 +162,22 @@ def merge_lane_observation(lane, served_ids, rejected_ids, asof=None, *, audit_t
     stamp = asof or marked_now
 
     from . import model_catalog
+    committed_rejected = []
+    def merge_lane_observation_snapshot(data):
+        effective_rejected = rejected_ids
+        if retain_rejected:
+            previous = ((data or {}).get("lane_unserved") or {}).get(lane) or []
+            effective_rejected = sorted(set(previous) | set(rejected_ids))
+        committed_rejected[:] = effective_rejected
+        return model_catalog.merge_audited_lane_observation(
+            data, lane, served_ids, effective_rejected, marked_now, stamp, audit_transition)
     config.update_json(
         CATALOG_CACHE,
-        lambda d: model_catalog.merge_audited_lane_observation(
-            d, lane, served_ids, rejected_ids, marked_now, stamp, audit_transition
-        ),
+        merge_lane_observation_snapshot,
         quarantine_unparseable=True,
     )
     _CACHE_MEM["mtime"] = None                             # force the memo to reload the freshly-written file
-    return served_ids, rejected_ids
+    return served_ids, committed_rejected
 
 
 def served(provider, model):
