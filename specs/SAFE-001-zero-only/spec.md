@@ -58,6 +58,10 @@ The infrastructure-down exception in `INTENT.md:117-120` needs the correction be
 
 - **SAFE-001-FR-14**: Preserve the conservative no-target state until a real measurement, independently of the latest unmeasured attempt's reason and timestamp. A later deadline must appear as the latest attempt in the receipt without replacing the prior measurement or its timestamp (Owner 2026-12-15 12:45: retain records; 13:02: ship working behaviour; 15:06: complete code and tests within time bounds).
 
+- **SAFE-001-FR-15**: Balance extraction may use a subscription lane with local validation of its requested schema. An invalid response or an unknown available balance carries a named reason (Owner 2026-12-15 13:02: ship working behaviour; 15:06: complete code and tests within time bounds).
+
+- **SAFE-001-FR-16**: Persist the whole error for every failed lane attempt and expose it through ledger reads. Classify structured rate limits, deadline exhaustion, confirmed authentication failures, unserved models, oversized payloads, transient errors and unknown errors, with class-specific remedies. Retry rate limits and transient failures within the caller's deadline. Readiness uses a rolling window of persisted failures and a successful serve refreshes lane health. The receipt identifies its 24-hour refusal window and groups failures by class, separate from routing decisions. Catalog reconciliation marks models unserved when a successful lane listing excludes them (Owner 2026-12-15 12:45: keep past records; 13:02: ship working behaviour; 15:06: complete code and tests within time bounds).
+
 - **SAFE-001-FR-07**: Determine the split from the structured miss reason, never error prose (`INTENT.md:119–120`).
 - **SAFE-001-FR-08**: When a caller has requested never to be billed, refuse an image request that cannot use a subscription lane before any provider send, without a bill. The refusal explains why and tells the caller to allow billed service to proceed. This is the unsuitable-task rule, not infrastructure-down capped failover (Owner decision, 2026-12-11).
 

@@ -28,6 +28,7 @@ import urllib.request
 # A burst 429 is transient: retry the SAME request with exponential backoff + jitter and it clears, instead of a
 # hard lane miss spilling every over-cap call to the metered API. Operational tunables (like the timeouts), named
 # here — never a magic literal at the call site.
+ZAI_SUPPORTS_ADAPTER_MANAGED_RETRY = True
 ZAI_DURABLE_RESPONSE_CHUNK_DEFAULT_BYTES = 65536
 _ZAI_MAX_429_RETRIES = 3
 _ZAI_BACKOFF_BASE_S = 0.6
@@ -98,7 +99,8 @@ def _output_budget(mdl):
     return int(adapters.output_budget(mdl, vendor="zai"))
 
 
-def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None):
+def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None,
+               adapter_managed_retry=False):
     """→ {text, in_tok, out_tok, latency, error} from ONE plan-billed GLM completion over the Anthropic-
     compatible coding endpoint, via RAW HTTP so the spend gate never meters it. `model` = the glm id the caller
     asked for (glm-5.3 etc.), passed through. Same typed contract as the CLI lanes.
@@ -163,6 +165,9 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             zai_response_chunks.append(zai_response_chunk)
 
     def _post(b):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("zai caller deadline expired")
         req = urllib.request.Request(
             _base_url().rstrip("/") + "/v1/messages", data=json.dumps(b).encode("utf-8"),
             headers={"x-api-key": key, "anthropic-version": _ANTHROPIC_VERSION, "content-type": "application/json"})
@@ -171,7 +176,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         # lane calls exhausted fds and hung. urllib gives no pooling, so an unclosed handle is a hard leak.
         ssl_context = config.ssl_context()
         with execution_accessors.admit_prepared_provider_call(
-                urllib.request.urlopen, req, context=ssl_context, timeout=timeout) as resp:
+                urllib.request.urlopen, req, context=ssl_context, timeout=remaining) as resp:
             zai_raw_response = read_zai_delegated_http_payload(resp, "stdout")
             return json.loads(zai_raw_response)
 
@@ -180,15 +185,22 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         the SAME request so an over-cap burst clears instead of spilling to the metered API. 429 is read from the
         STRUCTURED HTTPError.code (a status field), NEVER from error prose. Any non-429 error propagates at once
         for the caller's fail-safe (thinking-strip) to handle."""
-        for attempt in range(_ZAI_MAX_429_RETRIES + 1):
+        for attempt in range((0 if adapter_managed_retry else _ZAI_MAX_429_RETRIES) + 1):
             try:
                 return _post(b)
             except urllib.error.HTTPError as he:
                 if zai_durable_dispatch_id:
                     zai_http_error_payload = read_zai_delegated_http_payload(he, "stderr")
                     he.spendguard_durable_error_body = zai_http_error_payload
-                if he.code == 429 and attempt < _ZAI_MAX_429_RETRIES:
-                    time.sleep(_ZAI_BACKOFF_BASE_S * (2 ** attempt) + random.uniform(0, _ZAI_BACKOFF_JITTER_S))
+                if he.code == 429 and not adapter_managed_retry and attempt < _ZAI_MAX_429_RETRIES:
+                    failure = _errdict(he)
+                    _record_direct_zai_failure(failure)
+                    delay = failure.get("retry_after_s")
+                    if delay is None:
+                        delay = _ZAI_BACKOFF_BASE_S * (2 ** attempt) + random.uniform(0, _ZAI_BACKOFF_JITTER_S)
+                    if delay >= deadline - time.monotonic():
+                        raise TimeoutError("zai retry exceeds caller deadline") from he
+                    time.sleep(delay)
                     continue
                 raise
 
@@ -205,9 +217,17 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except Exception:
             pass
         result = {"error": (f"{type(exc).__name__}: {str(exc)}" + (f" — {detail}" if detail else "")),
-                  "latency": time.monotonic() - t0}
+                  "latency": time.monotonic() - t0, "timed_out": isinstance(exc, TimeoutError)}
         if isinstance(exc, urllib.error.HTTPError):
             result["http_status"] = exc.code
+            try:
+                envelope = json.loads(detail)
+            except (TypeError, ValueError):
+                envelope = None
+            if isinstance(envelope, dict):
+                error_envelope = envelope.get("error")
+                if isinstance(error_envelope, dict) and isinstance(error_envelope.get("code"), str):
+                    result["error_code"] = error_envelope["code"]
             retry_after = exc.headers.get("Retry-After") if exc.headers else None
             if retry_after is not None:
                 try:
@@ -220,7 +240,27 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
                         pass
         return result
 
+    def _record_direct_zai_failure(result):
+        from spendguard.manage.token_operations import classify_lane_failure
+        from spendguard.store.call_corpus import resolve_calls_record_call
+
+        elapsed = time.monotonic() - t0
+        result = {**result, "elapsed_s": elapsed, "budget_s": timeout}
+        evidence = {"result": result, "elapsed_s": elapsed, "budget_s": timeout,
+                    "prompt_chars": len(prompt or "") + len(system or "")}
+        try:
+            resolve_calls_record_call(
+                "zai", mdl, "subscription", 0.0, latency=elapsed, executor="zai-coding",
+                outcome="lane_failure", disposition="failed",
+                disposition_reason=classify_lane_failure(result),
+                http_status=result.get("http_status"), retry_after=result.get("retry_after_s"),
+                provider_error=json.dumps(evidence, ensure_ascii=True, default=str))
+        except Exception as error:
+            raise execution_journal.DurableExecutionPersistenceError(
+                "could not record direct zai failure") from error
+
     t0 = time.monotonic()
+    deadline = t0 + timeout
     try:
         d = _post_ratelimited(body)
     except SpendGateRefused:
@@ -232,14 +272,20 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         # (no error-prose classification — an anthropic-shape 4xx names the reason only in free text, and reading
         # prose to DECIDE is a meaning-judgement we don't make on a hot lane path). If the plain retry also fails,
         # the failure was not the thinking param → return it. Nothing to relax (no thinking) → return the error.
-        if "thinking" not in body:
-            return _errdict(e)
+        if adapter_managed_retry or "thinking" not in body or isinstance(e, TimeoutError):
+            result = _errdict(e)
+            if not adapter_managed_retry:
+                _record_direct_zai_failure(result)
+            return result
+        _record_direct_zai_failure(_errdict(e))
         try:
             d = _post_ratelimited({k: v for k, v in body.items() if k != "thinking"})
         except SpendGateRefused:
             raise
         except Exception as e2:
-            return _errdict(e2)
+            result = _errdict(e2)
+            _record_direct_zai_failure(result)
+            return result
     text = "".join(b.get("text", "") for b in (d.get("content") or []) if b.get("type") == "text")
     u = d.get("usage") or {}
     observed_input_tokens = u.get("input_tokens")

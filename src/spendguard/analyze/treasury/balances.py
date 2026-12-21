@@ -125,7 +125,8 @@ def declared_balance(vendor):
     d = _declared(vendor)
     amt = d.get("amount")
     unknown = {"vendor": vendor, "available": None, "currency": d.get("currency"), "source": "unknown",
-               "kind": "unknown", "auto_topup": False, "as_of": d.get("as_of"), "reloading": False}
+               "kind": "unknown", "auto_topup": False, "as_of": d.get("as_of"), "reloading": False,
+               "_note": "no declared balance"}
     if amt is None:
         return unknown
     spent = _spend_since(vendor, d.get("as_of") or "1970-01-01")
@@ -174,7 +175,8 @@ def extract_available(vendor, raw, run=True):
     what an LLM must read, or the balance/expiry field could be the part cut off)."""
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     prompt = (f"Vendor: {vendor}\nIts account-balance API returned this JSON:\n{json.dumps(raw)}\n\n"
-              "Report the spendable available balance now.")
+              "Report the spendable available balance now as JSON matching this schema:\n"
+              f"{json.dumps(_BALANCE_SCHEMA)}")
     try:
         if not run:
             return {"available": None, "currency": None, "expiring": None, "note": "estimate-only"}
@@ -185,14 +187,22 @@ def extract_available(vendor, raw, run=True):
             # a content call — the exact truncate-to-wrong-number defect. The sig lets _call_guarded floor + measure
             # the budget and clamp it to the model ceiling, so a tiny JSON reply is never cut off.
             r = _execution_accessors.resolve_call(_meta, prompt, system=_BALANCE_SYS,
-                              schema=_BALANCE_SCHEMA, sig="spendguard:balance-read", no_metered_fallback=True)
+                              sig="spendguard:balance-read", no_metered_fallback=True)
         if r.get("error"):
             return {"available": None, "currency": None, "expiring": None, "note": f"read failed: {r.get('error')}"}
         import re
         blob = re.search(r"\{.*\}", r.get("text") or "", re.S)   # PARSE the JSON envelope; the model already decided
-        return json.loads(blob.group(0)) if blob else {"available": None, "currency": None, "expiring": None, "note": "no json"}
+        if not blob:
+            return {"available": None, "currency": None, "expiring": None, "note": "no json"}
+        from spendguard.generate.work_integrity import check_item
+        if not check_item(blob.group(0), _BALANCE_SCHEMA)[0]:
+            return {"available": None, "currency": None, "expiring": None, "note": "invalid balance response"}
+        result = json.loads(blob.group(0))
+        if result["available"] is None and not result.get("note"):
+            result["note"] = "no spendable balance identified"
+        return result
     except Exception as e:
-        return {"available": None, "currency": None, "expiring": None, "note": f"read error: {str(e)[:80]}"}
+        return {"available": None, "currency": None, "expiring": None, "note": f"read error: {e}"}
 
 
 def _load_cache():
@@ -225,7 +235,8 @@ def vendor_balance(vendor, refresh=False):
                 "expiring": cached.get("expiring"), "as_of": cached.get("as_of"),
                 "source": "api-stale" if avail is not None else "unknown",
                 "kind": ("on_demand" if auto else "sunk_pool") if avail is not None else "unknown",
-                "auto_topup": auto, "expiry": meta.get("expiry")}
+                "auto_topup": auto, "expiry": meta.get("expiry"),
+                "_note": "balance endpoint unavailable or not configured"}
     rawhash = hashlib.sha256(json.dumps(raw, sort_keys=True).encode()).hexdigest()[:16]
     if cached.get("_rawhash") == rawhash and cached.get("available") is not None:
         ext = {k: cached.get(k) for k in ("available", "currency", "expiring")}   # unchanged → reuse the read ($0)

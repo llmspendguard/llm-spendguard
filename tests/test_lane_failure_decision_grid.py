@@ -145,7 +145,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                               prior_announcement=False, invalid_recovery=False, avoid_lane=False,
                               proactive_substitute=False, lane_cooling=False,
                               queue_deadline="default", retry_backoff="default", raised_error=None,
-                              executor_result=None, changing_errors=None, auth_causes_by_lane=None):
+                              executor_result=None, changing_errors=None, auth_causes_by_lane=None, include_call_records=False):
     """Drive a single call and record transport, policy, scheduling and persistence effects."""
     from lane_failure_queue_fixture import observe_failure_queue
     from lane_failure_history_fixture import install_lane_failure_history
@@ -219,7 +219,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             if failure == "http_transient":
                 return {**LANE_GRID_FAILURE, "status_code": LANE_GRID_TRANSIENT_STATUS}
             if failure == "transient_error":
-                return {"error": LANE_GRID_TRANSIENT_ERROR}
+                return {"error": LANE_GRID_TRANSIENT_ERROR, "transport_error": True}
             if failure == "deliberate_stop":
                 raise SpendGateRefused("lane-grid deliberate refusal")
             if failure == "timeout":
@@ -412,7 +412,10 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
         stack.enter_context(patch.dict(adapters._LANES, {"openai": (LANE_GRID_LANE, LANE_GRID_EXECUTOR_MODULE),
                                                         "anthropic": (LANE_GRID_ALTERNATE_LANE,
                                                                       LANE_GRID_EXECUTOR_MODULE)}))
-        stack.enter_context(patch.object(lane_recovery, "time", SimpleNamespace(sleep=backoff.append)))
+        stack.enter_context(patch.object(adapters, "time", SimpleNamespace(
+            **(vars(adapters.time) | {"monotonic": lambda: 0.0}))))
+        stack.enter_context(patch.object(lane_recovery, "time", SimpleNamespace(sleep=backoff.append,
+                                                         monotonic=lambda: 0.0)))
         stack.enter_context(patch.object(call_corpus_accessors._local, "ctx",
                                          {"intent": LANE_GRID_INTENT} if intent_present else {}, create=True))
         try:
@@ -429,6 +432,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
     rows.extend("calls" for row in history.calls)
     return {**({"causes": getattr(caught, "causes", []) if caught else []}
                if auth_causes_by_lane is not None else {}),
+            **({"call_records": history.calls} if include_call_records else {}),
             "type": type(caught).__name__ if caught else type(result).__name__,
             "reason": (getattr(caught, "reason", None) or str(caught)) if caught else result.get("error"),
             "recorded_reason": decisions[-1]["why"] if decisions else None,
@@ -443,20 +447,20 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
 
 
 def test_lane_failure_five_observed_cells(selected=None):
-    expected_reason = (f"lane: {LANE_GRID_LANE}; miss:lane_error; error: {LANE_GRID_FAILURE['error']}; "
+    expected_reason = (f"lane: {LANE_GRID_LANE}; miss:unknown; error: {LANE_GRID_FAILURE['error']}; "
                        "fix: run: spendguard reliability --run --remediate")
     raw = LANE_GRID_MODEL.split(":", 1)[1]
-    refusal = {"type": "LaneUnavailableRefusal", "reason": "miss:lane_error",
+    refusal = {"type": "LaneUnavailableRefusal", "reason": "miss:unknown",
                "recorded_reason": expected_reason, "models": [raw], "dispatches": 17,
                "backoff": 1.2, "poll_sleep": 15.0, "alert": False, "ladder": True,
                "classifications": ["ambiguous", "ambiguous"],
                "metered": False, "metered_models": [], "queue_rows": 1, "substitution": None,
-               "rows": {"decisions": 1},
+               "rows": {"decisions": 1, "calls": 17},
                "ledger_exception": None}
     cases = {
         "authenticated fallback": ({"allow_metered": True}, {
             **refusal, "type": "CallResult", "reason": None, "metered": True,
-            "metered_models": [LANE_GRID_MODEL], "rows": {"decisions": 1}}),
+            "metered_models": [LANE_GRID_MODEL], "rows": {"decisions": 1, "calls": 17}}),
         "unmarked pinned": ({"pinned": True, "refuse_billed": True}, refusal),
         "marked substitute": ({"marked": True}, {
             **refusal, "type": "CallResult", "reason": None, "recorded_reason": None,

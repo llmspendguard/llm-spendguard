@@ -212,10 +212,11 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
                                stdin=subprocess.DEVNULL, cwd=neutral_cwd)
         except SpendGateRefused:
             raise
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as timeout_error:
             if subscription_exec_durable_dispatch_id:
                 raise
-            return {"error": f"subscription executor timeout ({timeout}s)", "timed_out": True}
+            from .subscription_cli_results import lane_timeout_failure_result
+            return lane_timeout_failure_result(timeout_error, f"subscription executor timeout ({timeout}s)")
         except Exception as e:
             if subscription_exec_durable_dispatch_id:
                 raise
@@ -226,14 +227,20 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     from .subscription_cli_results import decode_lane_completed_output
     r = decode_lane_completed_output(r)
     if r.returncode != 0:
-        return {"error": r.stderr or r.stdout or "claude exited non-zero"}
+        return {"error": r.stderr or r.stdout or "claude exited non-zero", "stderr": r.stderr,
+                "stdout": r.stdout, "exit_status": r.returncode}
     try:
         d = json.loads(list(iter_jsonl_records(r.stdout.strip()))[-1])
     except Exception:
-        return {"error": "unparseable claude -p output"}
+        return {"error": "unparseable claude -p output", "stdout": r.stdout, "stderr": r.stderr,
+                "exit_status": r.returncode}
     if d.get("is_error"):
-        return {"error": str(d.get("result") or "claude reported an error")}
+        return {"error": str(d.get("result") or "claude reported an error"), "stdout": r.stdout,
+                "stderr": r.stderr, "exit_status": r.returncode}
     text = d.get("result") or ""
+    if not text.strip():
+        return {"error": "claude produced no response text", "stdout": r.stdout, "stderr": r.stderr,
+                "exit_status": r.returncode}
     u = d.get("usage") or {}
     # The Claude CLI reports the model's REAL processed input SPLIT across three fields — input_tokens (fresh),
     # cache_creation_input_tokens (cache WRITE, the bulk on a cold call), cache_read_input_tokens (cache READ, the

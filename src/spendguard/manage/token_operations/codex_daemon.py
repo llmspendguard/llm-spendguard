@@ -49,6 +49,24 @@ _CODEX_POLICY_MODE_BY_TYPE = {"readOnly": config.CODEX_READ_ONLY_SANDBOX_MODE,
 _CODEX_FULL_ACCESS_MODE = _CODEX_POLICY_MODE_BY_TYPE["dangerFullAccess"]
 
 
+def _record_codex_broker_retry_failure(result, model, prompt, started, budget):
+    """Commit the failure before the broker tries another process."""
+    from . import lane_recovery
+    from spendguard.store.call_corpus import resolve_calls_record_call
+
+    elapsed = time.monotonic() - started
+    result = {**result, "elapsed_s": elapsed, "budget_s": budget}
+    evidence = {"result": result, "elapsed_s": elapsed, "budget_s": budget,
+                "prompt_chars": len(prompt or "")}
+    resolve_calls_record_call(
+        "codex", model or "", "subscription", 0.0, latency=elapsed, executor="codex",
+        outcome="lane_failure", disposition="failed",
+        disposition_reason=lane_recovery.classify_lane_failure(result),
+        http_status=result.get("http_status") or result.get("status_code"),
+        retry_after=result.get("retry_after_s"),
+        provider_error=json.dumps(evidence, ensure_ascii=True, default=str))
+
+
 def codex_delegate_sandbox(cwd):
     """Read Codex's merged config through the same app-server that executes warm turns."""
     daemon = _CodexDaemon()
@@ -411,6 +429,7 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
         if sandbox is not None and sandbox not in _CODEX_POLICY_MODE_BY_TYPE.values():
             return {"text": None, "thread": thread, "error": f"unsupported codex sandbox {sandbox!r}"}
         self._cancel_idle_shutdown()
+        attempt_started = time.monotonic()
         evidence_execution_id = self._enter_warm_evidence_scope()
         held_session_leases = set()
         try:
@@ -457,7 +476,7 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                                     "timed_out": admitted, "error": "codex task write timed out",
                                     "_recycle_worker": True}
                         w["dead"] = True
-                        w["msg"] = {"__dead__": True}
+                        w["msg"] = {"__dead__": True, "error": f"{type(error).__name__}: {error}"}
                         w["event"].set()
                     got = w["event"].wait(remaining_timeout())
                     msg = w["msg"] if got else None
@@ -469,6 +488,9 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                         config.warn_once("[spendguard] codex warm daemon: a call still failed after a restart — the "
                                          "lane is degrading to the metered API this run (not the advisor breaking)")
                         return {"text": None, "thread": thread, "error": "codex app-server call failed after restart"}
+                    _record_codex_broker_retry_failure(
+                        {"error": "codex app-server pipe failed", "transport_error": True, "provider_error": msg},
+                        model, prompt, attempt_started, eff_timeout)
                     continue
                 if msg is None:                                   # THIS call timed out; the pipe may still be alive
                     if task_deadlines.execution_deadline is None:
@@ -519,9 +541,9 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                         return {"text": None, "thread": new_thread, "error": "codex task deadline expired",
                                 "timed_out": task_deadlines.execution_deadline is not None,
                                 "reason": "dispatch_saturated" if task_deadlines.execution_deadline is None else None}
-                    except (BrokenPipeError, OSError):
+                    except (BrokenPipeError, OSError) as error:
                         turn_waiter["dead"] = True
-                        turn_waiter["msg"] = {"__dead__": True}
+                        turn_waiter["msg"] = {"__dead__": True, "error": f"{type(error).__name__}: {error}"}
                         turn_waiter["event"].set()
                         turn_waiter["turn_event"].set()
                     got_response = turn_waiter["event"].wait(remaining_timeout())
@@ -542,6 +564,9 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                     if attempt == 2:
                         return {"text": None, "thread": new_thread,
                                 "error": "codex app-server turn failed after restart", **policy_receipt}
+                    _record_codex_broker_retry_failure(
+                        {"error": "codex app-server turn pipe failed", "transport_error": True,
+                         "provider_error": turn_msg}, model, prompt, attempt_started, eff_timeout)
                     continue
                 if turn_msg is not None and turn_msg.get("error"):
                     return {**_codex_pool_error_result(turn_msg["error"], new_thread), **policy_receipt}
@@ -825,6 +850,7 @@ class _CodexDaemonPool:
 
     def pool_run_warm(self, prompt, **kwargs):
         from .dispatch import DispatchTimeout
+        pool_attempt_started = time.monotonic()
         admission_timeout = kwargs.pop("admission_timeout", None)
         admission_deadline = kwargs.pop("admission_deadline", None)
         admission_callback = kwargs.pop("admission_callback", None)
@@ -980,8 +1006,10 @@ class _CodexDaemonPool:
                         raise
                 else:
                     self._pool_checkin_worker(worker)
-            if not retry_auth:
+            if not retry_auth or len(attempted_workers) >= self._size:
                 break
+            _record_codex_broker_retry_failure(result, kwargs.get("model"), prompt,
+                                               pool_attempt_started, deadline_s)
         if result is not None and "auth_error" in result:
             result = {key: value for key, value in result.items() if key != "auth_error"}
         return result

@@ -164,7 +164,7 @@ def lane_auth_status(lane, ttl=_AUTH_STATUS_TTL_S, use_cache=True):
         if authed is True:                                # a positive auth RETRACTS a stale 'logged out' banner, so a
             try:                                          # re-login (or any positive re-check) self-heals it on the
                 from .. import reliability                 # spot — not only a subsequent SERVED call. No-op when clean.
-                reliability.note_lane_ok(lane)
+                reliability.note_lane_ok(lane, auth_only=True)
             except Exception as error:
                 causes.append(dict(kind="unreviewed", source="lane_auth_health_write",
                                    reason=f"lane auth health update failed: {type(error).__name__}: {error}",
@@ -643,6 +643,8 @@ def lane_summary_lines():
                              + (f"; dropped: {', '.join(_rd['rejected'])}" if _rd["rejected"] else ""))
                 elif _rd["rejected"]:
                     state += f" — ⚠ no longer serving {', '.join(_rd['rejected'])} (auto-resolved to a served model)"
+                if not _rd["degraded"] and _rd["total"] > _rd["ok"]:
+                    state += f" — ⚠ {_rd['total'] - _rd['ok']} recent failures ({_rd['ok']}/{_rd['total']} succeeded)"
             except Exception:
                 pass                                        # a readiness read must never break the lanes view
         elif ln["cli"] and ln["auth"] == "unknown":

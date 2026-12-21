@@ -539,6 +539,7 @@
         "EXECUTION_TERMINAL_STATES",
         "RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT",
         "apply_codex_session_lease_event",
+        "classify_lane_failure",
         "cool_until",
         "current_durable_execution_id",
         "delegate_record_archive_path",
@@ -595,6 +596,7 @@
       "layer": "L2",
       "published_names": [
         "LANE_HEALTH_FRESHNESS_HOURS",
+        "audit_merge_lane_marks",
         "derive_health_outcome",
         "format_retired_successor_line",
         "health_reds",

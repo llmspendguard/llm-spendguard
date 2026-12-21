@@ -883,7 +883,8 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
         structured_status = _codex_structured_http_status(provider_error)
         return {"error": _derr, "thread": _r.get("thread"), "status_code": structured_status if structured_status is not None
                 else _codex_error_status(_derr), "error_code": _codex_structured_error_code(provider_error),
-                "provider_error": provider_error, "reason": _r.get("reason"), "sandbox": _r.get("sandbox"),
+                "provider_error": provider_error, "retry_after_s": _r.get("retry_after_s"), "timed_out": _r.get("timed_out"),
+                "reason": _r.get("reason"), "sandbox": _r.get("sandbox"),
                 "sandbox_policy": _r.get("sandbox_policy")}
     return {"error": "codex broker admission disabled; uncounted cold execution refused"}
 
