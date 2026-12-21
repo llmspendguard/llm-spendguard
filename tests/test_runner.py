@@ -239,7 +239,8 @@ def test_script(script, runner_budget_scale):
     out = r.stdout + r.stderr
     assert not compressed_read_violations, f"compressed reads outside accessor:\n{compressed_read_violations}"
     assert not runner_script_failed(r.returncode, r.stdout), (
-        f"{os.path.basename(script)} failed (exit {r.returncode})\n{out}")
+        f"{os.path.basename(script)} "
+        f"{'exited ' + str(r.returncode) if r.returncode else 'reported a failure'}\n{out}")
     # PER-FILE TIME BUDGET — the standing gate from incident #25: one file silently spent 213s on live
     # provider billing for weeks because slow ≠ red. Every run measures every file as a byproduct (no
     # separate profiler to remember to run); a hog now FAILS the suite the day it appears. Genuinely
