@@ -40,7 +40,7 @@ def test_zai_mid_chunk_disconnect_preserves_partial_response(tmp_path, monkeypat
         response.begin()
         return response
 
-    monkeypatch.setattr(zai_exec.urllib.request, "urlopen", archive_repro_http_open)
+    monkeypatch.setattr(zai_exec, "_open_zai_url", archive_repro_http_open)
     execution_id = execution_journal.begin_durable_execution()
     try:
         with execution_journal.durable_execution_scope(execution_id):

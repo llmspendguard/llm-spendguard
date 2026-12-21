@@ -140,7 +140,7 @@ class LaneExecutorAdmissionBoundary(unittest.TestCase):
                 if module is zai_exec:
                     stack.enter_context(patch.object(module, "_key", return_value=secrets.token_urlsafe()))
                     stack.enter_context(patch.object(module, "_base_url", return_value=Path(tempfile.gettempdir()).as_uri()))
-                    provider = stack.enter_context(patch.object(module.urllib.request, "urlopen"))
+                    provider = stack.enter_context(patch.object(module, "_open_zai_url"))
                     kwargs = {"max_tokens": 1}
                 else:
                     stack.enter_context(patch.object(module, "_bin", return_value="executable"))

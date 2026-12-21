@@ -18,8 +18,12 @@ lane is the coding PLAN: a different endpoint (api/anthropic) drawing on the fla
 Setup (docs.z.ai/devpack/tool/claude): keys.env ZAI_CODING_API_KEY, else the account's ZAI_API_KEY is used.
 """
 import errno
+import contextvars
+import functools
 import http.client
 import json
+import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -43,6 +47,144 @@ KEY_ENV = "ZAI_CODING_API_KEY"          # the coding-PLAN token; falls back to t
 TIMEOUT_S = 300
 _USAGE_TTL_S = 300
 _usage_cache = {"at": 0.0, "val": None}
+
+
+class _ZaiAttemptSocketOwner:
+    """Arbitrate completion against expiry and own the socket throughout an attempt."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.expired = False
+        self.completed = False
+        self.sock = None
+        self.result = None
+        self.error = None
+
+    def register_zai_socket(self, sock):
+        with self.lock:
+            if self.expired:
+                sock.close()
+                raise TimeoutError("zai caller deadline expired")
+            self.sock = sock
+
+    def connect_socket(self, address, timeout, source_address):
+        last_error = None
+        for family, kind, protocol, _, target in socket.getaddrinfo(*address, type=socket.SOCK_STREAM):
+            sock = socket.socket(family, kind, protocol)
+            try:
+                self.register_zai_socket(sock)
+                # The owner enforces the entire attempt, including handshake and body reads.
+                # A per-operation timeout can win just before that deadline and misclassify it.
+                sock.settimeout(None)
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(target)
+                return sock
+            except OSError as error:
+                sock.close()
+                last_error = error
+        if last_error is not None:
+            raise last_error
+        raise OSError("name lookup returned no addresses")
+
+    def wrap_tls(self, connection):
+        with self.lock:
+            if self.expired:
+                raise TimeoutError("zai caller deadline expired")
+            host = connection._tunnel_host or connection.host
+            connection.sock = connection._context.wrap_socket(
+                connection.sock, server_hostname=host, do_handshake_on_connect=False)
+            self.sock = connection.sock
+        connection.sock.do_handshake()
+
+    def expire(self):
+        with self.lock:
+            if self.completed:
+                return False
+            self.expired = True
+            if self.sock is not None:
+                try:
+                    self.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                self.sock.close()
+            return True
+
+
+class _ZaiHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args, owner, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = owner.connect_socket
+
+
+class _ZaiHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, owner, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = owner.connect_socket
+        self._zai_owner = owner
+
+    def connect_zai_tls(self):
+        http.client.HTTPConnection.connect(self)
+        self._zai_owner.wrap_tls(self)
+
+    connect = connect_zai_tls
+
+
+class _ZaiHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, owner):
+        super().__init__()
+        self._zai_owner = owner
+
+    def open_zai_http(self, request):
+        return self.do_open(functools.partial(_ZaiHTTPConnection, owner=self._zai_owner), request)
+
+    http_open = open_zai_http
+
+
+class _ZaiHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, owner, context):
+        super().__init__(context=context)
+        self._zai_owner = owner
+
+    def open_zai_https(self, request):
+        return self.do_open(functools.partial(_ZaiHTTPSConnection, owner=self._zai_owner), request,
+                            context=self._context, check_hostname=self._check_hostname)
+
+    https_open = open_zai_https
+
+
+def _open_zai_url(request, owner, context, timeout):
+    opener = urllib.request.build_opener(_ZaiHTTPHandler(owner), _ZaiHTTPSHandler(owner, context))
+    return opener.open(request, timeout=timeout)
+
+
+def _bounded_zai_http_attempt(operation, deadline):
+    """Bound an HTTP attempt; uninterruptible DNS may outlive it as a daemon, but cannot send afterward."""
+    from spendguard.manage.admission import LaneRetryableRefusal
+
+    owner = _ZaiAttemptSocketOwner()
+
+    def execute_zai_http_attempt():
+        try:
+            result = operation(owner)
+            error = None
+        except BaseException as caught:
+            result, error = None, caught
+        with owner.lock:
+            if not owner.expired:
+                owner.result, owner.error, owner.completed = result, error, True
+
+    context = contextvars.copy_context()
+    worker = threading.Thread(target=context.run, args=(execute_zai_http_attempt,), daemon=True)
+    worker.start()
+    worker.join(max(0.0, deadline - time.monotonic()))
+    if owner.expire():
+        refusal = LaneRetryableRefusal("zai caller deadline expired")
+        refusal.reason, refusal.lane, refusal.retry_after = "miss:deadline_expired", "zai-coding", 0.0
+        raise refusal
+    if owner.error is not None:
+        raise owner.error
+    return owner.result
 
 
 def usage():
@@ -209,14 +351,22 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
         req = urllib.request.Request(
             _base_url().rstrip("/") + "/v1/messages", data=json.dumps(b).encode("utf-8"),
             headers={"x-api-key": key, "anthropic-version": _ANTHROPIC_VERSION, "content-type": "application/json"})
-        # CLOSE the response — `with` releases the socket/fd back to the pool on EVERY call. Leaving it open
-        # (the prior `resp = urlopen(...); resp.read()`) leaked a connection per call, so a burst of concurrent
-        # lane calls exhausted fds and hung. urllib gives no pooling, so an unclosed handle is a hard leak.
         ssl_context = config.ssl_context()
-        with execution_accessors.admit_prepared_provider_call(
-                urllib.request.urlopen, req, context=ssl_context, timeout=remaining) as resp:
+        def send_zai_http_attempt(owner):
             try:
-                zai_raw_response = read_zai_delegated_http_payload(resp, "stdout")
+                with execution_accessors.admit_prepared_provider_call(
+                        _open_zai_url, req, owner=owner, context=ssl_context, timeout=remaining) as resp:
+                    zai_raw_response = read_zai_delegated_http_payload(resp, "stdout")
+            except urllib.error.HTTPError as error:
+                try:
+                    error.spendguard_durable_error_body = read_zai_delegated_http_payload(error, "stderr")
+                except http.client.IncompleteRead as incomplete:
+                    if not hasattr(incomplete, "completion_bytes"):
+                        incomplete.completion_bytes = incomplete.partial
+                    raise
+                finally:
+                    error.close()
+                raise
             except http.client.IncompleteRead as incomplete:
                 if not hasattr(incomplete, "completion_bytes"):
                     incomplete.completion_bytes = incomplete.partial
@@ -226,6 +376,7 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
             except (ValueError, UnicodeError) as invalid_response:
                 invalid_response.completion_bytes = zai_raw_response
                 raise
+        return _bounded_zai_http_attempt(send_zai_http_attempt, deadline)
 
     def _post_ratelimited(b):
         """POST with exponential backoff + jitter on HTTP 429 (the plan's dynamic burst/concurrency cap). Retries
@@ -243,7 +394,8 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
                         execution_accessors.provider_retry_evidence.reset(retry_token)
             except urllib.error.HTTPError as he:
                 try:
-                    he.spendguard_durable_error_body = read_zai_delegated_http_payload(he, "stderr")
+                    if not hasattr(he, "spendguard_durable_error_body"):
+                        he.spendguard_durable_error_body = read_zai_delegated_http_payload(he, "stderr")
                 except http.client.IncompleteRead as incomplete:
                     if not hasattr(incomplete, "completion_bytes"):
                         incomplete.completion_bytes = incomplete.partial

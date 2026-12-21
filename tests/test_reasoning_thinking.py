@@ -97,7 +97,6 @@ _reject_thinking["v"] = False
 
 print("-- zai_exec lane: a fact → a thinking block; a failure retries ONCE without thinking --")
 from spendguard import zai_exec
-import urllib.request
 models.add_fact("glm-5.3", "thinking:high", 6000, source="experiment")
 zai_exec._key = lambda: "zkey"
 _posts = []
@@ -120,7 +119,7 @@ def _fake_urlopen(req, *a, **k):
     return _FakeResp()
 
 
-urllib.request.urlopen = _fake_urlopen
+zai_exec._open_zai_url = _fake_urlopen
 
 _posts.clear()
 out = zai_exec.run_prompt("do it", model="glm-5.3", reasoning="high")
