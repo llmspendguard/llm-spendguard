@@ -388,7 +388,17 @@ def _run_lane_probe(ln, mod, timeout_s):
         kw["timeout"] = timeout_s
     probe_cause = None
     try:
-        r = mod.run_prompt(_PROBE_PROMPT, **kw)
+        import spendguard.manage.token_operations as lane_dispatch
+        budget = timeout_s if timeout_s is not None else _LANE_DEFAULT_TIMEOUT_S
+        lane_dispatch.resolve_acquire_explicit_lane(ln, budget)
+        try:
+            remaining = budget - (time.monotonic() - started)
+            if remaining <= 0:
+                raise TimeoutError("lane probe admission exhausted its deadline")
+            kw["timeout"] = remaining
+            r = mod.run_prompt(_PROBE_PROMPT, **kw)
+        finally:
+            lane_dispatch.resolve_release_explicit_lane(ln)
     except _gate.resolve_deliberate_stop_types():
         raise
     except Exception as e:

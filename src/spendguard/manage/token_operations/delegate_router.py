@@ -513,7 +513,16 @@ def _route_agentic(plan, prompt, model, timeout, cwd, warm=False):
                                       or AGENTIC_DELEGATE_TIMEOUT_S)
         prompt = prompt + _WORKTREE_AUTHOR_CONSTRAINTS
     def invoke_isolated_provider(workspace):
-        return module.run_prompt(prompt, **{**kwargs, "cwd": workspace})
+        from . import token_operations_accessors as lane_dispatch
+        started = time.monotonic()
+        lane_dispatch.resolve_acquire_explicit_lane(plan, kwargs["timeout"])
+        try:
+            remaining = kwargs["timeout"] - (time.monotonic() - started)
+            if remaining <= 0:
+                raise TimeoutError("agentic lane admission exhausted its deadline")
+            return module.run_prompt(prompt, **{**kwargs, "cwd": workspace, "timeout": remaining})
+        finally:
+            lane_dispatch.resolve_release_explicit_lane(plan)
     return _invoke_recoverable_delegate(lambda: _run_isolated_agentic_provider(invoke_isolated_provider, cwd),
                                         plan=plan, model=model, cwd=cwd)
 

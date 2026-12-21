@@ -40,3 +40,25 @@ def test_chaos_mutation_crashes_are_not_proof():
             check(crashed, "rebuy_expired_hold", "never_lose_work_faults")
     caught = subprocess.CompletedProcess([], 1, "", "AssertionError: expired hold re-bought by later drain\n")
     check(caught, "rebuy_expired_hold", "never_lose_work_faults")
+
+
+def test_disable_retry_accepts_only_expected_failure_signals():
+    harness = runpy.run_path(str(pathlib.Path(__file__).with_name("mutation_proof.py")))
+    check = harness["assert_chaos_mutation_proved"]
+    refusal = "spendguard.manage.token_operations.lane_recovery.LaneRecoveryViolation"
+    for exception in ("AssertionError", refusal):
+        check(subprocess.CompletedProcess([], 1, "", f"{exception}: retry disabled\n"),
+              "disable_retry", "lane")
+    for exception in ("TypeError", "RuntimeError", refusal + "Unexpected"):
+        with pytest.raises(AssertionError, match="mutation not proved"):
+            check(subprocess.CompletedProcess([], 1, "", f"{exception}: unrelated crash\n"),
+                  "disable_retry", "lane")
+
+
+if __name__ == "__main__":
+    test_lane_ladder_mutation_contract()
+    test_work_integrity_mutation_contracts()
+    test_retention_durability_mutation_contract()
+    test_chaos_mutation_contracts_share_interpreter_safely()
+    test_chaos_mutation_crashes_are_not_proof()
+    test_disable_retry_accepts_only_expected_failure_signals()

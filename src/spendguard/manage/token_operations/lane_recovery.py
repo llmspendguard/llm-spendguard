@@ -7,6 +7,8 @@ import spendguard.manage.admission.spend_refusal_error as _admission_refusal_err
 import os
 import time
 import math
+import random
+import sys
 from dataclasses import dataclass, field
 
 from ... import config
@@ -53,6 +55,35 @@ def classify_lane_failure(result):
             LANE_TRANSIENT_STATUS_MIN <= int(status) <= LANE_TRANSIENT_STATUS_MAX):
         return "transient"
     return "unknown"
+
+
+def lane_rate_limit_rejection_is_retryable(result):
+    """A structured 429 is retryable only without evidence of provider work."""
+    if str(result.get("status_code")) != str(LANE_RATE_LIMIT_STATUS):
+        return False
+    if (result.get("usage") is not None or result.get("in_tok") is not None
+            or result.get("out_tok") is not None or result.get("partial_body")
+            or result.get("text") or result.get("completion_bytes")):
+        return False
+    # Z.ai documents 1302 as a rate-limit rejection (docs.z.ai/api-reference/api-code);
+    # all 175 observed 1302s on 2026-12-21 had no usage and returned in 0.24–0.94 s.
+    # The metered adapter already re-admits 429s. Quota impact is undocumented.
+    return True
+
+
+def lane_retry_delay(result, attempt, congestion=1.0):
+    """Provider delay or configured exponential backoff with full positive jitter."""
+    retry_after = result.get("retry_after_s")
+    if isinstance(retry_after, (int, float)) and math.isfinite(retry_after) and retry_after >= 0:
+        return float(retry_after)
+    try:
+        base = (recovery_setting("backoff_s", 1.2) * congestion
+                * recovery_setting("backoff_multiplier", 2.0) ** max(0, attempt - 1))
+    except OverflowError:
+        return math.inf
+    if not math.isfinite(base) or base > sys.float_info.max / 2:
+        return math.inf
+    return base + random.uniform(0.0, base)
 
 
 def lane_failure_shape(result):
@@ -104,21 +135,24 @@ class LaneRecoveryProof:
             raise LaneRecoveryViolation("metered recovery lacks gate authorization")
 
 
-def retry_free_lane(invoke, proof, deadline=None):
+def retry_free_lane(invoke, proof, deadline=None, retry_rejection=None):
     """Confirm a miss with a bounded configured retry; never kill an invocation in flight."""
     proof.retry_limit = max(1, recovery_setting("attempts", 2))
     result = {}
     for attempt in range(proof.retry_limit):
         if attempt:
-            delay = recovery_setting("backoff_s", 1.2) * recovery_setting("backoff_multiplier", 2.0) ** (attempt - 1)
-            retry_after = result.get("retry_after_s")
-            if isinstance(retry_after, (int, float)):
-                delay = max(delay, retry_after)
-            if deadline is not None and time.monotonic() + delay >= deadline:
-                proof.retry_limit = proof.attempts
-                break
-            proof.recovery_event("retry", backoff_s=delay)
-            time.sleep(delay)
+            safe_rejection = lane_rate_limit_rejection_is_retryable(result)
+            delay = (result["_rate_limit_delay_s"] if "_rate_limit_delay_s" in result else lane_retry_delay(result, attempt)) if safe_rejection else (
+                recovery_setting("backoff_s", 1.2) * recovery_setting("backoff_multiplier", 2.0) ** (attempt - 1))
+            if safe_rejection and retry_rejection is not None:
+                proof.recovery_event("retry", backoff_s=delay)
+                retry_rejection(result, delay, deadline)
+            else:
+                if deadline is not None and time.monotonic() + delay >= deadline:
+                    proof.retry_limit = proof.attempts
+                    break
+                proof.recovery_event("retry", backoff_s=delay)
+                time.sleep(delay)
         result = invoke()
         proof.attempts += 1
         proof.classification = lane_failure_shape(result)

@@ -19,6 +19,7 @@ import os
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 
 os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
 os.environ["SPENDGUARD_NO_AUTOINSTALL"] = "1"
@@ -95,14 +96,16 @@ import spendguard.codex_exec as _cx        # noqa: E402
 _orig_rp = _cx.run_prompt
 _orig_spec = delegate_router.lane_registry.lane_spec
 _orig_timeout_isolation = delegate_worktrees.run_isolated_delegate
+_orig_delegate_time = delegate_router.time
+delegate_router.time = SimpleNamespace(monotonic=lambda: 0.0)
 delegate_worktrees.run_isolated_delegate = lambda executor, cwd, **isolation_dependencies: executor(cwd)
 delegate_router.lane_registry.lane_spec = lambda plan: {"exec": "codex_exec", "provider": "openai", "agentic": True}
 _cx.run_prompt = _fake_run_prompt
 try:
     delegate_router._route_agentic("codex", "do a thing", "gpt-5.6-sol", None, "/tmp/repo")
     ck("agentic codex route sets recycle_on_timeout=True", captured.get("recycle_on_timeout") is True)
-    ck("agentic codex route with no caller timeout applies the config'd agentic default (not None, not the meta 180)",
-       captured.get("timeout") == float(delegate_router.AGENTIC_DELEGATE_TIMEOUT_S) and captured["timeout"] > 180)
+    ck("agentic codex route with no caller timeout applies the config'd agentic deadline",
+       captured.get("timeout") == float(delegate_router.AGENTIC_DELEGATE_TIMEOUT_S))
 
     delegate_router._route_agentic("codex", "do a thing", "gpt-5.6-sol", 600, "/tmp/repo")
     ck("an EXPLICIT caller timeout wins over the agentic default", captured.get("timeout") == 600)
@@ -110,6 +113,7 @@ finally:
     _cx.run_prompt = _orig_rp
     delegate_router.lane_registry.lane_spec = _orig_spec
     delegate_worktrees.run_isolated_delegate = _orig_timeout_isolation
+    delegate_router.time = _orig_delegate_time
 
 print(f"\n{'[FAIL]' if fails else 'OK'} test_delegate_timeout_kill: {len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

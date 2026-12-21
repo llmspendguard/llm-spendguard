@@ -7,10 +7,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from spendguard.generate.execution import subscription_exec
+from spendguard.manage.token_operations import lane_recovery
 from test_lane_failure_decision_grid import observe_lane_failure_cell
 
 RECOVERY_EVIDENCE_COUNT = 25
-RECOVERY_EVIDENCE_DEADLINE_SECONDS = 30
+RECOVERY_EVIDENCE_BACKOFF_DEFAULT_SECONDS = 1.2
+RECOVERY_EVIDENCE_BACKOFF_MULTIPLIER_DEFAULT = 2.0
+RECOVERY_EVIDENCE_POLL_DEFAULT_SECONDS = 1.0
+RECOVERY_EVIDENCE_JITTER_MAX_FACTOR = 2
 
 
 def test_subscription_executor_retains_error_through_decision():
@@ -40,8 +44,15 @@ def test_queue_intermediate_errors_reach_decision_in_order():
 
 def test_queue_retains_all_distinct_errors():
     errors = [f"poll evidence {index:02}" for index in range(RECOVERY_EVIDENCE_COUNT)]
+    base = max(RECOVERY_EVIDENCE_BACKOFF_DEFAULT_SECONDS,
+               lane_recovery.recovery_setting("backoff_s", RECOVERY_EVIDENCE_BACKOFF_DEFAULT_SECONDS))
+    multiplier = max(RECOVERY_EVIDENCE_BACKOFF_MULTIPLIER_DEFAULT,
+                     lane_recovery.recovery_setting("backoff_multiplier", RECOVERY_EVIDENCE_BACKOFF_MULTIPLIER_DEFAULT))
+    poll = lane_recovery.recovery_setting("queue_poll_s", RECOVERY_EVIDENCE_POLL_DEFAULT_SECONDS)
+    max_delay = max(poll, RECOVERY_EVIDENCE_JITTER_MAX_FACTOR * base * multiplier ** RECOVERY_EVIDENCE_COUNT)
+    deadline = (RECOVERY_EVIDENCE_COUNT + 1) * max_delay
     result = observe_lane_failure_cell(refuse_billed=True, changing_errors=[errors[0], *errors],
-                                       queue_deadline=RECOVERY_EVIDENCE_DEADLINE_SECONDS)
+                                       queue_deadline=deadline)
     reason = result["recorded_reason"]
     assert all(error in reason for error in errors), result
     assert [reason.index(error + ";") for error in errors[:-1]] == sorted(

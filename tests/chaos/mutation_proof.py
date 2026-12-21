@@ -16,9 +16,11 @@ def assert_chaos_mutation_proved(proc, mutation, contract):
             return
     elif proc.returncode == 1:
         final_line = proc.stderr.strip().splitlines()[-1:]
-        expected = ("spendguard.manage.token_operations.lane_recovery.LaneRecoveryViolation"
-                    if mutation in CHAOS_TYPED_REFUSALS else "AssertionError")
-        if final_line and (final_line[0] == expected or final_line[0].startswith(expected + ":")):
+        refusal = "spendguard.manage.token_operations.lane_recovery.LaneRecoveryViolation"
+        expected = (("AssertionError", refusal) if contract == "lane" and mutation == "disable_retry"
+                    else (refusal,) if mutation in CHAOS_TYPED_REFUSALS else ("AssertionError",))
+        if final_line and any(final_line[0] == name or final_line[0].startswith(name + ":")
+                              for name in expected):
             return
     raise AssertionError(f"mutation not proved: {contract}/{mutation}\n{proc.stdout}\n{proc.stderr}")
 

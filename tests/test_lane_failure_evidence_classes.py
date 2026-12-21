@@ -122,7 +122,8 @@ def test_zai_direct_retry_records_failure_before_next_attempt():
     def send(*args, **kwargs):
         if send.count == 0:
             send.count += 1
-            raise urllib.error.HTTPError("fixture", 429, "limited", {}, io.BytesIO(evidence.encode()))
+            body = json.dumps({"error": {"code": 1302, "message": evidence}}).encode()
+            raise urllib.error.HTTPError("fixture", 429, "limited", {}, io.BytesIO(body))
         assert any(evidence in str(row.values[0]) for row in read_ledger_sql(request))
         return SuccessResponse()
 
@@ -192,13 +193,16 @@ def test_zai_direct_retry_respects_caller_deadline():
     import urllib.error
     from unittest.mock import patch
     from spendguard.generate.execution import execution_accessors, zai_exec
+    from spendguard.manage.admission.spend_refusal_error import LaneRetryableRefusal
+    import pytest
 
-    error = urllib.error.HTTPError("fixture", 429, "limited", {"Retry-After": "120"}, io.BytesIO(b"limited"))
+    error = urllib.error.HTTPError("fixture", 429, "limited", {"Retry-After": "120"},
+                                   io.BytesIO(b'{"error":{"code":1302}}'))
     with (patch.object(zai_exec, "_key", return_value="fixture"),
           patch.object(zai_exec.time, "sleep") as sleep,
           patch.object(execution_accessors, "admit_prepared_provider_call", side_effect=error)):
-        result = zai_exec.run_prompt("fixture", model="fixture", max_tokens=1, timeout=2)
-    assert result["timed_out"]
+        with pytest.raises(LaneRetryableRefusal):
+            zai_exec.run_prompt("fixture", model="fixture", max_tokens=1, timeout=2)
     sleep.assert_not_called()
 
 
