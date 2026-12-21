@@ -4,6 +4,21 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.81] — 2026-12-21
+
+### Fixed
+- **A failed lane call reports what actually failed.**
+  - After admission, a failed lane call raises the typed `LaneRetryableRefusal` or `LaneUnavailableRefusal` (both still
+    `SpendGateRefused` subclasses) carrying `.reason=miss:<class>`, `.retry_after`, `.lane_error`, `.fix` and `.causes`.
+    It no longer claims that a metered recovery was attempted when none was.
+  - A `URLError` wrapping a connect timeout is classified as transient.
+  - Each failed attempt writes one classified ledger row; the duplicate empty `transport_error` row is gone.
+  - The per-attempt failure fields (`disposition_reason`, `provider_error`, `retry_after`, `http_status`, `attempts`) are
+    readable through the ledger read API, and the event lookup finds these rows.
+- **Lane deadlines are sized from the prompt.** Without an explicit `timeout_s`, the lane path sizes the deadline with
+  `time_budget(..., in_chars=...)`, floored at the lane minimum and capped at the provider cap (Z.ai 300 s). Before this,
+  every lane call got a flat 150 s. An explicit `timeout_s` still wins. (#622)
+
 ## [0.16.80] — 2026-12-21
 
 ### Fixed
