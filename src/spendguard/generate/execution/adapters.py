@@ -767,7 +767,12 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             from . import vendor_call as _vcres
             _rprov = provider_for(model)               # raises for a bare id with no registered provider
             _rraw = model.split(":", 1)[1] if ":" in model else model
-            _rid, _rreason = _vcres.served_substitute(_rprov, _rraw)
+            _rlane = _LANES.get(_rprov, (None, None))[0]
+            _target_executor = executor.strip().lower() if executor is not None else _executor()
+            if _route and not metered_only and not images and _rlane and _target_executor in ("pool", _rlane):
+                _rid, _rreason = _vcres.served_substitute(_rprov, _rraw, target_lane=_rlane)
+            else:
+                _rid, _rreason = _vcres.served_substitute(_rprov, _rraw)
             if _rid and _rid != _rraw:                 # a served substitute was chosen → use it, record the swap
                 _resolved_from, _resolution, model = f"{_rprov}:{_rraw}", _rreason, f"{_rprov}:{_rid}"
         except Exception as _rex:

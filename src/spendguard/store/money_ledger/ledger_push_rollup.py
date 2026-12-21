@@ -1,4 +1,5 @@
 """Background-maintained, push-grain extension of the daily ledger rollup."""
+import contextlib
 import sqlite3
 import time
 from datetime import date, timedelta
@@ -22,6 +23,28 @@ PUSH_ROLLUP_DIMENSIONS = ("day", "provider", "model", "cost_type", "is_meta", "p
 PUSH_ROLLUP_TOKENS = ("in_tok", "out_tok", "cache_read_tok")
 PUSH_ROLLUP_FILTER = "COALESCE(status,'') NOT IN ('void','reversed') AND COALESCE(cost_basis,'') != 'unpriced' AND COALESCE(billed,1)=1"
 PUSH_ROLLUP_PROGRESS_STEPS = 1000
+
+
+@contextlib.contextmanager
+def deadline_guarded_rollup_sql(connection, deadline, steps):
+    """Tag interrupts caused by this deadline handler, leaving other failures intact."""
+    expired = False
+
+    def poll_rollup_deadline():
+        nonlocal expired
+        expired = time.monotonic() >= deadline
+        return int(expired)
+
+    connection.set_progress_handler(poll_rollup_deadline, steps)
+    try:
+        yield
+    except sqlite3.OperationalError as error:
+        if expired and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+            error.maintenance_deadline_interrupted = True
+            error.maintenance_deadline_at = deadline
+        raise
+    finally:
+        connection.set_progress_handler(None, 0)
 
 
 def _initialize_push_rollup(connection, money):
@@ -110,12 +133,9 @@ def maintain_daily_projection(context, boundary, deadline, day_limit, initialize
     money = context._daily_rollup_money_columns
     def write_projection_unit(operation):
         connection = resolve_active_ledger_writer_connection(context.db_path)
-        connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), PUSH_ROLLUP_PROGRESS_STEPS)
-        try:
+        with deadline_guarded_rollup_sql(connection, deadline, PUSH_ROLLUP_PROGRESS_STEPS):
             connection.execute('BEGIN IMMEDIATE')
             return operation(connection)
-        finally:
-            connection.set_progress_handler(None, 0)
 
     initialized = run_wired_ledger_write(lambda: write_projection_unit(lambda connection: initialize(connection, money)),
                                          context.db_path, deadline_at=deadline)

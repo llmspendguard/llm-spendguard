@@ -267,3 +267,102 @@ if __name__ == "__main__":
     test_snapshot_verification_does_not_hold_drain_lock()
     test_snapshot_deferral_streak_is_persisted_and_reset()
     test_snapshot_lock_unavailable_is_a_maintenance_error()
+
+
+def test_queue_maintenance_errors_name_the_step_and_retain_traceback():
+    with tempfile.TemporaryDirectory() as directory, \
+            patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
+            patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+            patch.object(lane_queue, "_release_drain_lock"), \
+            patch.object(lane_queue, "maintain_ledger_space_report", side_effect=sqlite3.OperationalError("disk failure")), \
+            patch.object(lane_queue, "run_recorded_background_maintenance", return_value={}), \
+            patch.object(lane_queue, "_acquire_queue_file_lock", return_value=None):
+        errors = lane_queue.run_queue_background_maintenance(deadline_at=float("inf"))
+        latest = lane_queue.read_background_maintenance_status()["latest"]
+    assert errors[0]["step"] == "ledger_space"
+    assert errors[0]["class"] == "OperationalError"
+    assert "disk failure" in errors[0]["traceback"]
+    assert latest["ledger_space"]["error"]["traceback"] == errors[0]["traceback"]
+
+
+def test_queue_only_defers_interrupt_marked_by_its_deadline_handler():
+    deadline_error = sqlite3.OperationalError("interrupted")
+    deadline_error.sqlite_errorcode = sqlite3.SQLITE_INTERRUPT
+    deadline_error.maintenance_deadline_interrupted = True
+    deadline_error.maintenance_deadline_at = float("inf")
+    other_error = sqlite3.OperationalError("interrupted")
+    other_error.sqlite_errorcode = sqlite3.SQLITE_INTERRUPT
+    wrong_deadline_error = sqlite3.OperationalError("interrupted")
+    wrong_deadline_error.sqlite_errorcode = sqlite3.SQLITE_INTERRUPT
+    wrong_deadline_error.maintenance_deadline_interrupted = True
+    wrong_deadline_error.maintenance_deadline_at = 0
+    busy_error = sqlite3.OperationalError("database is locked")
+    busy_error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    locked_error = sqlite3.OperationalError("database table is locked")
+    locked_error.sqlite_errorcode = sqlite3.SQLITE_LOCKED
+    for failure, deferred in ((deadline_error, True), (other_error, False),
+                              (wrong_deadline_error, False), (busy_error, False), (locked_error, False)):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
+                patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+                patch.object(lane_queue, "_release_drain_lock"), \
+                patch.object(lane_queue, "maintain_ledger_space_report", side_effect=failure), \
+                patch.object(lane_queue, "run_recorded_background_maintenance", return_value={}), \
+                patch.object(lane_queue, "_acquire_queue_file_lock", return_value=None):
+            errors = lane_queue.run_queue_background_maintenance(deadline_at=float("inf"))
+            latest = lane_queue.read_background_maintenance_status()["latest"]
+        if deferred:
+            assert not errors
+            assert latest["ledger_space"]["result"]["status"] == "deferred"
+            assert latest["ledger_space"]["error"] is None
+        else:
+            assert errors[0]["step"] == "ledger_space"
+
+
+if __name__ == "__main__":
+    test_queue_maintenance_errors_name_the_step_and_retain_traceback()
+    test_queue_only_defers_interrupt_marked_by_its_deadline_handler()
+
+
+def test_rollup_progress_handler_marks_only_its_own_sqlite_interrupt():
+    from spendguard.store.money_ledger.ledger_push_rollup import deadline_guarded_rollup_sql
+
+    with sqlite3.connect(":memory:") as connection:
+        try:
+            with deadline_guarded_rollup_sql(connection, time.monotonic() - SHARED_TICK_SECONDS, 1):
+                connection.execute("SELECT 1").fetchone()
+        except sqlite3.OperationalError as failure:
+            assert failure.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT
+            assert failure.maintenance_deadline_interrupted
+        else:
+            raise AssertionError("SQLite progress handler must interrupt the query")
+        try:
+            with deadline_guarded_rollup_sql(connection, float("inf"), 1):
+                connection.execute("SELECT * FROM missing_table").fetchone()
+        except sqlite3.OperationalError as failure:
+            assert not getattr(failure, "maintenance_deadline_interrupted", False)
+        else:
+            raise AssertionError("SQL error must propagate")
+
+
+if __name__ == "__main__":
+    test_rollup_progress_handler_marks_only_its_own_sqlite_interrupt()
+
+
+def test_rollup_frontier_does_not_hide_unrelated_sqlite_error_after_deadline():
+    from spendguard.store.money_ledger import ledger_daily_rollup
+    failure = sqlite3.OperationalError("disk I/O error")
+    context = SimpleNamespace(_daily_rollup_settings=SimpleNamespace(
+        open_ledger_maintenance_connection=lambda *_args, **_kwargs: sqlite3.connect(":memory:")))
+    with patch.object(ledger_daily_rollup, "first_closed_day_projection_frontier", side_effect=failure):
+        try:
+            ledger_daily_rollup.capture_closed_day_frontier(
+                context, "unused", "unused", time.monotonic() - SHARED_TICK_SECONDS, (), {}, 1)
+        except sqlite3.OperationalError as caught:
+            assert caught is failure
+        else:
+            raise AssertionError("an unrelated SQLite error must not become a deadline deferral")
+
+
+if __name__ == "__main__":
+    test_rollup_frontier_does_not_hide_unrelated_sqlite_error_after_deadline()

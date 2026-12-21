@@ -257,7 +257,10 @@ def test_maintenance_step_failure_is_persisted():
         errors = lane_queue.manage_queue_tick(execute=True, process=False, background_maintenance=True)["maintenance_errors"]
         latest = lane_queue.read_background_maintenance_status()["latest"]
         outcome = latest["ledger"]
-        assert outcome["error"] == errors[0] == {"class": "ValueError", "message": "step failed"}
+        assert outcome["error"] == errors[0]
+        assert errors[0]["step"] == "ledger"
+        assert errors[0]["class"] == "ValueError" and errors[0]["message"] == "step failed"
+        assert "ValueError: step failed" in errors[0]["traceback"]
         assert outcome["timestamp"]
         assert latest["queue_maintenance"]["error"] == errors[0]
         assert latest["queue_maintenance"]["timestamp"]

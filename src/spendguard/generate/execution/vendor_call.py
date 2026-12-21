@@ -690,7 +690,7 @@ _SYS_SERVED_SUBSTITUTE = (
     "cent.")
 
 
-def served_substitute(vendor, requested):
+def served_substitute(vendor, requested, *, target_lane=None):
     """(served_id, reason) — the served model that best delivers what `requested` asked for, chosen AGENTICALLY when
     `vendor` does not serve `requested`, or (requested, None) when it is already served (nothing to resolve).
 
@@ -699,27 +699,48 @@ def served_substitute(vendor, requested):
     models); served_substitute answers 'the best SERVED model for what you asked', which is what a caller needs when
     the exact id is a phantom with distinct siblings. It is an LLM judgement, RECORDED (per-model fact
     'served_substitute') so it is one-time + auditable, and the caller SURFACES it (resolved_from) — never a silent
-    swap. Candidates are the vendor's live served ids (subscription-lane namespace ∪ metered catalog); dispatch
-    tries the result LANE-first then metered. A deliberate stop from the tiny call propagates; any other failure →
+    swap. Candidates are restricted to the target lane, or the metered catalog when no lane is selected.
+    A deliberate stop from the tiny call propagates; any other failure →
     (requested, None), so a resolver hiccup degrades to the honest unserved path, never a crash."""
     import json as _json
     import re as _re
     if served_check(vendor, requested) in ("served", "unchecked"):
         return requested, None                        # already callable (or can't-check) — nothing to resolve
-    from ... import models as _models
+    from ... import config, models as _models, pricing
     from spendguard.store.reference_data import reference_data_accessors
+    from spendguard.store.reference_data import model_record
+    if target_lane:
+        declared = {reference_data_accessors.resolve_lane_model_for_tier(target_lane, tier)
+                    for tier in ("cheap", "strong")}
+        cands = sorted((set(reference_data_accessors.resolve_lane_model_ids(target_lane) or []) | declared)
+                       - set(reference_data_accessors.resolve_lane_unserved_ids(target_lane) or []) - {None, ""})
+    else:
+        cands = sorted(set(reference_data_accessors.resolve_live_model_ids(vendor) or []))
     rec = _models.facts(requested).get("served_substitute")
-    if rec is not None:                               # judged before ("" = judged: NO good substitute — a real answer)
+    rejected_reason = ""
+    if rec is not None:
         val, src = rec[0], (rec[2] if len(rec) > 2 else "")
         reason = src.split("::", 1)[1].strip() if isinstance(src, str) and "::" in src else None
-        return (val, reason) if val else (requested, None)
-    cands = sorted(
-        set(reference_data_accessors.resolve_live_model_ids(vendor) or [])
-        | set(reference_data_accessors.resolve_lane_model_ids(vendor) or [])
-    )
+        if val and val not in cands:
+            rejected_reason = f"cached substitute {val} is not served by {target_lane or vendor}"
+        elif not target_lane and not val:
+            return requested, None
+    successor = ((model_record(requested) or {}).get("successor") or {}).get("id")
+    if successor in cands:
+        if rec is not None and rec[0] == successor:
+            return successor, reason
+        reason = f"catalog successor served by {target_lane or vendor}"
+        if rejected_reason:
+            reason += f"; {rejected_reason}"
+        _models.add_fact(requested, "served_substitute", successor, confidence=0.9,
+                         source=f"catalog successor :: {reason}", verified=False)
+        return successor, reason
+    if rec is not None and rec[0] and not rejected_reason:
+        return rec[0], reason
     if not cands:
+        if rejected_reason:
+            config.warn_once(f"[spendguard] {rejected_reason}; no served substitute candidates")
         return requested, None                        # no served id to choose from → dispatch errors honestly
-    from ... import config, pricing
     from . import execution_accessors
     import spendguard.manage.admission.admission_accessors as gate
     import spendguard.manage.admission.admission_accessors as plan_admission
@@ -793,8 +814,10 @@ def served_substitute(vendor, requested):
         return requested, None                        # a non-object JSON is not a verdict either → uncached
     pick = obj.get("id")
     reason = (obj.get("reason") or "").strip()
+    if rejected_reason:
+        reason = f"{reason}; {rejected_reason}".strip("; ")
     if pick and pick not in set(cands):
-        pick = None                                   # a name the model invented is not an answer
+        return requested, None                        # invalid selection is not a negative verdict; retry later
     if pick:
         # ENFORCE the economic bound (strict + 1.25x cushion = WARN, never block — the substitute still runs). An
         # over-bound or UNPRICED pick is recorded on the reason (so resolved_from carries the cost context) and
