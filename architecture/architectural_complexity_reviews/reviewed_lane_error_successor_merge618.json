@@ -1,0 +1,90 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; reconcile merged lane classification and successor routing",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/adapters.py": {
+      "old": {
+        "max_cc": 267,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 308,
+        "mi": 0.0
+      },
+      "merge_parents": [
+        {
+          "max_cc": 263,
+          "mi": 0.0
+        },
+        {
+          "max_cc": 297,
+          "mi": 0.0
+        },
+        {
+          "max_cc": 298,
+          "mi": 0.0
+        },
+        {
+          "max_cc": 295,
+          "mi": 0.0
+        }
+      ]
+    },
+    "src/spendguard/generate/execution/codex_exec.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 7.099712774699375
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 6.942196968630436
+      },
+      "merge_parents": [
+        {
+          "max_cc": 29,
+          "mi": 6.953105544340787
+        }
+      ]
+    },
+    "src/spendguard/generate/execution/vendor_call.py": {
+      "old": {
+        "max_cc": 43,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 58,
+        "mi": 0.0
+      },
+      "merge_parents": [
+        {
+          "max_cc": 52,
+          "mi": 0.0
+        },
+        {
+          "max_cc": 58,
+          "mi": 0.0
+        },
+        {
+          "max_cc": 57,
+          "mi": 0.0
+        }
+      ]
+    },
+    "src/spendguard/store/reference_data/catalog.py": {
+      "old": {
+        "max_cc": 28,
+        "mi": 39.156717451927314
+      },
+      "new": {
+        "max_cc": 28,
+        "mi": 38.532443791942406
+      },
+      "merge_parents": [
+        {
+          "max_cc": 21,
+          "mi": 48.750874399722434
+        }
+      ]
+    }
+  }
+}

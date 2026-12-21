@@ -708,32 +708,36 @@ def _codex_error_status(err_text):
     return int(m.group(1)) if m else None
 
 
+def _codex_provider_error_envelopes(payload):
+    """Walk structured envelopes, including a JSON-encoded pool message."""
+    if not isinstance(payload, dict):
+        return
+    yield payload
+    for field, value in payload.items():
+        if field == "message" and isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (ValueError, TypeError):
+                continue
+        yield from _codex_provider_error_envelopes(value)
+
+
 def _codex_structured_http_status(payload):
     """Read the provider's protocol status fields without interpreting error prose."""
-    if not isinstance(payload, dict):
-        return None
-    for field in ("httpStatusCode", "status"):
-        value = payload.get(field)
-        if isinstance(value, int) and not isinstance(value, bool):
-            return value
-    for value in payload.values():
-        status = _codex_structured_http_status(value)
-        if status is not None:
-            return status
+    for envelope in _codex_provider_error_envelopes(payload):
+        for field in ("httpStatusCode", "status"):
+            value = envelope.get(field)
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
     return None
 
 
 def _codex_structured_error_code(payload):
     """Extract a provider error-envelope code without interpreting its prose."""
-    if not isinstance(payload, dict):
-        return None
-    value = payload.get("code")
-    if isinstance(value, str) and value:
-        return value
-    for nested_value in payload.values():
-        code = _codex_structured_error_code(nested_value)
-        if code is not None:
-            return code
+    for envelope in _codex_provider_error_envelopes(payload):
+        value = envelope.get("code")
+        if isinstance(value, str) and value:
+            return value
     return None
 
 

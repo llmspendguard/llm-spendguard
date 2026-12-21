@@ -42,6 +42,7 @@ import pathlib
 import sqlite3
 import sys
 import time
+import traceback
 import uuid
 
 from ... import config
@@ -50,6 +51,7 @@ _MAINTENANCE_STATUS_DEADLINE = contextvars.ContextVar("maintenance_status_deadli
 _RECEIPT_QUEUE_READ_STRICT = contextvars.ContextVar("receipt_queue_read_strict", default=False)
 LANE_DRAIN_NEVER_RAN = -math.inf
 MAINTENANCE_HISTORY_LIMIT = 100
+MAINTENANCE_TRACEBACK_CHARACTER_LIMIT = 8192
 MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
 MAINTENANCE_MIGRATION_BUDGET_SECONDS = 20.0
 RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT = 300.0
@@ -2800,7 +2802,16 @@ def _run_queue_background_maintenance_locked(*, deadline_at):
                 from ...platform import BackgroundOwnerLockError
                 if isinstance(error, BackgroundOwnerLockError):
                     raise
-                errors.append({"class": type(error).__name__, "message": str(error)})
+                if (isinstance(error, sqlite3.OperationalError)
+                        and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT
+                        and getattr(error, "maintenance_deadline_interrupted", False)
+                        and getattr(error, "maintenance_deadline_at", None) == deadline_at):
+                    record_background_maintenance_outcome(name, {"status": "deferred", "reason": "tick deadline"}, 0.0)
+                    continue
+                diagnostic = {"step": name, "class": type(error).__name__, "message": str(error),
+                              "traceback": traceback.format_exc()[-MAINTENANCE_TRACEBACK_CHARACTER_LIMIT:]}
+                errors.append(diagnostic)
+                record_background_maintenance_outcome(name, None, 0.0, diagnostic)
                 logging.getLogger(__name__).exception("Background maintenance failed: %s", name)
     finally:
         _release_drain_lock(lock_fd)
@@ -2827,7 +2838,10 @@ def _run_queue_background_maintenance_locked(*, deadline_at):
         from ...platform import BackgroundOwnerLockError
         if isinstance(error, BackgroundOwnerLockError):
             raise
-        errors.append({"class": type(error).__name__, "message": str(error)})
+        diagnostic = {"step": "full_snapshot_retention", "class": type(error).__name__, "message": str(error),
+                      "traceback": traceback.format_exc()[-MAINTENANCE_TRACEBACK_CHARACTER_LIMIT:]}
+        errors.append(diagnostic)
+        record_background_maintenance_outcome("full_snapshot_retention", None, 0.0, diagnostic)
         logging.getLogger(__name__).exception("Background maintenance failed: full_snapshot_retention")
     finally:
         _release_queue_file_lock(snapshot_lock)
@@ -2858,7 +2872,8 @@ def manage_queue_tick(execute=False, process=True, stale_days=None, *, backgroun
             from ...platform import BackgroundOwnerLockError
             if isinstance(error, BackgroundOwnerLockError):
                 raise
-            maintenance_errors = [{"class": type(error).__name__, "message": str(error)}]
+            maintenance_errors = [{"step": "queue_maintenance", "class": type(error).__name__, "message": str(error),
+                                   "traceback": traceback.format_exc()[-MAINTENANCE_TRACEBACK_CHARACTER_LIMIT:]}]
         report["maintenance_errors"] = maintenance_errors
         record_background_maintenance_outcome(
             "queue_maintenance", maintenance_errors, time.monotonic() - maintenance_started,

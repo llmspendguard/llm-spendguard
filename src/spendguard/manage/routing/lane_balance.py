@@ -412,15 +412,20 @@ def delegate(task, system=None, lanes=None, reasoning="low", max_tokens=None, in
         # the shape into the lane prompt, validates locally, and falls back to the (strict) API if off-shape.
         try:
             from ... import lane_bandit
-            r = lane_bandit.bandit_call(intent, task, system=system, reasoning=reasoning)
+            r = lane_bandit.bandit_call(intent, task, system=system, reasoning=reasoning, max_tokens=max_tokens)
             if r and r.get("text"):
                 import sys as _sb
                 print(f"[spendguard] 🎰 bandit → {r['lane']} · {r.get('use_name')} ({r.get('why')}) — $0 on-plan",
                       file=_sb.stderr)
-                return {"text": r["text"], "lane": r["lane"], "model": r.get("use_name"), "cost": 0.0,
-                        "billed": False, "executor": r["lane"], "tried": [r["lane"]], "bandit": True}
-        except Exception:
-            pass
+                result = {"text": r["text"], "lane": r["lane"], "model": r.get("model") or r.get("use_name"), "cost": 0.0,
+                          "billed": False, "executor": r["lane"], "tried": [r["lane"]], "bandit": True}
+                if r.get("substitution_notice"):
+                    result["substitution_notice"] = r["substitution_notice"]
+                return result
+        except Exception as exc:
+            import spendguard.manage.admission.admission_accessors as bandit_admission
+            if isinstance(exc, bandit_admission.resolve_deliberate_stop_types()):
+                raise
     viable = list(lanes or config._cfg_get("advisor", "delegate_lanes", None) or ["gemini", "zai-coding"])
     lm = config._cfg_get("advisor", "lane_models", None) or {}
     util = {l["lane"]: (l["utilization"] if l.get("utilization") is not None else 0.0)
@@ -457,9 +462,12 @@ def delegate(task, system=None, lanes=None, reasoning="low", max_tokens=None, in
                               schema=schema, no_metered_fallback=refuse_billed, **budget_kwargs)
         txt = (r.get("text") or "").strip()
         if txt and not r.get("error"):
-            return {"text": txt, "lane": lane, "model": model, "cost": r.get("cost"),
-                    "billed": bool(r.get("cost")), "executor": r.get("executor"), "tried": tried,
-                    "fell_from": r.get("fell_from"), "fallback_notice": r.get("fallback_notice")}
+            result = {"text": txt, "lane": lane, "model": r.get("model") or model, "cost": r.get("cost"),
+                      "billed": bool(r.get("cost")), "executor": r.get("executor"), "tried": tried,
+                      "fell_from": r.get("fell_from"), "fallback_notice": r.get("fallback_notice")}
+            if "substitution_notice" in r:
+                result["substitution_notice"] = r["substitution_notice"]
+            return result
     # ABSENCE WITH COVERAGE (not a bare zero): `order` is every viable lane that HAD a configured model+provider and
     # was therefore attempted in the loop above; `tried` records the concrete model dispatched per attempt. A viable
     # lane that was DROPPED before the loop (no configured model / unknown provider) is a NAMED GAP, not a silent skip

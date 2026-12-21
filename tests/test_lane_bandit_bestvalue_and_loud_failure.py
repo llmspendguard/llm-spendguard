@@ -14,7 +14,6 @@ BANDIT_GUARD_SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(BANDIT_GUARD_SOURCE_ROOT))
 
 from spendguard.analyze.learning import lane_bandit
-from spendguard.store.call_corpus import call_corpus_accessors
 from spendguard.store.reference_data import models, reference_data_accessors
 
 BANDIT_GUARD_INTENT = "test:bandit-effort-resolution"
@@ -43,7 +42,7 @@ def bandit_effort_guard_context():
          lambda use_name, lane: (BANDIT_GUARD_MODEL, None)),
         (reference_data_accessors, "resolve_quirk", lambda lane: {"style": "param"}),
         (models, "effort_for", resolver),
-        (call_corpus_accessors, "resolve_calls_record_call", Mock()),
+        (lane_bandit._execution_accessors, "resolve_call", dispatch),
         (lane_bandit.config, "warn_once", warnings),
     )
     originals = []
@@ -87,7 +86,7 @@ def check_bandit_sentinel_uses_pinned_measured_effort():
     with bandit_effort_guard_context() as context:
         assert_bandit_guard_resolves_effort(context)
         context.resolver.assert_called_once_with(BANDIT_GUARD_MODEL, BANDIT_GUARD_INTENT)
-        assert context.dispatch.call_args.kwargs["model"] == BANDIT_GUARD_MODEL
+        assert context.dispatch.call_args.args[0] == f"{BANDIT_GUARD_PROVIDER}:{BANDIT_GUARD_MODEL}"
         assert context.dispatch.call_args.kwargs["reasoning"] == context.resolver.return_value
     print("1 passed: best-value resolves measured effort with the model pinned")
 
@@ -133,7 +132,7 @@ def check_bandit_raw_sentinel_negative_control():
     with bandit_effort_guard_context() as context:
         original_run_arm = lane_bandit._run_arm
         source = inspect.getsource(original_run_arm)
-        mutant_source = source.replace("reasoning=eff)", "reasoning=(level or reasoning))")
+        mutant_source = source.replace('"reasoning": eff', '"reasoning": (level or reasoning)')
         assert mutant_source != source
         namespace = dict(lane_bandit.__dict__)
         exec(compile(mutant_source, inspect.getfile(lane_bandit), "exec"), namespace)

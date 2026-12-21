@@ -123,6 +123,7 @@ def test_receipt_maintenance_obeys_interval_and_passes_remaining_budget():
     with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
          patch.object(lane_queue, "_release_drain_lock"), \
          patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_receipt), \
+         patch.object(lane_queue, "maintain_ledger_space_report"), \
          patch.object(lane_queue, "read_background_maintenance_status", return_value={"latest": {}}), \
          patch.object(spend_reporting, "refresh_receipt_render_snapshot", side_effect=lambda **kw: calls.append(kw)):
         lane_queue.run_queue_background_maintenance(deadline_at=time.monotonic() + RECEIPT_ADEQUATE_BUDGET_SECONDS)
@@ -133,6 +134,7 @@ def test_receipt_maintenance_obeys_interval_and_passes_remaining_budget():
     with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
          patch.object(lane_queue, "_release_drain_lock"), \
          patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_receipt), \
+         patch.object(lane_queue, "maintain_ledger_space_report"), \
          patch.object(lane_queue, "read_background_maintenance_status", return_value=recent), \
          patch.object(spend_reporting, "refresh_receipt_render_snapshot", side_effect=lambda **kw: calls.append(kw)):
         lane_queue.run_queue_background_maintenance(deadline_at=time.monotonic() + RECEIPT_ADEQUATE_BUDGET_SECONDS)
@@ -154,6 +156,7 @@ def test_receipt_maintenance_retries_recent_deferral():
     with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
          patch.object(lane_queue, "_release_drain_lock"), \
          patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_receipt), \
+         patch.object(lane_queue, "maintain_ledger_space_report"), \
          patch.object(lane_queue, "read_background_maintenance_status", return_value=recent), \
          patch.object(spend_reporting, "refresh_receipt_render_snapshot", side_effect=lambda **kw: calls.append(kw)):
         lane_queue.run_queue_background_maintenance(deadline_at=time.monotonic() + RECEIPT_ADEQUATE_BUDGET_SECONDS)

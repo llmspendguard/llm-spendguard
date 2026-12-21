@@ -397,6 +397,7 @@
       "surface_module": "spendguard.generate.execution",
       "layer": "L1",
       "published_names": [
+        "BATCH_UNSERVED_LANE",
         "SUBMISSION_AUDIT_DIRECTORY",
         "SUBMISSION_AUDIT_SUFFIX",
         "UnsupportedBatchEndpoint",
@@ -407,12 +408,14 @@
         "exact_route_executor_spec",
         "exact_route_lane_cooling",
         "exact_route_model_cooling",
+        "is_model_not_found_result",
         "json_schema_request",
         "judge_lane_prompt_fits",
         "provider_default_api_roots",
         "provider_for",
         "resolve_output_budget",
-        "resolve_safe_input_chars"
+        "resolve_safe_input_chars",
+        "resolve_unserved_model"
       ]
     },
     {
