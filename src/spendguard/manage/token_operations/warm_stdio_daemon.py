@@ -388,7 +388,7 @@ class _WarmStdioJsonRpcDaemon:
         """Provider-specific marker inherited by every descendant of a leased warm process."""
         return {}
 
-    def _fail_all_waiters(self):
+    def _fail_all_waiters(self, failure=None):
         """A dead/closed pipe: wake EVERY pending caller with a dead marker so none hangs to its full timeout."""
         with self._state_lock:
             registered = list(self._waiters.values())
@@ -396,7 +396,7 @@ class _WarmStdioJsonRpcDaemon:
         for w in pending:
             w["dead"] = True
             if w.get("msg") is None:
-                w["msg"] = {"__dead__": True}
+                w["msg"] = {"__dead__": True, **(failure or {})}
             w["event"].set()
             if "turn_event" in w:
                 w["turn_event"].set()
@@ -464,11 +464,13 @@ class _WarmStdioJsonRpcDaemon:
         and hand every ``method``-bearing message (a notification, or a server-initiated request that also has an
         ``id``) to ``_route_notification``. On EOF/error it fails ALL waiters so no caller is left hanging."""
         buf = b""
+        failure = {"error": "warm stdout closed"}
         try:
             while True:
                 try:
                     r, _, _ = select.select([p.stdout], [], [], 0.5)
-                except (OSError, ValueError):
+                except (OSError, ValueError) as error:
+                    failure["error"] = f"{type(error).__name__}: {error}"
                     break
                 if not r:
                     continue
@@ -476,7 +478,8 @@ class _WarmStdioJsonRpcDaemon:
                     chunk = os.read(p.stdout.fileno(), self._warm_evidence_read_size())
                 except (BlockingIOError, InterruptedError):
                     continue
-                except (OSError, ValueError):
+                except (OSError, ValueError) as error:
+                    failure["error"] = f"{type(error).__name__}: {error}"
                     break
                 if chunk == b"":                           # EOF — server closed the pipe
                     break
@@ -514,7 +517,9 @@ class _WarmStdioJsonRpcDaemon:
                         w["event"].set()
         finally:
             self._capture_warm_transport_bytes(exit_code=p.poll())
-            self._fail_all_waiters()
+            if buf:
+                failure["stdout_partial"] = buf.decode("utf-8", "surrogateescape")
+            self._fail_all_waiters(failure)
 
     # ── process lifecycle ─────────────────────────────────────────────────────────────────────────────────────
     @staticmethod

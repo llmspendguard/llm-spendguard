@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "classify_lane_failure": "spendguard.manage.token_operations.lane_recovery:classify_lane_failure",
     "cool_until": "spendguard.manage.token_operations.resource_state:cool_until",
     "lane_key": "spendguard.manage.token_operations.resource_state:lane_key",
     "lane_model_key": "spendguard.manage.token_operations.resource_state:lane_model_key",

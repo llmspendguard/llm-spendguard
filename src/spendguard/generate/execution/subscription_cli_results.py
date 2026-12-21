@@ -14,24 +14,35 @@ def decode_lane_completed_output(completed):
     return completed
 
 
+def lane_timeout_failure_result(error, message):
+    """Keep all output captured before a subprocess deadline expired."""
+    evidence = {}
+    for field in ("stdout", "stderr"):
+        value = getattr(error, field, None)
+        evidence[field] = value.decode("utf-8", errors="surrogateescape") if isinstance(value, bytes) else value
+    return {"error": message, "timed_out": True, **evidence}
+
+
 def antigravity_completed_response(completed, started_at, decode_result, decode_usage, error_result):
     """Decode the completed CLI transport without changing its provider error/usage contract."""
+    evidence = {"stderr": completed.stderr, "stdout": completed.stdout, "exit_status": completed.returncode}
     if completed.returncode != 0:
-        return error_result(completed.stderr or completed.stdout or "agy exited non-zero")   # quota→a reset window rides retry_after_s
+        return {**error_result(completed.stderr or completed.stdout or "agy exited non-zero"),
+                **evidence}
     obj = decode_result(completed.stdout)
     if obj is None:
-        return {"error": "agy produced no parseable json result"}
+        return {"error": "agy produced no parseable json result", **evidence}
     if obj.get("status") != "SUCCESS":
-        return error_result(obj.get("error") or f"agy status={obj.get('status')!r}")
+        return {**error_result(obj.get("error") or f"agy status={obj.get('status')!r}"), **evidence}
     text = (obj.get("response") or "").strip()
     if not text:
-        return {"error": "agy produced no response text"}
+        return {"error": "agy produced no response text", **evidence}
     in_tok, out_tok = decode_usage(obj)
     return {"text": text, "in_tok": in_tok, "out_tok": out_tok, "latency": time.monotonic() - started_at, "error": None}
 
 
 def kimi_warm_prompt_result(full, model, reasoning, timeout, durable_dispatch_id, run_warm, append_evidence,
-                            task_deadlines=None):
+                            task_deadlines=None, failure_callback=None):
     """Try ACP once; preserve durable evidence, hard refusals, and cold fallback semantics."""
     _t0 = time.monotonic()
     try:
@@ -51,13 +62,15 @@ def kimi_warm_prompt_result(full, model, reasoning, timeout, durable_dispatch_id
         return {"text": _txt, "in_tok": len(full) // 4, "out_tok": len(_txt) // 4,   # est: the ACP stream has no usage
                 "latency": round(time.monotonic() - _t0, 2), "error": None}
     if task_deadlines is not None and task_deadlines.task_admitted_at is not None:
-        return {"error": _r.get("error") or "kimi acp failed after admission"}
+        return {**_r, "error": _r.get("error") or "kimi acp failed after admission"}
     if _r.get("tool_error"):
         # A HARD refusal/cancel. A cold `kimi -p` would refuse the same way, so return the error NOW and let the
         # adapter fall back to the metered API + back off the lane. NEVER surface the refusal text as `text`. (A
         # merely TRANSIENT daemon problem — would-not-start / dead pipe / timeout — has no tool_error, so it still
         # falls through to one cold `kimi -p` below.)
-        return {"error": (_r.get("error") or "kimi acp refused the request")}
+        return {**_r, "error": (_r.get("error") or "kimi acp refused the request")}
+    if failure_callback is not None:
+        failure_callback({**_r, "error": _r.get("error") or "kimi acp failed before admission"})
     return None
 
 

@@ -21,6 +21,7 @@ os.environ["SPENDGUARD_LANE_QUEUE_POLL_S"] = "0.002"
 import spendguard  # noqa: E402
 from spendguard import adapters, bulkgate, calls, gate, lane_balance, lane_queue, lane_recovery, plan_admission  # noqa: E402
 from spendguard.generate.execution import execution_accessors  # noqa: E402
+from spendguard.manage.admission.spend_refusal_error import LaneRetryableRefusal  # noqa: E402
 
 CHAOS_RECOVERY_POLICY = {"SPENDGUARD_AVOID_CLAUDE_LANE": "off"}
 CHAOS_RECOVERY_AUTH_STATUS = {"authed": True}
@@ -42,7 +43,8 @@ class RecoveringFaultLane:
             n = self.counts.get(prompt, 0) + 1
             self.counts[prompt] = n
         if n <= self.fail_count:
-            return {"error": self.shape, "status_code": 429 if self.shape == "HTTP 429" else None}
+            return {"error": self.shape, "status_code": 429 if self.shape == "HTTP 429" else None,
+                    "transport_error": self.shape != "HTTP 429"}
         return {"text": "recovered", "in_tok": 2, "out_tok": 1}
 
 
@@ -137,7 +139,7 @@ def run_lane_chaos_contract():
             refusal = None
             try:
                 real_once(primary_model, "fault-without-opt-in", max_tokens=32)
-            except spendguard.LaneUnavailableRefusal as exc:
+            except (spendguard.LaneUnavailableRefusal, LaneRetryableRefusal) as exc:
                 refusal = exc
             except Exception as exc:
                 raise AssertionError(f"caller without opt-in raised unexpected {type(exc).__name__}: {exc}") from exc
@@ -148,7 +150,7 @@ def run_lane_chaos_contract():
 
     check_non_opted_lane_miss()
 
-    for shape in ("timeout", "HTTP 429", "not logged in", "cold daemon"):
+    for shape in ("timeout", "HTTP 429", "connection reset", "cold daemon"):
         results, primary = exercise_fault_wave(2, False, shape)
         assert all(r.get("executor") == "codex" and not r.get("error") for r in results), results
         assert all(n == 3 for n in primary.counts.values()), primary.counts

@@ -778,7 +778,8 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
                               else ctx.get("request_max_tokens"))
         request_decomposition = (request_decomposition if request_decomposition is not None
                                  else ctx.get("request_decomposition"))
-        cid = call_id or (_root if (_root and _seq == 1) else None) or _uuid()
+        # An attempt is distinct from the root call and from every other attempt.
+        cid = call_id or (_root if (_root and _seq == 1 and outcome != "lane_failure") else None) or _uuid()
         sp = _snip()
         ph = hashlib.sha256((prompt or "").encode("utf-8", "ignore")).hexdigest()[:16] if prompt else None
         psnip = prompt[:sp] if (prompt and _content_ok) else None
@@ -827,7 +828,8 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
                  (1.0 if _truncation_quality else None),
                  (outcome or None),
                  (int(http_status) if str(http_status or "").strip().isdigit() else None),
-                 (provider_error[:1000] if isinstance(provider_error, str) else None),
+                 (provider_error if outcome == "lane_failure" else provider_error[:1000]
+                  if isinstance(provider_error, str) else None),
                  (float(retry_after) if isinstance(retry_after, (int, float)) else None),
                  (int(attempts) if isinstance(attempts, int) else None),
                  (disposition or None), (disposition_reason or None), (retry_of or None), (fell_from or None),

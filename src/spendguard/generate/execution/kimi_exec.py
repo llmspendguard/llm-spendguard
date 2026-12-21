@@ -213,8 +213,11 @@ def _kimi_assistant_text(stdout):
     return kimi_assistant_response_text(stdout)
 
 
+LANE_SUPPORTS_FAILURE_CALLBACK = True
+
+
 def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None,
-               *, agentic=False, cwd=None):
+               *, agentic=False, cwd=None, failure_callback=None):
     """→ {text, in_tok, out_tok, latency, error} from one headless plan-billed Kimi Code run. `system` is prepended
     to the prompt (kimi -p has no separate system slot). Protocol parameters reasoning/max_tokens remain accepted
     but not enforced: kimi -p exposes no effort/output-cap flag. Agentic mode does not change that guarantee.
@@ -259,7 +262,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             full, model, reasoning, timeout, kimi_exec_durable_dispatch_id,
             functools.partial(kimi_daemon.run_warm, kimi_cli_path=exe,
                               admit_prompt=admit_kimi_call, **deadline_options),
-            execution_journal.append_durable_execution_evidence, task_deadlines=task_deadlines)
+            execution_journal.append_durable_execution_evidence, task_deadlines=task_deadlines,
+            failure_callback=failure_callback)
         if warm_result is not None:
             return warm_result
         if task_deadlines.execution_deadline is not None:
@@ -288,10 +292,11 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
                                stdin=subprocess.DEVNULL)
         except SpendGateRefused:
             raise
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as timeout_error:
             if kimi_exec_durable_dispatch_id:
                 raise
-            return {"error": f"kimi lane timeout ({timeout}s)", "timed_out": True}
+            from .subscription_cli_results import lane_timeout_failure_result
+            return lane_timeout_failure_result(timeout_error, f"kimi lane timeout ({timeout}s)")
         except Exception as e:
             if kimi_exec_durable_dispatch_id:
                 raise
@@ -299,10 +304,12 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         from .subscription_cli_results import decode_lane_completed_output
         r = decode_lane_completed_output(r)
         if r.returncode != 0:
-            return {"error": r.stderr or r.stdout or "kimi exited non-zero"}
+            return {"error": r.stderr or r.stdout or "kimi exited non-zero", "stderr": r.stderr,
+                    "stdout": r.stdout, "exit_status": r.returncode}
         text = _kimi_assistant_text(r.stdout)
         if not text.strip():
-            return {"error": "kimi produced no assistant message"}
+            return {"error": "kimi produced no assistant message", "stdout": r.stdout, "stderr": r.stderr,
+                    "exit_status": r.returncode}
         return {"text": text, "in_tok": len(full) // 4, "out_tok": len(text) // 4,   # est: the CLI returns no usage
                 "latency": time.monotonic() - t0, "error": None}
     finally:

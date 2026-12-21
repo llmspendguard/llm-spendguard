@@ -54,7 +54,7 @@ def test_eval_estimate_no_combining_or_unknown_context():
     assert all(part["kind"] != "combining" for part in estimate["components"]), estimate
     with patch("spendguard.generate.execution.resolve_safe_input_chars", return_value=None):
         unknown = estimate_eval_billed_cost(_BAR, inputs, _WORKER, output_chars=_OUTPUT_BOUND)
-    assert unknown["strict"] is None and unknown["reason"] == "unknown_judge_input_limit", unknown
+    assert unknown["strict"] is None and unknown["reason"].startswith("unknown_judge_input_limit:"), unknown
 
 
 def test_eval_estimate_prices_shared_context():

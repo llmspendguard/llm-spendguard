@@ -17,6 +17,7 @@ No additional owner decision is recorded for this guarantee.
 ## Functional Requirements
 
 - **VALUE-005-FR-01** VALUE-005-FR-01: Send all evidence needed by a judgment or embedding; stream or chunk it without dropping parts.
+- **VALUE-005-FR-02** A judge's input bound comes from a sourced catalog context-window fact. When absent, the refusal names the model, missing fact, and catalog authoring or sync remedy (owner 2026-12-15 13:02 and 15:06).
 
 ## Acceptance Scenarios
 

@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; compose lane error classification with successor recovery",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/adapters.py": {
+      "old": {
+        "max_cc": 308,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 310,
+        "mi": 0.0
+      }
+    }
+  }
+}

@@ -28,6 +28,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 
 from _script_checks import record_script_check
 from spendguard import adapters, tier_config, route_utility, lane_catalog, lanes   # noqa: E402
+from spendguard.store.reference_data import reference_data_accessors  # noqa: E402
 
 fails = []
 
@@ -35,6 +36,9 @@ fails = []
 
 
 print("-- Fix A: the Gemini composer resolves a base id to a SERVED tier suffix, never the bare id agy rejects --")
+_previous_listing = reference_data_accessors.resolve_lane_listing_model_ids
+reference_data_accessors.resolve_lane_listing_model_ids = lambda _: [
+    "gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high"]
 record_script_check(fails, "a bare base id gets the lane's default tier (medium), not the rejected bare id",
    adapters._compose_gemini_reasoning("gemini-3.8-flash", None) == "gemini-3.8-flash-medium")
 record_script_check(fails, "an explicit valid tier wins", adapters._compose_gemini_reasoning("gemini-3.8-flash", "high") == "gemini-3.8-flash-high")
@@ -43,6 +47,7 @@ record_script_check(fails, "an already-suffixed id with no reasoning is kept as-
    adapters._compose_gemini_reasoning("gemini-3.8-flash-low", None) == "gemini-3.8-flash-low")
 record_script_check(fails, "a reasoning agy cannot spell ('minimal') falls to the default tier, not the bare id",
    adapters._compose_gemini_reasoning("gemini-3.8-flash", "minimal") == "gemini-3.8-flash-medium")
+reference_data_accessors.resolve_lane_listing_model_ids = _previous_listing
 
 print("-- Fix B: reachability_probe reads a CLI-REJECTED declared model as NOT served (would silently meter) --")
 route_utility.tiers = lambda: {"cheap": ["m-good"], "strong": ["m-bad"]}

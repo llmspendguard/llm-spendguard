@@ -1433,11 +1433,14 @@ def _lane_refusal_error_detail(error):
 
 
 def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allow_metered=False, *,
-                                    prompt_chars=None, lane_window_chars=None, lane_error=None, causes=None):
+                                    prompt_chars=None, lane_window_chars=None, lane_error=None, causes=None, intent=None,
+                                    attempt_recorded=False, retry_after=None):
     """Record and decide every transition from a lane to the metered provider."""
     from spendguard.manage.admission import LaneUnavailableRefusal
+    from spendguard.manage.admission.spend_refusal_error import LaneRetryableRefusal
     from spendguard.store.reference_data import LANE_REPROBE_COMMAND, lane_spec
     from spendguard.analyze.measurement import record_decision
+    from spendguard.store.call_corpus import call_corpus_accessors
 
     spec = lane_spec(lane_name) or {}
     if refusal_reason == "too-big":
@@ -1465,7 +1468,7 @@ def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allo
         fix = "adjust the requested output shape or allow metered service"
     elif refusal_reason in {"miss", "not-eligible"}:
         fix = "choose an eligible subscription lane or allow metered service"
-    elif refusal_reason in {"cooling", "miss:quota", "miss:rate_limit"}:
+    elif refusal_reason in {"cooling", "miss:quota", "miss:rate_limit", "miss:rate_limited", "miss:transient"}:
         from spendguard.manage.token_operations import cool_until, lane_key, lane_model_key
         raw_model = model.split(":", 1)[-1] if model else model
         until = max(cool_until(lane_key(lane_name)),
@@ -1475,6 +1478,12 @@ def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allo
             fix = f"retry after cooldown clears at {datetime.fromtimestamp(until, timezone.utc).isoformat()}"
         else:
             fix = "retry when the cooldown or quota window clears (reset time unavailable)"
+    elif refusal_reason == "miss:deadline_expired":
+        fix = "increase the caller deadline or retry with a smaller request"
+    elif refusal_reason == "miss:model_not_served":
+        fix = LANE_REPROBE_COMMAND
+    elif refusal_reason == "miss:payload_too_large":
+        fix = "reduce the request size or select a model with a larger window"
     else:
         fix = "run: spendguard reliability --run --remediate"
     if isinstance(fix, (tuple, list)):
@@ -1494,17 +1503,26 @@ def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allo
     cause_detail = "".join(f"; {cause['reason']}; fix: inspect the reported observation and retry"
                            for cause in (causes or []))
     why = f"lane: {lane_name}; {refusal_reason}{size}{error_detail}; fix: {fix}{cause_detail}"
-    record_decision(intent=None, requested_model=model, chosen_model=model,
+    requested_model = model.split(":", 1)[-1] if model else model
+    routing_decision = refusal_reason in {"strict schema requires metered dispatch",
+                                          "generation knobs require metered dispatch"}
+    record_decision(intent=intent or (call_corpus_accessors.resolve_calls_current() or {}).get("intent"),
+                          requested_model=requested_model, chosen_model=model,
                           counterfactual_usd=None, actual_usd=None, saved_usd=0,
-                          basis="lane_metered_fallback" if allow_metered else "lane_refusal", why=why)
+                          basis=("routing_decision" if routing_decision else
+                                 "lane_metered_fallback" if allow_metered else
+                                 "lane_failure_refusal" if attempt_recorded else "lane_refusal"), why=why)
     if not allow_metered:
         refusal_error = (f"; error: {lane_error}; error fix: inspect the executor error and retry the lane"
                          if lane_error else "")
         additional_causes = list(causes or [])
-        refusal = LaneUnavailableRefusal(
+        refusal_type = (LaneRetryableRefusal if refusal_reason in {"miss:rate_limited", "miss:transient"}
+                        else LaneUnavailableRefusal)
+        refusal = refusal_type(
             f"{lane_name} cannot serve {model}: {refusal_reason}{size}; fix: {fix}{refusal_error}{cause_detail}")
         refusal.lane, refusal.model, refusal.reason, refusal.fix = lane_name, model, refusal_reason, fix
         refusal.lane_error = lane_error
+        refusal.retry_after = retry_after
         refusal.causes = [{"kind": "failure", "source": "lane_refusal", "reason": refusal_reason,
                            "exception_type": None, "exception_message": None}]
         if lane_error:

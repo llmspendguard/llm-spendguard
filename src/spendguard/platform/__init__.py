@@ -16,6 +16,7 @@ install_domain_context_surface(globals(), {
     "route_lane_cli_presence": "spendguard.platform.lanes:_lane_cli_presence",
     "route_probe_cache_path": "spendguard.platform.lanes:_probe_cache_path",
     "route_lane_headroom": "spendguard.platform.platform_accessors:resolve_lane_headroom",
+    "probe_eval_judge_readiness": "spendguard.platform.lanes:probe_eval_judge_readiness",
     "print_declared_lane_catalog": "spendguard.platform.lanes:print_declared_lane_catalog",
     "publish_distribution_stream_exclusive": "spendguard.platform.distribution_user_site:publish_distribution_stream_exclusive",
     "release_version": "spendguard.platform._version:__version__",

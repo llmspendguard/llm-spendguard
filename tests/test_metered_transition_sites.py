@@ -168,7 +168,7 @@ if __name__ == "__main__":
 
 def test_guarded_quota_refusal_preserves_model_for_decision_and_remedy():
     from datetime import datetime, timezone
-    from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal
+    from spendguard.manage.admission.spend_refusal_error import LaneRetryableRefusal
     from spendguard.manage.token_operations import lane_recovery
 
     requested_model = "openai:example"
@@ -187,13 +187,14 @@ def test_guarded_quota_refusal_preserves_model_for_decision_and_remedy():
           patch("spendguard.manage.token_operations.cool_until", side_effect=lambda key: cooldown_time if key == "model" else 0)):
         try:
             adapters._call_once(requested_model, "prompt", max_tokens=QUOTA_REFUSAL_OUTPUT_TOKENS, no_metered_fallback=True)
-        except LaneUnavailableRefusal as refusal:
+        except LaneRetryableRefusal as refusal:
             assert refusal.model == requested_model
-            assert refusal.reason == "miss:quota"
+            assert refusal.reason == "miss:rate_limited"
+            assert refusal.retry_after == QUOTA_REFUSAL_RETRY_SECONDS
             assert datetime.fromtimestamp(cooldown_time, timezone.utc).isoformat() in refusal.fix
         else:
             raise AssertionError("guarded quota miss did not refuse metered fallback")
-    assert events[-1]["requested_model"] == requested_model
+    assert events[-1]["requested_model"] == requested_model.split(":", 1)[-1]
     assert events[-1]["chosen_model"] == requested_model
     model_key.assert_called_once_with("codex", "example")
 
