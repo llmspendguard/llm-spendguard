@@ -24,7 +24,6 @@ from ...ledger_fork_locks import new_fork_reset_ledger_state
 from spendguard.store.money_ledger.ledger_write_decorators import best_effort_ledger_function, serialize_ledger_function
 from .content_compression import compress_retained_text, decompress_retained_text
 from . import call_corpus_accessors as _call_corpus_accessors
-from .batch_result_interpretation import index_batch_recovery_requests
 from spendguard.store.money_ledger import (ensure_ledger_utc_ms_column,
     LEDGER_TIMESTAMP_UTC_MS_COLUMN, CALL_IO_TIMESTAMP_UTC_MS_INDEX)
 
@@ -705,6 +704,7 @@ def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
                                 request = None
                                 if getattr(b, "input_file_id", None):
                                     if recovery_index is None and recovery_index_gap is None:
+                                        from .batch_result_interpretation import index_batch_recovery_requests
                                         recovery_index, recovery_index_gap = index_batch_recovery_requests(
                                             client, b.input_file_id, recovery_cleanup)
                                     if recovery_index is not None:
