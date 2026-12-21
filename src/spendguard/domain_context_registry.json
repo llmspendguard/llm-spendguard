@@ -347,6 +347,7 @@
         "decompress_retained_text",
         "interpret_batch_row_response",
         "interpret_embed_batch_body",
+        "maintain_reasoning_identity_index_batch",
         "migrate_retained_content_batch",
         "read_compressed_base_model",
         "read_compressed_calibrate",

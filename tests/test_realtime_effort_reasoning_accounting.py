@@ -1,4 +1,8 @@
 """Regression coverage for request effort and provider-reported reasoning usage."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-realtime-effort-reasoning-accounting-")
+
 from unittest.mock import patch
 
 from spendguard.generate.spend_capture import realtime_spend_recorder as recorder

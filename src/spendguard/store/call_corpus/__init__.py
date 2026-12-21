@@ -16,6 +16,7 @@ install_domain_context_surface(globals(), {
     "read_compressed_usage_bank_samples": "spendguard.store.call_corpus.content_compression:read_compressed_usage_bank_samples",
     "decompress_retained_text": "spendguard.store.call_corpus.content_compression:decompress_retained_text",
     "backfill_call_io_metadata_batch": "spendguard.store.call_corpus.content_compression_backfill:backfill_call_io_metadata_batch",
+    "maintain_reasoning_identity_index_batch": "spendguard.store.call_corpus.reasoning_token_backfill:maintain_reasoning_identity_index_batch",
     "migrate_retained_content_batch": "spendguard.store.call_corpus.content_retention:migrate_retained_content_batch",
     "receipt_flow_call_aggregate": "spendguard.store.call_corpus.receipt_corpus_access:receipt_flow_call_aggregate",
     "BatchNotFinishedError": "spendguard.store.call_corpus.call_corpus_accessors:BatchNotFinishedError",

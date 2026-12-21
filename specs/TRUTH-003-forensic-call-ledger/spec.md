@@ -288,6 +288,13 @@ is introduced.
 
 ### Rollup audit writer admission
 
+Owner decisions 2026-12-15 at 12:45, 13:02 and 15:06 retain past work and
+require bounded time and space. The existing queue maintenance owner builds
+reasoning-token identity counts in resumable rowid batches over append-only
+gate telemetry. A backfill uses those counts only after the index has caught up
+to its ledger snapshot; otherwise it reports that maintenance is incomplete.
+Neither indexing nor a whole-ledger identity scan runs on the request path.
+
 Writer connection startup and the separately submitted schema initialization each use
 the configured ledger startup budget; other writes retain their own write budget.
 Startup expiry is reported as `LedgerStartupDeadline`. A queued write can be cancelled

@@ -1,4 +1,8 @@
 """Catalog effort defaults carry their evidence and reasoning observations remain visible."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-catalog-effort-evidence-")
+
 from spendguard.store.reference_data import model_catalog, models
 
 MODEL_ID = "fixture-model"

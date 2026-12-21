@@ -1,7 +1,13 @@
 """Exact-identity reasoning token backfill retains historical gaps."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reasoning-token-backfill-")
+
 import sqlite3
 
-from spendguard.store.call_corpus.reasoning_token_backfill import backfill_reasoning_token_batch
+from spendguard.store.call_corpus.reasoning_token_backfill import (
+    backfill_reasoning_token_batch, maintain_reasoning_identity_index_batch,
+)
 
 
 def test_reasoning_backfill_dry_run_and_exact_matches():
@@ -13,6 +19,7 @@ def test_reasoning_backfill_dry_run_and_exact_matches():
         INSERT INTO gate_calls VALUES ('matched', 12), (NULL, 5), ('missing', 7),
             ('existing', 9), ('ambiguous', 1), ('ambiguous', 2);
     """)
+    maintain_reasoning_identity_index_batch(connection)
     estimate = backfill_reasoning_token_batch(connection)
     assert estimate == {"matched": 1, "unmatched": 2, "ambiguous": 2, "already_recorded": 1, "next_rowid": 6}
     assert connection.execute("SELECT reasoning_tokens FROM calls WHERE id='matched'").fetchone() == (None,)

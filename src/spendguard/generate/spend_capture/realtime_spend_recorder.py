@@ -111,8 +111,9 @@ def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None,
         _rt_since_flush += 1
     _rt_flush()
     _m = pricing.normalize(model) if model else "?"
+    reasoning_observation = {} if reasoning_tokens is None else {"reasoning_tok": reasoning_tokens}
     _budget_record(cost, _m, provider, "realtime", quarantine=bool(_bad),   # cross-process ledger (sqlite)
-                   basis=basis or budget_basis_estimate(), in_tok=in_tok, out_tok=out_tok, reasoning_tok=reasoning_tokens)
+                   basis=basis or budget_basis_estimate(), in_tok=in_tok, out_tok=out_tok, **reasoning_observation)
     _ev = {"kind": "realtime", "provider": provider, "model": _m, "cost": cost, "decision": "recorded",
            "in_tok": in_tok, "out_tok": out_tok, "cached_in_tok": cached}
     try:                       # the call's PURPOSE rides on the event (intent/chain)
