@@ -5,6 +5,7 @@ align_test_startup_home(prefix="sg-test-lane-rejection-evidence-")
 from unittest.mock import patch
 import io
 import json
+import os
 import urllib.error
 from types import SimpleNamespace
 
@@ -13,7 +14,8 @@ import pytest
 from spendguard.generate.execution import execution_accessors, zai_exec
 from spendguard.manage.token_operations import lane_recovery
 from spendguard.manage.admission.spend_refusal_error import LaneRetryableRefusal
-from spendguard import adapters, dispatch
+from spendguard import adapters, dispatch, lane_balance, lane_queue
+from spendguard.manage.admission import admission_accessors
 from spendguard.store.call_corpus import call_corpus_accessors
 
 
@@ -141,6 +143,94 @@ def test_rejection_without_dispatch_admission_refuses_retry():
     suspend.assert_not_called()
 
 
+def test_substitute_timeout_accounts_for_rate_limit_retry():
+    import time
+
+    observed = []
+    attempts = []
+    delay = 0.1
+    budget = 2.0
+    def run_lane(*args, **kwargs):
+        attempts.append(True)
+        if len(attempts) == 1:
+            return {"error": "limited", "status_code": 429, "retry_after_s": delay}
+        return {"error": "unavailable", "status_code": 500}
+    lane = SimpleNamespace(TIMEOUT_S=budget, run_prompt=run_lane)
+    def substitute(*args, **kwargs):
+        observed.append((time.monotonic(), kwargs["timeout_s"]))
+        return {"text": "served", "error": None}
+    with (patch.object(adapters, "_lane_for", return_value=("fixture-lane", lane)),
+          patch.object(adapters, "_adapter_provider_already_admitted", return_value=False),
+          patch.object(adapters.config, "api_key", return_value=None),
+          patch.object(dispatch, "holding", return_value=True),
+          patch.object(dispatch, "suspend_current_admission", return_value="slot"),
+          patch.object(dispatch, "reacquire_suspended_admission", return_value=True),
+          patch.object(dispatch, "shrink_connection_window"),
+          patch.object(adapters, "_lane_cool"),
+          patch.object(adapters, "_authoritative_lane_auth_status", return_value={"authed": True}),
+          patch.object(call_corpus_accessors, "resolve_calls_record_call"),
+          patch.object(lane_balance, "quality_equivalent_free_substitutes", return_value=["gemini:fixture"]),
+          patch.object(admission_accessors, "resolve__ready", return_value=True),
+          patch.object(adapters, "call", side_effect=substitute)):
+        started = time.monotonic()
+        result = adapters._call_once("zai:glm-5.2", "fixture", max_tokens=300, timeout_s=budget)
+    assert result["text"] == "served" and len(attempts) == 2
+    assert observed and observed[0][1] <= budget - (observed[0][0] - started) + 0.02
+
+
+def test_queue_poll_rejection_does_not_authorize_later_server_failure():
+    from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
+
+    calls, waits, admissions = [], [], []
+    held = [True]
+    class QueueRow(int):
+        worker = "fixture-worker"
+        lease_until = "fixture-lease"
+    row = QueueRow(1)
+    def run_lane(*args, **kwargs):
+        calls.append(len(calls) + 1)
+        if len(calls) in (1, 4, 5):
+            return execution_accessors.admit_prepared_provider_call(
+                lambda: {"error": "server failure", "status_code": 500} if len(calls) == 4
+                else ({"text": "unexpected retry"} if len(calls) == 5
+                      else {"error": "limited", "status_code": 429, "retry_after_s": 0.01}))
+        return {"error": "limited", "status_code": 429, "retry_after_s": 0.01}
+    def suspend():
+        held[0] = False
+        return "slot"
+    def reacquire(token, remaining):
+        assert token == "slot" and remaining > 0
+        held[0] = True
+        return True
+    lane = SimpleNamespace(TIMEOUT_S=30, run_prompt=run_lane)
+    fan = execution_accessors.bulk_fan_admission_context.set((None, lambda: not admissions.append(True)))
+    try:
+        with (patch.object(adapters, "_lane_for", return_value=("fixture-lane", lane)),
+              patch.dict(os.environ, {"SPENDGUARD_LANE_QUEUE_DEADLINE_S": "2"}),
+              patch.object(adapters, "_adapter_provider_already_admitted", return_value=False),
+              patch.object(adapters.config, "api_key", return_value=None),
+              patch.object(adapters, "_authoritative_lane_auth_status", return_value={"authed": True}),
+              patch.object(dispatch, "holding", return_value=True),
+              patch.object(dispatch, "suspend_current_admission", side_effect=suspend),
+              patch.object(dispatch, "reacquire_suspended_admission", side_effect=reacquire),
+              patch.object(dispatch, "shrink_connection_window"),
+              patch.object(adapters, "_lane_cool"),
+              patch.object(call_corpus_accessors, "resolve_calls_record_call"),
+              patch.object(lane_balance, "quality_equivalent_free_substitutes", return_value=[]),
+              patch.object(lane_queue, "record_open", return_value=row),
+              patch.object(lane_queue, "record_close"),
+              patch.object(lane_queue, "admit_queue_owned_row", return_value=True),
+              patch.object(lane_queue, "row_results", return_value={row: {"state": "failed"}}),
+              patch.object(lane_recovery.time, "sleep", side_effect=lambda delay: waits.append(held[0]))):
+            with pytest.raises(MeteredCallRefused):
+                adapters._call_once("zai:glm-5.2", "fixture", max_tokens=300, timeout_s=30)
+    finally:
+        execution_accessors.bulk_fan_admission_context.reset(fan)
+    assert calls == [1, 2, 3, 4]
+    assert len(admissions) == 2
+    assert waits and not any(waits)
+
+
 def test_direct_zai_retries_only_after_releasing_and_reacquiring():
     events = []
     admissions = []
@@ -198,6 +288,8 @@ if __name__ == "__main__":
     test_admitted_rejection_that_cannot_fit_refuses_without_retry()
     test_admitted_partial_429_never_retries()
     test_rejection_without_dispatch_admission_refuses_retry()
+    test_substitute_timeout_accounts_for_rate_limit_retry()
+    test_queue_poll_rejection_does_not_authorize_later_server_failure()
     test_direct_zai_retries_only_after_releasing_and_reacquiring()
     test_direct_zai_partial_429_does_not_retry_thinking_request()
     print("PASS")

@@ -15,6 +15,7 @@ RECOVERY_EVIDENCE_BACKOFF_DEFAULT_SECONDS = 1.2
 RECOVERY_EVIDENCE_BACKOFF_MULTIPLIER_DEFAULT = 2.0
 RECOVERY_EVIDENCE_POLL_DEFAULT_SECONDS = 1.0
 RECOVERY_EVIDENCE_JITTER_MAX_FACTOR = 2
+RECOVERY_EVIDENCE_CALLER_DEADLINE_FACTOR = 2
 
 
 def test_subscription_executor_retains_error_through_decision():
@@ -52,7 +53,8 @@ def test_queue_retains_all_distinct_errors():
     max_delay = max(poll, RECOVERY_EVIDENCE_JITTER_MAX_FACTOR * base * multiplier ** RECOVERY_EVIDENCE_COUNT)
     deadline = (RECOVERY_EVIDENCE_COUNT + 1) * max_delay
     result = observe_lane_failure_cell(refuse_billed=True, changing_errors=[errors[0], *errors],
-                                       queue_deadline=deadline)
+                                       queue_deadline=deadline,
+                                       caller_timeout=deadline * RECOVERY_EVIDENCE_CALLER_DEADLINE_FACTOR)
     reason = result["recorded_reason"]
     assert all(error in reason for error in errors), result
     assert [reason.index(error + ";") for error in errors[:-1]] == sorted(

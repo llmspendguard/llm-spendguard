@@ -146,7 +146,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                               substitute_failure=False, caller_intent=False, tier_declared=False,
                               prior_announcement=False, invalid_recovery=False, avoid_lane=False,
                               proactive_substitute=False, lane_cooling=False,
-                              queue_deadline="default", retry_backoff="default", raised_error=None,
+                              queue_deadline="default", caller_timeout=None, retry_backoff="default", raised_error=None,
                               executor_result=None, changing_errors=None, auth_causes_by_lane=None, include_call_records=False):
     """Drive a single call and record transport, policy, scheduling and persistence effects."""
     from lane_failure_queue_fixture import observe_failure_queue
@@ -237,7 +237,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             return dict(LANE_GRID_FAILURE)
 
     if isinstance(queue_deadline, (int, float)):
-        CellExecutor.TIMEOUT_S = queue_deadline
+        CellExecutor.TIMEOUT_S = caller_timeout if caller_timeout is not None else queue_deadline
 
     original_import_module = importlib.import_module
 
@@ -438,7 +438,8 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                                          {"intent": LANE_GRID_INTENT} if intent_present else {}, create=True))
         try:
             result = adapters.call(LANE_GRID_MODEL, LANE_GRID_PROMPT, max_tokens=LANE_GRID_MAX_TOKENS,
-                                   timeout_s=queue_deadline if isinstance(queue_deadline, (int, float)) else None,
+                                   timeout_s=(caller_timeout if caller_timeout is not None else
+                                              queue_deadline if isinstance(queue_deadline, (int, float)) else None),
                                    _no_guard=not guarded_entry, _route=True, no_substitution=pinned,
                                    no_metered_fallback=refuse_billed, allow_metered_fallback=allow_metered,
                                    measurement=measurement, metered_only=metered_only, base_fallback=base_fallback,

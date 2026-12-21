@@ -1871,7 +1871,6 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         _json_reasks_used = 0
         _recovery_errors = {}
         _rate_attempts = 0
-        _safe_retry = False
 
         def _retain_recovery_error(error):
             if error:
@@ -1911,7 +1910,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 provider_error=json.dumps(failure, ensure_ascii=True, default=str))
             return {**result, "_lane_failure_recorded": True}
 
-        def _call_lane():
+        def _call_lane(_rejected_attempt=None):
             nonlocal _json_reasks_used
             if _listing_unverified:
                 _reference_data_accessors.resolve_request_lane_listing_refresh()
@@ -1935,10 +1934,20 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                 failure, time.monotonic() - started, _inflight_count(), corrected)
                         from . import execution_accessors as _retry_accessors
                         _retry_token = _retry_accessors.provider_retry_evidence.set(
-                            _retry_accessors.ProviderExecutionEvidence.RATE_LIMIT_REJECTED if _safe_retry else None)
+                            _retry_accessors.ProviderExecutionEvidence.RATE_LIMIT_REJECTED
+                            if lane_recovery.lane_rate_limit_rejection_is_retryable(_rejected_attempt or {}) else None)
+                        _attempt_retry_after = (_rejected_attempt or {}).get("retry_after_s")
+                        _rejected_attempt = None
                         try:
+                            _remaining_attempt = _lane_deadline - time.monotonic()
+                            if _remaining_attempt <= 0:
+                                refusal = _admission_refusal_errors.LaneRetryableRefusal(
+                                    "lane caller deadline exhausted before provider attempt")
+                                refusal.reason, refusal.lane, refusal.retry_after = (
+                                    "miss:deadline_expired", lane_name, _attempt_retry_after)
+                                raise refusal
                             _s = _lane_request(prompt, system=_corrected_sys, model=_lane_model,
-                                               timeout=max(0.0, _lane_deadline - time.monotonic()),
+                                               timeout=_remaining_attempt,
                                                reasoning=reasoning, max_tokens=max_tokens, **_managed_retry)
                         finally:
                             _retry_accessors.provider_retry_evidence.reset(_retry_token)
@@ -1988,24 +1997,35 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             pass                                      # fail-open — a burst nudge must never break a legit lane call
         from ... import lane_recovery
         _recovery = lane_recovery.LaneRecoveryProof(lane_name)
-        def _retry_lane_rejection(result, delay, deadline):
-            nonlocal _safe_retry
+        def _wait_lane_recovery(delay, deadline, sleep=None):
             from ... import dispatch as _lane_dispatch
+            sleep = sleep or time.sleep
             def refuse():
                 refusal = _admission_refusal_errors.LaneRetryableRefusal(
                     "lane rate-limit retry requires admission and time within the caller deadline")
                 refusal.reason, refusal.lane, refusal.retry_after = "miss:rate_limited", lane_name, delay
                 raise refusal
-            if not _lane_dispatch.holding() or (deadline is not None and time.monotonic() + delay >= deadline):
+            if deadline is not None and time.monotonic() + delay >= deadline:
                 refuse()
+            if not _lane_dispatch.holding():
+                sleep(delay)
+                return
             suspended = _lane_dispatch.suspend_current_admission()
-            time.sleep(delay)
+            sleep(delay)
             remaining = deadline - time.monotonic() if deadline is not None else None
             if not _lane_dispatch.reacquire_suspended_admission(suspended, remaining):
                 refuse()
-            _safe_retry = True
+        def _retry_lane_rejection(result, delay, deadline):
+            from ... import dispatch as _lane_dispatch
+            if not _lane_dispatch.holding():
+                refusal = _admission_refusal_errors.LaneRetryableRefusal(
+                    "lane rate-limit retry requires dispatch admission")
+                refusal.reason, refusal.lane, refusal.retry_after = "miss:rate_limited", lane_name, delay
+                raise refusal
+            _wait_lane_recovery(delay, deadline)
         s = lane_recovery.retry_free_lane(_call_lane, _recovery, deadline=_lane_deadline,
-                                          retry_rejection=_retry_lane_rejection)
+                                          retry_rejection=_retry_lane_rejection,
+                                          invoke_rejected_retry=_call_lane, wait_for_retry=_wait_lane_recovery)
         from . import vendor_call as _lane_successor_vendor
         if _successor_defer and _lane_successor_vendor.is_model_not_found_result(s):
             _, _available_successor_notice = _lane_successor_vendor.resolve_unserved_model(
@@ -2154,9 +2174,15 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 try:
                     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
                     with _call_corpus_accessors.resolve_calls_redirect_context(model, "fallback ladder: " + _rwhy, _rsub_lane):
+                        _remaining_timeout = _lane_deadline - time.monotonic()
+                        if _remaining_timeout <= 0:
+                            refusal = _admission_refusal_errors.LaneRetryableRefusal(
+                                "lane caller deadline exhausted before substitute attempt")
+                            refusal.reason, refusal.lane, refusal.retry_after = "miss:deadline_expired", lane_name, _ra
+                            raise refusal
                         try:
                             _rr = call(_rsub, prompt, max_tokens=max_tokens, system=system, reasoning=reasoning,
-                                       schema=schema, timeout_s=timeout_s, no_metered_fallback=True)
+                                       schema=schema, timeout_s=_remaining_timeout, no_metered_fallback=True)
                         except Exception as _free_refusal:
                             from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
                             if not isinstance(_free_refusal, MeteredCallRefused):
@@ -2204,7 +2230,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             _hold_intent, prompt, _poll_free_recovery,
             deadline_s=_hold_deadline_s,
             deadline_at=_lane_deadline,
-            poll_s=lane_recovery.recovery_setting("queue_poll_s", 1.0))
+            poll_s=lane_recovery.recovery_setting("queue_poll_s", 1.0),
+            wait_for_poll=lambda delay, _end, sleep: _wait_lane_recovery(delay, _lane_deadline, sleep))
         _held.setdefault("_free_hold", {})["deadline_basis"] = _hold_deadline_basis
         _hold_outcome = _held.get("_free_hold", {})
         # Queue proof means that the hold ran to an explicit outcome.  Durable disposition is separate

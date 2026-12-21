@@ -1486,7 +1486,7 @@ def record_close(rid, result):
               "row stays open for a later lease, never crashing this caller.", file=_sys.stderr)
 
 
-def hold_free_recovery(intent, task, invoke, *, deadline_s, poll_s, deadline_at=None):
+def hold_free_recovery(intent, task, invoke, *, deadline_s, poll_s, deadline_at=None, wait_for_poll=None):
     """Hold a synchronous recovery in the existing durable queue until success or deadline.
 
     The active caller owns its lease; the drainer must not duplicate in-flight work. A deadline bounds
@@ -1542,7 +1542,10 @@ def hold_free_recovery(intent, task, invoke, *, deadline_s, poll_s, deadline_at=
                     if remaining:
                         from . import lane_recovery
                         delay = max(poll_s, lane_recovery.lane_retry_delay(result, polls))
-                        time.sleep(min(delay, remaining))
+                        if wait_for_poll is None:
+                            time.sleep(min(delay, remaining))
+                        else:
+                            wait_for_poll(min(delay, remaining), end, time.sleep)
             finally:
                 _execution_accessors.bulk_fan_admission_context.reset(token)
         succeeded = bool(result.get("text") and not result.get("error"))

@@ -135,11 +135,13 @@ class LaneRecoveryProof:
             raise LaneRecoveryViolation("metered recovery lacks gate authorization")
 
 
-def retry_free_lane(invoke, proof, deadline=None, retry_rejection=None):
+def retry_free_lane(invoke, proof, deadline=None, retry_rejection=None, invoke_rejected_retry=None,
+                    wait_for_retry=None):
     """Confirm a miss with a bounded configured retry; never kill an invocation in flight."""
     proof.retry_limit = max(1, recovery_setting("attempts", 2))
     result = {}
     for attempt in range(proof.retry_limit):
+        retry_result = None
         if attempt:
             safe_rejection = lane_rate_limit_rejection_is_retryable(result)
             delay = (result["_rate_limit_delay_s"] if "_rate_limit_delay_s" in result else lane_retry_delay(result, attempt)) if safe_rejection else (
@@ -147,13 +149,17 @@ def retry_free_lane(invoke, proof, deadline=None, retry_rejection=None):
             if safe_rejection and retry_rejection is not None:
                 proof.recovery_event("retry", backoff_s=delay)
                 retry_rejection(result, delay, deadline)
+                retry_result = result
             else:
                 if deadline is not None and time.monotonic() + delay >= deadline:
                     proof.retry_limit = proof.attempts
                     break
                 proof.recovery_event("retry", backoff_s=delay)
-                time.sleep(delay)
-        result = invoke()
+                if wait_for_retry is None:
+                    time.sleep(delay)
+                else:
+                    wait_for_retry(delay, deadline)
+        result = invoke_rejected_retry(retry_result) if retry_result is not None and invoke_rejected_retry else invoke()
         proof.attempts += 1
         proof.classification = lane_failure_shape(result)
         proof.recovery_event("classified", classification=proof.classification, attempt=proof.attempts)
