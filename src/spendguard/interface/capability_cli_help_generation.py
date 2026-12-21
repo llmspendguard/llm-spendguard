@@ -17,6 +17,7 @@ CAPABILITY_CLI_GROUPED_FOOTER = (
     'Full reference: https://docs.llmspendguard.com/CLI/  ·  every setting: `spendguard config`',
 )
 CAPABILITY_CLI_GROUPED_COMMAND_WIDTH = 15
+LEDGER_GATE_EVAL_HISTORY_OPERATION = 'gate-eval-history'
 
 
 def render_capability_cli_grouped_help() -> str:
@@ -59,6 +60,16 @@ def cli_projection_documented_value(record: dict[str, Any]) -> Any:
     return None
 
 
+def ledger_cli_help_choices(parameter: str, schema: dict[str, Any]) -> dict[str, Any]:
+    """Include the history operation without changing the legacy MCP enum."""
+    if 'enum' not in schema:
+        return {}
+    choices = schema['enum']
+    if parameter == 'operation':
+        choices = (*choices, LEDGER_GATE_EVAL_HISTORY_OPERATION)
+    return {'choices': choices}
+
+
 def populate_capability_cli_help_parser(parser: argparse.ArgumentParser, contract: dict[str, Any]) -> None:
     """Replay declarative parser topology, then add manual compatibility controls."""
     from .capability_registry import CLI_ARGUMENT_PROJECTIONS, CLI_MANUAL_OPTION_PROJECTIONS
@@ -92,8 +103,7 @@ def populate_capability_cli_help_parser(parser: argparse.ArgumentParser, contrac
                 if contract['command'] == 'ledger-read':
                     parameter = projection.names[0].removeprefix('--').replace('-', '_')
                     schema = ledger_schema['properties'].get(parameter, {})
-                    if 'enum' in schema:
-                        attributes['choices'] = schema['enum']
+                    attributes.update(ledger_cli_help_choices(parameter, schema))
                 owner.add_argument(*projection.names, **attributes)
                 if owner is parser:
                     registered_names.update(projection.names)

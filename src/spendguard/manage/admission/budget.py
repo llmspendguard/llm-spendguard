@@ -1133,13 +1133,14 @@ _admission_accessors.set_spent_since_resolver(lambda *a, **k: spent_since(*a, **
 _admission_accessors.set_unpriced_since_resolver(lambda *a, **k: unpriced_since(*a, **k))
 
 
-def _gate_status_failure_reason(fresh, est_ok, test_ok, verified, c_match, d_match, need_eval, eval_fresh, eval_verdict, eval_bar, sample_failure=None):
+def _gate_status_failure_reason(fresh, est_ok, test_ok, verified, c_match, d_match, need_eval, eval_fresh, eval_verdict, eval_bar, sample_failure=None, eval_failure=None):
     checks = ((not fresh and not est_ok, "estimate stale/missing"),
               (not test_ok, "test stale/missing"),
               (not verified and sample_failure, sample_failure),
               (not verified, "the sample output did NOT match the declared contract"),
               (not c_match, "the output contract CHANGED since the test"),
               (not d_match, "the test ran on DIFFERENT data"),
+              (need_eval and eval_verdict is None and eval_failure, f"eval could not run: {eval_failure}"),
               (need_eval and not eval_fresh, "no eval yet — a STATED bar + an agentic verdict on the sample is required"),
               (need_eval and not eval_verdict, "the eval FAILED its stated bar (a failing eval keeps scale blocked until a passing one exists)"),
               (need_eval and not eval_bar, "the eval has no STATED bar"))
@@ -1223,6 +1224,8 @@ def _format_gate_ledger_status(sig, r, est_ok, test_ok, fresh, c_match, d_match,
             "contract": r[7] or "", "contract_match": c_match, "data_match": d_match, "data_sig": r[9] or "",
             "parsed": r[10] or 0, "salvaged": r[11] or 0, "failed": r[12] or 0, "failure": r[13] or "",
             "eval_ok": eval_ok, "eval_required": need_eval, "eval_bar": eval_bar, "eval_verdict": eval_verdict,
+            "eval_status": ("could-not-run" if r[14] and r[16] is None else
+                            "passed" if r[14] and r[16] else "failed" if r[14] else None),
             "eval_score": r[17], "eval_note": r[18] or "", "eval_model": r[19], "eval_fresh": eval_fresh,
             "eval_method": r[20], "eval_calls": r[21], "eval_failure": r[22] or "",
             "eval_approved_billed_usd": r[25], "eval_planned_strict_usd": r[26],
@@ -1271,16 +1274,18 @@ def _gate_eval_sample_verification(r):
 
 
 def _gate_eval_record_validity(r, fresh_timestamp):
-    eval_fresh, eval_bar, eval_verdict = fresh_timestamp(r[14]), (r[15] or ""), bool(r[16])
+    eval_verdict = None if r[16] is None else bool(r[16])
+    eval_fresh, eval_bar = bool(r[14] and eval_verdict is not None and fresh_timestamp(r[14])), (r[15] or "")
     eval_bound = bool(r[23]) and r[23] == r[24]
-    eval_ok = eval_fresh and eval_verdict and bool(eval_bar) and bool(r[20]) and eval_bound
+    eval_ok = bool(eval_fresh and eval_verdict and eval_bar and r[20] and eval_bound)
     return eval_fresh, eval_bar, eval_verdict, eval_bound, eval_ok
 
 
 def _gate_eval_binding_reason(r, fresh, est_ok, test_ok, c_match, d_match, need_eval,
                               eval_fresh, eval_verdict, eval_bar, eval_bound):
     reason = _gate_status_failure_reason(fresh, est_ok, test_ok, r[6], c_match, d_match, need_eval,
-                                         eval_fresh, eval_verdict, eval_bar, r[13] if not r[7] else None)
+                                         eval_fresh, eval_verdict, eval_bar, r[13] if not r[7] else None,
+                                         r[22] if r[14] and r[16] is None else None)
     if not fresh and r[6] and need_eval and eval_fresh and eval_verdict and (not r[20] or not eval_bound):
         reason = "eval method or test binding missing/mismatched — re-run the eval for the current test"
     return reason
