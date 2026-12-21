@@ -15,4 +15,7 @@ install_domain_context_surface(globals(), {
     "cacheable_system": "spendguard.generate.execution.providers:_cacheable_system",
     "json_schema_request": "spendguard.generate.execution.schema:json_schema_request",
     "provider_default_api_roots": "spendguard.generate.execution.vendor_call:_DEFAULT_ROOT",
+    "BATCH_UNSERVED_LANE": "spendguard.generate.execution.vendor_call:BATCH_UNSERVED_LANE",
+    "is_model_not_found_result": "spendguard.generate.execution.vendor_call:is_model_not_found_result",
+    "resolve_unserved_model": "spendguard.generate.execution.vendor_call:resolve_unserved_model",
 })

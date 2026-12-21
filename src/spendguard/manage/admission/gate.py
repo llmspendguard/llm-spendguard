@@ -851,12 +851,12 @@ def _decide_and_account(est):
     record_accepted_batch_estimate(est)
 
 
-def record_metered_success_for_intent_caps(*args, intent=None, on_calls_failure=None, **kwargs):
-    """Record a metered success when recording is enabled or the call carries an intent.
+def record_metered_success_for_intent_caps(*args, intent=None, on_calls_failure=None, force_record=False, **kwargs):
+    """Record a metered success when enabled, intent-labelled, or needed for substitution evidence.
 
     Otherwise leave unlabelled calls unchanged and return None.
     """
-    if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled() or any(
+    if force_record or _call_corpus_accessors.resolve_calls_call_recording_consent_enabled() or any(
         isinstance(value, str) and value.strip()
         for value in (intent, _call_corpus_accessors.resolve_calls_current().get("intent"))
     ):
@@ -874,9 +874,13 @@ def record_accepted_batch_estimate(est, *, on_calls_failure=None):
     """Book a provisional batch estimate only after the provider accepted the submission."""
     _budget_record(est["cost"], est.get("model"), est.get("provider"), "batch",   # ledger (sqlite)
                    quarantine=bool(est.get("implausible")), basis=budget_basis_estimate())
+    snapshot = _call_corpus_accessors.resolve_calls_current().get("routing_snapshot") or {}
+    booking_options = {"force_record": True} if (snapshot.get("substitution_notice") or
+                                                   snapshot.get("substitution_notices")) else {}
     return _admission_accessors.resolve_record_metered_success_for_intent_caps(
         est.get("provider"), est.get("model"), "batch", est["cost"], in_tok=est.get("in_tok", 0),
-        out_tok=est.get("out_tok", 0), executor="api", on_calls_failure=on_calls_failure)
+        out_tok=est.get("out_tok", 0), executor="api", on_calls_failure=on_calls_failure,
+        **booking_options)
 
 
 def _warn_unknown_image_fallback(estimate, *args, **kwargs):

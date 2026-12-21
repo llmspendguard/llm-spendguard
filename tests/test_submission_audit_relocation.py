@@ -25,6 +25,7 @@ def check_submission_audit_relocation():
         }
         try:
             request = home / "requests.jsonl"
+            request.write_text("")
             submit.guarded_submit(str(request), "example", None, submit=False)
             submit.guarded_submit(str(request), "example", None, submit=False)
         finally:

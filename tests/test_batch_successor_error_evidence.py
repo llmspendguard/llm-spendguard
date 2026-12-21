@@ -7,6 +7,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from spendguard.generate import execution
 from spendguard.store.call_corpus import callio
 
 BATCH_ID = "test-batch"
@@ -33,9 +34,12 @@ def test_batch_collection_preserves_structured_error():
         batches=SimpleNamespace(retrieve=lambda _: SimpleNamespace(output_file_id=BATCH_ID)),
         files=SimpleNamespace(with_streaming_response=SimpleNamespace(
             content=lambda _: BatchStream())))
-    result = list(callio.guarded_collect([BATCH_ID], "test-intent", "test-model", client=client))
-    assert result == [(TASK_ID, None, {"error": ERROR_MESSAGE,
-                                      "provider_error": row["response"]["body"]["error"]})]
+    with patch.object(execution, "resolve_unserved_model", return_value=("test-model", None)):
+        result = list(callio.guarded_collect([BATCH_ID], "test-intent", "test-model", client=client))
+    assert result[0][:2] == (TASK_ID, None)
+    assert result[0][2]["error"] == ERROR_MESSAGE
+    assert result[0][2]["provider_error"] == row["response"]["body"]["error"]
+    assert result[0][2]["recovery_gap"]
 
 
 def test_batch_tasks_preserve_failure_details():
@@ -67,8 +71,12 @@ def test_batch_collection_reads_error_file_without_output():
             status="completed", output_file_id=None, error_file_id=BATCH_ID)),
         files=SimpleNamespace(with_streaming_response=SimpleNamespace(content=lambda _: ErrorStream())))
     assert callio.batch_status(BATCH_ID, client=client)[BATCH_ID]["output_ready"]
-    assert list(callio.guarded_collect(BATCH_ID, "test-intent", "test-model", client=client)) == [
-        (TASK_ID, None, {"error": ERROR_MESSAGE, "provider_error": error_row["error"]})]
+    with patch.object(execution, "resolve_unserved_model", return_value=("test-model", None)):
+        rows = list(callio.guarded_collect(BATCH_ID, "test-intent", "test-model", client=client))
+    assert rows[0][:2] == (TASK_ID, None)
+    assert rows[0][2]["error"] == ERROR_MESSAGE
+    assert rows[0][2]["provider_error"] == error_row["error"]
+    assert rows[0][2]["recovery_gap"]
 
 
 if __name__ == "__main__":

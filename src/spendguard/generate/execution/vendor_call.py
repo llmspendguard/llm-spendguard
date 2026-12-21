@@ -692,6 +692,9 @@ _SYS_SERVED_SUBSTITUTE = (
     "cent.")
 
 
+BATCH_UNSERVED_LANE = "openai-batch"
+
+
 def known_unserved_reason(vendor, requested, target_lane=None):
     """Return the catalog or lane fact that makes this request unservable, if known."""
     from spendguard.store.reference_data import model_record, reference_data_accessors

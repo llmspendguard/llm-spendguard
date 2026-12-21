@@ -1,5 +1,19 @@
 [
   {
+    "module": "spendguard.generate.execution.submit",
+    "qualname": "guarded_submit",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "The transformed upload is reproducible from the caller's retained input; the provider receives it during submission and the audit retains the original path and substitution notices."
+  },
+  {
+    "module": "spendguard.store.call_corpus.callio",
+    "qualname": "index_batch_recovery_requests",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "The recovery index is a disposable copy of the provider's batch input and can be rebuilt; durable unserved marks are stored separately."
+  },
+  {
     "module": "spendguard.store.spend_search.ledger_read_accessors",
     "qualname": "observe_reconcile_read",
     "callee": "tempfile.NamedTemporaryFile",

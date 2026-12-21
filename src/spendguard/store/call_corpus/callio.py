@@ -28,6 +28,8 @@ from spendguard.store.money_ledger import (ensure_ledger_utc_ms_column,
 
 _lock = new_fork_reset_ledger_state(globals(), "_lock", threading.RLock)
 _callio_logger = logging.getLogger(__name__)
+BATCH_RECOVERY_DIRECTORY_PREFIX = "spendguard-batch-recovery-"
+BATCH_RECOVERY_INDEX_FILENAME = "requests.sqlite"
 # Chars kept per prompt / per output. 800 is enough for the caged JUDGE to rate an answer, and that is what
 # this cap was sized for. It is NOT enough to REPLAY a call: a prompt cut at 800 chars is a different task, so
 # a replay built on truncated rows measures something other than the work it claims to. Callers that need
@@ -634,6 +636,33 @@ def find_live_batch_by_metadata(key_field, key_value, dead_statuses=(), client=N
             return None
 
 
+def index_batch_recovery_requests(client, input_file_id, cleanup):
+    """Index the complete input once on scratch disk for bounded-memory recovery."""
+    import sqlite3
+    import tempfile
+
+    directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix=BATCH_RECOVERY_DIRECTORY_PREFIX))
+    from pathlib import Path
+    connection = sqlite3.connect(str(Path(directory) / BATCH_RECOVERY_INDEX_FILENAME))
+    cleanup.callback(connection.close)
+    connection.execute("CREATE TABLE requests (custom_id TEXT PRIMARY KEY, payload TEXT)")
+    try:
+        with client.files.with_streaming_response.content(input_file_id) as inputs:
+            for input_line in inputs.iter_lines():
+                try:
+                    request = json.loads(input_line)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(request, dict) and request.get("custom_id"):
+                    connection.execute(
+                        "INSERT INTO requests VALUES (?, ?) ON CONFLICT(custom_id) DO UPDATE SET payload=NULL",
+                        (request["custom_id"], json.dumps(request)))
+        connection.commit()
+    except (OSError, ValueError, TypeError) as exc:
+        return None, f"batch input could not be read: {exc}"
+    return connection, None
+
+
 def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
     """Consumer-facing: pull the FULL result set of one or more finished OpenAI batches back THROUGH spendguard
     (the OpenAI client stays inside) as an UNBOUNDED generator of (custom_id, text, usage) — the collect twin of
@@ -650,6 +679,7 @@ def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
     failed instead of losing them; likewise an unparseable / non-object / custom_id-less output row is surfaced as
     an anomaly (None, None, {"error": …, "raw": …}) — on a pull-EVERYTHING API a lost row is never a silent drop."""
     import sys
+    from contextlib import ExitStack
     client = client or _oai_client()
     if isinstance(batch_ids, str):
         batch_ids = [batch_ids]
@@ -661,41 +691,84 @@ def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
             print(f"[callio] batch {bid} has no output yet (status={getattr(b, 'status', '?')}) — poll "
                   f"batch_status until output_ready before collecting; skipping.", file=sys.stderr)
             continue
-        for file_id in file_ids:
-            with client.files.with_streaming_response.content(file_id) as resp:
-                for ln in resp.iter_lines():
-                    if not ln or not str(ln).strip():
-                        continue
-                    try:
-                        o = json.loads(ln)
-                    except Exception:
-                        # A malformed output line is a LOST result on a "pull everything" API — surface it as an anomaly
-                        # row (custom_id None) so the caller can count/log it, never a silent drop.
-                        yield (None, None, {"error": "unparseable batch output line", "raw": str(ln)[:120]})
-                        continue
-                    if not isinstance(o, dict):
-                        yield (None, None, {"error": "batch output line is not a JSON object", "raw": str(ln)[:120]})
-                        continue
-                    cid = o.get("custom_id")
-                    if not cid:
-                        yield (None, None, {"error": "batch output row missing custom_id", "raw": str(ln)[:120]})
-                        continue
-                    rsp = o.get("response") if isinstance(o.get("response"), dict) else {}
-                    body = rsp.get("body") if isinstance(rsp.get("body"), dict) else {}
-                    err = o.get("error") or rsp.get("error") or body.get("error")
-                    if err:
-                        detail = {"error": err.get("message") if isinstance(err, dict) else str(err)}
-                        if isinstance(err, dict):
-                            detail["provider_error"] = err
-                        yield (cid, None, detail)
-                        continue
-                    usage = body.get("usage") or {}
-                    msg = ((body.get("choices") or [{}])[0].get("message") or {}).get("content")
-                    text = msg if isinstance(msg, str) else (json.dumps(msg) if msg is not None else None)
-                    if record_io and text is not None:
-                        record_io_sample(intent, "openai", model, bid, cid, "", text,
-                                     in_tok=usage.get("prompt_tokens"), out_tok=usage.get("completion_tokens"))
-                    yield (cid, text, usage)
+        with ExitStack() as recovery_cleanup:
+            recovery_index = None
+            recovery_index_gap = None
+            for file_id in file_ids:
+                with client.files.with_streaming_response.content(file_id) as resp:
+                    for ln in resp.iter_lines():
+                        if not ln or not str(ln).strip():
+                            continue
+                        try:
+                            o = json.loads(ln)
+                        except Exception:
+                            # A malformed output line is a LOST result on a "pull everything" API — surface it as an anomaly
+                            # row (custom_id None) so the caller can count/log it, never a silent drop.
+                            yield (None, None, {"error": "unparseable batch output line", "raw": str(ln)[:120]})
+                            continue
+                        if not isinstance(o, dict):
+                            yield (None, None, {"error": "batch output line is not a JSON object", "raw": str(ln)[:120]})
+                            continue
+                        cid = o.get("custom_id")
+                        if not cid:
+                            yield (None, None, {"error": "batch output row missing custom_id", "raw": str(ln)[:120]})
+                            continue
+                        rsp = o.get("response") if isinstance(o.get("response"), dict) else {}
+                        body = rsp.get("body") if isinstance(rsp.get("body"), dict) else {}
+                        err = o.get("error") or rsp.get("error") or body.get("error")
+                        if err:
+                            detail = {"error": err.get("message") if isinstance(err, dict) else str(err)}
+                            if isinstance(err, dict):
+                                detail["provider_error"] = err
+                            from spendguard.generate.execution import (BATCH_UNSERVED_LANE, is_model_not_found_result,
+                                                                      resolve_unserved_model)
+                            if is_model_not_found_result(detail):
+                                from spendguard.store.reference_data import resolve_merge_lane_observation
+                                request = None
+                                if getattr(b, "input_file_id", None):
+                                    if recovery_index is None and recovery_index_gap is None:
+                                        recovery_index, recovery_index_gap = index_batch_recovery_requests(
+                                            client, b.input_file_id, recovery_cleanup)
+                                    if recovery_index is not None:
+                                        indexed = recovery_index.execute(
+                                            "SELECT payload FROM requests WHERE custom_id = ?", (cid,)).fetchone()
+                                        if indexed and indexed[0] is not None:
+                                            request = json.loads(indexed[0])
+                                    if recovery_index_gap:
+                                        detail["recovery_gap"] = recovery_index_gap
+                                if request is None:
+                                    detail.setdefault("recovery_gap", "batch input row unavailable; rejected model cannot be verified")
+                                    yield (cid, None, detail)
+                                    continue
+                                requested = (request.get("body") or {}).get("model") or model
+                                requested = requested.split(":", 1)[-1]
+                                def audit_batch_model_mark_transition(changed_model, marked):
+                                    _call_corpus_accessors.resolve_calls_record_call(
+                                        provider="openai", model=changed_model, kind="subscription", cost=0.0,
+                                        executor=BATCH_UNSERVED_LANE, intent="spendguard:lane-unserved" if marked else
+                                        "spendguard:lane-unserved-cleared", outcome="gate_refused",
+                                        disposition_reason="lane model marked unserved" if marked else
+                                        "lane model unserved mark cleared")
+                                resolve_merge_lane_observation(BATCH_UNSERVED_LANE, [], [requested],
+                                                               audit_transition=audit_batch_model_mark_transition,
+                                                               retain_rejected=True)
+                                successor, notice = resolve_unserved_model("openai", requested, reason="model_not_found")
+                                if notice:
+                                    detail["substitution_notice"] = notice
+                                    if request is not None:
+                                        detail["resubmit_payload"] = {**request, "body": {
+                                            **request["body"], "model": successor}}
+                                else:
+                                    detail["recovery_gap"] = "no supported successor could be resolved"
+                            yield (cid, None, detail)
+                            continue
+                        usage = body.get("usage") or {}
+                        msg = ((body.get("choices") or [{}])[0].get("message") or {}).get("content")
+                        text = msg if isinstance(msg, str) else (json.dumps(msg) if msg is not None else None)
+                        if record_io and text is not None:
+                            record_io_sample(intent, "openai", model, bid, cid, "", text,
+                                         in_tok=usage.get("prompt_tokens"), out_tok=usage.get("completion_tokens"))
+                        yield (cid, text, usage)
 
 
 def collect_chat_tasks(batch_ids, intent, model, require_ready=True, record_io=False):
@@ -738,6 +811,12 @@ def collect_chat_tasks(batch_ids, intent, model, require_ready=True, record_io=F
             out["failed"][cid] = (usage or {}).get("error") if isinstance(usage, dict) else str(usage)
             if isinstance(usage, dict) and usage.get("provider_error") is not None:
                 out.setdefault("failed_details", {})[cid] = usage["provider_error"]
+            if isinstance(usage, dict) and usage.get("recovery_gap"):
+                out.setdefault("recovery_gaps", {})[cid] = usage["recovery_gap"]
+            if isinstance(usage, dict) and usage.get("substitution_notice"):
+                out.setdefault("substitutions", {})[cid] = {
+                    "substitution_notice": usage["substitution_notice"],
+                    "resubmit_payload": usage["resubmit_payload"]}
         else:
             out["results"][cid] = text
             out["collected"] += 1

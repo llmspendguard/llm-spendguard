@@ -397,10 +397,91 @@ def _preflight_first_request(provider, first_request, endpoint, *, deadline_at=N
         return {"ok": False, "error": str(e)[:300], "hint": hint}
 
 
+class BatchIdWithSubstitutions(str):
+    """A batch id carrying the model substitutions applied before admission."""
+
+    def __new__(cls, batch_id, notices):
+        result = super().__new__(cls, batch_id)
+        result.substitution_notices = notices
+        if len(notices) == 1:
+            result.substitution_notice = notices[0]
+        result.cap_record_missing = getattr(batch_id, "cap_record_missing", False)
+        return result
+
+
+def resolve_batch_successor(model):
+    """Apply the realtime successor contract to a model on the batch lane."""
+    from . import vendor_call
+    from spendguard.store.reference_data import resolve_lane_unserved_ids
+    reason = vendor_call.known_unserved_reason("openai", model)
+    if not reason and model.split(":", 1)[-1] in (resolve_lane_unserved_ids(
+            vendor_call.BATCH_UNSERVED_LANE) or ()):
+        reason = "model_not_found"
+    if not reason:
+        return model, None
+    successor, notice = vendor_call.resolve_unserved_model("openai", model, reason=reason)
+    if not notice:
+        raise RuntimeError(f"Cannot submit unavailable model {model!r}: no supported successor was resolved")
+    vendor_call.warn_successor_substitution(notice)
+    return successor, notice
+
+
 def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=None,
                    expected_cost=None, submit=True, request_cap=25000,
                    overrun_tolerance=DEFAULT_OVERRUN_TOLERANCE, endpoint="/v1/chat/completions", intent=None,
                    metadata=None, preflight=True, force=False, *, deadline_at: float | None = None):
+    """Resolve every prebuilt request before estimating, gating, and submitting it."""
+    import tempfile
+    from spendguard.store.call_corpus import call_corpus_accessors
+
+    resolutions = {}
+    def batch_resolution(requested):
+        if requested not in resolutions:
+            resolutions[requested] = resolve_batch_successor(requested)
+        return resolutions[requested]
+
+    with tempfile.TemporaryDirectory(prefix=CHAT_BATCH_REQUEST_DIRECTORY_PREFIX) as directory:
+        resolved_path = os.path.join(directory, CHAT_BATCH_REQUEST_FILENAME)
+        changed = False
+        with open(jsonl_path, encoding="utf-8") as source, open(resolved_path, "w", encoding="utf-8") as target:
+            for line in source:
+                if not line.strip():
+                    target.write(line)
+                    continue
+                row = json.loads(line)
+                body = row.get("body") or {}
+                requested = body.get("model") or model
+                successor, notice = batch_resolution(requested)
+                if notice:
+                    row["body"] = {**body, "model": successor}
+                    changed = True
+                target.write(json.dumps(row) + "\n")
+        resolved_model, _ = resolutions.get(model, (model, None))
+        notices = [notice for _, notice in resolutions.values() if notice]
+        previous = dict(call_corpus_accessors.resolve_calls_current())
+        if notices:
+            snapshot = dict(previous.get("routing_snapshot") or {})
+            snapshot["substitution_notices"] = notices
+            if len(notices) == 1:
+                snapshot["substitution_notice"] = notices[0]
+            call_corpus_accessors.resolve_calls_set_context(routing_snapshot=snapshot)
+        try:
+            result = _submit_resolved_batch_jsonl(
+                resolved_path if changed else jsonl_path, resolved_model, cap_dollars, batch=batch,
+                avg_out_tokens=avg_out_tokens, expected_cost=expected_cost, submit=submit,
+                request_cap=request_cap, overrun_tolerance=overrun_tolerance, endpoint=endpoint,
+                intent=intent, metadata=metadata, preflight=preflight, force=force, deadline_at=deadline_at,
+                audit_jsonl_path=jsonl_path, substitution_notices=notices)
+            return BatchIdWithSubstitutions(result, notices) if result is not None and notices else result
+        finally:
+            call_corpus_accessors._local.ctx = previous
+
+
+def _submit_resolved_batch_jsonl(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=None,
+                   expected_cost=None, submit=True, request_cap=25000,
+                   overrun_tolerance=DEFAULT_OVERRUN_TOLERANCE, endpoint="/v1/chat/completions", intent=None,
+                   metadata=None, preflight=True, force=False, *, deadline_at: float | None = None,
+                   audit_jsonl_path=None, substitution_notices=()):
     """Estimate -> enforce cap -> PRE-FLIGHT one live request -> log -> submit. Raises RuntimeError if it won't pass. `endpoint` is the Batch API
     target the .jsonl lines address ('/v1/chat/completions' by default, '/v1/embeddings' for an embeddings batch) —
     it must match the lines' `url`, so it is a parameter, not a hardcoded literal at the batches.create call.
@@ -455,14 +536,17 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
                            f"${expected_cost:,.2f} — re-check token assumptions before submitting.")
 
     os.makedirs(AUDIT_DIR, exist_ok=True)
-    rec = dict(est); rec["jsonl"] = jsonl_path; rec["cap"] = cap_dollars; rec["expected"] = expected_cost
+    audit_jsonl_path = audit_jsonl_path or jsonl_path
+    rec = dict(est); rec["jsonl"] = audit_jsonl_path; rec["cap"] = cap_dollars; rec["expected"] = expected_cost
+    if substitution_notices:
+        rec["substitution_notices"] = substitution_notices
     # DISAMBIGUATE by full path: keyed on basename alone, two jobs using same-named .jsonl files in DIFFERENT
     # directories mapped to one audit file and silently overwrote each other's trail. Append a short hash of the
     # absolute path (parsing, not a decision) so each source file keeps its own gate record.
     import hashlib as _hashlib
     import uuid as _uuid
-    _tag = _hashlib.sha256(os.path.abspath(jsonl_path).encode()).hexdigest()[:8]
-    audit_path = os.path.join(AUDIT_DIR, f"{os.path.basename(jsonl_path)}.{_tag}.{_uuid.uuid4().hex}{SUBMISSION_AUDIT_SUFFIX}")
+    _tag = _hashlib.sha256(os.path.abspath(audit_jsonl_path).encode()).hexdigest()[:8]
+    audit_path = os.path.join(AUDIT_DIR, f"{os.path.basename(audit_jsonl_path)}.{_tag}.{_uuid.uuid4().hex}{SUBMISSION_AUDIT_SUFFIX}")
     from spendguard.platform import publish_indexed_submission_audit
     audit_segment = publish_indexed_submission_audit(audit_path, rec)
 
@@ -615,6 +699,7 @@ def submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning="mini
     if prov != "openai":
         return {**base, "error": "chat batch is OpenAI-only (the /v1/chat/completions Batch API serves only OpenAI "
                 "ids); got %r (provider %r) — run it on the lane fan / realtime instead." % (model, prov)}
+    model, substitution_notice = resolve_batch_successor(model)
     # Set the intent CONTEXT for the WHOLE submission, exactly as the realtime adapters.call path does — so EVERY
     # record of this submit attributes to the caller's intent, not '(none)': the build-time models.resolve_effort
     # discovery probes, the gate's provisional batch row, and the http_capture control-plane events. Restored in the
@@ -626,6 +711,10 @@ def submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning="mini
     _prev_ctx = dict(_call_corpus_accessors.resolve_calls_current())
     estimate_result = {}
     _call_corpus_accessors._local.ctx = {**_prev_ctx, "batch_estimate_result": estimate_result}
+    if substitution_notice:
+        snapshot = dict(_prev_ctx.get("routing_snapshot") or {})
+        snapshot["substitution_notice"] = substitution_notice
+        _call_corpus_accessors.resolve_calls_set_context(routing_snapshot=snapshot)
     if intent:
         _call_corpus_accessors.resolve_calls_set_context(intent=intent)
     fd, tasks_path = _tf.mkstemp(prefix="spendguard-batch-tasks-", suffix=".jsonl")   # FRESH temp — never a caller path
@@ -646,6 +735,8 @@ def submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning="mini
                              endpoint="/v1/chat/completions", intent=intent, metadata=metadata,
                              preflight=preflight, force=force, avg_out_tokens=avg_out_tokens)   # a caller's MEASURED per-request output
         result = {**base, "batch_id": bid, "jsonl": req_path, "requests": n}
+        if substitution_notice:
+            result["substitution_notice"] = substitution_notice
         if getattr(bid, "cap_record_missing", False):
             result["cap_record_missing"] = True
         if estimate_result:
