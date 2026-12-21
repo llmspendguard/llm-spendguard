@@ -1168,35 +1168,11 @@ def _rt_precheck(provider, model, in_tok, est_out):
     try:
         # pass provider: a bare model id hosted by several vendors prices to the WRONG vendor without it (pricing._vendor_qualified)
         est = pricing.realtime_cost(model, in_tok, est_out, provider=provider) if model else 0.0
-    except pricing.PriceUnknownError as e:
-        if not _allow():
-            _emit({"kind": "realtime", "provider": provider, "model": model, "cost": None,
-                   "decision": "refused_unpriced"})
-            raise SpendGateRefused(
-                f"Model {model!r} is not in the model_catalog SSOT and could not be mapped to a known model. "
-                "An unknown unmappable model hard-fails rather than spending an unknown amount. "
-                "Author it WITH A SOURCE through model_catalog.author_catalog_records(layer='seed') (or alias / semantic-map it to a "
-                "known id), or set GATE_ALLOW=1 to proceed UNPRICED."
-            ) from e
-        import warnings as _w
-        _w.warn("[spend_gate] realtime precheck could NOT price %r — proceeding UNPRICED under GATE_ALLOW=1 "
-                "(budget precheck skipped; actual usage recorded UNPRICED post-call by _record_rt)."
-                % model, stacklevel=2)
-        est = 0.0
+        _rt_precheck_usd(provider, model, est)
     except Exception as e:
         if is_deliberate_stop(e):
-            raise                                  # a spend refusal is never downgraded to a silent $0 estimate
-        # UNPRICED / AMBIGUOUS model → the precheck cannot estimate. NEVER a silent $0: that would skip the budget
-        # precheck for exactly the model whose cost is unknown (the intent invariant this violated). Surface it LOUD
-        # via the stdlib warnings registry (dedups per message, no shared state); the call still proceeds — the precheck
-        # is ADVISORY and the ACTUAL cost is recorded after it by _record_rt — but the unpriced model is visible, not
-        # hidden as free.
-        import warnings as _w
-        _w.warn("[spend_gate] realtime precheck could NOT price %r (%s) — proceeding UNPRICED (its budget precheck is "
-                "skipped; actual cost is still recorded post-call). Add it to model_catalog / pricing."
-                % (model, type(e).__name__), stacklevel=2)
-        est = 0.0
-    _rt_precheck_usd(provider, model, est)
+            raise
+        _refuse_realtime_estimate_failure(e)
 
 
 def _rt_precheck_usd(provider, model, est):
@@ -1219,11 +1195,7 @@ def _rt_precheck_usd(provider, model, est):
                 raise SpendGateRefused(f"spendguard meta budget ${config.meta_cap():.0f}/day would be exceeded "
                                        f"(projected ${ex[2]:.2f}). Raise caps.meta or set GATE_ALLOW=1.")
         return
-    intent = ""
-    try:
-        intent = (_call_corpus_accessors.resolve_calls_current().get("intent") or "").strip()
-    except Exception:
-        pass
+    intent = (_call_corpus_accessors.resolve_calls_current().get("intent") or "").strip()
     if intent and not intent.startswith("spendguard:"):
         _intent_door_gate(intent, est, provider, model)   # guardrail D at the door — path-independent; its refusal
         #                                                   MUST propagate, so it runs OUTSIDE the fail-open try below
@@ -1234,8 +1206,6 @@ def _rt_precheck_usd(provider, model, est):
                                     batch_eligible=bool((_call_corpus_accessors.resolve_calls_current() or {}).get("batch_eligible")))
     except bulkgate.GateBlocked:
         raise                                         # untested burst in block mode → stop the loop
-    except Exception:
-        pass                                          # fail-open (never break a legit call on a gate hiccup)
     _budget_check(est, model, provider, "realtime")   # cross-process daily/monthly cap (sqlite backend)
     spent = _admission_accessors.resolve_realtime_spend_total()
     projected = spent + est
@@ -1804,36 +1774,50 @@ def _handle_unruled_image(error, *, batch=False):
     print(f"[spend_gate] WARN image token estimate is UNRULED; cost cannot be estimated: {error}", file=sys.stderr)
 
 
+class RealtimeEstimateUnavailable(SpendGateRefused):
+    """The request's realtime cost could not be estimated or checked."""
+
+
+def _refuse_realtime_estimate_failure(error):
+    """Record and refuse an uncheckable cost unless explicitly forced."""
+    cause = f"{type(error).__name__}: {error}"
+    forced = os.getenv("GATE_FORCE") == "1"
+    _log({"kind": "realtime", "decision": "estimate_unavailable_override" if forced else
+          "estimate_unavailable_refused", "cause": cause})
+    if not forced:
+        raise RealtimeEstimateUnavailable(f"realtime estimate unavailable: {cause}") from error
+    print(f"[spend_gate] WARN realtime estimate unavailable ({cause}); forced override", file=sys.stderr)
+
+
 def _rt_precheck_guard(est_fn, kw):
-    """PRE-call: autotune + estimate + realtime precheck + usage injection, FAIL-OPEN. Only a DELIBERATE
-    refusal (SpendGateRefused and its subclasses — e.g. bulkgate.GateBlocked) propagates to block the call;
-    ANY other error — a bug in est_fn, a gate hiccup — is swallowed so a legitimate call is never broken."""
-    from ... import content_tokens
+    """Fail closed on request-cost estimation and cap errors; autotune and usage injection are best effort.
+
+    No infrastructure exception is exempted from the cost decision: SQLite busy/locked is allowed only
+    during accepted-batch recording. Post-call accounting remains independently fail-open.
+    """
+    if _refuse_metered_active():
+        raise MeteredCallRefused("metered call refused (refuse_metered active)")
     try:
         try:
             _autotune(kw, (est_fn(kw) or (None,))[0])
         except Exception:
-            pass                                              # autotune must never affect the call
+            pass  # autotune is optional; the estimator is evaluated again for the cost decision
         m, i, o = est_fn(kw)
         for tool in kw.get("tools") or ():
             if isinstance(tool, dict) and tool.get("type") in ("web_search", "web_search_preview", "web_search_20250305"):
                 _refuse_unknown_unit_price("web_search_call", m)
         _rt_precheck(None, m, i, o)
+    except deliberate_stop_types():
+        raise
+    except Exception as error:
+        _refuse_realtime_estimate_failure(error)
+        return
+    try:
         _inject_usage(kw, est_fn)
-    except SpendGateRefused:                                  # the CONCEPT (incl. GateBlocked), not an enumerated list
-        raise                                                 # deliberate refusal — propagate
-    except content_tokens.ImageTokenRuleMissing as error:
-        _handle_unruled_image(error)
-        try:
-            _rt_precheck(None, kw.get("model"), 0, 0)
-        except SpendGateRefused:
-            raise
-        except Exception as e:
-            print(f"[spend_gate] WARN realtime precheck error ({e}); allowing (fail-open)", file=sys.stderr)
-        if getattr(error, "unknown_dimensions", False):
-            _warn_unknown_image_fallback(est_fn, kw)
-    except Exception as e:
-        print(f"[spend_gate] WARN realtime precheck error ({e}); allowing (fail-open)", file=sys.stderr)
+    except deliberate_stop_types():
+        raise
+    except Exception as error:
+        print(f"[spend_gate] WARN realtime usage injection error ({error}); allowing", file=sys.stderr)
 
 
 def _account_failopen(r, model, kw, est_fn, act_fn, t0, is_async):
@@ -2280,8 +2264,7 @@ _act_finetune = _admission_accessors.resolve__act_finetune
 
 
 def _wrap_rt_units(orig, est_usd_fn, act_fn, is_async):
-    # Unit-priced surfaces (images / audio): a $-estimate precheck and a per-call accounting hook, each fail-open
-    # for everything but a deliberate SpendGateRefused. Same shared structure as _wrap_rt, via _wrap_gated.
+    # Unit-priced surfaces fail closed on pre-call estimates; accounting retains its separate fail-open path.
     def _unit_pre(self, a, kw):
         try:
             m, usd = est_usd_fn(kw)
@@ -2293,17 +2276,15 @@ def _wrap_rt_units(orig, est_usd_fn, act_fn, is_async):
             elif est_usd_fn is _est_usd_transcription:
                 _refuse_unknown_unit_price("audio_second", m)
             _rt_precheck_usd(None, m, usd)
-        except SpendGateRefused:                        # a DELIBERATE refusal blocks the spend — never fail-open
+        except deliberate_stop_types():
             raise
-        except Exception as e:
-            print(f"[spend_gate] WARN unit precheck error ({e}); allowing (fail-open)", file=sys.stderr)
+        except Exception as error:
+            _refuse_realtime_estimate_failure(error)
+
 
     def _unit_post(kw, r, t0):
         try:
             act_fn(kw, r)
-        except SpendGateRefused:                        # doctrine: a deliberate stop is NEVER swallowed, even here —
-            raise                                       # a recorder act_fn does not raise one, but a bare except must
-            #                                             not be the thing that would downgrade it if it ever did.
         except Exception as e:
             print(f"[spend_gate] WARN unit accounting failed ({e}); call unaffected", file=sys.stderr)
         return r

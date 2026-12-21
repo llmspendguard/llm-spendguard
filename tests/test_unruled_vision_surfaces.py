@@ -50,8 +50,6 @@ def test_unruled_bakeoff_refuses_budget(monkeypatch):
 
 
 def test_unruled_gate_respects_intent_cap(monkeypatch):
-    import contextlib
-    import io
     class MissingRule(Exception):
         pass
 
@@ -66,10 +64,12 @@ def test_unruled_gate_respects_intent_cap(monkeypatch):
     monkeypatch.setattr(config, "scoped_intent_authorizations", lambda _: [])
     def missing(_):
         raise MissingRule("unruled image")
-    stderr = io.StringIO()
-    with contextlib.redirect_stderr(stderr):
+    try:
         gate._rt_precheck_guard(missing, {})
-    assert "UNRULED" in stderr.getvalue()
+    except gate.RealtimeEstimateUnavailable as error:
+        assert "MissingRule: unruled image" in str(error)
+    else:
+        raise AssertionError("unruled image must refuse without an estimate")
     monkeypatch.setattr(gate, "_calls_cap_applies", lambda _: True)
     try:
         gate._rt_precheck_guard(missing, {})

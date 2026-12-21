@@ -9,8 +9,8 @@ invariant it owns.
                     module.Class.method, is idempotent (already-gated → skip), and honors optional (absent surface
                     → skip, vs a REQUIRED surface → raise).
   3. wrap-gated   — _gate_wrap / _wrap_rt / _wrap_rt_units all route through _wrap_gated; each upholds passthrough,
-                    the _spend_gated marker, deliberate-refusal-propagates, and fail-open on a non-refusal pre-hook
-                    bug — INCLUDING _wrap_rt_units, which tests/test_gate_properties.py did not previously cover.
+                    the _spend_gated marker and deliberate-refusal propagation. Non-cost callbacks fail open;
+                    realtime cost-estimation errors refuse, including for _wrap_rt_units.
 
 Hermetic: recorder/precheck/accounting no-op'd (control flow, not the ledger), a fake SDK module in sys.modules;
 no network, zero spend."""
@@ -173,7 +173,7 @@ def _refuse(*a, **k):
     raise SpendGateRefused("blocked")
 
 
-print("\n-- deliberate refusal in the pre-hook PROPAGATES; a non-refusal pre-hook bug FAILS OPEN (all three) --")
+print("\n-- deliberate refusals propagate; realtime cost errors refuse --")
 gate._rt_precheck = _refuse                     # drives _wrap_rt's pre-hook (_rt_precheck_guard) to refuse
 for name, w in [
     ("gate", gate._gate_wrap(_sync, lambda kw, a: _refuse(), False)),
@@ -194,8 +194,12 @@ for name, w in [
     ("rt", gate._wrap_rt(_sync, lambda kw: ("m", 1, 2), lambda kw, r: (1, 2), False)),
     ("units", gate._wrap_rt_units(_sync, _boom, lambda kw, r: None, False)),
 ]:
-    record_script_check(fails, f"{name}: a non-refusal pre-hook bug fails OPEN (call still returns the result)",
-       w(None, model="m") is sentinel)
+    try:
+        result = w(None, model="m")
+        matched = name == "gate" and result is sentinel
+    except gate.RealtimeEstimateUnavailable:
+        matched = name in ("rt", "units")
+    record_script_check(fails, f"{name}: non-cost callback errors fail open; cost errors refuse", matched)
 gate._rt_precheck = _noop
 
 print(f"\n{'[FAIL]' if fails else 'OK'} test_gate_consolidation: {len(fails)} failure(s)")
