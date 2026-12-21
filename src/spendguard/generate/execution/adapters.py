@@ -406,10 +406,10 @@ class CallResult(dict):
 
 
 def _returns_callresult(fn):
-    """Wrap `call`'s return in a CallResult UNCONDITIONALLY — on every return path, not opt-in. A dict result is
-    re-boxed as a CallResult (a shallow copy; cheap); a non-dict (there is none today) passes through. This is the
-    one place the public result type is set, so no branch of `call` can leak a bare dict that reintroduces the
-    `.text`-is-None footgun — the same 'safety must not be opt-in' rule the call() docstring states for truncation."""
+    """Wrap every `call` result in CallResult so no branch leaks a bare dict and its `.text` returns None.
+    Non-dict results pass through. Nested vision calls retain the task read timeout; their provider attempts
+    separately enforce the remaining whole-call deadline, including retries. Other nested calls receive the
+    remaining deadline directly. The same safety-without-opt-in rule applies to truncation in call()."""
     @functools.wraps(fn)
     def _wrapped(*args, **kwargs):
         state = _applied_deadline_context.get()
@@ -423,7 +423,7 @@ def _returns_callresult(fn):
                      "started_at": started_at, "deadline_at": started_at + seconds if seconds is not None else None,
                      "lane_selected": False}
             token = _applied_deadline_context.set(state)
-        elif state["deadline_at"] is not None:
+        elif state["deadline_at"] is not None and not (kwargs.get("_no_guard") and kwargs.get("images")):
             remaining = max(0.0, state["deadline_at"] - time.monotonic())
             if len(args) > 6:
                 args = (*args[:6], remaining, *args[7:])

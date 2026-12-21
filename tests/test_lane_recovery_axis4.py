@@ -116,8 +116,10 @@ SDK_REVIEWED = {
     ("streaming_transport_probe.py", "one", "c.chat.completions.create"): 2,
     ("concurrency_probe.py", "_raw_one", "_client.chat.completions.create"): 1,
     ("adapters.py", "_astream", "c.messages.stream"): 1,
-    ("adapters.py", "_anth_msg", "c.messages.stream"): 1,
-    ("adapters.py", "_bounded_create", "_raw_create"): 1,
+    # Both direct paths go through admission; their callers record attempts and apply
+    # the remaining deadline, including failure settlement in the context manager.
+    ("adapters.py", "_anth_msg_attempt", "c.messages.stream"): 1,
+    ("adapters.py", "_bounded_create_attempt", "_raw_create"): 1,
     ("adapters.py", "_worker", "_raw_create"): 1,
 }
 def inventory_direct_sdk_sinks(sources):

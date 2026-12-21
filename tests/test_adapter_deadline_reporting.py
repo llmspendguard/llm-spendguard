@@ -3,9 +3,12 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-adapter-deadline-reporting-")
 
 import builtins
+import os
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import anthropic
 import pytest
 from spendguard import adapters, lane_queue, lane_recovery
 from spendguard.generate.execution import vendor_call
@@ -17,6 +20,7 @@ LANE_NAME = "fixture-lane"
 DEADLINE_S = 30.0
 ELAPSED_S = 4.0
 OUTPUT_TOKENS = 20
+VISION_DEADLINE_S = 120.0
 
 
 def assert_deadline_refusal_attempt(failure, expected):
@@ -165,6 +169,27 @@ def test_metered_fallback_receives_remaining_deadline():
     assert result["deadline_attempts"][1]["timeout_s"] == observed[0]
 
 
+def test_vision_read_timeout_matches_reported_deadline():
+    with patch.dict(os.environ):
+        from test_anthropic_vision_timeout import MODEL as vision_model, PNG
+
+    observed = []
+    message = SimpleNamespace(content=[SimpleNamespace(type="text", text="ok")],
+                              usage=SimpleNamespace(input_tokens=1, output_tokens=1,
+                                                    cache_creation_input_tokens=0, cache_read_input_tokens=0),
+                              stop_reason="end_turn", model=vision_model.split(":", 1)[-1])
+    stream = SimpleNamespace(get_final_message=lambda: message)
+    def vision_client(**options):
+        observed.append(options["timeout"].read)
+        return SimpleNamespace(messages=SimpleNamespace(stream=lambda **kw: nullcontext(stream)), close=lambda: None)
+    with (patch.object(anthropic, "Anthropic", side_effect=vision_client),
+          patch.object(adapters.config, "api_key", return_value=object())):
+        result = adapters.call(vision_model, PROMPT, images=[PNG], timeout_s=VISION_DEADLINE_S, _route=False)
+    assert not result.get("error"), result
+    assert observed == [VISION_DEADLINE_S]
+    assert result["applied_deadline_s"] == observed[0]
+
+
 if __name__ == "__main__":
     test_unavailable_refusal_deadline_attempt()
     test_retryable_refusal_deadline_attempt()
@@ -175,3 +200,4 @@ if __name__ == "__main__":
     test_reasoning_floor_deadline_basis()
     test_metered_unknown_deadline_reports_success_and_failure()
     test_metered_fallback_receives_remaining_deadline()
+    test_vision_read_timeout_matches_reported_deadline()

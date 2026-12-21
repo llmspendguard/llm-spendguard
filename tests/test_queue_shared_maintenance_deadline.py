@@ -17,6 +17,7 @@ from spendguard.interface.cli import manage_lane_queue_cli
 
 SHARED_TICK_SECONDS = 1.0
 BOUNDED_UNIT_SECONDS = 0.25
+SNAPSHOT_TEST_MONOTONIC_SECONDS = 0.0
 
 
 def test_queue_defers_all_steps_after_the_first_unit_spends_deadline():
@@ -132,7 +133,8 @@ def test_interrupted_snapshot_is_recorded_as_deferral_and_cli_succeeds():
             return {"full_snapshot_verification_budget_seconds": SHARED_TICK_SECONDS,
                     "maintenance_tick_budget_seconds": SHARED_TICK_SECONDS}.get(name, default)
 
-        with patch.object(retention, "_start_full_snapshot_verifier", side_effect=run_interrupted_attempt), \
+        with patch.object(time, "monotonic", return_value=SNAPSHOT_TEST_MONOTONIC_SECONDS), \
+                patch.object(retention, "_start_full_snapshot_verifier", side_effect=run_interrupted_attempt), \
                 patch("spendguard.store.configuration.home_dir", return_value=home), \
                 patch.object(lane_queue, "_qcfg", side_effect=fixture_queue_config), \
                 patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
