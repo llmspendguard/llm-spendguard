@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import traceback
+import types
 from unittest.mock import patch
 
 THREAD_COUNT = 8
@@ -27,7 +28,7 @@ CHILD_FLAG = "--registration-child"
 PUBLIC_CHILD_FLAG = "--public-gate-child"
 ORIGIN_GATE_ENV = "SPENDGUARD_TEST_ORIGIN_GATE"
 REGISTRATION_CROSSING_WAIT_SECONDS = 2
-METERED_RESPONSE = "transport-stub-response"
+METERED_RESPONSE = types.SimpleNamespace(id="transport-stub-response")
 METERED_MODEL = "gpt-5.5"
 METERED_TOKEN_LIMIT = 10
 

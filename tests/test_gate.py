@@ -8,7 +8,7 @@ from _script_checks import require_script_core_sdk_packages
 TEST_GATE_CORE_SDK_PACKAGES = ('openai', 'anthropic')
 require_script_core_sdk_packages(TEST_GATE_CORE_SDK_PACKAGES)
 
-import os, sys, io, json, tempfile
+import os, sys, io, json, tempfile, types, uuid
 
 # Isolate the test's data dir so it never pollutes the real ~/.spendguard (gate/realtime logs,
 # flag, cache). The venv's sitecustomize loads the gate at interpreter startup — before any
@@ -21,7 +21,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 # 1) stub the REAL create methods BEFORE install, so the gate wraps the stub (no network)
 from openai.resources import files as of
 from anthropic.resources.messages import batches as ab
-of.Files.create = lambda self, *a, **k: "OPENAI_SUBMIT_OK"
+of.Files.create = lambda self, *a, **k: types.SimpleNamespace(id=str(uuid.uuid4()))
 ab.Batches.create = lambda self, *a, **k: "ANTHROPIC_SUBMIT_OK"
 
 from spendguard import gate as spend_gate
@@ -88,7 +88,6 @@ e = spend_gate._estimate_anthropic_requests(big_reqs)
 print(f"\n  (anthropic est: {e['requests']} req, in~{e['in_tok']:,} out≤{e['out_tok']:,} -> ${e['cost']:.2f})")
 
 print("\n-- REAL-TIME cumulative budget (chat.completions.create / messages.create) --")
-import types
 # stub the real-time create methods to return an object with .usage (no network)
 from openai.resources.chat import completions as _oc
 _oc.Completions.create = lambda self, *a, **k: types.SimpleNamespace(

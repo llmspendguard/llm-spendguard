@@ -673,7 +673,7 @@ def _budget_record(cost, model, provider, kind, quarantine=False, basis=None, in
     from ... import config
     if config.budget_backend() == "sqlite":
         from . import budget
-        budget.record_charge(provider, model, kind, cost, basis=basis,
+        return budget.record_charge(provider, model, kind, cost, basis=basis,
                       conv_id=(budget.QUARANTINE_CONV if quarantine else None), in_tok=in_tok, out_tok=out_tok,
                       reasoning_tok=reasoning_tok)
 
@@ -819,7 +819,10 @@ def _decide_and_account(est):
     if _call_corpus_accessors.resolve_calls_current().get("defer_batch_booking"):
         return                                                        # submitter books only after provider acceptance
     try:
-        record_accepted_batch_estimate(est)
+        calls_failure = _call_corpus_accessors.resolve_calls_current().get("batch_calls_failure")
+        if calls_failure is not None:
+            return record_accepted_batch_estimate(est, on_calls_failure=calls_failure)
+        return record_accepted_batch_estimate(est)
     except sqlite3.OperationalError as error:
         if getattr(error, "sqlite_errorcode", None) not in _BATCH_RECORDING_TRANSIENT_SQLITE_CODES:
             raise
@@ -846,12 +849,13 @@ def record_metered_success_for_intent_caps(*args, intent=None, on_calls_failure=
 
 
 def record_accepted_batch_estimate(est, *, on_calls_failure=None):
-    """Book a provisional batch estimate only after the provider accepted the submission."""
-    _budget_record(est["cost"], est.get("model"), est.get("provider"), "batch",   # ledger (sqlite)
+    """Book a provisional batch estimate and return its ledger row ID."""
+    booking_id = _budget_record(est["cost"], est.get("model"), est.get("provider"), "batch",   # ledger (sqlite)
                    quarantine=bool(est.get("implausible")), basis=budget_basis_estimate())
-    return _admission_accessors.resolve_record_metered_success_for_intent_caps(
+    _admission_accessors.resolve_record_metered_success_for_intent_caps(
         est.get("provider"), est.get("model"), "batch", est["cost"], in_tok=est.get("in_tok", 0),
         out_tok=est.get("out_tok", 0), executor="api", on_calls_failure=on_calls_failure)
+    return booking_id
 
 
 def _warn_unknown_image_fallback(estimate, *args, **kwargs):
@@ -871,7 +875,7 @@ def _warn_unknown_image_fallback(estimate, *args, **kwargs):
         _unknown_image_fallback.reset(token)
 
 
-def _gate_openai_files(kw, args=()):
+def _gate_openai_files(kw, args=(), *, admission=None):
     from ... import content_tokens
     from spendguard.generate.execution import UnsupportedBatchEndpoint
     if kw.get("purpose") != "batch":
@@ -901,7 +905,8 @@ def _gate_openai_files(kw, args=()):
         raise
     if _intent:
         _intent_door_gate(_intent, est["cost"], est.get("provider"), est.get("model"))
-    _decide_and_account(est)  # per-batch cap + daily/monthly + the separate worst-case ceiling guard
+    booking = _decide_and_account(est) if admission is None else admission(est)
+    return est, booking
 
 
 def _gate_anthropic(kw, args=()):
@@ -2283,6 +2288,88 @@ UNIT_INTERCEPTORS = [
 ]
 
 
+def _gate_openai_batch_create(kw, args=()):
+    """Marker for the file-backed batch admission wrapper."""
+
+
+def _openai_batch_ledger():
+    from . import budget
+    return budget._ledger()
+
+
+def _openai_batch_file_check(file_id, data):
+    ledger = _openai_batch_ledger()
+    context = contextvars.copy_context()
+    def admit_external_openai_batch_file(est):
+        return ledger.admit_openai_batch_file(
+            file_id, est["cost"], lambda: context.run(_decide_and_account, est))
+    return _gate_openai_files({"purpose": "batch", "file": io.BytesIO(data)}, admission=admit_external_openai_batch_file)
+
+
+def _openai_batch_error(file_id, error):
+    def fail(_kw, _args):
+        raise ValueError(f"file {file_id}: {error}") from error
+    return _guard(fail, {}, (), cost_estimate=True,
+                  force=bool(_call_corpus_accessors.resolve_calls_current().get("batch_force")))
+
+
+def _openai_batch_post(gate_fn, kw, result, admitted):
+    if gate_fn is _gate_openai_files:
+        if admitted is not None:
+            est, booking_id = admitted
+            _openai_batch_ledger().record_openai_batch_file(result.id, booking_id, est["cost"])
+    elif admitted:
+        _openai_batch_ledger().link_openai_batch_file(kw["input_file_id"], result.id)
+    return result
+
+
+def _wrap_openai_batch_surface(orig, gate_fn, is_async):
+    scoped = _deferred_scoped_gate_orig(orig, is_async, False)
+    async def async_wrapped(self, *args, **kw):
+        admitted = None
+        if not _disabled():
+            if gate_fn is _gate_openai_files:
+                admitted = _guard(gate_fn, kw, args, cost_estimate=True)
+            else:
+                file_id = kw["input_file_id"]
+                try:
+                    admitted = _openai_batch_ledger().lookup_openai_batch_file(file_id)
+                    if admitted is None:
+                        response = await self._client.files.content(file_id)
+                        data = response.read()
+                        import inspect
+                        if inspect.isawaitable(data):
+                            data = await data
+                        admitted = _openai_batch_file_check(file_id, data)
+                except deliberate_stop_types():
+                    raise
+                except Exception as error:
+                    _openai_batch_error(file_id, error)
+        result = await _call_orig_async(scoped, self, args, kw)
+        return _openai_batch_post(gate_fn, kw, result, admitted) if not _disabled() else result
+
+    def sync_wrapped(self, *args, **kw):
+        admitted = None
+        if not _disabled():
+            if gate_fn is _gate_openai_files:
+                admitted = _guard(gate_fn, kw, args, cost_estimate=True)
+            else:
+                file_id = kw["input_file_id"]
+                try:
+                    admitted = _openai_batch_ledger().lookup_openai_batch_file(file_id)
+                    if admitted is None:
+                        admitted = _openai_batch_file_check(file_id, self._client.files.content(file_id).read())
+                except deliberate_stop_types():
+                    raise
+                except Exception as error:
+                    _openai_batch_error(file_id, error)
+        result = _call_orig(scoped, self, args, kw)
+        return _openai_batch_post(gate_fn, kw, result, admitted) if not _disabled() else result
+    wrapped = functools.wraps(orig)(async_wrapped if is_async else sync_wrapped)
+    wrapped._spend_gated = True
+    return wrapped
+
+
 # ── Interceptor registry — adding a provider/surface = one entry + a gate_fn ──
 # Each entry: (module_path, class_name, method, gate_fn(kw, args), is_async)
 # gate_fn estimates from the call's kwargs/args and calls _decide() (which may raise
@@ -2291,6 +2378,8 @@ UNIT_INTERCEPTORS = [
 INTERCEPTORS = [
     ("openai.resources.files", "Files", "create", _gate_openai_files, False),
     ("openai.resources.files", "AsyncFiles", "create", _gate_openai_files, True),
+    ("openai.resources.batches", "Batches", "create", _gate_openai_batch_create, False),
+    ("openai.resources.batches", "AsyncBatches", "create", _gate_openai_batch_create, True),
     ("anthropic.resources.messages.batches", "Batches", "create", _gate_anthropic, False),
     ("anthropic.resources.messages.batches", "AsyncBatches", "create", _gate_anthropic, True),
 ]
@@ -2313,7 +2402,7 @@ def _guard(gate_fn, kw, a, *, cost_estimate=False, force=False):
     from spendguard.generate.execution import UnsupportedBatchEndpoint
 
     try:
-        gate_fn(kw, a)
+        return gate_fn(kw, a)
     except deliberate_stop_types():
         raise
     except UnsupportedBatchEndpoint as error:
@@ -2334,6 +2423,8 @@ def _guard(gate_fn, kw, a, *, cost_estimate=False, force=False):
 def _gate_wrap(orig, gate_fn, is_async, cost_estimate=False):
     # Batch surfaces: a single pre-call guard, no post-call accounting.
     # Structure shared via _wrap_gated.
+    if gate_fn in (_gate_openai_files, _gate_openai_batch_create):
+        return _wrap_openai_batch_surface(orig, gate_fn, is_async)
     return _wrap_gated(_deferred_scoped_gate_orig(orig, is_async, False), is_async,
                        pre=lambda self, a, kw: _guard(gate_fn, kw, a, cost_estimate=cost_estimate))
 

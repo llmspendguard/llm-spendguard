@@ -4,9 +4,11 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-openai-batch-file-")
 
 import asyncio
+from contextlib import closing
 import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import uuid
@@ -131,6 +133,58 @@ def test_async_openai_batch_external_file_is_read_and_booked_once():
     asyncio.run(run_case())
 
 
+def test_async_gated_batch_upload_skips_content_download():
+    async def run_case():
+        file_id = uuid.uuid4().hex
+        transport, observed = _batch_file_transport(file_id)
+        bookings, records = [], []
+        with _batch_file_gate_patches(bookings, records, real_booking=True):
+            from spendguard import budget
+            previous_ids = {row["id"] for row in budget._ledger().query()}
+            gate.install()
+            async with openai.AsyncOpenAI(api_key=uuid.uuid4().hex, http_client=httpx.AsyncClient(transport=transport)) as client:
+                uploaded = await client.files.create(file=io.BytesIO(FILE_CONTENT), purpose="batch")
+                batch = await client.batches.create(input_file_id=uploaded.id, endpoint="/v1/chat/completions", completion_window="24h")
+            _assert_batch_file_booking_links(file_id, {batch.id}, previous_ids)
+        assert observed["reads"] == 0, observed
+        assert observed["submits"] == 1, observed
+    asyncio.run(run_case())
+
+
+def _assert_batch_file_booking_links(file_id, batch_ids, previous_ids):
+    from spendguard import budget
+
+    ledger = budget._ledger()
+    booking_id, estimate_usd = ledger.lookup_openai_batch_file(file_id)
+    assert booking_id and float(estimate_usd) == ESTIMATE["cost"]
+    current_ids = {row["id"] for row in ledger.query()}
+    assert current_ids - previous_ids == {booking_id}
+    with closing(sqlite3.connect(ledger.db_path)) as connection:
+        rows = connection.execute(
+            "SELECT s.batch_id, e.id FROM openai_batch_file_submissions s "
+            "JOIN openai_batch_files f ON f.file_id=s.file_id "
+            "JOIN spend_events e ON e.id=f.booking_id WHERE s.file_id=?", (file_id,)
+        ).fetchall()
+    assert {(row[0], row[1]) for row in rows} == {(batch_id, booking_id) for batch_id in batch_ids}
+
+
+def test_gated_batch_resubmit_never_downloads_or_rebooks():
+    file_id = uuid.uuid4().hex
+    transport, observed = _batch_file_transport(file_id)
+    bookings, records = [], []
+    with _batch_file_gate_patches(bookings, records, real_booking=True):
+        from spendguard import budget
+        previous_ids = {row["id"] for row in budget._ledger().query()}
+        gate.install()
+        with openai.OpenAI(api_key=uuid.uuid4().hex, http_client=httpx.Client(transport=transport)) as client:
+            uploaded = client.files.create(file=io.BytesIO(FILE_CONTENT), purpose="batch")
+            first = client.batches.create(input_file_id=uploaded.id, endpoint="/v1/chat/completions", completion_window="24h")
+            second = client.batches.create(input_file_id=uploaded.id, endpoint="/v1/chat/completions", completion_window="24h")
+        _assert_batch_file_booking_links(file_id, {first.id, second.id}, previous_ids)
+    assert first.id != second.id
+    assert observed == {"reads": 0, "submits": 2}, observed
+
+
 def _batch_file_durable_child(file_id):
     transport, _observed = _batch_file_transport(file_id)
     with _batch_file_gate_patches([], [], real_booking=True):
@@ -143,6 +197,7 @@ def test_openai_batch_file_dedup_survives_concurrent_processes():
     from spendguard import budget
 
     file_id = uuid.uuid4().hex
+    previous_ids = {row["id"] for row in budget._ledger().query()}
     env = dict(os.environ, SG_BATCH_FILE_CHILD=file_id)
     children = [subprocess.Popen([sys.executable, __file__], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 for _ in range(2)]
@@ -156,7 +211,8 @@ def test_openai_batch_file_dedup_survives_concurrent_processes():
                 child.kill()
                 child.communicate()
     rows = budget._ledger().query()
-    batch_rows = [row for row in rows if row.get("batch_usd") and float(row["batch_usd"]) == ESTIMATE["cost"]]
+    batch_rows = [row for row in rows if row["id"] not in previous_ids
+                  and row.get("batch_usd") and float(row["batch_usd"]) == ESTIMATE["cost"]]
     assert len(batch_rows) == 1, batch_rows
 
 
@@ -169,6 +225,8 @@ if __name__ == "__main__":
                   test_openai_batch_external_file_is_read_and_booked_once,
                   test_openai_batch_unreadable_file_refuses_or_records_force,
                   test_async_openai_batch_external_file_is_read_and_booked_once,
+                  test_async_gated_batch_upload_skips_content_download,
+                  test_gated_batch_resubmit_never_downloads_or_rebooks,
                   test_openai_batch_file_dedup_survives_concurrent_processes):
         try:
             check()
