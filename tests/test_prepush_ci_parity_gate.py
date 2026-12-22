@@ -150,6 +150,15 @@ def verify_prepush_checks_selected_extra_metadata():
         gaps = prepush_ci_parity_gate.prepush_installed_requirement_gaps()
     assert any(item.startswith(raw) for item in gaps), gaps
 
+
+def verify_prepush_missing_requirement_parser_is_a_gap():
+    probe = ("import json, runpy, sys; "
+             "gaps = runpy.run_path(sys.argv[1])['prepush_installed_requirement_gaps'](); "
+             "print(json.dumps(gaps))")
+    result = subprocess.run([sys.executable, '-I', '-S', '-c', probe, prepush_ci_parity_gate.__file__],
+                            capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == ['packaging requirement parser unavailable']
+
 def verify_prepush_clean_leg_environment():
     captured = {}
     def prepare(env):
@@ -268,6 +277,7 @@ if __name__ == '__main__':
     verify_prepush_venv_matches_ci()
     verify_prepush_incomplete_dependencies_rebuilt_and_rejected()
     verify_prepush_checks_selected_extra_metadata()
+    verify_prepush_missing_requirement_parser_is_a_gap()
     verify_prepush_clean_leg_environment()
     verify_prepush_real_redirected_user_site()
     verify_prepush_help_exits_without_running()

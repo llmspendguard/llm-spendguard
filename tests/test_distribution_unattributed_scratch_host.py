@@ -13,6 +13,7 @@ import tempfile
 from unittest.mock import patch
 
 from spendguard.platform import distribution, fleet
+from spendguard.platform import offline_python_build
 from _distribution_runtime_dependency_fixture import (
     DISTRIBUTION_PIN_GIT_EMAIL, DISTRIBUTION_PIN_GIT_NAME, DISTRIBUTION_PIN_PACKAGE,
     DISTRIBUTION_PIN_TIMEOUT, distribution_pin_project,
@@ -38,6 +39,10 @@ def test_unattributed_scratch_wheels_converge_rollback_and_roll_forward():
         environment.pop("PYTHONPATH", None)
         checkout = root / "checkout"
         distribution_pin_project(checkout, DISTRIBUTION_PIN_PACKAGE, SCRATCH_RELEASE_VERSIONS[0], "spendguard")
+        builder = root / "builder"
+        run_unattributed_scratch_command(sys.executable, "-m", "venv", builder, env=environment)
+        builder_python = builder / SCRATCH_PYTHON
+        offline_python_build.ensure_python_build_backend(checkout, str(builder_python))
         (checkout / "src" / "spendguard" / "platform" / "__init__.py").write_text("")
         manifest = checkout / "pyproject.toml"
         def write_unattributed_scratch_release(version):
@@ -67,7 +72,7 @@ def test_unattributed_scratch_wheels_converge_rollback_and_roll_forward():
                 "commit", "-qm", version)
             commits.append(run_unattributed_scratch_git("rev-parse", "HEAD"))
             run_unattributed_scratch_git("tag", f"v{version}")
-            run_unattributed_scratch_command(sys.executable, "-m", "pip", "wheel", "--no-index", "--no-deps",
+            run_unattributed_scratch_command(builder_python, "-m", "pip", "wheel", "--no-index", "--no-deps",
                                             "--no-build-isolation", "--wheel-dir", cache, checkout, env=environment)
         assert len(list(cache.glob("*.whl"))) == len(SCRATCH_RELEASE_VERSIONS)
         assert not list(cache.glob("*" + distribution.DISTRIBUTION_WHEEL_PROVENANCE_SUFFIX))
@@ -103,6 +108,7 @@ def test_unattributed_scratch_wheels_converge_rollback_and_roll_forward():
                    patch.object(distribution, "probe_distribution_interpreter", side_effect=probe_unattributed_scratch_python),
                    patch.object(distribution.setup, "install_hook", return_value=0)]
         with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(distribution.sys, "executable", str(builder_python)))
             for item in patches:
                 stack.enter_context(item)
             refresh = stack.enter_context(patch.object(distribution.setup, "refresh_consumer_wheel_package",

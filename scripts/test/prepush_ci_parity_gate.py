@@ -58,8 +58,15 @@ def prepush_installed_requirement_gaps():
     """Resolve the install's requirements against this interpreter's installed metadata."""
     import importlib.metadata as metadata
     import tomllib
-    from pip._vendor.packaging.requirements import Requirement
-    from pip._vendor.packaging.utils import canonicalize_name
+    try:
+        from packaging.requirements import Requirement
+        from packaging.utils import canonicalize_name
+    except ImportError:
+        try:
+            from pip._vendor.packaging.requirements import Requirement
+            from pip._vendor.packaging.utils import canonicalize_name
+        except ImportError:
+            return ['packaging requirement parser unavailable']
     project = tomllib.loads((PREPUSH_ROOT / 'pyproject.toml').read_text())['project']
     extras = PREPUSH_CI_EXTRAS.removeprefix('.[').removesuffix(']').split(',')
     declared = [*project['dependencies'], *(item for extra in extras

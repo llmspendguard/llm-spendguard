@@ -196,6 +196,9 @@ def test_real_pip_installs_target_among_same_version_commits(tmp_path):
     target = {"version": COMMIT_WHEEL_VERSION, "sha": COMMIT_WHEEL_NEW_SHA}
     def install_fixture_with_real_pip(python, wheel_cache, version, timeout):
         command = distribution.setup.consumer_wheel_install_command(python, wheel_cache, version)
+        prefix, error = distribution.distribution_host_pip_capability()
+        assert error is None, error
+        command[:3] = prefix
         command[-1:-1] = ["--target", str(site), "--force-reinstall", "--no-deps"]
         subprocess.run(command, check=True, capture_output=True, text=True, timeout=timeout)
     with patch.object(distribution.config, "HOME", tmp_path), \
