@@ -168,10 +168,10 @@ When you WRITE or RUN code that calls an LLM:
    Per org, the Subscription line is that org's proportional share (by plan-usage). Never collapse to one mixed total.
 8. **Prefer lane-routed comprehension over Claude sub-agents (biggest cost lever when the plan is capped).** For
    batchable comprehension / doc-mining / gap-analysis, run a spendguard-gated script that fans the work across your
-   $0 subscription lanes — `spendguard comprehend <globs> --intent <job>` (or `spendguard ask`, or a script calling
+   plan lanes (each at its estimated input/output token price) — `spendguard comprehend <globs> --intent <job>` (or `spendguard ask`, or a script calling
    `adapters.call(..., reasoning="best-value", intent=...)`) — NOT the coding agent's own sub-agents. A sub-agent runs
    ONLY on the Claude/Anthropic plan: it bills the Max plan (hitting weekly overage) and cannot use the codex / gemini
-   / zai plans, whereas a lane-routed script does the same work at $0 on another subscription. Matters most when the
+   / zai plans, whereas a lane-routed script does the same work on another plan lane, at that lane's estimated input/output token price. Matters most when the
    Claude plan is near its weekly cap (check `spendguard lanes --usage`): spendguard's router already sheds eligible
    tagged intents off an exhausted lane onto the others, but sub-agents never reach that routing.
    **The boundary:** BATCHABLE COMPREHENSION — classify / extract / summarize / gap-find across many files, each an
