@@ -60,7 +60,7 @@ def configure_runner_writer_probe(tmp_path, monkeypatch, *, hold, recording=True
     else:
         monkeypatch.delenv(runner.RUNNER_DEPENDENCY_MAP_ENV, raising=False)
         config = tmp_path / "coverage.ini"
-        config.write_text(f"[run]\nparallel = true\nsource = {tmp_path}\n"
+        config.write_text(f"[run]\nparallel = true\nbranch = true\nsource = {tmp_path}\n"
                           f"data_file = ${{{recorder.DEPENDENCY_COVERAGE_DATA_ENV}?}}\n")
         monkeypatch.setattr(runner, "RCFILE", str(config))
         monkeypatch.setenv("COVERAGE_PROCESS_START", str(config))
@@ -111,6 +111,7 @@ def test_runner_waits_for_detached_coverage_writer(tmp_path, monkeypatch, record
         for path in tmp_path.glob(".coverage.*"):
             data = coverage.CoverageData(basename=str(path))
             data.read()
+            assert not data.measured_files() or data.has_arcs(), f"coverage partial lacks branch arcs: {path}"
             measured.update(data.measured_files())
         assert str(marker) in measured
     finally:
