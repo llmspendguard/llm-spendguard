@@ -64,6 +64,15 @@ DAILY_GUARD_FAKE_CLOCK_ORIGIN = 2 ** 40
 DAILY_GUARD_REAL_CLOCK_BOUNDARY_SEED = 125.183499863
 DAILY_GUARD_AUDIT_TICK_SECONDS = 1.0
 DAILY_GUARD_AUDIT_START_DELAY_SECONDS = DAILY_GUARD_AUDIT_TICK_SECONDS / 4
+DAILY_GUARD_AUDIT_COMPLETION_TICK_SECONDS = DAILY_GUARD_HOT_READ_BOUND_SECONDS
+DAILY_GUARD_AUDIT_TIMEOUT_READ_NUMBER = 2
+
+
+def daily_guard_complete_fingerprint_audit(writer, **kwargs):
+    from spendguard import ledger_daily_rollup
+    with patch.object(ledger_daily_rollup, "ROLLUP_AUDIT_TICK_SECONDS",
+                      DAILY_GUARD_AUDIT_COMPLETION_TICK_SECONDS):
+        return ledger_daily_rollup.rollup_fingerprint_audit(writer, **kwargs)
 
 
 @contextlib.contextmanager
@@ -449,7 +458,7 @@ def check_daily_rollup_audit_runs_off_hot_path():
                           side_effect=daily_guard_observe_audit_snapshot) as recompute, \
                 patch.object(ledger_daily_rollup._DAILY_ROLLUP_LOG, "warning") as warning_log, \
                 patch.object(ledger_daily_rollup._DAILY_ROLLUP_LOG, "info") as info_log:
-            ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+            daily_guard_complete_fingerprint_audit(writer, force=True)
             assert owner_checks and all(owner_checks), "audit state did not use the ledger writer"
             assert observed_snapshots and all(observed_snapshots), observed_snapshots
             assert days[-1] in [call.args[1] for call in recompute.call_args_list]
@@ -458,7 +467,7 @@ def check_daily_rollup_audit_runs_off_hot_path():
             recompute.reset_mock()
             with patch.object(config, "spend_daily_rollup_audit_interval_seconds",
                               return_value=DAILY_GUARD_HOT_READ_BOUND_SECONDS):
-                ledger_daily_rollup.rollup_fingerprint_audit(writer)
+                daily_guard_complete_fingerprint_audit(writer)
                 assert recompute.call_count == 0, "maintenance ignored its cadence"
         with patch.object(ledger_daily_rollup, "rollup_fingerprint_audit") as audit:
             daily_guard_roots(days[-1])
@@ -477,7 +486,7 @@ def check_daily_rollup_audit_refusal_keeps_discovered_drift_dirty():
         writer._conn.commit()
         assert not writer._conn.execute(f"SELECT day FROM {DAILY_GUARD_DIRTY_TABLE}").fetchall()
         with patch.object(ledger_daily_rollup, "_publish_spend_daily_memo"):
-            ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+            daily_guard_complete_fingerprint_audit(writer, force=True)
         marked = {row[0] for row in writer._conn.execute(f"SELECT day FROM {DAILY_GUARD_DIRTY_TABLE}")}
         assert days[-1] in marked, marked
         assert budget.spent_all_time() == daily_guard_expected(writer)[0]
@@ -494,13 +503,13 @@ def check_daily_rollup_audit_refuses_cache_when_dirty_marker_fails():
         with patch.object(ledger_daily_rollup._DAILY_ROLLUP_LOG, "warning", side_effect=RuntimeError("marker refused")):
             refused = False
             try:
-                ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+                daily_guard_complete_fingerprint_audit(writer, force=True)
             except RuntimeError:
                 refused = True
         assert refused, "audit should propagate marker failure"
         assert key in ledger_daily_rollup._ROLLUP_AUDIT_UNTRUSTED
         assert budget.spent_all_time() == daily_guard_expected(writer)[0]
-        ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+        daily_guard_complete_fingerprint_audit(writer, force=True)
         assert key not in ledger_daily_rollup._ROLLUP_AUDIT_UNTRUSTED
 
 
@@ -765,7 +774,7 @@ def check_daily_rollup_push_uses_bounded_heap_and_matches_full_grouping():
         audit_day, mismatch = ledger_daily_rollup._next_rollup_audit_day(
             context, writer.db_path, None, boundary, DAILY_GUARD_HOT_READ_BOUND_SECONDS)
         assert audit_day == corrupt_day and mismatch
-        ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+        daily_guard_complete_fingerprint_audit(writer, force=True)
         assert writer._conn.execute(
             f"SELECT 1 FROM {ledger_push_rollup.PUSH_ROLLUP_DIRTY_TABLE} WHERE day=?", (corrupt_day,)).fetchone()
         with patch.object(ledger_daily_rollup, "request_push_rollup_maintenance"):
@@ -1036,6 +1045,43 @@ def check_daily_rollup_audit_cursor_resumes_after_interruption():
             f"SELECT day,status FROM {ledger_daily_rollup.ROLLUP_AUDIT_CURSOR_TABLE}").fetchone()) == (None, "complete")
 
 
+def check_daily_rollup_maintenance_resumes_after_audit_read_timeout():
+    from spendguard import ledger_daily_rollup
+    from spendguard.store.spend_search import LedgerReadTimeout
+
+    with daily_guard_fixture() as (writer, days):
+        daily_guard_verified_cache(writer, days[-1])
+
+        def daily_guard_maintenance_tick():
+            return ledger.maintain_closed_day_rollups(
+                writer.db_path, deadline_at=time.monotonic() + DAILY_GUARD_AUDIT_COMPLETION_TICK_SECONDS)
+
+        with patch.object(ledger_daily_rollup, "ROLLUP_AUDIT_TICK_SECONDS", DAILY_GUARD_AUDIT_COMPLETION_TICK_SECONDS):
+            assert daily_guard_maintenance_tick()["status"] == "complete"
+            ledger_daily_rollup.schedule_rollup_fingerprint_audit(writer.db_path)
+            original_next = ledger_daily_rollup._next_rollup_audit_day
+            visited = []
+
+            def daily_guard_timeout_second_audit_read(context, path, cursor, boundary, remaining):
+                visited.append(cursor)
+                if len(visited) == DAILY_GUARD_AUDIT_TIMEOUT_READ_NUMBER:
+                    raise LedgerReadTimeout(remaining)
+                return original_next(context, path, cursor, boundary, remaining)
+
+            with patch.object(ledger_daily_rollup, "_next_rollup_audit_day", daily_guard_timeout_second_audit_read):
+                deferred = daily_guard_maintenance_tick()
+            assert deferred["status"] == "deferred" and deferred["reason"] == "deadline"
+            assert deferred["operation"] == "rollup_fingerprint_audit"
+            saved = writer._conn.execute(
+                f"SELECT day,status FROM {ledger_daily_rollup.ROLLUP_AUDIT_CURSOR_TABLE}").fetchone()
+            assert tuple(saved) == (sorted(days[1:])[0], "deferred")
+            with patch.object(ledger_daily_rollup, "_next_rollup_audit_day", wraps=original_next) as resumed:
+                assert daily_guard_maintenance_tick()["status"] == "complete"
+            assert resumed.call_args_list[0].args[2] == saved[0]
+            assert tuple(writer._conn.execute(
+                f"SELECT day,status FROM {ledger_daily_rollup.ROLLUP_AUDIT_CURSOR_TABLE}").fetchone()) == (None, "complete")
+
+
 def check_daily_rollup_audit_elapsed_budget_and_snapshot_lifetimes():
     """Each elapsed tick advances one day using a separately closed snapshot."""
     from spendguard.store.money_ledger import ledger_daily_rollup
@@ -1191,7 +1237,7 @@ def check_daily_rollup_receipt_est_parity_and_resumption():
         audit_day, mismatch = ledger_daily_rollup._next_rollup_audit_day(
             context, writer.db_path, None, boundary, DAILY_GUARD_HOT_READ_BOUND_SECONDS)
         assert audit_day == corrupt_day and mismatch
-        ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+        daily_guard_complete_fingerprint_audit(writer, force=True)
         assert writer._conn.execute(f"SELECT 1 FROM {ledger_receipt_est_rollup.RECEIPT_EST_DIRTY_TABLE} WHERE day=?",
                                     (corrupt_day,)).fetchone()
         while not ledger_receipt_est_rollup.maintain_receipt_est_rollup(
@@ -1293,7 +1339,7 @@ def check_daily_rollup_receipt_activity_migration_and_null_days():
         writer._conn.commit()
         assert ledger_receipt_est_rollup.receipt_est_rollup_day_mismatch(
             writer._conn, day, writer._daily_rollup_money_columns, writer._COUNTABLE)
-        ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+        daily_guard_complete_fingerprint_audit(writer, force=True)
         while not maintain():
             pass
         assert read() == expected
