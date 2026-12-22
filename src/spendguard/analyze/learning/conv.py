@@ -20,7 +20,7 @@ CLI: `spendguard mine-conv {index,synth} [--transcripts PATH] [--limit N] [--run
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 
 from ...capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
-import os, re, json, glob, hashlib, functools, datetime
+import os, re, json, glob, hashlib, functools, datetime, sys
 from ... import config, learn
 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
 from spendguard.store.money_ledger.ledger_write_decorators import best_effort_ledger_function, serialize_ledger_function
@@ -66,34 +66,56 @@ def _stream_transcript_jsonl_lines(path):
     from spendguard.platform import iter_jsonl_records
 
     try:
-        with open(path, errors="ignore") as transcript:
+        with open(path, encoding="utf-8", errors="surrogateescape") as transcript:
             yield from iter_jsonl_records(transcript)
     except Exception as exc:
         raise _TranscriptInputFailure from exc
 
 
 def _stream_transcript_json_objects(path):
+    """Yield valid records and name malformed lines and unreadable files without exposing content."""
+    gaps = {}
     try:
-        for line in _stream_transcript_jsonl_lines(path):
-            if line.strip():
-                yield json.loads(line)
-    except Exception as exc:
-        raise _TranscriptInputFailure from exc
+        for line_number, line in enumerate(_stream_transcript_jsonl_lines(path), start=1):
+            if not line.strip():
+                continue
+            try:
+                line.encode("utf-8")
+            except UnicodeEncodeError:
+                details = gaps.setdefault("transcript_invalid_utf8", [0, line_number, line_number])
+                details[0] += 1
+                details[2] = line_number
+                line = line.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="ignore")
+            try:
+                obj = json.loads(line)
+                if not isinstance(obj, dict):
+                    raise ValueError("transcript record must be an object")
+            except (ValueError, UnicodeError):
+                details = gaps.setdefault("transcript_malformed_line", [0, line_number, line_number])
+                details[0] += 1
+                details[2] = line_number
+                continue
+            yield obj
+    except _TranscriptInputFailure:
+        gaps["transcript_read_failure"] = None
+    finally:
+        if gaps:
+            parts = [f"file={str(path)!r}"]
+            for kind, details in gaps.items():
+                if details is None:
+                    parts.append(f"{kind} count=1")
+                else:
+                    count, first, last = details
+                    parts.append(f"{kind} count={count} first_line={first} last_line={last}")
+            print(" ".join(parts), file=sys.stderr)
 
 
 def _events_in(path, run_ids):
     """High-signal events in one transcript: a run batch-id mention, or a $-figure + decision keyword."""
     out = []
-    lines = _stream_transcript_jsonl_lines(path)
+    lines = _stream_transcript_json_objects(path)
     try:
-        for i, ln in enumerate(lines):
-            ln = ln.strip()
-            if not ln:
-                continue
-            try:
-                obj = json.loads(ln)
-            except Exception:
-                continue
+        for obj in lines:
             txt = _text_of(obj)
             if not txt:
                 continue
@@ -917,14 +939,7 @@ def remote_llm_excerpts(tdir=None, max_sessions=None, window=600):
         sid = os.path.splitext(os.path.basename(path))[0]
         hits = []
         try:
-            for ln in open(path, errors="ignore"):
-                ln = ln.strip()
-                if not ln:
-                    continue
-                try:
-                    obj = json.loads(ln)
-                except Exception:
-                    continue
+            for obj in _stream_transcript_json_objects(path):
                 txt = _text_of(obj)
                 m = _EVIDENCE_CANDIDATE.search(txt) if txt else None   # shared BROAD cost-domain cut (was the narrow
                 if m:                                                  # _RT_EVIDENCE which leaned on model-name topic)
@@ -957,14 +972,7 @@ def session_chunks(tdir=None, max_chars=14000, max_sessions=None, sids=None, sin
             continue
         buf = []
         try:
-            for ln in open(path, errors="ignore"):
-                ln = ln.strip()
-                if not ln:
-                    continue
-                try:
-                    obj = json.loads(ln)
-                except Exception:
-                    continue
+            for obj in _stream_transcript_json_objects(path):
                 if since and (obj.get("timestamp") or "")[:10] < since:
                     continue                                     # time-window: skip messages older than `since` (YYYY-MM-DD)
                 # RICHER than _text_of: include tool_use COMMANDS/scripts (the python/curl that MADE the API calls —
@@ -1112,27 +1120,34 @@ def instance_attributions(instances, tdir=None):
 def batch_contexts(tdir=None, turns=10, maxchars=3500):
     """{batch_id: {conv, before, at, after}} for every batch referenced in a transcript — ONE pass over the files
     (one pass over the transcripts, for linking the whole corpus). ~`turns` turns before/after each."""
+    from collections import deque
+
     index, _ = build_conversation_event_index(tdir)
     run_ids = _run_ids()
     out = {}
     fmt = lambda chunk: "\n".join(f"[{r}] {t}" for r, t in chunk)[-maxchars:]
     for path in index.keys():
         conv = os.path.splitext(os.path.basename(path))[0]
-        lines = _stream_transcript_jsonl_lines(path)
+        lines = _stream_transcript_json_objects(path)
         try:
-            seq, hits = [], {}
-            for ln in lines:
-                try:
-                    obj = json.loads(ln)
-                except Exception:
-                    continue
+            preceding, hits, pending = deque(maxlen=max(0, turns)), {}, []
+            for obj in lines:
                 txt = _text_of(obj)
                 if not txt:
                     continue
-                seq.append((obj.get("type") or (obj.get("message") or {}).get("role") or "?", " ".join(txt.split())))
+                entry = (obj.get("type") or (obj.get("message") or {}).get("role") or "?", " ".join(txt.split()))
+                for hit in pending:
+                    hit["after"].append(entry)
+                    if len(hit["after"]) == turns:
+                        hit["after"] = fmt(hit["after"])[:maxchars]
+                pending = [hit for hit in pending if isinstance(hit["after"], list)]
                 for bid in set(_BID.findall(txt)):
                     if bid in run_ids and bid not in hits and bid not in out:
-                        hits[bid] = len(seq) - 1
+                        hit = {"conv": conv, "before": fmt(preceding), "at": entry[1][:300], "after": []}
+                        hits[bid] = hit
+                        if turns > 0:
+                            pending.append(hit)
+                preceding.append(entry)
         except _TranscriptInputFailure:
             continue
         except Exception:
@@ -1142,9 +1157,10 @@ def batch_contexts(tdir=None, turns=10, maxchars=3500):
             except _TranscriptInputFailure:
                 continue
             raise
-        for bid, h in hits.items():
-            out[bid] = {"conv": conv, "before": fmt(seq[max(0, h - turns):h]),
-                        "at": seq[h][1][:300], "after": fmt(seq[h + 1:h + 1 + turns])[:maxchars]}
+        for bid, hit in hits.items():
+            if isinstance(hit["after"], list):
+                hit["after"] = fmt(hit["after"])[:maxchars]
+            out[bid] = hit
     return out
 
 
