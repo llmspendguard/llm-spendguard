@@ -2966,9 +2966,15 @@ def _report_doctor_consumer_registry_audit(_code_v):
     _consumer_install_drift_found = False
     try:
         from spendguard.platform import platform_accessors as _platform_accessors
-        _consumer_drift = _platform_accessors.resolve_consumer_install_drift()
-        _consumer_install_drift_found = bool(_consumer_drift)
+        _consumer_drift = _platform_accessors.resolve_consumer_install_drift(include_pinned=True)
+        _consumer_install_drift_found = any(not _drift.get("pin_converged") for _drift in _consumer_drift)
         for _drift in _consumer_drift:
+            if _drift.get("pin_converged"):
+                print(f"  fleet consumer: pinned {_drift.get('venv')} at version {_drift['pinned_version']}")
+                continue
+            if _drift.get("pinned_version") or (_drift.get("error") and not _drift.get("remediation")):
+                print(f"  fleet consumer: 🔴 {_drift.get('venv')} — {_drift.get('error')}")
+                continue
             _skew = (f"running source v{_code_v}, install pinned v{_drift.get('metadata_version')}"
                      if _drift.get("metadata_version") else _drift.get("error", "install state unknown"))
             print(f"  fleet consumer (registered, may differ from this interpreter): 🔴 {_drift.get('venv')} — {_skew}; "

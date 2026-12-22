@@ -81,7 +81,7 @@ def test_pin_fleet_stale_names_versions():
         with patch.object(fleet, "running_consumers", return_value=[consumer]), \
              patch.object(fleet, "fleet_retired_identity_count", return_value=0), \
              contextlib.redirect_stdout(output):
-            assert cli._dispatch(["fleet", "--stale"]) == 0
+            assert cli._dispatch(["fleet", "--stale"]) != 0
         rendered = output.getvalue().lower()
         assert "pinned" in rendered, rendered
         assert PIN_FIXTURE_VERSION in rendered, rendered

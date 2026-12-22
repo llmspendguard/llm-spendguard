@@ -90,6 +90,11 @@ def read_venv_version_pin(venv_path):
     return value
 
 
+def expected_venv_version(venv_path, release_version):
+    """Return the venv's valid pin, or the release when no pin exists."""
+    return read_venv_version_pin(venv_path) or release_version
+
+
 def write_venv_version_pin(venv_path, version):
     """Atomically publish a version pin, or clear the marker when version is None."""
     marker = Path(venv_path) / VENV_VERSION_PIN_MARKER
@@ -1150,21 +1155,21 @@ def _pkg_src():
 _PTH_HOOK = _gate_hook_for_checkout_src(_pkg_src())
 
 
-def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, python=None, prefer_installed=False):
+def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, python=None, prefer_installed=False, expected_version=None):
     """Gate every process in another interpreter:
       --venv <path>            pip-install spendguard + a sitecustomize hook (clean venv).
                                Missing pip/build backend is bootstrapped offline from bundled wheels.
       --user [--python <interp>]  write a PATH-INJECTING usercustomize into that interpreter's user site —
                                NO pip, so it works on PEP668 'externally-managed' pythons (Homebrew/system).
     Closes the system-python bypass. `--uninstall` removes the hook."""
-    return _install_hook_source_path(_pkg_src(), venv, uninstall, install_pkg, user, python, prefer_installed)
+    return _install_hook_source_path(_pkg_src(), venv, uninstall, install_pkg, user, python, prefer_installed, expected_version=expected_version)
 
 
 def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
-                              python=None, prefer_installed=False, probe_timeout=None):
+                              python=None, prefer_installed=False, probe_timeout=None, expected_version=None):
     """Serialize user-site hook writes with distribution transactions."""
     if not (user or python):
-        return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout)
+        return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout, expected_version)
     import subprocess
     import sys
     target = python or sys.executable
@@ -1188,7 +1193,7 @@ def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pk
         return 1
     try:
         with lock_distribution_user_site_processes(site):
-            return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout)
+            return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout, expected_version)
     except TimeoutError as exc:
         print(f"  ✗ {exc}")
         return 1
@@ -1207,8 +1212,8 @@ def _run_user_site_locked_probe(command, *, check=False, probe_timeout=None):
 
 
 
-def _preferred_consumer_package_present(target, probe_timeout=None):
-    """Probe the target without checkout injection or its existing gate hooks."""
+def _preferred_consumer_package_version(target, probe_timeout=None):
+    """Read an importable installed package version without checkout injection."""
     import subprocess
     environment = os.environ.copy()
     environment["GATE_DISABLE"] = "1"
@@ -1221,18 +1226,23 @@ def _preferred_consumer_package_present(target, probe_timeout=None):
         if result.returncode or result.stdout.strip() not in ("True", "False"):
             raise RuntimeError(f"couldn't inspect installed spendguard: {result.stderr}")
         if result.stdout.strip() == "False":
-            return False
-        result = subprocess.run([target, "-I", "-B", "-c", "import spendguard"], env=environment,
+            return None
+        result = subprocess.run([target, "-I", "-B", "-c",
+                                 "import spendguard,importlib.metadata,sys; print(importlib.metadata.version(sys.argv[1]))",
+                                 _SPENDGUARD_DISTRIBUTION_NAME], env=environment,
                                 capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"couldn't inspect installed spendguard: {exc}") from exc
     if result.returncode:
         raise RuntimeError(f"installed spendguard could not be imported: {result.stderr}")
-    return True
+    version = result.stdout.strip()
+    if not version:
+        raise RuntimeError("installed spendguard version is unreadable")
+    return version
 
 
 def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
-                                     python=None, prefer_installed=False, probe_timeout=None):
+                                     python=None, prefer_installed=False, probe_timeout=None, expected_version=None):
     """Install and verify the gate using an explicitly selected source path."""
     from pathlib import Path
     cross = user or python                          # user/python mode = path-injected usercustomize (no pip)
@@ -1257,8 +1267,11 @@ def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, ins
             if uninstall:
                 print(f"  ✗ refusing to remove the hook from {venv}: pinned to {pin}"); return 1
             try:
-                if not _preferred_consumer_package_present(target, probe_timeout):
+                installed_version = _preferred_consumer_package_version(target, probe_timeout)
+                if not installed_version:
                     print(f"  ✗ {venv} is pinned to {pin} but has no installed spendguard"); return 1
+                if installed_version != expected_venv_version(venv, expected_version):
+                    print(f"  ✗ {venv} is pinned to {pin} but installed spendguard is {installed_version}"); return 1
             except RuntimeError as exc:
                 print(f"  ✗ cannot refresh pinned venv {venv}: {exc}"); return 1
             print(f"  keeping package in {venv}, pinned to {pin}")
@@ -1314,13 +1327,15 @@ def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, ins
         from .manifest import MANIFEST_EDITABLE_KIND, inspect_current_interpreter_install_kind
         current_install_kind = inspect_current_interpreter_install_kind().get("install_kind")
         package_present = False
-        if install_pkg and prefer_installed:
+        if prefer_installed and pin is None:
             try:
-                package_present = _preferred_consumer_package_present(target, probe_timeout)
+                package_present = _preferred_consumer_package_version(target, probe_timeout)
             except RuntimeError as exc:
                 print(f"  ✗ {exc}"); return 1
             if package_present:
-                print(f"  keeping installed spendguard in {venv}")
+                if expected_version is not None and package_present != expected_venv_version(venv, expected_version):
+                    print(f"  ✗ {venv}: installed spendguard {package_present} differs from requested {expected_version}"); return 1
+                print(f"  keeping installed spendguard {package_present} in {venv}")
             else:
                 print(f"  no installed spendguard in {venv}; falling back to checkout")
         if install_pkg and not package_present and current_install_kind == MANIFEST_EDITABLE_KIND:
