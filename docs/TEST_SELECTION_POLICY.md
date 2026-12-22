@@ -79,6 +79,14 @@ site-packages, including in nested controllers. Recording uses coverage's
 installed startup support and verifies it before collecting dependency evidence;
 an unavailable startup hook must not silently produce a complete map.
 
+Coverage and dependency collection wait within the existing pipe-collection bound for
+startup-shim writer locks to be released. A locked writer is named as a gap;
+coverage files are withheld while any writer remains locked. A coverage file
+that disappears during copying is named as a gap. This also applies to coverage
+without a dependency map. A lock scan alone cannot establish that a newly
+executed descendant has reached its startup shim; that handoff remains a gap
+in the protocol's guarantee.
+
 Aggregation reads each process START and EXIT record and unions evidence by
 test. Each pytest worker reuses its source-text and source-scope caches across
 test aggregations; the caches are discarded when the worker exits. Missing exit

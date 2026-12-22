@@ -132,14 +132,21 @@ def verify_gate_hermeticity_isolation_contract():
                 patch.object(hermeticity_pytest_runner, "run_runner_subprocess", return_value=(SimpleNamespace(
                     returncode=HERMETICITY_SUCCESS_RETURN_CODE, stdout="", stderr=""), os.getpid())) as runner_child:
             hermeticity_pytest_runner.test_script(__file__, hermeticity_pytest_runner.MIN_RUNNER_SCALE)
-        # Coverage may add its startup key; every shared isolation key must survive unchanged.
+        # The coverage shim prepends a scratch directory; preserve every other
+        # expected entry and the complete original Python path.
         # The pytest runner intentionally replaces the standalone runner's locally measured
         # scale with the controller fixture value passed to test_script.
         expected_runner_environment = dict(environment)
         expected_runner_environment["COVERAGE_PROCESS_START"] = hermeticity_pytest_runner.RCFILE
         expected_runner_environment[chunked_suite.RUNNER_BUDGET_SCALE_ENV] = str(
             hermeticity_pytest_runner.MIN_RUNNER_SCALE)
-        assert expected_runner_environment.items() <= runner_child.call_args.args[1].items()
+        runner_environment = runner_child.call_args.args[1]
+        shim_directory = runner_environment[hermeticity_dependency_recording.DEPENDENCY_PROCESS_DIR_ENV]
+        assert Path(shim_directory).resolve().is_relative_to(Path(scratch_tmpdir).resolve())
+        expected_runner_environment["PYTHONPATH"] = os.pathsep.join(
+            filter(None, (shim_directory, environment.get("PYTHONPATH")))
+        )
+        assert expected_runner_environment.items() <= runner_environment.items()
         for broken_key in (*chunked_suite.GATE_ISOLATED_HOME_ENV_NAMES,
                            chunked_suite.GATE_STATE_HOME_ENV_NAME,
                            chunked_suite.GATE_ISOLATED_TMPDIR_ENV_NAME,

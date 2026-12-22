@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
 import subprocess
@@ -41,7 +42,8 @@ CONTROLS_ORPHAN_WORKER_CODE = """
 import pathlib,signal,subprocess,sys
 repository=pathlib.Path(sys.argv[1])
 writer_code=sys.argv[2]
-child=subprocess.Popen([sys.executable, '-c', writer_code, str(repository), sys.argv[3], sys.argv[4]])
+child=subprocess.Popen([sys.executable, '-c', writer_code, str(repository), sys.argv[3], sys.argv[4]],
+                       pass_fds=(int(sys.argv[5]),))
 print(child.pid, flush=True)
 sys.stdin.readline()
 """
@@ -152,11 +154,14 @@ def assert_controls_cancel_reaps_orphaned_worker_group():
     temporary = Path(tempfile.mkdtemp(prefix=CONTROLS_ORPHAN_TEMPORARY_DIRECTORY_PREFIX))
     repository = temporary / CONTROLS_ORPHAN_REPOSITORY_DIRECTORY_NAME
     repository.mkdir()
+    exit_read_fd, exit_write_fd = os.pipe()
     worker = subprocess.Popen(
         [sys.executable, "-c", CONTROLS_ORPHAN_WORKER_CODE, str(repository),
          CONTROLS_ORPHAN_WRITER_CODE, CONTROLS_ORPHAN_WRITER_FILENAME_PREFIX,
-         str(CONTROLS_ORPHAN_WRITER_POLL_S)],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
+         str(CONTROLS_ORPHAN_WRITER_POLL_S), str(exit_write_fd)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True,
+        pass_fds=(exit_write_fd,))
+    os.close(exit_write_fd)
     descendant_pid = int(worker.stdout.readline())
     try:
         orphaned_job_id = create_controls_fixture_job()
@@ -175,6 +180,8 @@ def assert_controls_cancel_reaps_orphaned_worker_group():
         assert isinstance(cancelled, dict) and cancelled["state"] == "killed", cancelled
         assert not process_group_reaper.owned_process_group_alive(worker.pid), (
             "cancel returned while an orphaned process-group descendant survived")
+        ready, _, _ = select.select([exit_read_fd], [], [], CONTROLS_PROCESS_BOUND_S)
+        assert ready and os.read(exit_read_fd, 1) == b"", "cancelled orphan writer did not exit"
         shutil.rmtree(repository)
         assert not repository.exists()
     finally:
@@ -187,7 +194,12 @@ def assert_controls_cancel_reaps_orphaned_worker_group():
         except ProcessLookupError:
             pass
         worker.wait(timeout=CONTROLS_PROCESS_BOUND_S)
+        ready, _, _ = select.select([exit_read_fd], [], [], CONTROLS_PROCESS_BOUND_S)
+        exited = bool(ready) and os.read(exit_read_fd, 1) == b""
+        os.close(exit_read_fd)
+        worker.stdout.close()
         shutil.rmtree(temporary, ignore_errors=True)
+        assert exited, "orphan writer did not exit after SIGKILL"
 
 
 def assert_controls_pid_reuse_protected():
