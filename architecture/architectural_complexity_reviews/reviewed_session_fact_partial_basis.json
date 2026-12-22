@@ -1,5 +1,5 @@
 {
-  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; reject incomplete session fact basis",
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; publish readable session facts despite named gaps",
   "minor": "3.11",
   "records": {
     "src/spendguard/generate/spend_capture/plan_usage_basis.py": {
@@ -8,8 +8,8 @@
         "mi": 51.25433458770361
       },
       "new": {
-        "max_cc": 13,
-        "mi": 54.68045320831197
+        "max_cc": 12,
+        "mi": 55.48108970122274
       }
     }
   }

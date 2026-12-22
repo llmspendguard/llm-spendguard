@@ -38,6 +38,7 @@ SESSION_FACT_BATCH_BYTES_DEFAULT = SESSION_FACT_CHUNK_BYTES
 SESSION_FACT_BATCH_SECONDS_DEFAULT = 1.0
 SESSION_FACT_LOCK_WAIT_SECONDS_DEFAULT = 1.0
 SESSION_FACT_LOCK_POLL_SECONDS = 0.05
+SESSION_FACT_USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
 class OverageAttributionResult(dict):
@@ -1539,9 +1540,16 @@ def show_claudecode_report(days=None):
 def _session_fact_tables(db):
     db.execute("CREATE TABLE IF NOT EXISTS session_fact_files (path TEXT PRIMARY KEY, device INTEGER, inode INTEGER, "
                "size INTEGER, mtime INTEGER, offset INTEGER, fingerprint TEXT, complete INTEGER, version INTEGER, metadata TEXT)")
-    db.execute("CREATE TABLE IF NOT EXISTS session_fact_messages (path TEXT, position INTEGER, message_id TEXT, "
-               "day TEXT, model TEXT, usage TEXT, tools TEXT, files TEXT, PRIMARY KEY(path, position))")
-    db.execute("CREATE INDEX IF NOT EXISTS session_fact_message_ids ON session_fact_messages(message_id)")
+    columns = [row[1] for row in db.execute("PRAGMA table_info(session_fact_messages)")]
+    if columns and "path" in columns:
+        # This cache format has never been released; stale facts are rebuildable.
+        db.execute("DROP TABLE session_fact_messages")
+        db.execute("DELETE FROM session_fact_files")
+        db.execute("DROP TABLE IF EXISTS session_fact_partial")
+    db.execute("CREATE TABLE IF NOT EXISTS session_fact_paths (id INTEGER PRIMARY KEY, path TEXT UNIQUE)")
+    db.execute("CREATE TABLE IF NOT EXISTS session_fact_models (id INTEGER PRIMARY KEY, model TEXT UNIQUE)")
+    db.execute("CREATE TABLE IF NOT EXISTS session_fact_messages (file_id INTEGER, position INTEGER, message_id TEXT, "
+               "day TEXT, model_id INTEGER, usage TEXT, tools TEXT, files TEXT, PRIMARY KEY(file_id, position)) WITHOUT ROWID")
     db.execute("CREATE TABLE IF NOT EXISTS session_fact_partial (path TEXT PRIMARY KEY, metadata TEXT)")
     db.commit()
 
@@ -1574,8 +1582,11 @@ def _session_fact_extract(record, metadata):
                     if inputs.get(key):
                         files.append(os.path.basename(str(inputs[key])))
     message_id = message.get("id")
+    usage = message.get("usage") or {}
+    packed_usage = [usage.get(key) for key in SESSION_FACT_USAGE_FIELDS] if usage else []
     return (None if message_id is None else json.dumps(message_id), (record.get("timestamp") or "")[:10],
-            message.get("model"), json.dumps(message.get("usage") or {}), json.dumps(tools), json.dumps(files))
+            message.get("model"), json.dumps(packed_usage, separators=(",", ":")),
+            json.dumps(tools, separators=(",", ":")), json.dumps(files, separators=(",", ":")))
 
 
 def _scan_session_fact_file(db, path, stat, previous, progress, files_done, files_total, byte_count, batch_state=None):
@@ -1592,6 +1603,20 @@ def _scan_session_fact_file(db, path, stat, previous, progress, files_done, file
             float(config._cfg_get("session_facts", "batch_seconds",
             os.environ.get("SPENDGUARD_SESSION_FACT_BATCH_SECONDS", SESSION_FACT_BATCH_SECONDS_DEFAULT))))
     batch_bytes, batch_seconds = batch_state["limits"]
+    db.execute("INSERT OR IGNORE INTO session_fact_paths(path) VALUES (?)", (path,))
+    file_id = db.execute("SELECT id FROM session_fact_paths WHERE path = ?", (path,)).fetchone()[0]
+    model_ids = {}
+    def save_session_fact_message(position, facts):
+        message_id, day, model, usage, tools, files = facts
+        if model is None:
+            model_id = None
+        else:
+            if model not in model_ids:
+                db.execute("INSERT OR IGNORE INTO session_fact_models(model) VALUES (?)", (model,))
+                model_ids[model] = db.execute("SELECT id FROM session_fact_models WHERE model = ?", (model,)).fetchone()[0]
+            model_id = model_ids[model]
+        db.execute("INSERT OR REPLACE INTO session_fact_messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                   (file_id, position, message_id, day, model_id, usage, tools, files))
     fresh = {"cwd": None, "branch": "", "prompt": "", "first_record_seen": False, "first_day": ""}
     # A changed file may have been rewritten before it grew. A bounded
     # fingerprint cannot establish that its entire cached prefix is intact.
@@ -1602,11 +1627,11 @@ def _scan_session_fact_file(db, path, stat, previous, progress, files_done, file
         byte_count[0] += min(previous[4], OVERAGE_FINGERPRINT_WINDOW_BYTES)
     if resume:
         offset, metadata = previous[4], json.loads(previous[7])
-        db.execute("DELETE FROM session_fact_messages WHERE path = ? AND position >= ?", (path, offset))
+        db.execute("DELETE FROM session_fact_messages WHERE file_id = ? AND position >= ?", (file_id, offset))
         db.execute("DELETE FROM session_fact_partial WHERE path = ?", (path,))
     else:
         offset, metadata = 0, fresh
-        db.execute("DELETE FROM session_fact_messages WHERE path = ?", (path,))
+        db.execute("DELETE FROM session_fact_messages WHERE file_id = ?", (file_id,))
         db.execute("DELETE FROM session_fact_files WHERE path = ?", (path,))
         db.execute("DELETE FROM session_fact_partial WHERE path = ?", (path,))
     checkpoint_position = [offset]
@@ -1635,14 +1660,17 @@ def _scan_session_fact_file(db, path, stat, previous, progress, files_done, file
             if not line:
                 break
             if not line.endswith(b"\n"):
+                # A later append can make a valid JSON prefix only part of a line.
+                # Defer it until the next snapshot rather than counting it twice.
+                if os.fstat(stream.fileno()).st_size > stat.st_size:
+                    break
                 try:
                     record = json.loads(line.decode("utf-8", errors="ignore").strip())
                 except (ValueError, UnicodeError):
                     break
                 partial_metadata = dict(metadata)
                 facts = _session_fact_extract(record, partial_metadata)
-                db.execute("INSERT OR REPLACE INTO session_fact_messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                           (path, position, *facts))
+                save_session_fact_message(position, facts)
                 db.execute("INSERT OR REPLACE INTO session_fact_partial VALUES (?, ?)",
                            (path, json.dumps(partial_metadata)))
                 break
@@ -1653,8 +1681,7 @@ def _scan_session_fact_file(db, path, stat, previous, progress, files_done, file
                 record = None
             if record is not None:
                 facts = _session_fact_extract(record, metadata)
-                db.execute("INSERT OR REPLACE INTO session_fact_messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                           (path, position, *facts))
+                save_session_fact_message(position, facts)
             if (offset >= checkpoint_at or offset - checkpoint_position[0] + batch_state["bytes"] >= batch_bytes
                     or time.monotonic() - batch_state["started"] >= batch_seconds):
                 checkpoint(False)
@@ -1668,12 +1695,14 @@ def _merge_session_fact_file(db, path, metadata):
     days, models, modelcost, tools, files, file_set = {}, set(), {}, {}, [], set()
     cost = 0.0; turns = in_tok = out_tok = cached_tok = 0
     for message_id, day, model, usage, names, basenames in db.execute(
-            "SELECT message_id, day, model, usage, tools, files FROM session_fact_messages WHERE path = ? ORDER BY position", (path,)):
+            "SELECT m.message_id, m.day, models.model, m.usage, m.tools, m.files FROM session_fact_messages m "
+            "LEFT JOIN session_fact_models models ON models.id = m.model_id "
+            "WHERE m.file_id = (SELECT id FROM session_fact_paths WHERE path = ?) ORDER BY m.position", (path,)):
         if message_id is not None:
             inserted = db.execute("INSERT OR IGNORE INTO session_fact_seen VALUES (?)", (message_id,)).rowcount
             if not inserted:
                 continue
-        usage = json.loads(usage)
+        usage = dict(zip(SESSION_FACT_USAGE_FIELDS, json.loads(usage)))
         if usage and model:
             value, ai, bo, cr = _row_cost(model, usage)
             cost += value; turns += 1; models.add(model)
@@ -1699,6 +1728,7 @@ class SessionFactDigests(list):
     def __init__(self):
         super().__init__()
         self.gaps = {}
+        self.deleted = 0
 
 
 def _read_session_digests(days=None, progress=None):
@@ -1764,7 +1794,10 @@ def _read_owned_session_digests(days=None, progress=None, use_cache=True):
         db.execute("CREATE TEMP TABLE session_fact_stale_paths AS SELECT path FROM session_fact_owners WHERE root = ? "
                    "AND path NOT IN (SELECT path FROM session_fact_current_paths)", (root,))
         db.execute("DELETE FROM session_fact_owners WHERE root = ? AND path IN (SELECT path FROM session_fact_stale_paths)", (root,))
-        for table in ("session_fact_messages", "session_fact_files", "session_fact_partial", "session_fact_identity"):
+        db.execute("DELETE FROM session_fact_messages WHERE file_id IN (SELECT id FROM session_fact_paths "
+                   "WHERE path IN (SELECT path FROM session_fact_stale_paths) AND path NOT IN "
+                   "(SELECT path FROM session_fact_owners))")
+        for table in ("session_fact_paths", "session_fact_files", "session_fact_partial", "session_fact_identity"):
             db.execute(f"DELETE FROM {table} WHERE path IN (SELECT path FROM session_fact_stale_paths) "
                        "AND path NOT IN (SELECT path FROM session_fact_owners)")
         db.execute("INSERT OR IGNORE INTO session_fact_owners SELECT ?, path FROM session_fact_current_paths", (root,))
@@ -1772,9 +1805,17 @@ def _read_owned_session_digests(days=None, progress=None, use_cache=True):
         byte_count, batch_state = [0], {}
         db.execute("CREATE TEMP TABLE session_fact_seen (message_id TEXT PRIMARY KEY)")
 
+        deleted_paths = set()
+
         def omit_session_fact(path, reason):
-            out.gaps[path] = str(reason)
-            for table in ("session_fact_messages", "session_fact_files", "session_fact_partial", "session_fact_identity", "session_fact_owners"):
+            if isinstance(reason, FileNotFoundError):
+                if path not in deleted_paths:
+                    deleted_paths.add(path)
+                    out.deleted += 1
+            else:
+                out.gaps[path] = str(reason)
+            db.execute("DELETE FROM session_fact_messages WHERE file_id = (SELECT id FROM session_fact_paths WHERE path = ?)", (path,))
+            for table in ("session_fact_paths", "session_fact_files", "session_fact_partial", "session_fact_identity", "session_fact_owners"):
                 db.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
 
         def scan_listed_session_fact(path, stat, previous, callback, index):
@@ -1807,7 +1848,8 @@ def _read_owned_session_digests(days=None, progress=None, use_cache=True):
                 omit_session_fact(path, exc)
                 return
             if not use_cache:
-                for table in ("session_fact_messages", "session_fact_files", "session_fact_partial", "session_fact_identity", "session_fact_owners"):
+                db.execute("DELETE FROM session_fact_messages WHERE file_id = (SELECT id FROM session_fact_paths WHERE path = ?)", (path,))
+                for table in ("session_fact_paths", "session_fact_files", "session_fact_partial", "session_fact_identity", "session_fact_owners"):
                     db.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
             if d["cost"] <= 0 and not d["tools"]:
                 skipped_empty += 1
@@ -1838,12 +1880,16 @@ def _read_owned_session_digests(days=None, progress=None, use_cache=True):
         db.commit()
         if use_cache:
             for path, in db.execute("SELECT path FROM session_fact_current_paths ORDER BY path"):
-                if path not in out.gaps:
+                if path not in out.gaps and path not in deleted_paths:
                     merge_listed_session_fact(path)
+        if out.deleted:
+            print(f"Claude Code session transcripts deleted during scan: {out.deleted}")
         if out.gaps:
+            import sys
             print(f"Claude Code session total is incomplete: {len(out.gaps)} transcript gap(s):")
             for path, reason in out.gaps.items():
                 print(f"  {path}: {reason}")
+                print(f"file={path!r} transcript_read_failure count=1", file=sys.stderr)
     finally:
         db.close()
     if (skipped_empty or skipped_window) and os.environ.get("SPENDGUARD_CC_DEBUG"):

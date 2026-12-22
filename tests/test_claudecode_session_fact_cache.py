@@ -508,35 +508,60 @@ def test_session_fact_file_failures_report_incomplete_and_keep_other_results():
                         connections[-1].execute("DELETE FROM session_fact_files WHERE path = ?", (bad,))
                         removed.append(True)
                 capture = io.StringIO()
+                errors = io.StringIO()
                 cache = contextlib.nullcontext() if cached else mock.patch.object(
                     claudecode, "_session_cache_open", side_effect=OSError("fixture cache unavailable"))
                 with cache, mock.patch.object(claudecode, "_scan_session_fact_file", side_effect=altered_scan), \
-                        mock.patch.object(claudecode.os, "stat", side_effect=altered_stat), contextlib.redirect_stdout(capture):
+                        mock.patch.object(claudecode.os, "stat", side_effect=altered_stat), \
+                        contextlib.redirect_stdout(capture), contextlib.redirect_stderr(errors):
                     result = claudecode._read_session_digests(progress=delete_before_merge)
                 assert result == [expected], (cached, failure, result)
-                assert list(result.gaps) == [bad], (cached, failure, result.gaps)
                 report = capture.getvalue()
-                assert bad in report and "incomplete" in report.lower() and "1" in report, (cached, failure, report)
+                if failure in ("before_stat", "during_scan", "before_merge"):
+                    assert not result.gaps, (cached, failure, result.gaps)
+                    assert getattr(result, "deleted", 0) == 1, (cached, failure)
+                    assert not errors.getvalue(), (cached, failure, errors.getvalue())
+                else:
+                    assert list(result.gaps) == [bad], (cached, failure, result.gaps)
+                    assert bad in report and "incomplete" in report.lower() and "1" in report, (cached, failure, report)
+                    assert f"file={bad!r} transcript_read_failure count=1" in errors.getvalue(), (cached, failure, errors.getvalue())
                 if failure in ("truncated", "replaced"):
                     assert len(scan_attempts) == claudecode.SESSION_FACT_STABILITY_ATTEMPTS
 
 
-def test_session_fact_incomplete_basis_does_not_stamp():
+def test_session_fact_incomplete_basis_stamps_readable_results():
     from spendguard.analyze.spend_reporting import spend_reporting_accessors
     from spendguard.generate.spend_capture import plan_usage_basis
     class IncompleteSessionFactFixture(list):
         gaps = {"fixture": "unreadable"}
+    digest = {"day": "2026-01-01", "cost": 1, "sid": "fixture", "project": "fixture"}
     with tempfile.TemporaryDirectory() as root, \
             mock.patch.object(plan_usage_basis, "validate_plan_basis_saved_state"), \
             mock.patch.object(spend_reporting_accessors, "resolve_stamp_est_value") as stamp:
-        try:
-            plan_usage_basis.capture_claudecode_plan_basis({}, lambda: root, lambda **_: IncompleteSessionFactFixture())
-        except RuntimeError as exc:
-            assert "incomplete" in str(exc).lower()
-            assert "fixture" in str(exc) and "unreadable" in str(exc)
-        else:
-            raise AssertionError("incomplete session facts were stamped")
-        stamp.assert_not_called()
+        plan_usage_basis.capture_claudecode_plan_basis({}, lambda: root, lambda **_: IncompleteSessionFactFixture([digest]))
+        stamp.assert_called_once()
+        assert stamp.call_args.args[0][0]["spend_micros"] == digest["cost"] * 1_000_000
+
+
+def test_session_fact_snapshot_cut_complete_prefix_and_unterminated_record():
+    with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
+        path = os.path.join(root, "snapshot.jsonl")
+        line = json.dumps({"message": {"content": [{"type": "tool_use", "name": "fixture-tool", "input": {}}]}})
+        with open(path, "w") as stream:
+            stream.write(line)
+        expected = claudecode._digest(path, set())
+        expected["sid"] = os.path.basename(path)[:48]
+        assert claudecode._read_session_digests() == [expected]
+        real_scan = claudecode._scan_session_fact_file
+        def append_after_snapshot(*args, **kwargs):
+            with open(path, "a") as stream:
+                stream.write(" \n")
+            return real_scan(*args, **kwargs)
+        # Force a fresh scan of the same valid unterminated JSON while its line grows.
+        with mock.patch.object(claudecode, "_session_cache_open", side_effect=OSError("fixture cache unavailable")), \
+                mock.patch.object(claudecode, "_scan_session_fact_file", side_effect=append_after_snapshot):
+            assert claudecode._read_session_digests() == []
+        assert claudecode._read_session_digests() == [expected]
 
 
 def test_session_fact_batch_configuration_read_once_per_run():
@@ -570,5 +595,6 @@ if __name__ == "__main__":
     test_session_fact_cache_unavailable_streams_one_file_at_a_time()
     test_session_fact_live_writer_snapshot_and_next_scan()
     test_session_fact_file_failures_report_incomplete_and_keep_other_results()
-    test_session_fact_incomplete_basis_does_not_stamp()
+    test_session_fact_incomplete_basis_stamps_readable_results()
+    test_session_fact_snapshot_cut_complete_prefix_and_unterminated_record()
     test_session_fact_batch_configuration_read_once_per_run()
