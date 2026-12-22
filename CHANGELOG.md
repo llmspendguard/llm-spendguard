@@ -4,6 +4,26 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.83] — 2026-12-21
+
+### Added
+- **Results and typed lane refusals report the deadline that was applied.**
+  - `applied_deadline_s`, `deadline_basis` and `deadline_attempts` are on call results, `LaneRetryableRefusal` and
+    `LaneUnavailableRefusal`. An unknown provider default is `None` with basis `provider_default_unknown`, never a guess.
+  - A metered fallback gets only the time left on the caller's deadline. The fields are not on the ledger row yet. (#633)
+
+### Fixed
+- **Subscription lanes are paced host-wide after a 429.** All processes on the host share the lane's wait window. Retries back
+  off inside the caller's deadline, and a call gives up its lane slot while it waits. (#632)
+- **One deadline bounds the whole Z.ai call,** including name lookup, connect, TLS handshake and a slowly trickling body.
+  Before this, each socket read had its own timeout, so a trickling reply could run far past the caller's deadline. A name
+  lookup cannot be interrupted, but it can no longer hold the caller or send a request after expiry.
+- **Overlapping user-site updates no longer refuse each other.** `spendguard distribute` could fail with
+  `quarantine staging audit ownership gap` when it saw another update's staging folder before its audit was written. A
+  staging folder that really has no audit is still refused.
+- **Two CI failures that passed on re-run:** the delegate wait test hands off by event, and a coverage file with no data is
+  reported by name and counted instead of failing the shard. A corrupt file that has data still fails.
+
 ## [0.16.82] — 2026-12-21
 
 ### Fixed

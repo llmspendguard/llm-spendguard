@@ -10,11 +10,22 @@ from unittest.mock import patch
 import time
 
 from spendguard import dispatch, execution_journal, models
-from spendguard.generate.execution import execution_accessors, zai_exec
+from spendguard.generate.execution import zai_exec
 
 
 def test_direct_zai_http_runs_under_dispatch_admission():
     admissions = []
+    acquire_lane = dispatch.acquire_explicit_lane
+    release_lane = dispatch.release_explicit_lane
+
+    def acquire(*args, **kwargs):
+        result = acquire_lane(*args, **kwargs)
+        admissions.append(("acquired", dispatch.holding()))
+        return result
+
+    def release(*args, **kwargs):
+        admissions.append(("releasing", dispatch.holding()))
+        return release_lane(*args, **kwargs)
 
     class Response:
         def __enter__(self):
@@ -27,13 +38,15 @@ def test_direct_zai_http_runs_under_dispatch_admission():
             return b'{"content":[{"type":"text","text":"ok"}]}'
 
     def send(*args, **kwargs):
-        admissions.append(dispatch.holding())
+        admissions.append(("send", True))
         return Response()
 
     with (patch.object(zai_exec, "_key", return_value="fixture"),
-          patch.object(execution_accessors, "admit_prepared_provider_call", side_effect=send)):
+          patch.object(dispatch, "acquire_explicit_lane", side_effect=acquire),
+          patch.object(dispatch, "release_explicit_lane", side_effect=release),
+          patch.object(zai_exec, "_open_zai_url", side_effect=send)):
         assert zai_exec.run_prompt("fixture", max_tokens=1)["text"] == "ok"
-    assert admissions == [True]
+    assert admissions == [("acquired", True), ("send", True), ("releasing", True)]
     assert not dispatch.holding()
 
 
@@ -45,7 +58,7 @@ def test_direct_zai_partial_rate_limit_is_never_replayed():
 
     with (patch.object(zai_exec, "_key", return_value="fixture"),
           patch.object(models, "thinking_budget", return_value=1),
-          patch.object(execution_accessors, "admit_prepared_provider_call", side_effect=send) as provider):
+          patch.object(zai_exec, "_open_zai_url", side_effect=send) as provider):
         result = zai_exec.run_prompt("fixture", max_tokens=2, reasoning="high")
     assert provider.call_count == 1
     assert result["usage"] == body["usage"] and result["partial_body"]
@@ -64,7 +77,7 @@ def test_direct_zai_partial_response_never_retries_thinking_request():
 
     with (patch.object(zai_exec, "_key", return_value="fixture"),
           patch.object(models, "thinking_budget", return_value=1),
-          patch.object(execution_accessors, "admit_prepared_provider_call", return_value=PartialResponse()) as provider):
+          patch.object(zai_exec, "_open_zai_url", return_value=PartialResponse()) as provider):
         result = zai_exec.run_prompt("fixture", max_tokens=2, reasoning="high")
     assert provider.call_count == 1
     assert result["completion_bytes"] == b"partial"
@@ -78,7 +91,7 @@ def test_direct_zai_preparation_counts_against_deadline():
         return "fixture"
 
     with (patch.object(zai_exec, "_key", side_effect=delayed_key),
-          patch.object(execution_accessors, "admit_prepared_provider_call") as provider):
+          patch.object(zai_exec, "_open_zai_url") as provider):
         result = zai_exec.run_prompt("fixture", max_tokens=1, timeout=timeout)
     assert result["timed_out"]
     provider.assert_not_called()
@@ -94,7 +107,7 @@ def test_direct_zai_incomplete_error_body_does_not_replay():
 
     with (patch.object(zai_exec, "_key", return_value="fixture"),
           patch.object(models, "thinking_budget", return_value=1),
-          patch.object(execution_accessors, "admit_prepared_provider_call", side_effect=send) as provider):
+          patch.object(zai_exec, "_open_zai_url", side_effect=send) as provider):
         result = zai_exec.run_prompt("fixture", max_tokens=2, reasoning="high")
     assert provider.call_count == 1
     assert result["completion_bytes"] == b"partial"
@@ -118,7 +131,7 @@ def test_direct_zai_chunk_then_timeout_does_not_replay():
           patch.object(models, "thinking_budget", return_value=1),
           patch.object(execution_journal, "current_durable_execution_id", return_value="fixture"),
           patch.object(execution_journal, "append_durable_execution_evidence"),
-          patch.object(execution_accessors, "admit_prepared_provider_call", return_value=InterruptedResponse()) as provider):
+          patch.object(zai_exec, "_open_zai_url", return_value=InterruptedResponse()) as provider):
         result = zai_exec.run_prompt("fixture", max_tokens=2, reasoning="high")
     assert provider.call_count == 1
     assert result["completion_bytes"] == b"partial"

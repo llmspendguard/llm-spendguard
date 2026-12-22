@@ -13,7 +13,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from unittest import mock
 
 
@@ -30,7 +29,6 @@ from test_delegate_cancel_process_group import (  # noqa: E402
 )
 
 CONTROLS_PROCESS_BOUND_S = 5
-CONTROLS_FINISH_DELAY_S = 0.15
 CONTROLS_WAIT_TIMEOUT_S = 0.02
 CONTROLS_IDLE_PROCESS_CODE = "import sys; print('ready', flush=True); sys.stdin.read()"
 CONTROLS_MUTATION_ENV = "SPENDGUARD_CONTROLS_MUTATION"
@@ -69,9 +67,10 @@ def assert_controls_wait_and_finish_signal():
     waiting_job_id = create_controls_fixture_job()
     completion_payload = {"status": "executed", "execution": {"text": __name__}}
     terminal_written = threading.Event()
+    timeout_observed = threading.Event()
 
     def write_controls_delayed_terminal():
-        time.sleep(CONTROLS_FINISH_DELAY_S)
+        timeout_observed.wait()
         delegate_jobs.finish_delegate_job(waiting_job_id, state="done", result_payload=completion_payload)
         terminal_written.set()
 
@@ -80,6 +79,7 @@ def assert_controls_wait_and_finish_signal():
     try:
         timeout_result = delegate_jobs.wait_for_delegate_job(waiting_job_id, timeout=CONTROLS_WAIT_TIMEOUT_S)
         assert timeout_result["state"] == "running" and timeout_result["wait_timed_out"]
+        timeout_observed.set()
         collected = delegate_jobs.wait_for_delegate_job(waiting_job_id, timeout=CONTROLS_PROCESS_BOUND_S)
         assert terminal_written.wait(CONTROLS_PROCESS_BOUND_S)
         assert collected == {**completion_payload, "state": "done"}, "wait returned before completion"
@@ -90,7 +90,39 @@ def assert_controls_wait_and_finish_signal():
         state = json.loads((directory / execution_journal.EXECUTION_STATE_FILENAME).read_text())
         assert state["state"] == "success", "finish signal was not written promptly"
     finally:
+        timeout_observed.set()
         finisher.join(CONTROLS_PROCESS_BOUND_S)
+
+
+def test_controls_timeout_precedes_terminal_under_delayed_waiter():
+    """A descheduled waiter must still observe the running job before completion."""
+    schedule_reached = threading.Event()
+    original_start = threading.Thread.start
+    original_wait = threading.Event.wait
+    original_finish = delegate_jobs.finish_delegate_job
+    finisher = None
+
+    def finish_controls_before_resuming_waiter(*args, **kwargs):
+        try:
+            return original_finish(*args, **kwargs)
+        finally:
+            schedule_reached.set()
+
+    def observe_controls_finisher_wait(event, timeout=None):
+        if threading.current_thread() is finisher:
+            schedule_reached.set()
+        return original_wait(event, timeout)
+
+    def delay_controls_waiter_after_thread_start(thread):
+        nonlocal finisher
+        finisher = thread
+        original_start(thread)
+        assert original_wait(schedule_reached, CONTROLS_PROCESS_BOUND_S)
+
+    with (mock.patch.object(threading.Thread, "start", delay_controls_waiter_after_thread_start),
+          mock.patch.object(threading.Event, "wait", observe_controls_finisher_wait),
+          mock.patch.object(delegate_jobs, "finish_delegate_job", finish_controls_before_resuming_waiter)):
+        assert_controls_wait_and_finish_signal()
 
 
 def assert_controls_cancel_real_worker(force):
@@ -244,6 +276,8 @@ with contextlib.ExitStack() as mutations:
             lambda job_id, timeout=None: {**delegate_jobs.read_delegate_job_result(job_id), "wait_timed_out": True}))
     if mutation in (None, "wait-no-block", "finish-no-terminal"):
         assert_controls_wait_and_finish_signal()
+        if mutation is None:
+            test_controls_timeout_precedes_terminal_under_delayed_waiter()
     if mutation in (None, "cancel-no-signal", CONTROLS_CANCEL_SKIP_ORPHAN_GROUP_MUTATION):
         if host_permits_foreign_session_killpg():
             if mutation in (None, "cancel-no-signal"):

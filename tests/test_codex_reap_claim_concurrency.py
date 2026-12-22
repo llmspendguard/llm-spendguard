@@ -6,7 +6,10 @@ align_test_startup_home("sg-reap-claims-")
 import datetime
 import os
 import multiprocessing
+from multiprocessing.connection import wait
 from pathlib import Path
+import sys
+import tempfile
 import threading
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -19,6 +22,8 @@ from spendguard import config, delegate_jobs, warm_stdio_daemon  # noqa: E402
 
 REAP_CLAIM_WAIT_S = 2
 REAP_CLAIM_BUSY_MS = 100
+REAP_CLAIM_NO_STARTUP_BUDGET = 0
+REAP_CLAIM_OWNER_FAILURE = "claim owner failure sentinel"
 REAP_CLAIM_SETTINGS = {"enabled": True, "success_grace_s": 0, "failure_grace_s": 0,
                        "max_per_pass": 10, "delete_timeout_s": 10, "max_delete_attempts": 3}
 
@@ -104,20 +109,51 @@ def install_claim_before_reaper_is_killed(target, ready):
         connection.execute("INSERT INTO delegate_codex_session_reap_claims "
                            "(thread_id,owner_pid,owner_birth,owner_psutil_version) VALUES(?,?,?,?)",
                            (target, pid, psutil.Process(pid).create_time(), psutil.__version__))
-    ready.set()
-    threading.Event().wait(REAP_CLAIM_WAIT_S * 2)
+    ready.send(True)
+    threading.Event().wait()
+
+
+def start_reap_claim_owner_capturing_stderr(owner, stderr_path):
+    stderr_fd = sys.__stderr__.fileno()
+    saved_stderr_fd = os.dup(stderr_fd)
+    try:
+        with open(stderr_path, "w", encoding="utf-8") as stderr_file:
+            os.dup2(stderr_file.fileno(), stderr_fd)
+            owner.start()
+    finally:
+        os.dup2(saved_stderr_fd, stderr_fd)
+        os.close(saved_stderr_fd)
+
+
+def await_reap_claim_owner(owner, ready, stderr_path):
+    wait([ready, owner.sentinel])
+    if ready.poll():
+        try:
+            if ready.recv():
+                return
+        except EOFError:
+            pass
+    owner.join()
+    stderr = Path(stderr_path).read_text(encoding="utf-8") if Path(stderr_path).exists() else ""
+    raise AssertionError(f"claim owner exited before starting (exit code {owner.exitcode}); stderr:\n{stderr}")
 
 
 def check_reap_claim_dead_owner_recovery():
     job_id, target = create_reap_claim_fixture()
-    ready = multiprocessing.Event()
-    owner = multiprocessing.Process(target=install_claim_before_reaper_is_killed, args=(target, ready))
-    owner.start()
-    try:
-        assert ready.wait(REAP_CLAIM_WAIT_S), "claim owner did not start"
-    finally:
-        owner.terminate()
-        owner.join(REAP_CLAIM_WAIT_S)
+    with tempfile.TemporaryDirectory() as directory:
+        stderr_path = Path(directory) / "owner-stderr"
+        ready, sender = multiprocessing.Pipe(duplex=False)
+        owner = multiprocessing.Process(target=install_claim_before_reaper_is_killed,
+                                        args=(target, sender))
+        start_reap_claim_owner_capturing_stderr(owner, stderr_path)
+        sender.close()
+        try:
+            await_reap_claim_owner(owner, ready, stderr_path)
+        finally:
+            if owner.is_alive():
+                owner.terminate()
+            owner.join()
+            ready.close()
     assert not owner.is_alive(), "claim owner did not terminate"
     with patch.object(config, "codex_session_reap_settings", return_value=REAP_CLAIM_SETTINGS), \
             patch.object(config, "lane_exec_env", return_value={}), \
@@ -132,6 +168,70 @@ def check_reap_claim_dead_owner_recovery():
     print("PASS killed reaper claim recovered and cleared")
 
 
+def check_reap_claim_owner_without_startup_budget():
+    with patch.dict(globals(), {"REAP_CLAIM_WAIT_S": REAP_CLAIM_NO_STARTUP_BUDGET}):
+        check_reap_claim_dead_owner_recovery()
+
+
+def fail_reap_claim_owner_for_stderr(stderr_path, sender):
+    raise RuntimeError(REAP_CLAIM_OWNER_FAILURE)
+
+
+def check_reap_claim_owner_exit_reports_stderr():
+    with tempfile.TemporaryDirectory() as directory:
+        stderr_path = Path(directory) / "owner-stderr"
+        ready, sender = multiprocessing.Pipe(duplex=False)
+        owner = multiprocessing.Process(target=fail_reap_claim_owner_for_stderr, args=(stderr_path, sender))
+        start_reap_claim_owner_capturing_stderr(owner, stderr_path)
+        sender.close()
+        try:
+            try:
+                await_reap_claim_owner(owner, ready, stderr_path)
+            except AssertionError as error:
+                assert REAP_CLAIM_OWNER_FAILURE in str(error), str(error)
+            else:
+                raise AssertionError("exited claim owner was accepted as started")
+        finally:
+            if owner.is_alive():
+                owner.terminate()
+            owner.join()
+            ready.close()
+
+
+def reject_reap_claim_owner_bootstrap():
+    raise RuntimeError(REAP_CLAIM_OWNER_FAILURE)
+
+
+class ReapClaimOwnerBootstrapFailure:
+    def __reduce__(self):
+        return reject_reap_claim_owner_bootstrap, ()
+
+
+def check_reap_claim_owner_bootstrap_stderr():
+    with tempfile.TemporaryDirectory() as directory:
+        stderr_path = Path(directory) / "owner-stderr"
+        context = multiprocessing.get_context("spawn")
+        ready, sender = context.Pipe(duplex=False)
+        owner = context.Process(target=fail_reap_claim_owner_for_stderr,
+                                args=(ReapClaimOwnerBootstrapFailure(), sender))
+        start_reap_claim_owner_capturing_stderr(owner, stderr_path)
+        sender.close()
+        try:
+            try:
+                await_reap_claim_owner(owner, ready, stderr_path)
+            except AssertionError as error:
+                assert REAP_CLAIM_OWNER_FAILURE in str(error), str(error)
+            else:
+                raise AssertionError("failed bootstrap was accepted as started")
+        finally:
+            if owner.is_alive():
+                owner.terminate()
+            owner.join()
+            ready.close()
+
+
 if __name__ == "__main__":
     check_reap_claim_concurrent_leases()
-    check_reap_claim_dead_owner_recovery()
+    check_reap_claim_owner_without_startup_budget()
+    check_reap_claim_owner_exit_reports_stderr()
+    check_reap_claim_owner_bootstrap_stderr()

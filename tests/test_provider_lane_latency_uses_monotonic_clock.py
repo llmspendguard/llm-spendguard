@@ -230,7 +230,7 @@ def _run_zai_clock_case(monkeypatch, wall_step, elapsed_step, fail=False):
             raise OSError(_PROVIDER_CLOCK_PROMPT)
         return ZaiClockResponse()
 
-    monkeypatch.setattr(zai_exec.urllib.request, "urlopen", finish_zai_request)
+    monkeypatch.setattr(zai_exec, "_open_zai_url", finish_zai_request)
     return zai_exec.run_prompt(_PROVIDER_CLOCK_PROMPT, max_tokens=_PROVIDER_CLOCK_TOKEN_COUNT)
 
 

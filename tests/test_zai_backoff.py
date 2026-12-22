@@ -58,21 +58,21 @@ def _urlopen_seq(seq):
 
 print("-- 429 → 429 → ok: retried with backoff, SUCCEEDS (no hard miss) --")
 uf, calls = _urlopen_seq(["429", "429", "ok"])
-urllib.request.urlopen = uf
+zai_exec._open_zai_url = uf
 r = zai_exec.run_prompt("hi", model="glm-5.3")
 ck("succeeded after transient 429s", r.get("text") == "ok" and r.get("error") is None)
 ck("took exactly 3 attempts (2 retries then success)", calls["n"] == 3)
 
 print("-- 429 forever: bounded — errors only after _ZAI_MAX_429_RETRIES+1 attempts, never infinite --")
 uf2, calls2 = _urlopen_seq(["429"])
-urllib.request.urlopen = uf2
+zai_exec._open_zai_url = uf2
 r2 = zai_exec.run_prompt("hi", model="glm-5.3")
 ck("gives up with an error", bool(r2.get("error")) and r2.get("text") is None)
 ck("bounded at MAX_429_RETRIES+1 attempts", calls2["n"] == zai_exec._ZAI_MAX_429_RETRIES + 1)
 
 print("-- non-429 (500) fails FAST: only 429 is treated as transient --")
 uf3, calls3 = _urlopen_seq(["500"])
-urllib.request.urlopen = uf3
+zai_exec._open_zai_url = uf3
 r3 = zai_exec.run_prompt("hi", model="glm-5.3")      # no reasoning → no thinking → no strip-retry either
 ck("a 500 is not retried (1 attempt)", bool(r3.get("error")) and calls3["n"] == 1)
 
@@ -81,7 +81,7 @@ class _ZaiMissingUsageResponse(_OkResp):
         return json.dumps({"content": []}).encode()
 
 
-urllib.request.urlopen = lambda *a, **k: _ZaiMissingUsageResponse()
+zai_exec._open_zai_url = lambda *a, **k: _ZaiMissingUsageResponse()
 unknown_result = zai_exec.run_prompt("hi", model="glm-5.3")
 ck("absent provider usage stays unknown", unknown_result["in_tok"] is None and unknown_result["out_tok"] is None)
 

@@ -63,6 +63,10 @@ version and shard. The aggregation job verifies all shard reports and coverage
 files exist, with every expected case passed exactly once, before combining
 coverage and enforcing both floors. Missing, duplicate, stale or failed evidence
 raises `GateShardEvidenceError`; it never becomes a smaller passing gate.
+A zero-byte partial or a valid partial with no measured files is retained in the
+hashed inventory and reported as a counted gap with its name and byte size at
+snapshot and verification. A shard still needs measured branch coverage; a
+non-empty corrupt partial remains an error.
 
 ## Stored timing and sharding
 

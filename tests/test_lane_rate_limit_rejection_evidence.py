@@ -255,7 +255,7 @@ def test_direct_zai_retries_only_after_releasing_and_reacquiring():
     fan = execution_accessors.bulk_fan_admission_context.set((None, lambda: not admissions.append("admit")))
     try:
         with (patch.object(zai_exec, "_key", return_value="fixture"),
-              patch.object(zai_exec.urllib.request, "urlopen", side_effect=send),
+              patch.object(zai_exec, "_open_zai_url", side_effect=send),
               patch.object(dispatch, "suspend_current_admission", wraps=dispatch.suspend_current_admission) as suspend,
               patch.object(dispatch, "reacquire_suspended_admission", wraps=dispatch.reacquire_suspended_admission) as reacquire):
             result = zai_exec.run_prompt("fixture", max_tokens=1)

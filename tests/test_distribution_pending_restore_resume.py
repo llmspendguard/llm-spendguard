@@ -4,10 +4,13 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-distribution-pending-restore-resume-")
 import contextlib
+import fcntl
 import io
 import json
 import multiprocessing
+import os
 import tempfile
+import threading
 from pathlib import Path
 from unittest import mock
 
@@ -428,6 +431,185 @@ def pause_distribution_quarantine_after_mkdir(site, quarantine_root, persisted, 
             distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
 
 
+def guard_distribution_concurrent_quarantine_root_creation():
+    with tempfile.TemporaryDirectory() as directory:
+        home = Path(directory).resolve()
+        quarantine_root = home / 'quarantine'
+        arrivals = threading.Barrier(2, timeout=RESTORE_PROCESS_WAIT_SECONDS)
+        original_mkdir = Path.mkdir
+        results = []
+        failures = []
+
+        def synchronize_root_creation(path, *args, **kwargs):
+            if path == quarantine_root:
+                arrivals.wait()
+            return original_mkdir(path, *args, **kwargs)
+
+        def create_root():
+            try:
+                results.append(distribution_user_site.verify_distribution_quarantine_root(quarantine_root, create=True))
+            except Exception as error:
+                failures.append(error)
+
+        with mock.patch('spendguard.platform.host_scheduler_boundary.configured_distribution_quarantine_home', return_value=home), \
+                mock.patch.object(Path, 'mkdir', synchronize_root_creation):
+            workers = [threading.Thread(target=create_root) for _ in range(arrivals.parties)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(RESTORE_PROCESS_WAIT_SECONDS)
+            assert all(not worker.is_alive() for worker in workers)
+            assert not failures, failures
+            assert len(results) == arrivals.parties and len(set(results)) == 1
+
+
+def guard_distribution_legacy_adoption_overlaps_staging():
+    with tempfile.TemporaryDirectory() as directory:
+        home = Path(directory)
+        quarantine_root = home / 'quarantine'
+        quarantine_root.mkdir()
+        site = home / 'site'
+        site.mkdir()
+        legacy_entered = threading.Event()
+        resume_legacy = threading.Event()
+        staging_entered = threading.Event()
+        resume_staging = threading.Event()
+        failures = []
+        original_legacy = distribution_user_site.verify_distribution_legacy_quarantine
+        original_mkdir = distribution_user_site.os.mkdir
+
+        def pause_legacy(root):
+            if threading.current_thread().name == 'legacy-adopter':
+                legacy_entered.set()
+                assert resume_legacy.wait(RESTORE_PROCESS_WAIT_SECONDS)
+            return original_legacy(root)
+
+        def pause_staging(*args, **kwargs):
+            result = original_mkdir(*args, **kwargs)
+            if Path(args[0]).name.startswith(distribution_user_site.USER_SITE_STAGING_PREFIX):
+                staging_entered.set()
+                assert resume_staging.wait(RESTORE_PROCESS_WAIT_SECONDS)
+            return result
+
+        def run_legacy():
+            try:
+                distribution_user_site.verify_distribution_quarantine_root(quarantine_root)
+            except Exception as error:
+                failures.append(error)
+
+        def run_publisher():
+            try:
+                distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+            except Exception as error:
+                failures.append(error)
+
+        with mock.patch('spendguard.platform.host_scheduler_boundary.configured_distribution_quarantine_home', return_value=home.resolve()), \
+                mock.patch.object(distribution_user_site, 'verify_distribution_legacy_quarantine', side_effect=pause_legacy), \
+                mock.patch.object(distribution_user_site.os, 'mkdir', side_effect=pause_staging):
+            first = threading.Thread(target=run_legacy, name='legacy-adopter')
+            second = threading.Thread(target=run_publisher, name='legacy-publisher')
+            first.start()
+            try:
+                assert legacy_entered.wait(RESTORE_PROCESS_WAIT_SECONDS)
+                descriptor = os.open(quarantine_root, os.O_RDONLY)
+                try:
+                    try:
+                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        serialized = True
+                    else:
+                        serialized = False
+                        fcntl.flock(descriptor, fcntl.LOCK_UN)
+                finally:
+                    os.close(descriptor)
+                second.start()
+                if not serialized:
+                    assert staging_entered.wait(RESTORE_PROCESS_WAIT_SECONDS)
+                    resume_legacy.set()
+                    first.join(RESTORE_PROCESS_WAIT_SECONDS)
+                    assert not first.is_alive()
+            finally:
+                resume_legacy.set()
+                resume_staging.set()
+                first.join(RESTORE_PROCESS_WAIT_SECONDS)
+                if second.ident is not None:
+                    second.join(RESTORE_PROCESS_WAIT_SECONDS)
+            assert not first.is_alive() and not second.is_alive()
+            assert not failures, failures
+
+
+def guard_distribution_overlapping_site_convergences():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        sites = [root / 'first-site', root / 'second-site']
+        for site in sites:
+            site.mkdir()
+        quarantine_root = root / 'quarantine'
+        distribution_user_site.verify_distribution_quarantine_root(quarantine_root, create=True)
+        persisted = threading.Event()
+        resume = threading.Event()
+        second_started = threading.Event()
+        results = {}
+        original_mkdir = distribution_user_site.os.mkdir
+
+        def pause_first_staging(*args, **kwargs):
+            result = original_mkdir(*args, **kwargs)
+            if (threading.current_thread().name == 'first-convergence'
+                    and Path(args[0]).name.startswith(distribution_user_site.USER_SITE_STAGING_PREFIX)):
+                persisted.set()
+                assert resume.wait(RESTORE_PROCESS_WAIT_SECONDS), 'first convergence did not resume'
+            return result
+
+        target = {'version': 'fixture', 'sha': 'fixture'}
+        proof = {'confirmed': True, 'version': 'fixture', 'metadata_version': 'fixture',
+                 'sha': 'fixture', 'dirty': False, 'gate_enforcing': True, 'import_path': str(root / 'other')}
+
+        def converge_overlapping_site(index):
+            if index:
+                second_started.set()
+            site = sites[index]
+            python = str(site)
+            plan = {'site': str(site), 'externally_managed': False}
+            results[index] = distribution.converge_editable_dev_venv_after_live_probe(
+                python, {}, None, {python: plan}, 'wheel', target,
+                {'install_timeout_s': 1, 'probe_timeout_s': 1}, 'checkout')
+
+        with mock.patch.object(distribution_user_site.os, 'mkdir', side_effect=pause_first_staging), \
+                mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: 1 if key == distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING else str(quarantine_root)), \
+                mock.patch.object(distribution, 'probe_distribution_interpreter', return_value=proof), \
+                mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime', return_value=root / 'runtime'), \
+                mock.patch.object(distribution_user_site, 'install_selected_distribution_user_hook', return_value=0):
+            first = threading.Thread(target=converge_overlapping_site, args=(0,), name='first-convergence')
+            second = threading.Thread(target=converge_overlapping_site, args=(1,), name='second-convergence')
+            first.start()
+            try:
+                assert persisted.wait(RESTORE_PROCESS_WAIT_SECONDS), 'first staging was not created'
+                descriptor = os.open(quarantine_root, os.O_RDONLY)
+                try:
+                    try:
+                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        serialized = True
+                    else:
+                        serialized = False
+                        fcntl.flock(descriptor, fcntl.LOCK_UN)
+                finally:
+                    os.close(descriptor)
+                second.start()
+                assert second_started.wait(RESTORE_PROCESS_WAIT_SECONDS), 'second convergence did not start'
+                if not serialized:
+                    second.join(RESTORE_PROCESS_WAIT_SECONDS)
+                    assert not second.is_alive(), 'second convergence did not finish'
+            finally:
+                resume.set()
+                first.join(RESTORE_PROCESS_WAIT_SECONDS)
+                if second.ident is not None:
+                    second.join(RESTORE_PROCESS_WAIT_SECONDS)
+            assert not first.is_alive() and not second.is_alive(), 'convergences did not finish'
+            assert results[0][1] is None, results[0]
+            assert results[1][1] is None, results[1]
+
+
 def guard_distribution_live_staging_check_and_abandonment():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -670,7 +852,10 @@ def guard_distribution_snapshot_audit_failure_is_named():
 
 if __name__ == '__main__':
     failures = []
-    cases = [('intent_before_mkdir', guard_distribution_intent_before_mkdir_recovers, ()),
+    cases = [('concurrent_quarantine_root_creation', guard_distribution_concurrent_quarantine_root_creation, ()),
+             ('legacy_adoption_overlaps_staging', guard_distribution_legacy_adoption_overlaps_staging, ()),
+             ('overlapping_site_convergences', guard_distribution_overlapping_site_convergences, ()),
+             ('intent_before_mkdir', guard_distribution_intent_before_mkdir_recovers, ()),
              ('existing_staging_destination', guard_distribution_existing_staging_destination_is_untouched, ()),
              ('live_staging_check', guard_distribution_live_staging_check_and_abandonment, ()),
              ('staging_published_during_inspection', guard_distribution_staging_published_during_inspection, ()),

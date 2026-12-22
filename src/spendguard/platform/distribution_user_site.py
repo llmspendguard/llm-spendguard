@@ -10,6 +10,7 @@ from __future__ import annotations
 
 
 import csv
+import contextlib
 import ctypes
 import difflib
 import getpass
@@ -387,8 +388,8 @@ def resolve_distribution_restore_conflict(conflict_id, choice, quarantine_root=N
     descriptor = os.open(root, os.O_RDONLY)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        root_id = verify_distribution_quarantine_root(root)
-        verify_distribution_quarantine_audits(root, root_id)
+        root_id = verify_distribution_quarantine_root(root, locked=True)
+        verify_distribution_quarantine_audits_locked(root, root_id)
         matches = [(audit, state, entry, moved) for audit, state, entry, moved in distribution_conflict_items(root)
                    if f'{audit.parent.name}/{moved.parent.name}' == conflict_id]
         if len(matches) != 1:
@@ -440,7 +441,7 @@ def resolve_distribution_restore_conflict(conflict_id, choice, quarantine_root=N
         os.close(descriptor)
 
 
-def verify_distribution_quarantine_root(root, *, create=False):
+def verify_distribution_quarantine_root(root, *, create=False, locked=False):
     """Authenticate the root before any quarantine mutation or retention."""
     from .host_scheduler_boundary import configured_distribution_quarantine_home
 
@@ -448,13 +449,24 @@ def verify_distribution_quarantine_root(root, *, create=False):
     home = configured_distribution_quarantine_home()
     created = False
     if not root.exists() and create:
-        root.mkdir(parents=True, mode=USER_SITE_ROOT_MODE)
-        created = True
+        try:
+            root.mkdir(parents=True, mode=USER_SITE_ROOT_MODE)
+        except FileExistsError:
+            pass
+        else:
+            created = True
     if root.is_symlink() or not root.is_dir():
         raise RuntimeError(f'quarantine root ownership gap: invalid directory: {root}')
     stat = root.stat()
     if stat.st_uid != os.getuid() or stat.st_mode & USER_SITE_UNSAFE_MODE:
         raise RuntimeError(f'quarantine root ownership gap: unsafe owner or mode: {root}')
+    lock = contextlib.nullcontext() if locked else lock_distribution_quarantine_publication(root)
+    with lock:
+        return verify_distribution_quarantine_root_marker(root, home, created)
+
+
+def verify_distribution_quarantine_root_marker(root, home, created):
+    """Authenticate or adopt the marker while quarantine publication is excluded."""
     marker_path = root / USER_SITE_ROOT_MARKER
     adopted = False
     if not marker_path.exists():
@@ -531,8 +543,26 @@ def adopt_distribution_quarantine_audits(root, root_id):
             journal, ''.join(json.dumps(event) + '\n' for event in events))
 
 
+@contextlib.contextmanager
+def lock_distribution_quarantine_publication(root):
+    """Exclude scans while a staging audit is being published across sites."""
+    descriptor = os.open(root, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+
+
 def verify_distribution_quarantine_audits(root, root_id):
     """Preflight all audited directories before touching any of them."""
+    with lock_distribution_quarantine_publication(root):
+        verify_distribution_quarantine_audits_locked(root, root_id)
+
+
+def verify_distribution_quarantine_audits_locked(root, root_id):
+    """Inspect audits with staging publication excluded."""
     for directory in root.iterdir():
         if (directory.is_dir() and not directory.is_symlink()
                 and directory.name.startswith(USER_SITE_STAGING_PREFIX)
@@ -600,22 +630,8 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
     intent = {'event': 'intent', 'path': str(staging), 'site': str(Path(site).resolve()),
               'attempt': staging.name, 'created_at': time.time()}
     append_distribution_staging_intent(root, intent)
-    try:
-        os.mkdir(staging)
-    except FileExistsError as exc:
-        retire_distribution_staging_intent(root, staging)
-        raise RuntimeError(f'user-site staging destination exists gap: {staging}') from exc
-    descriptor = os.open(root, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
     quarantine = staging.with_name(USER_SITE_FINAL_PREFIX + staging.name.removeprefix(USER_SITE_STAGING_PREFIX))
     marker = {'attempt': staging.name, 'site': str(Path(site).resolve())}
-    with (staging / USER_SITE_OWNERSHIP_MARKER).open('x') as marker_file:
-        marker_file.write(json.dumps(marker))
-        marker_file.flush()
-        os.fsync(marker_file.fileno())
     entries = []
     audit = staging / USER_SITE_AUDIT_FILENAME
     hook = Path(site) / 'usercustomize.py'
@@ -623,16 +639,35 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
     hook_exists = hook.is_file() or hook.is_symlink()
     state = {'root_id': root_id, 'site': str(site), 'ownership': marker, 'entries': entries, 'hook_exists': hook_exists,
              'restored': False, 'state': 'snapshotting'}
-    try:
-        write_distribution_restore_audit(audit, state)
-    except Exception as exc:
-        raise RuntimeError(f'quarantine audit gap: {staging}: {exc}') from exc
-    staging.rename(quarantine)
-    descriptor = os.open(root, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    staging_collision = None
+    with lock_distribution_quarantine_publication(root):
+        try:
+            os.mkdir(staging)
+        except FileExistsError as exc:
+            staging_collision = exc
+        else:
+            descriptor = os.open(root, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+            with (staging / USER_SITE_OWNERSHIP_MARKER).open('x') as marker_file:
+                marker_file.write(json.dumps(marker))
+                marker_file.flush()
+                os.fsync(marker_file.fileno())
+            try:
+                write_distribution_restore_audit(audit, state)
+            except Exception as exc:
+                raise RuntimeError(f'quarantine audit gap: {staging}: {exc}') from exc
+            staging.rename(quarantine)
+            descriptor = os.open(root, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+    if staging_collision is not None:
+        retire_distribution_staging_intent(root, staging)
+        raise RuntimeError(f'user-site staging destination exists gap: {staging}') from staging_collision
     retire_distribution_staging_intent(root, staging)
     audit = quarantine / USER_SITE_AUDIT_FILENAME
     try:
