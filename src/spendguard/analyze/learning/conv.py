@@ -22,7 +22,6 @@ from spendguard.generate.execution import execution_accessors as _execution_acce
 from ...capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
 import os, re, json, glob, hashlib, functools, datetime, sys
 from ... import config, learn
-from . import transcript_batch_link_cache as _batch_link_cache
 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
 from spendguard.store.money_ledger.ledger_write_decorators import best_effort_ledger_function, serialize_ledger_function
 
@@ -583,6 +582,7 @@ def batch_project_map(tdir=None):
     NEVER a blanket 'unattributed' for evidenced spend. `spendguard accounting --run` populates the agentic
     decisions (then cached forever in sqlite)."""
     from spendguard.platform import sqlite_file_identity, sqlite_file_times
+    from . import transcript_batch_link_cache as _batch_link_cache
 
     store = _seg_get_all()
     cache_path = os.path.join(os.path.dirname(config.db_path()), _batch_link_cache.BATCH_LINK_CACHE_FILENAME)
