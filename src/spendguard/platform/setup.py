@@ -79,6 +79,10 @@ def read_venv_version_pin(venv_path):
     marker = Path(venv_path) / VENV_VERSION_PIN_MARKER
     try:
         value = marker.read_text(encoding="utf-8")
+    except NotADirectoryError:
+        if Path(venv_path).is_file():
+            return None
+        raise
     except FileNotFoundError as exc:
         if marker.is_symlink():
             raise ValueError(f"malformed version pin at {marker}: dangling symbolic link") from exc
@@ -1199,12 +1203,17 @@ def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pk
         return 1
 
 
+def _install_hook_consumer_probe_timeout(probe_timeout):
+    """Use the caller's timeout or the configured hook probe timeout."""
+    return (probe_timeout if probe_timeout is not None else
+            config._cfg_get("distribute", "probe_timeout_s", _USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS))
+
+
 def _run_user_site_locked_probe(command, *, check=False, probe_timeout=None):
     """Bound a lock-held interpreter probe and kill its whole process group on expiry."""
     import subprocess
     from ..manage.token_operations import run_owned_lane_subprocess
-    timeout = (probe_timeout if probe_timeout is not None else
-               config._cfg_get("distribute", "probe_timeout_s", _USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS))
+    timeout = _install_hook_consumer_probe_timeout(probe_timeout)
     try:
         return run_owned_lane_subprocess(command, capture_output=True, text=True, check=check, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -1217,8 +1226,7 @@ def _preferred_consumer_package_version(target, probe_timeout=None):
     import subprocess
     environment = os.environ.copy()
     environment["GATE_DISABLE"] = "1"
-    timeout = (probe_timeout if probe_timeout is not None else
-               config._cfg_get("distribute", "probe_timeout_s", _USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS))
+    timeout = _install_hook_consumer_probe_timeout(probe_timeout)
     probe = "import importlib.util; print(importlib.util.find_spec('spendguard') is not None)"
     try:
         result = subprocess.run([target, "-I", "-B", "-c", probe], env=environment,

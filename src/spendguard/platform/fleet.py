@@ -1247,6 +1247,10 @@ def consumer_install_drift(include_pinned=False):
             from .setup import expected_venv_version, read_venv_version_pin
             expected = expected_venv_version(venv, __version__)
             pin = read_venv_version_pin(venv)
+        except Exception as exc:
+            drift.append({"venv": venv, "error": str(exc)})
+            continue
+        try:
             details = _consumer_install_state(python_executable, repo_root, expected)
             if (pin is not None and include_pinned and _consumer_install_is_verified_fresh(
                     details, expected, details.get("catalog_verified"))):
@@ -1267,7 +1271,9 @@ def consumer_install_drift(include_pinned=False):
                 drift.append({"venv": venv, **details,
                               "remediation": remediation})
         except Exception as exc:
-            drift.append({"venv": venv, "error": str(exc)})
+            remediation = (f"{python_executable} -m pip install -e {repo_root}" if checkout_available
+                           else f"{python_executable} -m pip install --upgrade {MANIFEST_DISTRIBUTION_NAME}")
+            drift.append({"venv": venv, "error": str(exc), **({"remediation": remediation} if pin is None else {})})
     return drift
 
 
