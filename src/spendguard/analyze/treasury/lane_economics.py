@@ -32,8 +32,12 @@ approximate). The metered cross-check (#5) prices the same tokens on the cheapes
 report can show what the plan SAVED versus paying per-token.
 """
 import time
+import math
 
 from ... import config
+
+# The hourly refresh can miss a run or two; retain usable readings across those gaps.
+_HEADROOM_MAX_USABLE_AGE_HOURS_DEFAULT = 3.0
 
 # Per-(lane, bucket) sample history, persisted cross-process; bounded so state never grows without limit.
 _SAMPLES_STATE = "lane_economics_samples"
@@ -354,13 +358,8 @@ def _sunk_pool_models():
     return {"deepseek": "deepseek-v4-flash", "gemini": "gemini-flash-latest", "moonshot": "kimi-k3"}
 
 
-# ── PROMPT-METERED lanes (e.g. z.ai Coding Plan: a weekly PROMPT quota, not tokens, and NO usage API) ────────────────
-# A prompt-metered plan sells requests, not tokens, and here exposes no gauge — so it cannot be token-water-filled like
-# agy/claude. Two facts shape the model: (1) the budget is a DECLARED prompts/window (config, from published limits),
-# and consumption is only what spendguard ITSELF sent (the user's direct coding on the same quota is invisible), so
-# "remaining" is an over-estimate and is never presented as authoritative; (2) the plan STOPS DEAD at the cap (no
-# overage, no grace), so the guard's job is to cap spendguard's OWN footprint — the one thing it can measure — leaving
-# the rest of the scarce budget for real coding.
+# Prompt-metered lanes use a fresh provider gauge when available. The declared budget and
+# spendguard's own count remain a fallback; direct use is invisible to that count.
 
 def _prompt_metered_lanes():
     """Lanes that have a valid DECLARED prompt budget — the single structural signal that a lane is prompt-metered
@@ -372,8 +371,7 @@ def _prompt_metered_lanes():
 
 def _prompt_budget(lane):
     """{prompts, window_days} DECLARED prompt budget for a prompt-metered lane (config
-    subscription.lane_prompt_budget[lane]), or None. Declared from the plan's published limits — not measured (no
-    gauge exists) and not a source literal."""
+    subscription.lane_prompt_budget[lane]), or None. Declared from the plan's published limits, not a measured provider gauge."""
     b = config._cfg_get("subscription", "lane_prompt_budget", None) or {}
     e = b.get(lane) if isinstance(b, dict) else None
     if isinstance(e, dict) and e.get("prompts") and e.get("window_days"):
@@ -415,38 +413,79 @@ def _selfuse_cap_frac():
         return 0.25
 
 
+def _prompt_reservation_state(lane, budget):
+    """Use a recent, unexpired provider snapshot; otherwise count declared-budget use."""
+    from ...platform import headroom_snapshot_read
+    snapshot = headroom_snapshot_read()
+    now = time.time()
+    stamp = snapshot.get("asof")
+    def valid_number(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    hours = config._cfg_get("lanes", "headroom_max_usable_age_hours", _HEADROOM_MAX_USABLE_AGE_HOURS_DEFAULT)
+    if not valid_number(hours) or hours <= 0:
+        hours = _HEADROOM_MAX_USABLE_AGE_HOURS_DEFAULT
+    rows = snapshot.get("rows")
+    age = now - stamp if valid_number(stamp) else None
+    too_old_age = None
+    if age is not None and age >= 0 and isinstance(rows, list):
+        for row in rows:
+            if not isinstance(row, dict) or row.get("lane") != lane or row.get("known") is not True:
+                continue
+            remaining, reset = row.get("remaining_pct"), row.get("reset_ts")
+            if valid_number(remaining) and 0 <= remaining <= 100 and valid_number(reset):
+                if age >= hours * 3600:
+                    too_old_age = age / 3600
+                    continue
+                if reset <= now:
+                    continue
+                used = (100 - remaining) / 100
+                return {"reservation_basis": "provider", "provider_remaining_pct": remaining,
+                        "provider_reset_ts": reset, "used_fraction": used,
+                        "reserved": used >= _selfuse_cap_frac(), "consumed_prompts": None,
+                        "remaining_prompts": None, "visible_only": False}
+    consumed = _prompts_consumed(lane, budget["window_days"])
+    return {"reservation_basis": "declared_count", "provider_remaining_pct": None,
+            "provider_reset_ts": None, "used_fraction": consumed / budget["prompts"],
+            "reserved": consumed >= _selfuse_cap_frac() * budget["prompts"],
+            "consumed_prompts": consumed, "remaining_prompts": max(0, budget["prompts"] - consumed),
+            "visible_only": True, "provider_too_old_age_hours": too_old_age}
+
+
 def prompt_economics(lane, fee):
-    """Economics for one PROMPT-metered lane, or None when it has no declared budget. {lane, meter:'prompts', fee_month,
-    budget_prompts, window_days, consumed_prompts (spendguard-visible), remaining_prompts, usd_per_prompt,
-    tokens_per_prompt, usd_per_tok, selfuse_frac, reserved, visible_only:True}. remaining/consumed are spendguard's
-    OWN view only (flagged), never the plan's true state."""
+    """Prompt-plan economics with the reservation basis and its actual evidence."""
     budget = _prompt_budget(lane)
     if not budget:
         return None
     bp, wd = budget["prompts"], budget["window_days"]
-    consumed = _prompts_consumed(lane, wd)
-    remaining = max(0, bp - consumed)
-    fee_window = float(fee) * (wd / 30.0)
-    usd_per_prompt = (fee_window / bp) if bp else None
+    state = _prompt_reservation_state(lane, budget)
+    usd_per_prompt = (float(fee) * (wd / 30.0) / bp) if bp else None
     tpp = _tokens_per_prompt(lane)
     usd_per_tok = (usd_per_prompt / tpp) if (usd_per_prompt and tpp) else None
-    frac = _selfuse_cap_frac()
     return {"lane": lane, "meter": "prompts", "fee_month": round(float(fee), 2), "budget_prompts": bp,
-            "window_days": wd, "consumed_prompts": consumed, "remaining_prompts": remaining,
-            "usd_per_prompt": usd_per_prompt, "tokens_per_prompt": tpp, "usd_per_tok": usd_per_tok,
-            "selfuse_frac": frac, "reserved": consumed >= frac * bp, "visible_only": True}
+            "window_days": wd, "usd_per_prompt": usd_per_prompt, "tokens_per_prompt": tpp,
+            "usd_per_tok": usd_per_tok, "selfuse_frac": _selfuse_cap_frac(), **state}
+
+
+def prompt_reservation_explanation(lane):
+    """Describe the evidence and policy behind a prompt reservation."""
+    budget = _prompt_budget(lane)
+    if not budget:
+        return f"{lane}: reservation details unavailable"
+    state = _prompt_reservation_state(lane, budget)
+    if state["reservation_basis"] == "provider":
+        basis = f"provider reading: {state['provider_remaining_pct']:g}% left, {state['used_fraction'] * 100:g}% used"
+    else:
+        basis = f"declared count: {state['consumed_prompts']} / {budget['prompts']} prompts in {budget['window_days']:g} days"
+        if state["provider_too_old_age_hours"] is not None:
+            basis += f"; provider reading too old ({state['provider_too_old_age_hours']:.2f} hours)"
+    return f"{lane}: {basis}; advisor.prompt_lane_selfuse_cap_frac={_selfuse_cap_frac():g} ({_selfuse_cap_frac() * 100:g}%)"
 
 
 def prompt_lane_reserved(lane):
-    """True when spendguard's OWN consumption on this prompt-metered lane has reached its self-use cap — the router
-    then stops sending it DISCRETIONARY work, reserving the rest of the stops-dead budget for real coding. False for
-    token-metered lanes, lanes with no budget, or when under the cap. Never raises (a bookkeeping error → False, the
-    permissive direction, so a glitch can't wedge routing)."""
+    """Reserve a prompt-metered lane when its provider gauge or fallback count reaches the cap."""
     try:
-        if _prompt_budget(lane) is None:    # not prompt-metered → the reserve does not apply
-            return False
-        e = prompt_economics(lane, 0.0)     # fee irrelevant to the reserve decision (it's consumption vs budget)
-        return bool(e and e["reserved"])
+        budget = _prompt_budget(lane)
+        return bool(budget and _prompt_reservation_state(lane, budget)["reserved"])
     except Exception:
         return False
 
@@ -500,10 +539,16 @@ def format_economics(headroom_rows=None):
             ut = (f" · ${e['usd_per_tok'] * 1e6:.2f}/1M tok at {_fmt_tok(e['tokens_per_prompt'])} tok/prompt measured"
                   if e.get("usd_per_tok") is not None else "")
             lines.append(f"     PROMPT-metered: {e['budget_prompts']} prompts / {e['window_days']:.0f}d  ·  {upp}{ut}")
-            lines.append(f"     spendguard used {e['consumed_prompts']} of them this window "
-                         f"(self-view only — your direct coding is invisible; true remaining is lower)")
+            if e["reservation_basis"] == "provider":
+                lines.append(f"     provider reading: {e['provider_remaining_pct']:g}% left "
+                             f"({e['used_fraction'] * 100:g}% used); reservation basis: provider")
+            else:
+                lines.append(f"     declared-count fallback: spendguard used {e['consumed_prompts']} "
+                             f"(direct use invisible); reservation basis: declared count")
+                if e["provider_too_old_age_hours"] is not None:
+                    lines.append(f"     provider reading too old ({e['provider_too_old_age_hours']:.2f} hours)")
             if e.get("reserved"):
-                lines.append(f"     ⛔ RESERVED — spendguard hit its {e['selfuse_frac']*100:.0f}% self-use cap; "
+                lines.append(f"     ⛔ RESERVED — usage hit the {e['selfuse_frac']*100:.0f}% self-use cap; "
                              f"holding the rest for real coding (stops-dead plan)")
             continue
         b = e["binding"]

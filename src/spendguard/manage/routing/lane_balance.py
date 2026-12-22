@@ -674,6 +674,15 @@ def _resolve_bulk_lane_miss_policy(strategy, images_for, model_for, lanes, tier,
     return lanes, on_miss, refuse_billed
 
 
+def _tier_excluded_lane_details(pool, tier):
+    """Explain which configured models failed to match the requested tier."""
+    models = config._cfg_get("advisor", "lane_models", None) or {}
+    models = models if isinstance(models, dict) else {}
+    details = ", ".join(f"{lane}: {models.get(lane) or '<unset>'}" for lane in pool)
+    return (f"--tier {tier!r}: excluded lanes and configured models: {details or '<none>'}. "
+            "Change advisor.tiers or advisor.lane_models to declare a matching model. ")
+
+
 def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                   deadline_s=BULK_DELEGATE_DEFAULT_DEADLINE_S,
                   checkpoint=None, chunk_size=100, refuse_billed=False, stats=None, force=False, tier=None,
@@ -940,7 +949,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         arms = [(ln, m) for ln, m in _declared if not _execution_accessors.resolve__lane_cooling(ln)]
         if not arms:
             if not _declared:                            # PERMANENT: nothing serves this group → refuses every run
-                _reason, _msg = "tier_undeclared", (
+                _reason, _msg = "tier_undeclared", _tier_excluded_lane_details(_pool, tier) + (
                     f"--tier {tier!r}: NO lane declares a model for this group — advisor.tiers[{tier!r}] is unset, or "
                     f"none of its models is any lane's advisor.lane_models entry. A CONFIG gap: it refuses every task, "
                     f"every run (not a busy-capacity blip). Declare it — `spendguard tiers set {tier} <model…>` and "
@@ -1004,7 +1013,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             arms = [a for a in arms if a[0] not in _reserved]
             if not arms:
                 return _finalize([{"text": None, "lane": None, "use_name": None, "billed": False, "reason": "all_lanes_reserved", "refusal_class": LANE_UNAVAILABLE, "fan_refused": True,
-                         "error": f"every viable lane is reserved ({', '.join(_reserved)}: self-use cap reached — "
+                         "error": f"every viable lane is reserved ({'; '.join(lane_economics.prompt_reservation_explanation(ln) for ln in _reserved)} — "
                                   f"its prompt budget is held for real coding, not discretionary bulk). Re-run when "
                                   f"a lane frees up, or widen advisor.delegate_lanes."} for _ in tasks])
 
@@ -1752,8 +1761,10 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
         arms = [(ln, m) for ln, m in _declared if not _execution_accessors.resolve__lane_cooling(ln)]
         if not arms:
             reason = "tier_undeclared" if not _declared else "all_lanes_cooling"
+            note = (_tier_excluded_lane_details(_pool, tier) if not _declared else
+                    f"--tier {tier!r}: every declared lane is cooling — nothing to estimate.")
             return {"viable": False, "reason": reason, "n_tasks": n_tasks, "n_distinct": n_distinct, "arms": [],
-                    "est_metered_usd_worst": 0.0, "note": f"--tier {tier!r}: no runnable lane ({reason}) — nothing to estimate."}
+                    "est_metered_usd_worst": 0.0, "note": note}
     else:
         arms = _bulk_arms(intent, lanes=lanes)
         ceiling_arms = arms
@@ -1767,7 +1778,7 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
     if not arms:
         return {"viable": False, "reason": "all_lanes_reserved", "n_tasks": n_tasks, "n_distinct": n_distinct,
                 "arms": [], "est_metered_usd_worst": 0.0,
-                "note": f"every viable lane is reserved ({', '.join(_reserved)}) — nothing to estimate."}
+                "note": f"every viable lane is reserved ({'; '.join(lane_economics.prompt_reservation_explanation(ln) for ln in _reserved)}) — nothing to estimate."}
 
     # OUTPUT tokens — the intent's MEASURED p99 (never a literal nobody picked); fall back to a caller value, then a
     # config nominal, recording which basis was used so the estimate is auditable.

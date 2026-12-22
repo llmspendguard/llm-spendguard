@@ -547,19 +547,30 @@ def _merge_codex_pool_health_snapshot(rows):
             if row.get("lane") == "codex" else row for row in rows]
 
 
+def headroom_snapshot_read():
+    """Read the persisted headroom and its timestamp without probing providers."""
+    snapshot = config.load_state(_HEADROOM_SNAPSHOT, {})
+    return snapshot if isinstance(snapshot, dict) else {}
+
+
+def headroom_refresh_hours():
+    """Return the configured snapshot refresh interval used by the owner and readers."""
+    try:
+        return float(os.environ.get("SPENDGUARD_HEADROOM_REFRESH_HOURS")
+                     or config._cfg_get("lanes", "headroom_refresh_hours", _HEADROOM_REFRESH_HOURS_DEFAULT))
+    except Exception:
+        return float(_HEADROOM_REFRESH_HOURS_DEFAULT)
+
+
 def refresh_headroom_if_stale():
     """Re-fetch + PERSIST the lane headroom snapshot when it is older than lanes.headroom_refresh_hours (default
     0.5h; 0 disables), on the `saas sync` cadence — the same no-dedicated-scheduler pattern as prices/balances. The
     snapshot is what idle_lanes reads in the routing hot path (no CLI there), so this is how it stays fresh. Fail-open:
     an error leaves the existing snapshot in effect and is reported, never raised."""
-    try:
-        hours = float(os.environ.get("SPENDGUARD_HEADROOM_REFRESH_HOURS")
-                      or config._cfg_get("lanes", "headroom_refresh_hours", _HEADROOM_REFRESH_HOURS_DEFAULT))
-    except Exception:
-        hours = float(_HEADROOM_REFRESH_HOURS_DEFAULT)
+    hours = headroom_refresh_hours()
     if hours <= 0:
         return {"skipped": "headroom_refresh_hours=0"}
-    snap = config.load_state(_HEADROOM_SNAPSHOT, {}) or {}
+    snap = headroom_snapshot_read()
     # This measures the age of a stamp persisted by another process.
     age_h = (time.time() - float(snap.get("asof") or 0)) / 3600.0
     if snap.get("rows") and age_h < hours:
@@ -580,7 +591,7 @@ def lane_headroom(do_fetch=True):
     """
     from .. import lane_quota
     if not do_fetch:
-        snap = config.load_state(_HEADROOM_SNAPSHOT, {}) or {}
+        snap = headroom_snapshot_read()
         return _merge_codex_pool_health_snapshot(list(snap.get("rows") or []))
     mods = _lane_mods()
     out = []
