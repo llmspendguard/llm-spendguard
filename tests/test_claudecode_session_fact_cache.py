@@ -460,73 +460,77 @@ for index, request in enumerate(sys.stdin):
         assert claudecode._read_session_digests() == [updated]
 
 
+def assert_session_fact_failure_keeps_other_results(cached, failure):
+    with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
+        bad = os.path.join(root, "a.jsonl")
+        good = os.path.join(root, "b.jsonl")
+        line = json.dumps({"message": {"content": [{"type": "tool_use", "name": "fixture-tool", "input": {}}]}}) + "\n"
+        for path in (bad, good):
+            with open(path, "w") as stream:
+                stream.write(line * (claudecode.SESSION_FACT_STABILITY_ATTEMPTS + 1 if path == bad else 1))
+        expected = claudecode._digest(good, set())
+        expected["sid"] = os.path.basename(good)[:48]
+        real_scan, real_stat = claudecode._scan_session_fact_file, os.stat
+        scan_attempts, connections = [], []
+        def altered_scan(db, path, *args, **kwargs):
+            connections.append(db)
+            if path == bad and (failure == "unreadable" or (failure == "fallback_unreadable" and scan_attempts)):
+                raise PermissionError(path)
+            result = real_scan(db, path, *args, **kwargs)
+            if path == bad:
+                scan_attempts.append(True)
+                if failure == "during_scan":
+                    os.unlink(path)
+                elif failure == "truncated":
+                    with open(path, "r+b") as stream:
+                        stream.truncate(os.fstat(stream.fileno()).st_size - len(line.encode()))
+                elif failure == "replaced":
+                    replacement = path + ".replacement"
+                    with open(replacement, "w") as stream:
+                        stream.write(line)
+                    os.replace(replacement, path)
+            return result
+        removed = []
+        def altered_stat(path, *args, **kwargs):
+            if os.fspath(path) == bad and failure == "before_stat" and not removed:
+                os.unlink(bad)
+                removed.append(True)
+            return real_stat(path, *args, **kwargs)
+        def delete_before_merge(done, total, _bytes):
+            if failure == "before_merge" and done == (total if cached else 1) and not removed:
+                os.unlink(bad)
+                removed.append(True)
+            if failure == "fallback_unreadable" and done == total and not removed:
+                connections[-1].execute("DELETE FROM session_fact_files WHERE path = ?", (bad,))
+                removed.append(True)
+        capture = io.StringIO()
+        errors = io.StringIO()
+        cache = contextlib.nullcontext() if cached else mock.patch.object(
+            claudecode, "_session_cache_open", side_effect=OSError("fixture cache unavailable"))
+        with cache, mock.patch.object(claudecode, "_scan_session_fact_file", side_effect=altered_scan), \
+                mock.patch.object(claudecode.os, "stat", side_effect=altered_stat), \
+                contextlib.redirect_stdout(capture), contextlib.redirect_stderr(errors):
+            result = claudecode._read_session_digests(progress=delete_before_merge)
+        assert result == [expected], (cached, failure, result)
+        report = capture.getvalue()
+        if failure in ("before_stat", "during_scan", "before_merge"):
+            assert not result.gaps, (cached, failure, result.gaps)
+            assert getattr(result, "deleted", 0) == 1, (cached, failure)
+            assert not errors.getvalue(), (cached, failure, errors.getvalue())
+        else:
+            assert list(result.gaps) == [bad], (cached, failure, result.gaps)
+            assert bad in report and "incomplete" in report.lower() and "1" in report, (cached, failure, report)
+            assert f"file={bad!r} transcript_read_failure count=1" in errors.getvalue(), (cached, failure, errors.getvalue())
+        if failure in ("truncated", "replaced"):
+            assert len(scan_attempts) == claudecode.SESSION_FACT_STABILITY_ATTEMPTS
+
+
 def test_session_fact_file_failures_report_incomplete_and_keep_other_results():
     for cached in (True, False):
         for failure in ("before_stat", "during_scan", "before_merge", "unreadable", "truncated", "replaced", "fallback_unreadable"):
             if not cached and failure == "fallback_unreadable":
                 continue
-            with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
-                bad = os.path.join(root, "a.jsonl")
-                good = os.path.join(root, "b.jsonl")
-                line = json.dumps({"message": {"content": [{"type": "tool_use", "name": "fixture-tool", "input": {}}]}}) + "\n"
-                for path in (bad, good):
-                    with open(path, "w") as stream:
-                        stream.write(line * (claudecode.SESSION_FACT_STABILITY_ATTEMPTS + 1 if path == bad else 1))
-                expected = claudecode._digest(good, set())
-                expected["sid"] = os.path.basename(good)[:48]
-                real_scan, real_stat = claudecode._scan_session_fact_file, os.stat
-                scan_attempts, connections = [], []
-                def altered_scan(db, path, *args, **kwargs):
-                    connections.append(db)
-                    if path == bad and (failure == "unreadable" or (failure == "fallback_unreadable" and scan_attempts)):
-                        raise PermissionError(path)
-                    result = real_scan(db, path, *args, **kwargs)
-                    if path == bad:
-                        scan_attempts.append(True)
-                        if failure == "during_scan":
-                            os.unlink(path)
-                        elif failure == "truncated":
-                            with open(path, "r+b") as stream:
-                                stream.truncate(os.fstat(stream.fileno()).st_size - len(line.encode()))
-                        elif failure == "replaced":
-                            replacement = path + ".replacement"
-                            with open(replacement, "w") as stream:
-                                stream.write(line)
-                            os.replace(replacement, path)
-                    return result
-                removed = []
-                def altered_stat(path, *args, **kwargs):
-                    if os.fspath(path) == bad and failure == "before_stat" and not removed:
-                        os.unlink(bad)
-                        removed.append(True)
-                    return real_stat(path, *args, **kwargs)
-                def delete_before_merge(done, total, _bytes):
-                    if failure == "before_merge" and done == (total if cached else 1) and not removed:
-                        os.unlink(bad)
-                        removed.append(True)
-                    if failure == "fallback_unreadable" and done == total and not removed:
-                        connections[-1].execute("DELETE FROM session_fact_files WHERE path = ?", (bad,))
-                        removed.append(True)
-                capture = io.StringIO()
-                errors = io.StringIO()
-                cache = contextlib.nullcontext() if cached else mock.patch.object(
-                    claudecode, "_session_cache_open", side_effect=OSError("fixture cache unavailable"))
-                with cache, mock.patch.object(claudecode, "_scan_session_fact_file", side_effect=altered_scan), \
-                        mock.patch.object(claudecode.os, "stat", side_effect=altered_stat), \
-                        contextlib.redirect_stdout(capture), contextlib.redirect_stderr(errors):
-                    result = claudecode._read_session_digests(progress=delete_before_merge)
-                assert result == [expected], (cached, failure, result)
-                report = capture.getvalue()
-                if failure in ("before_stat", "during_scan", "before_merge"):
-                    assert not result.gaps, (cached, failure, result.gaps)
-                    assert getattr(result, "deleted", 0) == 1, (cached, failure)
-                    assert not errors.getvalue(), (cached, failure, errors.getvalue())
-                else:
-                    assert list(result.gaps) == [bad], (cached, failure, result.gaps)
-                    assert bad in report and "incomplete" in report.lower() and "1" in report, (cached, failure, report)
-                    assert f"file={bad!r} transcript_read_failure count=1" in errors.getvalue(), (cached, failure, errors.getvalue())
-                if failure in ("truncated", "replaced"):
-                    assert len(scan_attempts) == claudecode.SESSION_FACT_STABILITY_ATTEMPTS
+            assert_session_fact_failure_keeps_other_results(cached, failure)
 
 
 def test_session_fact_incomplete_basis_stamps_readable_results():
