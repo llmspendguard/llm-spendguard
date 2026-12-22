@@ -1798,6 +1798,29 @@ def launchd_health_recorded_skip(label, plist):
     return None
 
 
+def launchd_health_sync_phase_detail(label, pid, now):
+    """Describe a phase only when it belongs to the observed scheduled process."""
+    from . import schedule as launchd_health_phase_schedule
+    if label != launchd_health_phase_schedule.LABEL:
+        return ""
+    try:
+        record = json.loads(config.saas_state_path().read_text())["sync_phase"]
+        started = record["started_at"]
+        finished = record["finished_at"]
+        if (record["pid"] == pid
+                and isinstance(started, (int, float)) and math.isfinite(started)
+                and started <= now and isinstance(record["phase"], str) and record["phase"]
+                and record.get("create_time") is not None
+                and _classify_fleet_pid_identity(pid, record["create_time"], record.get("psutil_version")) == _FLEET_PID_VERIFIED_LIVE):
+            if finished is None:
+                return f"; phase {record['phase']} running for {int(now - started)}s"
+            if isinstance(finished, (int, float)) and math.isfinite(finished) and started <= finished <= now:
+                return f"; between phases, after {record['phase']}"
+    except Exception:
+        pass
+    return "; phase unknown"
+
+
 def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None):
     """Inspect one installed plist and report the strongest available evidence."""
     interval = launchd_health_interval(plist)
@@ -1826,7 +1849,8 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
             return {**result, "detail": "waiting for stable PID observation"}
     if timing is not None:
         if interval is not None and pid is not None and now - timing["pid_at"] > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:
-            return {**result, "status": "RED", "detail": "scheduled run appears hung"}
+            phase_detail = launchd_health_sync_phase_detail(label, pid, now)
+            return {**result, "status": "RED", "detail": f"scheduled run appears hung{phase_detail}"}
         if interval is not None and now - timing["activity_at"] > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:
             return {**result, "status": "RED", "detail": "scheduled runs overdue"}
     if error:
