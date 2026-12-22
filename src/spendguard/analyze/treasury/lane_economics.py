@@ -32,7 +32,6 @@ approximate). The metered cross-check (#5) prices the same tokens on the cheapes
 report can show what the plan SAVED versus paying per-token.
 """
 import time
-import math
 from contextlib import contextmanager
 from contextvars import ContextVar
 
