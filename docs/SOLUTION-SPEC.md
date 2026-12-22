@@ -189,6 +189,8 @@ with a loud warning — a failed fetch never masquerades as "$0 / 100% covered."
 - **Offline + deterministic.** Every test runs with no network and no spend (SDKs stubbed; provider readers
   stubbed). Each test file runs as an isolated subprocess in its own `SPENDGUARD_HOME` (`tests/test_runner.py`), so
   nothing touches your real `~/.spendguard`.
+- **Gate isolation.** The shared test-child environment removes an inherited `GATE_DISABLE`; an individual test
+  may still set it explicitly for a subprocess it starts.
 - **Scoped coverage gate.** CI enforces **two floors**: a whole-package regression floor (40%) and a **78% floor on
   the money-critical core** (gate, ledger, reconcile, pricing, attribution — today **81%**). The package number is
   held lower *on purpose*: I/O-adapter modules (chat→claude.ai, the SaaS push, transcript parsers, paid-call tools)

@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import sys
+import threading
 from unittest.mock import Mock
 
 import pytest
@@ -125,6 +126,26 @@ def test_kimi_warm_crash_preserves_streamed_chunks_and_stderr(tmp_path, monkeypa
     warm_daemon = kimi_daemon._KimiAcpDaemon()
     warm_spawn_command = Mock(return_value=[sys.executable, str(warm_fixture_path), str(warm_fixture_config)])
     monkeypatch.setattr(warm_daemon, "_spawn_cmd", warm_spawn_command)
+    warm_reader = warm_daemon._reader_loop
+
+    def read_after_crash_exit(process):
+        # EOF can become observable before the OS publishes the exit status.
+        # The crash fixture tests evidence after exit, so order that observation.
+        original_poll = process.poll
+        reader_thread = threading.current_thread()
+
+        def poll_after_crash_exit():
+            if threading.current_thread() is reader_thread:
+                return process.wait()
+            return original_poll()
+
+        process.poll = poll_after_crash_exit
+        try:
+            warm_reader(process)
+        finally:
+            process.poll = original_poll
+
+    monkeypatch.setattr(warm_daemon, "_reader_loop", read_after_crash_exit)
     execution_id = execution_journal.begin_durable_execution()
     try:
         with execution_journal.durable_execution_scope(execution_id):
@@ -136,6 +157,7 @@ def test_kimi_warm_crash_preserves_streamed_chunks_and_stderr(tmp_path, monkeypa
         assert warm_recovery["exit_code"] == WARM_CRASH_REPRO_EXIT_CODE
         assert warm_spawn_command.call_count == 1  # At-most-once admission: do not resend a crashed prompt.
         warm_daemon.shutdown()
+        monkeypatch.setattr(warm_daemon, "_reader_loop", warm_reader)
         monkeypatch.setattr(execution_journal, "append_durable_execution_evidence", Mock(
             side_effect=execution_journal.DurableExecutionPersistenceError("offline disk failure")))
         with execution_journal.durable_execution_scope(execution_id):
