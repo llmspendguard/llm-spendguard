@@ -37,6 +37,15 @@ from spendguard.platform.platform_accessors import RECLAIM_DELEGATE_ABANDONMENT_
 
 
 _CONFIG_SCHEMA_BASE_SETTINGS = [
+    dict(section="session_facts", key="batch_bytes", store="config.json:session_facts.batch_bytes",
+         env="SPENDGUARD_SESSION_FACT_BATCH_BYTES", default=config.SESSION_FACT_CHUNK_BYTES_DEFAULT,
+         kind="int", minimum=1, secret=False, desc="Minimum accumulated transcript bytes before a batch checkpoint."),
+    dict(section="session_facts", key="batch_seconds", store="config.json:session_facts.batch_seconds",
+         env="SPENDGUARD_SESSION_FACT_BATCH_SECONDS", default=config.SESSION_FACT_BATCH_SECONDS_CONFIG_DEFAULT,
+         kind="float", minimum=0, secret=False, desc="Maximum elapsed seconds before a batch checkpoint."),
+    dict(section="session_facts", key="lock_wait_seconds", store="config.json:session_facts.lock_wait_seconds",
+         env=None, default=config.SESSION_FACT_LOCK_WAIT_SECONDS_CONFIG_DEFAULT,
+         kind="float", minimum=0, secret=False, desc="Seconds to wait for session fact cache ownership before streaming."),
     dict(section="advisor", key="task_deadline_grace", store="config.json:advisor.task_deadline_grace",
          env="SPENDGUARD_TASK_DEADLINE_GRACE", default=0.3, kind="float", secret=False,
          desc="Execution estimate grace fraction, from 0.2 through 0.5 inclusive."),
