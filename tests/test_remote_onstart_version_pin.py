@@ -24,12 +24,17 @@ def test_remote_onstart_respects_active_venv_pin():
         pip = binary / "pip"
         pip.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PIN_TEST_PIP_LOG"\n')
         pip.chmod(0o755)
+        pip_package = root / "modules" / "pip"
+        pip_package.mkdir(parents=True)
+        (pip_package / "__init__.py").write_text("")
+        (pip_package / "__main__.py").write_text(
+            'import os\nfrom pathlib import Path\nPath(os.environ["PIN_TEST_PIP_LOG"]).write_text("invoked")\n')
         command = binary / "spendguard"
         command.write_text('#!/bin/sh\nexit 0\n')
         command.chmod(0o755)
         environment = dict(os.environ, HOME=str(root), SPENDGUARD_HOME=str(root / "sg"),
                            PYTHONUSERBASE=str(root / "user"), VIRTUAL_ENV=str(consumer),
-                           PYTHONPATH="", PYTHONNOUSERSITE="1", PIN_TEST_PIP_LOG=str(pip_log),
+                           PYTHONPATH=str(pip_package.parent), PYTHONNOUSERSITE="1", PIN_TEST_PIP_LOG=str(pip_log),
                            PATH=str(binary) + os.pathsep + os.defpath)
         snippet = remote.onstart_snippet(home=str(root / "sg"))
         marker = consumer / REMOTE_PIN_MARKER

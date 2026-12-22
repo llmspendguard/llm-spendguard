@@ -21,7 +21,8 @@ set -euo pipefail
 
 # The marker is checked before any install, including when its contents are malformed.
 SG_VENV_PIN_MARKER=.spendguard-version-pin
-if ! SG_PINNED_PREFIX=$(python3 -c '
+SG_PYTHON=$(command -v python3)
+if ! SG_PINNED_PREFIX=$("$SG_PYTHON" -c '
 import pathlib, sys
 p = pathlib.Path(sys.prefix)
 try:
@@ -39,7 +40,7 @@ fi
 if [ -n "$SG_PINNED_PREFIX" ]; then
   echo "[spendguard] pinned interpreter $SG_PINNED_PREFIX: startup installation skipped"
 else
-  pip install -q llm-spendguard 2>/dev/null || pip install -q -e "${SPENDGUARD_SRC:-$HOME/llm-spendguard}"
+  "$SG_PYTHON" -m pip install -q llm-spendguard 2>/dev/null || "$SG_PYTHON" -m pip install -q -e "${SPENDGUARD_SRC:-$HOME/llm-spendguard}"
 fi
 
 # 2. keys in the cwd-independent home so reconcile/report resolve them from any directory
@@ -57,7 +58,7 @@ chmod 600 ./.spendguard.json
 
 # 4. gate this interpreter so calls are recorded (tagged project=$PROJECT)
 if [ -z "$SG_PINNED_PREFIX" ]; then
-  spendguard install-hook --user --python "$(command -v python3)"
+  spendguard install-hook --user --python "$SG_PYTHON"
 fi
 
 # 5. SELF-VERIFY — must show ENFORCING + keys resolved + push-as project=$PROJECT
