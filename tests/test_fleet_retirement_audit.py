@@ -155,6 +155,23 @@ def test_shared_interpreter_requires_matching_environment_and_safe_deregistratio
         assert connection.execute("SELECT 1 FROM registered_interpreters WHERE venv_root=?", (str(live_root),)).fetchone()
 
 
+def test_deregistration_reports_deleted_registration_identity():
+    root = config.HOME / "reported-environment"
+    binary = root / "bin" / "python"
+    binary.parent.mkdir(parents=True)
+    base = config.HOME / "reported-shared-interpreter"
+    base.touch()
+    binary.symlink_to(base)
+    with sqlite3.connect(config.HOME / "fleet.db") as connection:
+        connection.execute("INSERT INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen) VALUES(?,?,?,?)",
+                           (str(base), str(root), IDENTITY_TIME, IDENTITY_TIME))
+    result = fleet.deregister_interpreter(binary)
+    assert result["python_executable"] == str(binary)
+    assert result["deleted"] == [{"python_executable": str(base), "venv_root": str(root)}]
+    absent = fleet.deregister_interpreter(binary)
+    assert absent["deleted"] == [] and absent["message"] == "No matching registration found."
+
+
 def test_fleet_snapshot_retry_and_named_exhaustion():
     actual = fleet.sqlite_snapshot_source_evidence
     calls = []
@@ -182,5 +199,6 @@ if __name__ == "__main__":
     test_fleet_retirement_scales_with_missing_binaries()
     test_fleet_summary_does_not_retire_dead_consumer()
     test_shared_interpreter_requires_matching_environment_and_safe_deregistration()
+    test_deregistration_reports_deleted_registration_identity()
     test_fleet_snapshot_retry_and_named_exhaustion()
     print("OK test_fleet_retirement_audit: 5 tests passed")

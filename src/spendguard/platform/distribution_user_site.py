@@ -447,22 +447,26 @@ def verify_distribution_quarantine_root(root, *, create=False, locked=False):
 
     root = Path(root).expanduser()
     home = configured_distribution_quarantine_home()
-    created = False
-    if not root.exists() and create:
-        try:
-            root.mkdir(parents=True, mode=USER_SITE_ROOT_MODE)
-        except FileExistsError:
-            pass
-        else:
-            created = True
-    if root.is_symlink() or not root.is_dir():
-        raise RuntimeError(f'quarantine root ownership gap: invalid directory: {root}')
-    stat = root.stat()
-    if stat.st_uid != os.getuid() or stat.st_mode & USER_SITE_UNSAFE_MODE:
-        raise RuntimeError(f'quarantine root ownership gap: unsafe owner or mode: {root}')
-    lock = contextlib.nullcontext() if locked else lock_distribution_quarantine_publication(root)
-    with lock:
-        return verify_distribution_quarantine_root_marker(root, home, created)
+    if create:
+        root.parent.mkdir(parents=True, exist_ok=True)
+    creation_lock = lock_distribution_quarantine_publication(root.parent) if create else contextlib.nullcontext()
+    with creation_lock:
+        created = False
+        if not root.exists() and create:
+            try:
+                root.mkdir(mode=USER_SITE_ROOT_MODE)
+            except FileExistsError:
+                pass
+            else:
+                created = True
+        if root.is_symlink() or not root.is_dir():
+            raise RuntimeError(f'quarantine root ownership gap: invalid directory: {root}')
+        stat = root.stat()
+        if stat.st_uid != os.getuid() or stat.st_mode & USER_SITE_UNSAFE_MODE:
+            raise RuntimeError(f'quarantine root ownership gap: unsafe owner or mode: {root}')
+        lock = contextlib.nullcontext() if locked else lock_distribution_quarantine_publication(root)
+        with lock:
+            return verify_distribution_quarantine_root_marker(root, home, created)
 
 
 def verify_distribution_quarantine_root_marker(root, home, created):

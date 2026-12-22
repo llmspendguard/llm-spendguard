@@ -1116,6 +1116,30 @@ def _run_user_site_locked_probe(command, *, check=False, probe_timeout=None):
 
 
 
+def _preferred_consumer_package_present(target, probe_timeout=None):
+    """Probe the target without checkout injection or its existing gate hooks."""
+    import subprocess
+    environment = os.environ.copy()
+    environment["GATE_DISABLE"] = "1"
+    timeout = (probe_timeout if probe_timeout is not None else
+               config._cfg_get("distribute", "probe_timeout_s", _USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS))
+    probe = "import importlib.util; print(importlib.util.find_spec('spendguard') is not None)"
+    try:
+        result = subprocess.run([target, "-I", "-B", "-c", probe], env=environment,
+                                capture_output=True, text=True, timeout=timeout)
+        if result.returncode or result.stdout.strip() not in ("True", "False"):
+            raise RuntimeError(f"couldn't inspect installed spendguard: {result.stderr}")
+        if result.stdout.strip() == "False":
+            return False
+        result = subprocess.run([target, "-I", "-B", "-c", "import spendguard"], env=environment,
+                                capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"couldn't inspect installed spendguard: {exc}") from exc
+    if result.returncode:
+        raise RuntimeError(f"installed spendguard could not be imported: {result.stderr}")
+    return True
+
+
 def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
                                      python=None, prefer_installed=False, probe_timeout=None):
     """Install and verify the gate using an explicitly selected source path."""
@@ -1183,7 +1207,17 @@ def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, ins
         pkg_root = str(Path(__file__).resolve().parents[3])
         from .manifest import MANIFEST_EDITABLE_KIND, inspect_current_interpreter_install_kind
         current_install_kind = inspect_current_interpreter_install_kind().get("install_kind")
-        if install_pkg and current_install_kind == MANIFEST_EDITABLE_KIND:
+        package_present = False
+        if install_pkg and prefer_installed:
+            try:
+                package_present = _preferred_consumer_package_present(target, probe_timeout)
+            except RuntimeError as exc:
+                print(f"  ✗ {exc}"); return 1
+            if package_present:
+                print(f"  keeping installed spendguard in {venv}")
+            else:
+                print(f"  no installed spendguard in {venv}; falling back to checkout")
+        if install_pkg and not package_present and current_install_kind == MANIFEST_EDITABLE_KIND:
             print(f"  pip install -e {pkg_root}  →  {venv}")
             try:
                 refresh_consumer_editable_package(target, pkg_root, timeout=None)

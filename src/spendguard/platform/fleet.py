@@ -634,12 +634,15 @@ def deregister_interpreter(python_executable):
     with closing(_fleet_db()) as connection:
         with connection:
             cursor = connection.execute(
-                f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable IN (?,?) AND venv_root IN (?,?)",
+                f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable IN (?,?) AND venv_root IN (?,?) "
+                "RETURNING python_executable,venv_root",
                 (str(requested_path), resolved_executable, requested_root,
                  str(requested_path.parent.parent if requested_path.parent.name in ("bin", "Scripts") else requested_path.parent)))
+            deleted = [{"python_executable": executable, "venv_root": root} for executable, root in cursor.fetchall()]
             remaining = connection.execute(
                 f"SELECT COUNT(*) FROM {_INTERPRETER_REGISTRATION_TABLE}").fetchone()[0]
-    return {"removed": cursor.rowcount > 0, "python_executable": resolved_executable, "remaining": remaining}
+    return {"removed": bool(deleted), "python_executable": str(requested_path), "deleted": deleted,
+            "message": "Registration removed." if deleted else "No matching registration found.", "remaining": remaining}
 
 
 def _cmdline(pid=None):
