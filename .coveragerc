@@ -2,9 +2,10 @@
 # parallel mode (one data file per child) and combined afterwards. Enable by running pytest with
 # SPENDGUARD_COVERAGE=1, then: coverage combine && coverage report.
 [run]
+data_file = ${SPENDGUARD_DEPENDENCY_COVERAGE_DATA-.coverage}
 parallel = true
 concurrency = thread
-source = spendguard
+source = ${SPENDGUARD_DEPENDENCY_COVERAGE_ROOT-.}/src/spendguard
 branch = true
 
 [report]

@@ -32,6 +32,7 @@ DEPENDENCY_LINUX_DESCRIPTOR_DIR = "/proc/self/fd"
 DEPENDENCY_REPO_ROOT = Path(__file__).resolve().parents[2]
 DEPENDENCY_INTERPRETER_ROOTS = tuple(Path(prefix).resolve() for prefix in (sys.prefix, sys.base_prefix))
 DEPENDENCY_DETAIL_SEPARATOR = ' :: '
+DEPENDENCY_WRITER_LIVENESS_PREFIX = "writer-live-"
 DEPENDENCY_START_SUFFIX = ".start.json"
 DEPENDENCY_EXIT_SUFFIX = ".exit.json"
 DEPENDENCY_SHIM_NAME = "sitecustomize.py"
@@ -263,6 +264,9 @@ def dependency_recording_environment(env, record_dir):
         " return identity\n"
         "try:\n"
         f" if os.environ.get({DEPENDENCY_PROCESS_DIR_ENV!r}):\n"
+        "  import fcntl, tempfile\n"
+        f"  _writer_fd, _writer_path = tempfile.mkstemp(prefix={DEPENDENCY_WRITER_LIVENESS_PREFIX!r} + str(os.getpid()) + '-', dir=os.path.dirname(__file__))\n"
+        "  fcntl.flock(_writer_fd, fcntl.LOCK_EX)\n"
         "  import coverage\n"
         "  _tracer = coverage.Coverage.current()\n"
         "  _startup_gap = _tracer is None or __name__ != 'sitecustomize'\n"
