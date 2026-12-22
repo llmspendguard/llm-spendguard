@@ -28,7 +28,9 @@ def test_transcript_readers_keep_valid_records_and_report_bad_lines():
         assert len(events) == 2 and excerpts and chunks
         report = diagnostics.getvalue()
         assert "transcript_malformed_line" in report and str(path) in report
-        assert "line=2" in report and "line=4" in report and "count=1" in report
+        assert len(report.splitlines()) == 4
+        assert all("first_line=2" in line and "last_line=4" in line and "count=2" in line
+                   for line in report.splitlines())
         assert "SECRET" not in report
 
 
@@ -53,9 +55,10 @@ def test_transcript_invalid_utf8_is_reported_without_losing_other_records():
         path.write_bytes(line + b'{"message": "bad\xff"}\n' + line)
         diagnostics = io.StringIO()
         with contextlib.redirect_stderr(diagnostics):
-            result = conv.segments(str(path))
-        assert result == conv.segment_records([record, record], sid=path.stem)
-        assert "transcript_malformed_line" in diagnostics.getvalue() and "line=2" in diagnostics.getvalue()
+            result = list(conv._stream_transcript_json_objects(str(path)))
+        recovered = {"message": "bad"}
+        assert result == [record, recovered, record]
+        assert "transcript_invalid_utf8" in diagnostics.getvalue() and "first_line=2" in diagnostics.getvalue()
 
 
 def test_transcript_late_read_failure_keeps_prior_records():
@@ -85,7 +88,60 @@ def test_transcript_non_object_json_is_a_named_gap():
         with contextlib.redirect_stderr(diagnostics):
             result = conv.segments(str(path))
         assert result == conv.segment_records([record, record], sid=path.stem)
-        assert "transcript_malformed_line" in diagnostics.getvalue() and "line=2" in diagnostics.getvalue()
+        assert "transcript_malformed_line" in diagnostics.getvalue() and "first_line=2" in diagnostics.getvalue()
+
+
+def test_transcript_gap_report_on_close_and_consumer_exception():
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "session.jsonl"
+        path.write_bytes(b'SECRET\n{"text":"valid"}\nSECRET AGAIN\n')
+        for fail in (False, True):
+            diagnostics = io.StringIO()
+            with contextlib.redirect_stderr(diagnostics):
+                stream = conv._stream_transcript_json_objects(path)
+                try:
+                    assert next(stream) == {"text": "valid"}
+                    if fail:
+                        raise RuntimeError("consumer failed")
+                except RuntimeError:
+                    pass
+                finally:
+                    stream.close()
+            report = diagnostics.getvalue()
+            assert len(report.splitlines()) == 1
+            assert "count=1" in report and "first_line=1" in report and "last_line=1" in report
+            assert "SECRET" not in report
+
+
+def test_transcript_gap_kinds_share_one_report():
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "session\nname.jsonl"
+        path.write_bytes(b'bad\n{"text":"a\xffb"}\ninvalid\n')
+        diagnostics = io.StringIO()
+        with contextlib.redirect_stderr(diagnostics):
+            assert list(conv._stream_transcript_json_objects(path)) == [{"text": "ab"}]
+        report = diagnostics.getvalue()
+        assert len(report.splitlines()) == 1
+        assert repr(str(path)) in report
+        assert "transcript_malformed_line count=2 first_line=1 last_line=3" in report
+        assert "transcript_invalid_utf8 count=1 first_line=2 last_line=2" in report
+
+
+def test_transcript_consumer_exception_is_not_misreported_as_a_gap():
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "session.jsonl"
+        path.write_text('bad\n{"text":"valid"}\n')
+        diagnostics = io.StringIO()
+        with contextlib.redirect_stderr(diagnostics):
+            stream = conv._stream_transcript_json_objects(path)
+            assert next(stream) == {"text": "valid"}
+            try:
+                stream.throw(ValueError("consumer error"))
+            except ValueError as exc:
+                assert str(exc) == "consumer error"
+            else:
+                raise AssertionError("consumer error was swallowed")
+        assert "count=1 first_line=1 last_line=1" in diagnostics.getvalue()
 
 
 if __name__ == "__main__":
@@ -94,3 +150,6 @@ if __name__ == "__main__":
     test_transcript_invalid_utf8_is_reported_without_losing_other_records()
     test_transcript_late_read_failure_keeps_prior_records()
     test_transcript_non_object_json_is_a_named_gap()
+    test_transcript_gap_report_on_close_and_consumer_exception()
+    test_transcript_gap_kinds_share_one_report()
+    test_transcript_consumer_exception_is_not_misreported_as_a_gap()

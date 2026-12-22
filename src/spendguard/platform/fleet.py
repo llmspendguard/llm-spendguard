@@ -1735,12 +1735,16 @@ def launchd_health_sync_phase_detail(label, pid, now):
     try:
         record = json.loads(config.saas_state_path().read_text())["sync_phase"]
         started = record["started_at"]
-        if (record["pid"] == pid and record["finished_at"] is None
+        finished = record["finished_at"]
+        if (record["pid"] == pid
                 and isinstance(started, (int, float)) and math.isfinite(started)
                 and started <= now and isinstance(record["phase"], str) and record["phase"]
                 and record.get("create_time") is not None
                 and _classify_fleet_pid_identity(pid, record["create_time"], record.get("psutil_version")) == _FLEET_PID_VERIFIED_LIVE):
-            return f"; phase {record['phase']} running for {int(now - started)}s"
+            if finished is None:
+                return f"; phase {record['phase']} running for {int(now - started)}s"
+            if isinstance(finished, (int, float)) and math.isfinite(finished) and started <= finished <= now:
+                return f"; between phases, after {record['phase']}"
     except Exception:
         pass
     return "; phase unknown"

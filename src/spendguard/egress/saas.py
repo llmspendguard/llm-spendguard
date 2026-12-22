@@ -1070,7 +1070,7 @@ def due():
 
 
 SAAS_SYNC_PHASE_NAMES = (
-    "readiness", "instance_history", "prices", "catalog", "balances", "headroom", "plan_usage_basis", "due", "contributor",
+    "plan_usage_basis", "readiness", "instance_history", "prices", "catalog", "balances", "headroom", "due", "contributor",
     "batch_reconciliation", "realtime_reconciliation", "resources", "trust", "rollup", "insights", "workdone",
     "status", "commands", "policy", "truth", "chat", "lane_value", "signal", "validation", "verify", "state",
 )
@@ -1250,7 +1250,8 @@ def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
         out["truth"] = {"skipped": f"truth push: {str(e)[:80]}"}
     try:                                                  # claude.ai chat attribution loop (only if opted in)
         from .. import chat as _chat
-        out["chat"] = _saas_sync_chat_result(_chat, lambda: timed_saas_sync_phase(SAAS_SYNC_PHASE.chat, _chat.loop, run=True, quiet=True))
+        out["chat"] = timed_saas_sync_phase(SAAS_SYNC_PHASE.chat, _saas_sync_chat_result,
+                                            chat=_chat, run_chat=lambda: _chat.loop(run=True, quiet=True))
     except Exception as e:
         out["chat"] = {"skipped": f"chat loop: {str(e)[:80]}"}
     try:                                                  # ledger-valued lanes (gemini/zai) plan VALUE → the est-value

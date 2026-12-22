@@ -107,6 +107,11 @@ def test_saas_hung_phase_provenance():
             state_path.write_text(json.dumps({"sync_phase": record}))
             result = fleet.launchd_health_inspect_job(schedule.LABEL, plist, 1, now, 1)
             assert result["status"] == "RED" and record["phase"] in result["detail"] and "100" in result["detail"], result
+            record["finished_at"] = now - 10
+            state_path.write_text(json.dumps({"sync_phase": record}))
+            result = fleet.launchd_health_inspect_job(schedule.LABEL, plist, 1, now, 1)
+            assert f"between phases, after {record['phase']}" in result["detail"], result
+            record["finished_at"] = None
             record["pid"] += 1
             state_path.write_text(json.dumps({"sync_phase": record}))
             result = fleet.launchd_health_inspect_job(schedule.LABEL, plist, 1, now, 1)

@@ -74,20 +74,40 @@ def _stream_transcript_jsonl_lines(path):
 
 def _stream_transcript_json_objects(path):
     """Yield valid records and name malformed lines and unreadable files without exposing content."""
+    gaps = {}
     try:
         for line_number, line in enumerate(_stream_transcript_jsonl_lines(path), start=1):
             if not line.strip():
                 continue
             try:
                 line.encode("utf-8")
+            except UnicodeEncodeError:
+                details = gaps.setdefault("transcript_invalid_utf8", [0, line_number, line_number])
+                details[0] += 1
+                details[2] = line_number
+                line = line.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="ignore")
+            try:
                 obj = json.loads(line)
                 if not isinstance(obj, dict):
                     raise ValueError("transcript record must be an object")
-                yield obj
             except (ValueError, UnicodeError):
-                print(f"transcript_malformed_line file={path!s} line={line_number} count=1", file=sys.stderr)
+                details = gaps.setdefault("transcript_malformed_line", [0, line_number, line_number])
+                details[0] += 1
+                details[2] = line_number
+                continue
+            yield obj
     except _TranscriptInputFailure:
-        print(f"transcript_read_failure file={path!s} count=1", file=sys.stderr)
+        gaps["transcript_read_failure"] = None
+    finally:
+        if gaps:
+            parts = [f"file={str(path)!r}"]
+            for kind, details in gaps.items():
+                if details is None:
+                    parts.append(f"{kind} count=1")
+                else:
+                    count, first, last = details
+                    parts.append(f"{kind} count={count} first_line={first} last_line={last}")
+            print(" ".join(parts), file=sys.stderr)
 
 
 def _events_in(path, run_ids):
