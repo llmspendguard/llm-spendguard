@@ -264,6 +264,133 @@ def test_economics_appends_prompt_row(monkeypatch):
     assert len(zai) == 1 and zai[0]["meter"] == "prompts" and zai[0]["remaining_prompts"] == 1900
 
 
+def test_reservation_keeps_unexpired_quota_windows(monkeypatch):
+    from spendguard.platform import lanes
+    _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
+    now = 200000.0
+    monkeypatch.setattr(le.time, "time", lambda: now)
+    monkeypatch.setattr(le, "_prompts_consumed", lambda lane, wd: 1)
+    buckets = [{"bucket": "short", "remaining_pct": 1, "reset_ts": now - 1},
+               {"bucket": "long", "remaining_pct": 5, "reset_ts": now + 3600},
+               {"bucket": "other", "remaining_pct": 30, "reset_ts": now + 3600}]
+    snapshot = {"asof": now, "rows": [{"lane": "zai-coding", "known": True,
+                "remaining_pct": 1, "reset_ts": now - 1, "buckets": buckets}]}
+    monkeypatch.setattr(le.config, "load_state", lambda name, default=None: snapshot)
+    assert le.prompt_lane_reserved("zai-coding") is True
+    row = lanes.lane_headroom(do_fetch=False)[0]
+    assert row["known"] is True and row["remaining_pct"] == 5
+
+
+def test_malformed_provider_values_use_declared_count_and_explain(monkeypatch):
+    _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
+    now = 200000.0
+    monkeypatch.setattr(le.time, "time", lambda: now)
+    monkeypatch.setattr(le, "_prompts_consumed", lambda lane, wd: 2000)
+    failures = []
+    for field, value in (("remaining_pct", 10 ** 1000), ("remaining_pct", True),
+                         ("reset_ts", 10 ** 1000), ("asof", 10 ** 1000)):
+        row = {"lane": "zai-coding", "known": True, "remaining_pct": 93, "reset_ts": now + 3600}
+        snapshot = {"asof": now, "rows": [row]}
+        (snapshot if field == "asof" else row)[field] = value
+        monkeypatch.setattr(le.config, "load_state", lambda name, default=None, snapshot=snapshot: snapshot)
+        try:
+            reserved = le.prompt_lane_reserved("zai-coding")
+            explanation = le.prompt_reservation_explanation("zai-coding").lower()
+            if reserved is not True or "declared" not in explanation:
+                failures.append((field, type(value).__name__, reserved, explanation))
+        except Exception as error:
+            failures.append((field, type(value).__name__, type(error).__name__))
+    assert not failures, failures
+
+
+def test_unreadable_provider_snapshot_uses_declared_count(monkeypatch):
+    _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
+    monkeypatch.setattr(le, "_prompts_consumed", lambda lane, wd: 2000)
+    def unreadable(name, default=None):
+        raise OSError("snapshot unavailable")
+    monkeypatch.setattr(le.config, "load_state", unreadable)
+    assert le.prompt_lane_reserved("zai-coding") is True
+    explanation = le.prompt_reservation_explanation("zai-coding").lower()
+    assert "declared" in explanation and "snapshot unavailable" in explanation
+
+
+def test_snapshot_max_age_boundary_shared_with_cached_headroom(monkeypatch):
+    from spendguard.platform import lanes
+    _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
+    now = 200000.0
+    monkeypatch.setattr(le.time, "time", lambda: now)
+    monkeypatch.setattr(le, "_prompts_consumed", lambda lane, wd: 2000)
+    original_get = le.config._cfg_get
+    max_hours = 2
+    monkeypatch.setattr(le.config, "_cfg_get", lambda section, key, default=None:
+                        max_hours if (section, key) == ("lanes", "headroom_max_usable_age_hours")
+                        else original_get(section, key, default))
+    snapshot = {"asof": now - max_hours * 3600, "rows": [{"lane": "zai-coding", "known": True,
+                "remaining_pct": 93, "reset_ts": now + 3600}]}
+    monkeypatch.setattr(le.config, "load_state", lambda name, default=None: snapshot)
+    assert le.prompt_lane_reserved("zai-coding") is False
+    assert lanes.lane_headroom(do_fetch=False)[0]["known"] is True
+    snapshot["asof"] -= 1
+    assert le.prompt_lane_reserved("zai-coding") is True
+    assert lanes.lane_headroom(do_fetch=False)[0]["known"] is False
+
+
+def test_future_snapshot_triggers_refresh(monkeypatch):
+    from spendguard.platform import lanes
+    now = 200000.0
+    monkeypatch.setattr(lanes.time, "time", lambda: now)
+    monkeypatch.setattr(lanes.config, "load_state", lambda name, default=None:
+                        {"asof": now + 1, "rows": [{"lane": "zai-coding"}]})
+    monkeypatch.setattr(lanes, "headroom_refresh_hours", lambda: 1)
+    calls = []
+    monkeypatch.setattr(lanes, "lane_headroom", lambda do_fetch=True: calls.append(do_fetch) or [])
+    assert lanes.refresh_headroom_if_stale().get("refreshed") is True
+    assert calls == [True]
+
+
+def test_admission_ignores_stale_and_expired_headroom(monkeypatch):
+    from spendguard.manage.admission import plan_admission
+    _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
+    now = 200000.0
+    monkeypatch.setattr(le.time, "time", lambda: now)
+    monkeypatch.setattr(plan_admission, "_shed_set", lambda: set())
+    snapshot = {"asof": now, "rows": [{"lane": "codex", "known": True,
+                "remaining_pct": 0, "reset_ts": now + 3600}]}
+    monkeypatch.setattr(le.config, "load_state", lambda name, default=None: snapshot)
+    assert plan_admission.lane_risk("codex")["capped"] is True
+    snapshot["rows"][0]["reset_ts"] = now - 1
+    expired = plan_admission.lane_risk("codex")
+    assert expired["known"] is False and expired["at_risk"] is False
+    snapshot["rows"][0]["reset_ts"] = now + 3600
+    snapshot["asof"] = now - 86400
+    stale = plan_admission.lane_risk("codex")
+    assert stale["known"] is False and stale["at_risk"] is False
+
+
+def test_fan_reservation_reads_and_explains_once_per_lane(monkeypatch):
+    from spendguard import lane_balance
+    _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
+    calls = []
+    decisions, explanations = [], []
+    original_decision = le._prompt_reservation_state
+    original_explanation = le.prompt_reservation_explanation
+    def count_decision(*args, **kwargs):
+        decisions.append(args[0])
+        return original_decision(*args, **kwargs)
+    def count_explanation(*args, **kwargs):
+        explanations.append(args[0])
+        return original_explanation(*args, **kwargs)
+    monkeypatch.setattr(le, "_prompt_reservation_state", count_decision)
+    monkeypatch.setattr(le, "prompt_reservation_explanation", count_explanation)
+    monkeypatch.setattr(le.config, "load_state", lambda name, default=None: calls.append(name) or {})
+    monkeypatch.setattr(le, "_prompts_consumed", lambda lane, wd: 1900)
+    monkeypatch.setattr(lane_balance, "_bulk_arms", lambda intent, lanes=None: [("zai-coding", "model")])
+    rows = lane_balance.bulk_delegate(["first", "second", "third"], "test-intent", force=True)
+    assert len(rows) == 3 and all(row["reason"] == "all_lanes_reserved" for row in rows)
+    assert (len(calls), decisions, explanations) == (1, ["zai-coding"], ["zai-coding"])
+    assert len({row["error"] for row in rows}) == 1
+
+
 if __name__ == "__main__":
     import os as _os, sys as _sys
     _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
@@ -280,5 +407,12 @@ if __name__ == "__main__":
         test_fan_reserved_refusals_explain_provider_basis,
         test_fan_reserved_refusals_explain_declared_count,
         test_undeclared_tier_names_each_lane_and_configured_model,
+        test_reservation_keeps_unexpired_quota_windows,
+        test_malformed_provider_values_use_declared_count_and_explain,
+        test_unreadable_provider_snapshot_uses_declared_count,
+        test_snapshot_max_age_boundary_shared_with_cached_headroom,
+        test_future_snapshot_triggers_refresh,
+        test_admission_ignores_stale_and_expired_headroom,
+        test_fan_reservation_reads_and_explains_once_per_lane,
     )
     _sys.exit(run_pytest_style(globals()))

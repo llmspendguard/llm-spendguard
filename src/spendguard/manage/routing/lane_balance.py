@@ -1008,14 +1008,16 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         # tier= path draws from lane_catalog.lanes(), which would otherwise ride a protected lane's cheap model.
         # Filter in ONE place so BOTH tier and _bulk_arms honor it; fail closed (error rows, never widen onto one).
         from ... import lane_economics
-        _reserved = sorted({a[0] for a in arms if lane_economics.prompt_lane_reserved(a[0])})
-        if _reserved:
-            arms = [a for a in arms if a[0] not in _reserved]
-            if not arms:
-                return _finalize([{"text": None, "lane": None, "use_name": None, "billed": False, "reason": "all_lanes_reserved", "refusal_class": LANE_UNAVAILABLE, "fan_refused": True,
-                         "error": f"every viable lane is reserved ({'; '.join(lane_economics.prompt_reservation_explanation(ln) for ln in _reserved)} — "
-                                  f"its prompt budget is held for real coding, not discretionary bulk). Re-run when "
-                                  f"a lane frees up, or widen advisor.delegate_lanes."} for _ in tasks])
+        with lane_economics.prompt_reservation_scope():
+            _reserved = sorted(ln for ln in {a[0] for a in arms} if lane_economics.prompt_lane_reserved(ln))
+            if _reserved:
+                arms = [a for a in arms if a[0] not in _reserved]
+                if not arms:
+                    _details = '; '.join(lane_economics.prompt_reservation_explanation(ln) for ln in _reserved)
+                    _error = (f"every viable lane is reserved ({_details} — its prompt budget is held for real coding, "
+                              f"not discretionary bulk). Re-run when a lane frees up, or widen advisor.delegate_lanes.")
+                    return _finalize([{"text": None, "lane": None, "use_name": None, "billed": False, "reason": "all_lanes_reserved", "refusal_class": LANE_UNAVAILABLE, "fan_refused": True,
+                                       "error": _error} for _ in tasks])
 
         from ... import lane_quota_cost as _lane_quota_cost
         allowed_names = _lane_quota_cost.apply_anthropic_avoidance(
@@ -1772,13 +1774,14 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
             return {"viable": False, "reason": "no_viable_lane", "n_tasks": n_tasks, "n_distinct": n_distinct,
                     "arms": [], "est_metered_usd_worst": 0.0,
                     "note": "no viable lane (set advisor.lane_models; check `spendguard lanes`) — nothing to estimate."}
-    _reserved = sorted({a[0] for a in arms if lane_economics.prompt_lane_reserved(a[0])})
-    if _reserved:
-        arms = [a for a in arms if a[0] not in _reserved]
-    if not arms:
-        return {"viable": False, "reason": "all_lanes_reserved", "n_tasks": n_tasks, "n_distinct": n_distinct,
-                "arms": [], "est_metered_usd_worst": 0.0,
-                "note": f"every viable lane is reserved ({'; '.join(lane_economics.prompt_reservation_explanation(ln) for ln in _reserved)}) — nothing to estimate."}
+    with lane_economics.prompt_reservation_scope():
+        _reserved = sorted(ln for ln in {a[0] for a in arms} if lane_economics.prompt_lane_reserved(ln))
+        if _reserved:
+            arms = [a for a in arms if a[0] not in _reserved]
+        if not arms:
+            return {"viable": False, "reason": "all_lanes_reserved", "n_tasks": n_tasks, "n_distinct": n_distinct,
+                    "arms": [], "est_metered_usd_worst": 0.0,
+                    "note": f"every viable lane is reserved ({'; '.join(lane_economics.prompt_reservation_explanation(ln) for ln in _reserved)}) — nothing to estimate."}
 
     # OUTPUT tokens — the intent's MEASURED p99 (never a literal nobody picked); fall back to a caller value, then a
     # config nominal, recording which basis was used so the estimate is auditable.

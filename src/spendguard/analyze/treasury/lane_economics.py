@@ -33,11 +33,12 @@ report can show what the plan SAVED versus paying per-token.
 """
 import time
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from ... import config
 
-# The hourly refresh can miss a run or two; retain usable readings across those gaps.
-_HEADROOM_MAX_USABLE_AGE_HOURS_DEFAULT = 3.0
+_PROMPT_RESERVATION_FAN = ContextVar("prompt_reservation_fan", default=None)
 
 # Per-(lane, bucket) sample history, persisted cross-process; bounded so state never grows without limit.
 _SAMPLES_STATE = "lane_economics_samples"
@@ -416,39 +417,40 @@ def _selfuse_cap_frac():
 def _prompt_reservation_state(lane, budget):
     """Use a recent, unexpired provider snapshot; otherwise count declared-budget use."""
     from ...platform import headroom_snapshot_read
-    snapshot = headroom_snapshot_read()
-    now = time.time()
-    stamp = snapshot.get("asof")
-    def valid_number(value):
-        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-    hours = config._cfg_get("lanes", "headroom_max_usable_age_hours", _HEADROOM_MAX_USABLE_AGE_HOURS_DEFAULT)
-    if not valid_number(hours) or hours <= 0:
-        hours = _HEADROOM_MAX_USABLE_AGE_HOURS_DEFAULT
-    rows = snapshot.get("rows")
-    age = now - stamp if valid_number(stamp) else None
-    too_old_age = None
-    if age is not None and age >= 0 and isinstance(rows, list):
-        for row in rows:
-            if not isinstance(row, dict) or row.get("lane") != lane or row.get("known") is not True:
-                continue
-            remaining, reset = row.get("remaining_pct"), row.get("reset_ts")
-            if valid_number(remaining) and 0 <= remaining <= 100 and valid_number(reset):
-                if age >= hours * 3600:
-                    too_old_age = age / 3600
-                    continue
-                if reset <= now:
-                    continue
-                used = (100 - remaining) / 100
-                return {"reservation_basis": "provider", "provider_remaining_pct": remaining,
-                        "provider_reset_ts": reset, "used_fraction": used,
-                        "reserved": used >= _selfuse_cap_frac(), "consumed_prompts": None,
-                        "remaining_prompts": None, "visible_only": False}
-    consumed = _prompts_consumed(lane, budget["window_days"])
-    return {"reservation_basis": "declared_count", "provider_remaining_pct": None,
-            "provider_reset_ts": None, "used_fraction": consumed / budget["prompts"],
-            "reserved": consumed >= _selfuse_cap_frac() * budget["prompts"],
-            "consumed_prompts": consumed, "remaining_prompts": max(0, budget["prompts"] - consumed),
-            "visible_only": True, "provider_too_old_age_hours": too_old_age}
+    fan = _PROMPT_RESERVATION_FAN.get()
+    if fan is not None and "snapshot" not in fan:
+        fan["snapshot"] = headroom_snapshot_read()
+    snapshot = fan["snapshot"] if fan is not None else headroom_snapshot_read()
+    row = next((item for item in snapshot.get("rows", []) if item.get("lane") == lane), None)
+    if row and row.get("known") is True:
+        remaining, reset = row["remaining_pct"], row["reset_ts"]
+        used = (100 - remaining) / 100
+        state = {"reservation_basis": "provider", "provider_remaining_pct": remaining,
+                 "provider_reset_ts": reset, "used_fraction": used,
+                 "reserved": used >= _selfuse_cap_frac(), "consumed_prompts": None,
+                 "remaining_prompts": None, "visible_only": False}
+    else:
+        consumed = _prompts_consumed(lane, budget["window_days"])
+        state = {"reservation_basis": "declared_count", "provider_remaining_pct": None,
+                 "provider_reset_ts": None, "used_fraction": consumed / budget["prompts"],
+                 "reserved": consumed >= _selfuse_cap_frac() * budget["prompts"],
+                 "consumed_prompts": consumed, "remaining_prompts": max(0, budget["prompts"] - consumed),
+                 "visible_only": True,
+                 "provider_too_old_age_hours": snapshot.get("headroom_age_hours") if row and row.get("headroom_gap") == "snapshot too old" else None,
+                 "provider_read_error": snapshot.get("headroom_read_error")}
+    if fan is not None:
+        fan["states"][lane] = state
+    return state
+
+
+@contextmanager
+def prompt_reservation_scope():
+    """Share one snapshot and each lane's decision throughout a fan."""
+    token = _PROMPT_RESERVATION_FAN.set({"states": {}})
+    try:
+        yield
+    finally:
+        _PROMPT_RESERVATION_FAN.reset(token)
 
 
 def prompt_economics(lane, fee):
@@ -471,23 +473,25 @@ def prompt_reservation_explanation(lane):
     budget = _prompt_budget(lane)
     if not budget:
         return f"{lane}: reservation details unavailable"
-    state = _prompt_reservation_state(lane, budget)
+    fan = _PROMPT_RESERVATION_FAN.get()
+    state = fan["states"].get(lane) if fan is not None else None
+    if state is None:
+        state = _prompt_reservation_state(lane, budget)
     if state["reservation_basis"] == "provider":
         basis = f"provider reading: {state['provider_remaining_pct']:g}% left, {state['used_fraction'] * 100:g}% used"
     else:
         basis = f"declared count: {state['consumed_prompts']} / {budget['prompts']} prompts in {budget['window_days']:g} days"
         if state["provider_too_old_age_hours"] is not None:
             basis += f"; provider reading too old ({state['provider_too_old_age_hours']:.2f} hours)"
+        if state.get("provider_read_error"):
+            basis += f"; provider snapshot unavailable ({state['provider_read_error']})"
     return f"{lane}: {basis}; advisor.prompt_lane_selfuse_cap_frac={_selfuse_cap_frac():g} ({_selfuse_cap_frac() * 100:g}%)"
 
 
 def prompt_lane_reserved(lane):
     """Reserve a prompt-metered lane when its provider gauge or fallback count reaches the cap."""
-    try:
-        budget = _prompt_budget(lane)
-        return bool(budget and _prompt_reservation_state(lane, budget)["reserved"])
-    except Exception:
-        return False
+    budget = _prompt_budget(lane)
+    return bool(budget and _prompt_reservation_state(lane, budget)["reserved"])
 
 
 def _used_split(lane):
