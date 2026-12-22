@@ -7,7 +7,9 @@ import builtins
 import json
 import os
 import pathlib
+import select
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,10 @@ import uuid
 from unittest import mock
 
 from spendguard.generate.spend_capture import claudecode
+
+SESSION_FACT_PROCESS_TIMEOUT_SECONDS = 30
+SESSION_FACT_LOCK_WAIT_SECONDS = 0.05
+SESSION_FACT_TEMP_ID_COUNT = 50000
 
 
 def test_session_fact_cache_rebuilds_rewritten_prefix_with_append():
@@ -165,8 +171,246 @@ def test_session_fact_cache_replay_and_mutations():
                 assert repriced == expected()
 
 
+def test_session_fact_cache_detects_same_size_same_mtime_rewrite():
+    with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
+        path = os.path.join(root, "rewrite.jsonl")
+        def line(name):
+            return json.dumps({"message": {"content": [{"type": "tool_use", "name": name, "input": {}}]}}) + "\n"
+        original, replacement = line("alpha"), line("bravo")
+        assert len(original) == len(replacement)
+        with open(path, "w") as stream:
+            stream.write(original)
+        before = os.stat(path)
+        claudecode._read_session_digests()
+        with open(path, "w") as stream:
+            stream.write(replacement)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert os.stat(path).st_ctime_ns != before.st_ctime_ns
+        expected = claudecode._digest(path, set())
+        expected["sid"] = os.path.basename(path)[:48]
+        assert claudecode._read_session_digests() == [expected]
+
+
+def test_session_fact_cache_preserves_unreadable_subtree():
+    with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
+        folder = os.path.join(root, "unreadable")
+        os.mkdir(folder)
+        path = os.path.join(folder, "session.jsonl")
+        with open(path, "w") as stream:
+            stream.write(json.dumps({"message": {"content": [{"type": "tool_use", "name": "fixture-tool", "input": {}}]}}) + "\n")
+        assert claudecode._read_session_digests()
+        original_scandir = os.scandir
+        def unreadable_scandir(directory):
+            if os.fspath(directory) == folder:
+                raise PermissionError(folder)
+            return original_scandir(directory)
+        with mock.patch.object(os, "scandir", side_effect=unreadable_scandir):
+            assert claudecode._read_session_digests() is None
+        db = claudecode._session_cache_open()
+        try:
+            assert db.execute("SELECT complete FROM session_fact_files WHERE path = ?", (path,)).fetchone() == (1,)
+        finally:
+            db.close()
+
+
+def test_session_fact_cache_keeps_other_root_rows():
+    with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+        paths = [os.path.join(root, "session.jsonl") for root in (first, second)]
+        for path in paths:
+            with open(path, "w") as stream:
+                stream.write(json.dumps({"message": {"content": [{"type": "tool_use", "name": "fixture-tool", "input": {}}]}}) + "\n")
+        for root in (first, second):
+            with mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
+                assert claudecode._read_session_digests()
+        db = claudecode._session_cache_open()
+        try:
+            for path in paths:
+                assert db.execute("SELECT complete FROM session_fact_files WHERE path = ?", (path,)).fetchone() == (1,)
+        finally:
+            db.close()
+
+
+def test_session_fact_cache_roundtrips_released_schema():
+    with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
+        database = os.path.join(root, "released.sqlite")
+        path = os.path.join(root, "session.jsonl")
+        with open(path, "w") as stream:
+            stream.write(json.dumps({"message": {"content": [{"type": "tool_use", "name": "fixture-tool", "input": {}}]}}) + "\n")
+        connection = sqlite3.connect(database)
+        try:
+            connection.execute("CREATE TABLE session_fact_files (path TEXT PRIMARY KEY, device INTEGER, inode INTEGER, "
+                               "size INTEGER, mtime INTEGER, offset INTEGER, fingerprint TEXT, complete INTEGER, version INTEGER, metadata TEXT)")
+            connection.execute("CREATE TABLE session_fact_messages (path TEXT, position INTEGER, message_id TEXT, "
+                               "day TEXT, model TEXT, usage TEXT, tools TEXT, files TEXT, PRIMARY KEY(path, position))")
+            connection.execute("CREATE TABLE session_fact_partial (path TEXT PRIMARY KEY, metadata TEXT)")
+            connection.commit()
+        finally:
+            connection.close()
+        with mock.patch.object(claudecode, "_session_cache_open", side_effect=lambda: sqlite3.connect(database)):
+            assert claudecode._read_session_digests()
+        connection = sqlite3.connect(database)
+        try:
+            row = connection.execute("SELECT * FROM session_fact_files WHERE path = ?", (path,)).fetchone()
+            assert row is not None and len(row) == 10
+            connection.execute("INSERT OR REPLACE INTO session_fact_files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
+            connection.commit()
+        finally:
+            connection.close()
+        with mock.patch.object(claudecode, "_session_cache_open", side_effect=lambda: sqlite3.connect(database)):
+            assert claudecode._read_session_digests()
+
+
+def test_session_fact_cache_waits_for_another_scan():
+    holder_code = """
+import sys
+from spendguard.generate.spend_capture import claudecode
+def pause(*args):
+    print('scan paused', flush=True)
+    sys.stdin.read(1)
+claudecode._read_session_digests(progress=pause)
+"""
+    waiter_code = """
+from spendguard.generate.spend_capture import claudecode
+original = claudecode.config._cfg_get
+def configured(section, key, default=None):
+    if (section, key) == ('session_facts', 'lock_wait_seconds'):
+        return float(__import__('sys').argv[1])
+    return original(section, key, default)
+claudecode.config._cfg_get = configured
+print(claudecode._read_session_digests())
+"""
+    with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
+        path = os.path.join(root, "session.jsonl")
+        with open(path, "w") as stream:
+            stream.write(json.dumps({"message": {"content": [{"type": "tool_use", "name": "fixture-tool", "input": {}}]}}) + "\n")
+        holder = subprocess.Popen([sys.executable, "-c", holder_code], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=os.environ.copy())
+        try:
+            ready, _, _ = select.select([holder.stdout], [], [], SESSION_FACT_PROCESS_TIMEOUT_SECONDS)
+            assert ready and holder.stdout.readline().strip() == "scan paused"
+            waiter = subprocess.run([sys.executable, "-c", waiter_code, str(SESSION_FACT_LOCK_WAIT_SECONDS)],
+                                    capture_output=True, text=True, env=os.environ.copy(),
+                                    timeout=SESSION_FACT_PROCESS_TIMEOUT_SECONDS, check=False)
+            assert waiter.returncode == 0, waiter.stderr
+            assert "fixture-tool" in waiter.stdout
+            assert "session fact cache busy" in waiter.stdout + waiter.stderr
+            assert "streaming" in waiter.stdout + waiter.stderr
+        finally:
+            holder.kill()
+            holder.communicate(timeout=SESSION_FACT_PROCESS_TIMEOUT_SECONDS)
+
+
+def test_session_fact_cache_rechecks_replaced_open_path():
+    with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
+        path = os.path.join(root, "session.jsonl")
+        replacement = os.path.join(root, "replacement")
+        for destination, name in ((path, "alpha"), (replacement, "bravo")):
+            with open(destination, "w") as stream:
+                stream.write(json.dumps({"message": {"content": [{"type": "tool_use", "name": name, "input": {}}]}}) + "\n")
+        expected = claudecode._digest(replacement, set())
+        expected["sid"] = os.path.basename(path)[:48]
+        real_open = builtins.open
+        replaced = []
+        def replace_after_open(file, mode="r", *args, **kwargs):
+            stream = real_open(file, mode, *args, **kwargs)
+            if os.fspath(file) == path and mode == "rb" and not replaced:
+                os.replace(replacement, path)
+                replaced.append(True)
+            return stream
+        with mock.patch("builtins.open", side_effect=replace_after_open):
+            assert claudecode._read_session_digests() == [expected]
+        assert replaced
+
+
+def test_session_fact_cache_reads_a_missing_merge_row():
+    with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
+        path = os.path.join(root, "session.jsonl")
+        with open(path, "w") as stream:
+            stream.write(json.dumps({"message": {"content": [{"type": "tool_use", "name": "fixture-tool", "input": {}}]}}) + "\n")
+        expected = claudecode._digest(path, set())
+        expected["sid"] = os.path.basename(path)[:48]
+        removed = []
+        scan_connections = []
+        real_scan = claudecode._scan_session_fact_file
+        def capture_scan_connection(db, *args, **kwargs):
+            scan_connections.append(db)
+            return real_scan(db, *args, **kwargs)
+        def remove_before_merge(done, total, _bytes):
+            if done == total and not removed:
+                scan_connections[-1].execute("DELETE FROM session_fact_files WHERE path = ?", (path,))
+                removed.append(True)
+        with mock.patch.object(claudecode, "_scan_session_fact_file", side_effect=capture_scan_connection):
+            assert claudecode._read_session_digests(progress=remove_before_merge) == [expected]
+        assert removed
+
+
+def test_session_fact_merge_temporary_files_disappear_after_kill():
+    child_code = """
+import sys
+from spendguard.generate.spend_capture import claudecode
+original = claudecode._merge_session_fact_file
+def pause_after_merge(*args):
+    result = original(*args)
+    print('merge paused', flush=True)
+    sys.stdin.read(1)
+    return result
+claudecode._merge_session_fact_file = pause_after_merge
+claudecode._read_session_digests()
+"""
+    with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as temporary:
+        path = os.path.join(root, "session.jsonl")
+        with open(path, "w") as stream:
+            for index in range(SESSION_FACT_TEMP_ID_COUNT):
+                stream.write(json.dumps({"message": {"id": str(index), "content": [
+                    {"type": "tool_use", "name": "fixture-tool", "input": {}}]}}) + "\n")
+        env = {**os.environ, "SPENDGUARD_CC_DIR": root, "TMPDIR": temporary, "SQLITE_TMPDIR": temporary}
+        child = subprocess.Popen([sys.executable, "-c", child_code], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        try:
+            ready, _, _ = select.select([child.stdout], [], [], SESSION_FACT_PROCESS_TIMEOUT_SECONDS)
+            assert ready and child.stdout.readline().strip() == "merge paused"
+        finally:
+            child.kill()
+            child.communicate(timeout=SESSION_FACT_PROCESS_TIMEOUT_SECONDS)
+        assert not os.listdir(temporary)
+
+
+def test_session_fact_cache_unavailable_streams_one_file_at_a_time():
+    with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
+        paths = [os.path.join(root, name + ".jsonl") for name in ("first", "second")]
+        record = {"message": {"id": str(uuid.uuid4()), "content": [
+            {"type": "tool_use", "name": "fixture-tool", "input": {}}]}}
+        for path in paths:
+            with open(path, "w") as stream:
+                stream.write(json.dumps(record) + "\n")
+        seen, expected = set(), []
+        for path in paths:
+            digest = claudecode._digest(path, seen)
+            if digest["cost"] > 0 or digest["tools"]:
+                digest["sid"] = os.path.basename(path)[:48]
+                expected.append(digest)
+        original = claudecode._scan_session_fact_file
+        scans = []
+        def observe_streaming_scan(db, path, *args, **kwargs):
+            scans.append(db.execute("SELECT count(*) FROM session_fact_messages").fetchone()[0])
+            return original(db, path, *args, **kwargs)
+        with mock.patch.object(claudecode, "_session_cache_open", side_effect=OSError("fixture cache unavailable")), \
+                mock.patch.object(claudecode, "_scan_session_fact_file", side_effect=observe_streaming_scan):
+            assert claudecode._read_session_digests() == expected
+        assert scans == [0] * len(paths)
+
+
 if __name__ == "__main__":
     test_session_fact_cache_rebuilds_rewritten_prefix_with_append()
     test_session_fact_cache_recovers_after_process_kill()
     test_session_fact_cache_matches_archived_digest()
     test_session_fact_cache_replay_and_mutations()
+    test_session_fact_cache_detects_same_size_same_mtime_rewrite()
+    test_session_fact_cache_preserves_unreadable_subtree()
+    test_session_fact_cache_keeps_other_root_rows()
+    test_session_fact_cache_roundtrips_released_schema()
+    test_session_fact_cache_waits_for_another_scan()
+    test_session_fact_cache_rechecks_replaced_open_path()
+    test_session_fact_cache_reads_a_missing_merge_row()
+    test_session_fact_merge_temporary_files_disappear_after_kill()
+    test_session_fact_cache_unavailable_streams_one_file_at_a_time()
