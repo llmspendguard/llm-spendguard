@@ -7,6 +7,7 @@ and guarantees none touch the real ~/.spendguard. `pytest` from the repo root ru
 import os
 import sys
 import glob
+import fcntl
 import hashlib
 import json
 import time
@@ -39,6 +40,7 @@ from _runner_budget_calibration import (
 FILE_BUDGET_S = 120
 RUNNER_SUBPROCESS_TIMEOUT_S = 600
 RUNNER_TIMEOUT_PIPE_COLLECTION_S = 5
+RUNNER_WRITER_POLL_S = 0.01
 RUNNER_ORDINARY_FILE_MULTIPLIER = 1.0
 # Perf tier: unchanged full-ledger containment proof (120k+ rows). Coverage
 # -n auto measured 176.465s versus 92.029s focused (1.918x contention).
@@ -183,6 +185,29 @@ def run_runner_subprocess(cmd, env, slot_fds, timeout, budget_scale):
     return subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr), process.pid
 
 
+def await_runner_record_writers(directory, budget_scale):
+    """Wait for writer-held locks and report any still held at the collection bound."""
+    from scripts.test.test_dependency_recording import DEPENDENCY_WRITER_LIVENESS_PREFIX
+
+    deadline = time.monotonic() + RUNNER_TIMEOUT_PIPE_COLLECTION_S * budget_scale
+    while True:
+        locked = []
+        observed = set(directory.glob(DEPENDENCY_WRITER_LIVENESS_PREFIX + '*'))
+        for path in sorted(observed):
+            try:
+                with path.open('rb') as stream:
+                    try:
+                        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        locked.append(path)
+            except FileNotFoundError:
+                continue
+        if (not locked and observed == set(directory.glob(DEPENDENCY_WRITER_LIVENESS_PREFIX + '*'))
+                or time.monotonic() >= deadline):
+            return locked
+        time.sleep(min(RUNNER_WRITER_POLL_S, max(0, deadline - time.monotonic())))
+
+
 @pytest.mark.parametrize("script", SCRIPTS, ids=[os.path.basename(s) for s in SCRIPTS])
 def test_script(script, runner_budget_scale):
     if not math.isfinite(runner_budget_scale) or not MIN_RUNNER_SCALE <= runner_budget_scale <= MAX_RUNNER_SCALE:
@@ -209,9 +234,11 @@ def test_script(script, runner_budget_scale):
             test_key = os.path.relpath(script, REPO)
             record_dir = pathlib.Path(map_output + ".records") / hashlib.sha256(os.fsencode(test_key)).hexdigest()
             env = dependency_recording_environment(env, record_dir)
-        if COVERAGE and not map_output:
-            if not runner_has_verified_dependency_recorder(env):
-                env["COVERAGE_PROCESS_START"] = RCFILE
+        if COVERAGE and not map_output and not runner_has_verified_dependency_recorder(env):
+            from scripts.test.test_dependency_recording import dependency_recording_environment
+            record_dir = pathlib.Path(scratch_tmpdir) / 'coverage-writers'
+            env = dependency_recording_environment(env, record_dir)
+            env["COVERAGE_PROCESS_START"] = RCFILE
         cmd = [sys.executable, script]
         with host_test_subprocess_slot(script) as (slot_fds, slot_name):
             set_host_test_slot_environment(env, slot_fds, slot_name)
@@ -220,13 +247,43 @@ def test_script(script, runner_budget_scale):
                 cmd, env, slot_fds, RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale, runner_budget_scale)
             took = time.monotonic() - t0
             if record_dir is not None:
-                from scripts.test.test_dependency_recording import merge_dependency_process_records
-                record = merge_dependency_process_records(
-                    record_dir, process_pid, source_scope_cache=RUNNER_DEPENDENCY_SOURCE_SCOPE_CACHE)
-                (record_dir / "result.json").write_text(json.dumps({test_key: record}, sort_keys=True))
+                from scripts.test.test_dependency_recording import (
+                    DEPENDENCY_WRITER_LIVENESS_PREFIX, dependency_add_reason, merge_dependency_process_records,
+                )
+                locked_writers = await_runner_record_writers(record_dir, runner_budget_scale)
+                record = None
+                if map_output:
+                    if locked_writers:
+                        record = {'paths': [], 'opened_paths': [], 'units': {}, 'complete': False,
+                                  'reasons': [], 'reason_details': [], 'non_python_launches': 0}
+                    else:
+                        record = merge_dependency_process_records(
+                            record_dir, process_pid, source_scope_cache=RUNNER_DEPENDENCY_SOURCE_SCOPE_CACHE)
+                for writer in locked_writers:
+                    pid = writer.name.removeprefix(DEPENDENCY_WRITER_LIVENESS_PREFIX).partition('-')[0]
+                    message = (f"{os.path.basename(script)}: writer pid {pid} remains alive; "
+                               f"writer gap count={len(locked_writers)}")
+                    print(message)
+                    if record is not None:
+                        dependency_add_reason(record['reasons'], record['reason_details'], 'live writer', message,
+                                              {'pid': pid, 'count': len(locked_writers)})
+                        record['complete'] = False
                 if COVERAGE:
                     for data_file in record_dir.glob(".coverage.*"):
-                        shutil.copyfile(data_file, pathlib.Path(REPO) / data_file.name)
+                        if locked_writers:
+                            print(f"{os.path.basename(script)}: coverage gap {data_file.name}: live writer")
+                            continue
+                        try:
+                            shutil.copyfile(data_file, pathlib.Path(REPO) / data_file.name)
+                        except FileNotFoundError:
+                            message = f"{os.path.basename(script)}: vanished coverage gap {data_file.name} count=1"
+                            print(message)
+                            if record is not None:
+                                dependency_add_reason(record['reasons'], record['reason_details'],
+                                                      'vanished coverage file', message)
+                                record['complete'] = False
+                if record is not None:
+                    (record_dir / "result.json").write_text(json.dumps({test_key: record}, sort_keys=True))
             write_runner_duration_record(script, took)
         compressed_read_violations = audit_path.read_text() if audit_path.exists() else ""
     finally:

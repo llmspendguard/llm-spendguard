@@ -70,7 +70,10 @@ recorder whose startup module, environment and active tracer configuration match
 this repository. A conflicting inherited configuration fails before launching a
 test, including when dependency recording is enabled. A nested pytest
 sample run clears the outer shard index before selecting its own sample, so
-the outer partition cannot discard that sample. These contracts support the
+the outer partition cannot discard that sample; it also clears the outer
+selection and dependency-map controls. Coverage-only recording selects its
+scratch data path through the repository configuration, leaving nested
+coverage commands free to select their own data files. These contracts support the
 owner's 2026-12-15 13:02 and 15:06 directions above.
 
 Following the owner's 2026-12-15 13:02 and 15:06 directions, coverage startup
@@ -78,6 +81,14 @@ must not create or remove files in an interpreter's
 site-packages, including in nested controllers. Recording uses coverage's
 installed startup support and verifies it before collecting dependency evidence;
 an unavailable startup hook must not silently produce a complete map.
+
+Coverage and dependency collection wait within the existing pipe-collection bound for
+startup-shim writer locks to be released. A locked writer is named as a gap;
+coverage files are withheld while any writer remains locked. A coverage file
+that disappears during copying is named as a gap. This also applies to coverage
+without a dependency map. A lock scan alone cannot establish that a newly
+executed descendant has reached its startup shim; that handoff remains a gap
+in the protocol's guarantee.
 
 Aggregation reads each process START and EXIT record and unions evidence by
 test. Each pytest worker reuses its source-text and source-scope caches across
