@@ -755,7 +755,8 @@
         "route_probe_cache_path",
         "run_scheduled_home_reclaim",
         "sqlite_file_identity",
-        "sqlite_file_identity_or_oserror"
+        "sqlite_file_identity_or_oserror",
+        "sqlite_file_times"
       ]
     },
     {

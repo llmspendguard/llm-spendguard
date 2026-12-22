@@ -10,7 +10,7 @@ import stat
 import uuid
 
 from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
-from spendguard.platform.platform_accessors import sqlite_file_identity_or_oserror
+from spendguard.platform.platform_accessors import sqlite_file_identity_or_oserror, sqlite_file_times
 
 
 RECLAIM_WALK_MANIFEST_PREFIX = ".reclaim-walk-"
@@ -93,7 +93,7 @@ class ReclaimWalkManifest:
                 connection.execute("CREATE TABLE queue (position INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE)")
                 connection.execute("INSERT INTO cycle VALUES (?)", (str(root),))
                 connection.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                   cls._manifest_entry(".", info))
+                                   cls._manifest_entry(".", info, root))
                 connection.execute("INSERT INTO queue (path) VALUES (?)", (".",))
         except BaseException:
             connection.close()
@@ -133,11 +133,14 @@ class ReclaimWalkManifest:
         return cls(connection, cycle_id, root)
 
     @staticmethod
-    def _manifest_entry(path, info):
+    def _manifest_entry(path, info, root):
+        times = sqlite_file_times(info)
+        if times is None:
+            raise OSError(f"reclaim walk file times outside SQLite range: {root / path}")
         parent = "" if path == "." else str(Path(path).parent)
         return (path, sqlite_file_identity_or_oserror(info.st_dev), sqlite_file_identity_or_oserror(info.st_ino),
-                info.st_mode, info.st_mtime_ns, info.st_size,
-                info.st_ctime_ns, info.st_blocks, info.st_nlink, parent, 0)
+                info.st_mode, times[0], info.st_size,
+                times[1], info.st_blocks, info.st_nlink, parent, 0)
 
     @staticmethod
     def _require_manifest_removal_columns(connection):
@@ -184,7 +187,7 @@ class ReclaimWalkManifest:
             raise OSError("contains another filesystem")
         with self.connection:
             self.connection.executemany("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                        (self._manifest_entry(path, info) for path, info in discovered))
+                                        (self._manifest_entry(path, info, self.root) for path, info in discovered))
             self.connection.executemany("INSERT INTO queue (path) VALUES (?)",
                                         ((path,) for path, info in discovered if stat.S_ISDIR(info.st_mode)))
             self.connection.execute("DELETE FROM queue WHERE position = ?", (position,))

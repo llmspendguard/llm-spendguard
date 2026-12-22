@@ -1,0 +1,56 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; refuse SQLite-out-of-range file times before caching or removal",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_abandoned_delegate_jobs.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 23.77106064153716
+      },
+      "new": {
+        "max_cc": 9,
+        "mi": 22.88526232278242
+      }
+    },
+    "src/spendguard/platform/home_reclaim_capture_gate.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 32.51855453960996
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 32.608456662346576
+      }
+    },
+    "src/spendguard/platform/home_reclaim_walk_manifest.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 21.900189256650936
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 21.687959933428008
+      }
+    },
+    "src/spendguard/platform/platform_accessors.py": {
+      "old": {
+        "max_cc": 6,
+        "mi": 42.36363142305564
+      },
+      "new": {
+        "max_cc": 6,
+        "mi": 40.85168927078667
+      }
+    },
+    "src/spendguard/platform/submission_audit_legacy_archive.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 11.997674654937896
+      },
+      "new": {
+        "max_cc": 26,
+        "mi": 11.191582282299334
+      }
+    }
+  }
+}

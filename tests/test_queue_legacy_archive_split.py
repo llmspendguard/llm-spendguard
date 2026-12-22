@@ -293,7 +293,7 @@ def verify_legacy_queue_large_file_identity_resume():
             stat = actual_stat(path, *args, **kwargs)
             if str(path) == str(archive):
                 return SimpleNamespace(st_dev=TEST_LARGE_FILE_IDENTITY, st_ino=TEST_LARGE_FILE_IDENTITY,
-                                       st_size=stat.st_size, st_mtime_ns=stat.st_mtime_ns,
+                                       st_size=stat.st_size, st_mtime_ns=stat.st_mtime_ns, st_ctime_ns=stat.st_ctime_ns,
                                        st_mode=stat.st_mode)
             return stat
 

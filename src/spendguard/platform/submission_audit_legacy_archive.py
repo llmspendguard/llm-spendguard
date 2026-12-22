@@ -9,6 +9,7 @@ import sqlite3
 import tarfile
 
 from spendguard.store.configuration import iter_unique_tar_members
+from spendguard.platform.platform_accessors import sqlite_file_times
 from spendguard.platform.submission_audit_record_encoding import GATE_AUDIT_MIGRATION_BATCH
 
 LEGACY_SUBMISSION_ARCHIVE_GLOB = "batch-gate-audits-*.tar.gz"
@@ -47,6 +48,8 @@ def _verify_legacy_submission_member(source, connection, archive_path, member, j
 def _legacy_submission_index_archive(connection, archive_path, batch_size, *, source=None, deadline=None):
     """Resume a bounded batch, streaming from the start to validate member names."""
     stat = archive_path.stat()
+    if sqlite_file_times(stat) is None:
+        raise OSError(f"submission archive times outside SQLite range: {archive_path}")
     marker = "archive_progress:" + archive_path.name
     fingerprint = [stat.st_size, stat.st_mtime_ns]
     with connection:
@@ -101,7 +104,10 @@ def _legacy_submission_index_archive(connection, archive_path, batch_size, *, so
                 connection.execute("INSERT INTO members VALUES (?, ?, ?, ?, ?)",
                                    (archive_path.name, member.name, Path(member.name).name, jsonl,
                                     batch))
-        if archive_path.stat().st_size != stat.st_size or archive_path.stat().st_mtime_ns != stat.st_mtime_ns:
+        current = archive_path.stat()
+        if sqlite_file_times(current) is None:
+            raise OSError(f"submission archive times outside SQLite range: {archive_path}")
+        if current.st_size != stat.st_size or current.st_mtime_ns != stat.st_mtime_ns:
             raise OSError(f"submission archive changed while indexing: {archive_path}")
         if exhausted:
             connection.execute("INSERT OR REPLACE INTO archives VALUES (?, ?, ?)",
@@ -197,6 +203,8 @@ def _maintain_legacy_submission_index(home, directory, archives, batch_size, *, 
             if deadline is not None and time.monotonic() >= deadline:
                 return {"complete": False, "indexed": 0, "gaps": []}
             stat = archive_path.stat()
+            if sqlite_file_times(stat) is None:
+                raise OSError(f"submission archive times outside SQLite range: {archive_path}")
             indexed_stat = connection.execute("SELECT size, mtime_ns FROM archives WHERE name=?",
                                               (archive_path.name,)).fetchone()
             if indexed_stat != (stat.st_size, stat.st_mtime_ns):

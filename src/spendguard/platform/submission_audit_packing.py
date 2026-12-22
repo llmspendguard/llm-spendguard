@@ -7,6 +7,7 @@ from pathlib import Path
 import time
 
 from spendguard.platform.gate_audit_segment_index import gate_audit_lock
+from spendguard.platform.platform_accessors import sqlite_file_times
 from spendguard.platform.submission_audit_record_encoding import (
     SUBMISSION_PACK_ACTIVE, SUBMISSION_PACK_INDEX, SUBMISSION_PACK_SEGMENT_BYTES,
     SUBMISSION_PACK_BUILDING, SUBMISSION_PACK_REQUIRED, _submission_pack_connect,
@@ -77,6 +78,8 @@ def _pack_submission_sources_locked(home, directory, connection, batch_size, suf
         for name, source_path in heapq.nsmallest(batch_size, candidates):
             path = Path(source_path)
             stat = path.stat()
+            if sqlite_file_times(stat) is None:
+                raise OSError(f"submission audit times outside SQLite range: {path}")
             source = path.read_bytes()
             line = _submission_pack_line(name, source, stat.st_mtime_ns, legacy=True)
             if len(line) > SUBMISSION_PACK_SEGMENT_BYTES:
@@ -96,7 +99,10 @@ def _pack_submission_sources_locked(home, directory, connection, batch_size, suf
         verify_submission_pack_segment(target, selected, connection, segment)
         connection.commit()
         for path, mtime_ns, source, _line, _name in selected:
-            if path.stat().st_mtime_ns != mtime_ns or path.read_bytes() != source:
+            current = path.stat()
+            if sqlite_file_times(current) is None:
+                raise OSError(f"submission audit times outside SQLite range: {path}")
+            if current.st_mtime_ns != mtime_ns or path.read_bytes() != source:
                 raise OSError(f"submission audit source changed before deletion: {path}")
             path.unlink()
         sync_published_directory(home)

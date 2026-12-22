@@ -164,3 +164,12 @@ def sqlite_file_identity_or_oserror(value):
         return sqlite_file_identity(value)
     except ValueError as error:
         raise OSError("filesystem identity is outside the supported 64-bit range") from error
+
+
+def sqlite_file_times(info):
+    """Return unchanged SQLite-representable nanosecond times, or refuse caching."""
+    times = (info.st_mtime_ns, info.st_ctime_ns)
+    if all(isinstance(value, int) and -FILE_IDENTITY_SIGN_BIT <= value < FILE_IDENTITY_SIGN_BIT
+           for value in times):
+        return times
+    return None

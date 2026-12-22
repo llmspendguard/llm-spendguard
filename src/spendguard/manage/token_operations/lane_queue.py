@@ -29,6 +29,7 @@ sqlite operational failures degrade loudly where the caller can retry. Knobs are
 
 from spendguard.platform import iter_jsonl_records
 from spendguard.platform import sqlite_file_identity_or_oserror
+from spendguard.platform import sqlite_file_times
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from spendguard.manage.routing import routing_accessors
 import datetime
@@ -1828,12 +1829,15 @@ def _queue_legacy_split_unit(archive, index_path, building):
         if new_state:
             connection.execute("BEGIN IMMEDIATE")
             stat = os.stat(archive)
+            times = sqlite_file_times(stat)
+            if times is None:
+                raise OSError(f"legacy queue archive times outside SQLite range: {archive}")
             connection.execute("CREATE TABLE progress (device INTEGER, inode INTEGER, size INTEGER, mtime INTEGER, "
                                "offset INTEGER, next_number INTEGER)")
             connection.execute("CREATE TABLE pieces (segment TEXT PRIMARY KEY, offset INTEGER, length INTEGER, "
                                "verified INTEGER NOT NULL)")
             connection.execute("INSERT INTO progress VALUES (?, ?, ?, ?, ?, ?)",
-                               (sqlite_file_identity_or_oserror(stat.st_dev), sqlite_file_identity_or_oserror(stat.st_ino), stat.st_size, stat.st_mtime_ns, 0,
+                               (sqlite_file_identity_or_oserror(stat.st_dev), sqlite_file_identity_or_oserror(stat.st_ino), stat.st_size, times[0], 0,
                                 _queue_legacy_split_number(archive)))
             connection.commit()
         device, inode, size, mtime, offset, number = connection.execute("SELECT * FROM progress").fetchone()
@@ -1842,6 +1846,8 @@ def _queue_legacy_split_unit(archive, index_path, building):
                 raise OSError("legacy queue archive disappeared before verification")
         else:
             stat = os.stat(archive)
+            if sqlite_file_times(stat) is None:
+                raise OSError(f"legacy queue archive times outside SQLite range: {archive}")
             if (sqlite_file_identity_or_oserror(stat.st_dev), sqlite_file_identity_or_oserror(stat.st_ino),
                 stat.st_size, stat.st_mtime_ns) != (device, inode, size, mtime):
                 raise OSError("legacy queue archive changed during split")
