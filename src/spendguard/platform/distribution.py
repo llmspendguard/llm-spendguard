@@ -1136,12 +1136,6 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
         restart_ok = True
         restarted = None
         refusal = restart_refusal(consumer) if restart_refusal else None
-        if not check and not dry_run and not refusal:
-            restarted = fleet.restart_stale(apply=True, consumer_id=str(consumer["pid"]), all_supervised=True)
-            action = "restart-requested"
-            restart_ok = bool(restarted.get(fleet.FLEET_RESTART_REQUESTED_KEY))
-        elif dry_run and not check and not refusal:
-            action = "would-restart"
         python = candidate.get("python_executable")
         pin = None
         pin_error = None
@@ -1153,6 +1147,12 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
                 pin = setup.read_venv_version_pin(venv)
             except (OSError, ValueError) as exc:
                 pin_error = str(exc)
+        if not check and not dry_run and not refusal and pin is None and not pin_error:
+            restarted = fleet.restart_stale(apply=True, consumer_id=str(consumer["pid"]), all_supervised=True)
+            action = "restart-requested"
+            restart_ok = bool(restarted.get(fleet.FLEET_RESTART_REQUESTED_KEY))
+        elif dry_run and not check and not refusal and pin is None and not pin_error:
+            action = "would-restart"
         probe = probe_distribution_interpreter(python, policy) if python else {"confirmed": False, "error": "registered interpreter unavailable"}
         if candidate.get("served_sha") is None and python and pin is None and not pin_error:
             try:
