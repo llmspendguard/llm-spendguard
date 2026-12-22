@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bind remote pip to the checked interpreter",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/remote.py": {
+      "old": {
+        "max_cc": 26,
+        "mi": 49.40493029619067
+      },
+      "new": {
+        "max_cc": 26,
+        "mi": 49.37723891835036
+      }
+    }
+  }
+}

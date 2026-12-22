@@ -160,8 +160,9 @@ with fleet._fleet_db() as registration_connection:
 deregistered = fleet.deregister_interpreter(fake_python)
 remaining_executables = {row["python_executable"] for row in fleet.registered_interpreters()}
 ck("deregister removes exactly the resolved interpreter and preserves every other registration",
-   deregistered == {"removed": True, "python_executable": str(fake_python.resolve()),
-                    "remaining": len(remaining_executables)}
+   deregistered == {"removed": True, "python_executable": str(fake_python.absolute()),
+                    "deleted": [{"python_executable": str(fake_python.resolve()), "venv_root": str(fake_cli_root)}],
+                    "message": "Registration removed.", "remaining": len(remaining_executables)}
    and str(fake_python.resolve()) not in remaining_executables
    and str(other_python.resolve()) in remaining_executables)
 second_deregistration = fleet.deregister_interpreter(fake_python)

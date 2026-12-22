@@ -962,6 +962,11 @@ def distribution_consumer_arm_allowed(venv, target, policy):
     """Recheck source provenance at the point where consumer audit may arm a venv."""
     from . import distribution_service_targets
 
+    try:
+        if setup.read_venv_version_pin(venv) is not None:
+            return False
+    except (OSError, ValueError):
+        return False
     if setup.distribution_venv_is_hook_free(venv):
         return False
     executable = Path(venv).joinpath(*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS[0])
@@ -1050,15 +1055,25 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
         restart_ok = True
         restarted = None
         refusal = restart_refusal(consumer) if restart_refusal else None
-        if not check and not dry_run and not refusal:
+        python = candidate.get("python_executable")
+        pin = None
+        pin_error = None
+        expected = target["version"]
+        if python:
+            try:
+                venv = Path(python).parent.parent
+                expected = setup.expected_venv_version(venv, target["version"])
+                pin = setup.read_venv_version_pin(venv)
+            except (OSError, ValueError) as exc:
+                pin_error = str(exc)
+        if not check and not dry_run and not refusal and pin is None and not pin_error:
             restarted = fleet.restart_stale(apply=True, consumer_id=str(consumer["pid"]), all_supervised=True)
             action = "restart-requested"
             restart_ok = bool(restarted.get(fleet.FLEET_RESTART_REQUESTED_KEY))
-        elif dry_run and not check and not refusal:
+        elif dry_run and not check and not refusal and pin is None and not pin_error:
             action = "would-restart"
-        python = candidate.get("python_executable")
         probe = probe_distribution_interpreter(python, policy) if python else {"confirmed": False, "error": "registered interpreter unavailable"}
-        if candidate.get("served_sha") is None and python:
+        if candidate.get("served_sha") is None and python and pin is None and not pin_error:
             try:
                 install = inspect_distribution_install(python, policy)
                 from . import manifest
@@ -1074,9 +1089,15 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
             install = None
             record_reason = None
             wheel_on_target = False
-        on_version = (candidate.get("version") == target["version"] and
-                      (wheel_on_target or (candidate.get("served_sha") == target["sha"]
-                                           and distribution_interpreter_on_target(probe, target))))
+        if pin is not None:
+            on_version = (candidate.get("version") == expected and probe.get("version") == expected
+                          and probe.get("metadata_version") == expected)
+            if not on_version:
+                pin_error = f"pinned version {pin}, installed version {probe.get('metadata_version') or 'missing'}, running version {candidate.get('version') or 'missing'}"
+        else:
+            on_version = (not pin_error and candidate.get("version") == expected and
+                          (wheel_on_target or (candidate.get("served_sha") == target["sha"]
+                                               and distribution_interpreter_on_target(probe, target))))
         identity = fleet._classify_fleet_pid_identity(candidate.get("pid"), candidate.get("pid_create_time"), candidate.get("pid_psutil_version")) if candidate else None
         healthy = bool(candidate.get("identity_verified") and candidate.get("liveness") == fleet._FLEET_PID_VERIFIED_LIVE
                        and identity == fleet._FLEET_PID_VERIFIED_LIVE and candidate.get("dirty") is False
@@ -1084,12 +1105,15 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
                        and probe.get("confirmed") and probe.get("gate_enforcing") and restart_ok)
         reason = (refusal or "required API consumer restart could not be requested" if not restart_ok or refusal else
                   f"API installation inspection failed: {install['error']}" if install and install.get("error") else record_reason)
+        if pin_error:
+            reason = pin_error
         if probe.get("timed_out"):
             reason = probe["error"]
         if refusal:
             on_version = healthy = False
         rows.append(distribution_surface_row(surface, "api", on_version, healthy, action=action, reason=reason,
-                                             registration=candidate, probe=probe, restart=restarted))
+                                             registration=candidate, probe=probe, restart=restarted,
+                                             pinned_version=pin))
     return rows
 
 
@@ -1108,9 +1132,10 @@ def install_distribution_wheel_after_live_probe(python, item, install, policy, t
         action = "wheel-installed"
     prefer_installed = True  # This path is reserved for non-dev wheel consumers.
     hook_code = (setup.install_hook(
-        item["venv"], install_pkg=False, prefer_installed=prefer_installed) if item.get("venv")
+        item["venv"], install_pkg=False, prefer_installed=prefer_installed,
+        expected_version=target["version"]) if item.get("venv")
         else setup.install_hook(user=True, python=python, install_pkg=False,
-                                prefer_installed=prefer_installed))
+                                prefer_installed=prefer_installed, expected_version=target["version"]))
     return action, hook_code
 
 
@@ -1295,6 +1320,22 @@ def append_distribution_interpreter_rows(planned, check, dry_run, checkout, edit
     for python, item, install, dev_status, classification_error in planned:
         action = "none"
         try:
+            if dev_status == "version_pinned":
+                probe = probe_distribution_interpreter(python, policy)
+                installed = probe.get("metadata_version")
+                pin = item.get("version_pin")
+                error = item.get("version_pin_error")
+                matches = bool(pin and installed and
+                    all(setup.distribution_packaging_evaluate("versions", [[pin, installed], [installed, pin]])))
+                if not error and not matches:
+                    error = f"pinned version {pin}, installed version {installed or 'missing'}"
+                rows.append(distribution_surface_row(
+                    python, "version_pinned", matches,
+                    bool(matches and not error and probe.get("confirmed") and probe.get("gate_enforcing")),
+                    action=f"pinned version {pin or 'malformed'}, installed version {installed or 'missing'}",
+                    reason=error, probe=probe, install=install,
+                    pinned_version=pin, installed_version=installed))
+                continue
             if dev_status == "duplicate_user_site" and not classification_error:
                 primary = next(row for row in rows if row["surface"] == item["duplicate_of"])
                 rows.append(distribution_surface_row(
@@ -1465,6 +1506,16 @@ def plan_distribution_interpreter_sources(interpreters, policy, target):
         try:
             managed_venv = item.get("kind") == "venv"
             venv_path = Path(item.get("venv") or python)
+            if managed_venv:
+                try:
+                    pin = setup.read_venv_version_pin(venv_path)
+                    pin_error = None
+                except (OSError, ValueError) as exc:
+                    pin, pin_error = None, str(exc)
+                if pin is not None or pin_error:
+                    item = {**item, "version_pin": pin, "version_pin_error": pin_error}
+                    planned.append((python, item, item.get("install") or {}, "version_pinned", None))
+                    continue
             if managed_venv and setup.distribution_venv_is_hook_free(venv_path):
                 planned.append((python, item, {}, "hook_free_declared", None))
                 continue

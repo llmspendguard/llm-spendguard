@@ -325,8 +325,11 @@ Each absence below carries the registry's reviewed reason.
 | C297 | Read recent background maintenance outcomes, including counts, rates, durations and errors. | maintenance-status | spendguard.manage.token_operations.lane_queue:read_background_maintenance_status | capability_background_maintenance_status_manage_token_operations_lane_queue_read_background_maintenance_status | [spendguard.manage.token_operations.lane_queue:read_background_maintenance_status](#core-e76ea93ac89709a669e024387343635e95110bb4b6d062e0166c69e524d7dc63) |
 | C298 | List true-down restore point paths and metadata. | list-true-down-points | spendguard.manage.admission.budget_true_down:list_true_down_points | capability_list_true_down_points_manage_admission_budget_true_down_list_true_down_points | [spendguard.manage.admission.budget_true_down:list_true_down_points](#core-fd27989a7076c6da370a9352b9d70651838dcf17df38f8e824ce31b96b78a6ee) |
 | C299 | Read the latest background ledger space measurement. | ledger-space | spendguard.manage.token_operations.lane_queue:read_ledger_space_report | capability_ledger_space_report_manage_token_operations_lane_queue_read_ledger_space_report | [spendguard.manage.token_operations.lane_queue:read_ledger_space_report](#core-27d9058876a91f1c91282635f5d60636e89e725a6365f778f47f371c5eced0a9) |
+| C300 | Set the version pin on a virtual environment without installing packages. | venv-pin-set | spendguard.platform.setup:set_venv_version_pin | capability_venv_pin_set_platform_setup_set_venv_version_pin | [spendguard.platform.setup:set_venv_version_pin](#core-06e99fbee97ac6eb27b8f5420f372bb93f94b1a21b534e8f2f79b98ac50d1030) |
+| C301 | Show the virtual environment version pin. | venv-pin-show | spendguard.platform.setup:show_venv_version_pin | capability_venv_pin_show_platform_setup_show_venv_version_pin | [spendguard.platform.setup:show_venv_version_pin](#core-2ed0ba9c49e9e6633d65c2155dfa1bd9494a71d8461c74236ddb793052fbd9b2) |
+| C302 | Clear the virtual environment version pin. | venv-pin-clear | spendguard.platform.setup:clear_venv_version_pin | capability_venv_pin_clear_platform_setup_clear_venv_version_pin | [spendguard.platform.setup:clear_venv_version_pin](#core-4193b1cf7625fa21000dc1c66708fd197944549d384a4291589ddae38c159bb6) |
 
-Counts: ABSENT 114; DELIBERATE 114; PRESENT 783
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 792
 
 ## Capability parameter contracts
 
@@ -2253,6 +2256,31 @@ Takes no parameters.
 Reads the stored maintenance outcome without opening the ledger; reports when no measurement is available.
 
 Takes no parameters.
+
+### C300: Set the version pin on a virtual environment without installing packages.
+
+Set the version pin on a virtual environment without installing packages.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| venv | str | yes | required | Path to the virtual environment whose pin is managed. |
+| version | str | yes | required | Exact spendguard package version to pin. |
+
+### C301: Show the virtual environment version pin.
+
+Show the virtual environment version pin.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| venv | str | yes | required | Path to the virtual environment whose pin is managed. |
+
+### C302: Clear the virtual environment version pin.
+
+Clear the virtual environment version pin.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| venv | str | yes | required | Path to the virtual environment whose pin is managed. |
 
 ## Programmatic core contracts
 
@@ -6788,6 +6816,49 @@ The first line reports removed items and allocated bytes, refusals by reason, an
 | verbose | bool | no | False | Show individual refused candidate paths and reasons. |
 
 Returns: `int`
+
+<a id="core-4193b1cf7625fa21000dc1c66708fd197944549d384a4291589ddae38c159bb6"></a>
+
+### `spendguard.platform.setup:clear_venv_version_pin`
+
+Source: `src/spendguard/platform/setup.py`
+
+Clear the virtual environment version pin.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| venv | str | yes | required | Path to the virtual environment whose pin is managed. |
+
+Returns: `dict`
+
+<a id="core-06e99fbee97ac6eb27b8f5420f372bb93f94b1a21b534e8f2f79b98ac50d1030"></a>
+
+### `spendguard.platform.setup:set_venv_version_pin`
+
+Source: `src/spendguard/platform/setup.py`
+
+Set the version pin on a virtual environment without installing packages.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| venv | str | yes | required | Path to the virtual environment whose pin is managed. |
+| version | str | yes | required | Exact spendguard package version to pin. |
+
+Returns: `dict`
+
+<a id="core-2ed0ba9c49e9e6633d65c2155dfa1bd9494a71d8461c74236ddb793052fbd9b2"></a>
+
+### `spendguard.platform.setup:show_venv_version_pin`
+
+Source: `src/spendguard/platform/setup.py`
+
+Show the virtual environment version pin.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| venv | str | yes | required | Path to the virtual environment whose pin is managed. |
+
+Returns: `dict`
 
 <a id="core-abfa7c8e78dafcb0985002e7811f19bc59f7f0c95b51b43f467791ca3b22a3e9"></a>
 

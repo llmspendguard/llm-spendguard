@@ -63,6 +63,81 @@ if os.environ.get("GATE_DISABLE") != "1" and not os.path.exists(os.path.join(_ho
 _PTH_NAME = "spendguard_gate_hook.pth"
 _SITECUSTOMIZE_HOOK_NAME = "sitecustomize.py"
 HOOK_FREE_VENV_MARKER = ".spendguard-hook-free"
+VENV_VERSION_PIN_MARKER = ".spendguard-version-pin"
+
+
+def validate_venv_pin_version(value):
+    """Validate an unadorned PEP 440 version without modifying it."""
+    if not value or value != value.strip():
+        raise ValueError("version pin must contain exactly one version")
+    distribution_packaging_evaluate("versions", [[value, value]])
+    return value
+
+
+def read_venv_version_pin(venv_path):
+    """Read the single PEP 440 version recorded in a venv, or None when absent."""
+    marker = Path(venv_path) / VENV_VERSION_PIN_MARKER
+    try:
+        value = marker.read_text(encoding="utf-8")
+    except NotADirectoryError:
+        if Path(venv_path).is_file():
+            return None
+        raise
+    except FileNotFoundError as exc:
+        if marker.is_symlink():
+            raise ValueError(f"malformed version pin at {marker}: dangling symbolic link") from exc
+        return None
+    try:
+        validate_venv_pin_version(value)
+    except ValueError as exc:
+        raise ValueError(f"malformed version pin at {marker}: {exc}") from exc
+    return value
+
+
+def expected_venv_version(venv_path, release_version):
+    """Return the venv's valid pin, or the release when no pin exists."""
+    return read_venv_version_pin(venv_path) or release_version
+
+
+def write_venv_version_pin(venv_path, version):
+    """Atomically publish a version pin, or clear the marker when version is None."""
+    marker = Path(venv_path) / VENV_VERSION_PIN_MARKER
+    if version is None:
+        marker.unlink(missing_ok=True)
+    else:
+        validate_venv_pin_version(version)
+        from .distribution_user_site import publish_distribution_private_text
+        publish_distribution_private_text(marker, version)
+
+
+def set_venv_version_pin(venv: str, version: str):
+    """Pin a virtual environment to an already installed spendguard version."""
+    if not (Path(venv) / "pyvenv.cfg").is_file():
+        raise ValueError(f"not a virtual environment: {venv}")
+    write_venv_version_pin(venv, version)
+    print(f"{venv}: pinned to {version}")
+    return {"venv": venv, "version": version, "pinned": True}
+
+
+def show_venv_version_pin(venv: str):
+    """Show the version pin stored in a virtual environment."""
+    version = read_venv_version_pin(venv)
+    print(f"{venv}: pinned to {version}" if version else f"{venv}: not pinned")
+    return {"venv": venv, "version": version, "pinned": version is not None}
+
+
+def clear_venv_version_pin(venv: str):
+    """Clear a virtual environment's version pin."""
+    try:
+        version = read_venv_version_pin(venv)
+    except ValueError:
+        version = "malformed"
+    if version is None:
+        print(f"{venv}: not pinned")
+        return {"venv": venv, "version": None, "pinned": False}
+    write_venv_version_pin(venv, None)
+    print(f"{venv}: cleared pin {version}")
+    return {"venv": venv, "version": version, "pinned": False}
 
 
 def distribution_venv_is_hook_free(venv_path):
@@ -281,8 +356,21 @@ def verify_refreshed_editable_records(python_executable, repo_root, expected_ver
                     distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
 
 
+def refuse_pinned_consumer_refresh(python_executable):
+    """Refuse a package refresh when its target venv has any version pin."""
+    consumer_root = Path(python_executable).parent.parent
+    if (consumer_root / "pyvenv.cfg").is_file():
+        try:
+            pinned = read_venv_version_pin(consumer_root)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"refusing to refresh {consumer_root}: {exc}") from exc
+        if pinned is not None:
+            raise RuntimeError(f"refusing to refresh {consumer_root}: pinned to {pinned}")
+
+
 def refresh_consumer_editable_package(python_executable, repo_root, timeout, *, execute=None, expected_version=None, wheel_cache=None):
     """Install this checkout into a consumer interpreter and remove shadowing source metadata."""
+    refuse_pinned_consumer_refresh(python_executable)
     from .offline_python_build import ensure_python_build_backend, ensure_python_build_pip
     from .distribution_user_site import distribution_clean_environment
     environment = distribution_clean_environment()
@@ -326,6 +414,7 @@ class ConsumerWheelPipFailure(RuntimeError):
 
 def refresh_consumer_wheel_package(python_executable, wheel_cache, version, timeout):
     """Install one cached wheel without consulting an index."""
+    refuse_pinned_consumer_refresh(python_executable)
     command = consumer_wheel_install_command(python_executable, wheel_cache, version)
     from .distribution_user_site import distribution_clean_environment
     result = run_consumer_pip_with_timeout_retry(command, timeout, environment=distribution_clean_environment())
@@ -1070,24 +1159,35 @@ def _pkg_src():
 _PTH_HOOK = _gate_hook_for_checkout_src(_pkg_src())
 
 
-def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, python=None, prefer_installed=False):
+def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, python=None, prefer_installed=False, expected_version=None):
     """Gate every process in another interpreter:
       --venv <path>            pip-install spendguard + a sitecustomize hook (clean venv).
                                Missing pip/build backend is bootstrapped offline from bundled wheels.
       --user [--python <interp>]  write a PATH-INJECTING usercustomize into that interpreter's user site —
                                NO pip, so it works on PEP668 'externally-managed' pythons (Homebrew/system).
     Closes the system-python bypass. `--uninstall` removes the hook."""
-    return _install_hook_source_path(_pkg_src(), venv, uninstall, install_pkg, user, python, prefer_installed)
+    return _install_hook_source_path(_pkg_src(), venv, uninstall, install_pkg, user, python, prefer_installed, expected_version=expected_version)
 
 
 def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
-                              python=None, prefer_installed=False, probe_timeout=None):
+                              python=None, prefer_installed=False, probe_timeout=None, expected_version=None):
     """Serialize user-site hook writes with distribution transactions."""
     if not (user or python):
-        return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout)
+        return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout, expected_version=expected_version)
     import subprocess
     import sys
     target = python or sys.executable
+    from pathlib import Path
+    target_venv = Path(target).expanduser().absolute().parent.parent
+    if (target_venv / "pyvenv.cfg").is_file():
+        try:
+            pin = read_venv_version_pin(target_venv)
+        except (OSError, ValueError) as exc:
+            print(f"  ✗ {target_venv}: cannot inspect version pin: {exc}")
+            return 1
+        if pin is not None:
+            print(f"  ✗ {target_venv}: pinned to {pin}; use install-hook --venv to refresh its gate")
+            return 1
     try:
         site = subprocess.run([target, '-S', '-c', 'import site;print(site.getusersitepackages())'],
                               capture_output=True, text=True, check=True,
@@ -1097,18 +1197,23 @@ def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pk
         return 1
     try:
         with lock_distribution_user_site_processes(site):
-            return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout)
+            return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout, expected_version=expected_version)
     except TimeoutError as exc:
         print(f"  ✗ {exc}")
         return 1
+
+
+def _install_hook_consumer_probe_timeout(probe_timeout):
+    """Use the caller's timeout or the configured hook probe timeout."""
+    return (probe_timeout if probe_timeout is not None else
+            config._cfg_get("distribute", "probe_timeout_s", _USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS))
 
 
 def _run_user_site_locked_probe(command, *, check=False, probe_timeout=None):
     """Bound a lock-held interpreter probe and kill its whole process group on expiry."""
     import subprocess
     from ..manage.token_operations import run_owned_lane_subprocess
-    timeout = (probe_timeout if probe_timeout is not None else
-               config._cfg_get("distribute", "probe_timeout_s", _USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS))
+    timeout = _install_hook_consumer_probe_timeout(probe_timeout)
     try:
         return run_owned_lane_subprocess(command, capture_output=True, text=True, check=check, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -1116,8 +1221,36 @@ def _run_user_site_locked_probe(command, *, check=False, probe_timeout=None):
 
 
 
+def _preferred_consumer_package_version(target, probe_timeout=None):
+    """Read an importable installed package version without checkout injection."""
+    import subprocess
+    environment = os.environ.copy()
+    environment["GATE_DISABLE"] = "1"
+    timeout = _install_hook_consumer_probe_timeout(probe_timeout)
+    probe = "import importlib.util; print(importlib.util.find_spec('spendguard') is not None)"
+    try:
+        result = subprocess.run([target, "-I", "-B", "-c", probe], env=environment,
+                                capture_output=True, text=True, timeout=timeout)
+        if result.returncode or result.stdout.strip() not in ("True", "False"):
+            raise RuntimeError(f"couldn't inspect installed spendguard: {result.stderr}")
+        if result.stdout.strip() == "False":
+            return None
+        result = subprocess.run([target, "-I", "-B", "-c",
+                                 "import spendguard,importlib.metadata,sys; print(importlib.metadata.version(sys.argv[1]))",
+                                 _SPENDGUARD_DISTRIBUTION_NAME], env=environment,
+                                capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"couldn't inspect installed spendguard: {exc}") from exc
+    if result.returncode:
+        raise RuntimeError(f"installed spendguard could not be imported: {result.stderr}")
+    version = result.stdout.strip()
+    if not version:
+        raise RuntimeError("installed spendguard version is unreadable")
+    return version
+
+
 def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
-                                     python=None, prefer_installed=False, probe_timeout=None):
+                                     python=None, prefer_installed=False, probe_timeout=None, expected_version=None):
     """Install and verify the gate using an explicitly selected source path."""
     from pathlib import Path
     cross = user or python                          # user/python mode = path-injected usercustomize (no pip)
@@ -1134,6 +1267,24 @@ def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, ins
         target = os.path.join(venv, "bin", "python")
         if not os.path.exists(target):
             print(f"  ✗ not a venv (no {target}). Create one: python -m venv {venv}"); return 1
+        try:
+            pin = read_venv_version_pin(venv)
+        except (OSError, ValueError) as exc:
+            print(f"  ✗ refusing hook changes in {venv}: {exc}"); return 1
+        if pin is not None:
+            if uninstall:
+                print(f"  ✗ refusing to remove the hook from {venv}: pinned to {pin}"); return 1
+            try:
+                installed_version = _preferred_consumer_package_version(target, probe_timeout)
+                if not installed_version:
+                    print(f"  ✗ {venv} is pinned to {pin} but has no installed spendguard"); return 1
+                if installed_version != expected_venv_version(venv, expected_version):
+                    print(f"  ✗ {venv} is pinned to {pin} but installed spendguard is {installed_version}"); return 1
+            except RuntimeError as exc:
+                print(f"  ✗ cannot refresh pinned venv {venv}: {exc}"); return 1
+            print(f"  keeping package in {venv}, pinned to {pin}")
+            install_pkg = False
+            prefer_installed = True
         sp = _interpreter_purelib(target)
         if not sp:
             print(f"  ✗ couldn't resolve {target}'s active purelib; refusing to guess from lib/python*/site-packages.")
@@ -1183,7 +1334,19 @@ def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, ins
         pkg_root = str(Path(__file__).resolve().parents[3])
         from .manifest import MANIFEST_EDITABLE_KIND, inspect_current_interpreter_install_kind
         current_install_kind = inspect_current_interpreter_install_kind().get("install_kind")
-        if install_pkg and current_install_kind == MANIFEST_EDITABLE_KIND:
+        package_present = False
+        if prefer_installed and pin is None:
+            try:
+                package_present = _preferred_consumer_package_version(target, probe_timeout)
+            except RuntimeError as exc:
+                print(f"  ✗ {exc}"); return 1
+            if package_present:
+                if expected_version is not None and package_present != expected_venv_version(venv, expected_version):
+                    print(f"  ✗ {venv}: installed spendguard {package_present} differs from requested {expected_version}"); return 1
+                print(f"  keeping installed spendguard {package_present} in {venv}")
+            else:
+                print(f"  no installed spendguard in {venv}; falling back to checkout")
+        if install_pkg and not package_present and current_install_kind == MANIFEST_EDITABLE_KIND:
             print(f"  pip install -e {pkg_root}  →  {venv}")
             try:
                 refresh_consumer_editable_package(target, pkg_root, timeout=None)
