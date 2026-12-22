@@ -55,20 +55,48 @@ def _deadline_fixture_pool(worker):
 
 def test_pool_caller_deadline_preserves_responsive_worker():
     gate = threading.Event()
+    checkin_started = threading.Event()
+    checkin_or_finished = threading.Event()
+    allow_checkin = threading.Event()
+    recovery_finished = threading.Event()
     worker = PoolDeadlineFixtureWorker({"text": "ok", "error": None}, gate)
     pool, admission = _deadline_fixture_pool(worker)
+    checkin = pool._pool_checkin_worker
+    finish_expired_lease = pool._pool_finish_expired_lease
+
+    def delayed_deadline_checkin(returned_worker):
+        checkin_started.set()
+        checkin_or_finished.set()
+        allow_checkin.wait()
+        checkin(returned_worker)
+
+    def observe_deadline_lease_finish(*args):
+        try:
+            finish_expired_lease(*args)
+        finally:
+            recovery_finished.set()
+            checkin_or_finished.set()
+
     try:
         with patch.object(config, "codex_daemon_admission_settings", return_value=admission), \
-                patch.object(pool, "_pool_start_recovery") as recovery:
+                patch.object(pool, "_pool_start_recovery") as recovery, \
+                patch.object(pool, "_pool_checkin_worker", side_effect=delayed_deadline_checkin), \
+                patch.object(pool, "_pool_finish_expired_lease", side_effect=observe_deadline_lease_finish):
             result = pool.pool_run_warm(_TEST_PROMPT, timeout=_TEST_DEADLINE_S)
             assert result["error"] == "codex caller deadline expired"
             assert not pool._idle_workers
             gate.set()
+            checkin_or_finished.wait()
+            assert checkin_started.is_set()
+            assert not pool._idle_workers
+            allow_checkin.set()
+            recovery_finished.wait()
             with pool._pool_lock:
-                assert pool._pool_lock.wait_for(lambda: worker in pool._idle_workers, timeout=_TEST_IDLE_S)
+                assert worker in pool._idle_workers
             recovery.assert_not_called()
     finally:
         gate.set()
+        allow_checkin.set()
 
 
 def test_pool_model_error_does_not_recycle_responsive_worker():

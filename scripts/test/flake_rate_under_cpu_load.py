@@ -24,6 +24,9 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 from _runner_script_verdict import runner_script_failed  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test.chunked_suite import _child_env  # noqa: E402
+from _runner_budget_calibration import MIN_RUNNER_SCALE  # noqa: E402
 
 
 FLAKE_DEFAULT_TOTAL = 1
@@ -248,15 +251,12 @@ def flake_measure_one(index, args, test_file, work_dir, child_env, active_childr
     run_dir = Path(tempfile.mkdtemp(prefix=f"run-{index}-", dir=work_dir))
     process = None
     try:
-        spendguard_home = run_dir / "spendguard_home"
         temp_home = run_dir / "tmp"
-        spendguard_home.mkdir()
         temp_home.mkdir()
         stdout_path = run_dir / "stdout"
         stderr_path = run_dir / "stderr"
-        env = child_env.copy()
-        env.update({"SPENDGUARD_HOME": str(spendguard_home), "TMPDIR": str(temp_home),
-                    FLAKE_RUN_INDEX_ENV: str(index)})
+        env = _child_env(str(run_dir), str(temp_home), MIN_RUNNER_SCALE, parent_env=child_env)
+        env[FLAKE_RUN_INDEX_ENV] = str(index)
         timed_out = False
         with active_lock, descriptor_budget.reserve(FLAKE_LAUNCH_DESCRIPTORS):
             with stdout_path.open("wb") as stdout_file, stderr_path.open("wb") as stderr_file:
@@ -279,7 +279,7 @@ def flake_measure_one(index, args, test_file, work_dir, child_env, active_childr
         failure = runner_script_failed(process.returncode, stdout) or timed_out
         row = {"run_index": index, "exit_code": process.returncode, "failed": failure,
                "wall_seconds": wall_seconds, "timed_out": timed_out,
-               "spendguard_home": str(spendguard_home), "tmpdir": str(temp_home),
+               "spendguard_home": env["SPENDGUARD_HOME"], "tmpdir": str(temp_home),
                "failure_location": None, "stdout": None, "stderr": None}
         if failure:
             with descriptor_budget.reserve(FLAKE_READ_DESCRIPTORS):

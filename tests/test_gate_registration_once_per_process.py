@@ -16,6 +16,7 @@ CALLS_PER_THREAD = 3
 REGISTRATION_WAIT_SECONDS = 20
 REGISTRATION_CHILD_ARGUMENT = "--registration-child"
 REGISTRATION_PROCESS_TIMEOUT_SECONDS = REGISTRATION_WAIT_SECONDS * 3
+REGISTRATION_GATE_DISABLE_ENVIRONMENT_KEY = "GATE_DISABLE"
 
 
 def verify_gate_registration_once_per_process():
@@ -71,6 +72,9 @@ if __name__ == "__main__":
     if REGISTRATION_CHILD_ARGUMENT in sys.argv:
         verify_gate_registration_once_per_process()
     else:
+        registration_child_environment = os.environ.copy()
+        registration_child_environment.pop(REGISTRATION_GATE_DISABLE_ENVIRONMENT_KEY, None)
         subprocess.run([sys.executable, __file__, REGISTRATION_CHILD_ARGUMENT],
-                       timeout=REGISTRATION_PROCESS_TIMEOUT_SECONDS, check=True)
+                       timeout=REGISTRATION_PROCESS_TIMEOUT_SECONDS, check=True,
+                       env=registration_child_environment)
         print("gate registration frequency: PASS")

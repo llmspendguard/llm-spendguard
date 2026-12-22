@@ -5,12 +5,14 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-report-collector-deadline-")
 
 import faulthandler
+import concurrent.futures
 import os
 from pathlib import Path
 import subprocess
 import sys
 import threading
 import time
+from unittest.mock import patch
 from _runner_budget_calibration import effective_runner_budget_scale
 
 from spendguard import report
@@ -102,19 +104,37 @@ def _assert_healthy_contract_and_real_error_propagation():
     original_deadline_s = report.REPORT_SOURCE_FETCH_DEADLINE_S
     try:
         report.REPORT_SOURCE_FETCH_DEADLINE_S = INJECTED_COLLECTOR_DEADLINE_S
-        report.openai_by_day = _healthy_openai
+        worker_release = threading.Event()
+
+        def delayed_healthy_openai(*args, **kwargs):
+            worker_release.wait()
+            return _healthy_openai(*args, **kwargs)
+
+        report.openai_by_day = delayed_healthy_openai
         report.anth.cost_by_day = _healthy_anthropic
         report.gpu_by_day = _healthy_gpu
         expected_result = HEALTHY_OPENAI_RESULT + HEALTHY_ANTHROPIC_RESULT + HEALTHY_GPU_RESULT
-        assert report._fetch_sources_concurrently(TEST_MONTH_START) == expected_result
+        original_result = concurrent.futures.Future.result
 
-        report.openai_by_day = _raise_real_pull_error
-        try:
-            report._fetch_sources_concurrently(TEST_MONTH_START)
-        except ValueError as pull_error:
-            assert str(pull_error) == REAL_PULL_ERROR_MESSAGE
-        else:
-            raise AssertionError("real provider exception was not propagated")
+        def result_after_worker_finishes(future, timeout=None):
+            # Simulate delayed scheduling before exercising the collector's result handling.
+            worker_release.set()
+            try:
+                original_result(future)
+            except Exception:
+                pass
+            return original_result(future, timeout=timeout)
+
+        with patch.object(concurrent.futures.Future, "result", result_after_worker_finishes):
+            assert report._fetch_sources_concurrently(TEST_MONTH_START) == expected_result
+
+            report.openai_by_day = _raise_real_pull_error
+            try:
+                report._fetch_sources_concurrently(TEST_MONTH_START)
+            except ValueError as pull_error:
+                assert str(pull_error) == REAL_PULL_ERROR_MESSAGE
+            else:
+                raise AssertionError("real provider exception was not propagated")
     finally:
         report.openai_by_day = original_openai
         report.anth.cost_by_day = original_anthropic

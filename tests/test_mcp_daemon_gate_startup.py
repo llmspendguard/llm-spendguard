@@ -18,6 +18,7 @@ import types
 from contextlib import nullcontext
 
 NO_AUTOINSTALL_ENVIRONMENT_KEY = "SPENDGUARD_NO_AUTOINSTALL"
+GATE_DISABLE_ENVIRONMENT_KEY = "GATE_DISABLE"
 NO_AUTOINSTALL_ENABLED_VALUE = "1"
 TEST_ISOLATION_ENVIRONMENT_KEY = "SPENDGUARD_TEST_ISOLATED"
 TEST_ISOLATION_ENABLED_VALUE = "1"
@@ -37,11 +38,13 @@ HTTP_CONTENT_TYPE_HEADER = "Content-Type"
 HTTP_CONTENT_LENGTH_HEADER = "Content-Length"
 
 if os.environ.get(DAEMON_GATE_TEST_BOOTSTRAPPED_ENVIRONMENT_KEY) != TEST_ISOLATION_ENABLED_VALUE:
-    os.environ[DAEMON_GATE_TEST_BOOTSTRAPPED_ENVIRONMENT_KEY] = TEST_ISOLATION_ENABLED_VALUE
-    os.environ[NO_AUTOINSTALL_ENVIRONMENT_KEY] = NO_AUTOINSTALL_ENABLED_VALUE
-    os.environ[TEST_ISOLATION_ENVIRONMENT_KEY] = TEST_ISOLATION_ENABLED_VALUE
-    os.environ[TEST_HOME_ENVIRONMENT_KEY] = tempfile.mkdtemp(prefix=TEST_HOME_PREFIX)
-    os.execv(sys.executable, [sys.executable] + sys.argv)
+    daemon_gate_child_environment = os.environ.copy()
+    daemon_gate_child_environment.pop(GATE_DISABLE_ENVIRONMENT_KEY, None)
+    daemon_gate_child_environment[DAEMON_GATE_TEST_BOOTSTRAPPED_ENVIRONMENT_KEY] = TEST_ISOLATION_ENABLED_VALUE
+    daemon_gate_child_environment[NO_AUTOINSTALL_ENVIRONMENT_KEY] = NO_AUTOINSTALL_ENABLED_VALUE
+    daemon_gate_child_environment[TEST_ISOLATION_ENVIRONMENT_KEY] = TEST_ISOLATION_ENABLED_VALUE
+    daemon_gate_child_environment[TEST_HOME_ENVIRONMENT_KEY] = tempfile.mkdtemp(prefix=TEST_HOME_PREFIX)
+    os.execve(sys.executable, [sys.executable] + sys.argv, daemon_gate_child_environment)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from _script_checks import require_script_core_sdk_packages  # noqa: E402

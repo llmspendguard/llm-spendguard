@@ -6,6 +6,7 @@ align_test_startup_home(prefix="sg-test-delegate-execution-result-guard-")
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from spendguard import codex_daemon, codex_exec, delegate_router
 from spendguard.manage.token_operations import token_operations_accessors
 
 DELEGATE_GUARD_TASK = "execution result fixture"
+DELEGATE_GUARD_GATE_DISABLE_ENVIRONMENT_KEY = "GATE_DISABLE"
 DELEGATE_GUARD_PLAN = "codex"
 DELEGATE_GUARD_MODEL = "execution-fixture-model"
 DELEGATE_GUARD_CLASSIFICATION = {
@@ -91,12 +93,14 @@ with tempfile.TemporaryDirectory() as workspace, \
         if isinstance(fault, dict) and fault.get("error"):
             assert DELEGATE_GUARD_REFUSAL in output.getvalue(), output.getvalue()
 
+console_environment = os.environ.copy()
+console_environment.pop(DELEGATE_GUARD_GATE_DISABLE_ENVIRONMENT_KEY, None)
 console = subprocess.run(
     [sys.executable, "-c", DELEGATE_GUARD_CONSOLE_SCRIPT,
      json.dumps({"classification": DELEGATE_GUARD_CLASSIFICATION,
                  "ready": {"ready": [DELEGATE_GUARD_PLAN]}, "estimate": DELEGATE_GUARD_ESTIMATE}),
      "delegate", DELEGATE_GUARD_TASK, "--yes"],
-    capture_output=True, text=True, check=False)
+    capture_output=True, text=True, check=False, env=console_environment)
 assert console.returncode == DELEGATE_GUARD_CONSOLE_ERROR_STATUS, console
 assert delegate_router.DELEGATE_EXECUTION_INVALID_RESULT in console.stderr, console
 assert "delegate error: None" not in console.stderr, console
