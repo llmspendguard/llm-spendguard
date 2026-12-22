@@ -58,41 +58,69 @@ def _text_of(obj):
     return ""
 
 
-def _events_in(path, run_ids):
-    """High-signal events in one transcript: a run batch-id mention, or a $-figure + decision keyword."""
+class _TranscriptInputFailure(Exception):
+    """A transcript could not be read or parsed."""
+
+
+def _stream_transcript_jsonl_lines(path):
     from spendguard.platform import iter_jsonl_records
 
-    out = []
     try:
-        lines = list(iter_jsonl_records(open(path, errors="ignore").read()))
+        with open(path, errors="ignore") as transcript:
+            yield from iter_jsonl_records(transcript)
+    except Exception as exc:
+        raise _TranscriptInputFailure from exc
+
+
+def _stream_transcript_json_objects(path):
+    try:
+        for line in _stream_transcript_jsonl_lines(path):
+            if line.strip():
+                yield json.loads(line)
+    except Exception as exc:
+        raise _TranscriptInputFailure from exc
+
+
+def _events_in(path, run_ids):
+    """High-signal events in one transcript: a run batch-id mention, or a $-figure + decision keyword."""
+    out = []
+    lines = _stream_transcript_jsonl_lines(path)
+    try:
+        for i, ln in enumerate(lines):
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                obj = json.loads(ln)
+            except Exception:
+                continue
+            txt = _text_of(obj)
+            if not txt:
+                continue
+            bids = [b for b in set(_BID.findall(txt)) if b in run_ids]
+            costs = _COST.findall(txt)
+            sigs = sorted(set(s.lower() for s in _SIG.findall(txt)))   # _SIG.findall = mechanical TAG extraction (fine), not the gate
+            # GATE on the BROAD cost-DOMAIN cut, NOT the narrow _SIG topic words (which dropped real cost events that
+            # didn't happen to contain pack/cancel/wrong/etc). The downstream synth LLM decides meaning on the candidates.
+            if not bids and not costs and not _EVIDENCE_CANDIDATE.search(txt):
+                continue
+            role = obj.get("type") or (obj.get("message") or {}).get("role")
+            # window the snippet around the first signal so we keep the relevant sentence
+            anchor = 0
+            m = _COST.search(txt) or _EVIDENCE_CANDIDATE.search(txt)
+            if m:
+                anchor = max(0, m.start() - 80)
+            out.append(dict(role=role, ts=obj.get("timestamp"), runs=bids,
+                            costs=costs[:6], sigs=sigs[:8], text=txt[anchor:anchor + _SNIP].strip()))
+    except _TranscriptInputFailure:
+        return []
     except Exception:
-        return out
-    for i, ln in enumerate(lines):
-        ln = ln.strip()
-        if not ln:
-            continue
         try:
-            obj = json.loads(ln)
-        except Exception:
-            continue
-        txt = _text_of(obj)
-        if not txt:
-            continue
-        bids = [b for b in set(_BID.findall(txt)) if b in run_ids]
-        costs = _COST.findall(txt)
-        sigs = sorted(set(s.lower() for s in _SIG.findall(txt)))   # _SIG.findall = mechanical TAG extraction (fine), not the gate
-        # GATE on the BROAD cost-DOMAIN cut, NOT the narrow _SIG topic words (which dropped real cost events that
-        # didn't happen to contain pack/cancel/wrong/etc). The downstream synth LLM decides meaning on the candidates.
-        if not bids and not costs and not _EVIDENCE_CANDIDATE.search(txt):
-            continue
-        role = obj.get("type") or (obj.get("message") or {}).get("role")
-        # window the snippet around the first signal so we keep the relevant sentence
-        anchor = 0
-        m = _COST.search(txt) or _EVIDENCE_CANDIDATE.search(txt)
-        if m:
-            anchor = max(0, m.start() - 80)
-        out.append(dict(role=role, ts=obj.get("timestamp"), runs=bids,
-                        costs=costs[:6], sigs=sigs[:8], text=txt[anchor:anchor + _SNIP].strip()))
+            for _ in lines:
+                pass
+        except _TranscriptInputFailure:
+            return []
+        raise
     return out
 
 
@@ -368,18 +396,24 @@ def segment_records(records, sid="", cwd_default="", ask_verdicts=None):
 def segments(tdir=None):
     """All subconversation segments across every transcript (file IO shell over segment_records). The session cwd is
     read from the records themselves (reliable), not the path slug (which is lossy for hyphenated dir names)."""
-    from spendguard.platform import iter_jsonl_records
-
     tdir = tdir or _DEFAULT_TDIR
     files = sorted(glob.glob(os.path.join(tdir, "**", "*.jsonl"), recursive=True)) if os.path.isdir(tdir) else [tdir]
     out = []
     for path in files:
         sid = os.path.splitext(os.path.basename(path))[0]
+        records = _stream_transcript_json_objects(path)
         try:
-            recs = [json.loads(ln) for ln in list(iter_jsonl_records(open(path, errors="ignore").read())) if ln.strip()]
-        except Exception:
+            file_segments = segment_records(records, sid=sid)
+        except _TranscriptInputFailure:
             continue
-        out += segment_records([r for r in recs if isinstance(r, dict)], sid=sid)
+        except Exception:
+            try:
+                for _ in records:
+                    pass
+            except _TranscriptInputFailure:
+                continue
+            raise
+        out += file_segments
     return out
 
 
@@ -1078,31 +1112,36 @@ def instance_attributions(instances, tdir=None):
 def batch_contexts(tdir=None, turns=10, maxchars=3500):
     """{batch_id: {conv, before, at, after}} for every batch referenced in a transcript — ONE pass over the files
     (one pass over the transcripts, for linking the whole corpus). ~`turns` turns before/after each."""
-    from spendguard.platform import iter_jsonl_records
-
     index, _ = build_conversation_event_index(tdir)
     run_ids = _run_ids()
     out = {}
     fmt = lambda chunk: "\n".join(f"[{r}] {t}" for r, t in chunk)[-maxchars:]
     for path in index.keys():
         conv = os.path.splitext(os.path.basename(path))[0]
+        lines = _stream_transcript_jsonl_lines(path)
         try:
-            lines = list(iter_jsonl_records(open(path, errors="ignore").read()))
-        except Exception:
+            seq, hits = [], {}
+            for ln in lines:
+                try:
+                    obj = json.loads(ln)
+                except Exception:
+                    continue
+                txt = _text_of(obj)
+                if not txt:
+                    continue
+                seq.append((obj.get("type") or (obj.get("message") or {}).get("role") or "?", " ".join(txt.split())))
+                for bid in set(_BID.findall(txt)):
+                    if bid in run_ids and bid not in hits and bid not in out:
+                        hits[bid] = len(seq) - 1
+        except _TranscriptInputFailure:
             continue
-        seq, hits = [], {}
-        for ln in lines:
+        except Exception:
             try:
-                obj = json.loads(ln)
-            except Exception:
+                for _ in lines:
+                    pass
+            except _TranscriptInputFailure:
                 continue
-            txt = _text_of(obj)
-            if not txt:
-                continue
-            seq.append((obj.get("type") or (obj.get("message") or {}).get("role") or "?", " ".join(txt.split())))
-            for bid in set(_BID.findall(txt)):
-                if bid in run_ids and bid not in hits and bid not in out:
-                    hits[bid] = len(seq) - 1
+            raise
         for bid, h in hits.items():
             out[bid] = {"conv": conv, "before": fmt(seq[max(0, h - turns):h]),
                         "at": seq[h][1][:300], "after": fmt(seq[h + 1:h + 1 + turns])[:maxchars]}
