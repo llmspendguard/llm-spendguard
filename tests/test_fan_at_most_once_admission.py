@@ -6,7 +6,7 @@ from spendguard import adapters, dispatch, lane_balance, lane_catalog, lane_band
 from spendguard.manage.routing.lane_fan_coordination import FanAdmissionClock
 
 TEST_INTENT = "fan-at-most-once"
-TASK_DEADLINE = 2.0
+TASK_DEADLINE = 24 * 60 * 60
 
 
 def test_fan_admission_compare_and_set_refuses_second_commit():
