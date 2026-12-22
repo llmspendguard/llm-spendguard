@@ -21,7 +21,7 @@ best result at the best economics:
 - **OBSERVE all** — every call and every dollar recorded, transparent, attributed.
 - **ENSURE all** — test/eval and capability-aware routing so no real cost is wasted (never pay for an unusable
   shape; never pay twice; estimate before spend; fail closed).
-- **OPTIMIZE all** — best-value across the full surface: realtime + batch, $0 subscription lanes + metered, and
+- **OPTIMIZE all** — best-value across the full surface: realtime + batch, plan lanes (each at its estimated input/output token price) + metered, and
   **remote compute** (GPU fleets like Vast.ai) — not tokens alone. "FinOps for tokens" is really **FinOps for AI
   compute**; the three REAL-$ components (API + Subscription + Remote) are exactly that scope.
 - **ADVISE** — proactively suggest how to use spendguard itself so callers reach best-value the easiest, most
@@ -34,7 +34,7 @@ surface, not asserted — and the way adoption is won is **measured-then-enforce
 choice by the value it delivers.** Every promise above (observed · ensured · optimized · reliable · saved) must be
 a FACT the system proves — a measured loop, a gate, a guard — because a $0 attribution that is wrong is worth less
 than nothing, and advice that doesn't actually save is noise. The current reliability gap this is closing: a strict
-schema a $0 lane can't guarantee used to churn and fall back reactively (the caller's `metered_only=True` band-aid);
+schema a plan lane can't guarantee used to churn and fall back reactively (the caller's `metered_only=True` band-aid);
 capability-aware routing + the whole-job contract (`run_jobs(jobs, goal)`) move that decision into spendguard so the
 caller states intent, not routing params.
 
@@ -42,7 +42,7 @@ caller states intent, not routing params.
 1. **Gates every LLM/embeddings call.** `import spendguard; spendguard.require()` fails **closed** — ungoverned code
    can't run silently. Estimate-before-spend on every paid batch; never hardcode a price (only `pricing.py`).
 2. **Actively optimizes where work runs.** `plan_admission.py` + `route_utility.py` shed eligible work from capped,
-   overage, or operator-selected `advisor.shed_lanes` onto ready $0 subscription lanes; `best_value.py` selects the
+   overage, or operator-selected `advisor.shed_lanes` onto ready plan lanes (each at its estimated input/output token price); `best_value.py` selects the
    cheapest `(model, effort)` whose measured quality holds; and `vendor_call.served_substitute` resolves an unserved
    request to the best served model inside the anchor-rate ×1.25 economic bound, ranked by catalog per-token rate.
    If capped work needs a real agent, `spendguard delegate` (`delegate_router.py`) hands the self-contained task to
@@ -56,7 +56,7 @@ caller states intent, not routing params.
    realtime spend even when the provider offers no cooperation.
 4. **Attributes every charge agentically** to project/org/conversation. Decisions about *meaning* are always an LLM's,
    never regex.
-5. **Records EVERY call and guarantees delivery.** Every call — a metered success, a $0-lane hit, or a failure — lands
+5. **Records EVERY call and guarantees delivery.** Every call — a metered success, a plan-lane hit, or a failure — lands
    on the queryable ledger with its full forensic outcome (kind · http_status · provider_error · retry_of · attempts ·
    disposition); a failure is never dropped (that was the foundational gap this program closed). A durable work queue
    retries a **TRANSIENT** fault (transport / overloaded) up to 10× while a **DETERMINISTIC** one (bad payload, refusal,
@@ -103,7 +103,7 @@ silently betray while the code still "works"; the honestreview intent-alignment 
 - *Fail closed.* `spendguard.require()` raises unless the gate is enforcing; ungoverned LLM code can't run silently.
 - *Estimate before spend* (a separate $0 estimate on every paid batch; a projection over the cap REFUSES) · *never
   hardcode a price* (only `pricing.py` / the generated `prices.json`).
-- *Every call is on the queryable ledger whatever its fate* — metered success, $0 lane, or failure — with its full
+- *Every call is on the queryable ledger whatever its fate* — metered success, plan lane, or failure — with its full
   forensic outcome (kind · http_status · provider_error · attempts · disposition); a retry is its OWN row linked to the
   root (`retry_of`). A failure is never dropped.
 - *Class-aware delivery.* Only a TRANSIENT fault (transport / overloaded) retries — up to 10× on the durable queue; a
@@ -112,10 +112,10 @@ silently betray while the code still "works"; the honestreview intent-alignment 
 - *No user sees a 429.* A universal admission layer paces per-vendor TPM, self-calibrates from 429 **and** success
   headers, and PARKS a rate-blocked task; a batch fan can't starve realtime of a governor slot; the planner predicts the
   ceiling breach and paces/batches BEFORE it happens.
-- *A $0-only call never pays to RETRY an unsuitable task.* With `no_metered_fallback` (the `--refuse-billed` caller), a
-  lane miss on an unsuitable task — empty / off-shape / oversized / a transient quota it resets from — stays a $0 miss
+- *A plan-only call never pays metered rates to RETRY an unsuitable task.* With `no_metered_fallback` (the `--refuse-billed` caller), a
+  lane miss on an unsuitable task — empty / off-shape / oversized / a transient quota it resets from — stays an unbilled miss
   row, never a surprise metered charge. The ONE deliberate exception: a lane that is infrastructure-DOWN (auth expired /
-  CLI crash / rejected model) still fails over (another $0 lane first, then metered) — losing work to a dead lane is the
+  CLI crash / rejected model) still fails over (another plan lane first, then metered) — losing work to a dead lane is the
   silent-empty this program exists to kill. Which case it is a STRUCTURAL split on the miss reason (`lane_error`/`auth`
   vs an unsuitable-task reason), never a parse of the error prose (that is the agentic remediation's job).
 - *spendguard OWNS the output budget.* The caller's `max_tokens` is IGNORED; the budget is the model's published ceiling,
@@ -136,7 +136,7 @@ silently betray while the code still "works"; the honestreview intent-alignment 
 
 **Cost is controlled by the RAILS** — the gate · estimate-first · Batch-API packing · caching · the cheapest
 (model, effort) whose MEASURED quality holds (best-value, floor-preserving) · TRUE-marginal-cost lane-vs-batch-vs-combo
-routing · capability-aware routing (a strict schema a $0 lane can't guarantee goes to the vendor's enforcing meter) ·
+routing · capability-aware routing (a strict schema a plan lane can't guarantee goes to the vendor's enforcing meter) ·
 the whole-job contract (`run_jobs(jobs, goal)` — hand spendguard the job set + goal; it plans, budget-gates, executes,
 returns; the caller never hand-tunes metered_only/batch/lanes/model) — NEVER by swapping the LLM for a keyword hack. A
 $0 attribution that is wrong is worth less than nothing.
