@@ -54,17 +54,80 @@ def verify_prepush_hook_absence(python, env):
                 raise RuntimeError(f'startup hook present: {path}')
 
 
+def prepush_installed_requirement_gaps():
+    """Resolve the install's requirements against this interpreter's installed metadata."""
+    import importlib.metadata as metadata
+    import tomllib
+    try:
+        from packaging.requirements import Requirement
+        from packaging.utils import canonicalize_name
+    except ImportError:
+        try:
+            from pip._vendor.packaging.requirements import Requirement
+            from pip._vendor.packaging.utils import canonicalize_name
+        except ImportError:
+            return ['packaging requirement parser unavailable']
+    project = tomllib.loads((PREPUSH_ROOT / 'pyproject.toml').read_text())['project']
+    extras = PREPUSH_CI_EXTRAS.removeprefix('.[').removesuffix(']').split(',')
+    declared = [*project['dependencies'], *(item for extra in extras
+                for item in project['optional-dependencies'][extra])]
+    pending = [Requirement(project['name'] + PREPUSH_CI_EXTRAS.removeprefix('.')),
+               Requirement(PREPUSH_PYDANTIC_FLOOR)]
+    pending.extend(requirement for raw in declared if not (requirement := Requirement(raw)).marker
+                   or requirement.marker.evaluate())
+    visited = set()
+    gaps = set()
+    while pending:
+        requirement = pending.pop()
+        try:
+            installed = metadata.distribution(requirement.name)
+        except metadata.PackageNotFoundError:
+            gaps.add(str(requirement))
+            continue
+        if requirement.specifier and not requirement.specifier.contains(installed.version, prereleases=True):
+            gaps.add(f'{requirement} (installed {installed.version})')
+        key = (canonicalize_name(requirement.name), tuple(sorted(requirement.extras)))
+        if key in visited:
+            continue
+        visited.add(key)
+        for raw in installed.requires or ():
+            dependency = Requirement(raw)
+            if not dependency.marker or any(dependency.marker.evaluate({'extra': extra})
+                                            for extra in ('', *requirement.extras)):
+                pending.append(dependency)
+    return sorted(gaps)
+
+
+def prepush_requirement_gaps(python, env):
+    probe = ("import json, runpy; print(json.dumps(runpy.run_path("
+             + repr(str(Path(__file__).resolve())) + ")['prepush_installed_requirement_gaps']()))")
+    result = subprocess.run([str(python), '-I', '-c', probe], env=env, text=True, capture_output=True, check=True)
+    return json.loads(result.stdout)
+
+
 def prepare_prepush_clean_interpreter(env):
     from spendguard.platform.setup import HOOK_FREE_VENV_MARKER
     fingerprint = prepush_dependency_fingerprint(PREPUSH_ROOT)
     python = PREPUSH_CACHE / PREPUSH_VENV_INTERPRETER
-    if not python.exists() or not PREPUSH_STAMP.exists() or PREPUSH_STAMP.read_text() != fingerprint:
+    reusable = python.exists() and PREPUSH_STAMP.exists() and PREPUSH_STAMP.read_text() == fingerprint
+    if reusable:
+        try:
+            gaps = prepush_requirement_gaps(python, env)
+        except (OSError, subprocess.CalledProcessError, ValueError) as error:
+            gaps = [f'could not inspect installed requirements: {error}']
+        if gaps:
+            print(f'[hook-less CI] rebuilding incomplete environment: {", ".join(gaps)}', flush=True)
+            reusable = False
+    if not reusable:
         if PREPUSH_CACHE.exists():
             shutil.rmtree(PREPUSH_CACHE)
         subprocess.run([sys.executable, '-m', 'venv', str(PREPUSH_CACHE)], env=env, check=True)
         (PREPUSH_CACHE / HOOK_FREE_VENV_MARKER).touch()
         subprocess.run([str(python), '-m', 'pip', 'install', '-e', PREPUSH_CI_EXTRAS,
                         PREPUSH_PYDANTIC_FLOOR], cwd=PREPUSH_ROOT, env=env, check=True)
+        gaps = prepush_requirement_gaps(python, env)
+        if gaps:
+            raise RuntimeError(f'incomplete installed requirements: {", ".join(gaps)}')
         PREPUSH_STAMP.write_text(fingerprint)
     (PREPUSH_CACHE / HOOK_FREE_VENV_MARKER).touch()
     verify_prepush_hook_absence(python, env)

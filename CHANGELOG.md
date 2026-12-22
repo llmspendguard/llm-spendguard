@@ -15,6 +15,12 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - The daily sync reads only transcripts that changed since the last run, one record at a time. It used to read the whole Claude Code
   history on every run. Session totals are the same. Transcripts that grow or disappear during the run no longer matter to it, and an
   unreadable transcript is reported by name while the rest is counted.
+- **Distribute installs exactly the build it targets.** Wheels are stored per commit and the chosen file is installed, so another
+  wheel of the same version can no longer be picked. A stored wheel with no recorded commit is rebuilt, not reused.
+- **A rollback uses the release's own commit throughout.** `--version` resolves the release tag, builds from that commit when
+  needed and checks services against it. A version with no release commit is refused by name.
+- Distribute says when the version it installs differs from the version that is running, and the final line names the version.
+- The pre-push gate checks installed requirements before it reuses its test environment.
 - Remote startup installs with the interpreter it checked, not with whichever `pip` comes first on `PATH`.
 - Codex pool shutdown joins recovery threads and names any thread that does not stop.
 - **A running sync says what it is doing.** Every sync phase is recorded as it starts and ends, and fleet health names the

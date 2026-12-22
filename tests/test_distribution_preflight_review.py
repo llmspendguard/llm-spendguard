@@ -69,7 +69,8 @@ def test_preflight_review_consumer_pip_and_prerelease_installed(tmp_path):
     prefix, error = distribution.distribution_host_pip_capability()
     assert error is None and command[:len(prefix) + 1] == [*prefix, '--python']
     assert str(python) in command and '--dry-run' in command and '--no-index' in command
-    assert command[len(prefix) + 3:-2] == setup.consumer_wheel_install_options(tmp_path)
+    options = setup.consumer_wheel_install_options(wheel.parent)
+    assert command[len(prefix) + 3:] == [*options, '--dry-run', str(wheel), dependency], command
 
 
 def test_preflight_review_missing_consumer_pip_refuses_wheel(tmp_path):
@@ -140,11 +141,18 @@ def test_preflight_review_external_uses_cache_and_ignores_installed(tmp_path):
 def test_preflight_review_target_skipped_and_missing_wheel_status():
     candidate = ('/fixture/python', {'kind': 'venv'}, None)
     with patch.object(distribution, 'probe_distribution_interpreter', return_value={}), \
-         patch.object(distribution, 'distribution_wheel_interpreter_on_target', return_value=True):
+         patch.object(distribution, 'distribution_wheel_interpreter_on_target', return_value=True), \
+         patch.object(distribution, 'compare_distribution_wheel_record', return_value=(True, '')):
         _, skipped = distribution.evaluate_distribution_preflight(
             None, True, False, PREFLIGHT_REVIEW_TARGET, PREFLIGHT_REVIEW_POLICY, [candidate])
     assert skipped['passed']
     assert skipped['surfaces'][0]['status'] == 'skipped (already on target)'
+    with patch.object(distribution, 'probe_distribution_interpreter', return_value={}), \
+         patch.object(distribution, 'distribution_wheel_interpreter_on_target', return_value=True), \
+         patch.object(distribution, 'cached_distribution_wheels', return_value=[]):
+        _, unproved = distribution.evaluate_distribution_preflight(
+            None, True, False, PREFLIGHT_REVIEW_TARGET, PREFLIGHT_REVIEW_POLICY, [candidate])
+    assert not unproved['passed']
     with patch.object(distribution, 'probe_distribution_interpreter', return_value={}), \
          patch.object(distribution, 'distribution_wheel_interpreter_on_target', return_value=False), \
          patch.object(distribution, 'cached_distribution_wheels', return_value=[]):
