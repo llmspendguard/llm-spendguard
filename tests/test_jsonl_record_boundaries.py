@@ -107,3 +107,188 @@ if __name__ == "__main__":
     test_batch_estimators_preserve_unicode_separators()
     test_deadletter_records_preserve_unicode_and_line_endings()
     test_jsonl_readers_never_use_unicode_line_splitting()
+
+
+def test_jsonl_splitter_linear_chunk_accumulation():
+    from spendguard.platform import iter_jsonl_records
+
+    class CountedChunk(str):
+        copied = 0
+
+        def __radd__(self, other):
+            type(self).copied += len(other) + len(self)
+            return other + str(self)
+
+    chunk_count = 256
+    chunks = [CountedChunk("x" * 32) for _ in range(chunk_count)]
+    assert list(iter_jsonl_records(chunks)) == ["x" * (chunk_count * 32)]
+    assert CountedChunk.copied <= chunk_count * 32 * 4
+
+
+def test_jsonl_splitter_reference_chunk_equivalence():
+    from spendguard.platform import iter_jsonl_records
+
+    samples = ["", "\n", "\r\nlast\r", "😀\u2028\u2029\u0085\r\n\nend", "a\rb\nc"]
+    for sample in samples:
+        pieces = sample.split("\n")
+        for keepends in (False, True):
+            expected = [(part + "\n" if keepends else part.removesuffix("\r")) for part in pieces[:-1]]
+            if pieces[-1]:
+                expected.append(pieces[-1])
+            for data in (sample, sample.encode()):
+                assert list(iter_jsonl_records(data, keepends=keepends)) == expected
+                for size in range(1, len(data) + 2):
+                    assert list(iter_jsonl_records((data[i:i + size] for i in range(0, len(data), size)),
+                                                   keepends=keepends)) == expected
+
+
+def test_conversation_segments_streams_without_whole_file_read():
+    from unittest.mock import patch
+    from spendguard.analyze.learning import conv
+    import builtins
+    import uuid
+
+    real_open = builtins.open
+    class IterationOnlyFile:
+        def __init__(self, wrapped):
+            self.wrapped = wrapped
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return self.wrapped.__exit__(*args)
+        def __iter__(self):
+            return iter(self.wrapped)
+        def read(self, *args):
+            raise AssertionError("whole-file read")
+
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "conversation.jsonl"
+        batch_id = "batch_" + uuid.uuid4().hex
+        rows = [{"type": "user", "message": {"role": "user", "content": f"hello 😀 {batch_id}"}}]
+        path.write_bytes((json.dumps(rows[0], ensure_ascii=False) + "\r\n").encode() + b"\xff")
+        expected = conv.segment_records(rows, sid=path.stem)
+        run_ids = {batch_id}
+        expected_events = conv._events_in(str(path), run_ids)
+        assert expected_events
+        with patch.object(conv, "build_conversation_event_index", return_value=({str(path): {}}, None)), \
+             patch.object(conv, "_run_ids", return_value=run_ids):
+            expected_contexts = conv.batch_contexts(str(path))
+            assert expected_contexts
+            with patch("builtins.open", side_effect=lambda *args, **kwargs: IterationOnlyFile(real_open(*args, **kwargs))):
+                assert conv.segments(str(path)) == expected
+                assert conv._events_in(str(path), run_ids) == expected_events
+                assert conv.batch_contexts(str(path)) == expected_contexts
+
+
+if __name__ == "__main__":
+    test_jsonl_splitter_linear_chunk_accumulation()
+    test_jsonl_splitter_reference_chunk_equivalence()
+    test_conversation_segments_streams_without_whole_file_read()
+
+
+def test_jsonl_text_stream_matches_universal_newline_read():
+    from spendguard.platform import iter_jsonl_records
+    data = 'first 😀\r\nsecond\rthird\nlast\r\n'.encode() + b'\xff'
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / 'input.jsonl'
+        path.write_bytes(data)
+        for keepends in (False, True):
+            with path.open(errors='ignore') as transcript:
+                expected = list(iter_jsonl_records(transcript.read(), keepends=keepends))
+            with path.open(errors='ignore') as transcript:
+                actual = list(iter_jsonl_records(transcript, keepends=keepends))
+            assert actual == expected
+
+
+if __name__ == '__main__':
+    test_jsonl_text_stream_matches_universal_newline_read()
+
+
+def test_jsonl_splitter_linear_single_text_copying():
+    from spendguard.platform import iter_jsonl_records
+
+    class CountedText(str):
+        copied = 0
+
+        def __radd__(self, left):
+            type(self).copied += len(left) + len(self)
+            return type(self)(left + str(self))
+
+        def split(self, separator=None, maxsplit=-1):
+            type(self).copied += len(self)
+            return [type(self)(part) for part in super().split(separator, maxsplit)]
+
+    row_count = 512
+    content = CountedText(('record\n' * row_count))
+    assert len(list(iter_jsonl_records(content))) == row_count
+    assert CountedText.copied <= len(content) * 4
+
+
+if __name__ == '__main__':
+    test_jsonl_splitter_linear_single_text_copying()
+
+
+def test_conversation_streaming_preserves_processing_errors():
+    from unittest.mock import patch
+    from spendguard.analyze.learning import conv
+    import pytest
+
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / 'conversation.jsonl'
+        path.write_text(json.dumps({'message': {'content': 'text'}}) + '\n')
+        with patch.object(conv, '_text_of', side_effect=RuntimeError('processing error')):
+            with pytest.raises(RuntimeError, match='processing error'):
+                conv._events_in(str(path), set())
+            with patch.object(conv, 'build_conversation_event_index', return_value=({str(path): {}}, None)), \
+                 patch.object(conv, '_run_ids', return_value=set()):
+                with pytest.raises(RuntimeError, match='processing error'):
+                    conv.batch_contexts(str(path))
+        with patch.object(conv, 'segment_records', side_effect=RuntimeError('processing error')):
+            with pytest.raises(RuntimeError, match='processing error'):
+                conv.segments(str(path))
+
+
+if __name__ == '__main__':
+    test_conversation_streaming_preserves_processing_errors()
+
+
+def test_segments_discards_late_invalid_json_before_processing_failure():
+    from spendguard.analyze.learning import conv
+
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / 'conversation.jsonl'
+        invalid_content = {'message': {'content': [{'type': 'text', 'text': 1}]}}
+        path.write_text(json.dumps(invalid_content) + '\n' + '{invalid json}\n')
+        assert conv.segments(str(path)) == []
+
+
+if __name__ == '__main__':
+    test_segments_discards_late_invalid_json_before_processing_failure()
+
+
+def test_conversation_late_read_failure_precedes_processing_failure():
+    from unittest.mock import patch
+    from spendguard.analyze.learning import conv
+
+    class LateReadFailureFile:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def __iter__(self):
+            yield json.dumps({'message': {'content': 'text'}}) + '\n'
+            raise OSError('late read failure')
+        def read(self, *args):
+            raise OSError('late read failure')
+
+    path = str(Path.cwd())
+    with patch('builtins.open', side_effect=lambda *args, **kwargs: LateReadFailureFile()), \
+         patch.object(conv, '_text_of', side_effect=RuntimeError('processing error')), \
+         patch.object(conv, 'build_conversation_event_index', return_value=({path: {}}, None)), \
+         patch.object(conv, '_run_ids', return_value=set()):
+        assert conv._events_in(path, set()) == []
+        assert conv.batch_contexts(path) == {}
+
+
+if __name__ == '__main__':
+    test_conversation_late_read_failure_precedes_processing_failure()

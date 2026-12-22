@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; linear streaming JSONL splitting",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/jsonl_records.py": {
+      "old": {
+        "max_cc": 7,
+        "mi": 62.707842082581806
+      },
+      "new": {
+        "max_cc": 10,
+        "mi": 56.02192463550929
+      }
+    }
+  }
+}
