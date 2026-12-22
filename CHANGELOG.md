@@ -2,7 +2,7 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
-## [Unreleased]
+## [0.16.85] — 2026-12-22
 
 ### Added
 - **A venv can declare the spendguard version it stays on.** `spendguard venv-pin-set`, `venv-pin-show` and `venv-pin-clear`
