@@ -171,22 +171,36 @@ print("-- overage_nudge_line: fires ONLY when a KNOWN lane is at/below the displ
 from spendguard import config as _cfg
 
 
-def _snap(rows):
-    _cfg.save_state(lanes._HEADROOM_SNAPSHOT, {"asof": 1.0, "rows": rows}, loud=False)
+def _snap(rows, asof):
+    _cfg.save_state(lanes._HEADROOM_SNAPSHOT, {"asof": asof, "rows": rows}, loud=False)
 
 
 # a provider that exposes NO quota surface is 'unknown' (known=False) — never counted as 'low', no false nudge
-_snap([{"lane": "codex", "provider": "openai", "remaining_pct": None, "buckets": None, "known": False}])
-record_script_check(fails, "unknown-quota lane never nudges", lanes.overage_nudge_line(do_fetch=False) is None)
-# a KNOWN lane comfortably above the warn level → silent
-_snap([{"lane": "claude-code", "provider": "anthropic", "remaining_pct": lanes._QUOTA_WARN_PCT + 50,
-        "buckets": [{}], "known": True}])
-record_script_check(fails, "a lane above the warn level is silent", lanes.overage_nudge_line(do_fetch=False) is None)
-# a KNOWN lane at 0% (exhausted → overage) → a non-empty nudge string, and the low lane is named in it
-_snap([{"lane": "claude-code", "provider": "anthropic", "remaining_pct": 0, "buckets": [{}], "known": True}])
-_n = lanes.overage_nudge_line(do_fetch=False)
-record_script_check(fails, "an exhausted KNOWN lane produces a nudge string", isinstance(_n, str) and bool(_n.strip()))
-record_script_check(fails, "the nudge surfaces the low lane row it was given", _n is not None and "claude-code" in _n)
+_now = lanes.time.time()
+_max_age_hours = _cfg._cfg_get("lanes", "headroom_max_usable_age_hours", lanes._HEADROOM_MAX_USABLE_AGE_HOURS_DEFAULT)
+_max_age_seconds = _max_age_hours * lanes._HEADROOM_SECONDS_PER_HOUR
+_reset = _now + _max_age_seconds
+_exhausted = {"lane": "claude-code", "provider": "anthropic", "remaining_pct": 0,
+              "buckets": [{"remaining_pct": 0, "reset_ts": _reset}], "known": True}
+with patch.object(lanes.time, "time", return_value=_now):
+    _snap([{"lane": "codex", "provider": "openai", "remaining_pct": None, "buckets": None, "known": False}], _now)
+    record_script_check(fails, "unknown-quota lane never nudges", lanes.overage_nudge_line(do_fetch=False) is None)
+    # a KNOWN lane comfortably above the warn level → silent
+    _remaining = lanes._QUOTA_WARN_PCT + 50
+    _snap([{"lane": "claude-code", "provider": "anthropic", "remaining_pct": _remaining,
+            "buckets": [{"remaining_pct": _remaining, "reset_ts": _reset}], "known": True}], _now)
+    record_script_check(fails, "a lane above the warn level is silent", lanes.overage_nudge_line(do_fetch=False) is None)
+    # a KNOWN lane at 0% (exhausted → overage) → a non-empty nudge string, and the low lane is named in it
+    _snap([_exhausted], _now)
+    _n = lanes.overage_nudge_line(do_fetch=False)
+    record_script_check(fails, "an exhausted KNOWN lane produces a nudge string", isinstance(_n, str) and bool(_n.strip()))
+    record_script_check(fails, "the nudge surfaces the low lane row it was given", _n is not None and "claude-code" in _n)
+    _snap([_exhausted], _now - _max_age_seconds)
+    record_script_check(fails, "an exhausted reading at the maximum age nudges",
+                        bool(lanes.overage_nudge_line(do_fetch=False)))
+    _snap([_exhausted], _now - _max_age_seconds - lanes._HEADROOM_SECONDS_PER_HOUR)
+    record_script_check(fails, "an exhausted reading older than the maximum age is silent",
+                        lanes.overage_nudge_line(do_fetch=False) is None)
 
 del os.environ["SPENDGUARD_ADVISOR_EXECUTOR"]
 print(f"\n{'[FAIL]' if fails else 'OK'} test_lanes: {len(fails)} failure(s)")
