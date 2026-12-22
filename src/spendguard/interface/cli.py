@@ -729,6 +729,8 @@ def cli_core_deploy(rest, cmd, argv):
         print("deploy: completeness — "
               f"N_total={_deployment_verdict['N_total']} N_updated={_deployment_verdict['N_updated']} "
               f"N_verified_fresh={_deployment_verdict['N_verified_fresh']}")
+        for _pinned in _deployment_verdict.get("pinned", ()):
+            print(f"deploy: pinned {_pinned['python_executable']}: version {_pinned['pinned_version']}")
         for _failure in _deployment_verdict["failed"]:
             print(f"deploy: 🔴 registered deployment FAILED {_failure.get('python_executable')}: "
                   f"{_failure.get('error') or _failure.get('state')}", file=sys.stderr)
@@ -804,18 +806,39 @@ def cli_core_fleet(rest, cmd, argv):
         summ = _fleet.fleet_summary()
         if registered_cli_option_token('fleet/--json') in rest:
             print(_json.dumps(summ, indent=2, default=str))
-            return 1 if summ.get("unreviewed") else 0
+            return 1 if summ.get("unreviewed") or any(c.get("pin_error") for c in summ["consumers"]) else 0
         print(f"spendguard fleet — green pointer {summ['green']}; {summ['n']} live consumer(s), {summ['stale']} STALE; {summ['stale_rows_awaiting_prune']} stale rows awaiting prune")
+        pin_failed = False
         for c in summ["consumers"]:
             if c.get("classification") == "UNREVIEWED":
                 print("  [UNREVIEWED] {}: {}".format(c.get("inventory_surface"), c.get("error")))
+                continue
+            from pathlib import Path
+            from ..platform.setup import expected_venv_version, read_venv_version_pin
+            executable = c.get("python_executable")
+            root = c.get("venv_root") or (str(Path(executable).parent.parent) if executable else None)
+            try:
+                pin = read_venv_version_pin(root) if root else None
+            except (OSError, ValueError) as exc:
+                print(f"  [PIN ERROR] {root}: {exc}")
+                pin_failed = True
+                continue
+            if pin is not None:
+                installed = _fleet.pinned_consumer_installed_version(executable) if executable else "unknown"
+                expected = expected_venv_version(root, pin)
+                mismatch = c.get("pin_error") or (f"pinned version {expected}, installed version {installed}"
+                                                 if installed != expected else None)
+                pin_failed = pin_failed or bool(mismatch)
+                label = "PIN FAILED" if mismatch else "PINNED"
+                print(f"  [{label}] pid {c['pid']} {root}: pinned {pin}; installed {installed}"
+                      f"{'; ' + mismatch if mismatch else ''}")
                 continue
             tag = "STALE" if c.get("stale") else ("?" if c.get("stale") is None else "ok")
             print(f"  [{tag:<5}] pid {c['pid']:<7} v{c.get('version')} @{c.get('served_short') or '—'}"
                   f"{' (dirty)' if c.get('dirty') else ''}  {str(c.get('cmdline'))[:60]}")
         if summ["stale"]:
             print("  → `spendguard fleet --restart` restarts the launchd-managed stale ones; others need a manual restart.")
-        return 1 if summ.get("unreviewed") else 0
+        return 1 if summ.get("unreviewed") or pin_failed else 0
 
 
 def registered_cli_command_name(semantic_id: str) -> str:

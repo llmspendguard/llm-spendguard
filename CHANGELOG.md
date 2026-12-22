@@ -4,7 +4,15 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+### Added
+- **A venv can declare the spendguard version it stays on.** `spendguard venv-pin-set`, `venv-pin-show` and `venv-pin-clear`
+  manage the pin on the CLI, the API and MCP. Distribute, deploy, fleet refresh and remote startup never change a pinned venv.
+  Reports compare it with its own pin; a different installed version or a malformed pin is a named failure.
+- `spendguard install-hook --prefer-installed` keeps the package a venv already has and names its version.
+- `spendguard fleet deregister` removes a venv from the consumer registry and lists the deleted rows.
+
 ### Fixed
+- Remote startup installs with the interpreter it checked, not with whichever `pip` comes first on `PATH`.
 - Codex pool shutdown joins recovery threads and names any thread that does not stop.
 - **A running sync says what it is doing.** Every sync phase is recorded as it starts and ends, and fleet health names the
   running phase and how long it has run.

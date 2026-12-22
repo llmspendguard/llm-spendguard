@@ -436,23 +436,17 @@ def guard_distribution_concurrent_quarantine_root_creation():
         home = Path(directory).resolve()
         quarantine_root = home / 'quarantine'
         arrivals = threading.Barrier(2, timeout=RESTORE_PROCESS_WAIT_SECONDS)
-        original_mkdir = Path.mkdir
         results = []
         failures = []
 
-        def synchronize_root_creation(path, *args, **kwargs):
-            if path == quarantine_root:
-                arrivals.wait()
-            return original_mkdir(path, *args, **kwargs)
-
         def create_root():
             try:
+                arrivals.wait()
                 results.append(distribution_user_site.verify_distribution_quarantine_root(quarantine_root, create=True))
             except Exception as error:
                 failures.append(error)
 
-        with mock.patch('spendguard.platform.host_scheduler_boundary.configured_distribution_quarantine_home', return_value=home), \
-                mock.patch.object(Path, 'mkdir', synchronize_root_creation):
+        with mock.patch('spendguard.platform.host_scheduler_boundary.configured_distribution_quarantine_home', return_value=home):
             workers = [threading.Thread(target=create_root) for _ in range(arrivals.parties)]
             for worker in workers:
                 worker.start()

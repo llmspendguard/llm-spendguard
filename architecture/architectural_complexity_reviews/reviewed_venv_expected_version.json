@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; compare venvs with their own version pins",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/interface/cli.py": {
+      "old": {
+        "max_cc": 48,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 56,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/platform/setup.py": {
+      "old": {
+        "max_cc": 47,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 50,
+        "mi": 0.0
+      }
+    }
+  }
+}

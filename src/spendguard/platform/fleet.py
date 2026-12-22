@@ -634,12 +634,15 @@ def deregister_interpreter(python_executable):
     with closing(_fleet_db()) as connection:
         with connection:
             cursor = connection.execute(
-                f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable IN (?,?) AND venv_root IN (?,?)",
+                f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable IN (?,?) AND venv_root IN (?,?) "
+                "RETURNING python_executable,venv_root",
                 (str(requested_path), resolved_executable, requested_root,
                  str(requested_path.parent.parent if requested_path.parent.name in ("bin", "Scripts") else requested_path.parent)))
+            deleted = [{"python_executable": executable, "venv_root": root} for executable, root in cursor.fetchall()]
             remaining = connection.execute(
                 f"SELECT COUNT(*) FROM {_INTERPRETER_REGISTRATION_TABLE}").fetchone()[0]
-    return {"removed": cursor.rowcount > 0, "python_executable": resolved_executable, "remaining": remaining}
+    return {"removed": bool(deleted), "python_executable": str(requested_path), "deleted": deleted,
+            "message": "Registration removed." if deleted else "No matching registration found.", "remaining": remaining}
 
 
 def _cmdline(pid=None):
@@ -894,8 +897,31 @@ def running_consumers(prune=False, include_gone=False):
                     if not include_gone:
                         continue
                 identity_verified = identity_state == _FLEET_PID_VERIFIED_LIVE
-                if not identity_verified or not green_sha or not sha:
-                    stale = None                      # cannot establish from a sha compare (no pointer / pinned install)
+                pin = None
+                pin_error = None
+                if python_executable:
+                    from .setup import expected_venv_version, read_venv_version_pin
+                    from ._version import __version__
+                    try:
+                        venv = pathlib.Path(python_executable).parent.parent
+                        expected = expected_venv_version(venv, __version__)
+                        pin = read_venv_version_pin(venv)
+                    except (OSError, ValueError) as exc:
+                        pin_error = str(exc)
+                if not identity_verified:
+                    stale = None
+                elif pin_error:
+                    stale = True
+                elif pin is not None:
+                    installed = pinned_consumer_installed_version(python_executable)
+                    stale = ver != expected or installed != expected
+                    if stale:
+                        pin_error = (f"pinned version {expected}, installed version {installed}, "
+                                     f"running version {ver or 'missing'}")
+                elif python_executable and ver != expected:
+                    stale = True
+                elif not green_sha or not sha:
+                    stale = None
                 else:
                     stale = (sha != green_sha)
                 declared_supervised = supervision_mode == SUPERVISION_LAUNCHD and bool(supervision_ref)
@@ -909,7 +935,8 @@ def running_consumers(prune=False, include_gone=False):
                             "supervision_mode": supervision_mode, "supervision_ref": supervision_ref,
                             "supervised": declared_supervised, "classification": classification,
                             "python_executable": python_executable,
-                            "gate_enforcing": (None if recorded_enforcement is None else recorded_enforcement == 1)})
+                            "gate_enforcing": (None if recorded_enforcement is None else recorded_enforcement == 1),
+                            "pinned_version": pin, "pin_error": pin_error})
             if prune and gone:
                 with c:
                     c.execute("BEGIN IMMEDIATE")
@@ -1199,7 +1226,7 @@ def _consumer_install_is_verified_fresh(install_state, source_version, catalog_v
     )
 
 
-def consumer_install_drift():
+def consumer_install_drift(include_pinned=False):
     """Return actionable install skew for registered consumer venvs; read-only and idempotent."""
     from spendguard.platform._version import __version__
     from spendguard.platform.manifest import MANIFEST_DISTRIBUTION_NAME
@@ -1217,8 +1244,24 @@ def consumer_install_drift():
     for venv, registered_python in consumers:
         python_executable = pathlib.Path(registered_python) if registered_python else pathlib.Path(venv) / "bin" / "python"
         try:
-            details = _consumer_install_state(python_executable, repo_root, __version__)
-            if not _consumer_install_is_verified_fresh(details, __version__, pricing.PRICING_VERIFIED):
+            from .setup import expected_venv_version, read_venv_version_pin
+            expected = expected_venv_version(venv, __version__)
+            pin = read_venv_version_pin(venv)
+        except Exception as exc:
+            drift.append({"venv": venv, "error": str(exc)})
+            continue
+        try:
+            details = _consumer_install_state(python_executable, repo_root, expected)
+            if (pin is not None and include_pinned and _consumer_install_is_verified_fresh(
+                    details, expected, details.get("catalog_verified"))):
+                drift.append({"venv": venv, **details, "pinned_version": pin, "pin_converged": True})
+                continue
+            if not _consumer_install_is_verified_fresh(
+                    details, expected, details.get("catalog_verified") if pin is not None else pricing.PRICING_VERIFIED):
+                if pin is not None:
+                    drift.append({"venv": venv, **details, "pinned_version": pin,
+                                  "error": f"pinned version {pin}, installed version {details.get('metadata_version') or 'missing'}"})
+                    continue
                 if details["state"] == "editable_shadowed_by_egg_info":
                     remediation = "remove stale in-tree metadata: %s" % details.get("selected_metadata_path")
                 elif details["state"] == "noneditable_pinned" or not checkout_available:
@@ -1230,14 +1273,29 @@ def consumer_install_drift():
         except Exception as exc:
             remediation = (f"{python_executable} -m pip install -e {repo_root}" if checkout_available
                            else f"{python_executable} -m pip install --upgrade {MANIFEST_DISTRIBUTION_NAME}")
-            drift.append({"venv": venv, "error": str(exc), "remediation": remediation})
+            drift.append({"venv": venv, "error": str(exc), **({"remediation": remediation} if pin is None else {})})
     return drift
+
+
+def pinned_consumer_installed_version(python_executable):
+    """Read distribution metadata in the consumer interpreter, independently of its running version."""
+    from .manifest import MANIFEST_DISTRIBUTION_NAME
+    environment = os.environ.copy()
+    environment["GATE_DISABLE"] = "1"
+    probe = "import importlib.metadata,sys; print(importlib.metadata.version(sys.argv[1]))"
+    try:
+        result = subprocess.run([str(python_executable), "-I", "-c", probe, MANIFEST_DISTRIBUTION_NAME],
+                                capture_output=True, text=True, timeout=_CONSUMER_INSTALL_PROBE_TIMEOUT_S,
+                                env=environment, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return "missing or unreadable"
+    return result.stdout.strip() or "missing or unreadable"
 
 
 def refresh_stale_installs(apply=False):
     """Refresh editable install metadata for each distinct registered consumer venv whose dependency marker differs
     from this checkout. Dry-run only classifies. Failures are isolated per venv and returned, never raised."""
-    refreshed, skipped_current, failed = [], [], []
+    refreshed, skipped_current, failed, skipped_pinned = [], [], [], []
     consumers = []
     try:
         with closing(_fleet_db()) as c:
@@ -1265,6 +1323,15 @@ def refresh_stale_installs(apply=False):
                            for v in distinct], "no_consumers": False}
 
     for venv, registered_python in distinct.items():
+        from .setup import read_venv_version_pin
+        try:
+            pin = read_venv_version_pin(venv)
+        except (OSError, ValueError) as exc:
+            failed.append({"venv": venv, "error": str(exc)})
+            continue
+        if pin is not None:
+            skipped_pinned.append({"venv": venv, "pinned_version": pin})
+            continue
         marker = pathlib.Path(venv) / _INSTALL_FINGERPRINT_MARKER
         python_executable = pathlib.Path(registered_python) if registered_python else pathlib.Path(venv) / "bin" / "python"
         try:
@@ -1285,7 +1352,7 @@ def refresh_stale_installs(apply=False):
         except Exception as exc:
             failed.append({"venv": venv, "error": str(exc)[:500]})
     return {"refreshed": refreshed, "skipped_current": skipped_current,
-            "failed": failed, "no_consumers": False}
+            "failed": failed, "skipped_pinned": skipped_pinned, "no_consumers": False}
 
 
 def reconcile_registered_host_installations(discovered=None):
@@ -1438,26 +1505,36 @@ def verify_and_refresh_registered_interpreters(apply=False):
                             "error": "could not read authoritative registry: %s" % str(exc)[:500]}
         return {"N_total": 0, "N_updated": 0, "N_verified_fresh": 0, "updated": [],
                 "verified_fresh": [], "failed": [registry_failure], "complete": False}
-    updated, verified_fresh, failed = [], [], []
+    updated, verified_fresh, failed, pinned = [], [], [], []
     for row in rows:
         executable = pathlib.Path(row["python_executable"])
         try:
-            before = _consumer_install_state(executable, repo_root, __version__)
+            from .setup import expected_venv_version, read_venv_version_pin
+            venv = pathlib.Path(row.get("venv_root") or executable.parent.parent)
+            expected = expected_venv_version(venv, __version__)
+            pin = read_venv_version_pin(venv)
+            before = _consumer_install_state(executable, repo_root, expected)
             fresh_before = _consumer_install_is_verified_fresh(
-                before, __version__, pricing.PRICING_VERIFIED)
-            if apply and not fresh_before and before.get("state") != "pathinjected_managed":
+                before, expected, before.get("catalog_verified") if pin is not None else pricing.PRICING_VERIFIED)
+            if apply and pin is None and not fresh_before and before.get("state") != "pathinjected_managed":
                 _refresh_editable_install(executable, repo_root)
                 updated.append(str(executable))
-            after = _consumer_install_state(executable, repo_root, __version__)
-            if _consumer_install_is_verified_fresh(after, __version__, pricing.PRICING_VERIFIED):
+            after = _consumer_install_state(executable, repo_root, expected)
+            if _consumer_install_is_verified_fresh(
+                    after, expected, after.get("catalog_verified") if pin is not None else pricing.PRICING_VERIFIED):
                 verified_fresh.append(str(executable))
+                if pin is not None:
+                    pinned.append({"python_executable": str(executable), "pinned_version": pin})
+            elif pin is not None:
+                failed.append({"python_executable": str(executable), "pinned_version": pin,
+                               "error": f"pinned version {pin}, installed version {after.get('metadata_version') or 'missing'}"})
             else:
                 failed.append({"python_executable": str(executable), "state": after.get("state"),
                                "catalog_verified": after.get("catalog_verified")})
         except Exception as exc:
             failed.append({"python_executable": str(executable), "error": str(exc)[:500]})
     return {"N_total": len(rows), "N_updated": len(updated), "N_verified_fresh": len(verified_fresh),
-            "updated": updated, "verified_fresh": verified_fresh, "failed": failed,
+            "updated": updated, "verified_fresh": verified_fresh, "pinned": pinned, "failed": failed,
             "complete": len(verified_fresh) == len(rows) and not failed}
 
 

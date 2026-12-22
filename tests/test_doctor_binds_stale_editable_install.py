@@ -96,7 +96,7 @@ try:
     record_script_check(fails, "doctor on a FRESH install exits 0", rc_fresh == 0,
        extra=f"rc_fresh={rc_fresh}; output={_fresh_doctor_output.getvalue()}")
 
-    fleet.consumer_install_drift = lambda: [{
+    fleet.consumer_install_drift = lambda include_pinned=False: [{
         "venv": PINNED_CONSUMER_VENV, "metadata_version": PINNED_CONSUMER_VERSION,
         "remediation": (f"{PINNED_CONSUMER_VENV}/bin/python -m pip install -e "
                         f"{RESOLVED_REPOSITORY_PATH}")}]
