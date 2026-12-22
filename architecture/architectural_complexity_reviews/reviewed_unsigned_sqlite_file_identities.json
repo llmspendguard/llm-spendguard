@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; unsigned filesystem identities in SQLite",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_manifest_evidence.py": {
+      "old": {
+        "max_cc": 38,
+        "mi": 38.82590628383612
+      },
+      "new": {
+        "max_cc": 38,
+        "mi": 38.43460548035208
+      }
+    },
+    "src/spendguard/platform/home_reclaim_manifest_removal.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 21.145037535335256
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 21.096077818044748
+      }
+    },
+    "src/spendguard/platform/platform_accessors.py": {
+      "old": {
+        "max_cc": 6,
+        "mi": 44.69879781914558
+      },
+      "new": {
+        "max_cc": 6,
+        "mi": 43.295074177119325
+      }
+    }
+  }
+}

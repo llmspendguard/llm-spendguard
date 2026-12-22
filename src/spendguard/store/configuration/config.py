@@ -5,6 +5,10 @@ flag, reconcile cache) lives under SPENDGUARD_HOME (default ~/.spendguard). API 
 resolve from the environment first, then SPENDGUARD_ENV or ./.env.
 """
 
+SESSION_FACT_CHUNK_BYTES_DEFAULT = 4 * 1024 * 1024
+SESSION_FACT_BATCH_SECONDS_CONFIG_DEFAULT = 1.0
+SESSION_FACT_LOCK_WAIT_SECONDS_CONFIG_DEFAULT = 1.0
+
 POOL_SIZING_RESTART_NOTICE = "Restart the pool owner for sizing changes to take effect."
 BULK_LANE_DEFAULT_TOKENS_PER_SECOND = 20.0
 BULK_LANE_DEADLINE_CEILING_S = 1800.0

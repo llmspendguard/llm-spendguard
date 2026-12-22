@@ -44,6 +44,7 @@ except ImportError:
 from .. import config
 from ..config import QUEUE_MANAGE_LAUNCHD_INTERVAL_S
 from spendguard.platform import platform_accessors
+from spendguard.platform.platform_accessors import sqlite_file_identity
 from . import host_scheduler_boundary as host_scheduler
 from . import fleet_job_failure_capture
 
@@ -442,6 +443,10 @@ def register_enforcing_interpreter(*, diagnostic_stream=None):
         # Multiple records: preserve the first version in Python's site lookup order.
         records = _platform_accessors.installed_interpreter_distribution_records()
         metadata_version = records[0][1] if records else None
+        try:
+            venv_device = sqlite_file_identity(pathlib.Path(sys.prefix).stat().st_dev)
+        except ValueError:
+            venv_device = None
         with closing(_fleet_db()) as connection:
             with connection:
                 connection.execute(
@@ -452,7 +457,7 @@ def register_enforcing_interpreter(*, diagnostic_stream=None):
                     "metadata_version=excluded.metadata_version,catalog_verified=excluded.catalog_verified,"
                     "last_seen=excluded.last_seen,venv_device=excluded.venv_device,venv_fsid=excluded.venv_fsid",
                     (python_executable, str(pathlib.Path(sys.prefix).resolve()), _version.__version__,
-                     metadata_version, pricing.PRICING_VERIFIED, now, now, pathlib.Path(sys.prefix).stat().st_dev, str(os.statvfs(sys.prefix).f_fsid)))
+                     metadata_version, pricing.PRICING_VERIFIED, now, now, venv_device, str(os.statvfs(sys.prefix).f_fsid)))
         _registration_failure = None
         return True
     except Exception as exc:
@@ -490,7 +495,7 @@ def enforcing_interpreter_registration_status():
 
 
 def _fleet_filesystem_identity(path):
-    return path.stat().st_dev, str(os.statvfs(path).f_fsid)
+    return sqlite_file_identity(path.stat().st_dev), str(os.statvfs(path).f_fsid)
 
 
 def _fleet_legacy_trusted_roots():

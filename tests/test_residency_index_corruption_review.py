@@ -32,7 +32,7 @@ def test_residency_corrupt_membership_rebuilds_complete_records(tmp_path, broken
         persisted = config.load_state(claudecode.RESIDENCY_TRANSCRIPT_INDEX_STATE)
         persisted["files"][str(transcript)][CORRUPTION_REVIEW_STATE_FIELD] = broken_sessions
         assert config.save_state(claudecode.RESIDENCY_TRANSCRIPT_INDEX_STATE, persisted)
-        cold_records, _ = claudecode._scan_new_lines(transcript, 0)
+        cold_records = list(claudecode._scan_new_lines(transcript, 0))
         actual = claudecode._conv_transcript_records(CORRUPTION_REVIEW_SESSION)
         assert actual == cold_records, f"warm={actual!r}; cold={cold_records!r}"
 

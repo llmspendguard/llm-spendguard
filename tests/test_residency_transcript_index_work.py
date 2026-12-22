@@ -45,8 +45,7 @@ def residency_index_legacy_records(conv_id):
     """Exact pre-B5 scan semantics, intentionally independent of the new index."""
     records, seen = [], set()
     for path in sorted(Path(claudecode._projects_dir()).rglob("*.jsonl")):
-        rows, _ = claudecode._scan_new_lines(path, 0)
-        for row in rows:
+        for row in claudecode._scan_new_lines(path, 0):
             if row.get("sessionId") != conv_id:
                 continue
             message_id = (row.get("message") or {}).get("id")
@@ -188,13 +187,26 @@ def test_residency_scan_never_swallows_memory_failure(tmp_path):
     for resource_failure in (MemoryError, RecursionError):
         with patch.object(claudecode.json, "loads", side_effect=resource_failure("complete evidence unavailable")):
             with pytest.raises(resource_failure, match="complete evidence unavailable"):
-                claudecode._scan_new_lines(transcript, 0, strict=True)
+                list(claudecode._scan_new_lines(transcript, 0, strict=True))
     valid_record = {"sessionId": INDEX_WORK_SESSION}
     transcript.write_text(json.dumps(valid_record) + "\n{malformed json\n" + json.dumps(valid_record) + "\n")
-    expected_records, expected_lines = claudecode._scan_new_lines(transcript, 0)
-    strict_records, strict_lines = claudecode._scan_new_lines(transcript, 0, strict=True)
-    assert strict_records == expected_records == [valid_record, valid_record]
-    assert strict_lines == expected_lines == len(transcript.read_text().splitlines())
+    expected_scan = claudecode._scan_new_lines(transcript, 0)
+    strict_scan = claudecode._scan_new_lines(transcript, 0, strict=True)
+    assert list(strict_scan) == list(expected_scan) == [valid_record, valid_record]
+    assert strict_scan.total == expected_scan.total == len(transcript.read_text().splitlines())
+
+
+def test_transcript_scan_yields_before_parsing_next_record(tmp_path):
+    transcript = tmp_path / "incremental.jsonl"
+    records = [{"sessionId": INDEX_WORK_SESSION}, {"sessionId": INDEX_WORK_SESSION}]
+    residency_index_write_records(transcript, records)
+    original_loads = claudecode.json.loads
+    with patch.object(claudecode.json, "loads", wraps=original_loads) as parse:
+        scan = iter(claudecode._scan_new_lines(transcript, 0, strict=True))
+        assert next(scan) == records[0]
+        assert parse.call_count == 1
+        assert next(scan) == records[1]
+        assert parse.call_count == len(records)
 
 
 def test_residency_inflight_tail_completion_restores_membership(tmp_path):

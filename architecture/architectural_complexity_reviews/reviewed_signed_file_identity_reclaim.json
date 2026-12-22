@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; normalize signed filesystem identities and refuse invalid reclaim evidence",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_allocation_ownership.py": {
+      "old": {
+        "max_cc": 20,
+        "mi": 17.365908652551408
+      },
+      "new": {
+        "max_cc": 20,
+        "mi": 16.985711222758304
+      }
+    },
+    "src/spendguard/platform/home_reclaim_manifest_removal.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 21.096077818044748
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 21.08918157595187
+      }
+    },
+    "src/spendguard/platform/platform_accessors.py": {
+      "old": {
+        "max_cc": 6,
+        "mi": 43.295074177119325
+      },
+      "new": {
+        "max_cc": 6,
+        "mi": 42.36363142305564
+      }
+    }
+  }
+}

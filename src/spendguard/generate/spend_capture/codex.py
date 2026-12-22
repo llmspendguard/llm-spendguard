@@ -20,6 +20,7 @@ from ... import config, pricing
 
 _DEFAULT_MODEL = "gpt-5.5"          # only a fallback if a session somehow has no turn_context.model
 _RECEIPT_CODEX_SESSIONS_LIMIT = 64
+_CODEX_SAVE_INTERVAL_FILES = 32
 
 
 def _sessions_dir():
@@ -166,6 +167,7 @@ def update(st=None):
     st = st or config.load_state("codex", {"sessions": {}, "cls": {}})
     sess = st.setdefault("sessions", {})
     changed = 0
+    unsaved = 0
     sessions_dir = _sessions_dir()
     for path in glob.glob(os.path.join(sessions_dir, "**", "*.jsonl"), recursive=True):
         try:
@@ -177,6 +179,10 @@ def update(st=None):
             continue
         sess[path] = {"mtime": mtime, "digest": _digest(path)}
         changed += 1
+        unsaved += 1
+        if unsaved >= _CODEX_SAVE_INTERVAL_FILES:
+            _save_state(st)
+            unsaved = 0
     # PRUNE deleted sessions: a file removed from ~/.codex/sessions used to leave its cached digest in state
     # FOREVER, so its (est-value) spend kept accruing in day_totals/show/receipt. Drop entries whose file is gone
     # — but only when the sessions dir itself is present, so a transiently-missing mount can't wipe the state.
@@ -185,7 +191,7 @@ def update(st=None):
         for p in [p for p in sess if not os.path.exists(p)]:
             del sess[p]
             pruned += 1
-    if changed or pruned:
+    if unsaved or pruned:
         _save_state(st)            # persist the watermark so a NEXT process run skips unchanged sessions
     return st, changed
 

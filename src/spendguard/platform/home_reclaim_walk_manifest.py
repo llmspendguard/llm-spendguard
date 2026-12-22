@@ -10,6 +10,7 @@ import stat
 import uuid
 
 from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
+from spendguard.platform.platform_accessors import sqlite_file_identity_or_oserror, sqlite_file_times
 
 
 RECLAIM_WALK_MANIFEST_PREFIX = ".reclaim-walk-"
@@ -47,7 +48,8 @@ def sweep_orphan_reclaim_walk_manifests(home, journal, check_deadline):
                 info = manifest.root.lstat()
                 identity = manifest.connection.execute(
                     "SELECT device, inode FROM entries WHERE path = ?", (".",)).fetchone()
-                if stat.S_ISDIR(info.st_mode) and identity == (info.st_dev, info.st_ino):
+                if stat.S_ISDIR(info.st_mode) and identity == (sqlite_file_identity_or_oserror(info.st_dev),
+                                                               sqlite_file_identity_or_oserror(info.st_ino)):
                     continue
             finally:
                 manifest.close_reclaim_walk_manifest()
@@ -91,7 +93,7 @@ class ReclaimWalkManifest:
                 connection.execute("CREATE TABLE queue (position INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE)")
                 connection.execute("INSERT INTO cycle VALUES (?)", (str(root),))
                 connection.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                   cls._manifest_entry(".", info))
+                                   cls._manifest_entry(".", info, root))
                 connection.execute("INSERT INTO queue (path) VALUES (?)", (".",))
         except BaseException:
             connection.close()
@@ -118,7 +120,8 @@ class ReclaimWalkManifest:
                     raise ValueError("reclaim walk root is outside home")
                 info = root.lstat()
                 expected = connection.execute("SELECT device, inode FROM entries WHERE path = ?", (".",)).fetchone()
-                if not stat.S_ISDIR(info.st_mode) or expected != (info.st_dev, info.st_ino):
+                if not stat.S_ISDIR(info.st_mode) or expected != (sqlite_file_identity_or_oserror(info.st_dev),
+                                                                  sqlite_file_identity_or_oserror(info.st_ino)):
                     raise ValueError("reclaim walk root identity changed")
                 with connection:
                     connection.execute("UPDATE cycle SET root = ?", (str(root),))
@@ -130,10 +133,14 @@ class ReclaimWalkManifest:
         return cls(connection, cycle_id, root)
 
     @staticmethod
-    def _manifest_entry(path, info):
+    def _manifest_entry(path, info, root):
+        times = sqlite_file_times(info)
+        if times is None:
+            raise OSError(f"reclaim walk file times outside SQLite range: {root / path}")
         parent = "" if path == "." else str(Path(path).parent)
-        return (path, info.st_dev, info.st_ino, info.st_mode, info.st_mtime_ns, info.st_size,
-                info.st_ctime_ns, info.st_blocks, info.st_nlink, parent, 0)
+        return (path, sqlite_file_identity_or_oserror(info.st_dev), sqlite_file_identity_or_oserror(info.st_ino),
+                info.st_mode, times[0], info.st_size,
+                times[1], info.st_blocks, info.st_nlink, parent, 0)
 
     @staticmethod
     def _require_manifest_removal_columns(connection):
@@ -155,7 +162,7 @@ class ReclaimWalkManifest:
                 info = os.fstat(descriptor)
                 expected = self.connection.execute("SELECT device, inode FROM entries WHERE path = ?",
                                                    (str(current),)).fetchone()
-                if expected != (info.st_dev, info.st_ino):
+                if expected != (sqlite_file_identity_or_oserror(info.st_dev), sqlite_file_identity_or_oserror(info.st_ino)):
                     raise OSError("reclaim walk directory identity changed")
             return descriptor
         except BaseException:
@@ -176,11 +183,11 @@ class ReclaimWalkManifest:
         finally:
             os.close(descriptor)
         root_device = self.connection.execute("SELECT device FROM entries WHERE path = ?", (".",)).fetchone()[0]
-        if any(info.st_dev != root_device for _, info in discovered):
+        if any(sqlite_file_identity_or_oserror(info.st_dev) != root_device for _, info in discovered):
             raise OSError("contains another filesystem")
         with self.connection:
             self.connection.executemany("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                        (self._manifest_entry(path, info) for path, info in discovered))
+                                        (self._manifest_entry(path, info, self.root) for path, info in discovered))
             self.connection.executemany("INSERT INTO queue (path) VALUES (?)",
                                         ((path,) for path, info in discovered if stat.S_ISDIR(info.st_mode)))
             self.connection.execute("DELETE FROM queue WHERE position = ?", (position,))
@@ -228,7 +235,8 @@ class ReclaimWalkManifest:
 
     def remaining_identities(self):
         """Return every remaining device and inode, including in-flight unlinks."""
-        return set(self.connection.execute("SELECT device, inode FROM entries"))
+        return {(sqlite_file_identity_or_oserror(device), sqlite_file_identity_or_oserror(inode))
+                for device, inode in self.connection.execute("SELECT device, inode FROM entries")}
 
     def deletion_units(self, before=None):
         """Return one complete directory's entries, deepest lexical parent first."""
@@ -272,7 +280,8 @@ class ReclaimWalkManifest:
         """Persist identity, link and allocation evidence before unlinking."""
         with self.connection:
             self.connection.executemany("INSERT OR REPLACE INTO removal_intents VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                        ((path, info.st_dev, info.st_ino, info.st_mode,
+                                        ((path, sqlite_file_identity_or_oserror(info.st_dev), sqlite_file_identity_or_oserror(info.st_ino),
+                                          info.st_mode,
                                           info.st_nlink, info.st_blocks, credit)
                                          for path, info, credit in intents))
             self.connection.executemany("UPDATE entries SET unlinking = 1 WHERE path = ?",

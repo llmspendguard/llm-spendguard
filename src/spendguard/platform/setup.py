@@ -1513,11 +1513,11 @@ def _validate_declared_setting_minimum(s, value):
     """Enforce the schema minimum for both interactive and direct configuration."""
     if value is not None and "minimum" in s:
         try:
-            valid = int(value) >= s["minimum"]
+            valid = (float(value) if s["kind"].startswith("float") else int(value)) >= s["minimum"]
         except (TypeError, ValueError):
             valid = False
         if not valid:
-            raise ValueError(f"{s['key']} must be an integer at least {s['minimum']}")
+            raise ValueError(f"{s['key']} must be at least {s['minimum']}")
 
 
 def _write_store(s, value):

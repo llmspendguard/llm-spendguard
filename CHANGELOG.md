@@ -12,6 +12,11 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - `spendguard fleet deregister` removes a venv from the consumer registry and lists the deleted rows.
 
 ### Fixed
+- A file whose modification time, device or inode number does not fit a SQLite integer no longer stops the daily sync. It is read and
+  counted but not cached, and home reclaim refuses to remove a file whose times do not fit.
+- The daily sync reads only transcripts that changed since the last run, one record at a time. It used to read the whole Claude Code
+  history on every run. Session totals are the same. Transcripts that grow or disappear during the run no longer matter to it, and an
+  unreadable transcript is reported by name while the rest is counted.
 - **Distribute installs exactly the build it targets.** Wheels are stored per commit and the chosen file is installed, so another
   wheel of the same version can no longer be picked. A stored wheel with no recorded commit is rebuilt, not reused.
 - **A rollback uses the release's own commit throughout.** `--version` resolves the release tag, builds from that commit when

@@ -753,7 +753,10 @@
         "route_lane_cli_presence",
         "route_lane_headroom",
         "route_probe_cache_path",
-        "run_scheduled_home_reclaim"
+        "run_scheduled_home_reclaim",
+        "sqlite_file_identity",
+        "sqlite_file_identity_or_oserror",
+        "sqlite_file_times"
       ]
     },
     {

@@ -5,6 +5,8 @@ align_test_startup_home(prefix="sg-legacy-queue-split-")
 
 import gzip
 import json
+import os
+from types import SimpleNamespace
 import fcntl
 import sqlite3
 import tempfile
@@ -15,6 +17,7 @@ from unittest.mock import MagicMock
 
 from spendguard.manage.token_operations import lane_queue
 
+TEST_LARGE_FILE_IDENTITY = 1 << 63
 TEST_BOUND_BYTES = 96
 TEST_ROW_COUNT = 7
 TEST_OVERSIZED_TASK_BYTES = TEST_BOUND_BYTES * 3
@@ -275,7 +278,37 @@ def verify_legacy_queue_archive_interrupted_publication_resume():
         assert not Path(str(lane_queue._queue_archive_index_path(str(archive))) + ".building").exists()
 
 
+def verify_legacy_queue_large_file_identity_resume():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        lane_queue.config.HOME = root
+        lane_queue.QUEUE_ACTIVE_ARCHIVE_MAX_BYTES = TEST_BOUND_BYTES
+        archive = root / lane_queue.QUEUE_ARCHIVE_FILENAME
+        original = b"".join((json.dumps({"id": row, "task": "x" * 20}) + "\n").encode()
+                            for row in range(TEST_ROW_COUNT))
+        archive.write_bytes(original)
+        actual_stat = os.stat
+
+        def large_identity_stat(path, *args, **kwargs):
+            stat = actual_stat(path, *args, **kwargs)
+            if str(path) == str(archive):
+                return SimpleNamespace(st_dev=TEST_LARGE_FILE_IDENTITY, st_ino=TEST_LARGE_FILE_IDENTITY,
+                                       st_size=stat.st_size, st_mtime_ns=stat.st_mtime_ns, st_ctime_ns=stat.st_ctime_ns,
+                                       st_mode=stat.st_mode)
+            return stat
+
+        with patch.object(lane_queue.os, "stat", side_effect=large_identity_stat):
+            first = lane_queue.maintain_queue_archive_index_batch(str(archive))
+            assert first["state"] == "legacy_split"
+            while lane_queue.maintain_queue_archive_index_batch(str(archive))["state"] != "complete":
+                pass
+        recovered = b"".join(gzip.open(segment, "rb").read() for segment in
+                             lane_queue._queue_archive_segment_paths(str(archive)))
+        assert recovered == original
+
+
 if __name__ == "__main__":
+    verify_legacy_queue_large_file_identity_resume()
     verify_legacy_queue_archive_split_resume()
     verify_legacy_queue_archive_rejects_corruption()
     verify_legacy_queue_archive_oversized_row_resume()
