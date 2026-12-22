@@ -810,6 +810,19 @@ def cli_core_fleet(rest, cmd, argv):
             if c.get("classification") == "UNREVIEWED":
                 print("  [UNREVIEWED] {}: {}".format(c.get("inventory_surface"), c.get("error")))
                 continue
+            from pathlib import Path
+            from ..platform.setup import read_venv_version_pin
+            executable = c.get("python_executable")
+            root = c.get("venv_root") or (str(Path(executable).parent.parent) if executable else None)
+            try:
+                pin = read_venv_version_pin(root) if root else None
+            except (OSError, ValueError) as exc:
+                print(f"  [PIN ERROR] {root}: {exc}")
+                continue
+            if pin is not None:
+                installed = _fleet.pinned_consumer_installed_version(executable) if executable else "unknown"
+                print(f"  [PINNED] pid {c['pid']} {root}: pinned {pin}; installed {installed}")
+                continue
             tag = "STALE" if c.get("stale") else ("?" if c.get("stale") is None else "ok")
             print(f"  [{tag:<5}] pid {c['pid']:<7} v{c.get('version')} @{c.get('served_short') or '—'}"
                   f"{' (dirty)' if c.get('dirty') else ''}  {str(c.get('cmdline'))[:60]}")

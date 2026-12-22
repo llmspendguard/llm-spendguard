@@ -1237,10 +1237,25 @@ def consumer_install_drift():
     return drift
 
 
+def pinned_consumer_installed_version(python_executable):
+    """Read distribution metadata in the consumer interpreter, independently of its running version."""
+    from .manifest import MANIFEST_DISTRIBUTION_NAME
+    environment = os.environ.copy()
+    environment["GATE_DISABLE"] = "1"
+    probe = "import importlib.metadata,sys; print(importlib.metadata.version(sys.argv[1]))"
+    try:
+        result = subprocess.run([str(python_executable), "-I", "-c", probe, MANIFEST_DISTRIBUTION_NAME],
+                                capture_output=True, text=True, timeout=_CONSUMER_INSTALL_PROBE_TIMEOUT_S,
+                                env=environment, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return "missing or unreadable"
+    return result.stdout.strip() or "missing or unreadable"
+
+
 def refresh_stale_installs(apply=False):
     """Refresh editable install metadata for each distinct registered consumer venv whose dependency marker differs
     from this checkout. Dry-run only classifies. Failures are isolated per venv and returned, never raised."""
-    refreshed, skipped_current, failed = [], [], []
+    refreshed, skipped_current, failed, skipped_pinned = [], [], [], []
     consumers = []
     try:
         with closing(_fleet_db()) as c:
@@ -1268,6 +1283,15 @@ def refresh_stale_installs(apply=False):
                            for v in distinct], "no_consumers": False}
 
     for venv, registered_python in distinct.items():
+        from .setup import read_venv_version_pin
+        try:
+            pin = read_venv_version_pin(venv)
+        except (OSError, ValueError) as exc:
+            failed.append({"venv": venv, "error": str(exc)})
+            continue
+        if pin is not None:
+            skipped_pinned.append({"venv": venv, "pinned_version": pin})
+            continue
         marker = pathlib.Path(venv) / _INSTALL_FINGERPRINT_MARKER
         python_executable = pathlib.Path(registered_python) if registered_python else pathlib.Path(venv) / "bin" / "python"
         try:
@@ -1288,7 +1312,7 @@ def refresh_stale_installs(apply=False):
         except Exception as exc:
             failed.append({"venv": venv, "error": str(exc)[:500]})
     return {"refreshed": refreshed, "skipped_current": skipped_current,
-            "failed": failed, "no_consumers": False}
+            "failed": failed, "skipped_pinned": skipped_pinned, "no_consumers": False}
 
 
 def reconcile_registered_host_installations(discovered=None):

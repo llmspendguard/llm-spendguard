@@ -14,6 +14,27 @@ Installing a new wheel, changing an editable checkout, or promoting the green po
 
 Unknown is not treated as stale, preventing restart loops based on incomplete evidence ([`src/spendguard/platform/fleet.py:553`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/platform/fleet.py#L553), [`src/spendguard/platform/release.py:125`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/platform/release.py#L125)). `spendguard fleet` displays this view; `spendguard fleet --json` emits it as JSON ([`src/spendguard/interface/cli.py:556`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/interface/cli.py#L556)).
 
+## Holding a venv on a version
+
+Use the generated commands below with the target venv and a PEP 440 version. Setting the pin records a version; it does not install it. Install and verify the intended package and enforcing gate before relying on the pin.
+
+```sh
+spendguard venv-pin-set --venv VENV_PATH --version VERSION
+spendguard venv-pin-show --venv VENV_PATH
+spendguard venv-pin-clear --venv VENV_PATH
+```
+
+The `.spendguard-version-pin` file is stored in the venv, so it survives registry loss and moves with the venv. `clear` reports an absent pin and can remove a malformed one. A gated run re-registers the venv without clearing its pin. `fleet --stale` names a pinned consumer and shows its pinned and installed versions.
+
+`distribute`, `distribute --check` and `distribute --dry-run` leave a pinned venv's package and hook alone and report both versions. A matching version with an enforcing gate is healthy; a different or missing package, a malformed pin, or a gate that does not enforce is a named problem. Distribution does not repair those problems. Clear or correct the pin and deliberately restore the intended package or gate when intervention is needed.
+
+The other paths treat the pin as follows:
+
+- Explicit `install-hook --venv` may refresh the gate hook using the installed package, but does not replace that package; removing the hook from a pinned venv is refused.
+- Import auto-install and the command bootstrap arm the in-process gate; they do not install a package into the venv. Editable-package self-heal and shared package refresh refuse a pinned target by name.
+- Release convergence refuses a pinned package refresh, while fleet update reports pinned venvs as skipped. Malformed pins are reported as failures.
+- Generated remote startup and the standalone remote bootstrap skip package and hook installation for a pinned interpreter, then check the gate with doctor. A failed pin-state probe refuses startup installation.
+
 ## Restart and self-exit
 
 `restart_stale(apply=False)` is a dry run. For each confirmed-stale consumer, it resolves a launchd label and reports the `launchctl kickstart -k` it would issue. With `apply=True`, launchd-managed consumers are kickstarted and allowed to respawn onto current code. An unsupervised stale process is never killed because spendguard cannot guarantee it will return; it is placed in the `warn` list for manual restart. Consumers with unknown version status are also warnings, not restart targets ([`src/spendguard/platform/fleet.py:647`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/platform/fleet.py#L647)).
@@ -30,7 +51,7 @@ behaviour, and keep request paths within time bounds; this Git check runs during
 
 `spendguard deploy` holds a non-blocking single-instance deploy lock, runs the full gate unless `--no-gate` is supplied, and promotes only after the gate succeeds. The green pointer names committed code; dirty promotion requires the explicit `--allow-dirty` escape hatch ([`src/spendguard/interface/cli.py:522`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/interface/cli.py#L522), [`src/spendguard/platform/release.py:163`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/platform/release.py#L163)).
 
-After promotion, deploy calls `restart_stale(apply=True)` by default. It prints each launchd restart and emits warnings for stale consumers it cannot safely restart. `--no-restart` suppresses this fleet step. Deploy then uses the same structural PATH/pipx discovery as doctor to find in-scope host installations that escaped the persistent registry. Unless `--no-refresh` was requested, each escape is passed through the existing user-gate installation path and the host inventory is reconciled again. Out-of-scope pipx applications are not discovered, registered, or changed: the existing classifier accepts only a pipx environment whose declared main package is `llm-spendguard`. Finally, every registered interpreter, including each newly registered escape, is refreshed when allowed and re-probed. An install failure, a remaining escape, or any stale or unreachable registered interpreter fails deploy closed ([`src/spendguard/interface/cli.py`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/interface/cli.py), [`src/spendguard/platform/fleet.py`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/platform/fleet.py)). This yields the operational sequence:
+After promotion, deploy calls `restart_stale(apply=True)` by default. It prints each launchd restart and emits warnings for stale consumers it cannot safely restart. `--no-restart` suppresses this fleet step. Deploy then uses the same structural PATH/pipx discovery as doctor to find in-scope host installations that escaped the persistent registry. Unless `--no-refresh` was requested, each escape is passed through the existing user-gate installation path and the host inventory is reconciled again. Out-of-scope pipx applications are not discovered, registered, or changed: the existing classifier accepts only a pipx environment whose declared main package is `llm-spendguard`. Registered interpreters are refreshed when allowed and re-probed; a pin refuses an automatic package refresh. An install failure, a remaining escape, or any stale or unreachable registered interpreter fails deploy closed ([`src/spendguard/interface/cli.py`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/interface/cli.py), [`src/spendguard/platform/fleet.py`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/platform/fleet.py)). This yields the operational sequence:
 
 1. Gate and promote the new green SHA.
 2. Compare registered consumers' loaded SHAs with green.

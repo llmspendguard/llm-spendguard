@@ -72,14 +72,26 @@ _GIT = "git+https://github.com/llmspendguard/llm-spendguard"
 def onstart_snippet(home: str = _DEFAULT_HOME, from_git: bool = False) -> str:
     """Bash to install + hook spendguard so every python3 on the box is gated from boot. Idempotent + secret-free
     (attribution happens at `sync` time, so no key lives on the box). `--from-git` pulls latest main instead of PyPI."""
+    from .setup import VENV_VERSION_PIN_MARKER
     src = _GIT if from_git else _PKG
     return "\n".join([
         "# --- spendguard: gate every python3 on this box (idempotent, secret-free) ---",
         f"export SPENDGUARD_HOME={shlex.quote(home)}",
-        f"python3 -c 'import spendguard' 2>/dev/null || pip install -q {src}",
-        # prefer the console script (present in every published build); fall back to `python3 -m` (editable/unreleased)
         'SG="$(command -v spendguard || echo python3 -m spendguard)"',
-        '$SG install-hook --user --python "$(command -v python3)" >/dev/null 2>&1 || true',
+        "if python3 -c 'import pathlib,sys\ntry: (pathlib.Path(sys.prefix) / sys.argv[1]).lstat()\n"
+        "except FileNotFoundError: sys.exit(1)\nexcept OSError: sys.exit(2)' "
+        f"{shlex.quote(VENV_VERSION_PIN_MARKER)}; then",
+        '  echo "[spendguard] pinned interpreter $(command -v python3): startup installation skipped"',
+        "else",
+        '  pin_probe_status=$?',
+        '  if [ "$pin_probe_status" -eq 1 ]; then',
+        f"    python3 -c 'import spendguard' 2>/dev/null || pip install -q {src}",
+        # prefer the console script (present in every published build); fall back to `python3 -m` (editable/unreleased)
+        '    $SG install-hook --user --python "$(command -v python3)" >/dev/null 2>&1 || true',
+        '  else',
+        '    echo "[spendguard] ERROR: pin probe failed for $(command -v python3); startup installation skipped" >&2',
+        '  fi',
+        "fi",
         # grep is LINE-scoped, so this cannot span lines the way the old python-side 24-char window could;
         # the pattern is built from the same shared constants the emitter uses, so it cannot drift either.
         f'$SG doctor 2>&1 | grep -q {shlex.quote(_MARKER + ".*" + _YES)} '

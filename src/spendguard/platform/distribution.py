@@ -962,6 +962,11 @@ def distribution_consumer_arm_allowed(venv, target, policy):
     """Recheck source provenance at the point where consumer audit may arm a venv."""
     from . import distribution_service_targets
 
+    try:
+        if setup.read_venv_version_pin(venv) is not None:
+            return False
+    except (OSError, ValueError):
+        return False
     if setup.distribution_venv_is_hook_free(venv):
         return False
     executable = Path(venv).joinpath(*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS[0])
@@ -1295,6 +1300,22 @@ def append_distribution_interpreter_rows(planned, check, dry_run, checkout, edit
     for python, item, install, dev_status, classification_error in planned:
         action = "none"
         try:
+            if dev_status == "version_pinned":
+                probe = probe_distribution_interpreter(python, policy)
+                installed = probe.get("metadata_version")
+                pin = item.get("version_pin")
+                error = item.get("version_pin_error")
+                matches = bool(pin and installed and
+                    all(setup.distribution_packaging_evaluate("versions", [[pin, installed], [installed, pin]])))
+                if not error and not matches:
+                    error = f"pinned version {pin}, installed version {installed or 'missing'}"
+                rows.append(distribution_surface_row(
+                    python, "version_pinned", matches,
+                    bool(matches and not error and probe.get("confirmed") and probe.get("gate_enforcing")),
+                    action=f"pinned version {pin or 'malformed'}, installed version {installed or 'missing'}",
+                    reason=error, probe=probe, install=install,
+                    pinned_version=pin, installed_version=installed))
+                continue
             if dev_status == "duplicate_user_site" and not classification_error:
                 primary = next(row for row in rows if row["surface"] == item["duplicate_of"])
                 rows.append(distribution_surface_row(
@@ -1465,6 +1486,16 @@ def plan_distribution_interpreter_sources(interpreters, policy, target):
         try:
             managed_venv = item.get("kind") == "venv"
             venv_path = Path(item.get("venv") or python)
+            if managed_venv:
+                try:
+                    pin = setup.read_venv_version_pin(venv_path)
+                    pin_error = None
+                except (OSError, ValueError) as exc:
+                    pin, pin_error = None, str(exc)
+                if pin is not None or pin_error:
+                    item = {**item, "version_pin": pin, "version_pin_error": pin_error}
+                    planned.append((python, item, item.get("install") or {}, "version_pinned", None))
+                    continue
             if managed_venv and setup.distribution_venv_is_hook_free(venv_path):
                 planned.append((python, item, {}, "hook_free_declared", None))
                 continue
