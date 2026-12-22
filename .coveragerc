@@ -5,7 +5,7 @@
 data_file = ${SPENDGUARD_DEPENDENCY_COVERAGE_DATA-.coverage}
 parallel = true
 concurrency = thread
-source = spendguard
+source = ${SPENDGUARD_DEPENDENCY_COVERAGE_ROOT-.}/src/spendguard
 branch = true
 
 [report]
