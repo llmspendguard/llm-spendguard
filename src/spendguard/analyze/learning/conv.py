@@ -582,9 +582,12 @@ def batch_project_map(tdir=None):
     When a segment isn't classified yet, the cwd PRIOR (the repo) is the project — NEVER a regex keyword guess,
     NEVER a blanket 'unattributed' for evidenced spend. `spendguard accounting --run` populates the agentic
     decisions (then cached forever in sqlite)."""
+    from spendguard.platform import sqlite_file_identity
+
     store = _seg_get_all()
     cache_path = os.path.join(os.path.dirname(config.db_path()), _batch_link_cache.BATCH_LINK_CACHE_FILENAME)
-    cache_args = (tdir or _DEFAULT_TDIR, cache_path, config.single_instance_lock, _uncached_transcript_links)
+    cache_args = (tdir or _DEFAULT_TDIR, cache_path, config.single_instance_lock, _uncached_transcript_links,
+                  sqlite_file_identity)
     try:
         return _batch_project_map_from_links(store, _batch_link_cache.iter_transcript_batch_links(*cache_args))
     except _batch_link_cache.BatchLinkCacheFailure as error:

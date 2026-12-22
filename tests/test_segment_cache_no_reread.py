@@ -7,7 +7,9 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 import tracemalloc
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -18,6 +20,8 @@ from spendguard.analyze.learning import conv
 MEMORY_SMALL_SEGMENTS = 200
 MEMORY_LARGE_SEGMENTS = 4000
 MEMORY_MAX_RATIO = 5
+SQLITE_IDENTITY_SIGN_BIT = 1 << 63
+SQLITE_IDENTITY_UNSIGNED_LIMIT = 1 << 64
 
 
 def _batch_link_record(role, content, cwd=""):
@@ -201,6 +205,61 @@ def test_batch_link_cache_rereads_growth_during_stream():
             assert len(reads) == 2
 
 
+def test_batch_link_cache_accepts_sqlite_identity_boundaries():
+    from spendguard.analyze.learning import transcript_batch_link_cache as link_cache
+    with TemporaryDirectory() as root, TemporaryDirectory() as cache_root, \
+            patch.object(conv, "_seg_get_all", return_value={}), \
+            patch.object(conv, "_prior_org_team", return_value=("", "")), \
+            patch.object(conv.config, "db_path", return_value=str(Path(cache_root) / "ledger.sqlite")):
+        path = Path(root) / (uuid4().hex + ".jsonl")
+        batch = "batch_" + uuid4().hex
+        _write_batch_link_transcript(path, [_batch_link_record("assistant", batch, root)])
+        expected = _batch_link_map_uncached(root)
+        assert expected[batch]["project"] == Path(root).name.lower()
+        assert conv.batch_project_map(root) == expected
+        cache = Path(cache_root) / link_cache.BATCH_LINK_CACHE_FILENAME
+        ordinary_stat = path.stat()
+        with sqlite3.connect(cache) as db:
+            assert db.execute("SELECT device,inode FROM files WHERE path=?", (str(path),)).fetchone() == (
+                ordinary_stat.st_dev, ordinary_stat.st_ino)
+        original_stat = os.stat
+        original_read = conv._stream_transcript_jsonl_lines
+        reads = []
+
+        def count_identity_transcript_reads(filename):
+            reads.append(filename)
+            yield from original_read(filename)
+
+        def identity_stat(filename, *args, **kwargs):
+            result = original_stat(filename, *args, **kwargs)
+            if os.fspath(filename) != str(path):
+                return result
+            return SimpleNamespace(st_dev=device, st_ino=inode, st_size=result.st_size,
+                                   st_mtime_ns=result.st_mtime_ns, st_ctime_ns=result.st_ctime_ns,
+                                   st_mode=result.st_mode)
+
+        with patch.object(conv, "_stream_transcript_jsonl_lines", side_effect=count_identity_transcript_reads):
+            # The initial row has the same raw identity as rows written by the old code.
+            assert conv.batch_project_map(root) == expected
+            assert not reads
+            with patch.object(link_cache.os, "stat", side_effect=identity_stat):
+                for device, inode in ((SQLITE_IDENTITY_SIGN_BIT, SQLITE_IDENTITY_UNSIGNED_LIMIT - 1),
+                                      (-1, SQLITE_IDENTITY_SIGN_BIT)):
+                    reads.clear()
+                    assert conv.batch_project_map(root) == expected
+                    assert reads == [str(path)]
+                    reads.clear()
+                    assert conv.batch_project_map(root) == expected
+                    assert not reads
+                for device, inode in ((SQLITE_IDENTITY_UNSIGNED_LIMIT, 0), (0, -SQLITE_IDENTITY_SIGN_BIT - 1)):
+                    reads.clear()
+                    assert conv.batch_project_map(root) == expected
+                    assert reads == [str(path)]
+                    with sqlite3.connect(cache) as db:
+                        assert db.execute("SELECT count(*) FROM files WHERE path=?", (str(path),)).fetchone()[0] == 0
+                        assert db.execute("SELECT count(*) FROM links WHERE file=?", (str(path),)).fetchone()[0] == 0
+
+
 def test_build_signals_reuses_one_batch_link_map():
     from spendguard import backfill, conv as public_conv, reconcile_openai
     from spendguard.egress import signal
@@ -220,4 +279,5 @@ if __name__ == "__main__":
     test_batch_link_cache_memory_independent_of_nonbatch_segments()
     test_batch_link_cache_handles_corruption_busy_lock_and_private_prompts()
     test_batch_link_cache_rereads_growth_during_stream()
+    test_batch_link_cache_accepts_sqlite_identity_boundaries()
     test_build_signals_reuses_one_batch_link_map()
