@@ -303,9 +303,9 @@ def attest_distribution_daemons(target, *, check=False, dry_run=False, settings=
         consumers.append({"surface": policy["mcp_endpoint"], "endpoint": policy["mcp_endpoint"]})
     rows = []
     from .distribution import append_distribution_daemon_consumer_proofs, distribution_http_restart_decision
-    http_refusal, verification = distribution_http_restart_decision(
-        http_consumers, restart_refusal, check, dry_run, target, policy, restart_and_verify_live_mcp)
-    append_distribution_daemon_consumer_proofs(consumers, target, policy, check, dry_run, verification, restart_refusal, http_consumers, http_refusal, rows, prove_distribution_mcp_daemon, MCP_STDIO_LAUNCHD_LABEL, describe_distribution_stdio_consumer, request_distribution_consumer_restart)
+    http_refusal, verification, http_on_target = distribution_http_restart_decision(
+        http_consumers, restart_refusal, check, dry_run, target, policy, restart_and_verify_live_mcp, prove_distribution_mcp_daemon)
+    append_distribution_daemon_consumer_proofs(consumers, target, policy, check, dry_run, verification, restart_refusal, http_consumers, http_refusal, rows, prove_distribution_mcp_daemon, MCP_STDIO_LAUNCHD_LABEL, describe_distribution_stdio_consumer, request_distribution_consumer_restart, http_on_target)
     return rows
 
 

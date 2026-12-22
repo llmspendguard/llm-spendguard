@@ -388,6 +388,10 @@ def refresh_consumer_editable_package(python_executable, repo_root, timeout, *, 
                                           execute=execute, user_scheme=_EDITABLE_USER_OPTION in install_command)
 
 
+_WHEEL_FORCE_REINSTALL_OPTION = "--force-reinstall"
+_WHEEL_NO_DEPENDENCIES_OPTION = "--no-deps"
+
+
 def consumer_wheel_install_options(wheel_cache):
     """Return the options used for an offline wheel installation."""
     return [_WHEEL_UPGRADE_OPTION, _WHEEL_NO_INDEX_OPTION, _WHEEL_FIND_LINKS_OPTION, str(wheel_cache)]
@@ -413,9 +417,11 @@ def refresh_consumer_wheel_package(python_executable, wheel_cache, version, time
     refuse_pinned_consumer_refresh(python_executable)
     command = consumer_wheel_install_command(python_executable, wheel_cache, version)
     from .distribution_user_site import distribution_clean_environment
-    result = run_consumer_pip_with_timeout_retry(command, timeout, environment=distribution_clean_environment())
-    if result.returncode:
-        raise ConsumerWheelPipFailure(command, result)
+    for options in ((_WHEEL_FORCE_REINSTALL_OPTION, _WHEEL_NO_DEPENDENCIES_OPTION), ()):
+        actual_command = [*command, *options]
+        result = run_consumer_pip_with_timeout_retry(actual_command, timeout, environment=distribution_clean_environment())
+        if result.returncode:
+            raise ConsumerWheelPipFailure(actual_command, result)
 
 _FAILCLOSED_FINDER_SOURCE = '''class _SpendguardGateFailclosedFinder:
     _spendguard_gate_failclosed = True

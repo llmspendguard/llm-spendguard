@@ -49,6 +49,29 @@ def test_distribution_target_uses_pointer_commit_version_and_rejects_missing_or_
             raise AssertionError(f"invalid deployed pointer accepted: {pointer}")
 
 
+def test_distribution_reports_running_source_drift():
+    running = {"sha": "running-fixture-sha"}
+    target = TARGET_FIXTURE
+    with patch.object(dist.release, "served_sha", return_value=running), patch.object(
+            dist, "SPENDGUARD_WRITER_VERSION", "running-fixture-version"), patch.object(
+            dist, "resolve_distribution_target", return_value=target), patch.object(
+            dist, "distribution_policy", return_value=POLICY_FIXTURE), patch.object(
+            dist.consumer_audit, "audit_consumer_workspaces", return_value={"consumers": [], "pruned_at_depth": []}), patch.object(
+            dist.setup, "discover_distribution_interpreters", return_value={"interpreters": [], "gaps": []}), patch.object(
+            dist, "attest_distribution_api_consumers", return_value=[]), patch.object(
+            dist, "attest_distribution_daemons", return_value=[]), patch.object(
+            dist, "attest_distribution_host", return_value=dist.distribution_surface_row("host", "host", True, True)):
+        result = dist.distribute_fleet(check=True, settings={})
+    drift = result["running_source_drift"]
+    assert drift["running"] == {"version": "running-fixture-version", "sha": running["sha"]}
+    assert drift["target"] == {"version": target["version"], "sha": target["sha"]}
+    assert drift["promote_command"] == "spendguard deploy"
+    lines = dist.render_distribution_table(result).splitlines()
+    for line in (lines[0], lines[-2]):
+        assert all(value in line for value in (running["sha"], target["sha"], "running-fixture-version", target["version"], "spendguard deploy"))
+    assert target["version"] in lines[-1]
+
+
 def test_distribution_interpreter_probe_is_bounded_and_identity_checks_are_load_bearing():
     def fixture_interpreter_subprocess(arguments, **options):
         assert options["timeout"] == POLICY_FIXTURE["probe_timeout_s"]
@@ -144,6 +167,7 @@ def test_distribution_interpreter_gate_proof_red_then_green():
 
 
 test_distribution_target_uses_pointer_commit_version_and_rejects_missing_or_conflicting_pointer()
+test_distribution_reports_running_source_drift()
 test_distribution_interpreter_probe_is_bounded_and_identity_checks_are_load_bearing()
 assert_distribution_host_doctor_red_then_green()
 test_distribution_doctor_check_removed_makes_red_green_assertion_fail()

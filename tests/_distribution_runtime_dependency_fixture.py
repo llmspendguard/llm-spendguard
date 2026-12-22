@@ -1,6 +1,7 @@
 """Shared real-venv fixtures for distribution dependency tests."""
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -98,6 +99,11 @@ def distribution_fleet_copy_release_wheel(python, environment, release, wheelhou
     return Path(shutil.copy2(DISTRIBUTION_FLEET_RELEASE_WHEELS[shared_venv_site], wheelhouse))
 
 
+def write_distribution_fixture_wheel_provenance(wheel, sha):
+    provenance = {"sha": sha, "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest()}
+    wheel.with_name(wheel.name + distribution.DISTRIBUTION_WHEEL_PROVENANCE_SUFFIX).write_text(json.dumps(provenance))
+
+
 def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_site=False, shared_venv_site=False,
                                       alias_venv=False, unproved_alias=False, consumer_restarts=False,
                                       broken_import=False, broken_shared_site=False, cannot_start=False, arm_decisions=None):
@@ -180,6 +186,7 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
                 f'import sys; sys.path.append({str(extra_site)!r}) if sys.prefix == {str(consumers[0][0])!r} else None\n')
         wheel = distribution_fleet_copy_release_wheel(consumers[0][1], environment, release, wheelhouse,
                                                       shared_venv_site)
+        write_distribution_fixture_wheel_provenance(wheel, sha)
         if broken_import:
             broken, broken_python = consumers[-1]
             broken_site = Path(apply_fixture_command(broken_python, '-c', 'import site; print(site.getsitepackages()[0])',
@@ -310,6 +317,7 @@ def distribution_pin_run(dependency_available):
             apply_fixture_command(python, '-m', 'pip', 'wheel', '--no-index', '--no-deps',
                                   '--no-build-isolation', '--wheel-dir', wheelhouse, project, env=environment)
         wheel = next(wheelhouse.glob('llm_spendguard-*.whl'))
+        write_distribution_fixture_wheel_provenance(wheel, sha)
         def distribution_pin_git(*arguments):
             return apply_fixture_command('git', '-C', release, *arguments, env=environment).stdout.strip()
         def distribution_pin_version(name):

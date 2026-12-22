@@ -101,7 +101,7 @@ def exercise_distribution_wheel_consumer_identity():
         with zipfile.ZipFile(wheel, "w") as archive:
             archive.writestr(API_FIXTURE_RECORD_PATH, API_FIXTURE_RECORD)
         probe["installed_record"] = API_FIXTURE_RECORD + "fixture.dist-info/INSTALLER,sha256=installer,1\n"
-        with patch.object(distribution_api, "cached_distribution_wheels", return_value=[wheel]):
+        with patch.object(distribution_api, "proven_distribution_target_wheels", return_value=[wheel]):
             assert not distribution_api.attest_distribution_api_consumers(target, check=True, settings={})[0]["straggler_reason"]
             probe["installed_record"] = API_FIXTURE_RECORD.replace("sha256=fixture", "sha256=different")
             assert distribution_api.attest_distribution_api_consumers(target, check=True, settings={})[0]["straggler_reason"] == "installed RECORD differs from target wheel"

@@ -81,12 +81,74 @@ def verify_prepush_venv_matches_ci():
              patch.object(prepush_ci_parity_gate, 'PREPUSH_STAMP', cache_path / 'stamp'), \
              patch.object(prepush_ci_parity_gate.subprocess, 'run') as run, \
              patch.object(prepush_ci_parity_gate.shutil, 'rmtree'), \
-             patch.object(prepush_ci_parity_gate, 'verify_prepush_hook_absence'):
+             patch.object(prepush_ci_parity_gate, 'verify_prepush_hook_absence'), \
+             patch.object(prepush_ci_parity_gate, 'prepush_requirement_gaps', return_value=[]):
             cache_path.mkdir()
             prepush_ci_parity_gate.prepare_prepush_clean_interpreter({})
         venv_command = run.call_args_list[0].args[0]
         assert venv_command == [sys.executable, '-m', 'venv', str(cache_path)]
 
+
+
+def verify_prepush_incomplete_dependencies_rebuilt_and_rejected():
+    import tomllib
+    from unittest.mock import Mock
+    project = tomllib.loads((prepush_ci_parity_gate.PREPUSH_ROOT / 'pyproject.toml').read_text())['project']
+    missing = next(item for item in project['dependencies'] if item == 'platformdirs')
+    real_run = subprocess.run
+    def run_incomplete_environment(reused):
+        with TemporaryDirectory() as directory:
+            cache = Path(directory) / 'venv'
+            stamp = cache / 'stamp'
+            installs = Mock()
+            def install_metadata():
+                site = next(cache.glob('lib/python*/site-packages'))
+                metadata = site / (project['name'].replace('-', '_') + '-0.dist-info')
+                metadata.mkdir()
+                (metadata / 'METADATA').write_text(
+                    f"Metadata-Version: 2.1\nName: {project['name']}\nVersion: 0\nRequires-Dist: {missing}\n")
+            if reused:
+                real_run([sys.executable, '-m', 'venv', str(cache)], check=True)
+                install_metadata()
+                stamp.write_text(prepush_ci_parity_gate.prepush_dependency_fingerprint(
+                    prepush_ci_parity_gate.PREPUSH_ROOT))
+            def intercepted(command, **kwargs):
+                if len(command) > 3 and command[1:4] == ['-m', 'pip', 'install']:
+                    installs()
+                    install_metadata()
+                    return subprocess.CompletedProcess(command, 0)
+                return real_run(command, **kwargs)
+            with (patch.object(prepush_ci_parity_gate, 'PREPUSH_CACHE', cache),
+                  patch.object(prepush_ci_parity_gate, 'PREPUSH_STAMP', stamp),
+                  patch.object(prepush_ci_parity_gate.subprocess, 'run', side_effect=intercepted)):
+                try:
+                    prepush_ci_parity_gate.prepare_prepush_clean_interpreter(os.environ.copy())
+                except RuntimeError as error:
+                    assert missing in str(error), str(error)
+                else:
+                    raise AssertionError('incomplete environment was accepted')
+                assert installs.call_count == 1
+                assert not stamp.exists()
+    for reused in (True, False):
+        run_incomplete_environment(reused)
+
+
+def verify_prepush_checks_selected_extra_metadata():
+    import importlib.metadata
+    import tomllib
+    from types import SimpleNamespace
+    project = tomllib.loads((prepush_ci_parity_gate.PREPUSH_ROOT / 'pyproject.toml').read_text())['project']
+    selected = prepush_ci_parity_gate.PREPUSH_CI_EXTRAS.split('[', 1)[1].rstrip(']').split(',')
+    extra = selected[0]
+    raw = project['optional-dependencies'][extra][0]
+    installed_project = SimpleNamespace(version='1', requires=[f'{raw}; extra == "{extra}"'])
+    def lookup(name):
+        if name == project['name']:
+            return installed_project
+        raise importlib.metadata.PackageNotFoundError(name)
+    with patch.object(importlib.metadata, 'distribution', side_effect=lookup):
+        gaps = prepush_ci_parity_gate.prepush_installed_requirement_gaps()
+    assert any(item.startswith(raw) for item in gaps), gaps
 
 def verify_prepush_clean_leg_environment():
     captured = {}
@@ -204,6 +266,8 @@ if __name__ == '__main__':
     verify_prepush_verdict_identity_guard()
     verify_prepush_rejects_startup_hook()
     verify_prepush_venv_matches_ci()
+    verify_prepush_incomplete_dependencies_rebuilt_and_rejected()
+    verify_prepush_checks_selected_extra_metadata()
     verify_prepush_clean_leg_environment()
     verify_prepush_real_redirected_user_site()
     verify_prepush_help_exits_without_running()

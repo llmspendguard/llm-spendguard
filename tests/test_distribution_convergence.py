@@ -61,7 +61,8 @@ def exercise_distribution_fixture():
             stack.enter_context(patch.object(distribution, "prepare_distribution_checkout", return_value=str(checkout)))
             stack.enter_context(patch.object(distribution, "ensure_distribution_wheel"))
             stack.enter_context(patch.object(distribution, "distribution_preflight_requirements", return_value=[]))
-            stack.enter_context(patch.object(distribution, "cached_distribution_wheels", return_value=[root / "fixture.whl"]))
+            stack.enter_context(patch.object(distribution, "compare_distribution_wheel_record", return_value=(True, None)))
+            stack.enter_context(patch.object(distribution, "proven_distribution_target_wheels", return_value=[root / "fixture.whl"]))
             stack.enter_context(patch.object(distribution, "distribution_preflight_consumer",
                                              side_effect=lambda python, *_, **kwargs: {"surface": python, "evaluated": True, "unprovidable_requirements": [], "pip": {"returncode": 0}}))
             stack.enter_context(patch.object(
@@ -165,6 +166,7 @@ def exercise_distribution_wheel_live_probe_gate():
                 stack.enter_context(patch.object(distribution.setup, "discover_distribution_interpreters", return_value=inventory))
                 stack.enter_context(patch.object(distribution.consumer_audit, "audit_consumer_workspaces",
                                                  return_value={"consumers": [], "pruned_at_depth": []}))
+                stack.enter_context(patch.object(distribution, "compare_distribution_wheel_record", return_value=(True, None)))
                 stack.enter_context(patch.object(distribution, "prepare_distribution_checkout", return_value=str(root)))
                 stack.enter_context(patch.object(distribution, "ensure_distribution_wheel"))
                 stack.enter_context(patch.object(distribution, "distribution_preflight_requirements", return_value=[]))

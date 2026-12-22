@@ -186,7 +186,7 @@ def test_distribution_prefer_installed_attestation_accepts_target_wheel_probe(tm
             {"install_kind": manifest.MANIFEST_WHEEL_KIND, "wheel_version": WHEEL_FIXTURE_OLD_VERSION,
              "prefer_installed": True}):
         assert distribution.distribution_install_attestation(
-            stale_install, target_probe, target) == (True, None)
+            stale_install, target_probe, target)[0] is False
 
 
 def test_distribution_wheel_attestation_rejects_src_first_hook(tmp_path):
@@ -265,6 +265,7 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
             raise AssertionError("missing rollback wheel was silently accepted")
 
 
+@patch.object(distribution, "compare_distribution_wheel_record", new=lambda *_: (True, None))
 @patch.object(distribution.fleet, 'interpreter_registration_refusal', new=lambda *_: None)
 def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_path):
     tmp_path = tmp_path.resolve()
@@ -411,7 +412,7 @@ def test_distribution_check_reports_install_kind_reasons(tmp_path):
             distribution, "attest_distribution_host", return_value=healthy_host):
         result = distribution.distribute_fleet(check=True, roots=[])
     rows = {row["surface"]: row for row in result["surfaces"]}
-    assert rows[correct_python]["straggler_reason"] is None
+    assert "UNREVIEWED" in rows[correct_python]["straggler_reason"]
     assert rows[wrong_python]["straggler_reason"] == "wrong_version"
     assert rows[editable_python]["straggler_reason"] == "still_editable"
     assert result["exit_code"] != 0

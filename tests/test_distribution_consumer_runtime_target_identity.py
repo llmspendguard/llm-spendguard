@@ -59,6 +59,7 @@ def test_distribution_promoted_checkout_registered_consumer():
                     stack.enter_context(patch.object(distribution, "plan_distribution_interpreter_sources", return_value=[(python, item, {}, "development_checkout", None)]))
                     stack.enter_context(patch.object(distribution, "evaluate_distribution_preflight", return_value=(None, {"evaluated": True, "passed": True, "failures": [], "surfaces": []})))
                     stack.enter_context(patch.object(distribution, "probe_distribution_interpreter", return_value=probe))
+                    stack.enter_context(patch.object(distribution, "distribution_consumer_install_precedes_start", return_value=True))
                     stack.enter_context(patch.object(distribution, "attest_distribution_daemons", return_value=[]))
                     stack.enter_context(patch.object(distribution, "attest_distribution_host", return_value=distribution.distribution_surface_row("host", "host", True, True, probe=probe)))
                     restart = stack.enter_context(patch.object(fleet, "restart_stale", return_value={fleet.FLEET_RESTART_REQUESTED_KEY: True}))
@@ -66,7 +67,8 @@ def test_distribution_promoted_checkout_registered_consumer():
                 row = next(row for row in result["surfaces"] if row["surface"] == f"api:{pid}")
                 assert row["on_version"], row
                 assert result["summary"]["converged"] and result["exit_code"] == 0, result
-                restart.assert_called_once()
+                assert row["action_taken"] == "already-on-target", row
+                restart.assert_not_called()
             finally:
                 child.communicate(input="\n", timeout=distribution.DISTRIBUTION_PROBE_TIMEOUT_S)
 
