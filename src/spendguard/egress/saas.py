@@ -34,6 +34,7 @@ import datetime
 import re
 import math
 import numbers
+import os
 import sys
 import time
 from types import SimpleNamespace
@@ -1025,9 +1026,23 @@ def _state():
 
 
 def _set_state(**kw):
-    s = _state(); s.update(kw)
+    def merge_saas_state_fields(current):
+        return {**current, **kw} if isinstance(current, dict) else dict(kw)
+    update_saas_state_serialized(merge_saas_state_fields)
+
+
+def update_saas_state_serialized(mutate):
+    """Serialize read-modify-write operations across sync processes."""
     try:
-        config.update_json(config.saas_state_path(), lambda _d: s, quarantine_unparseable=True)   # rebuildable SaaS state: recover a corrupt file, never a silent decline
+        import fcntl
+        path = config.saas_state_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.with_suffix(path.suffix + ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                config.update_json(path, mutate, quarantine_unparseable=True)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
     except Exception:
         pass
 
@@ -1067,10 +1082,29 @@ def measure_saas_reconciliation_phase(durations, phase, operation, **kwargs):
     """Measure an attempted reconciliation, including a failed attempt."""
     started = time.monotonic()
     try:
+        import psutil
+        identity = {"create_time": repr(psutil.Process(os.getpid()).create_time()), "psutil_version": psutil.__version__}
+    except Exception:
+        identity = {"create_time": None, "psutil_version": None}
+    progress = {"phase": phase, "pid": os.getpid(), "started_at": time.time(), "finished_at": None, **identity}
+    record_saas_sync_phase_progress(progress)
+    try:
         return operation(**kwargs)
     finally:
         if durations is not None:
             durations[phase] = time.monotonic() - started
+        record_saas_sync_phase_progress({**progress, "finished_at": time.time()})
+
+
+def record_saas_sync_phase_progress(progress):
+    """Keep the latest attempt for each declared phase in the existing bounded state."""
+    def merge_saas_phase_progress(current):
+        current = current if isinstance(current, dict) else {}
+        history = current.get("sync_phase_history")
+        history = {name: value for name, value in history.items() if name in SAAS_SYNC_PHASE_NAMES} if isinstance(history, dict) else {}
+        history[progress["phase"]] = progress
+        return {**current, "sync_phase": progress, "sync_phase_history": history}
+    update_saas_state_serialized(merge_saas_phase_progress)
 
 
 def sync(if_due=False, since=None):
@@ -1079,6 +1113,7 @@ def sync(if_due=False, since=None):
     token = admission_accessors._recovery_run.set({})
     try:
         durations = {}
+        _set_state(sync_phase_history={})
         result = _sync_with_recovery_scope(if_due=if_due, since=since, phase_durations=durations)
         result["phase_wall_seconds"] = {phase: durations[phase] for phase in SAAS_SYNC_PHASE_NAMES if phase in durations}
         return result
