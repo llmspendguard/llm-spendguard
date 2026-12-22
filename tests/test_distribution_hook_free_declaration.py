@@ -108,7 +108,8 @@ def test_prepush_declares_reused_hook_free_environment():
         stamp.write_text("fixture fingerprint")
         with patch.object(parity, "PREPUSH_CACHE", cache), patch.object(parity, "PREPUSH_STAMP", stamp), \
              patch.object(parity, "prepush_dependency_fingerprint", return_value="fixture fingerprint"), \
-             patch.object(parity, "verify_prepush_hook_absence"):
+             patch.object(parity, "verify_prepush_hook_absence"), \
+             patch.object(parity, "prepush_requirement_gaps", return_value=[]):
             parity.prepare_prepush_clean_interpreter({})
         assert (cache / setup.HOOK_FREE_VENV_MARKER).is_file()
 

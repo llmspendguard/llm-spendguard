@@ -62,5 +62,6 @@ def test_prefer_installed_preserves_wheel_and_reports_missing_fallback():
             assert "fall" in output.getvalue().lower()
 
 
-test_prefer_installed_preserves_wheel_and_reports_missing_fallback()
-print("[OK] prefer-installed preserves an importable package and reports fallback")
+if __name__ == "__main__":
+    test_prefer_installed_preserves_wheel_and_reports_missing_fallback()
+    print("[OK] prefer-installed preserves an importable package and reports fallback")
