@@ -794,6 +794,7 @@ class _CodexDaemonPool:
         recovery = threading.Thread(target=supervise_pool_recovery, daemon=True)
         with self._pool_lock:
             if not self._pool_stopping.is_set():
+                self._pool_recoveries = {thread for thread in self._pool_recoveries if thread.is_alive()}
                 recovery.start()
                 self._pool_recoveries.add(recovery)
                 return
@@ -865,8 +866,6 @@ class _CodexDaemonPool:
                 worker.shutdown()
         finally:
             self._pool_checkin_worker(worker, release_slot=owns_slot)
-            with self._pool_lock:
-                self._pool_recoveries.discard(threading.current_thread())
 
     def pool_run_warm(self, prompt, **kwargs):
         from .dispatch import DispatchTimeout
@@ -1097,6 +1096,8 @@ class _CodexDaemonPool:
         for recovery in recoveries:
             if recovery is not threading.current_thread():
                 recovery.join(max(0, deadline - time.monotonic()))
+            if recovery.is_alive():
+                config.warn_once(f"[spendguard] codex pool recovery thread did not stop: {recovery.name}")
 
     ensure_running = pool_ensure_running
     run_warm = pool_run_warm

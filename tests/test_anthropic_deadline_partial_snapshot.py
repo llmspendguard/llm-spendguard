@@ -22,6 +22,7 @@ MODEL_ID = "anthropic:claude-opus-4-8"
 def test_anthropic_deadline_records_partial_snapshot_after_worker_exit():
     closed = threading.Event()
     exited = threading.Event()
+    fragment_received = threading.Event()
     fragments = []
     snapshot = SimpleNamespace(usage=SimpleNamespace(input_tokens=INPUT_TOKENS, output_tokens=OUTPUT_TOKENS))
 
@@ -30,9 +31,12 @@ def test_anthropic_deadline_records_partial_snapshot_after_worker_exit():
 
         def get_final_message(self):
             # A live stream can continue producing fragments indefinitely; closure ends the next read.
-            while not closed.wait(STREAM_FRAGMENT_INTERVAL_S):
+            while True:
                 fragments.append(OUTPUT_TOKENS)
                 self.current_message_snapshot = snapshot
+                fragment_received.set()
+                if closed.wait(STREAM_FRAGMENT_INTERVAL_S):
+                    break
             raise OSError("closed read")
 
     class DeadlineSnapshotManager:
@@ -60,6 +64,7 @@ def test_anthropic_deadline_records_partial_snapshot_after_worker_exit():
 
     def record_deadline_snapshot_join(worker, timeout=None):
         join_timeouts.append(timeout)
+        assert fragment_received.wait(WAIT_SLACK_S), "stream did not start before deadline join"
         return original_join(worker, timeout)
 
     connection = calls._calls_db()

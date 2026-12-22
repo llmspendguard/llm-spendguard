@@ -20,6 +20,7 @@ ADMISSION_SETUP_DEADLINE_S = 0.05
 ADMISSION_SETUP_WAIT_S = 5
 DEAD_PIPE_EXECUTION_BUDGET_S = 0.2
 DEAD_PIPE_EXPIRY_FACTOR = 2
+POOL_SHUTDOWN_EXPIRED_BUDGET_S = 0
 
 
 def new_daemon():
@@ -390,8 +391,92 @@ def test_codex_pool_admitted_timeout_retires_inflight_process():
         release.set()
         pool.shutdown()
 
+
+
+def test_pool_shutdown_joins_recovery_after_stop_signal():
+    worker = new_daemon()
+    pool = codex_daemon._CodexDaemonPool(lambda: worker, size=1)
+    started = threading.Event()
+
+    def stoppable_pool_recovery(_worker, _retire):
+        started.set()
+        pool._pool_stopping.wait()
+
+    with patch.object(pool, "_pool_recover_worker", side_effect=stoppable_pool_recovery), \
+         patch.object(worker, "shutdown"):
+        pool._pool_start_recovery(worker)
+        recovery = next(iter(pool._pool_recoveries))
+        try:
+            assert started.wait(ADMISSION_SETUP_WAIT_S)
+            with patch.object(recovery, "join", wraps=recovery.join) as join:
+                pool.shutdown()
+                join.assert_called_once()
+            assert not recovery.is_alive()
+        finally:
+            pool._pool_stopping.set()
+            recovery.join(ADMISSION_SETUP_WAIT_S)
+            assert not recovery.is_alive()
+
+
+
+def test_pool_shutdown_from_recovery_reports_current_thread():
+    worker = new_daemon()
+    pool = codex_daemon._CodexDaemonPool(lambda: worker, size=1)
+    finished = threading.Event()
+
+    def shutdown_from_pool_recovery(_worker, _retire):
+        try:
+            pool.shutdown()
+        finally:
+            finished.set()
+
+    with patch.object(pool, "_pool_recover_worker", side_effect=shutdown_from_pool_recovery), \
+         patch.object(worker, "shutdown"), patch.object(config, "warn_once") as warn:
+        pool._pool_start_recovery(worker)
+        recovery = next(iter(pool._pool_recoveries))
+        try:
+            assert finished.wait(ADMISSION_SETUP_WAIT_S)
+            assert any(recovery.name in str(call) for call in warn.call_args_list), warn.call_args_list
+        finally:
+            recovery.join(ADMISSION_SETUP_WAIT_S)
+            assert not recovery.is_alive()
+
+
+def test_pool_shutdown_reports_recovery_that_outlives_join_budget():
+    worker = new_daemon()
+    pool = codex_daemon._CodexDaemonPool(lambda: worker, size=1)
+    started = threading.Event()
+    release = threading.Event()
+
+    recover_worker = pool._pool_recover_worker
+
+    def blocked_pool_recovery(recovering_worker, retire):
+        recover_worker(recovering_worker, retire)
+        started.set()
+        release.wait()
+
+    with patch.object(worker, "shutdown"), patch.object(worker, "ensure_running", return_value=object()), \
+         patch.object(pool, "_pool_checkin_worker"), \
+         patch.object(pool, "_pool_recover_worker", side_effect=blocked_pool_recovery), \
+         patch.object(pool, "STARTUP_TIMEOUT_S", POOL_SHUTDOWN_EXPIRED_BUDGET_S), \
+         patch.object(config, "warn_once") as warn:
+        pool._pool_start_recovery(worker)
+        recovery = next(iter(pool._pool_recoveries))
+        try:
+            assert started.wait(ADMISSION_SETUP_WAIT_S)
+            pool.shutdown()
+            assert recovery.is_alive()
+            assert any(recovery.name in str(call) for call in warn.call_args_list), warn.call_args_list
+        finally:
+            release.set()
+            recovery.join(ADMISSION_SETUP_WAIT_S)
+            assert not recovery.is_alive()
+
+
 if __name__ == "__main__":
-    tests = [test_agent_message, test_concurrent_turns_are_demultiplexed,
+    tests = [test_pool_shutdown_from_recovery_reports_current_thread,
+             test_pool_shutdown_joins_recovery_after_stop_signal,
+             test_pool_shutdown_reports_recovery_that_outlives_join_budget, test_agent_message, test_concurrent_turns_are_demultiplexed,
              test_real_notifications_racing_before_turn_response_are_replayed,
              test_codex_failed_turn_is_error, test_dead_pipe_wakes_every_waiter,
              test_rate_limits_use_correlated_app_server_channel,
