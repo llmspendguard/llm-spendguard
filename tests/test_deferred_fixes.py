@@ -107,7 +107,7 @@ from spendguard import backfill
 backfill._openai_rows = lambda: []
 backfill._anthropic_rows = lambda: []
 conv.batch_project_map = lambda: {}
-signal._cancelled_billed = lambda: {}
+signal._cancelled_billed = lambda bmap=None: {}
 signal_result = signal.build_signals()
 check("signal uses the shared UTC helper",
       boundary_calls.count(BOUNDARY_SENTINEL) == 5 and signal_result == [])

@@ -1,0 +1,23 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; cache transcript batch links and reuse the project map within signal builds",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/learning/transcript_batch_link_cache.py": {
+      "old": null,
+      "new": {
+        "max_cc": 9,
+        "mi": 43.06132992015216
+      }
+    },
+    "src/spendguard/egress/signal.py": {
+      "old": {
+        "max_cc": 22,
+        "mi": 52.08311491609366
+      },
+      "new": {
+        "max_cc": 22,
+        "mi": 51.74945194868596
+      }
+    }
+  }
+}

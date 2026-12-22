@@ -22,6 +22,7 @@ from spendguard.generate.execution import execution_accessors as _execution_acce
 from ...capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
 import os, re, json, glob, hashlib, functools, datetime, sys
 from ... import config, learn
+from . import transcript_batch_link_cache as _batch_link_cache
 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
 from spendguard.store.money_ledger.ledger_write_decorators import best_effort_ledger_function, serialize_ledger_function
 
@@ -72,7 +73,7 @@ def _stream_transcript_jsonl_lines(path):
         raise _TranscriptInputFailure from exc
 
 
-def _stream_transcript_json_objects(path):
+def _stream_transcript_json_objects(path, gap_callback=None):
     """Yield valid records and name malformed lines and unreadable files without exposing content."""
     gaps = {}
     try:
@@ -107,7 +108,10 @@ def _stream_transcript_json_objects(path):
                 else:
                     count, first, last = details
                     parts.append(f"{kind} count={count} first_line={first} last_line={last}")
-            print(" ".join(parts), file=sys.stderr)
+            line = " ".join(parts)
+            print(line, file=sys.stderr)
+            if gap_callback is not None:
+                gap_callback(line, "transcript_read_failure" in gaps)
 
 
 def _events_in(path, run_ids):
@@ -379,15 +383,16 @@ def _is_user_ask(obj, txt, verdicts=None):
     return s
 
 
-def segment_records(records, sid="", cwd_default="", ask_verdicts=None):
+def iter_segment_records(records, sid="", cwd_default="", ask_verdicts=None):
     """PURE (no file IO, offline-testable): split ONE transcript's records into subconversation segments. A segment
     opens at each user ask and runs until the next; it carries the ask (prompt), the cwd PRIOR, the batch ids that
-    appear in its span, and the time. Returns a list of segment dicts."""
-    segs, cur, cwd = [], None, cwd_default
+    appear in its span, and the time. Yields segment dicts in transcript order."""
+    cur, cwd = None, cwd_default
 
-    def _flush():
-        if cur and (cur["batch_ids"] or cur["prompt"]):
-            segs.append(cur)
+    def _finished(segment):
+        segment["seg_id"] = _seg_id(segment["sid"], segment["ts"], segment["prompt"])
+        segment["batch_ids"] = sorted(segment["batch_ids"])
+        return segment
 
     for obj in records:
         if not isinstance(obj, dict):
@@ -398,7 +403,8 @@ def segment_records(records, sid="", cwd_default="", ask_verdicts=None):
         ts = obj.get("timestamp") or ""
         ask = _is_user_ask(obj, txt, ask_verdicts)
         if ask:
-            _flush()
+            if cur and (cur["batch_ids"] or cur["prompt"]):
+                yield _finished(cur)
             cur = {"sid": sid, "cwd": cwd, "project_prior": _basename(cwd), "prompt": ask,
                    "batch_ids": set(), "ts": ts, "day": (ts or "")[:10]}
         if cur is None:                                   # spend/text before any user ask → a headless segment
@@ -408,11 +414,21 @@ def segment_records(records, sid="", cwd_default="", ask_verdicts=None):
             cur["cwd"] = cwd; cur["project_prior"] = _basename(cwd)
         for bid in _BID.findall(txt or ""):
             cur["batch_ids"].add(bid)
-    _flush()
-    for s in segs:
-        s["seg_id"] = _seg_id(s["sid"], s["ts"], s["prompt"])
-        s["batch_ids"] = sorted(s["batch_ids"])
-    return segs
+    if cur and (cur["batch_ids"] or cur["prompt"]):
+        yield _finished(cur)
+
+
+def segment_records(records, sid="", cwd_default="", ask_verdicts=None):
+    """Return the segments in transcript order."""
+    return list(iter_segment_records(records, sid, cwd_default, ask_verdicts))
+
+
+def _uncached_transcript_links(path, gap_callback=None):
+    sid = os.path.splitext(os.path.basename(path))[0]
+    records = _stream_transcript_json_objects(path, gap_callback)
+    for segment in iter_segment_records(records, sid=sid):
+        if segment["batch_ids"]:
+            yield {key: segment[key] for key in ("seg_id", "project_prior", "batch_ids")}
 
 
 def segments(tdir=None):
@@ -567,8 +583,18 @@ def batch_project_map(tdir=None):
     NEVER a blanket 'unattributed' for evidenced spend. `spendguard accounting --run` populates the agentic
     decisions (then cached forever in sqlite)."""
     store = _seg_get_all()
+    cache_path = os.path.join(os.path.dirname(config.db_path()), _batch_link_cache.BATCH_LINK_CACHE_FILENAME)
+    cache_args = (tdir or _DEFAULT_TDIR, cache_path, config.single_instance_lock, _uncached_transcript_links)
+    try:
+        return _batch_project_map_from_links(store, _batch_link_cache.iter_transcript_batch_links(*cache_args))
+    except _batch_link_cache.BatchLinkCacheFailure as error:
+        config.warn_once(f"[spendguard] transcript batch link cache {error}; streaming without cache")
+        return _batch_project_map_from_links(store, _batch_link_cache.iter_transcript_batch_links(*cache_args, use_cache=False))
+
+
+def _batch_project_map_from_links(store, links):
     out = {}
-    for s in segments(tdir):
+    for s in links:
         cls = store.get(s["seg_id"])
         for bid in s["batch_ids"]:
             if bid in out:

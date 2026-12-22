@@ -1,5 +1,20 @@
 # Work attribution
 
+## Transcript batch-link projection
+
+The daily attribution sync projects only batch-bearing transcript segments into a
+rebuildable per-file cache. Each entry is identified by the file's device, inode,
+size, modification and change times, and projection version; it contains segment
+and batch identifiers, the project prior, and any transcript gap diagnostics,
+but no prompt text. Changed files are streamed again, vanished files are removed
+within the requested root, and the current project decisions are applied afresh
+on every map build. A busy or unavailable cache falls back to streaming.
+
+This projection follows the owner's 2026-12-15 12:45 direction that caches are
+rebuildable and may be pruned, the 13:02 direction to ship working behaviour and
+simplify iteratively, and the 15:06 direction to complete time and space
+efficiencies within the available bounds. Historical work records remain kept.
+
 spendguard doesn't just cap spend — it answers **"what did all this spend and work go toward?"** It folds
 every channel (Claude Code, claude.ai chat, raw LLM API calls, rented GPUs) into one **`org → team × project`**
 attribution, so a person, a team, or an org can see both the **hard dollars** and the **plan-covered value** of
