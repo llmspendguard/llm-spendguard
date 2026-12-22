@@ -32,7 +32,7 @@ The other paths treat the pin as follows:
 
 - Explicit `install-hook --venv` may refresh the gate hook using the installed package, but does not replace that package; removing the hook from a pinned venv is refused.
 - Import auto-install and the command bootstrap arm the in-process gate; they do not install a package into the venv. Editable-package self-heal and shared package refresh refuse a pinned target by name.
-- Release convergence refuses a pinned package refresh, while fleet update reports pinned venvs as skipped. Malformed pins are reported as failures.
+- Release convergence and the fleet reports compare a pinned venv with its own pin, not with the release. A venv that holds its pinned version counts as converged and gets no upgrade advice. A venv whose installed version differs from its pin, and a malformed pin, are named failures.
 - Generated remote startup and the standalone remote bootstrap skip package and hook installation for a pinned interpreter, then check the gate with doctor. A failed pin-state probe refuses startup installation.
 
 ## Restart and self-exit
