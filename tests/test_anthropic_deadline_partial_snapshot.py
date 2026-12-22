@@ -11,11 +11,8 @@ align_test_startup_home(prefix="sg-test-anthropic-deadline-snapshot-")
 from spendguard import adapters, calls, config, gate, vendor_call
 
 TASK_DEADLINE_S = 0.15
-READ_BOUND_S = TASK_DEADLINE_S
-WAIT_SLACK_S = 2.0
 INPUT_TOKENS = 11
 OUTPUT_TOKENS = 4
-STREAM_FRAGMENT_INTERVAL_S = READ_BOUND_S / OUTPUT_TOKENS
 MODEL_ID = "anthropic:claude-opus-4-8"
 
 
@@ -23,6 +20,7 @@ def test_anthropic_deadline_records_partial_snapshot_after_worker_exit():
     closed = threading.Event()
     exited = threading.Event()
     fragment_received = threading.Event()
+    allow_stream_entry = threading.Event()
     fragments = []
     snapshot = SimpleNamespace(usage=SimpleNamespace(input_tokens=INPUT_TOKENS, output_tokens=OUTPUT_TOKENS))
 
@@ -30,13 +28,11 @@ def test_anthropic_deadline_records_partial_snapshot_after_worker_exit():
         current_message_snapshot = snapshot
 
         def get_final_message(self):
-            # A live stream can continue producing fragments indefinitely; closure ends the next read.
-            while True:
-                fragments.append(OUTPUT_TOKENS)
-                self.current_message_snapshot = snapshot
-                fragment_received.set()
-                if closed.wait(STREAM_FRAGMENT_INTERVAL_S):
-                    break
+            allow_stream_entry.wait()
+            fragments.append(OUTPUT_TOKENS)
+            self.current_message_snapshot = snapshot
+            fragment_received.set()
+            closed.wait()
             raise OSError("closed read")
 
     class DeadlineSnapshotManager:
@@ -60,12 +56,14 @@ def test_anthropic_deadline_records_partial_snapshot_after_worker_exit():
             closed.set()
 
     join_timeouts = []
+    stream_workers = []
     original_join = threading.Thread.join
 
     def record_deadline_snapshot_join(worker, timeout=None):
         join_timeouts.append(timeout)
-        assert fragment_received.wait(WAIT_SLACK_S), "stream did not start before deadline join"
-        return original_join(worker, timeout)
+        stream_workers.append(worker)
+        allow_stream_entry.set()
+        fragment_received.wait()
 
     connection = calls._calls_db()
     previous_id = connection.execute("SELECT COALESCE(MAX(id), 0) FROM calls").fetchone()[0]
@@ -74,7 +72,9 @@ def test_anthropic_deadline_records_partial_snapshot_after_worker_exit():
             patch.object(threading.Thread, "join", record_deadline_snapshot_join):
         result = adapters._call_once(MODEL_ID, "hi", max_tokens=100, timeout_s=TASK_DEADLINE_S)
         assert result.get("error_type") == "_CallDeadline"
-        assert exited.wait(READ_BOUND_S + WAIT_SLACK_S), "worker did not exit after client close"
+        assert closed.is_set(), "deadline did not close the client"
+        original_join(stream_workers[0])
+        assert exited.is_set(), "worker did not exit after client close"
         assert fragments, "the stream did not deliver any fragments before closure"
         assert join_timeouts == [TASK_DEADLINE_S]
         rows = connection.execute(

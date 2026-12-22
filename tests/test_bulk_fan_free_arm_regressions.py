@@ -4,7 +4,10 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-bulk-free-arm-regression-")
 
 from contextlib import ExitStack
+import concurrent.futures
 from threading import Event
+import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from spendguard import adapters, dispatch, lane_bandit, lane_catalog, lane_economics, reliability, guard
@@ -19,7 +22,22 @@ FREE_FAN_PRIMARY_SLOTS = 50
 FREE_FAN_OTHER_SLOTS = 8
 
 
-def free_fan_patches(stack, call, arms=FREE_FAN_ARMS):
+def free_fan_patches(stack, call, arms=FREE_FAN_ARMS, primary_started=None):
+    current_time = [time.monotonic()]
+    hedge_advanced = Event()
+
+    def wait_for_free_fan_hedge(*args, **kwargs):
+        if primary_started is not None and not hedge_advanced.is_set():
+            assert primary_started.wait(FREE_FAN_WAIT)
+            current_time[0] += FREE_FAN_HEDGE_MS / 1000
+            hedge_advanced.set()
+        return concurrent.futures.wait(*args, **kwargs)
+
+    fan_time = SimpleNamespace(monotonic=lambda: current_time[0])
+    fan_futures = SimpleNamespace(ThreadPoolExecutor=concurrent.futures.ThreadPoolExecutor,
+                                  FIRST_COMPLETED=concurrent.futures.FIRST_COMPLETED,
+                                  wait=wait_for_free_fan_hedge)
+    stack.enter_context(patch.object(lane_balance, "_fan_runtime_dependencies", return_value=(fan_time, fan_futures)))
     stack.enter_context(patch.object(lane_catalog, "arms", return_value=arms))
     stack.enter_context(patch.object(lane_catalog, "lane_provider", side_effect=lambda lane: lane))
     stack.enter_context(patch.object(lane_bandit, "arm_stats", return_value={}))
@@ -52,10 +70,12 @@ def test_free_fan_health_outweighs_free_slots():
 def test_free_fan_hedges_without_metered_fallback():
     release = Event()
     primary_done = Event()
+    primary_started = Event()
     calls = []
     def call(model, prompt, **kwargs):
         calls.append((model, kwargs.get("no_metered_fallback")))
         if model.startswith(FREE_FAN_ARMS[0][0] + ":"):
+            primary_started.set()
             release.wait(FREE_FAN_WAIT)
             primary_done.set()
             return {"text": None, "error": "failed", "cost": 0, "model": model}
@@ -64,7 +84,7 @@ def test_free_fan_hedges_without_metered_fallback():
     try:
         before = len([row for row in guard.decisions_since() if row.get("intent") == FREE_FAN_INTENT])
         with ExitStack() as stack:
-            free_fan_patches(stack, call)
+            free_fan_patches(stack, call, primary_started=primary_started)
             rows = lane_balance.bulk_delegate(["task"], FREE_FAN_INTENT, refuse_billed=True,
                                               hedge_ms=FREE_FAN_HEDGE_MS, deadline_s=FREE_FAN_DEADLINE)
         assert rows[0]["text"] == "served"
