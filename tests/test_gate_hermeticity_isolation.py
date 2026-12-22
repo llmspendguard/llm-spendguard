@@ -27,6 +27,8 @@ HERMETICITY_FROZEN_HOME_SQLITE_FILENAME = "frozen-home-hermeticity.sqlite3"
 HERMETICITY_SQLITE_READ_ONLY_URI_QUERY = "mode=ro"
 HERMETICITY_SQLITE_PROOF_DDL = "CREATE TABLE isolation_proof (proof_value INTEGER)"
 HERMETICITY_COVERAGE_PARALLEL_SUFFIX = "host.pid.random"
+HERMETICITY_GATE_DISABLE_ENV_NAME = "GATE_DISABLE"
+HERMETICITY_GATE_DISABLE_VALUE = "1"
 sys.path.insert(0, str(HERMETICITY_REPO_ROOT))
 from scripts.test import chunked_suite  # noqa: E402
 from scripts.test import test_dependency_recording as hermeticity_dependency_recording  # noqa: E402
@@ -34,6 +36,24 @@ from spendguard import config, conv  # noqa: E402
 from spendguard.store.configuration import isolated_sqlite_audit, ledger_connection  # noqa: E402
 from spendguard.platform.host_scheduler_boundary import HOST_SCHEDULER_REDIRECT_ENV  # noqa: E402
 import test_runner as hermeticity_pytest_runner  # noqa: E402
+
+
+def verify_runner_child_drops_inherited_gate_disable():
+    with tempfile.TemporaryDirectory(dir=chunked_suite.GATE_SHORT_TMPDIR_BASE) as root, patch.dict(
+            os.environ, {HERMETICITY_GATE_DISABLE_ENV_NAME: HERMETICITY_GATE_DISABLE_VALUE}):
+        environment = chunked_suite._child_env(root, root, hermeticity_pytest_runner.MIN_RUNNER_SCALE)
+        child_program = (
+            "import os, subprocess, sys; "
+            "key, value = sys.argv[1:]; "
+            "assert key not in os.environ; "
+            "os.environ[key] = value; "
+            "subprocess.run([sys.executable, '-c', "
+            "'import os,sys; assert os.environ[sys.argv[1]] == sys.argv[2]', key, value], check=True)"
+        )
+        chunked_suite.subprocess.run(
+            [sys.executable, "-c", child_program, HERMETICITY_GATE_DISABLE_ENV_NAME,
+             HERMETICITY_GATE_DISABLE_VALUE], env=environment, check=True,
+        )
 
 
 def verify_chunked_child_home_and_scheduler_roots():
@@ -197,6 +217,7 @@ def verify_runner_preserves_verified_outer_dependency_coverage():
 
 
 if __name__ == "__main__":
+    verify_runner_child_drops_inherited_gate_disable()
     verify_chunked_child_home_and_scheduler_roots()
     verify_gate_hermeticity_isolation_contract()
     verify_runner_preserves_verified_outer_dependency_coverage()

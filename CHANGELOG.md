@@ -4,6 +4,9 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+### Fixed
+- Codex pool shutdown joins recovery threads and names any thread that does not stop.
+
 ## [0.16.83] — 2026-12-21
 
 ### Added

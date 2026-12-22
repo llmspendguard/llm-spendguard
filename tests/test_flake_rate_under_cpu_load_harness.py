@@ -45,9 +45,26 @@ FLAKE_PROCESS_POLL_SECONDS = 0.05
 FLAKE_EVENT_BACKSTOP_SECONDS = 300
 FLAKE_READINESS_RELEASE = b'G'
 FLAKE_READINESS_PUBLISHED = b'R'
+FLAKE_TEST_GATE_DISABLE_ENV_NAME = 'GATE_DISABLE'
+FLAKE_TEST_GATE_DISABLE_VALUE = '1'
 
 
 class FlakeRateUnderCpuLoadHarnessTest(unittest.TestCase):
+    def test_flake_child_ignores_inherited_gate_disable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / 'fixture.py'
+            fixture.write_text('import os\nassert ' + repr(FLAKE_TEST_GATE_DISABLE_ENV_NAME) + ' not in os.environ\n')
+            out_dir = root / 'out'
+            environment = dict(os.environ, **{FLAKE_TEST_GATE_DISABLE_ENV_NAME: FLAKE_TEST_GATE_DISABLE_VALUE})
+            result = subprocess.run(
+                [sys.executable, str(FLAKE_HARNESS_PATH), '--test-file', str(fixture),
+                 '--out-dir', str(out_dir), '--python', sys.executable],
+                env=environment, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads((out_dir / 'summary.json').read_text())['failed'], 0)
+
     def test_flake_stdout_failure_marker_is_recorded(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -82,6 +82,7 @@ DEFAULT_CHUNK_COUNT = 6
 SLOWEST_FILE_COUNT = 10
 CHUNKED_DURATION_CACHE_OWNER = "spendguard.chunked_suite.duration_cache"
 CHUNKED_NODEID_TEMPLATE = "tests/test_runner.py::test_script[{}]"
+GATE_RUNNER_DISABLE_ENV_NAME = "GATE_DISABLE"
 CHUNKED_CHAOS_DIRECTORY = os.path.join(TESTS, "chaos")
 CHUNKED_CATALOG_DIRECTORY_PREFIX = "spendguard-suite-catalog-"
 HOST_TEST_SLOTS_ENV = "SPENDGUARD_TEST_HOST_SLOTS"
@@ -487,8 +488,9 @@ def validate_gate_child_environment(env, scratch_home, scratch_tmpdir):
         raise GateTestEnvironmentError("test isolation violated: CLI offline signal missing")
 
 
-def _child_env(scratch_home, scratch_tmpdir, runner_budget_scale):
-    env = dict(os.environ)
+def _child_env(scratch_home, scratch_tmpdir, runner_budget_scale, parent_env=None):
+    env = dict(os.environ if parent_env is None else parent_env)
+    env.pop(GATE_RUNNER_DISABLE_ENV_NAME, None)
     # Selection applies to this runner's inventory, not nested runners in test scripts.
     env.pop(CHUNKED_SELECTION_FILE_ENV, None)
     env[COMPRESSED_READ_DEBUG_ENV] = "1"
