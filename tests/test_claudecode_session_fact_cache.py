@@ -4,6 +4,8 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-session-facts-")
 
 import builtins
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -21,6 +23,7 @@ from spendguard.generate.spend_capture import claudecode
 SESSION_FACT_PROCESS_TIMEOUT_SECONDS = 30
 SESSION_FACT_LOCK_WAIT_SECONDS = 0.05
 SESSION_FACT_TEMP_ID_COUNT = 50000
+SESSION_FACT_WRITER_REQUEST_LIMIT = 20
 
 
 def test_session_fact_cache_rebuilds_rewritten_prefix_with_append():
@@ -400,6 +403,157 @@ def test_session_fact_cache_unavailable_streams_one_file_at_a_time():
         assert scans == [0] * len(paths)
 
 
+def test_session_fact_live_writer_snapshot_and_next_scan():
+    writer_code = """
+import sys
+path, line, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
+for index, request in enumerate(sys.stdin):
+    if index < limit:
+        with open(path, 'a') as stream:
+            stream.write(line)
+    print('appended', flush=True)
+"""
+    with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
+        path = os.path.join(root, "live.jsonl")
+        initial = json.dumps({"message": {"content": [{"type": "tool_use", "name": "initial", "input": {}}]}}) + "\n"
+        appended = json.dumps({"message": {"content": [{"type": "tool_use", "name": "appended", "input": {}}]}}) + "\n"
+        with open(path, "w") as stream:
+            stream.write(initial)
+        expected = claudecode._digest(path, set())
+        expected["sid"] = os.path.basename(path)[:48]
+        snapshot_size = os.stat(path).st_size
+        writer = subprocess.Popen([sys.executable, "-c", writer_code, path, appended, str(SESSION_FACT_WRITER_REQUEST_LIMIT)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=os.environ.copy())
+        real_open = builtins.open
+        reads = []
+        class ObservedTranscript:
+            def __init__(self, stream):
+                self.stream = stream
+            def __enter__(self):
+                self.stream.__enter__()
+                return self
+            def __exit__(self, *args):
+                return self.stream.__exit__(*args)
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+            def readline(self, *args):
+                writer.stdin.write("append\n")
+                writer.stdin.flush()
+                assert writer.stdout.readline().strip() == "appended"
+                line = self.stream.readline(*args)
+                reads.append(len(line))
+                return line
+        def observe_transcript_open(file, mode="r", *args, **kwargs):
+            stream = real_open(file, mode, *args, **kwargs)
+            return ObservedTranscript(stream) if os.fspath(file) == path and mode == "rb" else stream
+        try:
+            with mock.patch("builtins.open", side_effect=observe_transcript_open):
+                assert claudecode._read_session_digests() == [expected]
+            assert sum(reads) == snapshot_size
+        finally:
+            writer.stdin.close()
+            writer.wait(timeout=SESSION_FACT_PROCESS_TIMEOUT_SECONDS)
+            writer.stdout.close()
+        updated = claudecode._digest(path, set())
+        updated["sid"] = os.path.basename(path)[:48]
+        assert updated != expected
+        assert claudecode._read_session_digests() == [updated]
+
+
+def test_session_fact_file_failures_report_incomplete_and_keep_other_results():
+    for cached in (True, False):
+        for failure in ("before_stat", "during_scan", "before_merge", "unreadable", "truncated", "replaced", "fallback_unreadable"):
+            if not cached and failure == "fallback_unreadable":
+                continue
+            with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
+                bad = os.path.join(root, "a.jsonl")
+                good = os.path.join(root, "b.jsonl")
+                line = json.dumps({"message": {"content": [{"type": "tool_use", "name": "fixture-tool", "input": {}}]}}) + "\n"
+                for path in (bad, good):
+                    with open(path, "w") as stream:
+                        stream.write(line * (claudecode.SESSION_FACT_STABILITY_ATTEMPTS + 1 if path == bad else 1))
+                expected = claudecode._digest(good, set())
+                expected["sid"] = os.path.basename(good)[:48]
+                real_scan, real_stat = claudecode._scan_session_fact_file, os.stat
+                scan_attempts, connections = [], []
+                def altered_scan(db, path, *args, **kwargs):
+                    connections.append(db)
+                    if path == bad and (failure == "unreadable" or (failure == "fallback_unreadable" and scan_attempts)):
+                        raise PermissionError(path)
+                    result = real_scan(db, path, *args, **kwargs)
+                    if path == bad:
+                        scan_attempts.append(True)
+                        if failure == "during_scan":
+                            os.unlink(path)
+                        elif failure == "truncated":
+                            with open(path, "r+b") as stream:
+                                stream.truncate(os.fstat(stream.fileno()).st_size - len(line.encode()))
+                        elif failure == "replaced":
+                            replacement = path + ".replacement"
+                            with open(replacement, "w") as stream:
+                                stream.write(line)
+                            os.replace(replacement, path)
+                    return result
+                removed = []
+                def altered_stat(path, *args, **kwargs):
+                    if os.fspath(path) == bad and failure == "before_stat" and not removed:
+                        os.unlink(bad)
+                        removed.append(True)
+                    return real_stat(path, *args, **kwargs)
+                def delete_before_merge(done, total, _bytes):
+                    if failure == "before_merge" and done == (total if cached else 1) and not removed:
+                        os.unlink(bad)
+                        removed.append(True)
+                    if failure == "fallback_unreadable" and done == total and not removed:
+                        connections[-1].execute("DELETE FROM session_fact_files WHERE path = ?", (bad,))
+                        removed.append(True)
+                capture = io.StringIO()
+                cache = contextlib.nullcontext() if cached else mock.patch.object(
+                    claudecode, "_session_cache_open", side_effect=OSError("fixture cache unavailable"))
+                with cache, mock.patch.object(claudecode, "_scan_session_fact_file", side_effect=altered_scan), \
+                        mock.patch.object(claudecode.os, "stat", side_effect=altered_stat), contextlib.redirect_stdout(capture):
+                    result = claudecode._read_session_digests(progress=delete_before_merge)
+                assert result == [expected], (cached, failure, result)
+                assert list(result.gaps) == [bad], (cached, failure, result.gaps)
+                report = capture.getvalue()
+                assert bad in report and "incomplete" in report.lower() and "1" in report, (cached, failure, report)
+                if failure in ("truncated", "replaced"):
+                    assert len(scan_attempts) == claudecode.SESSION_FACT_STABILITY_ATTEMPTS
+
+
+def test_session_fact_incomplete_basis_does_not_stamp():
+    from spendguard.analyze.spend_reporting import spend_reporting_accessors
+    from spendguard.generate.spend_capture import plan_usage_basis
+    class IncompleteSessionFactFixture(list):
+        gaps = {"fixture": "unreadable"}
+    with tempfile.TemporaryDirectory() as root, \
+            mock.patch.object(plan_usage_basis, "validate_plan_basis_saved_state"), \
+            mock.patch.object(spend_reporting_accessors, "resolve_stamp_est_value") as stamp:
+        try:
+            plan_usage_basis.capture_claudecode_plan_basis({}, lambda: root, lambda **_: IncompleteSessionFactFixture())
+        except RuntimeError as exc:
+            assert "incomplete" in str(exc).lower()
+            assert "fixture" in str(exc) and "unreadable" in str(exc)
+        else:
+            raise AssertionError("incomplete session facts were stamped")
+        stamp.assert_not_called()
+
+
+def test_session_fact_batch_configuration_read_once_per_run():
+    for cached in (True, False):
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"SPENDGUARD_CC_DIR": root}):
+            for index in range(2):
+                with open(os.path.join(root, str(index) + ".jsonl"), "w") as stream:
+                    stream.write(json.dumps({"message": {"content": [{"type": "tool_use", "name": "fixture-tool", "input": {}}]}}) + "\n")
+            cache = contextlib.nullcontext() if cached else mock.patch.object(
+                claudecode, "_session_cache_open", side_effect=OSError("fixture cache unavailable"))
+            with cache, mock.patch.object(claudecode.config, "_cfg_get", wraps=claudecode.config._cfg_get) as get_config:
+                assert len(claudecode._read_session_digests()) == 2
+            keys = [call.args[:2] for call in get_config.call_args_list]
+            assert keys.count(("session_facts", "batch_bytes")) == 1
+            assert keys.count(("session_facts", "batch_seconds")) == 1
+
+
 if __name__ == "__main__":
     test_session_fact_cache_rebuilds_rewritten_prefix_with_append()
     test_session_fact_cache_recovers_after_process_kill()
@@ -414,3 +568,7 @@ if __name__ == "__main__":
     test_session_fact_cache_reads_a_missing_merge_row()
     test_session_fact_merge_temporary_files_disappear_after_kill()
     test_session_fact_cache_unavailable_streams_one_file_at_a_time()
+    test_session_fact_live_writer_snapshot_and_next_scan()
+    test_session_fact_file_failures_report_incomplete_and_keep_other_results()
+    test_session_fact_incomplete_basis_does_not_stamp()
+    test_session_fact_batch_configuration_read_once_per_run()

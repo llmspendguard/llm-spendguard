@@ -1586,8 +1586,12 @@ def _scan_session_fact_file(db, path, stat, previous, progress, files_done, file
         immediate = False
     batch_state.setdefault("started", time.monotonic())
     batch_state.setdefault("bytes", 0)
-    batch_bytes = int(os.environ.get("SPENDGUARD_SESSION_FACT_BATCH_BYTES", SESSION_FACT_BATCH_BYTES_DEFAULT))
-    batch_seconds = float(os.environ.get("SPENDGUARD_SESSION_FACT_BATCH_SECONDS", SESSION_FACT_BATCH_SECONDS_DEFAULT))
+    if "limits" not in batch_state:
+        batch_state["limits"] = (int(config._cfg_get("session_facts", "batch_bytes",
+            os.environ.get("SPENDGUARD_SESSION_FACT_BATCH_BYTES", SESSION_FACT_BATCH_BYTES_DEFAULT))),
+            float(config._cfg_get("session_facts", "batch_seconds",
+            os.environ.get("SPENDGUARD_SESSION_FACT_BATCH_SECONDS", SESSION_FACT_BATCH_SECONDS_DEFAULT))))
+    batch_bytes, batch_seconds = batch_state["limits"]
     fresh = {"cwd": None, "branch": "", "prompt": "", "first_record_seen": False, "first_day": ""}
     # A changed file may have been rewritten before it grew. A bounded
     # fingerprint cannot establish that its entire cached prefix is intact.
@@ -1626,7 +1630,7 @@ def _scan_session_fact_file(db, path, stat, previous, progress, files_done, file
         checkpoint_at = offset + SESSION_FACT_CHUNK_BYTES
         while True:
             position = stream.tell()
-            line = stream.readline()
+            line = stream.readline(max(0, stat.st_size - position))
             byte_count[0] += len(line)
             if not line:
                 break
@@ -1656,8 +1660,8 @@ def _scan_session_fact_file(db, path, stat, previous, progress, files_done, file
                 checkpoint(False)
                 checkpoint_at = offset + SESSION_FACT_CHUNK_BYTES
         final_stat = os.fstat(stream.fileno())
-        checkpoint((final_stat.st_dev, final_stat.st_ino, final_stat.st_size, final_stat.st_mtime_ns, final_stat.st_ctime_ns) ==
-                   (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+        checkpoint((final_stat.st_dev, final_stat.st_ino) == (stat.st_dev, stat.st_ino)
+                   and final_stat.st_size >= stat.st_size)
 
 
 def _merge_session_fact_file(db, path, metadata):
@@ -1687,6 +1691,14 @@ def _merge_session_fact_file(db, path, metadata):
             "cost": round(cost, 4), "turns": turns, "tools": tools, "files": files,
             "prompt": metadata["prompt"], "branch": metadata["branch"], "in_tok": in_tok, "out_tok": out_tok,
             "cached_tok": cached_tok, "model": max(modelcost, key=modelcost.get) if modelcost else ""}
+
+
+class SessionFactDigests(list):
+    """Session results carrying paths omitted from an incomplete scan."""
+
+    def __init__(self):
+        super().__init__()
+        self.gaps = {}
 
 
 def _read_session_digests(days=None, progress=None):
@@ -1719,7 +1731,7 @@ def _read_owned_session_digests(days=None, progress=None, use_cache=True):
               f"the same as no work. Set SPENDGUARD_CC_DIR if your sessions live elsewhere.")
         return None
     cutoff = (datetime.date.today() - datetime.timedelta(days=int(days))).isoformat() if days else None
-    out, skipped_empty, skipped_window = [], 0, 0          # dropped sessions are COUNTED, not silently discarded (I1)
+    out, skipped_empty, skipped_window = SessionFactDigests(), 0, 0          # dropped sessions are COUNTED, not silently discarded (I1)
     try:
         db = _session_cache_open() if use_cache else sqlite3.connect("")
         _session_fact_tables(db)
@@ -1760,24 +1772,40 @@ def _read_owned_session_digests(days=None, progress=None, use_cache=True):
         byte_count, batch_state = [0], {}
         db.execute("CREATE TEMP TABLE session_fact_seen (message_id TEXT PRIMARY KEY)")
 
+        def omit_session_fact(path, reason):
+            out.gaps[path] = str(reason)
+            for table in ("session_fact_messages", "session_fact_files", "session_fact_partial", "session_fact_identity", "session_fact_owners"):
+                db.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
+
+        def scan_listed_session_fact(path, stat, previous, callback, index):
+            for attempt in range(SESSION_FACT_STABILITY_ATTEMPTS):
+                db.execute("INSERT OR REPLACE INTO session_fact_identity VALUES (?, ?)", (path, stat.st_ctime_ns))
+                _scan_session_fact_file(db, path, stat, previous, callback, index, total, byte_count, batch_state)
+                row = db.execute("SELECT complete FROM session_fact_files WHERE path = ?", (path,)).fetchone()
+                current = os.stat(path)
+                if (row and row[0] and (current.st_dev, current.st_ino) == (stat.st_dev, stat.st_ino)
+                        and current.st_size >= stat.st_size):
+                    return True
+                stat, previous = current, None
+            omit_session_fact(path, "transcript repeatedly replaced or truncated")
+            return False
+
         def merge_listed_session_fact(path):
             nonlocal skipped_empty, skipped_window
-            row = db.execute("SELECT coalesce(p.metadata, f.metadata) FROM session_fact_files f LEFT JOIN "
-                             "session_fact_partial p ON p.path = f.path WHERE f.path = ? AND f.complete = 1", (path,)).fetchone()
-            if not row:
-                config.warn_once("[spendguard] session fact row missing or incomplete; reading %s" % path)
-                for attempt in range(SESSION_FACT_STABILITY_ATTEMPTS):
-                    stat = os.stat(path)
-                    db.execute("INSERT OR REPLACE INTO session_fact_identity VALUES (?, ?)", (path, stat.st_ctime_ns))
-                    _scan_session_fact_file(db, path, stat, None, None, 0, total, byte_count)
-                    current = os.stat(path)
+            try:
+                os.stat(path)
+                row = db.execute("SELECT coalesce(p.metadata, f.metadata) FROM session_fact_files f LEFT JOIN "
+                                 "session_fact_partial p ON p.path = f.path WHERE f.path = ? AND f.complete = 1", (path,)).fetchone()
+                if not row:
+                    config.warn_once("[spendguard] session fact row missing or incomplete; reading %s" % path)
+                    if not scan_listed_session_fact(path, os.stat(path), None, None, 0):
+                        return
                     row = db.execute("SELECT coalesce(p.metadata, f.metadata) FROM session_fact_files f LEFT JOIN "
                                      "session_fact_partial p ON p.path = f.path WHERE f.path = ? AND f.complete = 1", (path,)).fetchone()
-                    if row and (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns) == (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns):
-                        break
-                else:
-                    raise OSError("session transcript changed repeatedly while reading: %s" % path)
-            d = _merge_session_fact_file(db, path, json.loads(row[0]))
+                d = _merge_session_fact_file(db, path, json.loads(row[0]))
+            except OSError as exc:
+                omit_session_fact(path, exc)
+                return
             if not use_cache:
                 for table in ("session_fact_messages", "session_fact_files", "session_fact_partial", "session_fact_identity", "session_fact_owners"):
                     db.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
@@ -1790,33 +1818,32 @@ def _read_owned_session_digests(days=None, progress=None, use_cache=True):
                 out.append(d)
 
         for index, (path,) in enumerate(db.execute("SELECT path FROM session_fact_current_paths ORDER BY path")):
-            stat = os.stat(path)
-            previous = db.execute("SELECT device, inode, size, mtime, offset, fingerprint, version, metadata, complete "
-                                  "FROM session_fact_files WHERE path = ?", (path,)).fetchone()
-            identity = db.execute("SELECT ctime FROM session_fact_identity WHERE path = ?", (path,)).fetchone()
-            if not identity or identity[0] != stat.st_ctime_ns:
-                previous = None
-            if not (previous and previous[:4] == (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-                    and previous[6] == SESSION_FACT_FORMAT_VERSION and previous[8]):
-                for attempt in range(SESSION_FACT_STABILITY_ATTEMPTS):
-                    db.execute("INSERT OR REPLACE INTO session_fact_identity VALUES (?, ?)", (path, stat.st_ctime_ns))
-                    _scan_session_fact_file(db, path, stat, previous, progress, index, total, byte_count, batch_state)
-                    previous = db.execute("SELECT device, inode, size, mtime, offset, fingerprint, version, metadata, complete "
-                                          "FROM session_fact_files WHERE path = ?", (path,)).fetchone()
-                    current = os.stat(path)
-                    if previous and previous[8] and (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns) == (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns):
-                        break
-                    stat, previous = current, None
-                else:
-                    raise OSError("session transcript changed repeatedly while scanning: %s" % path)
-            if progress:
-                progress(index + 1, total, byte_count[0])
-            if not use_cache:
-                merge_listed_session_fact(path)
+            try:
+                stat = os.stat(path)
+                previous = db.execute("SELECT device, inode, size, mtime, offset, fingerprint, version, metadata, complete "
+                                      "FROM session_fact_files WHERE path = ?", (path,)).fetchone()
+                identity = db.execute("SELECT ctime FROM session_fact_identity WHERE path = ?", (path,)).fetchone()
+                if not identity or identity[0] != stat.st_ctime_ns:
+                    previous = None
+                if not (previous and previous[:4] == (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                        and previous[6] == SESSION_FACT_FORMAT_VERSION and previous[8]):
+                    if not scan_listed_session_fact(path, stat, previous, progress, index):
+                        continue
+                if progress:
+                    progress(index + 1, total, byte_count[0])
+                if not use_cache:
+                    merge_listed_session_fact(path)
+            except OSError as exc:
+                omit_session_fact(path, exc)
         db.commit()
         if use_cache:
             for path, in db.execute("SELECT path FROM session_fact_current_paths ORDER BY path"):
-                merge_listed_session_fact(path)
+                if path not in out.gaps:
+                    merge_listed_session_fact(path)
+        if out.gaps:
+            print(f"Claude Code session total is incomplete: {len(out.gaps)} transcript gap(s):")
+            for path, reason in out.gaps.items():
+                print(f"  {path}: {reason}")
     finally:
         db.close()
     if (skipped_empty or skipped_window) and os.environ.get("SPENDGUARD_CC_DEBUG"):

@@ -318,3 +318,7 @@ Provider billing is the magnitude to compare against recorded spend; attribution
 ### Additional partial evidence
 
 Additional partial evidence, not end-to-end proof: `tests/test_batch_booking_collect_reconcile.py:70` derives expected dollars using the same pricing function; `tests/test_realtime_reconstruction_surface.py:103` distinguishes estimates from missing evidence and :117 permits an estimated source to be complete. `tests/test_reconcile_core.py:70` retains older admin-only assumptions; `tests/test_trust.py:35`, `tests/test_reconcile_unpriced_not_zero.py:80`, and `tests/test_reconstruction_project_truth_guard.py:44` are partial coverage. No tests were executed for these assessments.
+
+### Session fact capture during live writes
+
+Session transcripts are append-only and can grow or disappear during capture. Each scan reads through the size recorded at its opening snapshot, retains that snapshot identity, and accepts growth on the same device and inode; the next capture revisits the changed file. Replacement or truncation is retried within the configured stability attempts. A vanished, unreadable, or repeatedly unstable transcript is a named, counted gap; other transcripts remain available and the plan basis must not be stamped complete. An unreadable directory retains the existing unavailable-source behavior. Batch limits are resolved once per capture. This keeps rebuildable caches bounded and supports the owner’s 2026-12-15 12:45 retention, 13:02 working-behavior, and 15:06 efficiency decisions.

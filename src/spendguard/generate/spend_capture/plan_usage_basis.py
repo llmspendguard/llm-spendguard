@@ -71,6 +71,9 @@ def capture_claudecode_plan_basis(st, projects_dir, read_session_digests, progre
     digests = read_session_digests(progress=progress)
     if digests is None:
         raise RuntimeError("Claude Code session directory unavailable")
+    if getattr(digests, "gaps", None):
+        raise RuntimeError("Claude Code session total incomplete: %s transcript gap(s): %s" %
+                           (len(digests.gaps), digests.gaps))
     from ...analyze.spend_reporting import spend_reporting_accessors
     from ...sources import CLAUDE_CODE_SOURCE
     _cls = st.get("cls", {})       # ORG → TEAM → PROJECT, the agentic classification (same as the server push)
