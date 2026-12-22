@@ -1169,7 +1169,7 @@ def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pk
                               python=None, prefer_installed=False, probe_timeout=None, expected_version=None):
     """Serialize user-site hook writes with distribution transactions."""
     if not (user or python):
-        return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout, expected_version)
+        return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout, expected_version=expected_version)
     import subprocess
     import sys
     target = python or sys.executable
@@ -1193,7 +1193,7 @@ def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pk
         return 1
     try:
         with lock_distribution_user_site_processes(site):
-            return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout, expected_version)
+            return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout, expected_version=expected_version)
     except TimeoutError as exc:
         print(f"  ✗ {exc}")
         return 1

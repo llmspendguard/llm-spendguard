@@ -309,8 +309,9 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
             probe = healthy_wheel_probe if installed else stale_wheel_probe
         return {**probe, "site_packages": [str(Path(python).parent.parent / WHEEL_FIXTURE_SITE_DIRECTORY)]}
 
-    def fixture_install_hook(venv, *, install_pkg, prefer_installed=False):
+    def fixture_install_hook(venv, *, install_pkg, prefer_installed=False, expected_version=None):
         assert install_pkg is False
+        assert expected_version == (None if venv == str(tmp_path / "dev") else WHEEL_FIXTURE_VERSION)
         hook_modes[venv] = prefer_installed
         return 0
 

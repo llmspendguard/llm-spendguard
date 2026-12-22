@@ -1,5 +1,9 @@
 """A broken pin marker must not allow an automatic venv upgrade."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-dangling-venv-pin-")
+
 import tempfile
 import venv
 from pathlib import Path
