@@ -70,7 +70,10 @@ recorder whose startup module, environment and active tracer configuration match
 this repository. A conflicting inherited configuration fails before launching a
 test, including when dependency recording is enabled. A nested pytest
 sample run clears the outer shard index before selecting its own sample, so
-the outer partition cannot discard that sample. These contracts support the
+the outer partition cannot discard that sample; it also clears the outer
+selection and dependency-map controls. Coverage-only recording selects its
+scratch data path through the repository configuration, leaving nested
+coverage commands free to select their own data files. These contracts support the
 owner's 2026-12-15 13:02 and 15:06 directions above.
 
 Following the owner's 2026-12-15 13:02 and 15:06 directions, coverage startup

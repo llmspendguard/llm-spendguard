@@ -6,6 +6,7 @@ align_test_startup_home(prefix="sg-test-runner-writer-liveness-")
 import fcntl
 import os
 from pathlib import Path
+import runpy
 import signal
 import threading
 import time
@@ -59,8 +60,10 @@ def configure_runner_writer_probe(tmp_path, monkeypatch, *, hold, recording=True
     else:
         monkeypatch.delenv(runner.RUNNER_DEPENDENCY_MAP_ENV, raising=False)
         config = tmp_path / "coverage.ini"
-        config.write_text(f"[run]\nparallel = true\nsource = {tmp_path}\n")
+        config.write_text(f"[run]\nparallel = true\nsource = {tmp_path}\n"
+                          f"data_file = ${{{recorder.DEPENDENCY_COVERAGE_DATA_ENV}?}}\n")
         monkeypatch.setattr(runner, "RCFILE", str(config))
+        monkeypatch.setenv("COVERAGE_PROCESS_START", str(config))
     if hold:
         monkeypatch.setattr(runner, "RUNNER_TIMEOUT_PIPE_COLLECTION_S", WRITER_COLLECTION_BOUND_SECONDS)
     return script, release, pid_path, marker
@@ -148,10 +151,32 @@ def test_runner_reports_vanished_coverage_file(tmp_path, monkeypatch, capsys, re
     assert "gap" in output and str(len(vanished)) in output
 
 
+def test_runner_writer_nested_pytest_clears_shard_controls(tmp_path, monkeypatch):
+    shard_index = runner.conftest.GATE_SHARD_INDEX_ENV
+    dependency_map = runner.RUNNER_DEPENDENCY_MAP_ENV
+    selection = runner.RUNNER_SELECTION_ENV
+    monkeypatch.setenv(shard_index, str(runner.conftest.GATE_SHARD_FIRST_INDEX))
+    monkeypatch.setenv(dependency_map, str(tmp_path / "dependency-map"))
+    monkeypatch.setenv(selection, str(tmp_path / "selection"))
+    observed = {}
+    def capture_nested_pytest(arguments):
+        observed.update({key: os.environ.get(key) for key in (shard_index, dependency_map, selection)})
+        return 0
+    monkeypatch.setattr(pytest, "main", capture_nested_pytest)
+    with pytest.raises(SystemExit) as exited:
+        runpy.run_path(__file__, run_name="__main__")
+    assert exited.value.code == 0
+    assert observed == {shard_index: None, dependency_map: None, selection: None}
+
+
 if __name__ == "__main__":
+    for control in (runner.conftest.GATE_SHARD_INDEX_ENV, runner.RUNNER_DEPENDENCY_MAP_ENV,
+                    runner.RUNNER_SELECTION_ENV):
+        os.environ.pop(control, None)
     writer_tests = (test_runner_waits_for_detached_coverage_writer,
                     test_runner_reports_surviving_coverage_writer,
-                    test_runner_reports_vanished_coverage_file)
+                    test_runner_reports_vanished_coverage_file,
+                    test_runner_writer_nested_pytest_clears_shard_controls)
     for writer_test in writer_tests:
         setattr(runner, writer_test.__name__, writer_test)
     raise SystemExit(pytest.main([f"{runner.__file__}::{writer_test.__name__}" for writer_test in writer_tests]))

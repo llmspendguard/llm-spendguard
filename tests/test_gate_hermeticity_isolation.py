@@ -64,6 +64,15 @@ def verify_chunked_child_home_and_scheduler_roots():
     assert not actual_root.exists()
 
 
+def verify_hermeticity_with_inherited_coverage_data_path():
+    with tempfile.TemporaryDirectory(dir=chunked_suite.GATE_SHORT_TMPDIR_BASE) as inherited_dir:
+        inherited_data = str(Path(inherited_dir) / config.COVERAGE_DEFAULT_DATA_FILE_NAME)
+        with patch.dict(os.environ, {
+                isolated_sqlite_audit.COVERAGE_DATA_FILE_ENVIRONMENT_KEY: inherited_data,
+                hermeticity_dependency_recording.DEPENDENCY_COVERAGE_DATA_ENV: inherited_data}):
+            verify_gate_hermeticity_isolation_contract()
+
+
 def verify_gate_hermeticity_isolation_contract():
     with tempfile.TemporaryDirectory(dir=chunked_suite.GATE_SHORT_TMPDIR_BASE) as scratch_home, \
             tempfile.TemporaryDirectory(dir=chunked_suite.GATE_SHORT_TMPDIR_BASE) as scratch_tmpdir, \
@@ -107,6 +116,7 @@ def verify_gate_hermeticity_isolation_contract():
                 frozen_home_database = config.HOME / HERMETICITY_FROZEN_HOME_SQLITE_FILENAME
                 with sqlite3.connect(frozen_home_database) as frozen_home_connection:
                     frozen_home_connection.execute(HERMETICITY_SQLITE_PROOF_DDL)
+                frozen_home_database.unlink()
             outside_uri = (
                 f"{config.SQLITE_FILE_URI_SCHEME}:{Path(__file__).resolve()}?"
                 f"{HERMETICITY_SQLITE_READ_ONLY_URI_QUERY}"
@@ -120,8 +130,10 @@ def verify_gate_hermeticity_isolation_contract():
             coverage_data_path = Path(external_tool_home) / (
                 f"{config.COVERAGE_DEFAULT_DATA_FILE_NAME}.{HERMETICITY_COVERAGE_PARALLEL_SUFFIX}"
             )
-            with sqlite3.connect(coverage_data_path) as coverage_connection:
-                coverage_connection.execute(HERMETICITY_SQLITE_PROOF_DDL)
+            with patch.dict(os.environ, {isolated_sqlite_audit.COVERAGE_DATA_FILE_ENVIRONMENT_KEY:
+                                         str(Path(external_tool_home) / config.COVERAGE_DEFAULT_DATA_FILE_NAME)}):
+                with sqlite3.connect(coverage_data_path) as coverage_connection:
+                    coverage_connection.execute(HERMETICITY_SQLITE_PROOF_DDL)
             assert coverage_data_path.is_file()
         environment["COVERAGE_PROCESS_START"] = hermeticity_pytest_runner.RCFILE
         with patch.dict(os.environ, {"COVERAGE_PROCESS_START": environment["COVERAGE_PROCESS_START"]}), \
@@ -137,15 +149,32 @@ def verify_gate_hermeticity_isolation_contract():
         # The pytest runner intentionally replaces the standalone runner's locally measured
         # scale with the controller fixture value passed to test_script.
         expected_runner_environment = dict(environment)
+        for recorder_key in (hermeticity_dependency_recording.DEPENDENCY_RECORD_ENV,
+                             hermeticity_pytest_runner.RUNNER_DEPENDENCY_MAP_ENV,
+                             isolated_sqlite_audit.COVERAGE_DATA_FILE_ENVIRONMENT_KEY,
+                             "COVERAGE_PROCESS_CONFIG"):
+            expected_runner_environment.pop(recorder_key, None)
         expected_runner_environment["COVERAGE_PROCESS_START"] = hermeticity_pytest_runner.RCFILE
         expected_runner_environment[chunked_suite.RUNNER_BUDGET_SCALE_ENV] = str(
             hermeticity_pytest_runner.MIN_RUNNER_SCALE)
         runner_environment = runner_child.call_args.args[1]
         shim_directory = runner_environment[hermeticity_dependency_recording.DEPENDENCY_PROCESS_DIR_ENV]
         assert Path(shim_directory).resolve().is_relative_to(Path(scratch_tmpdir).resolve())
-        expected_runner_environment["PYTHONPATH"] = os.pathsep.join(
-            filter(None, (shim_directory, environment.get("PYTHONPATH")))
-        )
+        previous_directory = environment.get(hermeticity_dependency_recording.DEPENDENCY_PROCESS_DIR_ENV)
+        previous_path = environment.get("PYTHONPATH", "").split(os.pathsep)
+        retained_path = (entry for entry in previous_path if entry and (
+            not previous_directory or Path(entry).resolve() != Path(previous_directory).resolve()))
+        expected_runner_environment["PYTHONPATH"] = os.pathsep.join((shim_directory, *retained_path))
+        expected_runner_environment[hermeticity_dependency_recording.DEPENDENCY_PROCESS_DIR_ENV] = shim_directory
+        expected_runner_environment[hermeticity_dependency_recording.DEPENDENCY_BYTECODE_ENV] = (
+            hermeticity_dependency_recording.DEPENDENCY_BYTECODE_DISABLED)
+        expected_runner_environment[hermeticity_dependency_recording.DEPENDENCY_COVERAGE_ROOT_ENV] = str(
+            hermeticity_dependency_recording.DEPENDENCY_REPO_ROOT)
+        expected_runner_environment[hermeticity_dependency_recording.DEPENDENCY_COVERAGE_DATA_ENV] = str(
+            Path(shim_directory) / hermeticity_dependency_recording.DEPENDENCY_COVERAGE_DATA_NAME)
+        expected_runner_environment[hermeticity_dependency_recording.DEPENDENCY_COVERAGE_CONFIG_ENV] = str(
+            Path(hermeticity_dependency_recording.__file__).with_name(
+                hermeticity_dependency_recording.DEPENDENCY_COVERAGE_CONFIG_NAME))
         assert expected_runner_environment.items() <= runner_environment.items()
         for broken_key in (*chunked_suite.GATE_ISOLATED_HOME_ENV_NAMES,
                            chunked_suite.GATE_STATE_HOME_ENV_NAME,
@@ -205,5 +234,6 @@ def verify_runner_preserves_verified_outer_dependency_coverage():
 
 if __name__ == "__main__":
     verify_chunked_child_home_and_scheduler_roots()
+    verify_hermeticity_with_inherited_coverage_data_path()
     verify_gate_hermeticity_isolation_contract()
     verify_runner_preserves_verified_outer_dependency_coverage()

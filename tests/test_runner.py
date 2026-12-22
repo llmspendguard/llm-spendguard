@@ -239,7 +239,6 @@ def test_script(script, runner_budget_scale):
             record_dir = pathlib.Path(scratch_tmpdir) / 'coverage-writers'
             env = dependency_recording_environment(env, record_dir)
             env["COVERAGE_PROCESS_START"] = RCFILE
-            env["COVERAGE_FILE"] = str(record_dir / '.coverage')
         cmd = [sys.executable, script]
         with host_test_subprocess_slot(script) as (slot_fds, slot_name):
             set_host_test_slot_environment(env, slot_fds, slot_name)
