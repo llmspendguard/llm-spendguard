@@ -64,7 +64,7 @@ _SEGS = [
 ]
 conv.segments = lambda tdir=None: _SEGS                      # stand in for the file scan (offline)
 from spendguard.analyze.learning import transcript_batch_link_cache
-transcript_batch_link_cache.iter_transcript_batch_links = lambda root, cache_path, lock_factory, read_uncached_links, use_cache=True: iter(_SEGS)
+transcript_batch_link_cache.iter_transcript_batch_links = lambda root, cache_path, lock_factory, read_uncached_links, convert_identity, convert_times, use_cache=True: iter(_SEGS)
 # MOCKED agentic result (what classify_items WOULD return) — s1/s2 classified; s3 deliberately NOT (cache miss);
 # s4 = the OVERRIDE: prior is lmm (it ran there) but the CONTENT is manga2anime, so the classifier returns manga2anime.
 conv._save_seg_cache({"s1": {"org": "Healiom", "team": "lmm", "project": "lmm", "confidence": 90},

@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; reject unrepresentable transcript cache file times",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/learning/transcript_batch_link_cache.py": {
+      "old": {
+        "max_cc": 9,
+        "mi": 43.06132992015216
+      },
+      "new": {
+        "max_cc": 9,
+        "mi": 41.84022076102542
+      }
+    }
+  }
+}

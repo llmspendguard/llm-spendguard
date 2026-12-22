@@ -22,6 +22,7 @@ MEMORY_LARGE_SEGMENTS = 4000
 MEMORY_MAX_RATIO = 5
 SQLITE_IDENTITY_SIGN_BIT = 1 << 63
 SQLITE_IDENTITY_UNSIGNED_LIMIT = 1 << 64
+SQLITE_OUT_OF_RANGE_FILE_TIME_NS = 9_999_999_999_000_000_000
 
 
 def _batch_link_record(role, content, cwd=""):
@@ -260,6 +261,54 @@ def test_batch_link_cache_accepts_sqlite_identity_boundaries():
                         assert db.execute("SELECT count(*) FROM links WHERE file=?", (str(path),)).fetchone()[0] == 0
 
 
+def test_batch_link_cache_rejects_out_of_range_file_times():
+    from spendguard.analyze.learning import transcript_batch_link_cache as link_cache
+    with TemporaryDirectory() as root, TemporaryDirectory() as cache_root, \
+            patch.object(conv, "_seg_get_all", return_value={}), \
+            patch.object(conv, "_prior_org_team", return_value=("", "")), \
+            patch.object(conv.config, "db_path", return_value=str(Path(cache_root) / "ledger.sqlite")):
+        paths = [Path(root) / (uuid4().hex + ".jsonl") for _ in range(2)]
+        batches = ["batch_" + uuid4().hex for _ in paths]
+        for path, batch in zip(paths, batches):
+            _write_batch_link_transcript(path, [_batch_link_record("assistant", batch, root)])
+        expected = _batch_link_map_uncached(root)
+        assert all(expected[batch]["project"] == Path(root).name.lower() for batch in batches)
+        cache = Path(cache_root) / link_cache.BATCH_LINK_CACHE_FILENAME
+        original_stat = os.stat
+        original_read = conv._stream_transcript_jsonl_lines
+        reads = []
+
+        def count_time_transcript_reads(filename):
+            reads.append(os.fspath(filename))
+            yield from original_read(filename)
+
+        def out_of_range_time_stat(filename, *args, **kwargs):
+            result = original_stat(filename, *args, **kwargs)
+            if os.fspath(filename) != str(paths[0]):
+                return result
+            return SimpleNamespace(st_dev=result.st_dev, st_ino=result.st_ino, st_size=result.st_size,
+                                   st_mtime_ns=mtime_ns if mtime_ns is not None else result.st_mtime_ns,
+                                   st_ctime_ns=ctime_ns if ctime_ns is not None else result.st_ctime_ns,
+                                   st_mode=result.st_mode)
+
+        with patch.object(conv, "_stream_transcript_jsonl_lines", side_effect=count_time_transcript_reads):
+            for mtime_ns, ctime_ns in ((SQLITE_OUT_OF_RANGE_FILE_TIME_NS, None),
+                                       (None, SQLITE_OUT_OF_RANGE_FILE_TIME_NS)):
+                assert conv.batch_project_map(root) == expected
+                with sqlite3.connect(cache) as db:
+                    assert db.execute("SELECT count(*) FROM files WHERE path=?", (str(paths[0]),)).fetchone()[0] == 1
+                    assert db.execute("SELECT count(*) FROM links WHERE file=?", (str(paths[0]),)).fetchone()[0] == 1
+                with patch.object(link_cache.os, "stat", side_effect=out_of_range_time_stat):
+                    for _ in range(2):
+                        reads.clear()
+                        assert conv.batch_project_map(root) == expected
+                        assert reads == [str(paths[0])]
+                        with sqlite3.connect(cache) as db:
+                            assert db.execute("SELECT count(*) FROM files WHERE path=?", (str(paths[0]),)).fetchone()[0] == 0
+                            assert db.execute("SELECT count(*) FROM links WHERE file=?", (str(paths[0]),)).fetchone()[0] == 0
+                            assert db.execute("SELECT count(*) FROM files WHERE path=?", (str(paths[1]),)).fetchone()[0] == 1
+
+
 def test_build_signals_reuses_one_batch_link_map():
     from spendguard import backfill, conv as public_conv, reconcile_openai
     from spendguard.egress import signal
@@ -280,4 +329,5 @@ if __name__ == "__main__":
     test_batch_link_cache_handles_corruption_busy_lock_and_private_prompts()
     test_batch_link_cache_rereads_growth_during_stream()
     test_batch_link_cache_accepts_sqlite_identity_boundaries()
+    test_batch_link_cache_rejects_out_of_range_file_times()
     test_build_signals_reuses_one_batch_link_map()

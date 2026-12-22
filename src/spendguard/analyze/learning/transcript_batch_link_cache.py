@@ -30,16 +30,24 @@ def _open_batch_link_db(path):
         raise
 
 
-def _stream_cached_batch_file(db, path, stat, read_uncached_links, convert_identity):
+def _batch_link_file_identity(stat, convert_identity, convert_times):
     try:
         device, inode = convert_identity(stat.st_dev), convert_identity(stat.st_ino)
     except ValueError:
+        return None
+    times = convert_times(stat)
+    if times is None:
+        return None
+    return (device, inode, stat.st_size, *times, BATCH_LINK_FORMAT_VERSION)
+
+
+def _stream_cached_batch_file(db, path, stat, read_uncached_links, convert_identity, convert_times):
+    identity = _batch_link_file_identity(stat, convert_identity, convert_times)
+    if identity is None:
         db.execute("DELETE FROM links WHERE file=?", (path,))
         db.execute("DELETE FROM files WHERE path=?", (path,))
         yield from read_uncached_links(path)
         return
-    identity = (device, inode, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
-                BATCH_LINK_FORMAT_VERSION)
     row = db.execute("SELECT device,inode,size,mtime_ns,ctime_ns,version,gap FROM files WHERE path=?", (path,)).fetchone()
     if row and tuple(row[:6]) == identity:
         if row[6]:
@@ -82,7 +90,8 @@ def _list_batch_link_transcripts(root):
     return [root]
 
 
-def iter_transcript_batch_links(root, cache_path, lock_factory, read_uncached_links, convert_identity, use_cache=True):
+def iter_transcript_batch_links(root, cache_path, lock_factory, read_uncached_links, convert_identity, convert_times,
+                                use_cache=True):
     """Yield links in the same file and segment order as the transcript scanner."""
     if not use_cache:
         files = _list_batch_link_transcripts(root)
@@ -112,7 +121,8 @@ def iter_transcript_batch_links(root, cache_path, lock_factory, read_uncached_li
                     except OSError:
                         yield from read_uncached_links(path)
                         continue
-                    yield from _stream_cached_batch_file(db, path, stat, read_uncached_links, convert_identity)
+                    yield from _stream_cached_batch_file(db, path, stat, read_uncached_links, convert_identity,
+                                                         convert_times)
                     if time.monotonic() - started >= BATCH_LINK_COMMIT_SECONDS:
                         db.commit()
                         db.execute("BEGIN")
