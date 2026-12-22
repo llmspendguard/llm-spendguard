@@ -32,7 +32,7 @@ The legacy submission index retains member locations and lookup fields, not copi
 
 ## Functional Requirements
 
-Under the owner directions of 2026-12-15 at 12:45, 13:02 and 15:06, SQLite-backed filesystem identities retain all unsigned 64-bit bits through signed integer storage and comparisons. Rebuildable caches count files whose identities cannot be represented without treating them as cache hits; durable archive and reclaim progress refuse unsafe identity evidence. Ordinary existing identities remain valid.
+SQLite-backed filesystem identities retain all unsigned 64-bit bits through signed integer storage and comparisons. Rebuildable caches count files whose identities cannot be represented without treating them as cache hits; durable archive and reclaim progress refuse unsafe identity evidence. Ordinary existing identities remain valid.
 
 Under the owner directions of 2026-12-15 at 12:45, 13:02 and 15:06, captured Codex stdio cleanup skips a process whose command-line inspection raises `SystemError` while it exits and continues inspecting the remaining candidates.
 

@@ -151,7 +151,9 @@ def test_unrepresentable_identity_is_counted_without_cache_hits():
         with sqlite3.connect(database) as db:
             assert not db.execute("SELECT * FROM overage_offsets").fetchall()
             assert not db.execute("SELECT * FROM directories").fetchall()
-            assert db.execute("SELECT device, inode FROM session_fact_files").fetchone() == (None, None)
+            for table in ("session_fact_files", "session_fact_messages", "session_fact_partial",
+                          "session_fact_identity", "session_fact_paths"):
+                assert not db.execute(f"SELECT * FROM {table}").fetchall(), table
 
 
 if __name__ == "__main__":
