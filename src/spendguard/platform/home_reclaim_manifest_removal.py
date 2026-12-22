@@ -9,6 +9,7 @@ from spendguard.platform.home_reclaim_allocation_ownership import RECLAIM_STAT_B
 from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
 from spendguard.platform.home_reclaim_references import RECLAIM_REMOVING, ReclaimReferenceRefusal, ReclaimReferenceUnknown
 from spendguard.platform.home_reclaim_walk_manifest import ReclaimWalkManifest
+from spendguard.platform.platform_accessors import sqlite_file_identity_or_oserror
 
 def reclaim_manifest_check_deadline(deadline):
     if deadline is not None and time.monotonic() >= deadline:
@@ -26,7 +27,7 @@ def reclaim_manifest_check_open_paths(pending, snapshot, manifest):
         else:
             if identities is None:
                 identities = manifest.remaining_identities()
-            if opened in identities:
+            if (sqlite_file_identity_or_oserror(opened[0]), sqlite_file_identity_or_oserror(opened[1])) in identities:
                 raise ReclaimReferenceRefusal("open file identity within candidate")
 
 
@@ -53,7 +54,8 @@ def reclaim_manifest_entry_handle(home, manifest, row):
 
 def reclaim_manifest_verify_entry(row, info):
     _, device, inode, mode, mtime, size, _, _, _, _, _ = row
-    if (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode)) != (device, inode, stat.S_IFMT(mode)):
+    if (sqlite_file_identity_or_oserror(info.st_dev), sqlite_file_identity_or_oserror(info.st_ino), stat.S_IFMT(info.st_mode)) != (
+            device, inode, stat.S_IFMT(mode)):
         raise OSError("reclaim manifest entry identity changed")
     if not stat.S_ISDIR(mode) and (info.st_mtime_ns, info.st_size) != (mtime, size):
         raise OSError("reclaim manifest entry changed")

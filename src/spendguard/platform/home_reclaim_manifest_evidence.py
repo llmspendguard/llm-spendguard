@@ -10,6 +10,7 @@ from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal, _as
 from spendguard.platform.home_reclaim_allocation_ownership import RECLAIM_NANOSECONDS_PER_SECOND
 from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
 from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown, reclaim_cache_path_check
+from spendguard.platform.platform_accessors import sqlite_file_identity_or_oserror
 
 RECLAIM_EVIDENCE_BATCH_ROWS = 64
 
@@ -33,7 +34,9 @@ def reclaim_manifest_evidence(manifest, home, protection, protect_nested, cutoff
         raise RuntimeError("reclaim walk manifest is incomplete")
     root = manifest.root
     paths = sorted(str(item) for item in open_snapshot if isinstance(item, Path))
-    identities = sorted(item for item in open_snapshot if isinstance(item, tuple))
+    identities = sorted((sqlite_file_identity_or_oserror(item[0]), sqlite_file_identity_or_oserror(item[1]))
+                        for item in open_snapshot if isinstance(item, tuple))
+    identity_set = set(identities)
     signature = json.dumps([str(home), str(root), protection, protect_nested, paths, identities], sort_keys=True)
     connection = manifest.connection
     with connection:
@@ -65,7 +68,8 @@ def reclaim_manifest_evidence(manifest, home, protection, protect_nested, cutoff
             previous = state["max_mtime_ns"]
             state["max_mtime_ns"] = mtime_ns if previous is None else max(previous, mtime_ns)
             state["foreign_device"] |= device != root_device
-            if state["open_refusal"] is None and (device, inode) in open_snapshot:
+            if state["open_refusal"] is None and (sqlite_file_identity_or_oserror(device),
+                                                   sqlite_file_identity_or_oserror(inode)) in identity_set:
                 state["open_refusal"] = f"open file within candidate: {path}"
             if protect_nested:
                 if stat.S_ISLNK(mode) and state["symlink_refusal"] is None:
@@ -103,7 +107,8 @@ def reclaim_manifest_evidence(manifest, home, protection, protect_nested, cutoff
                     current = os.fstat(descriptor)
                 finally:
                     os.close(descriptor)
-                unchanged = (current.st_dev, current.st_ino, current.st_mtime_ns) == (device, inode, mtime_ns)
+                unchanged = (sqlite_file_identity_or_oserror(current.st_dev), sqlite_file_identity_or_oserror(current.st_ino),
+                             current.st_mtime_ns) == (device, inode, mtime_ns)
             except OSError:
                 unchanged = False
             if not unchanged:

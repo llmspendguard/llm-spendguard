@@ -14,6 +14,7 @@ import time
 
 from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX, ReclaimReferenceUnknown
 from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
+from spendguard.platform.platform_accessors import sqlite_file_identity_or_oserror
 
 RECLAIM_STAT_BLOCK_BYTES = 512
 RECLAIM_NANOSECONDS_PER_SECOND = 1_000_000_000
@@ -225,7 +226,7 @@ def parse_reclaim_lsof_fields(output, *, roots=None):
                                              for root in root_names):
                     paths.add(Path(normalized))
                 if device is not None and inode is not None:
-                    paths.add((device, inode))
+                    paths.add((sqlite_file_identity_or_oserror(device), sqlite_file_identity_or_oserror(inode)))
     if not readable:
         return ReclaimReferenceUnknown("open-file listing has no readable absolute paths")
     return paths
@@ -235,6 +236,8 @@ def check_reclaim_open_paths(path, snapshot):
     from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal, ReclaimReferenceUnknown
     if isinstance(snapshot, ReclaimReferenceUnknown):
         raise snapshot
+    identities = {(sqlite_file_identity_or_oserror(item[0]), sqlite_file_identity_or_oserror(item[1]))
+                  for item in snapshot if isinstance(item, tuple)}
     candidate = path.resolve()
     for opened in snapshot:
         if isinstance(opened, Path) and (opened == candidate or opened.is_relative_to(candidate)):
@@ -247,7 +250,7 @@ def check_reclaim_open_paths(path, snapshot):
             entries.extend(Path(root) / name for name in (*directories, *files))
     for entry in entries:
         info = entry.lstat()
-        if (info.st_dev, info.st_ino) in snapshot:
+        if (sqlite_file_identity_or_oserror(info.st_dev), sqlite_file_identity_or_oserror(info.st_ino)) in identities:
             raise ReclaimReferenceRefusal(f"open file within candidate: {entry}")
 
 def reclaim_lsof_owner_output(path, executable, refusal_type):
