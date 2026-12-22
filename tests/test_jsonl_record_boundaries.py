@@ -252,23 +252,26 @@ if __name__ == '__main__':
     test_conversation_streaming_preserves_processing_errors()
 
 
-def test_segments_discards_late_invalid_json_before_processing_failure():
+def test_segments_preserves_processing_error_with_late_invalid_json():
     from spendguard.analyze.learning import conv
+    import pytest
 
     with TemporaryDirectory() as directory:
         path = Path(directory) / 'conversation.jsonl'
         invalid_content = {'message': {'content': [{'type': 'text', 'text': 1}]}}
         path.write_text(json.dumps(invalid_content) + '\n' + '{invalid json}\n')
-        assert conv.segments(str(path)) == []
+        with pytest.raises(TypeError):
+            conv.segments(str(path))
 
 
 if __name__ == '__main__':
-    test_segments_discards_late_invalid_json_before_processing_failure()
+    test_segments_preserves_processing_error_with_late_invalid_json()
 
 
-def test_conversation_late_read_failure_precedes_processing_failure():
+def test_conversation_late_read_failure_does_not_hide_processing_failure():
     from unittest.mock import patch
     from spendguard.analyze.learning import conv
+    import pytest
 
     class LateReadFailureFile:
         def __enter__(self):
@@ -286,9 +289,11 @@ def test_conversation_late_read_failure_precedes_processing_failure():
          patch.object(conv, '_text_of', side_effect=RuntimeError('processing error')), \
          patch.object(conv, 'build_conversation_event_index', return_value=({path: {}}, None)), \
          patch.object(conv, '_run_ids', return_value=set()):
-        assert conv._events_in(path, set()) == []
-        assert conv.batch_contexts(path) == {}
+        with pytest.raises(RuntimeError, match="processing error"):
+            conv._events_in(path, set())
+        with pytest.raises(RuntimeError, match="processing error"):
+            conv.batch_contexts(path)
 
 
 if __name__ == '__main__':
-    test_conversation_late_read_failure_precedes_processing_failure()
+    test_conversation_late_read_failure_does_not_hide_processing_failure()

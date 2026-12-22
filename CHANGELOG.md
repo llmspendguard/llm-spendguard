@@ -6,6 +6,10 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 - Codex pool shutdown joins recovery threads and names any thread that does not stop.
+- **A running sync says what it is doing.** Every sync phase is recorded as it starts and ends, and fleet health names the
+  running phase and how long it has run.
+- **Damaged transcripts no longer hide records.** Malformed lines are skipped and named in one report per file, with a count
+  and the first and last line. A record whose only fault is invalid UTF-8 is recovered.
 
 ## [0.16.84] — 2026-12-22
 

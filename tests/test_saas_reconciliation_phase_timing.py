@@ -68,3 +68,35 @@ except AssertionError:
     print("OK mutation: removing a sync phase timing fails the coverage guard")
 else:
     raise AssertionError("coverage guard accepted a missing sync phase")
+
+
+def test_saas_sync_chat_check_is_in_phase():
+    active = []
+    observed = []
+    order = []
+    complete = {"complete": True, "coverage": 100, "provider_total": 0, "ungoverned": 0,
+                "standing_gap": {}, "period": {}}
+    def observe_sync_phase(durations, phase, operation, **kwargs):
+        order.append(phase)
+        if phase in (saas.SAAS_SYNC_PHASE.readiness, saas.SAAS_SYNC_PHASE.contributor, saas.SAAS_SYNC_PHASE.due):
+            return True, ""
+        if phase == saas.SAAS_SYNC_PHASE.batch_reconciliation:
+            return complete
+        if phase == saas.SAAS_SYNC_PHASE.chat:
+            active.append(phase)
+            try:
+                return operation(**kwargs)
+            finally:
+                active.pop()
+        return {}
+    def observe_chat_check(chat, run_chat):
+        observed.append(tuple(active))
+        return {"skipped": "disabled"}
+    with (patch.object(saas, "measure_saas_reconciliation_phase", side_effect=observe_sync_phase),
+          patch.object(saas, "_saas_sync_chat_result", side_effect=observe_chat_check)):
+        saas._sync_with_recovery_scope(if_due=True)
+    assert observed == [(saas.SAAS_SYNC_PHASE.chat,)], observed
+    assert tuple(order) == saas.SAAS_SYNC_PHASE_NAMES, order
+
+
+test_saas_sync_chat_check_is_in_phase()
