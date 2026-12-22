@@ -7,6 +7,11 @@ from datetime import datetime, timezone
 from contextlib import ExitStack
 from pathlib import Path
 import sys
+import csv
+import hashlib
+import io
+import json
+import zipfile
 import subprocess
 import tomllib
 from threading import Barrier, Lock, get_ident
@@ -133,6 +138,20 @@ def wheel_fixture_target(root):
             "green_version": WHEEL_FIXTURE_VERSION, "checkout": str(root)}
 
 
+def create_convergence_fixture_wheel(root, target):
+    directory = root / distribution.DISTRIBUTION_WHEELS_DIRECTORY / target["sha"]
+    directory.mkdir(parents=True, exist_ok=True)
+    wheel = directory / f"llm_spendguard-{target['version']}-py3-none-any.whl"
+    record_name = f"llm_spendguard-{target['version']}.dist-info/RECORD"
+    stream = io.StringIO(newline="")
+    csv.writer(stream).writerows([["spendguard/__init__.py", "fixture-digest", "1"], [record_name, "", ""]])
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(record_name, stream.getvalue())
+    wheel.with_name(wheel.name + distribution.DISTRIBUTION_WHEEL_PROVENANCE_SUFFIX).write_text(
+        json.dumps({"sha": target["sha"], "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest()}))
+    return stream.getvalue()
+
+
 def editable_fixture_install(checkout):
     return {"install_kind": manifest.MANIFEST_EDITABLE_KIND, "wheel_version": None,
             "editable_origin": str(checkout)}
@@ -178,15 +197,24 @@ def test_distribution_non_editable_consumer_is_not_dev(tmp_path):
 
 def test_distribution_prefer_installed_attestation_accepts_target_wheel_probe(tmp_path):
     target = wheel_fixture_target(tmp_path)
+    record = create_convergence_fixture_wheel(tmp_path, target)
     target_probe = {"confirmed": True, "version": WHEEL_FIXTURE_VERSION,
-                    "metadata_version": WHEEL_FIXTURE_VERSION}
+                    "metadata_version": WHEEL_FIXTURE_VERSION, "installed_record": record}
     for stale_install in (
             {"install_kind": manifest.MANIFEST_EDITABLE_KIND, "wheel_version": None,
              "prefer_installed": True},
             {"install_kind": manifest.MANIFEST_WHEEL_KIND, "wheel_version": WHEEL_FIXTURE_OLD_VERSION,
              "prefer_installed": True}):
-        assert distribution.distribution_install_attestation(
-            stale_install, target_probe, target) == (True, None)
+        with patch.object(distribution.config, "HOME", tmp_path):
+            assert distribution.distribution_install_attestation(stale_install, target_probe, target) == (True, None)
+            missing_record = {key: value for key, value in target_probe.items() if key != "installed_record"}
+            assert distribution.distribution_install_attestation(stale_install, missing_record, target)[0] is False
+    for provenance in (tmp_path / distribution.DISTRIBUTION_WHEELS_DIRECTORY / target["sha"]).glob(
+            "*" + distribution.DISTRIBUTION_WHEEL_PROVENANCE_SUFFIX):
+        provenance.unlink()
+    fresh_target = wheel_fixture_target(tmp_path)
+    with patch.object(distribution.config, "HOME", tmp_path):
+        assert distribution.distribution_install_attestation(stale_install, target_probe, fresh_target)[0] is False
 
 
 def test_distribution_wheel_attestation_rejects_src_first_hook(tmp_path):
@@ -239,7 +267,7 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
         if command[1:] == convergence_backend_install:
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         assert "--no-deps" in command and "--no-build-isolation" in command
-        (tmp_path / "state" / distribution.DISTRIBUTION_WHEELS_DIRECTORY / wheel_name).touch()
+        (Path(command[command.index("--wheel-dir") + 1]) / wheel_name).touch()
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     with patch.object(distribution.config, "HOME", tmp_path / "state"), patch.object(
@@ -256,15 +284,17 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
     ]
 
     wrong_target = {**target, "version": WHEEL_FIXTURE_OLD_VERSION}
-    with patch.object(distribution.config, "HOME", tmp_path / "state"):
+    with patch.object(distribution.config, "HOME", tmp_path / "state"), patch.object(
+            distribution.subprocess, "run", side_effect=fixture_build):
         try:
             distribution.ensure_distribution_wheel(wrong_target, tmp_path, WHEEL_FIXTURE_POLICY)
-        except FileNotFoundError as exc:
+        except ValueError as exc:
+            assert "built wheel version does not match target" in str(exc)
             assert WHEEL_FIXTURE_OLD_VERSION in str(exc)
         else:
-            raise AssertionError("missing rollback wheel was silently accepted")
+            raise AssertionError("wrong-version rollback wheel was silently accepted")
 
-
+@patch.object(distribution, "compare_distribution_wheel_record", new=lambda *_: (True, None))
 @patch.object(distribution.fleet, 'interpreter_registration_refusal', new=lambda *_: None)
 def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_path):
     tmp_path = tmp_path.resolve()
@@ -361,8 +391,9 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
 @patch.object(distribution.fleet, 'interpreter_registration_refusal', new=lambda *_: None)
 def test_distribution_check_reports_install_kind_reasons(tmp_path):
     target = wheel_fixture_target(tmp_path)
+    record = create_convergence_fixture_wheel(tmp_path, target)
     probe = {"confirmed": True, "version": WHEEL_FIXTURE_VERSION,
-             "metadata_version": WHEEL_FIXTURE_VERSION, "sha": None,
+             "installed_record": record, "metadata_version": WHEEL_FIXTURE_VERSION, "sha": None,
              "dirty": True, "gate_enforcing": True}
     correct_python = str(tmp_path / "correct" / "bin" / "python")
     wrong_python = str(tmp_path / "wrong" / "bin" / "python")
@@ -399,7 +430,7 @@ def test_distribution_check_reports_install_kind_reasons(tmp_path):
     def probe_wheel_fixture_interpreter(python, policy):
         site = Path(python).parent.parent / "site-packages"
         return {**probe, "import_path": str(site / "spendguard" / "__init__.py"), "site_packages": [str(site)]}
-    with patch.object(distribution.setup, "discover_distribution_interpreters", return_value=inventory), patch.object(distribution, "resolve_distribution_target", return_value=target), patch.object(
+    with patch.object(distribution.config, "HOME", tmp_path), patch.object(distribution.setup, "discover_distribution_interpreters", return_value=inventory), patch.object(distribution, "resolve_distribution_target", return_value=target), patch.object(
             distribution, "distribution_policy", return_value=WHEEL_FIXTURE_POLICY), patch.object(
             distribution.consumer_audit, "audit_consumer_workspaces",
             return_value={"consumers": [], "pruned_at_depth": []}), patch.object(
@@ -411,6 +442,7 @@ def test_distribution_check_reports_install_kind_reasons(tmp_path):
             distribution, "attest_distribution_host", return_value=healthy_host):
         result = distribution.distribute_fleet(check=True, roots=[])
     rows = {row["surface"]: row for row in result["surfaces"]}
+    assert rows[correct_python]["on_version"] is True
     assert rows[correct_python]["straggler_reason"] is None
     assert rows[wrong_python]["straggler_reason"] == "wrong_version"
     assert rows[editable_python]["straggler_reason"] == "still_editable"

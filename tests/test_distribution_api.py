@@ -5,6 +5,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-distribution-api-")
 import ast
 import copy
+import hashlib
 import inspect
 import tempfile
 import zipfile
@@ -84,7 +85,7 @@ def exercise_distribution_api_red_green():
 def exercise_distribution_wheel_consumer_identity():
     """A wheel-backed importer has a frozen version, but intentionally no Git SHA."""
     from spendguard.platform import manifest
-    target = {"version": API_FIXTURE_VERSION, "sha": API_FIXTURE_SHA}
+    target = distribution_api.DistributionRunWheelTarget({"version": API_FIXTURE_VERSION, "sha": API_FIXTURE_SHA})
     consumer = {"pid": API_FIXTURE_PID, "pid_create_time": API_FIXTURE_CREATED,
                 "served_sha": None, "version": API_FIXTURE_VERSION, "dirty": False,
                 "gate_enforcing": True, "identity_verified": True,
@@ -100,8 +101,11 @@ def exercise_distribution_wheel_consumer_identity():
         wheel = Path(root) / "fixture.whl"
         with zipfile.ZipFile(wheel, "w") as archive:
             archive.writestr(API_FIXTURE_RECORD_PATH, API_FIXTURE_RECORD)
+        identity = (str(distribution_api.distribution_wheel_cache_path()), target["version"], target["sha"])
+        wheel_content = wheel.read_bytes()
+        target.wheel_proofs[identity] = {wheel: (wheel_content, hashlib.sha256(wheel_content).hexdigest())}
         probe["installed_record"] = API_FIXTURE_RECORD + "fixture.dist-info/INSTALLER,sha256=installer,1\n"
-        with patch.object(distribution_api, "cached_distribution_wheels", return_value=[wheel]):
+        with patch.object(distribution_api, "proven_distribution_target_wheels", return_value=[wheel]):
             assert not distribution_api.attest_distribution_api_consumers(target, check=True, settings={})[0]["straggler_reason"]
             probe["installed_record"] = API_FIXTURE_RECORD.replace("sha256=fixture", "sha256=different")
             assert distribution_api.attest_distribution_api_consumers(target, check=True, settings={})[0]["straggler_reason"] == "installed RECORD differs from target wheel"

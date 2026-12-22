@@ -9,6 +9,7 @@ from spendguard import adapters, dispatch, lane_balance, lane_catalog, lane_band
 
 TEST_INTENT = "fan-reacquisition-regression"
 TASK_DEADLINE_S = 2.0
+COMMIT_ORDER_DEADLINE_S = 24 * 60 * 60
 
 
 def test_expired_admission_never_calls_dispatch():
@@ -129,7 +130,7 @@ def test_every_executor_and_lane_commits_before_provider():
                     ):
                         stack.enter_context(item)
                     options = {"model_for": lambda task: "test-provider:test-model"} if pinned else {}
-                    lane_balance.bulk_delegate(["task"], TEST_INTENT, force=True, deadline_s=TASK_DEADLINE_S,
+                    lane_balance.bulk_delegate(["task"], TEST_INTENT, force=True, deadline_s=COMMIT_ORDER_DEADLINE_S,
                                                hedge_ms=0, executor=executor, **options)
     assert len(observations) == len(lanes) * len(executors) * 2, observations
     assert all(admitted for _, _, _, admitted in observations), observations

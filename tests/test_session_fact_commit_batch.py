@@ -102,7 +102,24 @@ def test_session_fact_batch_checkpoints_byte_limit_within_file():
         db.close()
 
 
+
+def test_session_fact_configuration_declarations_and_bounds():
+    from spendguard import config_schema, setup
+
+    expected = {
+        "batch_bytes": (claudecode.SESSION_FACT_BATCH_BYTES_DEFAULT, "SPENDGUARD_SESSION_FACT_BATCH_BYTES", "int"),
+        "batch_seconds": (claudecode.SESSION_FACT_BATCH_SECONDS_DEFAULT, "SPENDGUARD_SESSION_FACT_BATCH_SECONDS", "float"),
+        "lock_wait_seconds": (claudecode.SESSION_FACT_LOCK_WAIT_SECONDS_DEFAULT, None, "float"),
+    }
+    declarations = {s["key"]: s for s in config_schema.SETTINGS if s["section"] == "session_facts"}
+    for key, (default, env, kind) in expected.items():
+        setting = declarations[key]
+        assert (setting["default"], setting["env"], setting["kind"]) == (default, env, kind)
+        assert setup.set_declared_configuration_value("session_facts." + key, "-0.5" if kind == "float" else "0") == 2
+    assert expected["batch_bytes"][0] == claudecode.SESSION_FACT_CHUNK_BYTES
+
 if __name__ == "__main__":
+    test_session_fact_configuration_declarations_and_bounds()
     test_session_fact_commit_batch_respects_bytes_time_and_large_files()
     test_session_fact_batch_counts_unterminated_records()
     test_session_fact_batch_checkpoints_elapsed_time_within_file()

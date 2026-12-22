@@ -144,3 +144,23 @@ def __getattr__(attribute_name):
     raise AttributeError(attribute_name)
 
 RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT = 24
+
+
+FILE_IDENTITY_BITS = 64
+FILE_IDENTITY_MODULUS = 1 << FILE_IDENTITY_BITS
+FILE_IDENTITY_SIGN_BIT = FILE_IDENTITY_MODULUS >> 1
+
+
+def sqlite_file_identity(value):
+    """Map a signed or unsigned filesystem identity to SQLite's signed representation."""
+    if not isinstance(value, int) or not -FILE_IDENTITY_SIGN_BIT <= value < FILE_IDENTITY_MODULUS:
+        raise ValueError("filesystem identity is outside the supported 64-bit range")
+    return value if value < FILE_IDENTITY_SIGN_BIT else value - FILE_IDENTITY_MODULUS
+
+
+def sqlite_file_identity_or_oserror(value):
+    """Treat an unrepresentable filesystem identity as a filesystem refusal."""
+    try:
+        return sqlite_file_identity(value)
+    except ValueError as error:
+        raise OSError("filesystem identity is outside the supported 64-bit range") from error

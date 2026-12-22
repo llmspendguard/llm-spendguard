@@ -7,6 +7,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+from types import SimpleNamespace
 import time
 from unittest.mock import patch
 
@@ -17,6 +18,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 
 from spendguard import config, fleet
 
+FLEET_LARGE_DEVICE_IDENTITY = 1 << 63
 DEAD_PID = 81901
 LIVE_PID = 81902
 IDENTITY_TIME = "1234"
@@ -190,8 +192,56 @@ def test_fleet_snapshot_retry_and_named_exhaustion():
         assert fleet.fleet_summary()["unreviewed"] > 0
 
 
+def test_fleet_large_device_registration_and_retirement():
+    root = config.HOME / "large-device-environment"
+    root.mkdir()
+    executable = root / "python"
+    actual_stat = fleet.pathlib.Path.stat
+
+    def large_device_stat(path, *args, **kwargs):
+        stat = actual_stat(path, *args, **kwargs)
+        if path in (root, config.HOME):
+            wrapped = SimpleNamespace(**{name: getattr(stat, name) for name in dir(stat) if name.startswith("st_")})
+            wrapped.st_dev = FLEET_LARGE_DEVICE_IDENTITY
+            return wrapped
+        return stat
+
+    with patch.object(fleet.sys, "executable", str(executable)), patch.object(fleet.sys, "prefix", str(root)), \
+         patch.object(fleet.pathlib.Path, "stat", autospec=True, side_effect=large_device_stat):
+        assert fleet.register_enforcing_interpreter(), fleet._registration_failure
+        entry = next(row for row in fleet.registered_interpreters() if row["python_executable"] == str(executable))
+        assert entry["venv_device"] < 0
+        root.rmdir()
+        assert fleet._fleet_interpreter_retirement_reason(entry) == fleet.FLEET_RETIRED_RECORDED_FS_REASON
+
+
+def test_fleet_out_of_range_device_remains_registered():
+    root = config.HOME / "invalid-device-environment"
+    root.mkdir()
+    executable = root / "python"
+    actual_stat = fleet.pathlib.Path.stat
+
+    def invalid_device_stat(path, *args, **kwargs):
+        stat = actual_stat(path, *args, **kwargs)
+        if path == root:
+            wrapped = SimpleNamespace(**{name: getattr(stat, name) for name in dir(stat) if name.startswith("st_")})
+            wrapped.st_dev = FLEET_LARGE_DEVICE_IDENTITY << 1
+            return wrapped
+        return stat
+
+    with patch.object(fleet.sys, "executable", str(executable)), patch.object(fleet.sys, "prefix", str(root)), \
+         patch.object(fleet.pathlib.Path, "stat", autospec=True, side_effect=invalid_device_stat):
+        assert fleet.register_enforcing_interpreter(), fleet._registration_failure
+        entry = next(row for row in fleet.registered_interpreters() if row["python_executable"] == str(executable))
+        assert entry["venv_device"] is None
+        root.rmdir()
+        assert fleet._fleet_interpreter_retirement_reason(entry) is None
+
+
 if __name__ == "__main__":
     test_fleet_retirement_records_dead_and_preserves_live()
+    test_fleet_large_device_registration_and_retirement()
+    test_fleet_out_of_range_device_remains_registered()
     test_missing_registered_interpreter_is_audited()
     test_missing_binary_retirement_and_reappearance()
     test_missing_interpreter_requires_mounted_location()

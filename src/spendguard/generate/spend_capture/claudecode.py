@@ -18,6 +18,7 @@ from ...capability_cli_parsing import registered_cli_option_token
 import os, json, glob, pathlib, datetime, hashlib, time, sqlite3
 
 from ... import config, conv, pricing
+from spendguard.platform import sqlite_file_identity
 
 _TOOL_FILE_KEYS = ("file_path", "path", "notebook_path")
 OVERAGE_DISCARDED_EVIDENCE_SAMPLE_CAP = 20
@@ -32,11 +33,11 @@ RESIDENCY_SUMMARY_FRESHNESS_SECONDS = 60.0
 RESIDENCY_SUMMARY_CACHE_MAX_BYTES = 1_048_576
 RESIDENCY_SUMMARY_CACHE_NAME = "residency_summary_cache.json"
 SESSION_FACT_FORMAT_VERSION = 1
-SESSION_FACT_CHUNK_BYTES = 4 * 1024 * 1024
+SESSION_FACT_CHUNK_BYTES = config.SESSION_FACT_CHUNK_BYTES_DEFAULT
 SESSION_FACT_STABILITY_ATTEMPTS = 3
 SESSION_FACT_BATCH_BYTES_DEFAULT = SESSION_FACT_CHUNK_BYTES
-SESSION_FACT_BATCH_SECONDS_DEFAULT = 1.0
-SESSION_FACT_LOCK_WAIT_SECONDS_DEFAULT = 1.0
+SESSION_FACT_BATCH_SECONDS_DEFAULT = config.SESSION_FACT_BATCH_SECONDS_CONFIG_DEFAULT
+SESSION_FACT_LOCK_WAIT_SECONDS_DEFAULT = config.SESSION_FACT_LOCK_WAIT_SECONDS_CONFIG_DEFAULT
 SESSION_FACT_LOCK_POLL_SECONDS = 0.05
 SESSION_FACT_USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
@@ -331,6 +332,14 @@ def _overage_events_cache_path():
     return os.path.join(os.path.dirname(config.db_path()), TRANSCRIPT_CACHE_FILENAME)
 
 
+
+def _session_sqlite_identity(stat):
+    """Return the cache identity, or None when the file cannot be cached."""
+    try:
+        return sqlite_file_identity(stat.st_dev), sqlite_file_identity(stat.st_ino)
+    except ValueError:
+        return None
+
 def _walk_session_files_uncached(root, suffix, prefix=""):
     """Visit files in glob's files-before-subdirectories order without recursive glob overhead."""
     try:
@@ -365,7 +374,8 @@ def _walk_session_files(root, suffix, prefix=""):
                 return
             seen.add(directory)
             entry = old.get(directory)
-            if (entry and entry[:3] == (stat.st_dev, stat.st_ino, stat.st_mtime_ns)
+            identity = _session_sqlite_identity(stat)
+            if (identity is not None and entry and entry[:3] == (*identity, stat.st_mtime_ns)
                     and entry[3] - stat.st_mtime_ns > DIRECTORY_CACHE_RACY_WINDOW_NS):
                 files, directories = json.loads(entry[4])
             else:
@@ -378,9 +388,12 @@ def _walk_session_files(root, suffix, prefix=""):
                     directories = [item.name for item in items if item.is_dir(follow_symlinks=False)]
                 except FileNotFoundError:
                     return
-                db.execute("INSERT OR REPLACE INTO directories VALUES (?, ?, ?, ?, ?, ?, ?)",
-                           (root, directory, stat.st_dev, stat.st_ino, stat.st_mtime_ns, scanned,
-                            json.dumps((files, directories))))
+                if identity is not None:
+                    db.execute("INSERT OR REPLACE INTO directories VALUES (?, ?, ?, ?, ?, ?, ?)",
+                               (root, directory, *identity, stat.st_mtime_ns, scanned,
+                                json.dumps((files, directories))))
+                else:
+                    db.execute("DELETE FROM directories WHERE root = ? AND path = ?", (root, directory))
             for name in files:
                 if name.startswith(prefix) and name.endswith(suffix):
                     yield os.path.join(directory, name)
@@ -437,8 +450,9 @@ def _session_cache_scan(kind, paths, parser):
                 continue
             seen.add(path)
             entry = old.get(path)
+            identity = _session_sqlite_identity(stat) if kind == "overage" else None
             if (entry and entry[:2] == (stat.st_size, stat.st_mtime_ns)
-                    and (kind != "overage" or (path in offsets and offsets[path][:2] == (stat.st_dev, stat.st_ino)))):
+                    and (kind != "overage" or (identity is not None and path in offsets and offsets[path][:2] == identity))):
                 try:
                     results.append({} if kind == "overage" and entry[2] == OVERAGE_EMPTY_CONTRIBUTION
                                    else json.loads(entry[2]))
@@ -450,7 +464,7 @@ def _session_cache_scan(kind, paths, parser):
                 reason = "cold"
                 if entry and prior:
                     device, inode, offset, fingerprint = prior
-                    if (stat.st_dev, stat.st_ino) != (device, inode):
+                    if identity is None or identity != (device, inode):
                         reason = "inode_replaced"
                     elif stat.st_size < entry[0] or stat.st_size < offset:
                         reason = "truncated"
@@ -464,8 +478,11 @@ def _session_cache_scan(kind, paths, parser):
                 else:
                     value, offset = parser(path, resumable=True)
                 fingerprint = _overage_prefix_fingerprint(path, offset)
-                db.execute("INSERT OR REPLACE INTO overage_offsets VALUES (?, ?, ?, ?, ?)",
-                           (path, stat.st_dev, stat.st_ino, offset, fingerprint))
+                if identity is not None:
+                    db.execute("INSERT OR REPLACE INTO overage_offsets VALUES (?, ?, ?, ?, ?)",
+                               (path, *identity, offset, fingerprint))
+                else:
+                    db.execute("DELETE FROM overage_offsets WHERE path = ?", (path,))
             else:
                 value = parser(path)
             results.append(value)
@@ -1620,7 +1637,8 @@ def _scan_session_fact_file(db, path, stat, previous, progress, files_done, file
     fresh = {"cwd": None, "branch": "", "prompt": "", "first_record_seen": False, "first_day": ""}
     # A changed file may have been rewritten before it grew. A bounded
     # fingerprint cannot establish that its entire cached prefix is intact.
-    resume = bool(previous and previous[0:4] == (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    identity = _session_sqlite_identity(stat)
+    resume = bool(identity is not None and previous and previous[0:4] == (*identity, stat.st_size, stat.st_mtime_ns)
                   and previous[6] == SESSION_FACT_FORMAT_VERSION and stat.st_size >= previous[4])
     if resume:
         resume = _overage_prefix_fingerprint(path, previous[4]) == previous[5]
@@ -1639,7 +1657,7 @@ def _scan_session_fact_file(db, path, stat, previous, progress, files_done, file
         fingerprint = _overage_prefix_fingerprint(path, offset)
         byte_count[0] += min(offset, OVERAGE_FINGERPRINT_WINDOW_BYTES)
         db.execute("INSERT OR REPLACE INTO session_fact_files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                   (path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, offset, fingerprint,
+                   (path, *(identity or (None, None)), stat.st_size, stat.st_mtime_ns, offset, fingerprint,
                     int(complete), SESSION_FACT_FORMAT_VERSION, json.dumps(metadata)))
         batch_state["bytes"] += stream.tell() - checkpoint_position[0]
         checkpoint_position[0] = stream.tell()
@@ -1867,7 +1885,8 @@ def _read_owned_session_digests(days=None, progress=None, use_cache=True):
                 identity = db.execute("SELECT ctime FROM session_fact_identity WHERE path = ?", (path,)).fetchone()
                 if not identity or identity[0] != stat.st_ctime_ns:
                     previous = None
-                if not (previous and previous[:4] == (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                cache_identity = _session_sqlite_identity(stat)
+                if not (cache_identity is not None and previous and previous[:4] == (*cache_identity, stat.st_size, stat.st_mtime_ns)
                         and previous[6] == SESSION_FACT_FORMAT_VERSION and previous[8]):
                     if not scan_listed_session_fact(path, stat, previous, progress, index):
                         continue

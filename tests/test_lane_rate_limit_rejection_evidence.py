@@ -144,12 +144,13 @@ def test_rejection_without_dispatch_admission_refuses_retry():
 
 
 def test_substitute_timeout_accounts_for_rate_limit_retry():
-    import time
-
     observed = []
     attempts = []
     delay = 0.1
     budget = 2.0
+    clock = [0.0]
+    def advance_retry_clock(seconds):
+        clock[0] += seconds
     def run_lane(*args, **kwargs):
         attempts.append(True)
         if len(attempts) == 1:
@@ -157,9 +158,12 @@ def test_substitute_timeout_accounts_for_rate_limit_retry():
         return {"error": "unavailable", "status_code": 500}
     lane = SimpleNamespace(TIMEOUT_S=budget, run_prompt=run_lane)
     def substitute(*args, **kwargs):
-        observed.append((time.monotonic(), kwargs["timeout_s"]))
+        deadline_read = clock[0]
+        advance_retry_clock(delay)  # The caller can be descheduled after computing the timeout.
+        observed.append((deadline_read, kwargs["timeout_s"]))
         return {"text": "served", "error": None}
-    with (patch.object(adapters, "_lane_for", return_value=("fixture-lane", lane)),
+    with (patch.object(adapters, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=advance_retry_clock)),
+          patch.object(adapters, "_lane_for", return_value=("fixture-lane", lane)),
           patch.object(adapters, "_adapter_provider_already_admitted", return_value=False),
           patch.object(adapters.config, "api_key", return_value=None),
           patch.object(dispatch, "holding", return_value=True),
@@ -172,10 +176,10 @@ def test_substitute_timeout_accounts_for_rate_limit_retry():
           patch.object(lane_balance, "quality_equivalent_free_substitutes", return_value=["gemini:fixture"]),
           patch.object(admission_accessors, "resolve__ready", return_value=True),
           patch.object(adapters, "call", side_effect=substitute)):
-        started = time.monotonic()
         result = adapters._call_once("zai:glm-5.2", "fixture", max_tokens=300, timeout_s=budget)
     assert result["text"] == "served" and len(attempts) == 2
-    assert observed and observed[0][1] <= budget - (observed[0][0] - started) + 0.02
+    assert observed and observed[0][0] == pytest.approx(delay)
+    assert observed[0][1] == pytest.approx(budget - observed[0][0])
 
 
 def test_queue_poll_rejection_does_not_authorize_later_server_failure():

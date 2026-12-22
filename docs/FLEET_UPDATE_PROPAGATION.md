@@ -43,6 +43,26 @@ A supervised daemon can instead call `release.exit_if_stale()` periodically or b
 
 ## Deploy integration
 
+`spendguard distribute` targets the green pointer, even when the running source is newer or otherwise different.
+Its output identifies the target version alongside the convergence summary. When the running version or known
+commit differs, the first line and summary also show both identities and the `spendguard deploy` promotion command;
+JSON exposes the same information in `running_source_drift` (or null when no difference is established). When
+present, its `running` and `target` objects each contain `version` and `sha`; `promote_command` names the command. Deploy
+promotes the checkout's current HEAD, so run it from the intended checkout after verifying its HEAD.
+
+Distribution stores and selects wheels in a commit-specific cache directory. It only reuses a wheel when its
+recorded build commit matches the target; an unattributed wheel is rebuilt from that commit. The installer receives
+only the selected commit's wheel, and installed content is checked against that wheel. A rollback resolves the
+requested version's release tag and verifies the version in that commit; it fails if the release commit cannot be
+established. The green version and commit remain separate for the drift notice.
+
+Owner 2026-12-15 12:45, 13:02 and 15:06: retain records, ship working behaviour and keep request paths within time
+bounds; wheel verification is reused within a distribution run.
+
+The pre-push clean interpreter is reused only when its fingerprint matches and its installed metadata satisfies the
+declared requirements, including the installed extras. An incomplete reused environment is rebuilt; an incomplete
+fresh install fails without recording a fingerprint and identifies its unsatisfied requirements.
+
 The default HEAD promotion fetches the configured Git upstream and refuses a checkout behind that upstream, or
 one whose upstream or ancestry cannot be established. If fetch fails, it warns and checks the last locally known
 upstream; this permits offline deployment while making the freshness limit visible. Explicit-commit promotion is

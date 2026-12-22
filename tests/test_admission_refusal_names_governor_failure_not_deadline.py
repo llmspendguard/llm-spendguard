@@ -17,6 +17,7 @@ REFUSAL_MODEL = "refusal-test-model"
 REFUSAL_PROMPT = "offline admission test"
 REFUSAL_INTENT = "admission-refusal-test"
 REFUSAL_BUDGET = 1.0
+REFUSAL_NON_TIMING_BUDGET = 24 * 60 * 60
 REFUSAL_RPM = 60
 REFUSAL_DEADLINE = "deadline_exceeded"
 REFUSAL_GOVERNOR = "governor_unavailable"
@@ -66,7 +67,7 @@ def vendor_call_names_governor_failure_not_deadline():
     error = refusal_store_error()
     with ExitStack() as stack:
         transport = refusal_setup(stack, error)
-        result = vendor_call.call(REFUSAL_VENDOR, REFUSAL_MODEL, REFUSAL_PROMPT, deadline_s=REFUSAL_BUDGET)
+        result = vendor_call.call(REFUSAL_VENDOR, REFUSAL_MODEL, REFUSAL_PROMPT, deadline_s=REFUSAL_NON_TIMING_BUDGET)
     observed = f"observed {type(result).__name__} kind={result.kind!r} error={result.error!r}"
     assert result.kind == REFUSAL_GOVERNOR, observed
     refusal_check_store_text(result.error, error, observed)
@@ -85,7 +86,7 @@ def adapters_call_names_governor_failure_not_deadline():
         with ExitStack() as stack:
             transport = refusal_setup(stack, error)
             result = adapters.call(REFUSAL_MODEL, REFUSAL_PROMPT, intent=REFUSAL_INTENT,
-                                   governed=(label == REFUSAL_LABELS[0]), timeout_s=REFUSAL_BUDGET)
+                                   governed=(label == REFUSAL_LABELS[0]), timeout_s=REFUSAL_NON_TIMING_BUDGET)
         observed = f"observed {type(result).__name__} label={label!r} result={result!r}"
         assert result.get("text") is None, observed
         assert result.get("error", "").startswith(f"dispatch {REFUSAL_GOVERNOR} ({label}): "), observed
@@ -159,7 +160,7 @@ def first_ok_files_governor_unavailable_as_a_failure():
     result = vendor_call.Result(REFUSAL_GOVERNOR, REFUSAL_VENDOR, REFUSAL_MODEL, error=REFUSAL_GOVERNOR_TEXT)
     with patch.object(vendor_call, "call", return_value=result), patch.object(vendor_call, "_attempt", transport):
         fan = vendor_call.first_ok([(REFUSAL_VENDOR, REFUSAL_MODEL)], REFUSAL_PROMPT,
-                                   deadline_s=REFUSAL_BUDGET, wait_for_inflight=True)
+                                   deadline_s=REFUSAL_NON_TIMING_BUDGET, wait_for_inflight=True)
     observed = f"observed {type(fan).__name__} result kind={result.kind!r} error={result.error!r} fan={fan!r}"
     assert not fan["complete"] and not fan["ok"] and fan["failed"] == [result], observed
     assert transport.call_count == 0, f"{observed}; transport calls={transport.call_count}"

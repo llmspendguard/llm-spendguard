@@ -187,7 +187,10 @@ def test_pool_handshake_timeouts_back_off_and_reach_lane_health():
                 patch.object(pool, "_slots", SimpleNamespace(acquire=Mock(side_effect=DispatchTimeout))):
             pool._pool_maintain_warmth()
         health = save.call_args.args[1]
-        with patch.object(lanes.config, "load_state", return_value=health):
+        # The health consumer has a freshness deadline; own its clock so scheduler
+        # delays cannot turn this propagation test into a stale-snapshot test.
+        with patch.object(lanes.config, "load_state", return_value=health), \
+                patch.object(lanes.time, "time", return_value=health["asof"]):
             row = lanes._merge_codex_pool_health_snapshot([{"lane": "codex"}])[0]
         assert row["pool_degraded_count"] == POOL_HANDSHAKE_SLOT_COUNT
         assert row["pool_effective_size"] == POOL_HANDSHAKE_SLOT_COUNT
