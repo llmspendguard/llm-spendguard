@@ -9,6 +9,7 @@ import tarfile
 import uuid
 
 from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
+from spendguard.platform.platform_accessors import sqlite_file_times
 
 RECLAIM_SECONDS_PER_HOUR = 60 * 60
 RECLAIM_ARCHIVE_DIRECTORY = ".reclaim-archive"
@@ -151,13 +152,21 @@ def reclaim_tree_under_age(path, cutoff):
     def raise_reclaim_age_walk_error(error):
         raise error
 
-    if path.lstat().st_mtime >= cutoff:
+    info = path.lstat()
+    if sqlite_file_times(info) is None:
+        raise OSError(f'reclaim file times outside SQLite range: {path}')
+    if info.st_mtime >= cutoff:
         return True
     if not path.is_dir() or path.is_symlink():
         return False
     for root, directories, files in reclaim_walk_entries(path, onerror=raise_reclaim_age_walk_error):
-        if any((Path(root) / name).lstat().st_mtime >= cutoff for name in (*directories, *files)):
-            return True
+        for name in (*directories, *files):
+            child = Path(root) / name
+            info = child.lstat()
+            if sqlite_file_times(info) is None:
+                raise OSError(f'reclaim file times outside SQLite range: {child}')
+            if info.st_mtime >= cutoff:
+                return True
     return False
 
 

@@ -18,7 +18,7 @@ from ...capability_cli_parsing import registered_cli_option_token
 import os, json, glob, pathlib, datetime, hashlib, time, sqlite3
 
 from ... import config, conv, pricing
-from spendguard.platform import sqlite_file_identity
+from spendguard.platform import sqlite_file_identity, sqlite_file_times
 
 _TOOL_FILE_KEYS = ("file_path", "path", "notebook_path")
 OVERAGE_DISCARDED_EVIDENCE_SAMPLE_CAP = 20
@@ -336,7 +336,10 @@ def _overage_events_cache_path():
 def _session_sqlite_identity(stat):
     """Return the cache identity, or None when the file cannot be cached."""
     try:
-        return sqlite_file_identity(stat.st_dev), sqlite_file_identity(stat.st_ino)
+        times = sqlite_file_times(stat)
+        if times is None:
+            return None
+        return sqlite_file_identity(stat.st_dev), sqlite_file_identity(stat.st_ino), *times
     except ValueError:
         return None
 
@@ -375,7 +378,7 @@ def _walk_session_files(root, suffix, prefix=""):
             seen.add(directory)
             entry = old.get(directory)
             identity = _session_sqlite_identity(stat)
-            if (identity is not None and entry and entry[:3] == (*identity, stat.st_mtime_ns)
+            if (identity is not None and entry and entry[:3] == identity[:3]
                     and entry[3] - stat.st_mtime_ns > DIRECTORY_CACHE_RACY_WINDOW_NS):
                 files, directories = json.loads(entry[4])
             else:
@@ -390,7 +393,7 @@ def _walk_session_files(root, suffix, prefix=""):
                     return
                 if identity is not None:
                     db.execute("INSERT OR REPLACE INTO directories VALUES (?, ?, ?, ?, ?, ?, ?)",
-                               (root, directory, *identity, stat.st_mtime_ns, scanned,
+                               (root, directory, *identity[:3], scanned,
                                 json.dumps((files, directories))))
                 else:
                     db.execute("DELETE FROM directories WHERE root = ? AND path = ?", (root, directory))
@@ -450,9 +453,9 @@ def _session_cache_scan(kind, paths, parser):
                 continue
             seen.add(path)
             entry = old.get(path)
-            identity = _session_sqlite_identity(stat) if kind == "overage" else None
-            if (entry and entry[:2] == (stat.st_size, stat.st_mtime_ns)
-                    and (kind != "overage" or (identity is not None and path in offsets and offsets[path][:2] == identity))):
+            identity = _session_sqlite_identity(stat)
+            if (identity is not None and entry and entry[:2] == (stat.st_size, identity[2])
+                    and (kind != "overage" or (identity is not None and path in offsets and offsets[path][:2] == identity[:2]))):
                 try:
                     results.append({} if kind == "overage" and entry[2] == OVERAGE_EMPTY_CONTRIBUTION
                                    else json.loads(entry[2]))
@@ -464,7 +467,7 @@ def _session_cache_scan(kind, paths, parser):
                 reason = "cold"
                 if entry and prior:
                     device, inode, offset, fingerprint = prior
-                    if identity is None or identity != (device, inode):
+                    if identity is None or identity[:2] != (device, inode):
                         reason = "inode_replaced"
                     elif stat.st_size < entry[0] or stat.st_size < offset:
                         reason = "truncated"
@@ -480,14 +483,17 @@ def _session_cache_scan(kind, paths, parser):
                 fingerprint = _overage_prefix_fingerprint(path, offset)
                 if identity is not None:
                     db.execute("INSERT OR REPLACE INTO overage_offsets VALUES (?, ?, ?, ?, ?)",
-                               (path, *identity, offset, fingerprint))
+                               (path, *identity[:2], offset, fingerprint))
                 else:
                     db.execute("DELETE FROM overage_offsets WHERE path = ?", (path,))
             else:
                 value = parser(path)
             results.append(value)
-            db.execute("INSERT OR REPLACE INTO entries VALUES (?, ?, ?, ?, ?)",
-                       (kind, path, stat.st_size, stat.st_mtime_ns, json.dumps(value)))
+            if identity is not None:
+                db.execute("INSERT OR REPLACE INTO entries VALUES (?, ?, ?, ?, ?)",
+                           (kind, path, stat.st_size, identity[2], json.dumps(value)))
+            else:
+                db.execute("DELETE FROM entries WHERE kind = ? AND path = ?", (kind, path))
         db.executemany("DELETE FROM entries WHERE kind = ? AND path = ?",
                        ((kind, path) for path in old.keys() - seen))
         if kind == "overage":
@@ -1638,7 +1644,7 @@ def _scan_session_fact_file(db, path, stat, previous, progress, files_done, file
     # A changed file may have been rewritten before it grew. A bounded
     # fingerprint cannot establish that its entire cached prefix is intact.
     identity = _session_sqlite_identity(stat)
-    resume = bool(identity is not None and previous and previous[0:4] == (*identity, stat.st_size, stat.st_mtime_ns)
+    resume = bool(identity is not None and previous and previous[0:4] == (*identity[:2], stat.st_size, identity[2])
                   and previous[6] == SESSION_FACT_FORMAT_VERSION and stat.st_size >= previous[4])
     if resume:
         resume = _overage_prefix_fingerprint(path, previous[4]) == previous[5]
@@ -1657,7 +1663,8 @@ def _scan_session_fact_file(db, path, stat, previous, progress, files_done, file
         fingerprint = _overage_prefix_fingerprint(path, offset)
         byte_count[0] += min(offset, OVERAGE_FINGERPRINT_WINDOW_BYTES)
         db.execute("INSERT OR REPLACE INTO session_fact_files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                   (path, *(identity or (None, None)), stat.st_size, stat.st_mtime_ns, offset, fingerprint,
+                   (path, *(identity[:2] if identity else (None, None)), stat.st_size,
+                    identity[2] if identity else None, offset, fingerprint,
                     int(complete), SESSION_FACT_FORMAT_VERSION, json.dumps(metadata)))
         batch_state["bytes"] += stream.tell() - checkpoint_position[0]
         checkpoint_position[0] = stream.tell()
@@ -1838,7 +1845,11 @@ def _read_owned_session_digests(days=None, progress=None, use_cache=True):
 
         def scan_listed_session_fact(path, stat, previous, callback, index):
             for attempt in range(SESSION_FACT_STABILITY_ATTEMPTS):
-                db.execute("INSERT OR REPLACE INTO session_fact_identity VALUES (?, ?)", (path, stat.st_ctime_ns))
+                cache_identity = _session_sqlite_identity(stat)
+                if cache_identity is not None:
+                    db.execute("INSERT OR REPLACE INTO session_fact_identity VALUES (?, ?)", (path, cache_identity[3]))
+                else:
+                    db.execute("DELETE FROM session_fact_identity WHERE path = ?", (path,))
                 _scan_session_fact_file(db, path, stat, previous, callback, index, total, byte_count, batch_state)
                 row = db.execute("SELECT complete FROM session_fact_files WHERE path = ?", (path,)).fetchone()
                 current = os.stat(path)
@@ -1852,7 +1863,7 @@ def _read_owned_session_digests(days=None, progress=None, use_cache=True):
         def merge_listed_session_fact(path):
             nonlocal skipped_empty, skipped_window
             try:
-                os.stat(path)
+                merge_stat = os.stat(path)
                 row = db.execute("SELECT coalesce(p.metadata, f.metadata) FROM session_fact_files f LEFT JOIN "
                                  "session_fact_partial p ON p.path = f.path WHERE f.path = ? AND f.complete = 1", (path,)).fetchone()
                 if not row:
@@ -1865,7 +1876,7 @@ def _read_owned_session_digests(days=None, progress=None, use_cache=True):
             except OSError as exc:
                 omit_session_fact(path, exc)
                 return
-            if not use_cache:
+            if not use_cache or _session_sqlite_identity(merge_stat) is None:
                 db.execute("DELETE FROM session_fact_messages WHERE file_id = (SELECT id FROM session_fact_paths WHERE path = ?)", (path,))
                 for table in ("session_fact_paths", "session_fact_files", "session_fact_partial", "session_fact_identity", "session_fact_owners"):
                     db.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
@@ -1886,7 +1897,7 @@ def _read_owned_session_digests(days=None, progress=None, use_cache=True):
                 if not identity or identity[0] != stat.st_ctime_ns:
                     previous = None
                 cache_identity = _session_sqlite_identity(stat)
-                if not (cache_identity is not None and previous and previous[:4] == (*cache_identity, stat.st_size, stat.st_mtime_ns)
+                if not (cache_identity is not None and previous and previous[:4] == (*cache_identity[:2], stat.st_size, cache_identity[2])
                         and previous[6] == SESSION_FACT_FORMAT_VERSION and previous[8]):
                     if not scan_listed_session_fact(path, stat, previous, progress, index):
                         continue
@@ -1901,6 +1912,7 @@ def _read_owned_session_digests(days=None, progress=None, use_cache=True):
             for path, in db.execute("SELECT path FROM session_fact_current_paths ORDER BY path"):
                 if path not in out.gaps and path not in deleted_paths:
                     merge_listed_session_fact(path)
+            db.commit()
         if out.deleted:
             print(f"Claude Code session transcripts deleted during scan: {out.deleted}")
         if out.gaps:

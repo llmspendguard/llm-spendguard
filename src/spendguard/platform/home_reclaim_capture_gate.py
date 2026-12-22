@@ -7,6 +7,7 @@ import tempfile
 
 from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal, ReclaimReferenceUnknown
 from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
+from spendguard.platform.platform_accessors import sqlite_file_times
 
 RECLAIM_SECONDS_PER_DAY = 24 * 60 * 60
 
@@ -54,6 +55,8 @@ def capture_reclaim_eligibility(path, category, policy, now, home=None, abandonm
     with tempfile.TemporaryFile(dir=path.parent) as clock_probe:
         captured_ns = os.fstat(clock_probe.fileno()).st_ctime_ns
     info = reclaim_original_lstat(path)
+    if sqlite_file_times(info) is None:
+        raise OSError(f'reclaim file times outside SQLite range: {path}')
     age_policy = policy['ephemeral'].get(category)
     threshold = (now.timestamp() - float(age_policy['max_age_days']) * RECLAIM_SECONDS_PER_DAY
                  if age_policy is not None else None)
@@ -88,6 +91,8 @@ def capture_reclaim_eligibility(path, category, policy, now, home=None, abandonm
 def reclaim_capture_tree_changed(pending, evidence):
     """Read all descendants without following links; root ctime is changed by rename."""
     info = pending.lstat()
+    if sqlite_file_times(info) is None:
+        raise OSError(f'reclaim file times outside SQLite range: {pending}')
     if evidence.threshold is not None and info.st_mtime >= evidence.threshold:
         return True
     if evidence.size is not None and (info.st_size != evidence.size or info.st_mtime_ns != evidence.mtime_ns):
@@ -99,6 +104,8 @@ def reclaim_capture_tree_changed(pending, evidence):
     for root, directories, files in reclaim_walk_entries(pending, onerror=raise_capture_walk_error):
         for name in (*directories, *files):
             child = (Path(root) / name).lstat()
+            if sqlite_file_times(child) is None:
+                raise OSError(f'reclaim file times outside SQLite range: {Path(root) / name}')
             if ((evidence.threshold is not None and child.st_mtime >= evidence.threshold)
                     or child.st_ctime_ns >= evidence.captured_ns):
                 return True
