@@ -186,6 +186,9 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
                 f'import sys; sys.path.append({str(extra_site)!r}) if sys.prefix == {str(consumers[0][0])!r} else None\n')
         wheel = distribution_fleet_copy_release_wheel(consumers[0][1], environment, release, wheelhouse,
                                                       shared_venv_site)
+        wheel_directory = wheelhouse / sha
+        wheel_directory.mkdir()
+        wheel = Path(shutil.move(str(wheel), str(wheel_directory / wheel.name)))
         write_distribution_fixture_wheel_provenance(wheel, sha)
         if broken_import:
             broken, broken_python = consumers[-1]
@@ -317,6 +320,11 @@ def distribution_pin_run(dependency_available):
             apply_fixture_command(python, '-m', 'pip', 'wheel', '--no-index', '--no-deps',
                                   '--no-build-isolation', '--wheel-dir', wheelhouse, project, env=environment)
         wheel = next(wheelhouse.glob('llm_spendguard-*.whl'))
+        wheel_directory = wheelhouse / sha
+        wheel_directory.mkdir()
+        for candidate in wheelhouse.glob('*.whl'):
+            shutil.copy2(candidate, wheel_directory / candidate.name)
+        wheel = wheel_directory / wheel.name
         write_distribution_fixture_wheel_provenance(wheel, sha)
         def distribution_pin_git(*arguments):
             return apply_fixture_command('git', '-C', release, *arguments, env=environment).stdout.strip()
@@ -379,4 +387,3 @@ def distribution_pin_run(dependency_available):
                     return any(distribution_pin_has_pip_error_field(item) for item in value)
                 return False
             assert distribution_pin_has_pip_error_field(result), result
-

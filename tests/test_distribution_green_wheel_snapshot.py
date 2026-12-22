@@ -42,7 +42,7 @@ def test_distribution_green_wheel_uses_committed_tree():
             source = Path(command[-1])
             assert (source / GREEN_SNAPSHOT_TRACKED).read_text() == GREEN_SNAPSHOT_ORIGINAL
             assert not (source / GREEN_SNAPSHOT_UNTRACKED).exists()
-            wheel = root / "state" / distribution.DISTRIBUTION_WHEELS_DIRECTORY
+            wheel = Path(command[command.index("--wheel-dir") + 1])
             (wheel / f"llm_spendguard-{GREEN_SNAPSHOT_VERSION}-py3-none-any.whl").touch()
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 

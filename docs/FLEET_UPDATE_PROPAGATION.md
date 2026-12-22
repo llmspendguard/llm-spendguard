@@ -50,11 +50,14 @@ JSON exposes the same information in `running_source_drift` (or null when no dif
 present, its `running` and `target` objects each contain `version` and `sha`; `promote_command` names the command. Deploy
 promotes the checkout's current HEAD, so run it from the intended checkout after verifying its HEAD.
 
-Distribution only reuses a cached wheel when its recorded build commit matches the selected target. Unattributed
-cached wheels are not evidence of a match. Installed wheel content is checked against the target wheel, so two
-commits with the same version do not become interchangeable. A version-pinned rollback still selects its requested
-version. A supervised consumer is spared a restart only when its running process is proved to have loaded the
-target after its environment was installed; stale or unproved processes retain the normal restart behaviour.
+Distribution stores and selects wheels in a commit-specific cache directory. It only reuses a wheel when its
+recorded build commit matches the target; an unattributed wheel is rebuilt from that commit. The installer receives
+only the selected commit's wheel, and installed content is checked against that wheel. A rollback resolves the
+requested version's release tag and verifies the version in that commit; it fails if the release commit cannot be
+established. The green version and commit remain separate for the drift notice.
+
+Owner 2026-12-15 12:45, 13:02 and 15:06: retain records, ship working behaviour and keep request paths within time
+bounds; wheel verification is reused within a distribution run.
 
 The pre-push clean interpreter is reused only when its fingerprint matches and its installed metadata satisfies the
 declared requirements, including the installed extras. An incomplete reused environment is rebuilt; an incomplete

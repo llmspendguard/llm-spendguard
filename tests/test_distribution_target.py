@@ -18,6 +18,43 @@ POLICY_FIXTURE = {"probe_timeout_s": 3.5, "install_timeout_s": 7.5}
 GOOD_PROBE_FIXTURE = {"confirmed": True, "version": TARGET_FIXTURE["version"],
                       "metadata_version": TARGET_FIXTURE["version"], "sha": TARGET_FIXTURE["sha"],
                       "dirty": False, "gate_enforcing": True}
+ROLLBACK_FIXTURE = {"sha": "rollback-fixture-sha", "version": "rollback-fixture-version"}
+
+
+def test_distribution_rollback_resolves_release_commit_and_preserves_green_identity():
+    version_path = (Path(*dist.__package__.split(".")) / "release_identity.py").as_posix()
+    tree_versions = {TARGET_FIXTURE["sha"]: TARGET_FIXTURE["version"],
+                     ROLLBACK_FIXTURE["sha"]: ROLLBACK_FIXTURE["version"]}
+    def rollback_git_fixture(*arguments):
+        if arguments[:-1] == dist.DISTRIBUTION_GIT_TREE_LIST_ARGUMENTS:
+            return version_path
+        if arguments == (*dist.DISTRIBUTION_GIT_REPOSITORY_ROOT_ARGUMENTS,):
+            return os.path.abspath(os.curdir)
+        if arguments[0] == "show":
+            return f"__version__ = {tree_versions[arguments[1].split(':', 1)[0]]!r}"
+        if arguments[:2] == ("rev-parse", "--verify"):
+            return ROLLBACK_FIXTURE["sha"] if arguments[2] == f"refs/tags/v{ROLLBACK_FIXTURE['version']}^{{commit}}" else None
+        return None
+
+    with patch.object(dist.release, "green_pointer", return_value=TARGET_FIXTURE), patch.object(
+            dist.release, "_git_src", side_effect=rollback_git_fixture):
+        target = dist.resolve_distribution_target(ROLLBACK_FIXTURE["version"])
+        assert (target["version"], target["sha"]) == (ROLLBACK_FIXTURE["version"], ROLLBACK_FIXTURE["sha"])
+        assert (target["green_version"], target["green_sha"]) == (TARGET_FIXTURE["version"], TARGET_FIXTURE["sha"])
+        for invalid_version in ("missing-release-fixture",):
+            try:
+                dist.resolve_distribution_target(invalid_version)
+            except ValueError as error:
+                assert invalid_version in str(error)
+            else:
+                raise AssertionError("missing release was accepted")
+        tree_versions[ROLLBACK_FIXTURE["sha"]] = "mismatched-release-fixture"
+        try:
+            dist.resolve_distribution_target(ROLLBACK_FIXTURE["version"])
+        except ValueError as error:
+            assert ROLLBACK_FIXTURE["version"] in str(error)
+        else:
+            raise AssertionError("release tree version mismatch was accepted")
 
 
 def test_distribution_target_uses_pointer_commit_version_and_rejects_missing_or_conflicting_pointer():
@@ -166,6 +203,7 @@ def test_distribution_interpreter_gate_proof_red_then_green():
         assert len(interpreter_rows) == 1 and interpreter_rows[0]["healthy"] is enforcing
 
 
+test_distribution_rollback_resolves_release_commit_and_preserves_green_identity()
 test_distribution_target_uses_pointer_commit_version_and_rejects_missing_or_conflicting_pointer()
 test_distribution_reports_running_source_drift()
 test_distribution_interpreter_probe_is_bounded_and_identity_checks_are_load_bearing()

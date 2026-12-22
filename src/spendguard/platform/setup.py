@@ -399,7 +399,12 @@ def consumer_wheel_install_options(wheel_cache):
 
 def consumer_wheel_install_command(python_executable, wheel_cache, version):
     """Build the pinned, offline consumer install command."""
-    requirement = f"{_SPENDGUARD_DISTRIBUTION_NAME}=={version}"
+    wheel_path = Path(wheel_cache)
+    if wheel_path.suffix == ".whl":
+        requirement = str(wheel_path)
+        wheel_cache = wheel_path.parent
+    else:
+        requirement = f"{_SPENDGUARD_DISTRIBUTION_NAME}=={version}"
     return [str(python_executable), "-m", "pip", "install", *consumer_wheel_install_options(wheel_cache), requirement]
 
 

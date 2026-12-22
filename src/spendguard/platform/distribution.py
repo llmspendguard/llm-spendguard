@@ -81,6 +81,7 @@ DISTRIBUTION_SNAPSHOT_MISSING_ENTRY_SENTINEL = "missing-after-walk"
 DISTRIBUTION_SNAPSHOT_NONREGULAR_ENTRY_SENTINEL = "nonregular-entry"
 DISTRIBUTION_SNAPSHOT_LOGGER = logging.getLogger(__name__)
 DISTRIBUTION_PROBE_BASE_LOCK = threading.Lock()
+DISTRIBUTION_WHEEL_PROOF_LOCK = threading.RLock()
 DISTRIBUTION_USER_SITE_LOCKS = {}
 DISTRIBUTION_USER_SITE_LOCKS_GUARD = threading.Lock()
 DISTRIBUTION_PROBE_HOME_HASH_LENGTH = 16
@@ -100,7 +101,6 @@ DISTRIBUTION_HOST_PIP_PREFIX = ("--python",)
 DISTRIBUTION_HOST_PIP_MODULE_COMMAND = ("-m", "pip")
 DISTRIBUTION_PIP_VERSION_LABEL = "pip"
 DISTRIBUTION_CONSUMER_PIP_VERSION_COMMAND = ("-B", "-m", "pip", "--version")
-DISTRIBUTION_NANOSECONDS_PER_SECOND = 1_000_000_000
 DISTRIBUTION_PIP_NO_MATCH_MESSAGE = "No matching distribution found for "
 DISTRIBUTION_PIP_PARENT_SUFFIX = " (from "
 DISTRIBUTION_INTERPRETER_PROBE = '''import json,sys,site
@@ -177,7 +177,7 @@ def distribution_version_candidates_at_commit(sha):
 
 
 def resolve_distribution_target(version=None):
-    """Resolve version from the blessed commit's own tree, never the running package layout."""
+    """Resolve green and selected release identities from their committed trees."""
     pointer = release.green_pointer()
     if not pointer:
         raise ValueError("no deployed green pointer")
@@ -187,10 +187,19 @@ def resolve_distribution_target(version=None):
     green_version = candidates[0][1]
     if pointer.get("version") and pointer["version"] != green_version:
         raise ValueError("pointer version disagrees with deployed commit")
+    target_sha = pointer["sha"]
+    if version is not None:
+        target_sha = release._git_src("rev-parse", "--verify", f"refs/tags/v{version}^{{commit}}")
+        if not target_sha:
+            raise ValueError(f"cannot resolve release commit for version {version}")
+        release_versions = distribution_version_candidates_at_commit(target_sha)
+        if len(release_versions) != 1 or release_versions[0][1] != version:
+            raise ValueError(f"release commit version disagrees with requested version {version}")
     repository = release._git_src(*DISTRIBUTION_GIT_REPOSITORY_ROOT_ARGUMENTS)
     if not repository:
         raise ValueError("cannot resolve deployed repository")
-    return {"sha": pointer["sha"], "version": version or green_version, "green_version": green_version,
+    return {"sha": target_sha, "version": version if version is not None else green_version,
+            "green_version": green_version, "green_sha": pointer["sha"],
             "checkout": str(repository)}
 
 
@@ -207,10 +216,12 @@ def mark_distribution_ephemeral_dir(path):
     return directory
 
 
-def cached_distribution_wheels(version):
+def cached_distribution_wheels(version, commit=None):
     """Return cached wheels whose parsed distribution and version match exactly."""
     from .manifest import MANIFEST_DISTRIBUTION_NAME
     cache = distribution_wheel_cache_path()
+    if commit is not None:
+        cache = cache / commit
     candidates = list(cache.glob("*.whl")) if cache.is_dir() else []
     parsed = setup.distribution_packaging_evaluate("wheels", [candidate.name for candidate in candidates])
     matches = [candidate for candidate, item in zip(candidates, parsed)
@@ -218,21 +229,52 @@ def cached_distribution_wheels(version):
     return sorted(matches)
 
 
+class DistributionRunWheelTarget(dict):
+    """A run's public identity and its private, lifetime-scoped wheel proofs."""
+
+    def __init__(self, target):
+        super().__init__(target)
+        self.wheel_proofs = {}
+
+
 def proven_distribution_target_wheels(target):
     """Select wheels with intact build provenance for the selected commit or rollback."""
-    rollback = target["version"] != target.get("green_version", target["version"])
-    proven = []
-    for wheel in cached_distribution_wheels(target["version"]):
-        provenance_path = wheel.with_name(wheel.name + DISTRIBUTION_WHEEL_PROVENANCE_SUFFIX)
-        try:
-            provenance = json.loads(provenance_path.read_text())
-            digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
-            if (provenance["sha"] and provenance["wheel_sha256"] == digest
-                    and (rollback or provenance["sha"] == target["sha"])):
-                proven.append(wheel)
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-    return proven
+    identity = (str(distribution_wheel_cache_path()), target["version"], target["sha"])
+    with DISTRIBUTION_WHEEL_PROOF_LOCK:
+        proof_cache = getattr(target, "wheel_proofs", {})
+        if identity in proof_cache:
+            return list(proof_cache[identity])
+        proven = {}
+        for wheel in cached_distribution_wheels(target["version"], target["sha"]):
+            provenance_path = wheel.with_name(wheel.name + DISTRIBUTION_WHEEL_PROVENANCE_SUFFIX)
+            try:
+                provenance = json.loads(provenance_path.read_text())
+                content = wheel.read_bytes()
+                if (provenance["sha"] == target["sha"]
+                        and provenance["wheel_sha256"] == hashlib.sha256(content).hexdigest()):
+                    proven[wheel] = (content, provenance["wheel_sha256"])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        proof_cache[identity] = proven
+        return list(proven)
+
+
+
+def distribution_selected_wheel_memory(target, wheel):
+    """Return the current run's authenticated wheel bytes and digest, if present."""
+    identity = (str(distribution_wheel_cache_path()), target["version"], target.get("sha"))
+    proof = getattr(target, "wheel_proofs", {}).get(identity, {}).get(wheel)
+    return {"wheel_content": proof[0], "wheel_digest": proof[1]} if proof else {}
+
+
+def stage_distribution_dependency_wheels(cache):
+    """Make shared dependency wheels available without exposing other release wheels."""
+    from .manifest import MANIFEST_DISTRIBUTION_NAME
+    candidates = list(distribution_wheel_cache_path().glob("*.whl"))
+    parsed = setup.distribution_packaging_evaluate("wheels", [candidate.name for candidate in candidates])
+    for candidate, identity in zip(candidates, parsed):
+        if identity is not None and identity[0] != MANIFEST_DISTRIBUTION_NAME:
+            shutil.copy2(candidate, cache / candidate.name)
 
 
 def ignore_distribution_checkout_build_artifacts(directory, names):
@@ -260,13 +302,12 @@ def ensure_distribution_build_backend(checkout, settings):
 
 def ensure_distribution_wheel(target, checkout, settings):
     """Reuse or build the green wheel, then verify its embedded filename version."""
-    cache = mark_distribution_ephemeral_dir(distribution_wheel_cache_path())
+    cache = mark_distribution_ephemeral_dir(distribution_wheel_cache_path() / target["sha"])
+    stage_distribution_dependency_wheels(cache)
     existing = proven_distribution_target_wheels(target)
     if len(existing) == 1:
         return existing[0]
-    if target["version"] != target.get("green_version", target["version"]):
-        raise FileNotFoundError(f"rollback wheel with verified commit provenance is not cached: {target['version']}")
-    for stale_wheel in cached_distribution_wheels(target["version"]):
+    for stale_wheel in cached_distribution_wheels(target["version"], target["sha"]):
         stale_wheel.with_name(stale_wheel.name + DISTRIBUTION_WHEEL_PROVENANCE_SUFFIX).unlink(missing_ok=True)
         stale_wheel.unlink()
     ensure_distribution_build_pip(settings)
@@ -284,15 +325,20 @@ def ensure_distribution_wheel(target, checkout, settings):
                                    timeout=settings[DISTRIBUTION_BUILD_TIMEOUT_SETTING], check=False)
     if completed.returncode:
         raise RuntimeError((completed.stderr or completed.stdout or "wheel build failed").strip())
-    built = cached_distribution_wheels(target["version"])
+    built = cached_distribution_wheels(target["version"], target["sha"])
     if not built:
         raise ValueError(f"built wheel version does not match target: {target['version']}")
     if len(built) != 1:
         raise ValueError(f"built wheel is ambiguous for target: {target['version']}")
     wheel = built[0]
     provenance_path = wheel.with_name(wheel.name + DISTRIBUTION_WHEEL_PROVENANCE_SUFFIX)
-    provenance_path.write_text(json.dumps({"sha": target["sha"],
-                                           "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest()}))
+    content = wheel.read_bytes()
+    digest = hashlib.sha256(content).hexdigest()
+    provenance_path.write_text(json.dumps({"sha": target["sha"], "wheel_sha256": digest}))
+    identity = (str(distribution_wheel_cache_path()), target["version"], target["sha"])
+    with DISTRIBUTION_WHEEL_PROOF_LOCK:
+        if isinstance(target, DistributionRunWheelTarget):
+            target.wheel_proofs[identity] = {wheel: (content, digest)}
     return wheel
 
 
@@ -724,12 +770,16 @@ def compare_distribution_wheel_record(probe, target):
     Installers add entries to RECORD, so hashing its raw bytes is not portable.
     The wheel's own rows must all match; installer-added rows are immaterial.
     """
+    if not isinstance(target, DistributionRunWheelTarget):
+        target = DistributionRunWheelTarget(target)
     record = probe.get("installed_record")
     wheels = proven_distribution_target_wheels(target)
     if not record or len(wheels) != 1:
         return False, "UNREVIEWED: installed RECORD or unique target wheel unavailable"
     try:
-        with zipfile.ZipFile(wheels[0]) as wheel:
+        identity = (str(distribution_wheel_cache_path()), target["version"], target["sha"])
+        content = target.wheel_proofs[identity][wheels[0]][0]
+        with zipfile.ZipFile(io.BytesIO(content)) as wheel:
             records = [name for name in wheel.namelist() if name.endswith('.dist-info/RECORD')]
             if len(records) != 1:
                 raise ValueError("wheel does not contain exactly one RECORD")
@@ -825,8 +875,7 @@ def distribution_install_attestation(install, probe, target, *, dev_venv=False):
     from . import manifest
     kind = install.get("install_kind")
     if dev_venv:
-        dev_target = {**target, "version": target.get("green_version", target["version"])}
-        on_target = kind == manifest.MANIFEST_EDITABLE_KIND and distribution_interpreter_on_target(probe, dev_target)
+        on_target = kind == manifest.MANIFEST_EDITABLE_KIND and distribution_interpreter_on_target(probe, target)
         return on_target, None if on_target else "dev_editable_not_green"
     if kind == manifest.MANIFEST_WHEEL_KIND and probe.get("loaded_from_distribution") is False:
         return False, "hook_loads_other_source"
@@ -1068,22 +1117,6 @@ def attest_distribution_host(target, settings):
         return distribution_surface_row("host", "host", reason=f"doctor unproven: {exc}", probe=probe)
 
 
-def distribution_consumer_install_precedes_start(consumer):
-    """A changed or unidentifiable installation cannot prove a running process current."""
-    from . import manifest
-    python = consumer.get("python_executable")
-    created = consumer.get("pid_create_time")
-    if not python or created is None:
-        return False
-    try:
-        created = float(created)
-        modified = manifest.interpreter_distribution_metadata_change_time(python)
-        return (math.isfinite(created) and modified is not None
-                and modified < created * DISTRIBUTION_NANOSECONDS_PER_SECOND)
-    except (OSError, TypeError, ValueError, OverflowError):
-        return False
-
-
 def attest_distribution_api_consumers(target, *, check=False, dry_run=False, settings=None, restart_refusal=None):
     """Require the process's own governance registration plus fresh installation proof."""
     policy = distribution_policy() if settings is None else settings
@@ -1103,6 +1136,12 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
         restart_ok = True
         restarted = None
         refusal = restart_refusal(consumer) if restart_refusal else None
+        if not check and not dry_run and not refusal:
+            restarted = fleet.restart_stale(apply=True, consumer_id=str(consumer["pid"]), all_supervised=True)
+            action = "restart-requested"
+            restart_ok = bool(restarted.get(fleet.FLEET_RESTART_REQUESTED_KEY))
+        elif dry_run and not check and not refusal:
+            action = "would-restart"
         python = candidate.get("python_executable")
         pin = None
         pin_error = None
@@ -1145,19 +1184,6 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
                        and identity == fleet._FLEET_PID_VERIFIED_LIVE and candidate.get("dirty") is False
                        and candidate.get("gate_enforcing") is True
                        and probe.get("confirmed") and probe.get("gate_enforcing") and restart_ok)
-        already_on_target = (not check and pin is None and not pin_error and on_version and healthy
-                             and candidate.get("served_sha") == target.get("sha") and bool(target.get("sha"))
-                             and distribution_consumer_install_precedes_start(candidate))
-        if not check and not refusal and pin is None and not pin_error:
-            if already_on_target:
-                action = "already-on-target"
-            elif dry_run:
-                action = "would-restart"
-            else:
-                restarted = fleet.restart_stale(apply=True, consumer_id=str(consumer["pid"]), all_supervised=True)
-                action = "restart-requested"
-                restart_ok = bool(restarted.get(fleet.FLEET_RESTART_REQUESTED_KEY))
-                healthy = healthy and restart_ok
         reason = (refusal or "required API consumer restart could not be requested" if not restart_ok or refusal else
                   f"API installation inspection failed: {install['error']}" if install and install.get("error") else record_reason)
         if pin_error:
@@ -1172,7 +1198,7 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
     return rows
 
 
-def install_distribution_wheel_after_live_probe(python, item, install, policy, target):
+def install_distribution_wheel_after_live_probe(python, item, install, policy, target, selected_wheel=None):
     if item.get("venv") and setup.distribution_venv_is_hook_free(item["venv"]):
         return "hook-free-declared", 0
     probe = probe_distribution_interpreter(python, policy)
@@ -1184,7 +1210,8 @@ def install_distribution_wheel_after_live_probe(python, item, install, policy, t
     if (not distribution_wheel_interpreter_on_target(probe, target, install=install)
             or not compare_distribution_wheel_record(probe, target)[0]):
         setup.refresh_consumer_wheel_package(
-            python, distribution_wheel_cache_path(), target["version"], policy["install_timeout_s"])
+            python, selected_wheel or distribution_wheel_cache_path() / target["sha"],
+            target["version"], policy["install_timeout_s"])
         action = "wheel-installed"
     prefer_installed = True  # This path is reserved for non-dev wheel consumers.
     hook_code = (setup.install_hook(
@@ -1236,7 +1263,8 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                 runtime = distribution_user_site.prepare_selected_distribution_user_runtime(
                     selected_wheel, target["version"], distribution_config_value(
                         distribution_user_site.USER_SITE_RUNTIME_SETTING),
-                    python=python, wheel_cache=distribution_wheel_cache_path(), timeout=policy["install_timeout_s"])
+                    python=python, wheel_cache=distribution_wheel_cache_path(), timeout=policy["install_timeout_s"],
+                    **distribution_selected_wheel_memory(target, selected_wheel))
                 imported = live_probe.get("import_path")
                 if (imported and Path(imported).resolve().is_relative_to(Path(runtime).resolve())
                         and distribution_editable_install_already_on_target(
@@ -1266,7 +1294,8 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                 hook_code = distribution_user_site.install_selected_distribution_user_hook(
                     python, selected_wheel, target["version"], distribution_config_value(
                         distribution_user_site.USER_SITE_RUNTIME_SETTING), setup._install_hook_source_path,
-                    policy["probe_timeout_s"], wheel_cache=distribution_wheel_cache_path())
+                    policy["probe_timeout_s"], wheel_cache=distribution_wheel_cache_path(),
+                    **distribution_selected_wheel_memory(target, selected_wheel))
             else:
                 if item.get("venv") and setup.distribution_venv_is_hook_free(item["venv"]):
                     removed = disarm_declared_hook_free_venv(item["venv"])
@@ -1606,10 +1635,10 @@ def plan_distribution_interpreter_sources(interpreters, policy, target):
     return planned
 
 
-def distribution_preflight_requirements(wheel_path):
+def distribution_preflight_requirements(wheel_path, *, wheel_content=None):
     """Read declared requirement strings and their parsed names from the release wheel."""
     from email.parser import BytesParser
-    with zipfile.ZipFile(wheel_path) as wheel:
+    with zipfile.ZipFile(io.BytesIO(wheel_content) if wheel_content is not None else wheel_path) as wheel:
         entries = [name for name in wheel.namelist() if name.endswith(distribution_user_site.USER_RUNTIME_METADATA_SUFFIX)]
         if len(entries) != 1:
             raise ValueError("wheel must contain exactly one METADATA")
@@ -1760,7 +1789,9 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
     requirements = []
     if selected_wheel:
         try:
-            requirements = distribution_preflight_requirements(selected_wheel)
+            wheel_proof = distribution_selected_wheel_memory(target, selected_wheel)
+            requirements = distribution_preflight_requirements(
+                selected_wheel, wheel_content=wheel_proof.get("wheel_content"))
         except Exception as exc:
             preflight["failures"].append({"surface": "release-wheel", "unprovidable_requirements": [], "error": str(exc)})
     for entry, editable in candidates:
@@ -1844,10 +1875,11 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
                         distribution_user_site.prepare_selected_distribution_user_runtime(
                             selected_wheel, target["version"], distribution_config_value(
                                 distribution_user_site.USER_SITE_RUNTIME_SETTING), python=python,
-                            wheel_cache=wheel_cache, timeout=policy["install_timeout_s"])
+                            wheel_cache=wheel_cache, timeout=policy["install_timeout_s"],
+                            **distribution_selected_wheel_memory(target, selected_wheel))
                 else:
-                    wheel_options = setup.consumer_wheel_install_options(distribution_wheel_cache_path())
-                    wheel_requirement = f"{distribution_user_site.USER_SITE_DISTRIBUTION_NAME}=={target['version']}"
+                    wheel_options = setup.consumer_wheel_install_options(selected_wheel.parent)
+                    wheel_requirement = str(selected_wheel)
                     outcome = distribution_preflight_consumer(
                         python, policy, requirements, wheel_options,
                         install_arguments=[wheel_requirement, *(text for text, _ in requirements)],
@@ -2075,7 +2107,7 @@ def install_distribution_target_groups(wheel_candidates, editable_candidates, wh
         futures = {executor.submit(
             converge_editable_dev_venv_after_live_probe, entries[0][0], entries[0][1], None,
             user_site_plans, selected_wheel, target, policy, checkout) if not entries[0][1].get("venv") else executor.submit(
-            install_distribution_wheel_after_live_probe, *entries[0], policy, target): entries
+            install_distribution_wheel_after_live_probe, *entries[0], policy, target, selected_wheel): entries
             for entries in wheel_groups.values()}
         for future in as_completed(futures):
             entries = futures[future]
@@ -2115,21 +2147,16 @@ def install_distribution_target_groups(wheel_candidates, editable_candidates, wh
                 editable_results[python] = outcome
 
 
-def distribution_http_restart_decision(http_consumers, restart_refusal, check, dry_run, target, policy, restart, prove):
+def distribution_http_restart_decision(http_consumers, restart_refusal, check, dry_run, target, policy, restart):
     refusals = [restart_refusal(consumer) for consumer in http_consumers] if restart_refusal else []
     refusal = next((reason for reason in refusals if reason), None)
     verification = None
-    already_on_target = not check and bool(http_consumers) and not refusal and all(
-        distribution_consumer_install_precedes_start(consumer)
-        and (lambda row: row.get("on_version") is True and row.get("healthy") is True
-             and not row.get("straggler_reason"))(prove(consumer, target, policy))
-        for consumer in http_consumers)
-    if not check and not dry_run and not refusal and not already_on_target and (http_consumers or restart_refusal is None):
+    if not check and not dry_run and not refusal and (http_consumers or restart_refusal is None):
         verification = restart(intended_sha=target["sha"], settings=policy)
-    return refusal, verification, already_on_target
+    return refusal, verification
 
 
-def append_distribution_daemon_consumer_proofs(consumers, target, policy, check, dry_run, verification, restart_refusal, http_consumers, http_refusal, rows, prove, stdio_label, describe, request, http_on_target=False):
+def append_distribution_daemon_consumer_proofs(consumers, target, policy, check, dry_run, verification, restart_refusal, http_consumers, http_refusal, rows, prove, stdio_label, describe, request):
     for consumer in consumers:
         refusal = restart_refusal(consumer) if restart_refusal else None
         if consumer in http_consumers and http_refusal:
@@ -2143,9 +2170,8 @@ def append_distribution_daemon_consumer_proofs(consumers, target, policy, check,
                 row.update(kind="daemon", on_version=False, healthy=False, straggler_reason=refusal)
             rows.append(row)
             continue
-        action, restart_evidence, restart_ok = (("none", None, True) if refusal else
-            ("already-on-target", None, True) if http_on_target and consumer in http_consumers and not check else
-            request(consumer, verification, check, dry_run))
+        action, restart_evidence, restart_ok = ("none", None, True) if refusal else request(
+            consumer, verification, check, dry_run)
         row = prove(consumer, target, policy)
         row["action_taken"] = action
         if refusal:
@@ -2177,6 +2203,19 @@ def annotate_distribution_target_classes(rows, planned):
         row["classification"] = label
         counts[label] = counts.get(label, 0) + 1
     return counts
+
+
+def distribution_running_source_drift(target):
+    """Report when the running source differs from the deployed green release."""
+    running_sha = (release.served_sha() or {}).get("sha")
+    green_version = target.get("green_version", target["version"]) if target else None
+    green_sha = target.get("green_sha", target["sha"]) if target else None
+    if target and (SPENDGUARD_WRITER_VERSION != green_version or
+                   (running_sha and running_sha != green_sha)):
+        return {"running": {"version": SPENDGUARD_WRITER_VERSION, "sha": running_sha},
+                "target": {"version": green_version, "sha": green_sha},
+                "promote_command": DISTRIBUTION_PROMOTE_RUNNING_COMMAND}
+    return None
 
 
 def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
@@ -2224,7 +2263,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
     pip_failures = {}
     planned = []
     try:
-        target = resolve_distribution_target(version=version)
+        target = DistributionRunWheelTarget(resolve_distribution_target(version=version))
         policy = distribution_policy()
         audit_settings = config.consumer_audit_settings() if settings is None else settings
         service_declarations = distribution_service_declarations()
@@ -2360,14 +2399,9 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
     hook_free_declared = sum(row["kind"] == "hook_free_declared" and not row["straggler_reason"] for row in rows)
     converged = sum(not row["straggler_reason"] and row["kind"] not in ("declared-non-probeable", "development_checkout", "hook_free_declared") for row in rows)
     class_counts = annotate_distribution_target_classes(rows, planned)
-    running_sha = (release.served_sha() or {}).get("sha")
-    running_source_drift = None
-    if target and (SPENDGUARD_WRITER_VERSION != target["version"] or
-                   (running_sha and running_sha != target["sha"])):
-        running_source_drift = {"running": {"version": SPENDGUARD_WRITER_VERSION, "sha": running_sha},
-                                "target": {"version": target["version"], "sha": target["sha"]},
-                                "promote_command": DISTRIBUTION_PROMOTE_RUNNING_COMMAND}
-    return {"target": target, "running_source_drift": running_source_drift, "check": check, "dry_run": dry_run, "surfaces": rows,
+    running_source_drift = distribution_running_source_drift(target)
+    public_target = dict(target) if target else target
+    return {"target": public_target, "running_source_drift": running_source_drift, "check": check, "dry_run": dry_run, "surfaces": rows,
             "manifest_cache": manifest_cache,
             "preflight": preflight,
             "would_retire": retirement_candidates if dry_run else [],

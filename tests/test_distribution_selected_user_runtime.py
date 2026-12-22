@@ -200,6 +200,9 @@ def verify_distribution_external_interpreter_converges_without_host_dependencies
                                 timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)
         assert before.returncode == 0, before.stderr
         target = {'sha': 'fixture', 'version': version, 'green_version': version, 'checkout': str(root)}
+        wheel_directory = cache / target['sha']
+        wheel_directory.mkdir()
+        wheel = Path(shutil.move(str(wheel), str(wheel_directory / wheel.name)))
         wheel.with_name(wheel.name + distribution.DISTRIBUTION_WHEEL_PROVENANCE_SUFFIX).write_text(
             json.dumps({'sha': target['sha'], 'wheel_sha256': hashlib.sha256(wheel.read_bytes()).hexdigest()}))
         policy = {'probe_timeout_s': SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S,

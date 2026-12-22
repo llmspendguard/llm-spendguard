@@ -1171,14 +1171,14 @@ USER_RUNTIME_RECORD_SUFFIX = '.dist-info/RECORD'
 USER_RUNTIME_INSTALLER_METADATA = frozenset({'INSTALLER', 'REQUESTED', 'direct_url.json', 'RECORD'})
 
 
-def selected_distribution_wheel_payload(wheel, version):
+def selected_distribution_wheel_payload(wheel, version, *, wheel_content=None):
     """Parse a selected wheel and authenticate every payload against its RECORD."""
     import base64
     import hashlib
     import io
     import zipfile
 
-    with zipfile.ZipFile(wheel) as archive:
+    with zipfile.ZipFile(io.BytesIO(wheel_content) if wheel_content is not None else wheel) as archive:
         names = archive.namelist()
         metadata_names = [name for name in names if name.endswith(USER_RUNTIME_METADATA_SUFFIX)]
         record_names = [name for name in names if name.endswith(USER_RUNTIME_RECORD_SUFFIX)]
@@ -1310,11 +1310,14 @@ if not pathlib.Path(spendguard.__file__).resolve().is_relative_to(root):
         raise ValueError(f'isolated runtime import failed: {result.stderr.strip()}')
 
 
-def prepare_selected_distribution_user_runtime(wheel, version, runtime_root, *, python=None, wheel_cache=None, timeout=None):
+def prepare_selected_distribution_user_runtime(wheel, version, runtime_root, *, python=None, wheel_cache=None, timeout=None, wheel_content=None, wheel_digest=None):
     """Prepare a verified runtime; target interpreters receive their own cached dependencies."""
     wheel = Path(wheel)
-    payload = selected_distribution_wheel_payload(wheel, version)
-    wheel_digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    if wheel_content is None:
+        wheel_content = wheel.read_bytes()
+    payload = selected_distribution_wheel_payload(wheel, version, wheel_content=wheel_content)
+    if wheel_digest is None:
+        wheel_digest = hashlib.sha256(wheel_content).hexdigest()
     destination = Path(runtime_root).expanduser().resolve() / version / wheel_digest
     if python is not None:
         identity = subprocess.run([str(python), '-I', '-s', '-B', '-c',
@@ -1376,11 +1379,11 @@ def prepare_selected_distribution_user_runtime(wheel, version, runtime_root, *, 
     return destination
 
 
-def install_selected_distribution_user_hook(python, wheel, version, runtime_root, installer, timeout, *, wheel_cache=None):
+def install_selected_distribution_user_hook(python, wheel, version, runtime_root, installer, timeout, *, wheel_cache=None, wheel_content=None, wheel_digest=None):
     """Arm a base interpreter with verified selected-wheel code, never orchestrator code."""
     runtime = prepare_selected_distribution_user_runtime(
         wheel, version, runtime_root, python=python if wheel_cache is not None else None,
-        wheel_cache=wheel_cache, timeout=timeout)
+        wheel_cache=wheel_cache, timeout=timeout, wheel_content=wheel_content, wheel_digest=wheel_digest)
     code = installer(str(runtime), user=True, python=python, install_pkg=False, probe_timeout=timeout)
     if code:
         return code

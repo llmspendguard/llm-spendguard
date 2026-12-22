@@ -129,20 +129,18 @@ def manifest_scan_root_mtimes(roots) -> dict:
     return result
 
 
-def interpreter_distribution_metadata_change_time(python_executable: str) -> int | None:
-    """Return the latest dist-info directory or RECORD change without importing target code."""
-    executable = Path(python_executable).absolute()
+def interpreter_distribution_metadata_mtime(python_executable: str) -> int | None:
+    """Return the newest target dist-info mtime without importing target code."""
+    executable = Path(python_executable).resolve(strict=False)
     venv = executable.parent.parent
     candidates = tuple(venv.glob("lib/python*/site-packages/llm_spendguard*.dist-info"))
-    changes = []
+    mtimes = []
     for candidate in candidates:
         try:
-            for path in (candidate, candidate / "RECORD"):
-                info = path.stat()
-                changes.extend((info.st_mtime_ns, info.st_ctime_ns))
+            mtimes.append(candidate.stat().st_mtime_ns)
         except OSError:
-            return None
-    return max(changes) if changes else None
+            continue
+    return max(mtimes) if mtimes else None
 
 
 def interpreter_distribution_metadata_candidates(python_executable: str) -> list:
