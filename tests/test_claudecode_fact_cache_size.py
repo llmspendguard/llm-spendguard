@@ -50,5 +50,24 @@ def test_session_fact_cache_size_per_generated_message():
             db.close()
 
 
+def test_session_fact_cache_keeps_every_usage_field_that_pricing_reads():
+    """A usage field that pricing starts to read must be stored too, or cached sessions are undercounted."""
+    fields_read = set()
+
+    class RecordingUsage(dict):
+        def get(self, key, default=None):
+            fields_read.add(key)
+            return super().get(key, default)
+
+        def __getitem__(self, key):
+            fields_read.add(key)
+            return super().__getitem__(key)
+
+    claudecode._row_cost(FACT_SIZE_MODEL, RecordingUsage({key: 1 for key in claudecode.SESSION_FACT_USAGE_FIELDS}))
+    assert fields_read, "pricing read no usage field"
+    assert fields_read <= set(claudecode.SESSION_FACT_USAGE_FIELDS), fields_read
+
+
 if __name__ == "__main__":
     test_session_fact_cache_size_per_generated_message()
+    test_session_fact_cache_keeps_every_usage_field_that_pricing_reads()
