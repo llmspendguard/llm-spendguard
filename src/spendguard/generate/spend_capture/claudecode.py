@@ -31,6 +31,9 @@ OVERAGE_DISCARD_REASON_FIELD = "reason"
 RESIDENCY_SUMMARY_FRESHNESS_SECONDS = 60.0
 RESIDENCY_SUMMARY_CACHE_MAX_BYTES = 1_048_576
 RESIDENCY_SUMMARY_CACHE_NAME = "residency_summary_cache.json"
+SESSION_FACT_FORMAT_VERSION = 1
+SESSION_FACT_CHUNK_BYTES = 4 * 1024 * 1024
+SESSION_FACT_STABILITY_ATTEMPTS = 3
 
 
 class OverageAttributionResult(dict):
@@ -76,33 +79,45 @@ def _row_cost(model, u):
         return 0.0, inp + cc, out, cr
 
 
-def _scan_new_lines(path, from_line, *, strict=False):
-    """Return (records, total_lines); strict readers refuse incomplete file I/O."""
-    recs, n = [], 0
-    try:
-        with open(path, "r", errors="ignore") as f:
-            for n, line in enumerate(f, 1):
-                if n <= from_line:
-                    continue
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    recs.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-                except MemoryError:
-                    raise
-                except Exception:
-                    if strict:
+class _TranscriptLineScan:
+    """Single-pass transcript reader with a line watermark after iteration."""
+
+    def __init__(self, path, from_line, strict):
+        self.path = path
+        self.from_line = from_line
+        self.strict = strict
+        self.total = 0
+
+    def __iter__(self):
+        try:
+            with open(self.path, "r", errors="ignore") as transcript:
+                for self.total, line in enumerate(transcript, 1):
+                    if self.total <= self.from_line:
+                        continue
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    except MemoryError:
                         raise
-                    continue
-    except MemoryError:
-        raise
-    except Exception:
-        if strict:
+                    except Exception:
+                        if self.strict:
+                            raise
+                        continue
+                    yield record
+        except MemoryError:
             raise
-    return recs, n
+        except Exception:
+            if self.strict:
+                raise
+
+
+def _scan_new_lines(path, from_line, *, strict=False):
+    """Stream parsed records; the completed iterator exposes its total line count."""
+    return _TranscriptLineScan(path, from_line, strict)
 
 
 def update(st=None):
@@ -112,6 +127,7 @@ def update(st=None):
     sessions = st.setdefault("sessions", {})
     ledger = st.setdefault("ledger", {})
     counted = st.setdefault("counted_ids", {})     # message.id → 1: each assistant API response counted ONCE across
+    file_memberships = {}
     added_cost, added_lines, touched = 0.0, 0, 0   # ALL files (resume/branch/compaction replays messages into new ones)
     for path in sorted(glob.glob(os.path.join(_projects_dir(), "**", "*.jsonl"), recursive=True)):
         try:
@@ -121,12 +137,10 @@ def update(st=None):
         prev = sessions.get(path) or {"lines": 0, "mtime": 0}
         if mtime <= prev.get("mtime", 0) and prev.get("lines"):
             continue                                       # unchanged since last pass → skip (the watermark)
-        recs, total = _scan_new_lines(path, prev.get("lines", 0))
-        if not recs and total <= prev.get("lines", 0):
-            sessions[path] = {"lines": total or prev.get("lines", 0), "mtime": mtime}
-            continue
-        touched += 1
-        for r in recs:
+        scan = _scan_new_lines(path, prev.get("lines", 0))
+        had_records = False
+        for r in scan:
+            had_records = True
             msg = r.get("message") or {}
             mid = msg.get("id")
             # Count each assistant API response ONCE. Resume/branch/compaction REPLAYS earlier messages into NEW
@@ -155,12 +169,20 @@ def update(st=None):
                         wkey = f"{proj}|work"
                         w = ledger.setdefault(wkey, {"project": proj, "_work": True, "tools": {}, "files": []})
                         w["tools"][b.get("name", "?")] = w["tools"].get(b.get("name", "?"), 0) + 1
+                        if wkey not in file_memberships:
+                            file_memberships[wkey] = set(w["files"])
                         inp = b.get("input") or {}
                         for fk in _TOOL_FILE_KEYS:
                             if inp.get(fk):
                                 fn = os.path.basename(str(inp[fk]))
-                                if fn not in w["files"]:
+                                if fn not in file_memberships[wkey]:
+                                    file_memberships[wkey].add(fn)
                                     w["files"].append(fn)
+        total = scan.total
+        if not had_records and total <= prev.get("lines", 0):
+            sessions[path] = {"lines": total or prev.get("lines", 0), "mtime": mtime}
+            continue
+        touched += 1
         added_lines += (total - prev.get("lines", 0))
         sessions[path] = {"lines": total, "mtime": mtime}
     return st, {"sessions_updated": touched, "new_lines": added_lines, "new_cost": round(added_cost, 4)}
@@ -226,9 +248,9 @@ def ingest_events(days=None, limit=None, reset=False, dry=False):
             continue                                    # unchanged since last ingest → the watermark
         conv_id = os.path.basename(path)[:-6] if path.endswith(".jsonl") else os.path.basename(path)
         try:
-            recs, total = _scan_new_lines(path, 0 if (reset or dry) else prev.get("lines", 0))
+            scan = _scan_new_lines(path, 0 if (reset or dry) else prev.get("lines", 0))
             proj = None; booked = 0
-            for r in recs:
+            for r in scan:
                 if proj is None and r.get("cwd"):
                     proj = _claudecode_project_of_cwd(r.get("cwd"))
                 msg = r.get("message") or {}
@@ -266,7 +288,7 @@ def ingest_events(days=None, limit=None, reset=False, dry=False):
             if booked:
                 sessions += 1
             if not dry:
-                wm[path] = {"lines": total, "mtime": mtime}
+                wm[path] = {"lines": scan.total, "mtime": mtime}
                 if sessions and sessions % 200 == 0:     # CHUNK: checkpoint the watermark periodically
                     _save_claudecode_state(st)
         except Exception as e:                           # per-session isolation — a bad transcript never wedges the run
@@ -1088,30 +1110,26 @@ def _residency_indexed_records(conv_id):
                 valid = previous.get("checksum") == _residency_membership_checksum(signature, previous["sessions"])
             except (TypeError, ValueError, RecursionError):
                 valid = False
-        rows = None
-        if not valid or conv_id in previous["sessions"]:
-            # Fail visibly on an unreadable or concurrently changing file rather
-            # than permanently caching a partial read as a complete membership.
-            rows, _ = _scan_new_lines(path, 0, strict=True)
-            if _residency_transcript_file_signature(path) != signature:
-                raise OSError(f"transcript changed during residency read: {path}")
         if valid:
             fresh_files[path] = previous
-        else:
+        if not valid or conv_id in previous["sessions"]:
+            # Preserve all matching records while building membership in one pass.
             sessions, structured_sessions = {}, {}
-            for record in rows:
-                session = record.get("sessionId")
-                try:
-                    sessions.setdefault(session, session)
-                except TypeError:
-                    # Preserve even non-scalar JSON identifiers without an
-                    # O(records * distinct_sessions) membership-building loop.
-                    structured_sessions.setdefault(json.dumps(session, sort_keys=True), session)
-            fresh_files[path] = {"signature": signature,
-                                 "sessions": list(sessions.values()) + list(structured_sessions.values())}
-            fresh_files[path]["checksum"] = _residency_membership_checksum(signature, fresh_files[path]["sessions"])
-        if rows is not None:
-            matching_records.extend(record for record in rows if record.get("sessionId") == conv_id)
+            for record in _scan_new_lines(path, 0, strict=True):
+                if not valid:
+                    session = record.get("sessionId")
+                    try:
+                        sessions.setdefault(session, session)
+                    except TypeError:
+                        structured_sessions.setdefault(json.dumps(session, sort_keys=True), session)
+                if record.get("sessionId") == conv_id:
+                    matching_records.append(record)
+            if _residency_transcript_file_signature(path) != signature:
+                raise OSError(f"transcript changed during residency read: {path}")
+            if not valid:
+                fresh_files[path] = {"signature": signature,
+                                     "sessions": list(sessions.values()) + list(structured_sessions.values())}
+                fresh_files[path]["checksum"] = _residency_membership_checksum(signature, fresh_files[path]["sessions"])
     fresh = {"version": RESIDENCY_TRANSCRIPT_INDEX_VERSION, "root": root, "files": fresh_files}
     if fresh != cached:
         config.save_state(RESIDENCY_TRANSCRIPT_INDEX_STATE, fresh)
@@ -1475,9 +1493,9 @@ def conversations_cmd(top=15):
     return 0
 
 
-def stamp_claudecode_plan_basis(st=None):
+def stamp_claudecode_plan_basis(st=None, progress=None):
     from .plan_usage_basis import capture_claudecode_plan_basis as stamp_basis
-    return stamp_basis(st, _projects_dir, _read_session_digests)
+    return stamp_basis(st, _projects_dir, _read_session_digests, progress=progress)
 
 
 def show_claudecode_report(days=None):
@@ -1514,7 +1532,144 @@ def show_claudecode_report(days=None):
     return 0
 
 
-def _read_session_digests(days=None):
+def _session_fact_tables(db):
+    db.execute("CREATE TABLE IF NOT EXISTS session_fact_files (path TEXT PRIMARY KEY, device INTEGER, inode INTEGER, "
+               "size INTEGER, mtime INTEGER, offset INTEGER, fingerprint TEXT, complete INTEGER, version INTEGER, metadata TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS session_fact_messages (path TEXT, position INTEGER, message_id TEXT, "
+               "day TEXT, model TEXT, usage TEXT, tools TEXT, files TEXT, PRIMARY KEY(path, position))")
+    db.execute("CREATE INDEX IF NOT EXISTS session_fact_message_ids ON session_fact_messages(message_id)")
+    db.execute("CREATE TABLE IF NOT EXISTS session_fact_partial (path TEXT PRIMARY KEY, metadata TEXT)")
+    db.commit()
+
+
+def _session_fact_extract(record, metadata):
+    """Extract only the facts consumed by the session digest, before replay deduplication."""
+    if not metadata["first_record_seen"]:
+        metadata["first_record_seen"] = True
+        metadata["first_day"] = (record.get("timestamp") or "")[:10]
+    if not metadata["cwd"] and record.get("cwd"):
+        metadata["cwd"] = record.get("cwd")
+    if not metadata["branch"] and record.get("gitBranch"):
+        metadata["branch"] = record.get("gitBranch")
+    message = record.get("message") or {}
+    content = message.get("content")
+    if not metadata["prompt"] and (record.get("type") == "user" or message.get("role") == "user"):
+        prompt = content if isinstance(content, str) else (" ".join(
+            block.get("text", "") for block in content if isinstance(block, dict) and block.get("type") == "text")
+            if isinstance(content, list) else "")
+        prompt = (prompt or "").strip().replace("\n", " ")
+        if conv._is_user_ask(record, prompt, None):
+            metadata["prompt"] = prompt[:200]
+    tools, files = [], []
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                tools.append(block.get("name", "?"))
+                inputs = block.get("input") or {}
+                for key in _TOOL_FILE_KEYS:
+                    if inputs.get(key):
+                        files.append(os.path.basename(str(inputs[key])))
+    message_id = message.get("id")
+    return (None if message_id is None else json.dumps(message_id), (record.get("timestamp") or "")[:10],
+            message.get("model"), json.dumps(message.get("usage") or {}), json.dumps(tools), json.dumps(files))
+
+
+def _scan_session_fact_file(db, path, stat, previous, progress, files_done, files_total, byte_count):
+    fresh = {"cwd": None, "branch": "", "prompt": "", "first_record_seen": False, "first_day": ""}
+    # A changed file may have been rewritten before it grew. A bounded
+    # fingerprint cannot establish that its entire cached prefix is intact.
+    resume = bool(previous and previous[0:4] == (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                  and previous[6] == SESSION_FACT_FORMAT_VERSION and stat.st_size >= previous[4])
+    if resume:
+        resume = _overage_prefix_fingerprint(path, previous[4]) == previous[5]
+        byte_count[0] += min(previous[4], OVERAGE_FINGERPRINT_WINDOW_BYTES)
+    if resume:
+        offset, metadata = previous[4], json.loads(previous[7])
+        db.execute("DELETE FROM session_fact_messages WHERE path = ? AND position >= ?", (path, offset))
+        db.execute("DELETE FROM session_fact_partial WHERE path = ?", (path,))
+    else:
+        offset, metadata = 0, fresh
+        db.execute("DELETE FROM session_fact_messages WHERE path = ?", (path,))
+        db.execute("DELETE FROM session_fact_files WHERE path = ?", (path,))
+        db.execute("DELETE FROM session_fact_partial WHERE path = ?", (path,))
+        db.commit()
+    def checkpoint(complete):
+        fingerprint = _overage_prefix_fingerprint(path, offset)
+        byte_count[0] += min(offset, OVERAGE_FINGERPRINT_WINDOW_BYTES)
+        db.execute("INSERT OR REPLACE INTO session_fact_files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, offset, fingerprint,
+                    int(complete), SESSION_FACT_FORMAT_VERSION, json.dumps(metadata)))
+        db.commit()
+        if progress:
+            progress(files_done, files_total, byte_count[0])
+    with open(path, "rb") as stream:
+        stream.seek(offset)
+        checkpoint_at = offset + SESSION_FACT_CHUNK_BYTES
+        while True:
+            position = stream.tell()
+            line = stream.readline()
+            byte_count[0] += len(line)
+            if not line:
+                break
+            if not line.endswith(b"\n"):
+                try:
+                    record = json.loads(line.decode("utf-8", errors="ignore").strip())
+                except (ValueError, UnicodeError):
+                    break
+                partial_metadata = dict(metadata)
+                facts = _session_fact_extract(record, partial_metadata)
+                db.execute("INSERT OR REPLACE INTO session_fact_messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                           (path, position, *facts))
+                db.execute("INSERT OR REPLACE INTO session_fact_partial VALUES (?, ?)",
+                           (path, json.dumps(partial_metadata)))
+                break
+            offset = stream.tell()
+            try:
+                record = json.loads(line.decode("utf-8", errors="ignore").strip())
+            except (ValueError, UnicodeError):
+                record = None
+            if record is not None:
+                facts = _session_fact_extract(record, metadata)
+                db.execute("INSERT OR REPLACE INTO session_fact_messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                           (path, position, *facts))
+            if offset >= checkpoint_at:
+                checkpoint(False)
+                checkpoint_at = offset + SESSION_FACT_CHUNK_BYTES
+        final_stat = os.fstat(stream.fileno())
+        checkpoint((final_stat.st_dev, final_stat.st_ino, final_stat.st_size, final_stat.st_mtime_ns) ==
+                   (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns))
+
+
+def _merge_session_fact_file(db, path, metadata):
+    days, models, modelcost, tools, files, file_set = {}, set(), {}, {}, [], set()
+    cost = 0.0; turns = in_tok = out_tok = cached_tok = 0
+    for message_id, day, model, usage, names, basenames in db.execute(
+            "SELECT message_id, day, model, usage, tools, files FROM session_fact_messages WHERE path = ? ORDER BY position", (path,)):
+        if message_id is not None:
+            inserted = db.execute("INSERT OR IGNORE INTO session_fact_seen VALUES (?)", (message_id,)).rowcount
+            if not inserted:
+                continue
+        usage = json.loads(usage)
+        if usage and model:
+            value, ai, bo, cr = _row_cost(model, usage)
+            cost += value; turns += 1; models.add(model)
+            in_tok += ai; out_tok += bo; cached_tok += cr
+            modelcost[model] = modelcost.get(model, 0) + value
+            if day:
+                days[day] = days.get(day, 0) + value
+        for name in json.loads(names):
+            tools[name] = tools.get(name, 0) + 1
+        for filename in json.loads(basenames):
+            if filename not in file_set:
+                file_set.add(filename); files.append(filename)
+    return {"project": (_claudecode_project_of_cwd(metadata["cwd"]) if metadata["cwd"] else None) or "claude-code",
+            "day": max(days, key=days.get) if days else metadata["first_day"], "models": sorted(models),
+            "cost": round(cost, 4), "turns": turns, "tools": tools, "files": files,
+            "prompt": metadata["prompt"], "branch": metadata["branch"], "in_tok": in_tok, "out_tok": out_tok,
+            "cached_tok": cached_tok, "model": max(modelcost, key=modelcost.get) if modelcost else ""}
+
+
+def _read_session_digests(days=None, progress=None):
     """The ONE home for reading Claude Code session digests: guard the projects dir, glob every session jsonl, digest
     each (counting each message.id ONCE across resume/branch replays), and keep the sessions with real work
     (cost>0 or tools) within the `days` window. Each kept digest carries `sid` (the session file's short id).
@@ -1530,18 +1685,65 @@ def _read_session_digests(days=None):
               f"the same as no work. Set SPENDGUARD_CC_DIR if your sessions live elsewhere.")
         return None
     cutoff = (datetime.date.today() - datetime.timedelta(days=int(days))).isoformat() if days else None
-    seen = set()                                           # count each message.id ONCE across resume/branch replays
     out, skipped_empty, skipped_window = [], 0, 0          # dropped sessions are COUNTED, not silently discarded (I1)
-    for path in sorted(glob.glob(os.path.join(_projects_dir(), "**", "*.jsonl"), recursive=True)):
-        d = _digest(path, seen)
-        if d["cost"] <= 0 and not d["tools"]:
-            skipped_empty += 1                             # no cost + no tools = nothing happened this session
-            continue
-        if cutoff and d["day"] and d["day"] < cutoff:
-            skipped_window += 1                            # outside the requested `days` window
-            continue
-        d["sid"] = os.path.basename(path)[:48]
-        out.append(d)
+    paths = sorted(glob.glob(os.path.join(_projects_dir(), "**", "*.jsonl"), recursive=True))
+    try:
+        db = _session_cache_open()
+        _session_fact_tables(db)
+    except (OSError, sqlite3.Error) as exc:
+        config.warn_once("[spendguard] session fact cache unavailable: %s" % exc)
+        db = sqlite3.connect("")
+        _session_fact_tables(db)
+    try:
+        db.execute("PRAGMA temp_store = FILE")
+        db.execute("CREATE TEMP TABLE session_fact_current_paths (path TEXT PRIMARY KEY)")
+        db.executemany("INSERT INTO session_fact_current_paths VALUES (?)", ((path,) for path in paths))
+        db.execute("DELETE FROM session_fact_messages WHERE path NOT IN (SELECT path FROM session_fact_current_paths)")
+        db.execute("DELETE FROM session_fact_files WHERE path NOT IN (SELECT path FROM session_fact_current_paths)")
+        db.execute("DELETE FROM session_fact_partial WHERE path NOT IN (SELECT path FROM session_fact_current_paths)")
+        db.commit()
+        byte_count = [0]
+        for index, path in enumerate(paths):
+            try:
+                stat = os.stat(path)
+            except FileNotFoundError:
+                db.execute("DELETE FROM session_fact_messages WHERE path = ?", (path,))
+                db.execute("DELETE FROM session_fact_files WHERE path = ?", (path,))
+                db.execute("DELETE FROM session_fact_partial WHERE path = ?", (path,))
+                db.commit()
+                continue
+            previous = db.execute("SELECT device, inode, size, mtime, offset, fingerprint, version, metadata, complete "
+                                  "FROM session_fact_files WHERE path = ?", (path,)).fetchone()
+            if not (previous and previous[:4] == (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                    and previous[6] == SESSION_FACT_FORMAT_VERSION and previous[8]):
+                for attempt in range(SESSION_FACT_STABILITY_ATTEMPTS):
+                    _scan_session_fact_file(db, path, stat, previous, progress, index, len(paths), byte_count)
+                    previous = db.execute("SELECT device, inode, size, mtime, offset, fingerprint, version, metadata, complete "
+                                          "FROM session_fact_files WHERE path = ?", (path,)).fetchone()
+                    if previous and previous[8]:
+                        break
+                    stat = os.stat(path)
+                else:
+                    raise OSError("session transcript changed repeatedly while scanning: %s" % path)
+            if progress:
+                progress(index + 1, len(paths), byte_count[0])
+        db.execute("CREATE TEMP TABLE session_fact_seen (message_id TEXT PRIMARY KEY)")
+        for path in paths:
+            row = db.execute("SELECT coalesce(p.metadata, f.metadata) FROM session_fact_files f LEFT JOIN "
+                             "session_fact_partial p ON p.path = f.path WHERE f.path = ? AND f.complete = 1", (path,)).fetchone()
+            if not row:
+                continue
+            d = _merge_session_fact_file(db, path, json.loads(row[0]))
+            if d["cost"] <= 0 and not d["tools"]:
+                skipped_empty += 1
+                continue
+            if cutoff and d["day"] and d["day"] < cutoff:
+                skipped_window += 1
+                continue
+            d["sid"] = os.path.basename(path)[:48]
+            out.append(d)
+    finally:
+        db.close()
     if (skipped_empty or skipped_window) and os.environ.get("SPENDGUARD_CC_DEBUG"):
         import sys as _sys
         print(f"[claudecode] _read_session_digests: kept {len(out)}, skipped {skipped_empty} empty + "
@@ -1634,8 +1836,12 @@ def _digest(path, seen=None, ask_verdicts=None):
     replays earlier messages into new transcript files, so without it the est-value/work double-counts (~2.4x)."""
     proj = None; days = {}; models = set(); cost = 0.0; turns = 0; tools = {}; files = []; prompt = ""; branch = ""
     in_tok = out_tok = cached_tok = 0; modelcost = {}
-    recs, _ = _scan_new_lines(path, 0)
+    recs = _scan_new_lines(path, 0)
+    first_day = None
+    file_names = set()
     for r in recs:
+        if first_day is None:
+            first_day = (r.get("timestamp") or "")[:10]
         if proj is None and r.get("cwd"):
             proj = _claudecode_project_of_cwd(r.get("cwd"))
         if not branch and r.get("gitBranch"):
@@ -1669,9 +1875,12 @@ def _digest(path, seen=None, ask_verdicts=None):
                     tools[b.get("name", "?")] = tools.get(b.get("name", "?"), 0) + 1
                     inp = b.get("input") or {}
                     for fk in _TOOL_FILE_KEYS:
-                        if inp.get(fk) and os.path.basename(str(inp[fk])) not in files:
-                            files.append(os.path.basename(str(inp[fk])))
-    primary = max(days, key=days.get) if days else ((recs[0].get("timestamp") or "")[:10] if recs else "")
+                        if inp.get(fk):
+                            name = os.path.basename(str(inp[fk]))
+                            if name not in file_names:
+                                file_names.add(name)
+                                files.append(name)
+    primary = max(days, key=days.get) if days else (first_day or "")
     dominant = max(modelcost, key=modelcost.get) if modelcost else (sorted(models)[0] if models else "")
     return {"project": proj or "claude-code", "day": primary, "models": sorted(models), "cost": round(cost, 4),
             "turns": turns, "tools": tools, "files": files, "prompt": prompt, "branch": branch,

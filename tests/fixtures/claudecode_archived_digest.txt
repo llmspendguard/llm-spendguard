@@ -1,0 +1,49 @@
+def _digest(path, seen=None, ask_verdicts=None):
+    """Full per-session digest = a WORK ROW: project, primary day, models, value$, turns, tools, files, and the
+    first user prompt (what was ASKED — the 'what the spend was for'). Re-reads the whole session (on-demand).
+    Pass a shared `seen` set across sessions to count each assistant message.id ONCE — resume/branch/compaction
+    replays earlier messages into new transcript files, so without it the est-value/work double-counts (~2.4x)."""
+    proj = None; days = {}; models = set(); cost = 0.0; turns = 0; tools = {}; files = []; prompt = ""; branch = ""
+    in_tok = out_tok = cached_tok = 0; modelcost = {}
+    recs, _ = _scan_new_lines(path, 0)
+    for r in recs:
+        if proj is None and r.get("cwd"):
+            proj = _claudecode_project_of_cwd(r.get("cwd"))
+        if not branch and r.get("gitBranch"):
+            branch = r.get("gitBranch")
+        day = (r.get("timestamp") or "")[:10]
+        msg = r.get("message") or {}
+        if not prompt and (r.get("type") == "user" or msg.get("role") == "user"):
+            c = msg.get("content")
+            t = c if isinstance(c, str) else (" ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text") if isinstance(c, list) else "")
+            t = (t or "").strip().replace("\n", " ")
+            # THE SAME THREE SUBSTRINGS LIVED HERE AND IN conv._is_user_ask, deciding the same thing — "is
+            # this a real human ask?" — mechanically, in two places. This is the session's prompt: the answer
+            # becomes "what the spend was for" in every work-done row and story. Now one decider, in conv.
+            if conv._is_user_ask(r, t, ask_verdicts):
+                prompt = t[:200]
+        mid = msg.get("id")
+        if mid is not None and seen is not None:           # count each API response ONCE across replayed files
+            if mid in seen:
+                continue
+            seen.add(mid)
+        u = msg.get("usage") or {}; model = msg.get("model")
+        if u and model:
+            cu, ai, bo, cr = _row_cost(model, u); cost += cu; turns += 1; models.add(model)
+            in_tok += ai; out_tok += bo; cached_tok += cr; modelcost[model] = modelcost.get(model, 0) + cu
+            if day:
+                days[day] = days.get(day, 0) + cu
+        c = msg.get("content")
+        if isinstance(c, list):
+            for b in c:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    tools[b.get("name", "?")] = tools.get(b.get("name", "?"), 0) + 1
+                    inp = b.get("input") or {}
+                    for fk in _TOOL_FILE_KEYS:
+                        if inp.get(fk) and os.path.basename(str(inp[fk])) not in files:
+                            files.append(os.path.basename(str(inp[fk])))
+    primary = max(days, key=days.get) if days else ((recs[0].get("timestamp") or "")[:10] if recs else "")
+    dominant = max(modelcost, key=modelcost.get) if modelcost else (sorted(models)[0] if models else "")
+    return {"project": proj or "claude-code", "day": primary, "models": sorted(models), "cost": round(cost, 4),
+            "turns": turns, "tools": tools, "files": files, "prompt": prompt, "branch": branch,
+            "in_tok": in_tok, "out_tok": out_tok, "cached_tok": cached_tok, "model": dominant}

@@ -1076,6 +1076,7 @@ SAAS_SYNC_PHASE_NAMES = (
 )
 SAAS_SYNC_PHASE = SimpleNamespace(**{name: name for name in SAAS_SYNC_PHASE_NAMES})
 SAAS_SYNC_RECONCILIATION_PHASES = (SAAS_SYNC_PHASE.batch_reconciliation, SAAS_SYNC_PHASE.realtime_reconciliation)
+SAAS_SCAN_PROGRESS_INTERVAL_SECONDS = 1.0
 
 
 def measure_saas_reconciliation_phase(durations, phase, operation, **kwargs):
@@ -1089,6 +1090,16 @@ def measure_saas_reconciliation_phase(durations, phase, operation, **kwargs):
     progress = {"phase": phase, "pid": os.getpid(), "started_at": time.time(), "finished_at": None, **identity}
     record_saas_sync_phase_progress(progress)
     try:
+        if operation is refresh_saas_plan_usage_basis:
+            last_scan_progress = [0.0]
+            def record_plan_scan_progress(files_done, files_total, bytes_read):
+                now = time.monotonic()
+                if files_done != files_total and now - last_scan_progress[0] < SAAS_SCAN_PROGRESS_INTERVAL_SECONDS:
+                    return
+                last_scan_progress[0] = now
+                progress.update(files_done=files_done, files_total=files_total, bytes_read=bytes_read)
+                record_saas_sync_phase_progress(dict(progress))
+            kwargs["progress"] = record_plan_scan_progress
         return operation(**kwargs)
     finally:
         if durations is not None:
@@ -1131,10 +1142,10 @@ def _saas_sync_chat_result(chat, run_chat):
     return run_chat() if chat._chat_enabled() else {"skipped": "chat not enabled"}
 
 
-def refresh_saas_plan_usage_basis():
+def refresh_saas_plan_usage_basis(progress=None):
     """Refresh each receipt source independently from its local report computation."""
     import importlib
-    from spendguard.generate.spend_capture.plan_usage_basis import PLAN_USAGE_BASIS_WRITERS
+    from spendguard.generate.spend_capture.plan_usage_basis import PLAN_USAGE_BASIS_WRITERS, CLAUDE_CODE_SOURCE
     from spendguard.analyze.spend_reporting import spend_reporting_accessors
     cache_path = spend_reporting_accessors.resolve__receipt_aggregate_cache_path()
     try:
@@ -1150,7 +1161,11 @@ def refresh_saas_plan_usage_basis():
             if (records.get(source) or {}).get("asof") == today:
                 result[source] = {"skipped": "basis already current"}
                 continue
-            getattr(importlib.import_module(module_name), writer_name)()
+            writer = getattr(importlib.import_module(module_name), writer_name)
+            if source == CLAUDE_CODE_SOURCE and progress is not None:
+                writer(progress=progress)
+            else:
+                writer()
             result[source] = {"stamped": True}
         except Exception as error:
             result[source] = {"skipped": str(error)}

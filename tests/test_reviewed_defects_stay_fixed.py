@@ -548,7 +548,7 @@ check("the ask decider is agentic and lives in ONE place", callable(getattr(conv
 from spendguard.generate.spend_capture import claudecode as _reviewed_claudecode
 _reviewed_ask = "the tool_result came back empty, can you check?"
 _reviewed_record = {"type": "user", "message": {"content": _reviewed_ask}}
-with (patch.object(_reviewed_claudecode, "_scan_new_lines", return_value=([_reviewed_record], 0)),
+with (patch.object(_reviewed_claudecode, "_scan_new_lines", return_value=iter([_reviewed_record])),
       patch.object(conv, "_is_user_ask", return_value=True) as _reviewed_decider):
     _reviewed_digest = _reviewed_claudecode._digest("probe")
 check("claudecode delegates ask classification", _reviewed_decider.call_count == 1 and

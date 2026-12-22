@@ -61,14 +61,14 @@ def capture_chat_plan_basis(st, day_rows):
 
 
 
-def capture_claudecode_plan_basis(st, projects_dir, read_session_digests):
+def capture_claudecode_plan_basis(st, projects_dir, read_session_digests, progress=None):
     """Stamp the full locally parsed history without rendering or network access."""
     validate_plan_basis_saved_state(config.state_path("claudecode"))
     with os.scandir(projects_dir()):
         pass
     if st is None:
         st = config.load_state("claudecode", {"sessions": {}, "ledger": {}})
-    digests = read_session_digests()
+    digests = read_session_digests(progress=progress)
     if digests is None:
         raise RuntimeError("Claude Code session directory unavailable")
     from ...analyze.spend_reporting import spend_reporting_accessors
