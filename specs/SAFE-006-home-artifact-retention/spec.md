@@ -32,7 +32,7 @@ The legacy submission index retains member locations and lookup fields, not copi
 
 ## Functional Requirements
 
-Under the owner directions of 2026-12-15 at 12:45, 13:02 and 15:06, SQLite-backed filesystem identities retain all unsigned 64-bit bits through signed integer storage and comparisons. Rebuildable caches count files whose identities cannot be represented without treating them as cache hits; durable archive and reclaim progress refuse unsafe identity evidence. Ordinary existing identities remain valid.
+SQLite-backed filesystem identities retain all unsigned 64-bit bits through signed integer storage and comparisons. Rebuildable caches count files whose identities cannot be represented without treating them as cache hits; durable archive and reclaim progress refuse unsafe identity evidence. Ordinary existing identities remain valid.
 
 The rebuildable transcript-to-batch link cache reads and counts a file whose modification or change time cannot fit in a SQLite signed integer, without wrapping or clamping the time. It removes any older cache row and links for that file, while retaining cache entries for other files. Repeated runs continue to attribute the uncacheable file correctly. `tests/test_segment_cache_no_reread.py` exercises each time boundary and the unaffected files.
 
