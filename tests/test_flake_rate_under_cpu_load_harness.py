@@ -65,6 +65,28 @@ class FlakeRateUnderCpuLoadHarnessTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads((out_dir / 'summary.json').read_text())['failed'], 0)
 
+    def test_flake_synthetic_packages_do_not_enter_shard_coverage(self):
+        from coverage import CoverageData
+        sys.path.insert(0, str(FLAKE_TEST_ROOT))
+        from scripts.test.test_dependency_recording import dependency_recording_environment
+        with tempfile.TemporaryDirectory() as temporary:
+            record_dir = Path(temporary) / 'records'
+            environment = dependency_recording_environment(os.environ, record_dir)
+            environment['COVERAGE_PROCESS_START'] = str(FLAKE_TEST_ROOT / '.coveragerc')
+            environment['PYTHONPATH'] = os.pathsep.join((str(FLAKE_TEST_ROOT / 'tests'), environment['PYTHONPATH']))
+            target = f'{Path(__file__).stem}.FlakeRateUnderCpuLoadHarnessTest.test_flake_source_import_and_interpreter_identity'
+            subprocess.run([sys.executable, '-c', 'import spendguard; import unittest; unittest.main(module=None)', target], cwd=FLAKE_TEST_ROOT,
+                           env=environment, check=True, capture_output=True, text=True)
+            measured = set()
+            for data_file in record_dir.glob('.coverage.*'):
+                data = CoverageData(basename=str(data_file))
+                data.read()
+                measured.update(Path(name) for name in data.measured_files())
+            expected = FLAKE_TEST_ROOT / 'src' / 'spendguard'
+            self.assertTrue(any(path.is_relative_to(expected) for path in measured), 'real source coverage missing')
+            foreign = sorted(str(path) for path in measured if not path.is_relative_to(expected))
+            self.assertEqual(foreign, [], f'synthetic packages entered shard coverage: {foreign}')
+
     def test_flake_stdout_failure_marker_is_recorded(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

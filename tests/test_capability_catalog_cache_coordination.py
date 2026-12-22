@@ -74,6 +74,25 @@ if __name__ == '__main__':
     verify_no_tracked_capability_catalogue()
 
 CATALOG_ISOLATED_CLI_COUNT = 3
+CATALOG_COVERAGE_PROBE = '''
+import spendguard
+import test_capability_catalog_cache_coordination as scenario
+original = scenario.subprocess.Popen
+class ProbeComplete(Exception):
+    pass
+def stop_after_first(*args, **kwargs):
+    raise ProbeComplete()
+def start_one(*args, **kwargs):
+    scenario.subprocess.Popen = stop_after_first
+    return original(*args, **kwargs)
+scenario.subprocess.Popen = start_one
+try:
+    scenario.verify_catalog_is_shared_across_isolated_cli_processes()
+except ProbeComplete:
+    pass
+else:
+    raise AssertionError('catalog coverage probe did not reach the second launch')
+'''
 CATALOG_ISOLATED_CLI = r'''
 import os
 from pathlib import Path
@@ -145,6 +164,8 @@ def verify_catalog_is_shared_across_isolated_cli_processes():
             home = isolated / 'home'
             home.mkdir()
             environment = dict(os.environ, HOME=str(home), TMPDIR=str(isolated), SPENDGUARD_HOME=str(isolated / 'spendguard'), SPENDGUARD_TEST_ISOLATED='1', SPENDGUARD_CAPABILITY_CATALOG_DIR=str(shared_cache))
+            # The copied checkout is modified by this scenario and is not measured source.
+            environment['COVERAGE_FILE'] = str(root / '.coverage')
             if trace:
                 environment['CAPABILITY_TEST_TRACE'] = str(root / 'source-reads')
             if inject_read:
@@ -217,6 +238,31 @@ def verify_isolated_catalog_audit_requires_immutable_readonly_uri():
     print('isolated shared catalog audit accepts only immutable read-only access: PASS')
 
 
+def verify_catalog_checkout_coverage_is_not_shard_input():
+    from coverage import CoverageData
+    source_root = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(source_root))
+    from scripts.test.test_dependency_recording import dependency_recording_environment
+    with tempfile.TemporaryDirectory(prefix='sg-catalog-coverage-') as directory:
+        record_dir = Path(directory) / 'records'
+        environment = dependency_recording_environment(os.environ, record_dir)
+        environment['COVERAGE_PROCESS_START'] = str(source_root / '.coveragerc')
+        environment['PYTHONPATH'] = os.pathsep.join((str(source_root / 'tests'), environment['PYTHONPATH']))
+        command = [sys.executable, '-c', CATALOG_COVERAGE_PROBE]
+        subprocess.run(command, cwd=source_root, env=environment, check=True, stdout=subprocess.DEVNULL)
+        measured = set()
+        for data_file in record_dir.glob('.coverage.*'):
+            data = CoverageData(basename=str(data_file))
+            data.read()
+            measured.update(Path(name) for name in data.measured_files())
+        expected_source = source_root / 'src' / 'spendguard'
+        assert any(path.is_relative_to(expected_source) for path in measured), 'real source coverage missing'
+        foreign = sorted(str(path) for path in measured if not path.is_relative_to(expected_source))
+        assert not foreign, f'copied checkout entered shard coverage: {foreign}'
+    print('copied checkout excluded from shard coverage: PASS')
+
+
 if __name__ == '__main__':
     verify_catalog_is_shared_across_isolated_cli_processes()
     verify_isolated_catalog_audit_requires_immutable_readonly_uri()
+    verify_catalog_checkout_coverage_is_not_shard_input()

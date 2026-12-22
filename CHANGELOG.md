@@ -7,6 +7,14 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 ### Fixed
 - Codex pool shutdown joins recovery threads and names any thread that does not stop.
 
+## [0.16.84] — 2026-12-22
+
+### Fixed
+- **The daily sync no longer hangs on large transcripts.** The shared JSON Lines splitter copied the rest of the text for
+  every line, so its cost grew with the square of the file size (since #613, 0.16.80). One sync ran for over five hours at
+  full CPU without finishing. The splitter now makes one pass, and transcripts are streamed instead of read whole. Every line
+  is still read and record boundaries are unchanged. A 600 MB test file takes 1.2 seconds and 71 MB of memory. (#636)
+
 ## [0.16.83] — 2026-12-21
 
 ### Added
