@@ -736,6 +736,8 @@
         "acquire_background_owner_file_lock",
         "bind_accessor_module_function",
         "gate_audit_lock",
+        "headroom_refresh_hours",
+        "headroom_snapshot_read",
         "inspect_live_mcp_service",
         "iter_jsonl_records",
         "maintain_gate_audit_index_batch",

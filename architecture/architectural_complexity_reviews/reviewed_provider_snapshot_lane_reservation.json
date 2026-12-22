@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; provider snapshot lane reservation",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/treasury/lane_economics.py": {
+      "old": {
+        "max_cc": 28,
+        "mi": 24.908992579275452
+      },
+      "new": {
+        "max_cc": 28,
+        "mi": 20.299285124778546
+      }
+    },
+    "src/spendguard/manage/routing/lane_balance.py": {
+      "old": {
+        "max_cc": 175,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 176,
+        "mi": 0.0
+      }
+    }
+  }
+}

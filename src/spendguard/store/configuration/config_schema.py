@@ -708,6 +708,11 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
               "falling back to the metered API, so a drain churned on an unavailable lane. 25s fails an unreachable "
               "lane ~2.4x faster while a live lane's cold handshake stays well under it. Raise it if a genuinely slow "
               "cold start needs more."),
+    dict(section="lanes", key="headroom_max_usable_age_hours", store="config.json:lanes.headroom_max_usable_age_hours",
+         default=3.0, kind="float", secret=False,
+         desc="Maximum age in hours of a persisted provider headroom reading used for prompt-lane reservation. "
+              "The hourly refresh can miss a run or two; a reading is also unusable after its provider reset. "
+              "Non-finite or non-positive values use the default."),
     dict(section="advisor", key="bulk_lanes", store="config.json:advisor.bulk_lanes", env="SPENDGUARD_BULK_LANES",
          default=None, kind="str|null", secret=False,
          desc="CSV subset of lanes a bulk `--tier` fan (spendguard lanes --describe / bulk_delegate) is CONFINED to — "

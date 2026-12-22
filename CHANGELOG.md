@@ -12,6 +12,10 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - `spendguard fleet deregister` removes a venv from the consumer registry and lists the deleted rows.
 
 ### Fixed
+- **A plan lane is held back only when its provider says it is nearly used up.** A usable provider quota reading now decides, and the
+  declared prompt count is the fallback. GLM was held back with 92% of its quota left. Every reader of stored quota readings uses one
+  rule for age (`lanes.headroom_max_usable_age_hours`, default 3), resets and malformed values, and judges several quota windows by the
+  lowest usable one.
 - Daily sync batch attribution reads only changed transcripts; project attribution is unchanged.
 - A file whose modification time, device or inode number does not fit a SQLite integer no longer stops the daily sync. It is read and
   counted but not cached, and home reclaim refuses to remove a file whose times do not fit.

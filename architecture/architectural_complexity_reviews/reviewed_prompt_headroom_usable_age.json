@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; separate prompt provider reading usable age from refresh due",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/treasury/lane_economics.py": {
+      "old": {
+        "max_cc": 28,
+        "mi": 20.299285124778546
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 19.154026605651058
+      }
+    }
+  }
+}

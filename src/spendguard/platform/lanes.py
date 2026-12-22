@@ -524,6 +524,8 @@ _HEADROOM_PERCENT_MINIMUM = 0
 _HEADROOM_PERCENT_MAXIMUM = 100
 _HEADROOM_METADATA_UNKNOWN = "unknown"
 _HEADROOM_REFRESH_HOURS_DEFAULT = 0.5     # headroom moves with usage → refresh more often than the 6h balances cache
+_HEADROOM_MAX_USABLE_AGE_HOURS_DEFAULT = 3.0
+_HEADROOM_SECONDS_PER_HOUR = 3600
 _CODEX_POOL_HEALTH_FRESH_INTERVALS = 2
 
 
@@ -547,22 +549,87 @@ def _merge_codex_pool_health_snapshot(rows):
             if row.get("lane") == "codex" else row for row in rows]
 
 
+def headroom_snapshot_read():
+    """Read and validate persisted windows once, without probing providers."""
+    try:
+        snapshot = config.load_state(_HEADROOM_SNAPSHOT, {})
+    except Exception as error:  # Only snapshot I/O degrades to unknown; reservation errors still surface.
+        return {"rows": [], "headroom_read_error": f"{type(error).__name__}: {error}"}
+    if not isinstance(snapshot, dict):
+        return {"rows": [], "headroom_read_error": "invalid snapshot"}
+
+    def finite_number(value):
+        try:
+            return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        except OverflowError:
+            return False
+
+    now = time.time()
+    stamp = snapshot.get("asof")
+    hours = config._cfg_get("lanes", "headroom_max_usable_age_hours", _HEADROOM_MAX_USABLE_AGE_HOURS_DEFAULT)
+    if not finite_number(hours) or hours <= 0:
+        hours = _HEADROOM_MAX_USABLE_AGE_HOURS_DEFAULT
+    age = now - stamp if finite_number(stamp) else None
+    fresh = age is not None and 0 <= age <= hours * _HEADROOM_SECONDS_PER_HOUR
+    rows = snapshot.get("rows")
+    if not isinstance(rows, list):
+        return {**snapshot, "rows": [], "headroom_read_error": "snapshot missing or unreadable rows"}
+    filtered = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        result = dict(row)
+        buckets = row.get("buckets")
+        windows = buckets if isinstance(buckets, list) and buckets else [row]
+        usable = []
+        invalid = False
+        for window in windows:
+            if not isinstance(window, dict):
+                invalid = True
+                break
+            remaining, reset = window.get("remaining_pct"), window.get("reset_ts")
+            if not (finite_number(remaining) and _HEADROOM_PERCENT_MINIMUM <= remaining <= _HEADROOM_PERCENT_MAXIMUM
+                    and finite_number(reset)):
+                invalid = True
+                break
+            if reset > now:
+                usable.append(window)
+        if fresh and row.get("known") is True and not invalid and usable:
+            binding = min(usable, key=lambda window: (window["remaining_pct"], window["reset_ts"]))
+            result.update(known=True, remaining_pct=binding["remaining_pct"], reset_ts=binding["reset_ts"])
+            if isinstance(buckets, list) and buckets:
+                result["buckets"] = usable
+                if len(usable) != len(buckets):
+                    result["remaining_abs"] = None
+        else:
+            result.update(known=False, remaining_pct=None, reset_ts=None, remaining_abs=None)
+            result["headroom_gap"] = ("snapshot too old" if age is not None and age > hours * _HEADROOM_SECONDS_PER_HOUR
+                                      else "unusable provider reading")
+        filtered.append(result)
+    return {**snapshot, "rows": filtered, "headroom_age_hours": age / _HEADROOM_SECONDS_PER_HOUR if age is not None else None}
+
+
+def headroom_refresh_hours():
+    """Return the configured snapshot refresh interval used by the owner and readers."""
+    try:
+        return float(os.environ.get("SPENDGUARD_HEADROOM_REFRESH_HOURS")
+                     or config._cfg_get("lanes", "headroom_refresh_hours", _HEADROOM_REFRESH_HOURS_DEFAULT))
+    except Exception:
+        return float(_HEADROOM_REFRESH_HOURS_DEFAULT)
+
+
 def refresh_headroom_if_stale():
     """Re-fetch + PERSIST the lane headroom snapshot when it is older than lanes.headroom_refresh_hours (default
     0.5h; 0 disables), on the `saas sync` cadence — the same no-dedicated-scheduler pattern as prices/balances. The
     snapshot is what idle_lanes reads in the routing hot path (no CLI there), so this is how it stays fresh. Fail-open:
     an error leaves the existing snapshot in effect and is reported, never raised."""
-    try:
-        hours = float(os.environ.get("SPENDGUARD_HEADROOM_REFRESH_HOURS")
-                      or config._cfg_get("lanes", "headroom_refresh_hours", _HEADROOM_REFRESH_HOURS_DEFAULT))
-    except Exception:
-        hours = float(_HEADROOM_REFRESH_HOURS_DEFAULT)
+    hours = headroom_refresh_hours()
     if hours <= 0:
         return {"skipped": "headroom_refresh_hours=0"}
-    snap = config.load_state(_HEADROOM_SNAPSHOT, {}) or {}
+    snap = headroom_snapshot_read()
     # This measures the age of a stamp persisted by another process.
-    age_h = (time.time() - float(snap.get("asof") or 0)) / 3600.0
-    if snap.get("rows") and age_h < hours:
+    age_h = snap.get("headroom_age_hours")
+    if snap.get("rows") and age_h is not None and 0 <= age_h < hours:
         return {"fresh": True, "age_hours": round(age_h, 2)}
     try:
         rows = lane_headroom(do_fetch=True)
@@ -580,7 +647,7 @@ def lane_headroom(do_fetch=True):
     """
     from .. import lane_quota
     if not do_fetch:
-        snap = config.load_state(_HEADROOM_SNAPSHOT, {}) or {}
+        snap = headroom_snapshot_read()
         return _merge_codex_pool_health_snapshot(list(snap.get("rows") or []))
     mods = _lane_mods()
     out = []

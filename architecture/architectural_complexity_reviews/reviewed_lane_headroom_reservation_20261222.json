@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; share one validated headroom snapshot and one reservation decision per lane in a fan",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/routing/lane_balance.py": {
+      "old": {
+        "max_cc": 176,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 177,
+        "mi": 0.0
+      }
+    }
+  }
+}
