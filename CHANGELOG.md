@@ -12,6 +12,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - `spendguard fleet deregister` removes a venv from the consumer registry and lists the deleted rows.
 
 ### Fixed
+- Daily sync batch attribution reads only changed transcripts; project attribution is unchanged.
 - A file whose modification time, device or inode number does not fit a SQLite integer no longer stops the daily sync. It is read and
   counted but not cached, and home reclaim refuses to remove a file whose times do not fit.
 - The daily sync reads only transcripts that changed since the last run, one record at a time. It used to read the whole Claude Code

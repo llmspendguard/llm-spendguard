@@ -44,7 +44,7 @@ def build_signals(since=None):
     # cost is per BATCH (full billed), counted once per (intent,model) group that owns the batch. EXCLUDE cancelled
     # batches: cancellation_rows() surfaces their spend separately, so counting them in the live aggregate too would
     # DOUBLE-count cancelled $ (it appears in call_io AND as a cancelled-waste row). Compute once, reuse below.
-    cancelled = _cancelled_billed()
+    cancelled = _cancelled_billed(bmap)
     for a in agg.values():
         a["cost"] = round(sum(bcost.get(b, 0.0) for b in a["batches"] if b not in cancelled), 6)
 
@@ -74,7 +74,7 @@ def build_signals(since=None):
     return out
 
 
-def _cancelled_billed():
+def _cancelled_billed(bmap=None):
     """Cancelled-but-billed batches → {bid: {model, cost, project}}. The provider still bills the requests that
     COMPLETED before a cancel (the protocol's cautionary case), so this spend is real. AGENTIC project attribution.
     Shared by build_signals() — which EXCLUDES these bids from the live aggregate so they're not double-counted — and
@@ -85,7 +85,8 @@ def _cancelled_billed():
         batches = list(fetch_batches(load_key()))
     except Exception:
         return {}
-    bmap = conv.batch_project_map()           # AGENTIC: cancelled batch → its subconversation's classified project
+    if bmap is None:
+        bmap = conv.batch_project_map()       # AGENTIC: cancelled batch → its subconversation's classified project
     out = {}
     for b in batches:
         if b.get("status") != "cancelled":
