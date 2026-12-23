@@ -2,7 +2,7 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
-## [Unreleased]
+## [0.16.86] — 2026-12-23
 
 ### Changed
 - **The residency hook states size and cost only, and makes no model call.** For a large tool result in a long session it prints
