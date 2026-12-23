@@ -1,6 +1,6 @@
 # Readiness
 
-Definition revision: 9
+Definition revision: 10
 
 Square means every checklist item has a reviewed deterministic gate and every gate passes.
 `spendguard selfcheck` runs each gate and exits nonzero for FAIL or UNREVIEWED.
@@ -129,6 +129,18 @@ Objective offline fitness functions enforce the recorded scope and measured ratc
 - [ ] **architecture-type-integrity** — Mypy checks the measured existing clean annotated surface without suppressing its diagnostics.
   Gate: `spendguard.architectural_fitness:run_architectural_fitness_gate`; inputs: `{"invariant": "types"}`.
   Review: The exact clean subset and isolation options are baseline data. Full-package type coverage is reviewed N/A and tracked in docs/READINESS-FOLLOWUP.md; py.typed is not evidence of clean typing.
+
+- [ ] **architecture-legacy-name-imports** — Imported names written with a module name that only the legacy shim table keeps alive may only decrease, per scan root.
+  Gate: `spendguard.analyze.assurance.architectural_fitness:run_architectural_fitness_gate`; inputs: `{"invariant": "legacy_name_imports"}`.
+  Review: The unit is one per imported name in a static import statement and one per literal dynamic import whose module is in domain_legacy_path_shims, per file under each recorded scan root. The record is written only by regenerate_architectural_structure_count_baseline, which refuses a rise. Imports whose target is computed at run time, and relative imports in files outside the package with no such module beside them, are recorded apart as not evaluated; any new file-and-expression identity is UNREVIEWED even when the total stays level. A file that cannot be parsed is a FAIL. Module names inside other strings (patch targets, generated source) are outside this count.
+
+- [ ] **architecture-wrong-way-layer-imports** — Imports from a lower declared layer into a higher one may only decrease.
+  Gate: `spendguard.analyze.assurance.architectural_fitness:run_architectural_fitness_gate`; inputs: `{"invariant": "wrong_way_layer_imports"}`.
+  Review: Layers are the layer tags of domain_context_registry.json, lowest first. Counts every imported name whose importing module's context lies wholly below the imported module's context, recorded per module pair. Imports that depend on which end of a declared layer range applies, imports with an end that has no declared layer, and imports whose target is computed at run time are recorded apart as not evaluated; any new identity is UNREVIEWED even when the total stays level. Imports inside one context are outside this count.
+
+- [ ] **architecture-package-source-files** — The number of Python source files in the package may only decrease.
+  Gate: `spendguard.analyze.assurance.architectural_fitness:run_architectural_fitness_gate`; inputs: `{"invariant": "package_source_files"}`.
+  Review: Counts every .py file under the declared source root against the recorded file list; when the count rises, each file missing from the record is named. Replacing one file with another leaves the count unchanged. The record is written only by regenerate_architectural_structure_count_baseline, which refuses a rise.
 
 - [ ] **architecture-name-uniqueness** — Existing unique-semantic naming fitness function; no duplicate implementation.
   Gate: `spendguard.capability_readiness_gates:run_capability_script_readiness_gate`; inputs: `{"scripts": ["tests/test_names_stay_unique.py"]}`.

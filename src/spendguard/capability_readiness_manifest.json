@@ -1,5 +1,5 @@
 {
-  "revision": 9,
+  "revision": 10,
   "items": [
     {
       "id": "mcp-serves-current-source",
@@ -78,6 +78,30 @@
       "gate": "spendguard.architectural_fitness:run_architectural_fitness_gate",
       "arguments": {"invariant": "types"},
       "reason": "The exact clean subset and isolation options are baseline data. Full-package type coverage is reviewed N/A and tracked in docs/READINESS-FOLLOWUP.md; py.typed is not evidence of clean typing."
+    },
+    {
+      "id": "architecture-legacy-name-imports",
+      "section": "architecture",
+      "description": "Imported names written with a module name that only the legacy shim table keeps alive may only decrease, per scan root.",
+      "gate": "spendguard.analyze.assurance.architectural_fitness:run_architectural_fitness_gate",
+      "arguments": {"invariant": "legacy_name_imports"},
+      "reason": "The unit is one per imported name in a static import statement and one per literal dynamic import whose module is in domain_legacy_path_shims, per file under each recorded scan root. The record is written only by regenerate_architectural_structure_count_baseline, which refuses a rise. Imports whose target is computed at run time, and relative imports in files outside the package with no such module beside them, are recorded apart as not evaluated; any new file-and-expression identity is UNREVIEWED even when the total stays level. A file that cannot be parsed is a FAIL. Module names inside other strings (patch targets, generated source) are outside this count."
+    },
+    {
+      "id": "architecture-wrong-way-layer-imports",
+      "section": "architecture",
+      "description": "Imports from a lower declared layer into a higher one may only decrease.",
+      "gate": "spendguard.analyze.assurance.architectural_fitness:run_architectural_fitness_gate",
+      "arguments": {"invariant": "wrong_way_layer_imports"},
+      "reason": "Layers are the layer tags of domain_context_registry.json, lowest first. Counts every imported name whose importing module's context lies wholly below the imported module's context, recorded per module pair. Imports that depend on which end of a declared layer range applies, imports with an end that has no declared layer, and imports whose target is computed at run time are recorded apart as not evaluated; any new identity is UNREVIEWED even when the total stays level. Imports inside one context are outside this count."
+    },
+    {
+      "id": "architecture-package-source-files",
+      "section": "architecture",
+      "description": "The number of Python source files in the package may only decrease.",
+      "gate": "spendguard.analyze.assurance.architectural_fitness:run_architectural_fitness_gate",
+      "arguments": {"invariant": "package_source_files"},
+      "reason": "Counts every .py file under the declared source root against the recorded file list; when the count rises, each file missing from the record is named. Replacing one file with another leaves the count unchanged. The record is written only by regenerate_architectural_structure_count_baseline, which refuses a rise."
     },
     {
       "id": "architecture-name-uniqueness",

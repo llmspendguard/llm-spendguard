@@ -10,6 +10,7 @@ else:
 # Repo-wide contracts must be checked even when no runtime dependency is observed.
 CORE_TEST_REASONS = {
     'tests/test_architectural_fitness_guards.py': 'architectural boundaries and complexity ratchets',
+    'tests/test_structure_counts_only_go_down.py': 'repository-wide import structure counts',
     'tests/test_names_stay_unique.py': 'repository-wide name uniqueness',
     'tests/test_gate_timing_currency.py': 'test timing ratchet currency',
     'tests/test_capability_surface_output_pins.py': 'capability surface output pins',
