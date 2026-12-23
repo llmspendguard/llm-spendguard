@@ -17,8 +17,8 @@ with algebraic close checks.
 1. List prices come from each provider's own page. Other public price lists are checks only. A
    difference over 10% raises an alarm.
 2. Every row carries real dollars and estimated dollars. The two are never added together.
-3. Real dollars are money that leaves the account: API charges, plan fees, remote compute. Each is
-   named.
+3. Real dollars include API charges, plan fees and remote compute, each named. The headline
+   recognition basis is open question M3 in `decisions.md`.
 4. A model has two prices. The metered price is the provider's API price at that time. The plan
    lane price is the month's fee divided by the month's estimated token allowance, with separate
    input and output prices. It is never zero. Readings and prices are kept by day, week and month,
@@ -40,21 +40,19 @@ with algebraic close checks.
    - 5D. Projected overage is an estimate until a bill proves it.
    - Every usage row has exactly one kind: realtime metered, batch metered or subscription lane.
      Tokens are recorded whenever they are known. Unknown is stored as unknown, never as 0.
-6. Whenever price evidence exists, there is a price labelled exact, estimated or floor. A
-   complete absence of evidence has the named state in rule 7G.
+6. Whenever price evidence exists, there is a price labelled exact or estimated. A historical
+   price without dated evidence is a proxy, not a floor unless a lower bound is proved.
 7. An unknown price is estimated whenever evidence exists. A paid batch whose
    price is only estimated waits for an explicit OK.
    - 7E. Evidence, in order: our bills, our measured use, the provider's site, other public price
      lists, the closest model.
    - 7F. Caps check the high end.
-   - 7G. With no dated price evidence for the model, the call still gets an estimate: the
-     high-end estimate of decision 15, labelled estimated, with the basis recorded as no direct
-     evidence. An uncapped call is admitted with a warning, and its row carries that estimate
-     with its label and basis, never a zero or blank amount. A dollar-capped call is refused with
-     a message that states the high-end estimate and names how to set a price. Decision 15.
-8. A past call uses the price of its time. If that is not known, the nearest later price, marked
-   "at least".
-   - 8H. Real evidence replaces the floor.
+   - 7G. With no sourced rate for a unit, mark `rate_not_known`, show the evidenced priced
+     subtotal and unpriced units, and leave the total unresolved. An uncapped call is admitted
+     with a warning; a capped call without a finite exposure bound is refused. Decision 15.
+8. A past call uses the price of its time. If that is not known, the nearest later price is a
+   labelled historical proxy unless dated evidence proves a lower bound.
+   - 8H. Better evidence supersedes the proxy through an approved correction.
 9. Asking for a cost requires: metered or plan lane, provider, model, date, tokens by type.
    - 9I. Also: batch or live, service tier, context length, region, plan, account. A missing one is
      an error.
@@ -65,7 +63,8 @@ with algebraic close checks.
       stays open until it is explained.
 12. History is fixed only after the fix is explained and verified. Admin keys are used only for
     reconciliation and development data.
-    - 12L. Then a dry run, an explicit yes, and a correction that keeps the original.
+    - 12L. Every historical correction needs an explanation, a dry run, explicit owner approval,
+      and a linked row that keeps the original, including corrections to open estimates.
 13. Savings: what plan usage would have cost at API prices is a separate figure. It is never added
     to the others.
 
@@ -83,15 +82,16 @@ with algebraic close checks.
    unit, not a fixed set of columns. One call counts against several limits at once, so a fee
    cannot be divided limit by limit: one limit carries the fee and the others only restrict. A
    reading has no count, so the allowance must be worked out from the usage we saw divided by the
-   fraction that moved. We do not see all usage, so each such figure is a lower bound, and the
-   largest one is the best. The fee is fixed, so its parts must be defined so that they add up to
+   fraction that moved over the same evidenced span. A display-rounded fraction and unseen usage
+   make an unmatched quotient only an estimate; an aligned interval with a proved upper fraction
+   can establish a lower capacity bound. The fee is fixed, so its parts must be defined to add to
    it.
 3. **Floor.** Per call: one price lookup, no model call, one usage row with its unit rows, one
    initial money row. Per plan and month: one allocated fee share and one close; one real fee
    charge per evidenced payment, which can fund several months. Per reading: one row.
 4. **Why this design.** Dated price rows and one cost function follow from the first sentence of
    line 2. The usage row with unit rows follows from the open set of units. The capacity limit,
-   the largest-proof allowance and the month-end split follow from the last four sentences. No
+   evidence-based allowance and month-end split follow from the last four sentences. No
    approach was chosen first and fitted afterwards.
 5. **Frame.** The design follows the 13 rules and these standing decisions: one settings file; one
    catalogue for models and prices; one function per concept; the same capability on the command
@@ -112,7 +112,7 @@ with algebraic close checks.
 - **Weight.** How fast one unit of usage uses up a plan. **Weighted unit.** Usage after weights.
 - **Allowance.** How many weighted units one window of a limit allows.
 - **Capacity limit.** The one limit of a plan that carries the fee.
-- **Label.** Exact, estimated or floor (rule 6).
+- **Label.** Exact or estimated; a proved lower bound may be labelled floor (rule 6).
 - **API-price value.** What plan usage would have cost at the metered price (rule 13).
 - **Plan call.** A call served by a plan. **Metered call.** A call billed per token.
 
@@ -123,6 +123,10 @@ with algebraic close checks.
 | Usage row | `call_usage`, `call_usage_quantity` | ledger database | new |
 | List of units | `usage_unit_definition` | shipped catalogue | new |
 | Money row | `spend_events` with added columns | ledger database | extended |
+| Calculation component | `money_calculation_component` | ledger database | new |
+| Evidence and source check | `money_evidence`, `price_source_check` | ledger database | new |
+| Duplicate adjudication | `duplicate_group`, `duplicate_group_member` | ledger database | new |
+| Billing and reporting calendar | `billing_calendar`, `reporting_calendar` | ledger database | new |
 | Price row | `dated_price`, `dated_price_unit_rate` | catalogue (see below) | new |
 | Time band | `price_time_band` | shipped catalogue | new |
 | Published plan | `published_plan` | shipped catalogue | new |
@@ -137,6 +141,8 @@ with algebraic close checks.
 | Difference between price sources | `price_source_gap` | ledger database | new |
 | Bill line and its match | `bill_line`, `bill_match` | ledger database | new |
 | Savings | `savings` with added `saving_id` and `saving_kind` | ledger database | extended |
+| Decision snapshot and candidate | `money_decision_snapshot`, `money_decision_candidate` | ledger database | new |
+| Issued report | `money_report_manifest`, `money_report_contribution` | ledger database | new |
 | Call record | `calls` | ledger database | unchanged |
 | Catalogue model | `models` | shipped catalogue | unchanged |
 | Money audit and calendar locks | `spend_audit`, `ledger_locks` | ledger database | unchanged |
@@ -183,13 +189,13 @@ The default is many to many. Each "one to many" says why.
 | 22 | plan month | window | many to many | A window can cross the end of a plan month. Not stored: computed from reset times. |
 | 23 | batch signature | hold | one to many | A hold can exist before submission, and an expired hold can be requested again. Each hold names zero or one submitted `batch_jobs` row; a batch job can have zero or many approval versions. |
 | 24 | price row | price difference | one to many | Each check of a price against another source is its own row. |
-| 25 | price row | money row | one to many | A call-kind money row cites at most one price row through `spend_events.price_version_id`. One price row prices many money rows over its life. |
+| 25 | price row | calculation component | one to many | Each per-axis, per-unit component cites its selected price and rate versions. A money row has one or many components, and can cite plan and API prices on different axes. `spend_events.price_version_id` is a legacy summary pointer, not complete calculation lineage. |
 | 26 | plan month | money row | one to many for call and close rows | A call or close money row names at most one plan month through `spend_events.plan_period_id`. A fee charge row names no single month: its funded months link back through `plan_period.fee_money_row_id`. |
 | 27 | plan month | usage row | one to many | A plan call's usage row names its plan month through `call_usage.plan_period_id`; the field is empty on metered usage. A plan month collects many usage rows. |
 | 28 | unit definition | unit quantity, unit rate | one to many each | A quantity or rate names one unit from `usage_unit_definition`. A unit appears on many quantity and rate rows. |
 | 29 | allowance estimate | close | one to many | A close cites the one allowance version it used. One version can close many plan months. |
-| 30 | money row | audit row | one to many | `spend_audit.event_id` names zero or one extant `spend_events.id` after a legacy deletion; a money row has zero or many audit entries. New deletions are retired by pull request 22. |
-| 31 | savings row | other table | no stored reference | `savings` has its own key and day; its project and source are dimensions, not foreign keys. |
+| 30 | authoritative input | audit transition | one to many | Every new quantity, price, weight, reading, setting, match, attribution and money state has an append-only version or audited transition, including direct writes. Legacy deletions remain visible in `spend_audit`; new deletions are retired by pull request 22. |
+| 31 | savings row | decision and attempts | many to one and one to many | A saving names its decision, selected baseline and actual attempts, and links later settlement or correction. The same decision can have several saving versions but one effective net amount per kind. |
 | 32 | calendar lock row | other table | no stored reference | `ledger_locks` is keyed by accounting period; it is not a plan-month close. |
 
 ### Usage and money write invariant
@@ -256,6 +262,10 @@ compared by its named state and bound, never excluded or counted as zero.
 The report gives matched and unmatched row counts and a pass or fail for each scope. It never
 combines real dollars with estimates or savings. An unexplained difference is a failure, never
 a rounding note. Known corrections and pending quantities remain explicit states until resolved.
+It also checks that the versioned billing and reporting calendars assign each usage instant and
+posting instant to exactly one half-open UTC period. A locked month keeps its original issued
+membership; later arrivals appear as linked corrections with their original usage date and a
+new posting date.
 
 ## 6. Columns
 
@@ -276,8 +286,12 @@ prices.
 | `usage_source` | text, required | Who saw the usage: `gate` (spendguard made the call), `transcript` (read from a provider tool's session files), `provider_report` (read from a provider's usage report). |
 | `usage_dedup_key` | text, required, unique | The provider and its request or message id when available; otherwise a source-local stable identity. Equal provider ids merge mechanically. Different keys are not proof of different calls. |
 | `provider_request_id` | text | The provider's request or message id when present. |
+| `attempt_id`, `root_attempt_id`, `retry_of_attempt_id` | text | One identity per provider attempt, including a charged timeout, retry, refusal and each batch request. The root and retry links retain the chain. |
+| `attempted_at_utc_ms`, `served_at_utc_ms` | whole numbers | Keep when the request began and when service completed; a failed or refused attempt may have no served instant. |
+| `charge_outcome` | text | `charged`, `not_charged` or `charge_unknown`; a timeout remains visible even when the provider charge is not known. |
+| `duplicate_group_id` | whole number | The complete candidate group, including groups without a preferred provider-ID row. |
 | `usage_identity_state` | text, required | `resolved`, `possible_duplicate` or `superseded`. A `possible_duplicate` row is kept but held out of every total and receipt until adjudicated; its open state fails reconciled coverage. |
-| `possible_duplicate_of_usage_id` | whole number | The row of the pair that counts: the candidate with the stronger identity, a provider request id. Empty for a resolved row. |
+| `possible_duplicate_of_usage_id` | whole number | A provisionally preferred row when evidence establishes one; empty when none is established. Group totals do not depend on this field. |
 | `initial_money_row_id` | whole number, required, foreign key | The first money row of this usage row. Enforces the usage-to-money direction at commit (section 5). |
 | `occurred_at_utc_ms` | whole number, required | When the provider served the usage. The price is looked up at this instant. |
 | `provider` | text, required | The provider that served. |
@@ -294,19 +308,17 @@ prices.
 | `call_id` | text | The `calls.id` value, when there is one. |
 | `recorded_at_utc_ms` | whole number | When the row was written. |
 
-Capture checks possible matches across source-local keys before a second row commits. When
-evidence establishes identity, the provider-id row is kept; the other usage and money rows are
-superseded by linked reversals, and every link moves to the kept row. When identity evidence
-conflicts or is incomplete, the pair commits as a possible duplicate: the row with the stronger
-identity, a provider request id, counts, and the other row is kept, marked
-`possible_duplicate` of the first, and reported as an open identity gap. A possible-duplicate
-pair counts once in every total and every receipt from the moment it is detected.
-`usage_identity_state` carries the constraint: no total and no receipt sums a row in state
-`possible_duplicate`, so the marked row is held out of all totals until adjudication either
-merges it or releases it as a distinct call. Reconciled totals exclude the disputed amount and
-fail coverage until an agentic identity decision resolves it; they never silently count both
-candidates as separate calls. A negative decision marks both resolved and includes both. This
-decision uses the complete capture evidence, not a timestamp or quantity equality rule.
+Capture checks possible matches across source-local keys before a second row commits. A
+`duplicate_group` keeps all member ids, evidence references, a preferred row only if established,
+the agentic adjudication and its version. An unresolved group contributes an evidenced minimum
+once to a provisional total, with its held-out count and an excluded-amount range displayed
+beside that total. No individual row is silently preferred. An unbounded end is named.
+Two $40 attempts whose identity is unresolved give a provisional $40 and a displayed $40 to $80
+range, never an unqualified $40 or $80. Capture fails reconciled coverage until adjudication.
+If evidence establishes one attempt, superseded money versions receive linked reversals; every
+usage link remains traceable. If evidence establishes distinct attempts, both are released into
+the effective total. This decision uses complete capture evidence, not timestamp or quantity
+equality. A `possible_duplicate` row is never summed independently in a total or receipt.
 
 ### 6.2 Unit quantity: `call_usage_quantity`
 
@@ -317,6 +329,8 @@ decision uses the complete capture evidence, not a timestamp or quantity equalit
 | `quantity` | whole number or empty | Empty means not known. Never 0 as a stand-in (rule 5). |
 | `quantity_basis` | text | `reported` by the provider, `estimated` by spendguard, or `not_known`. |
 | `published_not_counted` | text | `yes` when the provider publishes this token type as not counted against the plan, `no` otherwise; empty on metered rows (decision 16). |
+| `covered_quantity`, `billable_overage_quantity`, `coverage_unknown_quantity` | whole numbers or empty | An evidenced per-unit split. When resolved, the first two sum to `quantity`; otherwise the unresolved part is explicit and all known parts sum to `quantity`. Never infer coverage from a fee row. |
+| `coverage_state_at_admission`, `coverage_evidence_id`, `overage_tariff_version_id` | text or keys | The admission-time limit state, provider signal and applicable overage tariff, preserved for later bill settlement. |
 | `applied_weight` | decimal | The weight actually applied to this unit on a plan call; 1.0 means the plan's ordinary rate for the unit's direction. Empty on metered rows (decision 16). |
 
 Key: `usage_id` with `usage_unit`. Units never overlap: each token is counted in exactly one unit.
@@ -338,11 +352,13 @@ Every existing column stays (dictionary M1). These columns are added.
 | `real_amount_usd` | money | Real dollars. Present only when the state is `billed` or `computed`. |
 | `real_amount_state` | text | `billed`: proved by an invoice line or recorded payment. `computed`: an exact price times reported usage, not yet matched to a bill (decision 2). `pending`: real money is expected and the amount is not known yet. `covered_by_plan_fee`: no amount, the plan's fee charge row carries it when payment is proved. `not_real_money`: the row is an estimate only. |
 | `estimated_amount_usd` | money | Estimated dollars. |
-| `estimated_amount_state` | text | `priced`: an amount is present. `quantity_not_known`: the usage has no count. `free_tier`: the plan has a zero fee, so there is no plan lane price and no plan call amount; the tokens are recorded and the use is shown only as value at API prices (decision 14). `forecast_not_made`: a known real external charge had no prior forecast. `apportioned_to_plan_months`: a fee charge row funds the allocations of its plan months. None of these absent-amount states writes zero as a substitute. With no dated price evidence for the model the state is `priced`: decision 15 gives every call a high-end estimate labelled estimated with the basis recorded as no direct evidence. |
-| `estimate_label` | text | `exact`, `estimated` or `floor` (rule 6). It is the label of the price. |
+| `estimated_amount_state` | text | `priced`: a complete amount is present. `rate_not_known`: one or more units have no sourced rate and only a priced subtotal is shown. `quantity_not_known`: a unit has no count. `free_tier`: no plan lane price or call amount applies. `forecast_not_made` and `apportioned_to_plan_months` name other absent-amount cases. None writes zero as a substitute. |
+| `estimate_label` | text | The selected price evidence label, `exact` or `estimated`; `floor` only with a proved lower bound. An estimated selected row never yields an exact money label. |
 | `estimate_low_usd`, `estimate_high_usd` | money | The range of the estimate. |
 | `estimate_method` | text | How the estimate was made (section 7). |
 | `price_version_id` | whole number | The price row that was used. |
+| `calculation_version_id` | whole number | The immutable component manifest for every real, estimated and API-price-value axis. The single `price_version_id` does not replace the manifest. |
+| `coverage_state`, `coverage_evidence_id` | text, key | Covered, billable or unresolved split linked to per-unit quantities and the admission snapshot. |
 | `usage_id` | whole number, foreign key | References `call_usage.usage_id`. Required for every call-kind money row; empty on fee, close, remote-compute and other non-call rows. |
 | `held_plan_key`, `plan_period_id` | text, whole number | The plan and the plan month, on plan rows. |
 | `api_price_value_usd` | money | On a plan call: what the same usage would have cost at the metered price at that instant (rule 13). |
@@ -360,6 +376,19 @@ Rules for the money row:
 - The older column `est_chat_usd` holds the API-price value today (dictionary M1-b). Old rows keep
   it and are not rewritten. New rows carry that figure in `api_price_value_usd`.
 
+One authoritative, row-version-aware projection reads old and new rows. A new row takes the new
+axis fields, while an old row interprets legacy real, estimated and `est_chat_usd` by its recorded
+legacy kind. It applies linked corrections once and excludes adjudicated duplicates once. Every
+reader, rollup and server push uses this projection; the two representations of one new charge
+are never added. A legacy $10 `est_chat_usd` value remains a $10 API-price value. A $10 charge
+written to both old and new columns projects as $10, never $20.
+
+`money_calculation_component` is immutable per money row, axis and usage unit. It stores the
+reported or estimated quantity and basis, occurrence-time precision, selected rate and label,
+weight and version, source evidence id, rounding rule and version, and exact integer nano-dollar
+contribution. A component for plan cost and one for API-price value may use different price
+versions. The sum of effective components reproduces each axis of the projected money row.
+
 ### 6.4 Price row: `dated_price`
 
 | Column | Type | Meaning |
@@ -376,10 +405,10 @@ Rules for the money row:
 | `effective_from_utc_ms` | whole number, required | The first instant the price applies. |
 | `effective_until_utc_ms` | whole number | Empty means still in force. |
 | `price_label` | text | `exact`: taken from the stated source. `estimated`: made under rule 7. A `metered_list` row is labelled exact only when its source is the provider's own pricing page (rule 1); a price taken from any other public list is never exact. |
-| `price_method` | text | For an estimate, the evidence used, in the order of rule 7E: `own_bill`, `own_measured_use`, `provider_page`, `public_price_list`, `closest_model`; or `no_direct_evidence`, the high-end estimate of decision 15 when no dated price evidence exists for the model. For a plan lane price: `published_allowance`, `measured_high_end`, `api_price_policy`, `closest_plan`, `configured_initial` or `zero_weight_call_floor` (a token type the provider publishes as not counted, priced at the plan's ordinary rate for its direction, decision 16). An API policy is never labelled as capacity evidence. |
+| `price_method` | text | For an estimate, the evidence used in rule 7E order, or `no_direct_evidence` for a sourced policy proxy. For a plan lane price: `published_allowance`, `measured_interval`, `closest_plan`, `configured_initial` or `zero_weight_call_floor`. An API comparison is not an allotment method. |
 | `price_source_url` | text | Where the price was read. On a `metered_list` row labelled exact: the provider's own page. |
-| `source_read_on` | date | When it was read. Reading it again changes this date and nothing else. |
-| `source_confirmed_on` | date | When a person re-read the provider's own page. Empty means not confirmed. |
+| `source_read_on` | date | When this immutable price version's source was read. A reread is a new source-check observation, not an edit. |
+| `source_confirmed_on` | date | Confirmation at creation of this immutable version, if any. Later rereads append `price_source_check` rows and never change this date. |
 | `entered_by` | text | The release, command or job that wrote the row. |
 | `account_key` | text | On `negotiated` rows. |
 | `held_plan_key`, `plan_period_id`, `allotment_estimate_id` | text, whole numbers | On `plan_lane_derived` rows. |
@@ -388,6 +417,9 @@ Rules for the money row:
 
 Two rows with the same key (kind, provider, model, usage kind, tier, context band, region, time
 band, account or plan) must not overlap in time, unless one supersedes the other.
+
+`price_source_check` appends each reread with observed date, evidence id, result and confirming
+person. A changed price creates a new dated row. The old row and its source date never change.
 
 List-price provenance is measured per shipped model: a price counts as provider-sourced only
 when its row names the provider's own page. A check against any other public price list is
@@ -416,6 +448,15 @@ gate for list prices tests this coverage, not the number of sources compared.
 | `effective_from_utc_ms`, `effective_until_utc_ms` | whole numbers | When the band rule applies. |
 | `price_source_url`, `source_read_on` | text, date | Where and when it was read. |
 
+`billing_calendar` versions the account's billing zone, renewal rule and the half-open UTC
+intervals obtained from local billing dates. `reporting_calendar` versions the zone and period
+rules used for reports. A call has a usage instant; a bill or credit has a posting instant. Both
+dates are kept. Membership uses `[start_utc_ms, end_utc_ms)`, so each instant belongs to exactly
+one period, including at daylight-saving changes and renewal boundaries. A late arrival into a
+locked period keeps its usage date and posts a linked correction in the open period after
+decision 12 approval; the issued
+locked report remains reproducible.
+
 A band is chosen by turning the call's instant into the band's zone and comparing day and minute.
 
 ### 6.7 Plan: `published_plan` and the held plan
@@ -432,7 +473,10 @@ A band is chosen by turning the call's instant into the band's zone and comparin
 | `shares_pool_with` | text | Other products of the provider that draw on the same limits. |
 | `effective_from_utc_ms`, `effective_until_utc_ms` | whole numbers | A change of name, fee or terms is a new row under the same key with a later `effective_from_utc_ms`. Rows are never edited, so history is kept and held plans keep naming the one key. The version in force at an instant is the latest row whose range covers it. |
 | `price_source_url`, `source_read_on` | text, date | Where and when it was read. |
-| `source_confirmed_on` | date | When a person re-read the provider's own page. Empty means not confirmed. A price that depends on an unconfirmed fact is labelled estimated. |
+| `source_confirmed_on` | date | Confirmation when this immutable fact version was created, if any. A later reread appends evidence; a changed fact creates a new version. Empty means not confirmed. A price that depends on an unconfirmed fact is labelled estimated. |
+
+Credit purchase, use and refund treatment awaits open question M2 in `decisions.md`.
+Shared-plan beneficiary and independent-pool allocation awaits open question M10.
 
 Held plan (one entry under `held_plans` in the settings file):
 
@@ -454,7 +498,8 @@ Held plan (one entry under `held_plans` in the settings file):
 | `plan_period_id` | whole number, key | |
 | `held_plan_key` | text | |
 | `published_plan_key` | text | The published plan; the version is the row in force at `period_start_utc_ms`. |
-| `period_start_utc_ms`, `period_end_utc_ms` | whole numbers | From one billing day to the next. |
+| `period_start_utc_ms`, `period_end_utc_ms` | whole numbers | The versioned billing calendar's half-open UTC interval, from one local billing renewal to the next. |
+| `billing_calendar_version_id`, `reporting_calendar_version_id` | whole numbers | Calendar rules used to derive billing membership and reporting dates. |
 | `plan_fee_usd` | money | The evidenced fee allocated to this month in whole nano-dollars. Before evidence, the declared expected share, labelled estimated. The last month of a multi-month payment takes the division remainder. |
 | `fee_source` | text | `expected` from settings, `invoice_line` or `recorded_payment`. Only the latter two support real dollars. |
 | `fee_money_row_id` | text | The evidenced `plan_fee_charge` row's `spend_events.id`; empty while the fee is only expected. |
@@ -471,6 +516,7 @@ plan months; the later months carry only their estimated-side allocation
   carries only an expected fee on the estimated side. An undeclared lane's
 usage still has a linked money row with a labelled estimate and `held_plan_key = not_known`;
 its `plan_period_id` is empty until a held plan is declared and evidence supports allocation.
+The shared-plan fee allocation is open question M10 in `decisions.md`.
 
 ### 6.9 Plan limit: `published_plan_limit`, its scope, and weights
 
@@ -511,6 +557,8 @@ composite key of `published_plan_limit`; older scope versions remain queryable.
 | `published_not_counted` | text | `yes` when the provider publishes this token type as not counted against the plan (decision 16). `weight_per_unit` then holds the applied weight as a dated catalogue value, where 1.0 means the plan's ordinary rate for the direction. It carries an effective date and a source, is changed only through this one catalogue table with history kept, and a change re-prices earlier rows only under the correction rule (decision 12); the month-end true-up absorbs the difference meanwhile. |
 | effective and source columns | | As for `published_plan_limit`. |
 
+How consumption weights differ from fee-allocation weights is open question M5 in `decisions.md`.
+
 ### 6.10 Reading: `plan_limit_reading`
 
 | Column | Type | Meaning |
@@ -525,6 +573,7 @@ composite key of `published_plan_limit`; older scope versions remain queryable.
 | `reported_resolution` | decimal | The step of the display at this reading. |
 | `window_resets_at` | instant | The reset time shown. Empty when none is shown. |
 | `reading_source` | text | The reader that produced it. |
+| `evidence_id` | whole number | The immutable retained provider response and displayed fraction used. |
 | `recorded_at_utc_ms` | whole number | When the row was written. |
 
 Every reading is kept. Rule 4 asks for readings by day, week and month with the time of day.
@@ -533,18 +582,22 @@ Readings are stored by instant, so each of these can be read out.
 ### 6.11 Supporting rows
 
 - `plan_allotment_estimate`: `allotment_estimate_id`, `held_plan_key`, `plan_limit_key`,
-  `allotment_version`, `allowance_units` (evidence-based weighted units per window),
-  `pricing_allowance_units` (the positive denominator used for pricing), `allotment_method`
-  (`published_allowance`, `measured_high_end`, `closest_plan`, `configured_initial`),
-  `pricing_allowance_method` (`evidence` or `api_price_policy`),
-  `evidence_seen_units`, `evidence_fraction_used`, `evidence_window_count`, `is_capacity_limit`,
-  `effective_from_utc_ms`, `recorded_at_utc_ms`.
+  `allotment_version`, `allowance_units` (estimated weighted units per evidenced interval),
+  `pricing_allowance_units` (equal to the selected evidence-based allowance), `allotment_method`
+  (`published_allowance`, `measured_interval`, `closest_plan`, `configured_initial`),
+  interval start/end, observed fraction bounds, used units, unobserved-tail state, evidence ids,
+  alternative allowances or a named `no_bound` state, routing sensitivity, `is_capacity_limit`,
+  `effective_from_utc_ms`, `recorded_at_utc_ms`. API prices never change either allowance field.
 - `plan_period_close`: `plan_period_id`, `allotment_estimate_id`, `plan_fee_usd`,
   `plan_call_estimates_usd`, `true_up_usd`, `uncaptured_usd`, `unused_usd`,
   `remainder_unsplit_usd`, `identity_residual_nano` (must be 0), `seen_units`, `capture_coverage`,
-  `coverage_is_upper_bound`, `fee_evidence_state` (`expected` or `evidenced`),
+  `coverage_is_upper_bound`, `input_manifest_id`, `correction_frontier_id`,
+  `billing_calendar_version_id`, `fee_evidence_state` (`expected` or `evidenced`),
   `close_evidence_state` (`resolved`, `no_reading` or
   `rolling_unresolved`), `closed_at_utc_ms`.
+  Its immutable input manifest names effective call estimates, component versions, reading ids,
+  fee evidence and calendar versions. The correction frontier fixes which linked corrections
+  were known at close. Later changes add linked adjustments, not silent recomputation.
 - `batch_price_approval`: `approval_id`, `batch_signature`, `batch_id` (empty until submission),
   `provider`, `model`,
   `approved_high_usd` (the high end that was shown), `estimate_method`, `price_approval_state`
@@ -557,11 +610,19 @@ Readings are stored by instant, so each of these can be read out.
 - `price_source_gap`: `price_source_gap_id`, `price_version_id`, `usage_unit`,
   `other_source_name`, `other_usd_per_million`, `gap_fraction`, `alarm_raised`, `gap_state`
   (`open`, `explained`), the explanation, `recorded_at_utc_ms`.
-- `bill_line`: `bill_line_id`, `provider`, `account_key`, `bill_period_start_utc_ms`,
-  `bill_period_end_utc_ms`, billed description, amount, currency, source and import instant.
-- `bill_match`: `bill_line_id`, `money_row_id` (the text `spend_events.id`), `matched_usd`, and whether the match is open or
-  explained. For one bill line the matched rows sum to the line's amount; what is left is an
-  open gap until explained, and a wrong `matched_usd` is a difference, not a rounding note. The
+- `bill_line`: `bill_line_id`, provider and account, external bill id, external line id and
+  revision id (unique together), predecessor revision id, billing interval, usage date, posting
+  date, native amount and currency, source evidence id and import instant. Reimport of one source
+  revision is idempotent; a revised bill links to its predecessor and changes the effective
+  amount through an approved correction.
+- `bill_match`: bill-line revision id, money-row correction-chain id, signed matched amount in
+  native currency and USD, FX evidence id, FX date, conversion rule, rounding stage and match
+  state. For each bill-line revision, signed matches plus its separately reported unmatched
+  balance equal the signed effective bill amount. For each net money correction chain, signed
+  matches plus its separately reported unmatched balance equal the effective net money amount.
+  Neither side may allocate the same amount twice. Native-currency conservation precedes FX
+  conversion; exchange differences and aggregate rounding differences are separate adjustments,
+  not hidden match errors. A wrong matched amount is a difference, not a rounding note. The
   matched share of a bill period's billed dollars is reported, and a period counts as reconciled
   only when that share reaches the declared match threshold of all billed dollars and every stored match survives
   recomputation. Storing an open gap never counts as a match. The build-flow gates test both the threshold and the
@@ -574,6 +635,22 @@ Readings are stored by instant, so each of these can be read out.
   the fee or not, is not a measured or counterfactual saving. The build-flow gate for the
   receipt's third figure tests that guarded savings is preserved as its own axis, not replaced
   by API-price value.
+
+`money_evidence` retains immutable provider responses, price passages, reading payloads, bills
+and daily provider totals with source identity, content hash, acquisition time and accounting
+reference. Retention and deletion records say what remains available to reproduce a calculation.
+Every authoritative input and direct-write transition names evidence or an audited change.
+
+`money_decision_snapshot` stores the immutable selection instant, selected baseline, versioned
+quality rule, quota state, timing and resulting attempt ids. Its candidate rows record every
+considered route, eligibility reason, measured quality, quantities, component costs, time and
+reset assumptions, and the price, weight and allotment versions used. Forecast and settled
+outcomes remain linked to the same decision.
+
+Each savings row names the decision, baseline candidate, actual attempts, counterfactual and
+actual component manifests, gross or net basis, forecast or settled state, and correction link.
+API-price value and avoided overage stay on separate axes. Settlement can reverse an earlier
+saving when a bill proves coverage differed from the admission snapshot.
 
 ## Indexes
 
@@ -589,11 +666,14 @@ aggregates as well as normal reads. All tables here need at least one index.
 | `call_usage` | `usage_dedup_key` | U | new | Idempotent direct/miner import |
 | `call_usage` | `provider, provider_request_id` | U when request id present | new | Merge captures with the same provider identity |
 | `call_usage` | `usage_identity_state, possible_duplicate_of_usage_id` | N | new | Open identity-gap coverage; exclusion of held-out rows from totals and receipts |
+| `call_usage` | `duplicate_group_id, usage_id` | N | new | Held-out group membership and exposure |
+| `call_usage` | `root_attempt_id, attempt_id` | N | new | Retry and timeout chain |
 | `call_usage` | `call_id, usage_id` | N | new | Call-to-usage and per-call tie |
 | `call_usage` | `provider, occurred_at_utc_ms, usage_id` | N | new | Provider and day tie; time-range capture |
 | `call_usage` | `plan_period_id, occurred_at_utc_ms, usage_id` | N | new | Plan-month tie and close |
 | `call_usage_quantity` | `usage_id, usage_unit` | U | new | Recompute each usage row; reject duplicate unit |
 | `call_usage_quantity` | `usage_unit, usage_id` | N | new | Unit totals for allowance estimate |
+| `call_usage_quantity` | `coverage_state_at_admission, usage_id` | N | new | Covered, overage and unknown quantity tie |
 | `call_usage_quantity` | `published_not_counted, usage_id` | N | new | Decision-16 audit: rows with a published not-counted token type carry the note and the applied weight (gate of pull request 16) |
 | `usage_unit_definition` | `usage_unit` | U | new | Validate a quantity or rate unit |
 | `spend_events` | `id` | U | today | Ledger identity and correction links |
@@ -605,6 +685,17 @@ aggregates as well as normal reads. All tables here need at least one index.
 | `spend_events` | `provider, occurred_at_utc_ms, usage_id` | N | new | Provider and day tie |
 | `spend_events` | `plan_period_id, entry_kind, usage_id` | N | new | Plan-month tie and close |
 | `spend_events` | `payment_evidence_id` | U when present | new | Idempotent fee payment recognition |
+| `money_calculation_component` | `money_row_id, axis, usage_unit, component_version_id` | U | new | Reproduce each row axis without conflating plan and API rates |
+| `money_calculation_component` | `price_version_id, money_row_id` | N | new | Price change lineage |
+| `money_evidence` | `evidence_id` | U | new | Immutable content and retention record |
+| `money_evidence` | `provider, account_key, source_identity` | N | new | Source identity and duplicate import |
+| `price_source_check` | `price_source_check_id` | U | new | Append-only reread history |
+| `price_source_check` | `price_version_id, checked_at_utc_ms` | N | new | Price evidence chronology |
+| `duplicate_group` | `duplicate_group_id` | U | new | Adjudication and exposure |
+| `duplicate_group_member` | `duplicate_group_id, usage_id` | U | new | Complete candidate membership |
+| `billing_calendar` | `billing_calendar_version_id` | U | new | Versioned account billing membership |
+| `billing_calendar` | `provider, account_key, effective_from_utc_ms` | N | new | Billing zone and renewal rule at usage instant |
+| `reporting_calendar` | `reporting_calendar_version_id` | U | new | Versioned reporting zone and cutoff |
 | `spend_events` | `day, entry_kind, usage_id` | N | new | Receipt and day tie |
 | `dated_price` | `price_version_id` | U | new | Row identity and stamped-rate resolution |
 | `dated_price` | `price_kind, provider, model, usage_kind, service_tier, region, effective_from_utc_ms` | N | new | Price lookup at call instant; filter context, time band and end instant |
@@ -639,12 +730,17 @@ aggregates as well as normal reads. All tables here need at least one index.
 | `price_source_gap` | `price_version_id, gap_state` | N | new | Open gaps for a price version |
 | `price_source_gap` | `gap_state, alarm_raised` | N | new | Alarm queue |
 | `bill_line` | `bill_line_id` | U | new | Bill identity and match |
+| `bill_line` | `provider, account_key, external_bill_id, external_line_id, revision_id` | U | new | Idempotent source revision import |
 | `bill_line` | `provider, account_key, bill_period_start_utc_ms` | N | new | Bill-month reconciliation |
-| `bill_match` | `bill_line_id, money_row_id` | U | new | Bill-to-money resolution; duplicate prevention |
-| `bill_match` | `money_row_id, bill_line_id` | N | new | Money-to-bill resolution |
+| `bill_match` | `bill_line_id, money_correction_chain_id` | U | new | Bill-to-money resolution; duplicate prevention |
+| `bill_match` | `money_correction_chain_id, bill_line_id` | N | new | Money-to-bill resolution |
 | `savings` | `saving_id` | U | new | Savings identity and corrections |
 | `savings` | `day` | N | today | Existing daily savings report |
 | `savings` | `saving_kind, day` | N | new | Savings by kind in receipt |
+| `money_decision_snapshot` | `decision_snapshot_id` | U | new | Reproduce route selection and settlement |
+| `money_decision_candidate` | `decision_snapshot_id, candidate_id` | U | new | Complete candidate comparison |
+| `money_report_manifest` | `report_manifest_id` | U | new | Issued report identity and cutoff |
+| `money_report_contribution` | `report_manifest_id, source_row_id, axis` | U | new | Exact issued-report membership |
 | `calls` | `id` | U | today | Usage-to-call resolution |
 | `calls` | `ts` | N | today | Existing time-range call reports |
 | `calls` | `executor` | N | today | Existing lane activity receipt |
@@ -681,7 +777,7 @@ rows. A state, dirty, source-list or schema row has no foreign key unless stated
 
 | Table | Key | Access index | Reference cardinality |
 |---|---|---|---|
-| `decisions` | `decision_id` | `(call_id, decision_id)`, `(day, project)` | Each decision names zero or one `calls.id`; a call has zero or many decisions. |
+| `decisions` | `decision_id` | `(call_id, decision_id)`, `(day, project)` | A legacy decision names zero or one `calls.id`. Its immutable `money_decision_snapshot` can link several resulting attempts and every candidate; a call can still have zero or many decisions. |
 | `cost_predictions` | `job_id` | `paired_ts` | Each prediction names zero or one `batch_jobs.batch_id` when its job id is a batch id; a batch may have zero or one prediction. No foreign key is inferred from unrelated job ids. |
 | `gate_ledger` | `sig` | key | One gate signature has zero or many history, call and latency observations; each such observation has zero or one extant gate row. |
 | `gate_eval_history` | `id` | `(intent, signature, timestamp_utc_ms)`, `(signature, timestamp_utc_ms)` | Each row refers by signature to zero or one `gate_ledger` row; one gate row has zero or many evaluations. |
@@ -706,6 +802,17 @@ The rollup maintenance gate compares each projected money measure with source ro
 write, correction and deletion. Every named table is counted in the schema gate; a newly
 discovered table in the dictionary or schema inventory without a row here fails it.
 
+### 6.14 Issued-report contract
+
+`money_report_manifest` fixes report scope, accounting basis, reporting zone and calendar
+version, ledger cutoff, calculation version, rounding rule, source-row frontier and issue time.
+`money_report_contribution` retains the effective row ids, row versions, axis and signed
+nano-dollar contribution. Rebuildable daily rollups are caches, not issued-report evidence.
+Convert each net report total from integer nano-dollars to server micro-dollars once, with the
+manifest's rounding rule; never round each source row before summing. A report issued Monday
+with project A at $100 remains reproducible after Tuesday's −$20 correction and $30 move to
+another project, while Tuesday's current A becomes $50.
+
 ## 7. The one cost function
 
 One function answers "what does this usage cost". Every other price function calls it.
@@ -716,8 +823,8 @@ cost_of_usage(
     usage_kind,      # "realtime_metered", "batch_metered" or "subscription_lane"
     provider,        # the provider that served
     model,           # the model that served
-    at,              # the instant served, with a time zone; or a day, when only the day is known
-    quantities,      # {usage unit: whole number, zero or more}
+    at,              # the served instant with zone, or an explicitly bounded date interval
+    quantities,      # {usage unit: (whole number or unknown, reported/estimated/not_known)}
     service_tier,    # the provider's tier, or NOT_KNOWN
     context_length,  # the input tokens that decide the context band, or NOT_KNOWN
     region,          # the provider's region, or NOT_KNOWN
@@ -741,75 +848,65 @@ cost_of_usage(
   caller passes a sourced high-end count for an image of that size when one exists. The
   usage row later records the count the provider reports. With no finite bound, the no-evidence
   admission rule below applies.
-- `at` is an instant. When only the day is known, the caller passes the day. The result is then
-  exact only if one price covers that whole day.
+- `at` carries its precision or interval. When only a day is known, the entire dated interval
+  is priced. A price changing at noon makes the result estimated unless the same rate covers
+  the whole interval. Quantity basis passes through to every component and the result.
 
 ### 7.2 Result: `UsageCost`
 
 | Field | Meaning |
 |---|---|
-| `amount_usd` | The best single figure, as a decimal when rate evidence and a quantity or sourced quantity estimate exist; otherwise empty, never zero as a placeholder. |
-| `label` | `exact`, `estimated` or `floor`. With no dated price evidence for the model the label is `estimated` and the basis records no direct evidence (decision 15). A missing quantity is separately named `quantity_not_known` on the money row. |
-| `low_usd`, `high_usd` | The range. `high_usd` is finite when sourced rates and finite quantity bounds cover every unit (see below). It is empty when a unit has no rate evidence or no finite count bound; the missing rate or bound is named, never treated as a silent pass. |
+| `amount_usd` | The complete amount only when every unit is priced and counted. Otherwise empty, with a separate evidenced priced subtotal and named unpriced units. |
+| `label` | `exact` only with provider-reported quantities, precise-enough time and exact selected rate evidence. Otherwise `estimated`; `floor` only with a proved lower bound. |
+| `low_usd`, `high_usd` | Evidenced bounds only. A catalogue maximum is a policy proxy, not a proven upper bound. An absent bound is named and never treated as a silent cap pass. |
 | `method` | One word from a fixed list, given below. |
 | `basis` | The price rows and sources used. With no dated price evidence for the model: no direct evidence, with the source that supplied the rate (decision 15). |
 | `weighted_units` | For a plan call: the usage after weights. Empty for a metered call. |
+| `quantity_basis`, `time_precision`, `time_interval` | The basis for each count and the full time uncertainty, preserved through money components. |
+| `unpriced_units`, `priced_subtotal_usd`, `rate_state` | `rate_not_known` identifies units without a sourced rate. The subtotal is not a total. |
 
 | Label | When | `low_usd` | `high_usd` |
 |---|---|---|---|
-| `exact` | A price row covers the instant, every argument is known, and every unit has a listed rate. | the amount | the amount |
+| `exact` | A selected exact row covers the full time interval, every quantity is provider-reported and every unit has an exact rate. | the amount | the amount |
 | `estimated` | Every other case that is not a floor. | A lower bound when known; empty when no finite quantity lower bound is known. | The high end when a finite rate and quantity bound exist. |
-| `floor` | The instant is before the model's first price row. The nearest later row is used (rule 8). | the amount | The provider's highest rate, as below. |
+| `floor` | Dated evidence proves the selected rate is a lower bound for this usage. | the proven lower bound | Only an independently evidenced upper bound. |
 
-The high end is worked out from sourced rates and bounds after any closest-model selection has
-been judged and recorded by a model:
+An estimate uses sourced rates after any closest-model selection has been judged and recorded.
+Its high end exists only when rate and count bounds cover every unit:
 
 - Metered call: each quantity times the highest rate for that unit among the provider's price rows
-  in force at the instant. If none is in force, its nearest later rows. When no dated price
+  in force at the instant. If none is in force, its nearest later rows as historical proxies. When no dated price
   evidence exists for the model, the rate is the first of these that exists (decision 15): the
   same model's rate from any other dated source; the highest dated rate for the same provider,
   direction and row kind on that date; the highest dated rate in the catalogue for that direction
   and row kind on that date. If no catalogue row prices the unit at all — today
   the shipped rates cover tokens only, so an image or a search call has none (dictionary P1) —
-  the rate is sought in the evidence order of rule 7E: our bills, our measured use, the
-  provider's site, other public price lists, the closest model. The highest rate that order
-  yields for the unit is the high end. When even that yields nothing, the high end is empty.
-- Plan call: a positive, labelled estimate from the pricing denominator in section 8.2. An
-  API-price policy adjustment does not prove an upper bound on provider capacity or cost.
+  the rate is sought in rule 7E's evidence order. A catalogue maximum can guide policy but does
+  not prove an upper bound. With no sourced unit rate, `rate_not_known` replaces a total.
+- Plan call: a positive, labelled estimate from the evidence-based allotment in section 8.2.
 
-Caps check `high_usd` (rule 7F). Every call gets an estimate with a label and a recorded basis
-(decision 15). When no dated price evidence exists for the model, the estimate is a high-end
-estimate labelled `estimated` with the basis recorded as no direct evidence, taken from the first
-source that exists in the order above. Not under a dollar cap: the call is admitted with a
-warning, and its row carries that estimate with its label and basis; the amount is never zero and
-never blank. Under a dollar cap: the call is refused, and the refusal states the high-end
-estimate and names how to set a price. Admitting a capped call because the high-end estimate fits
-inside the cap is not enabled; that would need a new owner ruling. When a dated price is learned
-later, the row is re-priced under the correction rule (decision 12). Where the token count itself
-is unknown, the `quantity_not_known` rule still governs. When no finite high end exists at all, a
-dollar-capped call is refused
-before spend with a message naming the missing unit and how to set its price or count bound. A
-paid batch with no
-finite high end remains waiting for evidence and approval; approval cannot waive a dollar cap
-whose bound is unknown.
+Caps check only a finite evidenced `high_usd` (rule 7F). A call with `rate_not_known` is admitted
+without a dollar cap, with a warning and an unresolved total. Under a dollar cap, the absence
+of a finite evidenced bound refuses admission and names the missing unit and how to supply one.
+A paid batch waits for finite evidence and explicit approval; approval cannot waive a cap with
+unknown exposure. A later rate creates a new version only through decision 12.
 
 ### 7.3 How a metered price is found
 
-1. A `negotiated` row for the account that covers the instant. Label exact. Method
+1. A `negotiated` row for the account that covers the instant. Propagate its stored evidence label. Method
    `negotiated_row`.
 2. A `metered_list` row that covers the instant and matches tier, context band, region and time
-   band. Label exact. Method `dated_price_row`.
-3. No row covers the instant, and a later one exists: the nearest later row. Label floor. Method
+   band. Propagate its stored `price_label`; `metered_list` alone does not make it exact. Method `dated_price_row`.
+3. No row covers the instant, and a later one exists: the nearest later row. Label estimated
+   historical proxy unless dated evidence proves a floor. Method
    `nearest_later_row`.
 4. An estimated row recorded for the model. Label estimated. Method: that row's `price_method`.
-5. No dated price evidence for the model: the high-end estimate of decision 15. Label
+5. No dated price evidence for the model: the sourced proxy of decision 15. Label
    estimated. Method `no_direct_evidence`. The rate is the first of these that exists: the same
    model's rate from any other dated source; the highest dated rate for the same provider,
    direction and row kind on that date; the highest dated rate in the catalogue for that
-   direction and row kind on that date. The amount equals the high end, and the basis records no
-   direct evidence with the source used. If no rate or
-   count bound exists anywhere in the evidence order, the high end is empty and the missing rate
-   or bound is named.
+   direction and row kind on that date. The basis records no direct evidence with the source
+   used. If a unit has no sourced rate, return `rate_not_known` and only a priced subtotal.
 
 After step 5 a background job records one estimated row for the model, using the evidence order of
 rule 7E. "The closest model" is judged by a model, once, and recorded. It is never decided by
@@ -817,12 +914,12 @@ matching names. Later calls then use step 4. The copy of a public price list on 
 evidence for such an estimate only. It is never the price of a model that has a shipped row
 (dictionary P3-a).
 
-An estimated row is provisional. Whenever evidence of a higher rank in the order of rule 7E
-arrives, the estimate is worked out again from all the evidence at hand, and a new row supersedes
-the old one; the old row is kept (rule 8H). A bill line that bears on the model is the
-first-ranked evidence, so importing a bill triggers this re-derivation even though the bill
-arrives after the estimate was made. The build-flow gate tests reconsideration on bill arrival,
-not only reuse of the existing estimated row.
+An estimated row is provisional. When higher-ranked rule 7E evidence arrives, the estimate is
+worked out again from all available evidence and a proposed new row is prepared. Historical
+money corrections and the price version they depend on take effect only after the dry run and
+owner approval of decision 12. The old row is kept. A bill line that bears on the model prompts
+this reconsideration even when it arrives later. The build-flow gate tests the proposed
+reconsideration and approval boundary, not only reuse of the existing estimate.
 
 A unit with no rate on the chosen row is priced by a recorded fraction of another rate
 (`rate_basis` is `derived`) or by the provider's highest rate. The result is then estimated. It is
@@ -843,9 +940,8 @@ A plan call is priced as in section 8.
 | `PriceCatalogUnreadable` | The catalogue or the ledger database cannot be read. The function does not guess. |
 
 Never a cost-function error: an unknown model, an unknown provider, no price row, no rate for a
-unit, a plan with no reading. Available evidence returns an estimate; no dated price evidence for
-the model returns the high-end estimate of decision 15, labelled estimated with the basis
-recorded as no direct evidence. Admission then applies the cap rule above.
+unit, a plan with no reading. Available evidence returns a labelled estimate; an unsourced unit
+returns `rate_not_known` and an unresolved total. Admission then applies the cap rule above.
 
 ### 7.5 What the function promises
 
@@ -865,6 +961,8 @@ recorded as no direct evidence. Admission then applies the cap rule above.
   unpublished zero weight is a data error. A plan with a zero fee has no plan lane price
   (decision 14): its calls record their tokens, no plan token price and no plan call amount is
   written, never zero, and its use is shown only as value at API prices, labelled free tier.
+- How consumption weights differ from fee-allocation weights awaits open question M5.
+- The time zone for the waiting-rate window awaits open question M23 in `decisions.md`.
 - The API-price value of a plan call is the same function, asked with `usage_kind` set to
   `realtime_metered` and `held_plan` set to `None`.
 
@@ -886,7 +984,8 @@ f(k)     the fee share of window k
 w        the weight of one unit of usage      (plan_usage_weight: model, unit, tier,
                                                context band, time band, date)
 u(c)     = the sum over the units of call c of  quantity x w      weighted units of the call
-a(v)     the pricing denominator per window    (plan_allotment_estimate.pricing_allowance_units)
+a(v)     the estimated allotment for the evidenced window
+         (plan_allotment_estimate.pricing_allowance_units, equal to allowance_units)
 p(k,v)   = f(k) / a(v)                        the plan lane price of one weighted unit
 e(c)     = u(c) x p(k,v)                      the estimated dollars of plan call c
 ```
@@ -907,8 +1006,8 @@ e(c)     = u(c) x p(k,v)                      the estimated dollars of plan call
   for a zero-fee plan. A plan month whose expected fee share is nonpositive
   does not open. A declared fee is estimated until payment evidence exists and never enters
   real dollars merely because a period opened.
-- `a(v)` is `pricing_allowance_units`, required positive and finite. Its evidence-based source
-  and any API-price policy adjustment are stored separately. A missing or nonpositive denominator
+- `a(v)` is the evidence-based `pricing_allowance_units`, required positive and finite. An API
+  price comparison is a separate figure and never changes allotment. A missing or nonpositive denominator
   is a data error; a held plan cannot be declared without a sourced provisional allowance.
 - `f(k)` is above zero and `a(v)` is positive and finite, so `p(k,v)` is never zero. The plan
   lane price of a token type is `w x p(k,v)`, so it is above zero for every unit whose weight is
@@ -920,6 +1019,17 @@ e(c)     = u(c) x p(k,v)                      the estimated dollars of plan call
   changing it re-prices earlier rows only under the correction rule (decision 12).
 - Price rows are dated and found by instant, and a plan's limits come in windows of hours, a week
   or a month. So a plan lane price can be read out by day, by week and by month (rule 4).
+- This is the simple allocation price required first by owner ruling R-A. It may vary with the
+  remaining week and month as readings change. It is an initial economic comparison, not a
+  proven marginal cost, least-cost route or saving. A later named **remaining-capacity routing
+  optimization** uses retained capacity, reset and expected-demand evidence. For example, a
+  $100 fee and 100-unit allotment give $1 per unit, but near expiry with 90 units unused a
+  $0.50 API route can still be dearer in incremental cash; with one unit left and later $10
+  demand, using the last covered unit now can be dearer than $1. The router must not claim an
+  optimal outcome from the initial price alone.
+
+The separate consumption and fee-allocation weight method is open question M5. The shared-plan
+beneficiary allocation is open question M10 in `decisions.md`.
 
 The capacity limit is the limit that counts all models and allows the fewest weighted units per
 plan month: allowance times `D / L`. When that cannot be told, it is the limit with the longest
@@ -927,41 +1037,46 @@ window. The other limits restrict use and carry no fee.
 
 ### 8.2 Allowance (F4)
 
-For each ended window `k` of a limit:
+For each provider reading interval `k` of a limit, align both measures to the same evidenced
+span. The baseline fraction at the interval start and the later fraction must refer to that
+span; a reset, rolling-window overlap or unknown intervening usage prevents a complete proof:
 
 ```
-U(k)     the weighted units spendguard saw in window k
-g(k)     the fraction used at the last reading of window k
-s        the step of the provider's display   (reported_resolution)
-proof(k) = U(k) / min(1, g(k) + s)
+U(k)     weighted units spendguard saw within the evidenced interval
+g(k)     provider fraction used within that same interval
+s        provider display step and rounding convention
+proof(k) = U(k) / upper_bound(g(k), s) when an upper bound is evidenced
 ```
 
-Usage that spendguard did not see makes `U(k)` too small. So `proof(k)` is a figure the real
-allowance cannot be below. The allowance is taken in this order:
+Keep the lower and upper fraction bounds allowed by the provider's display rounding. Usage that
+spendguard did not see makes `U(k)` too small. Only an aligned, complete interval with a known
+rounding bound supports a lower capacity proof. A reading at 10% followed by 90 observed units
+in an unobserved tail does not establish an allotment of 909 units. Mark that tail unresolved.
+The allowance is taken in this order:
 
 1. The published allowance, when the provider publishes one in weighted units and the fact is
    confirmed. Method `published_allowance`.
-2. Otherwise the largest `proof(k)` among the windows of the evidence span whose fraction moved at
-   least a set minimum. If no window moved that much: all seen units divided by all fractions.
-   Method `measured_high_end`.
+2. Otherwise use the strongest aligned `proof(k)` among intervals with material, evidenced
+   fraction movement. Never divide usage from one span by a fraction from another. Method
+   `measured_interval`.
 3. With no reading and no published allowance: the evidence of the closest published plan of the
    same provider, scaled by its published multiple; failing that, a configured positive initial
    estimate with its evidence and source. These are estimates, never capacity proofs.
-4. Separately calculate the API-price policy denominator when every equivalent API unit has a
-   sourced positive rate: `f(k)` times the largest weight divided by its API rate. Use the greater
-   of this policy denominator and the evidence-based allowance for `pricing_allowance_units`.
-   Record `api_price_policy` when it changes the denominator. If any equivalent API rate is
-   unavailable, the policy comparison is unavailable; use the evidence-based allowance and
-   report the missing comparison. No API-price policy calculation proves provider capacity.
+4. Set `pricing_allowance_units` equal to the selected evidence-based `allowance_units`. An
+   equivalent API rate may be shown beside the plan price, but never changes either allowance.
+   A $100 fee and ten measured units give $10 per unit even when API price is $1; do not turn
+   the allotment into 100 units.
 
 - The allowance is always labelled estimated.
 - A changed figure is a new version. Old versions are kept.
 - The minimum movement, the evidence span and the 10% alarm of rule 1 are settings, not literals.
 - The evidence span never crosses a change of the published limit, such as a dated promotion.
-- A measured proof using complete window evidence is a lower bound; a closest-plan or configured
-  estimate and the API-price policy denominator are not. The plan lane price is therefore a
-  labelled estimate, not a proven upper bound. New evidence can raise or lower it, with a dated
-  version and linked corrections. Admission checks plan limits separately from this price.
+- A measured proof from a complete interval can be a lower capacity bound; a closest-plan or
+  configured estimate is not. Retain evidence-backed alternative allotments or bounds when
+  available, else record `no_bound`. Show routing sensitivity without an invented confidence
+  interval: a $100 fee and allotments 50, 100 and 200 imply $2, $1 and $0.50 per unit, which
+  bracket a $0.75 API route differently. New evidence creates dated versions and approved linked
+  corrections. Admission checks plan limits separately from this price.
 
 ### 8.3 Rows and month end (F5)
 
@@ -969,6 +1084,8 @@ During the plan month, each plan call gets a money row: real side `covered_by_pl
 side `e(c)` at the version in force at the call. A plan with a zero fee is excepted: it has no
 plan lane price, so its calls record their tokens and the value at API prices labelled free tier,
 and the fee identity below is not computed for it (decision 14).
+
+The fee-allocation effect of separate consumption weights awaits open question M5.
 
 When the plan month and its last window have ended, the plan month is closed with the closing
 allowance `a*`. `a*` is never smaller than the weighted units seen in any one window. If a
@@ -994,13 +1111,14 @@ captured_M     = the sum over windows of  share x captured(k)
 uncaptured_M   = the sum over windows of  share x uncaptured(k)
 unused_M       = the sum over windows of  share x unused(k)
                  + the fee share of any time that no window covered
-true_up        = captured_M - the sum of e(c) of the plan calls dated in the plan month
+preclose_M     = net effective plan-call estimates at the recorded correction frontier
+true_up        = captured_M - preclose_M
 ```
 
 Month-end identity:
 
 ```
-(plan call estimates as first written) + true_up + uncaptured_M + unused_M  =  F
+preclose_M + signed true_up + uncaptured_M + unused_M  =  F
 ```
 
 It holds because the shares of a plan month add up to its fee. When evidence resolves the split,
@@ -1010,7 +1128,8 @@ two unproved parts. Intermediate calculations retain precision. The final close 
 the nano-dollar rounding remainder so stored components sum exactly to the month fee. The close
 stores the residual of the identity, which must be 0 nano-dollars. An expected fee can close the
 estimated side with `fee_evidence_state = expected`; later payment evidence adds linked
-corrections under decision 12 and does not silently turn the original into a proved payment.
+  corrections after decision 12 approval and does not silently turn the original into a proved
+  payment.
 
 - **Capture coverage** = seen weighted units divided by independently evidenced used weighted
   units when that evidence exists. It is reported per plan at each close with an evidence state;
@@ -1028,7 +1147,7 @@ corrections under decision 12 and does not silently turn the original into a pro
   `close_evidence_state` is `rolling_unresolved`; per-stretch used, uncaptured and unused are
   not asserted. The zero identity residual proves arithmetic only. Each trailing reading
   reports whole-window used fraction and whole-window capture coverage separately. A later
-  source that resolves the temporal split adds linked corrections and changes the evidence
+  source that resolves the temporal split adds approved linked corrections and changes the evidence
   state only after real-reader validation.
 
 ### 8.4 Real side of a plan
@@ -1043,22 +1162,27 @@ Opening a period from settings creates only an expected estimated fee. On a long
 charge covers several months: divide its integer nano-dollars by the number of covered months
 and give the last month the remainder. Each month holds one estimated allocation; no later
 month creates another real row. The allocations sum exactly to the evidenced payment.
+Credit purchase, use and refund treatment awaits open question M2; the headline recognition
+basis awaits open question M3 in `decisions.md`.
 
 ## 9. Algebraic close check
 
 For a capacity window crossing two plan months, allocate its captured, uncaptured and unused
 components in proportion to the fee each month contributed to the window. Reprice the calls at
-the closing allowance. The true-up in a month is its allocated captured component less the
-estimates first written for calls dated in that month. Across the two months, those corrections
-cancel any timing shift. For each month, the stored `identity_residual_nano` is the fee less the
-sum of call estimates, true-up, uncaptured and unused or unsplit remainder. It must equal zero.
+the closing allowance. The true-up is the allocated captured component less the **net effective
+pre-close estimates** at the recorded correction frontier; it may be positive or negative. An
+original $30 estimate corrected by +$20 before close is $50: with captured $50 and unused $50,
+true-up is $0, not another +$20. An original $80 corrected by −$20 is $60: with captured $60,
+true-up is $0, not another −$20. Across months, signed corrections explain timing shifts. For
+each month, `identity_residual_nano` is the fee less net estimates, signed true-up, uncaptured
+and unused or unsplit remainder. It must equal zero. The input manifest reproduces that sum.
 
 ## 10. What each row shows
 
 | Row | `entry_kind` | Real side | Estimated side |
 |---|---|---|---|
-| Metered call, exact price | `metered_call` | The amount, state `computed`. `billed` once a bill line proves it. | The same computation: our forecast of the charge. Label exact. |
-| Metered call, estimated price | `metered_call` | State `pending`. | The best estimate, with label and range. |
+| Metered call, exact price and reported quantity | `metered_call` | The amount, state `computed`. `billed` once a bill line proves it. | The same computation: our forecast of the charge. Label exact only with precise enough time. |
+| Metered call, estimated price or quantity | `metered_call` | State `pending`. | The best estimate, with label and range; `rate_not_known` gives only the priced subtotal and named unpriced units. |
 | Plan call | `plan_call` | State `covered_by_plan_fee`. | Weighted units times the plan lane price. |
 | Plan call on a zero-fee plan | `plan_call` | State `not_real_money`. | State `free_tier`: no plan lane price and no plan call amount (decision 14); the tokens are recorded and the use is shown only as value at API prices, labelled free tier. |
 | Paid overage | `overage_charge` | `pending` until a bill line proves it (rule 5D), then `billed`. | Until billed: the best estimate of the charge. The part the plan covered is on its own `plan_call` row. |
@@ -1077,6 +1201,25 @@ Consequences:
 - A better estimate for an old row is a new linked row. The old row is kept (rules 8H and 12,
   decision 12).
 
+The overage split is per unit: covered, billable and unresolved quantities conserve the
+provider-reported quantity. A hundred units with 60 covered and 40 at a $0.10 tariff yield $4
+pending overage. The bill can settle it; an unknown split stays unresolved. The route comparison
+must use admission-time coverage: a plan route can be $0.20 while its $8 overage exposure makes
+a $2 alternative preferable. The plan fee and overage charge are never counted twice.
+
+**Booked real spend** sums effective `computed` and `billed` real rows only. **Prospective cap
+exposure** adds bounded pending real charges and the proposed call to booked spend without
+booking them as real. With $8 pending and a new $5 call under a $10 cap, admission refuses while
+booked real remains unchanged. The absence of a finite evidenced bound refuses a capped call.
+
+The receipt's estimated plan-usage figure includes effective `plan_call` use rows only; it
+excludes `plan_true_up`, `uncaptured_plan_usage`, `plan_fee_unused` and `plan_fee_remainder`.
+The close identity includes those rows so its full estimated side equals the allocated fee.
+If use is $40 and unused is $60, the receipt shows $40 and the close shows $100. The API-price
+value of use is a separately labelled figure and never added to either. A zero-fee plan shows
+only its API-price value, labelled free tier, with no plan-usage amount. The real-side recognition
+basis is open question M3 and credit treatment is open question M2.
+
 ## 11. Where the design frame is corrected
 
 The design frame has items F1 to F11. Each was checked against the rules, the code and the
@@ -1087,11 +1230,11 @@ published plan facts.
 | F1 one cost function | corrected | The frame makes service tier, context length, region, plan and account optional. Rule 9I makes them required. The contract requires all ten and adds the `NOT_KNOWN` marker (decision 1). |
 | F2 dated metered prices | holds, with repairs | Today a price has a date, not an instant. A single price starts at its last check. Checking again moves the start. No lookup returns a floor (dictionary P1-b, P1-c, P2-b, P4-b). The frame says 5 of 76 catalogue models carry dated prices. The packaged files hold 75 models, 1 of them with dated rows. A machine's local layer can add models and dated rows; it was not read. |
 | F3 plan lane price | refined | The fee is shared by window time. Weights also depend on tier, context band and date. A token type the provider publishes as not counted is priced at the plan's ordinary rate for its direction with the positive `zero_weight_call_floor` estimate (decision 16), so a published not-counted weight does not make a plan call free. A plan with a zero fee can be declared; it has no plan lane price, and its use is shown only as value at API prices labelled free tier (decision 14). |
-| F4 allowance | refined | Window evidence yields the largest capacity proof after display resolution and minimum movement. An API-price comparison is a separate pricing policy, never a capacity proof. Today's code takes a median of tokens without weights (dictionary R3-b, R3-c). |
+| F4 allowance | refined | Aligned provider reading intervals yield an estimated allotment with display-rounding bounds. An API-price comparison is separate and never changes allotment. Today's code takes a median of tokens without weights (dictionary R3-b, R3-c). |
 | F5 rows and month end | corrected | The frame's identity is plan call estimates + true-up + unused = fee. It leaves out the uncaptured usage of F6. Corrected: plan call estimates + true-up + uncaptured + unused = fee. The frame does not say what happens to a window that crosses the end of a month. |
 | F6 uncaptured usage | holds | Added: with no reading the two parts cannot be told apart, so one remainder row. Coverage is an upper bound when the allowance is measured. |
 | F7 savings | holds | Today the API-price value sits in `est_chat_usd` and is shown as the estimated figure, and `record_saving` refuses the source `plan` (dictionary M1-b, M4). |
-| F8 admission | corrected | A held batch expires after its declared interval. An image or search unit gets a finite high end when sourced count and rate evidence exists. Without it, decision 15 applies: an uncapped call is admitted with a warning and its row carries the high-end estimate labelled estimated with the basis recorded as no direct evidence, never a zero or blank amount; a dollar-capped call is refused with a message that states the high-end estimate and names how to set a price. |
+| F8 admission | corrected | A held batch expires after its declared interval. An image or search unit gets a finite high end only with sourced count and rate bounds. Without a rate, decision 15 marks `rate_not_known`, reports only the priced subtotal and admits uncapped calls with a warning. A dollar-capped call with unknown bound is refused. |
 | F9 routing | holds, with one line drawn | The sites that compare or rank a plan call at zero today are listed in the build flow (pull request 17). The frame says no path returns zero for a plan token. A path that reports real dollars still shows none for a plan call, because the fee row holds the real dollars (rule 3). |
 | F10 where facts live | corrected | The frame keeps readings "in state". A state file keeps the latest value only, so a month cannot be recomputed (dictionary R2, R3-a). Readings become rows. Seven settings that money code reads are not declared (dictionary S1-a). |
 | F11 history | holds | Today `delete` drops the original in three flows, and overage is booked as real dollars before any bill (dictionary M1-f, M1-h). |
@@ -1138,8 +1281,8 @@ Reused on purpose with the same meaning: `service_tier`, `region`, `executor`, `
   are in the rows. It was not read.
 - Which bucket label of each reader is which published limit, and whether each provider's percent
   is rounded or cut. `reader_bucket_label` and `reported_resolution` need these facts.
-- Whether any plan has no limit that counts all models. If one does, the fee has to be shared
-  between its pools, and this model does not say how.
+- Whether any plan has no limit that counts all models. If one does, fee sharing between its
+  pools awaits open question M10 in `decisions.md`.
 - Whether a plan call made through a provider's own tool also appears in that tool's mined
   transcripts. `usage_dedup_key` is there for this case; how often it happens is not known.
 - Whether one `calls` row can stand for several provider attempts, and whether a batch job is

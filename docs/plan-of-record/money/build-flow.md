@@ -1,7 +1,8 @@
 # Money build flow
 
 The order of work that takes the money data from what `data-dictionary.md` describes to
-what `target-data-model.md` describes. It is a list of 26 pull requests, numbered 0 to 25.
+what `target-data-model.md` describes. It is a list of 30 pull requests, numbered 0 to 25
+with four inserted A steps.
 Each one is small enough to review, and each has a gate: a test of one promise that fails before
 the change and passes after. Every gate reports a numerator, denominator, and pass threshold.
 
@@ -25,7 +26,7 @@ the change and passes after. Every gate reports a numerator, denominator, and pa
 2. **What that forces.** The order below. A step that changes behaviour (an admission rule, a
    route comparison) can only land after the step that gives it a real number to use.
 3. **Floor.** One pull request per promise that can fail on its own. The rules and the frame hold
-   about two dozen such promises, and there are 26 pull requests.
+   about two dozen such promises, and there are 30 pull requests.
 4. **Why this order.** Each pull request names what it needs. Nothing is ordered by preference.
 5. **Frame.** An evidenced but inexact price uses its high end for caps; a call with no direct
    price evidence follows decision 15 (owner ruling, 2026-12-23). A plan lane price is positive
@@ -58,9 +59,11 @@ the change and passes after. Every gate reports a numerator, denominator, and pa
 |---|---|---|---|
 | 0 | Layer a local price entry by field (in progress) | | 2 |
 | 1 | Add the one cost function and its contract | | 2, 3, 4, and through them all |
-| 2 | Dated price rows, looked up by instant | 0, 1 | 5, 6, 8, 11, 12, 21, 24 |
-| 3 | Usage rows say their kind and keep unknown tokens unknown | 1 | 4, 15, 24 |
-| 4 | Money rows carry real and estimated dollars | 1, 3 | 5, 8, 14, 16, 22, 24, 25 |
+| 1A | Retain immutable money evidence and audit authoritative inputs | 1 | 2, 3, 4, 22, 25 |
+| 2 | Dated price rows, looked up by instant | 0, 1, 1A | 2A, 5, 6, 8, 11, 12, 21, 24 |
+| 2A | Store per-axis, per-unit calculation components | 1A, 2 | 4, 19, 25 |
+| 3 | Usage rows say their kind and keep unknown tokens unknown | 1, 1A | 4, 15, 24 |
+| 4 | Money rows carry real and estimated dollars | 1, 2A, 3 | 5, 8, 14, 16, 22, 24, 25 |
 | 5 | Row writers price by the call's instant | 2, 4 | 7, 25 |
 | 6 | Estimators and route inputs ask the cost function | 2 | 7 |
 | 7 | Reports and remaining readers ask the cost function; the old arithmetic goes | 5, 6 | |
@@ -73,15 +76,17 @@ the change and passes after. Every gate reports a numerator, denominator, and pa
 | 14 | Open a plan month and post evidenced fee payments | 4, 12 | 16, 19, 23, 24 |
 | 15 | Estimate each plan's weights and allowance | 3, 12, 13 | 16, 19, 24 |
 | 16 | Price a plan call at its plan lane price | 4, 14, 15 | 17, 19, 20, 24, 25 |
-| 17 | Compare routes at the plan lane price | 16 | 18 |
+| 16A | Record admission-time plan coverage and overage tariff | 16 | 17, 23 |
+| 17 | Compare routes at the plan lane price | 16, 16A | 18 |
 | 18 | Replace the wording that calls a plan lane free | 17 | |
 | 19 | Close a plan month: true-up, uncaptured usage, unused part, identity, coverage | 13 to 16 | 20, 24, 25 |
-| 20 | Show guarded savings as their own axis | 16, 19 | |
+| 19A | Freeze issued-report manifests and contribution membership | 19 | 20, 25 |
+| 20 | Show guarded savings as their own axis | 16, 19, 19A | |
 | 21 | Cross-check list prices and raise an alarm over 10% | 2 | 24 |
 | 22 | History corrections keep the original | 4 | 23, 25 |
 | 23 | Bill lines and matches; overage stays pending until billed | 14, 22 | 11, 24, 25 |
-| 24 | Verify the schema contract for every named money table | 2, 3, 4, 9, 12 to 16, 19, 21, 23 | 25 |
-| 25 | Reconcile usage and money on request | 4, 5, 16, 19, 22 to 24 | |
+| 24 | Verify the schema contract for every named money table | 1A, 2, 2A, 3, 4, 9, 12 to 16A, 19, 19A, 21, 23 | 25 |
+| 25 | Reconcile usage and money on request | 4, 5, 16A, 19, 19A, 22 to 24 | |
 
 Three groups can run side by side once pull requests 2 and 4 have landed: 5 to 7 (call sites),
 8 to 10 (admission), 12 to 20 (plans). Pull request 11 is the exception: it records its
@@ -116,17 +121,34 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 - **Gate.** `tests/test_cost_of_usage_contract.py`. Leaving out each of the ten arguments is an
   error that names it (ten cases). Each invalid value is rejected. An unknown model with price
   evidence returns an estimate with a high end. With no dated price evidence for the model it
-  returns the high-end estimate of decision 15, labelled estimated with the basis recorded as no
-  direct evidence. An exact price gives low, high and amount equal.
+  returns a sourced estimate where possible; if a search-call unit has no rate it returns
+  `rate_not_known`, an unpriced-unit list and only the priced subtotal. An exact price gives
+  low, high and amount equal only for provider-reported quantities and sufficiently precise
+  occurrence time. A million estimated tokens at an exact $10 per million rate is estimated;
+  the provider's later report of 400,000 tokens yields an exact $4 computation. A day-only call
+  crossing a noon price change is not computed exact.
   For every catalogue model with a price, the result equals today's `realtime_cost` and
   `batch_cost` for the same tokens. Fails before: the function does not exist.
   Coverage: models compared, out of 72 with a price. Each of the 3 without a shipped price
-  returns an estimate when evidence exists, or the decision-15 high-end estimate labelled
-  estimated with basis no direct evidence when it does not.
+  returns an estimate when evidence exists, or `rate_not_known` with no invented total.
 - **Output.** One function with a tested contract.
 - **Leaves unchanged.** Every caller and every stored number.
-- **Depends on** decision 1 (the `NOT_KNOWN` marker) and decision 5 (the bound). The plan kind
+- **Depends on** decision 1 (the `NOT_KNOWN` marker) and decision 5 (allotment). The plan kind
   receives its full lane price in pull request 16.
+
+### 1A. Retain immutable money evidence and audit authoritative inputs
+
+- **Source.** Provider responses, price passages, readings, bills, daily totals and all direct
+  writers of quantities, prices, weights, settings, matches and attribution.
+- **Step.** Add immutable `money_evidence`, retention and deletion records, content references,
+  and append-only versions or audited transitions for every authoritative input. Direct writes
+  pass the same audit boundary as normal writers. The record says when content is unavailable.
+- **Gate.** `tests/test_money_evidence_and_input_audit.py` reports referenced retained evidence
+  out of all new authoritative inputs, and audited transitions out of all mutations, both all.
+  Changing a quantity from one million to two million after a $2 calculation must leave a
+  transition and recalculate to $4 under approval; a direct SQL update with no transition fails.
+  Deleting a provider response leaves a deletion record and a named reproduction gap.
+- **Output.** Reproducible inputs and visible evidence gaps before price rows are migrated.
 
 ### 2. Dated price rows, looked up by instant
 
@@ -134,22 +156,41 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   intervals, the fractions used to derive missing rates, and each price's source and check date.
 - **Step.** Add `dated_price`, `dated_price_unit_rate`, `price_time_band` and
   `usage_unit_definition` to the catalogue and render today's prices into them. Each unit gets its
-  own rate. A derived rate is marked derived. A start is an instant. Reading a source again
-  changes `source_read_on` only. `cost_of_usage` reads these rows.
+  own rate. A derived rate is marked derived. A start is an instant. Each source reread creates
+  an append-only source-check observation; the original `source_read_on` never changes.
+  `cost_of_usage` reads these rows and propagates the selected row's evidence label.
 - **Gate.** `tests/test_dated_price_lookup_by_instant.py`. An instant inside a row's range returns
-  that row. An instant before the first row returns the nearest later row with the label floor
+  that row. An instant before the first row returns the nearest later row labelled historical
+  proxy, unless dated evidence proves a lower bound
   (fails before: the lookup raises, `store/reference_data/pricing.py:523-525`). Checking an
-  unchanged rate again leaves its start where it was (fails before:
+  unchanged rate again leaves its start and source date where they were, and appends a check (fails before:
   `store/reference_data/catalog_price_authoring.py:60` together with `:114`). A band is chosen in
   the band's own time zone. A unit with no shipped rate follows the evidence order and gives an
-  estimate if evidence exists, otherwise the decision-15 high-end estimate labelled estimated
-  with basis no direct evidence; it never uses the input rate (fails
+  estimate if evidence exists, otherwise `rate_not_known` and no total; it never uses the input rate (fails
   before: `store/reference_data/pricing.py:587-589`).
   Coverage: models with at least one dated row, out of 72; rows with a source address, out of all
   rows.
+- **Additional gate.** A January $2 row, February $5 row and $3 alternative leave January
+  priced at its own $2. If only February is known, January is an estimated proxy, not an
+  asserted “at least $5” or floor. An estimated `metered_list` row remains estimated through
+  `UsageCost` and money. Rereading its page creates a source-check record without mutating the
+  price row.
 - **Output.** Prices by instant, each with a source and a label.
 - **Leaves unchanged.** The price of every catalogue model today. The parity cases of pull request
   1 still pass.
+
+### 2A. Store per-axis, per-unit calculation components
+
+- **Source.** Target model sections 5 and 6: quantities, rates, weights, sources and rounding.
+- **Step.** Add immutable `money_calculation_component` rows for each real, estimated and
+  API-price-value contribution. Stamp quantity and time basis, selected price and weight
+  versions, source evidence and rounding version. Close input manifests name component versions.
+- **Gate.** `tests/test_money_calculation_components.py` reproduces every new axis from its
+  components, with zero nano-dollar residual. A $2 plan component and $20 API-price-value
+  component stay on separate axes. If the API rate later makes the latter $30, an approved new
+  component version explains $30 while the original $20 remains reproducible. A single price
+  pointer or overwritten component fails.
+- **Output.** The component contract is ready before money rows adopt it in pull request 4.
 
 ### 3. Usage rows say their kind and keep unknown tokens unknown
 
@@ -162,10 +203,10 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   the three kinds and separate units. Unknown stays empty. Each batch request gets its own
   `call_usage` row. `usage_dedup_key` uses a provider request ID where known, else a source-local
   identity. Candidate duplicates enter `possible_duplicate` before commit; identity evidence
-  merges them through a linked correction. A possible-duplicate pair counts once in every total
-  and every receipt from the moment it is detected: the row with the stronger identity, a
-  provider request id, counts, and the marked row is held out of all totals until adjudication
-  merges it or releases it as a distinct call. Each writer creates the usage row and its first linked money
+  merges them through a linked correction after decision 12 approval. A suspected duplicate
+  group contributes only its evidenced minimum to a provisional total and shows its excluded
+  amount range. No preferred row is invented when evidence does not establish one. Each writer
+  creates the usage row and its first linked money
   row in one transaction; the commit check rejects a usage row without money. The database itself,
   not only the write function, refuses a one-sided row: a call-kind money row requires a usage
   link and a usage row requires money, so a direct insert outside the write function cannot commit
@@ -177,10 +218,12 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   land in three units for the lane writer and for the miner (fails before:
   `generate/execution/subscription_exec.py:257-258`). One request reported by two sources with
   the same provider ID gives one row. A source-local transcript candidate remains an open
-  `possible_duplicate` gap until evidence resolves it; the pair counts once in every total and
-  every receipt. A receipt or ledger total that includes both rows of a possible-duplicate pair
-  fails: the gate reports the count of possible-duplicate pairs and the count of totals that
-  double-counted a pair, with a threshold of zero double-counted totals. Two requests in one
+  `possible_duplicate` gap until evidence resolves it. A receipt or ledger total that includes
+  both rows of a possible-duplicate pair fails: the gate reports the count of unresolved groups,
+  their provisional minimum and excluded range, and the count of totals that double-counted a
+  group, with a threshold of zero double-counted totals. Two genuine $40 requests suspected of
+  duplication show a provisional $40 and a $40 to $80 range until adjudication; no individual
+  row is declared preferred without evidence. Two requests in one
   batch give two rows. A failed money insert rolls the usage insert
   back (fails before: independent writers
   can leave an orphan). A direct insert of a call-kind money row with an empty usage link is
@@ -190,13 +233,16 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   uncommitted write is queued for retry, and a call whose rows still did not commit after the
   retry is a loud recording failure, not served text with no ledger rows (fails before: the lane
   writer swallows the recording error and returns the served text,
-  `generate/execution/adapters.py:2132` and `:2142-2143`).
+  `generate/execution/adapters.py:2132` and `:2142-2143`). A charged $0.02 timeout followed by
+  a charged $0.02 retry has two attempts linked to one root and $0.04 effective charge; a
+  refusal is an unserved attempt and a timeout without charge evidence is `charge_unknown`.
+  Estimated counts and a day-only occurrence spanning a rate change cannot be `computed`.
   Coverage: writers that add a usage row, out of all writers found by
   walking the source tree; committed usage rows with linked money, out of all committed usage
   rows; batch requests with retained identities, out of all batch requests; served calls whose
   rows commit, out of served calls. Every target is all. A retry exhaustion fails the last
   measure and raises a loud recording failure.
-- **Output.** Usage with a kind and honest counts.
+- **Output.** Usage with a kind, honest counts, attempt lineage and disclosed identity gaps.
 - **Leaves unchanged.** `calls` and all its columns. `calls.cost` stays real metered dollars, so
   caps per intent do not move (`store/call_corpus/calls.py:985-1008`).
 - **Depends on** decision 10.
@@ -212,12 +258,15 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   the new `spend_events` indexes in this migration.
 - **Gate.** `tests/test_money_row_real_and_estimated.py`. Every new row has an amount or a named
   state on each side (fails before: one amount per row, `store/money_ledger/ledger.py:315-319`).
-  A metered call with an exact price has the real state `computed` and the label exact. One with
+  A metered call with an exact price, provider-reported quantity and precise time has the real
+  state `computed` and the label exact. One with
   an estimated price has the real state `pending`, an estimate, a low and a high (fails before: no
   money column at all, `manage/admission/budget.py:507-509`). No sum helper adds the estimated or
   API-price columns into a real total (the column lists at `store/money_ledger/ledger.py:289-291`).
   A known remote charge with no prior forecast has real amount and `forecast_not_made`, and an
   empty estimated amount; a zero estimate fails this case.
+  A $10 charge written to old and new columns projects as $10, not $20; a legacy $10
+  `est_chat_usd` remains a $10 API-price value. A corrected or duplicate row contributes once.
   Coverage: writers of money rows that fill the new columns, out of all writers found by walking
   the source tree; rollup tables reviewed, out of the 8 named in the dictionary; call-kind money
   rows with matching usage, out of all call-kind money rows, target all (fails before: no link).
@@ -234,13 +283,14 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   (`manage/admission/budget_unpriced.py:20-30`).
 - **Step.** Each asks `cost_of_usage` with the row's own instant and records the price row used.
   A mined turn that cannot be priced exactly is recorded with a labelled estimate when evidence
-  exists, otherwise with the decision-15 high-end estimate labelled estimated with basis no
-  direct evidence; it is never skipped.
+  exists; a unit with no sourced rate records `rate_not_known`, its priced subtotal and unpriced
+  units without inventing a complete total. It is never skipped.
 - **Gate.** `tests/test_row_writers_price_at_call_instant.py`. A row dated before a price change
   gets the older price (fails before: today's price is used,
   `store/money_ledger/ledger.py:492-508`, `generate/spend_capture/claudecode.py:278`). A mined
   turn with an unknown model is recorded with an estimate when evidence exists, or the named
-  unpriced state otherwise (fails before: skipped at
+  unpriced state otherwise. A $0.01 priced token charge plus two unpriced search calls stays a
+  $0.01 subtotal with no total (fails before: skipped at
   `generate/spend_capture/claudecode.py:277-283` while the file's progress mark moves on,
   `:296-297`). The price row id is on the row.
   Coverage: row writers moved, out of row writers found.
@@ -273,7 +323,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   rates (`store/reference_data/pricing.py:673-682`) becomes a check against the dated rows.
 - **Gate.** The walk of pull request 6 reports old arithmetic call sites outside the wrappers,
   threshold zero, and migrated sites out of all discovered sites, threshold all. A remaining
-  old call fails. Fails before: the count is above zero. The parity cases still pass.
+  old call fails. Fails before: the count is above zero. The parity cases still pass. Every
+  report reader and rollup uses the authoritative mixed-history projection; a $10 charge in
+  both legacy and new columns must report $10, and a $20 report fails.
 - **Output.** One place where a price becomes dollars.
 - **Leaves unchanged.** The public names, and their results for known prices.
 - **Depends on** decision 1: the old functions take no tier, region or account, so they pass
@@ -286,27 +338,20 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   warning when none does. The image case (`:1790-1798`, `:1824-1826`): an image on a model with
   no rule for counting its tokens is refused whether or not a cap exists. The surfaces priced per
   unit and realtime embeddings, which use the first handler (B3).
-- **Step.** With inexact price evidence, the gate checks dollar caps against the high end and
-  records a labelled estimate. An unpriced image or search unit with no finite high end has no
-  price evidence for this decision. With no dated price evidence for the model, the call gets the
-  high-end estimate of decision 15: labelled estimated, with the basis recorded as no direct
-  evidence, taken from the first source that exists in the decision's order. An uncapped call is
-  admitted with a warning, and its row carries that estimate with its label and basis, never a
-  zero or blank amount. A dollar-capped call is refused with a message that states the high-end
-  estimate and names how to set a price; admitting a capped call because the high-end estimate
-  fits inside the cap is not enabled and would need a new owner ruling. When a dated price is
-  learned later, the row is re-priced under the correction rule (decision 12). Where the token
-  count itself is unknown, the unknown-token rule still governs.
-- **Gate.** `tests/test_unknown_price_admits_with_high_end.py`. An unknown model under a cap that
-  covers the high end is admitted and recorded (fails before: refused whenever a covering cap
-  exists, `manage/admission/gate.py:1772-1773`). An image on a model with no counting rule is
+- **Step.** With inexact price evidence, check a dollar cap against a finite evidenced exposure
+  bound. If a unit has no sourced rate, record `rate_not_known`, list unpriced units and show only
+  the evidenced priced subtotal, with no total. Admit an uncapped call with a warning; refuse a
+  capped call whose bound is unknown. A later rate leads to a correction under decision 12.
+- **Gate.** `tests/test_unknown_price_admits_with_high_end.py`. An unknown model under a cap is
+  admitted only when every unit has an evidenced finite exposure bound. An image on a model with no counting rule is
   admitted when finite evidence gives a high end within the cap (fails before: refused,
   `manage/admission/gate.py:1790-1798`). A high end above the cap is refused and the cap is named.
   An image or search unit with no finite high end is refused under a dollar cap and admitted
-  without one, with the named warning and the decision-15 estimate on its row. The gate fails
-  when an admitted call has no amount, a zero amount, or no recorded basis: admitted calls with
-  no amount, with a zero amount, or with no recorded basis are each counted, threshold zero. The
-  request path makes no model call.
+  without one, with a named `rate_not_known` state, priced subtotal and unpriced-unit list, not
+  a total. A fixture with $0.01 of priced tokens and two unpriced search calls may report the
+  $0.01 subtotal but no $0.01 total. The request path makes no model call. A separate cap
+  fixture has $8 pending real exposure and a proposed $5 under a $10 cap; it refuses while the
+  booked real total stays unchanged.
   Coverage: correct admission outcomes, out of all price-evidence and cap combinations; target all.
   Coverage: B3 items closed, out of the 11 kinds of place B3 lists. This pull request closes
   items 1, 2 and 5.
@@ -324,17 +369,15 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 - **Step.** Add `batch_price_approval`. A paid batch whose cost label is not exact is put in the
   state `waiting` instead of being refused. One capability, declared once, lists holds, approves
   and refuses, on all three interfaces. A background step marks a hold `expired` after the set
-  time. An approved batch is submitted with caps checked at the high end.
+  time. An approved batch is submitted only with a finite evidenced exposure bound checked
+  against caps. A batch without one remains waiting for evidence; approval cannot waive it.
 - **Gate.** `tests/test_batch_price_approval_hold.py`. A batch with an estimated price is neither
   submitted nor refused: it waits (fails before: refused). Approving submits it. A hold approved
   while its high end is above a cap is not submitted: submission checks the high end against the
   caps again and refuses, naming the cap (fails before: approval submits with no cap check). A
-  paid batch with no dated price evidence for the model carries the decision-15 high-end
-  estimate, labelled estimated with basis no direct evidence, and waits for explicit approval; it
-  cannot be approved or submitted under a dollar cap, and the refusal states the high-end
-  estimate and names how to set a price, because admitting a capped batch on that estimate is not
-  enabled and would need a new owner ruling. An approval record cannot turn an unknown bound into
-  a pass. A
+  paid batch with an unpriced unit is `rate_not_known`, lists unpriced units and waits for rate
+  evidence and explicit approval; a cap with unknown bound refuses submission. A fixture with
+  $0.01 priced tokens and two unpriced search calls has no total or approvable capped bound. A
   hold past its
   time is `expired` and is not submitted. A batch with an exact price is never held. The three
   interfaces show the same holds.
@@ -353,14 +396,14 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   Three places that take a zero in place of a price: the vision estimate on the tool server, the
   corpus estimate and the bulk delegate's running budget. The function behind the first two
   returns 0.0 (`store/reference_data/pricing.py:612-622`).
-- **Step.** Each uses the available estimate and its high end. A call with no dated price
-  evidence for the model gets the decision-15 high-end estimate, labelled estimated with basis no
-  direct evidence: a dollar-capped call is refused with a message that states the estimate and
-  names how to set a price; an uncapped call is warned and admitted, and its row carries the
-  estimate with its label and basis, never a zero or blank amount. A place that returned zero
-  returns that estimate with its label and basis. A diagnostic reports the same state.
+- **Step.** Each uses sourced rates and finite bounds when available. A unit with none is
+  `rate_not_known`: uncapped work warns and records a priced subtotal without a total; capped
+  work with unknown bound refuses; paid batches wait for evidence. A place that returned zero
+  returns this named state instead. Diagnostics report the same state.
 - **Gate.** `tests/test_unknown_price_other_surfaces.py`. One case per B3 item and per zero place.
   Each fails before with a refusal, a raised error or a zero.
+  The $0.01 priced-token plus two unpriced-search-call fixture never displays a complete total
+  on any surface. The $8 pending plus $5 proposed under a $10 cap refuses without booking $8.
   Coverage: B3 items closed, 11 of 11: items 1, 2 and 5 in pull request 8; 3, 4 and 6 in pull
   request 9; 7 to 10 here; item 11, the dated lookup that raises, in pull requests 2 and 5. Zero
   places closed: 3 of 3.
@@ -377,19 +420,20 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   rows first, and records one `dated_price` row
   with the label estimated and its method. Bill lines are available because this pull request
   follows pull request 23, where they land. When higher-ranked evidence arrives after a row was
-  recorded, the estimate is reconsidered: a linked correction replaces it under decision 12, so a
-  weaker estimate never persists against first-ranked evidence.
+  recorded, the estimate is reconsidered: a proposed linked correction includes a dry run and
+  waits for owner approval under decision 12. The old version remains effective until then.
   "The closest model" is judged by a model, after an estimate of what that judgement
   costs, and is recorded once. Later calls use the row.
 - **Gate.** `tests/test_estimated_price_row_for_unknown_model.py`. The second call for the same
   unknown model uses the recorded row. The judgement runs at most once per model. The request
   path makes no model call. A later shipped row takes over. A row recorded from the public price
   list is reconsidered when a bill line for that model arrives, and the bill-line evidence wins
-  (fails before: no such row is ever
+  in the proposal. The effective history changes only after owner approval; declining the
+  proposal keeps the old version and records the unresolved price gap (fails before: no such row is ever
   recorded, and one path returns 0.0 (`store/reference_data/pricing.py:612-622`)).
   Coverage: models seen without a shipped price and with usable rate evidence that have an
-  estimated row, out of all such models; target all. Models with no direct rate evidence carry
-  the decision-15 high-end estimate, labelled estimated with basis no direct evidence, and do not
+  estimated row, out of all such models; target all. Models with no sourced rate carry
+  `rate_not_known`, a priced subtotal where possible, and no complete total; they do not
   enter that denominator.
 - **Output.** A lasting, labelled price for an unknown model.
 - **Leaves unchanged.** Shipped prices.
@@ -402,14 +446,18 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 - **Step.** Declare `held_plans` in the settings list. Add `published_plan`,
   `published_plan_limit`, versioned `plan_limit_model_scope` and `plan_usage_weight` to the shipped
   catalogue. Each fact carries its source, the date it was read and an empty confirmation date.
-  Declare or remove the 7 undeclared settings.
+  Declare or remove the 7 undeclared settings. Version billing and reporting calendars with
+  account zone, renewal rule and half-open UTC period boundaries before plan periods open.
 - **Gate.** `tests/test_held_plans_and_published_plan_facts.py`. Every setting that money code
   reads is declared (fails before: 7 are not). A published fact with no source or no read date is
   rejected. A scope is keyed by limit version and model; changing a promotion's scope preserves
   both versions and selects the version at the call instant. A zero-fee held plan declaration is
   accepted (decision 14): no plan lane price, no plan token price and no plan call amount is
   written for it, never zero, and its calls are shown only as value at API prices labelled free
-  tier. No shipped file holds a fee the user pays.
+  tier. No shipped file holds a fee the user pays. A usage instant at 00:30 UTC on December 1
+  can still be November in Los Angeles but December in UTC; membership follows the selected
+  calendar. A January 31 renewal's successor is the defined February boundary, not an invalid
+  February 31. A boundary instant belongs to exactly one `[start, end)` UTC interval.
   Coverage: lanes whose provider has a published plan with limits, out of 6; published facts
   confirmed on the provider's page, out of all. The second number starts at 0, and every price
   that depends on an unconfirmed fact is labelled estimated.
@@ -446,6 +494,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   A longer term allocates the one payment in whole nano-dollars:
   equal base shares and the last month takes the remainder. `plan_period.fee_money_row_id` links
   its funded months to the row. Pull request 23 expands the evidence intake into reconciliation.
+  Usage and posting instants are separate. A late arrival into a locked month posts a linked
+  correction in an open period after decision 12 approval while preserving its original usage
+  date.
 - **Gate.** `tests/test_plan_fee_row_per_period.py`. One invoice line or recorded payment gives
   exactly one real fee row, also when the step runs twice. An invoice followed by its recorded
   payment retains one row; ambiguous identity remains open and never posts another row (fails
@@ -465,21 +516,27 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 
 ### 15. Estimate each plan's weights and allowance
 
-- **Source.** `plan_limit_reading`, `call_usage`, `plan_usage_weight` and API prices.
+- **Source.** `plan_limit_reading`, `call_usage` and `plan_usage_weight`.
 - **Step.** Add `plan_allotment_estimate`. Weights: published, else the ratio of API prices, with
-  the method recorded. Allowance: section 8.2 of the target model. The separate API-price
-  policy denominator is never called capacity evidence. Choose the capacity limit.
+  the method recorded. Allowance: section 8.2 of the target model, using usage and provider
+  fractions from the same evidenced interval. API prices never change allotment. Choose the
+  capacity limit. Separate consumption and fee-allocation weights await owner question M5;
+  shared-plan pools await M10.
   Retire the median estimate (`analyze/treasury/lane_economics.py:135-143`) and the reading of a
   window's length from words in its label (`:50-51`, `:172-182`).
 - **Gate.** `tests/test_plan_allotment_estimate.py`. Fixture windows with distinct consumption
   fractions yield their implied capacity, not their median. A window that moved less than the
   minimum is not used alone. A confirmed published allowance wins. With no reading the method is
   `closest_plan` or `configured_initial`, with its source. The estimate is never below the units
-  seen in one window. An API-price policy denominator cannot pass as proved capacity; without an
-  equivalent API rate it is unavailable.
+  seen in one window. A reading at 10% followed by 90 units after that reading cannot yield
+  909 units of allotment; the unobserved tail is unresolved. Report display-rounding bounds
+  for each measured interval. A $100 fee and ten measured units yield $10 per unit even when
+  the API price is $1; the allotment cannot become 100. Evidence-backed alternatives 50, 100
+  and 200 units yield $2, $1 and $0.50; without a supported bound report `no_bound`.
   Fails before: the function does not exist and the existing estimate takes the median.
-  Coverage: held plans with a sourced positive pricing allowance, out of all declared held
-  plans; threshold all. The report splits published, measured, closest-plan and configured
+  Coverage: positive-fee held plans with a sourced positive pricing allowance, out of all
+  positive-fee held plans; threshold all. Zero-fee plans report `not_applicable`, never a
+  synthetic denominator. The report splits published, measured, closest-plan and configured
   initial methods rather than counting only the first two.
 - **Output.** A versioned allowance per limit, with its method.
 - **Leaves unchanged.** Every price on a row. Nothing uses the estimate yet.
@@ -502,7 +559,7 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   with an effective date and a source, changed only through the one catalogue door with history
   kept; changing it re-prices earlier rows only under the correction rule (decision 12). The
   month-end true-up absorbs the difference meanwhile.
-- **Gate.** `tests/test_plan_lane_price_never_zero.py`. Every plan call with counted tokens gets
+- **Gate.** `tests/test_plan_lane_price_never_zero.py`. Every positive-fee plan call with counted tokens gets
   a positive estimate, including a call consisting only of published not-counted units, priced
   at the plan's ordinary rate for its direction (decision 16) (fails before: a cost of 0.0
   and no estimate, `generate/execution/adapters.py:2135-2140`). Fixture calls independently exercise fresh input,
@@ -518,6 +575,21 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 - **Leaves unchanged.** Real totals, caps and `calls.cost`.
 - **Depends on** decisions 8, 14 and 16 (owner rulings, 2026-12-23).
 
+### 16A. Record admission-time plan coverage and overage tariff
+
+- **Source.** Provider limit signals, per-unit usage, overage terms and the plan call writer.
+- **Step.** Preserve admission-time coverage state and tariff version. Split each unit quantity
+  into covered, billable and unresolved parts that sum to the reported quantity. The unresolved
+  split remains named until provider evidence or a bill settles it. Credit treatment awaits
+  owner question M2; beneficiary allocation awaits M10.
+- **Gate.** `tests/test_plan_coverage_split.py` reports conserved quantities out of all
+  reported plan quantities, target all. A hundred units with 60 covered and 40 billed at $0.10
+  yield $4 pending overage, not a second 100-unit charge. An unknown coverage signal remains
+  unresolved. An admission route with $0.20 plan allocation plus $8 overage exposure ranks
+  behind an otherwise eligible $2 alternative. A free-tier route has no plan lane price and
+  uses only evidenced billable exposure and separately labelled API-price value.
+- **Output.** Prospective routing can compare overage exposure before bill settlement in PR23.
+
 ### 17. Compare routes at the plan lane price
 
 - **Source.** The places that compare or rank a plan call as costing nothing, or at one blended
@@ -531,11 +603,25 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 - **Step.** Every comparison asks `cost_of_usage` for both kinds. The rule "free while unused
   allowance remains" is removed, and no comparison reads the blended figure. Checks on how much
   of a plan is left stay: they are about capacity, not price.
-- **Gate.** `tests/test_route_compare_at_lane_price.py`. No route option reports a cost of zero
-  for a plan call with counted tokens (fails before: 0.0 at
+  Preserve the complete immutable candidate snapshot: eligibility, measured quality, quantities,
+  timing, quota, component costs, price and allotment versions, selected baseline and resulting
+  attempts. Compare eligible candidates only. The first release uses the simple positive
+  allocation price as an initial comparison and does not claim a proved least-cost route or
+  saving. Retain capacity, reset and expected-demand evidence for the later named
+  remaining-capacity routing optimization. Waiting-time zone awaits owner question M23.
+- **Gate.** `tests/test_route_compare_at_lane_price.py`. No positive-fee plan route reports a
+  cost of zero for a call with counted tokens (fails before: 0.0 at
   `manage/routing/route_economics.py:193-208`). A plan with unused allowance is not ranked as
   free. Each existing test that pins an old number (B2 lists them) is judged against the rules,
   then changed, or kept with a reason.
+  A $100 fee over 100 units gives $1 per unit, but 90 unused units near expiry versus a $0.50
+  API route cannot justify a least-cost claim. With one unit left and later $10 demand, the
+  same $1 can understate opportunity cost. Alternatives 50 and 200 units show $2 and $0.50
+  versus a $0.75 API route; missing bounds show `no_bound`, never invented confidence.
+  A selected $1 route versus a $10 candidate cannot claim $9 saved if the $5 option was
+  ineligible or a $12 retry was omitted from actual attempts. The candidate and attempt
+  snapshot must reproduce the comparison. A zero-fee plan is routed as `free_tier` with no
+  plan price; its API-price value is only a separate display figure.
   Coverage: comparison sites that ask the cost function, out of the 10 listed above.
 - **Output.** Routes compared on the same footing.
 - **Leaves unchanged.** Lane readiness, and limits and holds on plan use. Checks that are about
@@ -553,14 +639,16 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 - **Step.** A gated model reviews complete changed text and its context, including lines with
   no dollar glyph, and records whether any statement calls plan usage free. The review is
   estimated before the paid batch and stores verdicts by content hash. Each offending statement
-  is reworded to say "plan lane, at its estimated price". The documents get the same pass.
+  is reworded to say "plan lane, at its estimated price" for positive-fee plans. An accurate
+  `free tier` label for a declared zero-fee plan is permitted. The documents get the same pass.
 - **Gate.** `tests/test_no_zero_dollar_lane_wording.py`. Every changed text unit in source and
   money documents has a stored verdict, and zero units have the verdict "calls plan usage free".
   A new or changed unit without a verdict fails. The fixture sentence "Plan calls are free while
   quota remains" fails even though it contains no amount. Fails before: no verdict is stored.
   Coverage: reviewed changed text units, out of all changed text units, target all; units with
   a free-plan verdict, target zero. The 570 historic amount lines are included, not the search
-  boundary.
+  boundary. A sentence about a positive-fee plan being free fails; an accurate `free tier`
+  label for a declared zero-fee plan passes.
 - **Output.** Words that match the numbers, and a guard on new text.
 - **Leaves unchanged.** Behaviour.
 
@@ -572,17 +660,29 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   at the closing allowance, writes true-up, uncaptured and unused rows when evidence resolves
   them, or a `plan_fee_remainder` when it does not. A trailing rolling reading cannot establish
   usage in a shorter final stretch; the close records `rolling_unresolved`. It checks the
-  arithmetic identity to the nano-dollar, locks the month and reports capture coverage.
+  arithmetic identity to the nano-dollar, locks the month and reports capture coverage. The
+  true-up uses net effective pre-close estimates at a recorded correction frontier and can be
+  signed. Freeze a component-level input manifest and calendar version. Late arrivals to a
+  locked month propose a linked correction for decision 12 approval without rewriting the
+  issued close.
 - **Gate.** `tests/test_plan_period_close_identity.py`. Parameterized fixture months close with
   true-up, uncaptured and unused rows and a zero residual (fails before: nothing closes a plan
   month). The final component takes the nano-dollar rounding remainder. A close before fee
   evidence reports `fee_evidence_state = expected`; later invoice or payment evidence adds a
-  linked correction and reports `evidenced`. A crossing rolling window with only a trailing reading produces
+  proposed linked correction and reports `evidenced` only after owner approval. A crossing rolling
+  window with only a trailing reading produces
   `rolling_unresolved`, no claimed per-stretch used or unused amount, and a remainder row even
   when its arithmetic residual is zero. A window with no reading gives `no_reading` and one
   remainder row. Closing twice
-  changes nothing. Over many generated plan months the parts always add up to the fee and none is
-  negative.
+  changes nothing. Over many generated plan months the parts always add up to the fee;
+  uncaptured and unused are nonnegative, while true-up may be signed. An original $30 estimate
+  with a +$20 correction before close is $50: with captured $50 and unused $50, true-up is $0.
+  An original $80 with −$20 before close is $60: with captured $60, true-up is $0. Corrections
+  after close create a linked adjustment and preserve the original frontier. A reading at 10%
+  followed by 90 units in an unobserved tail cannot support a 909-unit allotment.
+  The December 1 00:30 UTC and January 31 renewal fixtures from PR12 keep the same calendar
+  membership; a late locked-month arrival has original usage date and later posting date.
+  Every close reproduces its real, estimated and API axes from its immutable component manifest.
   Coverage: calls captured, out of independently evidenced calls per plan, reported at each
   close when a denominator exists; coverage values or an explicit unresolved state, out of all
   closes, threshold all; closes with the correct fee evidence state, out of all closes, threshold
@@ -594,6 +694,20 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   (`analyze/spend_reporting/close.py:24-72`).
 - **Depends on** decisions 3 and 4.
 
+### 19A. Freeze issued-report manifests and contribution membership
+
+- **Source.** The authoritative mixed-history projection, close manifests and reporting
+  calendar. Rebuildable rollups remain caches.
+- **Step.** Persist scope, accounting basis, zone and calendar version, ledger cutoff,
+  calculation and rounding versions, and exact signed contribution membership when a report is
+  issued. Convert the net integer nano-dollar total to server micro-dollars once.
+- **Gate.** `tests/test_money_issued_report_manifest.py` reproduces every issued axis and
+  contributor from its manifest with zero nano-dollar residual. Monday's project A report of
+  $100 remains $100 after Tuesday's −$20 correction and $30 reassignment, while Tuesday's
+  current A is $50. Rounding each source row before the total or using a current rollup for
+  Monday fails.
+- **Output.** Issued reports remain reproducible after corrections and attribution moves.
+
 ### 20. Show guarded savings as their own axis
 
 - **Source.** `api_price_value_usd`, `savings`, `decisions`, the receipt and `INTENT.md`.
@@ -603,6 +717,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   figure with its own label; it is never shown as guarded savings and never summed with it.
   Avoided overage is recorded with its own
   `saving_kind` and is never added to guarded savings or API-price value.
+  Savings name the decision, actual attempts, selected eligible baseline, gross or net basis,
+  forecast or settled state, and correction lineage. Settlement proposes a revised figure;
+  decision 12 approval makes a historical correction effective.
   The lane value cache, which prices 40 days at today's price, is retired. The
   money documents use the same labels.
 - **Gate.** `tests/test_guarded_savings_axis_kept_separate.py`. A parameterized fixture shows
@@ -616,6 +733,12 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   avoided-overage row changes only the separately labelled avoided-overage figure; guarded
   savings and API-price value remain identical. Coverage: report axes with no cross-axis
   addition, out of all report axes, target all.
+  A receipt with $40 of plan-call use and $60 unused shows $40 on its usage figure while the
+  close identity is $100; the API-price value is separate. A $10 gross API alternative with
+  $8 overage avoided and $2 destination cost yields $8 net avoided cost, not $20 of savings.
+  If a later bill proves the original route was covered, the $8 forecast avoided-overage
+  saving is reversed. A $10 charge present in legacy and new columns appears once in every
+  report and server push.
 - **Output.** Rule 13 holds, and guarded savings keep their own axis.
 - **Leaves unchanged.** Old rows. `est_chat_usd` on an old row is read as the API-price value.
 - **Depends on** decision 6.
@@ -648,12 +771,17 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   true-down by its own description (`analyze/reconciliation/ledger_sync.py:229-230`). Also
   `update` in place (`store/money_ledger/ledger.py:902-944`).
 - **Step.** These flows reverse or adjust with a linked row instead of deleting or overwriting. A
-  change to real dollars or to a closed period needs a dry run and an explicit yes. A better
-  estimate for an open row is a linked row.
+  change to any historical money amount, including an estimate in an open period, needs a dry
+  run of the original and proposed effective totals and an explicit owner yes. A better
+  estimate for an open row is a linked row after that approval. The audit records old and new
+  quantity, source, price and money components for direct database writes too.
 - **Gate.** `tests/test_history_correction_keeps_original.py`. After each of the three flows the
   original rows are still there and the audit chain verifies (fails before: the rows are gone and
   the audit line has no old value, `store/money_ledger/ledger.py:1789-1791`). A change to a locked
-  period without a dry run and a yes is refused.
+  or open historical period without a dry run and a yes is refused. A direct update changing a
+  call from one million to two million units and its amount from $2 to $4 fails when it lacks
+  the complete old and new component audit. An automatically triggered $20 correction to a
+  prior estimate remains proposed until the owner approves it; the original remains effective.
   Coverage: callers of `delete` on money rows that were moved, out of callers found by walking the
   source tree.
 - **Output.** Rule 12 holds.
@@ -670,13 +798,25 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   absent, an agentic decision uses the complete plan, invoice and payment evidence; amount and
   dates are evidence, never an automatic identity decision.
   Usage in an overage window is recorded with the real state `pending` and an estimate, until a
-  bill line proves it. A difference between bills and rows stays open with its amount and fails
-  reconciliation. Every match is recomputed from the current bill and row amounts.
+  bill line proves it. Bill identity is scoped to provider account and billing document; a
+  repeat import is idempotent and a changed line is a linked revision. A difference between
+  bills and rows stays open with its amount and fails reconciliation. Every match is recomputed
+  from effective signed bill and money components in their native currency. Conversion and
+  payment-date exchange differences have separate rows. The two sides conserve independently;
+  an unmatched amount is never made to look matched by netting another bill line.
 - **Gate.** `tests/test_bill_line_match.py`. An import keeps its lines. A fee line turns the fee
   row's state to `billed`. An overage window without a bill has no real amount (fails before:
   booked as real dollars, `generate/spend_capture/claudecode.py:645-700`). A difference is stored
   as open and fails the match gate. A match recorded with a wrong amount fails with its recomputed
-  difference, even when an old match row says complete.
+  difference, even when an old match row says complete. Reimporting a $50 bill line leaves $50,
+  not $100; an amended line reverses the former version and retains both versions. Two $10 bill
+  lines cannot both match one $10 money row as $20 of matched coverage; the second $10 remains
+  unmatched. A $10 money chain paid by $6 and then $4 is fully matched only after both lines;
+  after the first, its $4 unmatched balance remains visible. A signed −$3 bill credit and a
+  reversed $3 charge conserve their own signed bill and money chains; neither silently covers
+  another unmatched line. A €100 bill at a 1.10 booking rate yields $110 booked, while a 1.12 payment rate
+  yields $112 paid and a separate $2 exchange difference. Three 0.4 nano-dollar components
+  aggregate to one nano-dollar after rounding once; per-line rounding that loses it fails.
   Coverage: billed nano-dollars correctly matched to rows, out of all billed nano-dollars, per
   provider and month; threshold all. An open gap counts as unmatched. A fixture with an
   unmatched part of a bill fails below the threshold.
@@ -685,8 +825,8 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 
 ### 24. Verify the schema contract for every named money table
 
-- **Source.** The index and supporting-table matrices in the target model and the schema migrations in pull requests 2,
-  3, 4, 9, 12 to 16, 19, 21 and 23.
+- **Source.** The index and supporting-table matrices in the target model and the schema migrations in pull requests 1A,
+  2, 2A, 3, 4, 9, 12 to 16A, 19, 19A, 21 and 23.
 - **Step.** Each table-creating pull request installs its listed indexes with the table. This
   pull request audits every named table, column, constraint, state, key and existing and new
   index, checks column order and uniqueness, and runs the named query or check under
@@ -715,7 +855,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 - **Step.** A reconciliation request checks both orphan directions and compares independently
   computed real, estimated and API-price-value vectors per call, day, plan month and provider.
   The report includes the checked scope, counts, sums, differences and row identifiers. An
-  unexplained difference fails the request; it is never dismissed as rounding.
+  unexplained difference fails the request; it is never dismissed as rounding. It uses the
+  authoritative row-version projection, the issued-report frontier when applicable, and both
+  signed sides of bill matching.
 - **Gate.** `tests/test_usage_money_tick_and_tie.py`. Inject one orphan in each direction and one
   amount difference at each aggregate level into a copied fixture database; each produces a
   failure identifying the offending rows and scope. An injected `bill_match` row with a wrong
@@ -723,7 +865,19 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   corrected row chain and an estimated
   overage pass without moving estimate into real dollars. Every imported bill period is checked
   even without a manual reconciliation request. An unresolved `possible_duplicate` identity
-  fails reconciled coverage. Fails before: no reconciliation
+  fails reconciled coverage. A legacy and new $10 amount on one version contributes $10, not
+  $20. Two distinct $10 bill lines matched to one $10 row leave $10 unmatched. Suspected
+  duplicate $40 attempts remain a $40 provisional amount plus $40 held out, with the $40 to $80
+  unresolved range displayed until evidence resolves identity. A 100-unit call with 60 covered
+  and 40 at $0.10 overage shows $4 pending and conserves all 100 units. A direct unaudited change
+  from one million units and $2 to two million units and $4 fails. A $2 plan component and $20
+  API-price component reproduce their separate axes; a later $30 API component leaves the old
+  $20 version reproducible. An issued Monday report of $100 remains $100 after a Tuesday −$20
+  correction and $30 move; the current report shows the corrected allocation. A call at 00:30
+  UTC on December 1 enters November in the configured Los Angeles reporting calendar, while a
+  January 31 local posting that falls in February UTC enters January's billing period. A route
+  settlement cannot claim $9 saved from $10 against $1 when the $5 candidate was ineligible or
+  a $12 retry is absent from the retained snapshot. Fails before: no reconciliation
   request or bidirectional link check exists. Coverage: usage rows checked for linked money,
   out of usage rows in scope; call-kind money rows checked for usage, out of call-kind money rows
   in scope; call/day/plan-month/provider groups compared, out of groups in scope; billed
