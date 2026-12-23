@@ -71,7 +71,7 @@ def test_crossprovider_agentic_dispatch_edits_supplied_workspace(plan, module_na
 
 
 def test_kimi_agentic_prompt_runs_against_cli_compatible_stand_in(tmp_path, monkeypatch):
-    from spendguard import kimi_exec
+    from spendguard.generate.execution import kimi_exec
     executable = tmp_path / CROSSPROVIDER_OFFLINE_EXECUTABLE
     executable.write_text(
         f"#!{sys.executable}\n"
@@ -110,7 +110,7 @@ def test_kimi_agentic_prompt_runs_against_cli_compatible_stand_in(tmp_path, monk
 
 
 def test_kimi_non_agentic_command_remains_prompt_mode(tmp_path, monkeypatch):
-    from spendguard import kimi_exec
+    from spendguard.generate.execution import kimi_exec
     observed = []
 
     def capture_kimi_non_agentic_command(command, **kwargs):
