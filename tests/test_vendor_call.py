@@ -340,11 +340,13 @@ finally:
     adapters.call = _real_adapter_call
     _config.api_key = _real_api_key
 check("attempt does not import vendor SDKs lazily", not vendor_sdk_imports)
+# The worker retains the enclosing vendor-call ledger root across its thread boundary.
 check("calls go through adapters with the requested model and controls",
       adapter_result["text"] == "ok" and adapter_requests == [
           ("openai:unit-model", "probe", {"max_tokens": 32, "system": None, "schema": None,
                                         "timeout_s": 5, "reasoning": None, "metered_only": False,
-                                        "no_metered_fallback": False, "no_substitution": True})])
+                                        "no_metered_fallback": False, "no_substitution": True,
+                                        "_inherit_root_call": True})])
 check("vendor_call has no second key-resolution path", not key_resolutions)
 
 # ── the worked example ────────────────────────────────────────────────────────────────────────────────────

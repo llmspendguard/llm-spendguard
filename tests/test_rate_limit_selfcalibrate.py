@@ -23,6 +23,7 @@ os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-learn-")   #
 os.environ["SPENDGUARD_DISPATCH_XP_OFF"] = "1"                                  # in-process buckets only
 
 from spendguard import adapters, dispatch
+from spendguard.generate.execution.execution_accessors import admit_prepared_provider_call
 
 _fails = []
 def ck(label, cond):
@@ -56,6 +57,7 @@ dispatch.learn_rate_limit(V, tpm=6000, source="429-header")  # 100 tok/sec, lear
 ll = dispatch.learned_limits(V)
 ck("learned_limits records the tpm + source", ll.get("tpm") == 6000 and ll.get("source") == "429-header")
 dispatch.acquire(V, V + ":m", deadline_s=5.0, est_tokens=6000)   # drain the fresh (full) learned bucket
+admit_prepared_provider_call(lambda: None)
 dispatch.release(V, V + ":m")
 big_out = _times_out(V, deadline_s=0.2, est_tokens=6000)      # needs 6000 more → cannot fit in 0.2s
 zero_ok = not _times_out(V, deadline_s=0.5, est_tokens=0)     # identical call, TPM skipped → admits (contrast)

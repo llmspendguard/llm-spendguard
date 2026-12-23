@@ -413,7 +413,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             (admission_accessors, "resolve__ready", lambda *a: True),
             (admission_accessors, "resolve_decide", lambda *a, **k: {"action": "allow"}),
             (dispatch_control, "admit", lambda *a, **k: SimpleNamespace(
-                ok=True, shed=False, release=lambda: None)),
+                ok=True, held=True, shed=False, release=lambda: None)),
             # The fake admission succeeds, so recovery must observe a held slot.
             (dispatch_control, "holding", lambda: True),
             # Executor probes in this grid run inside the same simulated lane admission.

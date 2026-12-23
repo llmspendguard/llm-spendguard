@@ -66,12 +66,16 @@ def governed_realtime_executor(model, system, reasoning, intent, timeout_s):
             if remaining <= 0:
                 return {"text": None, "error": "storm caller deadline exhausted before dispatch",
                         "error_type": "StormDeadlineExceeded", "status_code": None}
-        if _who:
-            _call_corpus_accessors.resolve_calls_set_context(who=_who)                # re-apply on the storm-rt worker so the re-entry inherits it
-        return _execution_accessors.resolve_call(model, contract.prompt, system=system, reasoning=reasoning, sig=intent,
-                             metered_only=True, governed=True, no_substitution=True,
-                             _route=False, _coalesce_eligible=False, timeout_s=remaining,
-                             schema=contract.schema, _storm_deadline_at=contract.deadline_at)
+        _before_worker_call = dict(_call_corpus_accessors.resolve_calls_current() or {})
+        try:
+            if _who:
+                _call_corpus_accessors.resolve_calls_set_context(who=_who)            # re-apply on the storm-rt worker so the re-entry inherits it
+            return _execution_accessors.resolve_call(model, contract.prompt, system=system, reasoning=reasoning, sig=intent,
+                                 metered_only=True, governed=True, no_substitution=True,
+                                 _route=False, _coalesce_eligible=False, timeout_s=remaining,
+                                 schema=contract.schema, _storm_deadline_at=contract.deadline_at)
+        finally:
+            _call_corpus_accessors._local.ctx = _before_worker_call
     return _run_governed_realtime
 
 

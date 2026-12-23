@@ -21,6 +21,7 @@ extending what exists rather than growing a second client layer to drift from th
 """
 import spendguard.manage.admission.spend_refusal_error as _admission_refusal_errors
 import hashlib
+import functools
 import json
 import os
 import random
@@ -221,6 +222,25 @@ def _emit_exhausted(res, attempts_made, deadline_s):
         pass
 
 
+def _restore_vendor_call_thread(fn):
+    """Restore the entering context and release this call's admissions on every exit."""
+    @functools.wraps(fn)
+    def _restore_vendor_thread_result(*args, **kwargs):
+        from spendguard.store.call_corpus import call_corpus_accessors as corpus
+        from spendguard.manage.token_operations import dispatch
+        before = dict(corpus.resolve_calls_current() or {})
+        admission_depth = len(dispatch._held())
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            try:
+                dispatch.release_admissions_after(admission_depth)
+            finally:
+                corpus._local.ctx = before
+    return _restore_vendor_thread_result
+
+
+@_restore_vendor_call_thread
 def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_tokens=None, schema=None,
          attempts=IN_PROCESS_RETRY_ATTEMPTS, backoff_s=2.0, reasoning=None, no_metered_fallback=False):
     """Call ONE model, bounded by a TOTAL deadline, returning a typed Result. Never raises for a call failure.
@@ -327,18 +347,21 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
     # destination a lane ERROR reaches in _call_once — burst behaves like isolation); a saturated METERED vendor, or
     # no_metered_fallback, is an honest DEADLINE, never a silent success. It sits at the attribution chokepoint.
     from ... import dispatch
-    _adm = dispatch.admit(vendor, model, deadline_s, no_metered_fallback=no_metered_fallback, shed=False)
-    if not _adm.ok:
-        _adm.release()
-        if _ctx is not None:
-            try:
-                _ctx.__exit__(None, None, None)
-            except Exception:
-                pass
-        return Result(_adm.refusal_kind, vendor, model, prompt_sha=_sha(prompt), purpose=purpose,
-                      latency=time.monotonic() - started, error=_adm.error)
-    _shed_metered = _adm.shed                          # a saturated $0 lane shed to metered → run this attempt metered_only
-    sha = _sha(prompt)
+    _adm = None
+    try:
+        _adm = dispatch.admit(vendor, model, deadline_s, no_metered_fallback=no_metered_fallback, shed=False)
+        if not _adm.ok:
+            _adm.release()
+            _close_vendor_call_attribution(_ctx)
+            return Result(_adm.refusal_kind, vendor, model, prompt_sha=_sha(prompt), purpose=purpose,
+                          latency=time.monotonic() - started, error=_adm.error)
+        _shed_metered = _adm.shed                      # a saturated $0 lane shed to metered → run this attempt metered_only
+        sha = _sha(prompt)
+    except BaseException:
+        if _adm is not None:
+            _adm.release()
+        _close_vendor_call_attribution(_ctx)
+        raise
     last = None
     # EVERY ATTEMPT BILLS. Returning only the final attempt's cost made retries invisible to the caller's
     # budget, so a hard stop could not stop anything — the run that found this thought it had spent $1.98
@@ -388,8 +411,13 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
             if wait > 0:
                 time.sleep(wait)
     finally:
-        _adm.release()                               # free the governor slot (idempotent; a no-op when ungoverned)
-        _call_corpus_accessors.resolve_calls_clear_retry_context()                    # drop root_call/attempt so a later DIRECT call can't inherit them
+        try:
+            _adm.release()                           # free the governor slot (idempotent; a no-op when ungoverned)
+        finally:
+            try:
+                _call_corpus_accessors.resolve_calls_clear_retry_context()
+            finally:
+                _close_vendor_call_attribution(_ctx)
     # Feed the TIME measurement on every outcome, the way note_response feeds the token one. A budget that is
     # only ever guessed can never improve; recorded, the next caller's deadline comes from what this vendor
     # actually does. Deadline hits are flagged so they are censored from the percentiles they would otherwise
@@ -408,17 +436,34 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
                                   hit_deadline=(last.kind == DEADLINE_EXCEEDED))
         except Exception:
             pass
-    if _ctx is not None:
-        try:
-            _ctx.__exit__(None, None, None)
-        except Exception:
-            pass
     if last is not None and last.ok and schema is not None:
         last = _apply_schema(last, schema)
     _persist(last)
     if last is not None and not last.ok:
         _emit_exhausted(last, last.attempts, deadline_s)   # LOUD: retries exhausted / deterministic fail (Ash #6)
     return last
+
+
+def _close_vendor_call_attribution(context):
+    """Close a manually entered attribution scope before an attempt can unwind."""
+    if context is not None:
+        try:
+            context.__exit__(None, None, None)
+        except Exception:
+            pass
+
+
+def _install_vendor_worker_attempt_context(parent_ctx, parent_caller, attempt_cancelled):
+    """Propagate attribution when present and always install the ledger cancellation token."""
+    from spendguard.store.call_corpus import call_corpus_accessors as corpus
+    if parent_ctx or parent_caller:
+        corpus.resolve_calls_set_context(
+            intent=parent_ctx.get("intent"), chain=parent_ctx.get("chain"), who=parent_caller,
+            root_call=parent_ctx.get("root_call"), attempt=parent_ctx.get("attempt"),
+            call_class=parent_ctx.get("call_class"), origin_session=parent_ctx.get("origin_session"),
+            requested_model=parent_ctx.get("requested_model"), redirect_reason=parent_ctx.get("redirect_reason"),
+            resolved_lane=parent_ctx.get("resolved_lane"))
+    corpus.resolve_calls_set_context(attempt_cancelled=attempt_cancelled)
 
 
 def _attempt(vendor, model, prompt, system, max_tokens, budget_s, schema=None, reasoning=None,
@@ -431,6 +476,8 @@ def _attempt(vendor, model, prompt, system, max_tokens, budget_s, schema=None, r
     lane must be skipped here too); `no_metered_fallback` is the $0-only opt-out (a lane miss stays a miss)."""
     from . import execution_accessors
     box = {}
+    from spendguard.store.call_corpus.call_corpus_accessors import AttemptLedgerCancellation
+    attempt_cancelled = AttemptLedgerCancellation()
     # CARRY THE CONTEXT ACROSS THE THREAD BOUNDARY. _call_corpus_accessors.resolve_calls_record_call() reads intent/chain from a THREAD-LOCAL
     # context, and this runs the adapter on a worker — so the tag is set on the calling thread and the ledger
     # row is written on another one, with an empty context. "Thread-local; safe under ThreadPool" is true for
@@ -446,25 +493,14 @@ def _attempt(vendor, model, prompt, system, max_tokens, budget_s, schema=None, r
         _parent_caller = None
 
     def _run():
-        if _parent_ctx or _parent_caller:
-            try:
-                from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-                _call_corpus_accessors.resolve_calls_set_context(intent=_parent_ctx.get("intent"), chain=_parent_ctx.get("chain"),
-                                who=_parent_caller, root_call=_parent_ctx.get("root_call"),
-                                attempt=_parent_ctx.get("attempt"), call_class=_parent_ctx.get("call_class"),
-                                origin_session=_parent_ctx.get("origin_session"),
-                                requested_model=_parent_ctx.get("requested_model"),
-                                redirect_reason=_parent_ctx.get("redirect_reason"),
-                                resolved_lane=_parent_ctx.get("resolved_lane"))
-            except Exception:
-                pass
         try:
+            _install_vendor_worker_attempt_context(_parent_ctx, _parent_caller, attempt_cancelled)
             box["r"] = execution_accessors.resolve_call(model if ":" in model else f"{vendor}:{model}", prompt,
                                      max_tokens=int(max_tokens), system=system,
                                      schema=schema if isinstance(schema, dict) else None,
                                      timeout_s=budget_s, reasoning=reasoning,
                                      metered_only=metered_only, no_metered_fallback=no_metered_fallback,
-                                     no_substitution=True)   # vendor_call NAMES a vendor — the lane bandit must
+                                     no_substitution=True, _inherit_root_call=True)   # vendor_call NAMES a vendor — the lane bandit must
                                      #                         never swap it (a panel/adjudication would collapse)
         except Exception as e:                      # adapters says it never raises; believe it, verify anyway
             # A SpendGateRefused (budget/meta/RT/batch-1 cap) is a DELIBERATE spend stop, not a vendor fault. Ask the
@@ -481,8 +517,13 @@ def _attempt(vendor, model, prompt, system, max_tokens, budget_s, schema=None, r
     attempt_context = contextvars.copy_context()
     t = threading.Thread(target=lambda: attempt_context.run(_run), daemon=True)
     t.start()
-    t.join(timeout=budget_s)
+    try:
+        t.join(timeout=budget_s)
+    except BaseException:
+        attempt_cancelled.set()
+        raise
     if t.is_alive():
+        attempt_cancelled.set()
         # deadline=True: this is the ABANDON the module was named for — the call ran the whole budget without
         # returning. _classify maps it to DEADLINE_EXCEEDED, not transport_error, and call() does not retry it.
         return {"error": f"no response within {budget_s:.0f}s (abandoned)", "text": None,

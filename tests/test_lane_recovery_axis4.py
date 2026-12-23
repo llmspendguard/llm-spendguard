@@ -24,6 +24,8 @@ REVIEWED = {
     ("vendor_call.py", "discover_efforts", "execution_accessors.resolve_call", "metered_only=True"): "explicit paid measurement",
     ("lane_balance.py", "_run_task_on_api", "_execution_accessors.resolve_call", "metered_only=metered_only"): "pinned opt-in paid fan",
     ("adapters.py", "call", "dispatch.admit", "shed=False"): "no saturation-to-paid bypass",
+    # A proved fallback enters the paid vendor bucket while its caller's lane permit remains reserved.
+    ("adapters.py", "metered_attempt", "dispatch.admit", "shed=False"): "proved metered recovery gets vendor token pacing",
     ("adapters.py", "call", "call", "metered_only=metered_only"): "retry preserves explicit caller choice",
     ("adapters.py", "_call_once", "_call_once", "_skip_lane=True"): "recovery-proof guarded transition",
     ("adapters.py", "call", "_call_guarded", "metered_only=metered_only"): "explicit paid choice forwarded",

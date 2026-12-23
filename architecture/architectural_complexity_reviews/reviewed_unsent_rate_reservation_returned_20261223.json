@@ -1,0 +1,16 @@
+{
+  "justification": "Owner decision 2026-12-15, function first and complexity iteratively: a rate reservation for a request that was never sent is returned, at one place shared by the direct metered path and the metered fallback. Simplifying the shared rate window is queued as follow-up work.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/xp_rate_window.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 58.94226229745357
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 57.85048776830442
+      }
+    }
+  }
+}

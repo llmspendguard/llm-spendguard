@@ -20,6 +20,7 @@ os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp(prefix="spendguard-tpm
 os.environ["SPENDGUARD_DISPATCH_XP_OFF"] = "1"   # isolate the in-process bucket from cross-process flock slots
 
 from spendguard import dispatch
+from spendguard.generate.execution.execution_accessors import admit_prepared_provider_call
 
 _fails = []
 def ck(label, cond):
@@ -72,6 +73,7 @@ os.environ["SPENDGUARD_DISPATCH_TPM_TPMVENDOR"] = "6000"
 os.environ["SPENDGUARD_DISPATCH_VENDOR_CONCURRENCY_TPMVENDOR"] = "8"   # concurrency never the binding constraint here
 # first call drains the fresh (full) 6000-token bucket; then contrast a big vs a zero-token call at a tiny deadline
 dispatch.acquire("tpmvendor", "tpmvendor:m", deadline_s=5.0, est_tokens=6000)
+admit_prepared_provider_call(lambda: None)
 dispatch.release("tpmvendor", "tpmvendor:m")
 st = dispatch.queue_state().get("vendor:tpmvendor") or {}
 ck("queue_state surfaces the configured tpm for the vendor (config → bucket wiring)", st.get("tpm") == 6000)
