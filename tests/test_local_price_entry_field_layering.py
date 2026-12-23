@@ -355,9 +355,7 @@ def test_dated_local_card_without_one_catalogue_card_to_take_from_stays_as_writt
         dated_card = {**local_card, "valid_from": LAYERING_CATALOGUE_RATES_VERIFIED}
         _layering_store_local_record({LAYERING_DATED_CARDS: [dated_card]})
         actual_cards = model_catalog.model_record(LAYERING_MODEL)[LAYERING_DATED_CARDS]
-        local_provenance = {"source": LAYERING_LOCAL_SOURCE, "verified": LAYERING_LOCAL_DATED_ENTRY_START}
-        assert actual_cards == [{**dated_card, LAYERING_FIELD_PROVENANCE: {
-            INPUT_RATE: local_provenance, OUTPUT_RATE: local_provenance}}], actual_cards
+        assert actual_cards == [dated_card], actual_cards
     # A card whose start is not a date string cannot be placed on any day: it is passed through untouched.
     with _layering_home(), _layering_catalogue(LAYERING_SINGLE_PRICE):
         undatable_card = {**local_card, "valid_from": LAYERING_TODAY.toordinal()}

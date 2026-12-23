@@ -455,7 +455,9 @@ _CATALOG_JSON_FIELDS = frozenset(("price", "output_ceiling", "context_window", "
 _CATALOG_BOOLEAN_FIELDS = frozenset(("provider_base", "vision"))
 
 
-CATALOG_FACT_PROVENANCE_FIELDS = ("source", "verified")
+CATALOG_FACT_SOURCE_FIELD = "source"
+CATALOG_FACT_VERIFIED_FIELD = "verified"
+CATALOG_FACT_PROVENANCE_FIELDS = (CATALOG_FACT_SOURCE_FIELD, CATALOG_FACT_VERIFIED_FIELD)
 CATALOG_DATED_PRICE_CARDS_FIELD = "price_intervals"
 CATALOG_PRICE_CARD_START_FIELD, CATALOG_PRICE_CARD_END_FIELD = "valid_from", "valid_until"
 CATALOG_PRICE_FIELD_PROVENANCE_FIELD = "field_provenance"
@@ -463,6 +465,22 @@ CATALOG_UNDATED_LOWER_PRICE_FIELD = "_undated_lower_price"
 CATALOG_PRICE_RATE_FIELDS = frozenset(
     field.removeprefix("price.") for field, (kind, _presence) in MODEL_CATALOG_COMPLETENESS_CONTRACT.items()
     if field.startswith("price.") and kind == "number")
+
+
+def _catalog_overlay_fact_rejects_incoming(existing, incoming):
+    """Whether a sourced lower fact wins whole over a dictionary overlay fact."""
+    if existing.get(CATALOG_FACT_SOURCE_FIELD):
+        if not incoming.get(CATALOG_FACT_SOURCE_FIELD):
+            return True
+        old_date = existing.get(CATALOG_FACT_VERIFIED_FIELD)
+        new_date = incoming.get(CATALOG_FACT_VERIFIED_FIELD)
+        if old_date and (not new_date or new_date < old_date):
+            return True
+    if incoming.get(CATALOG_FACT_SOURCE_FIELD) and existing.get(CATALOG_FACT_SOURCE_FIELD):
+        payload_keys = set(existing) - set(CATALOG_FACT_PROVENANCE_FIELDS)
+        if payload_keys and not any(incoming.get(key) is not None for key in payload_keys):
+            return True
+    return False
 
 
 def _merge_catalog_overlay_fact(existing, incoming):
@@ -474,16 +492,8 @@ def _merge_catalog_overlay_fact(existing, incoming):
     if incoming is None:
         return copy.deepcopy(existing)
     if isinstance(existing, dict) and isinstance(incoming, dict):
-        if existing.get("source"):
-            if not incoming.get("source"):
-                return copy.deepcopy(existing)
-            old_date, new_date = existing.get("verified"), incoming.get("verified")
-            if old_date and (not new_date or new_date < old_date):
-                return copy.deepcopy(existing)
-        if incoming.get("source") and existing.get("source"):
-            payload_keys = set(existing) - set(CATALOG_FACT_PROVENANCE_FIELDS)
-            if payload_keys and not any(incoming.get(key) is not None for key in payload_keys):
-                return copy.deepcopy(existing)
+        if _catalog_overlay_fact_rejects_incoming(existing, incoming):
+            return copy.deepcopy(existing)
         merged = copy.deepcopy(existing)
         for key, value in incoming.items():
             if key in merged:
@@ -542,21 +552,23 @@ def _catalog_lower_price_spans(lower_record):
 
 
 def _layer_catalog_price_card_fields(lower_card, upper_card):
-    """Keep upper rates where set and carry the source and verified date of each resulting rate."""
+    """Keep upper rates where set; add per-rate origins only when a rate was inherited."""
     layered = copy.deepcopy(upper_card)
     provenance = copy.deepcopy(upper_card.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) or {})
+    inherited_rate = False
     for field in CATALOG_PRICE_RATE_FIELDS:
         lower_value = lower_card.get(field)
         upper_value = upper_card.get(field)
         if lower_value is None and upper_value is None:
             continue
         inherited = upper_value is None and lower_value is not None
+        inherited_rate |= inherited
         layered[field] = _merge_catalog_overlay_fact(lower_value, upper_value)
         origin = lower_card if inherited else upper_card
         prior = origin.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) or {}
         provenance[field] = copy.deepcopy(prior.get(field) or {
             key: origin.get(key) for key in CATALOG_FACT_PROVENANCE_FIELDS})
-    if provenance:
+    if inherited_rate and provenance:
         layered[CATALOG_PRICE_FIELD_PROVENANCE_FIELD] = provenance
     return layered
 
@@ -633,7 +645,8 @@ def _layer_catalog_overlay_record(lower, record):
     upper_price = record.get("price") if isinstance(record, dict) else None
     if isinstance(lower_price, dict) and isinstance(upper_price, dict):
         merged_price = merged["price"]
-        accepted_upper = upper_price if merged_price != lower_price else {}
+        accepted_upper = ({} if _catalog_overlay_fact_rejects_incoming(lower_price, upper_price)
+                          else upper_price)
         provenance = _layer_catalog_price_card_fields(
             lower_price, accepted_upper).get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD)
         if provenance:
