@@ -455,6 +455,34 @@ _CATALOG_JSON_FIELDS = frozenset(("price", "output_ceiling", "context_window", "
 _CATALOG_BOOLEAN_FIELDS = frozenset(("provider_base", "vision"))
 
 
+CATALOG_FACT_SOURCE_FIELD = "source"
+CATALOG_FACT_VERIFIED_FIELD = "verified"
+CATALOG_FACT_PROVENANCE_FIELDS = (CATALOG_FACT_SOURCE_FIELD, CATALOG_FACT_VERIFIED_FIELD)
+CATALOG_DATED_PRICE_CARDS_FIELD = "price_intervals"
+CATALOG_PRICE_CARD_START_FIELD, CATALOG_PRICE_CARD_END_FIELD = "valid_from", "valid_until"
+CATALOG_PRICE_FIELD_PROVENANCE_FIELD = "field_provenance"
+CATALOG_UNDATED_LOWER_PRICE_FIELD = "_undated_lower_price"
+CATALOG_PRICE_RATE_FIELDS = frozenset(
+    field.removeprefix("price.") for field, (kind, _presence) in MODEL_CATALOG_COMPLETENESS_CONTRACT.items()
+    if field.startswith("price.") and kind == "number")
+
+
+def _catalog_overlay_fact_rejects_incoming(existing, incoming):
+    """Whether a sourced lower fact wins whole over a dictionary overlay fact."""
+    if existing.get(CATALOG_FACT_SOURCE_FIELD):
+        if not incoming.get(CATALOG_FACT_SOURCE_FIELD):
+            return True
+        old_date = existing.get(CATALOG_FACT_VERIFIED_FIELD)
+        new_date = incoming.get(CATALOG_FACT_VERIFIED_FIELD)
+        if old_date and (not new_date or new_date < old_date):
+            return True
+    if incoming.get(CATALOG_FACT_SOURCE_FIELD) and existing.get(CATALOG_FACT_SOURCE_FIELD):
+        payload_keys = set(existing) - set(CATALOG_FACT_PROVENANCE_FIELDS)
+        if payload_keys and not any(incoming.get(key) is not None for key in payload_keys):
+            return True
+    return False
+
+
 def _merge_catalog_overlay_fact(existing, incoming):
     """Keep known facts; sourced facts outrank unsourced or older sourced facts.
 
@@ -464,16 +492,8 @@ def _merge_catalog_overlay_fact(existing, incoming):
     if incoming is None:
         return copy.deepcopy(existing)
     if isinstance(existing, dict) and isinstance(incoming, dict):
-        if existing.get("source"):
-            if not incoming.get("source"):
-                return copy.deepcopy(existing)
-            old_date, new_date = existing.get("verified"), incoming.get("verified")
-            if old_date and (not new_date or new_date < old_date):
-                return copy.deepcopy(existing)
-        if incoming.get("source") and existing.get("source"):
-            payload_keys = set(existing) - {"source", "verified"}
-            if payload_keys and not any(incoming.get(key) is not None for key in payload_keys):
-                return copy.deepcopy(existing)
+        if _catalog_overlay_fact_rejects_incoming(existing, incoming):
+            return copy.deepcopy(existing)
         merged = copy.deepcopy(existing)
         for key, value in incoming.items():
             if key in merged:
@@ -482,6 +502,160 @@ def _merge_catalog_overlay_fact(existing, incoming):
                 merged[key] = copy.deepcopy(value)
         return merged
     return copy.deepcopy(incoming)
+
+
+def _legacy_catalog_price_as_open_card(record):
+    """A record's single price as one open dated card starting at its verified (or the record's as_of) date."""
+    legacy = record.get("price")
+    if not legacy:
+        return None
+    card = dict(legacy)
+    card.setdefault(CATALOG_PRICE_CARD_START_FIELD, legacy.get("verified") or record.get("as_of"))
+    card.setdefault(CATALOG_PRICE_CARD_END_FIELD, None)
+    return card
+
+
+def _catalog_price_card_window(card):
+    """A price card's (start, end) when both order as dates: a date string, or None for an open side."""
+    if not isinstance(card, dict):
+        return None
+    window = card.get(CATALOG_PRICE_CARD_START_FIELD), card.get(CATALOG_PRICE_CARD_END_FIELD)
+    return window if all(edge is None or isinstance(edge, str) for edge in window) else None
+
+
+def _catalog_price_window_holds(start, end, day):
+    """Whether the half-open window [start, end) holds a day; None is an open side."""
+    return (start is None or start <= day) and (end is None or day < end)
+
+
+def _catalog_lower_price_spans(lower_record):
+    """The lower layers' date-established price as (start, end, card) spans.
+
+    Read as price_for_date_from_record reads a record: dated cards come before a single price, a dated card
+    needs a start, and a single price is one open card from its verified or as_of date. An undated single
+    price is available only for an undated query, never for an explicit historical date.
+    """
+    dated = lower_record.get(CATALOG_DATED_PRICE_CARDS_FIELD)
+    if dated:
+        cards = dated if isinstance(dated, list) else ()
+    elif isinstance(lower_record.get("price"), dict):
+        cards = (_legacy_catalog_price_as_open_card(lower_record),)
+    else:
+        cards = ()
+    spans = []
+    for card in cards:
+        window = _catalog_price_card_window(card)
+        if window is None or window[0] is None:
+            continue
+        spans.append((*window, card))
+    return spans
+
+
+def _layer_catalog_price_card_fields(lower_card, upper_card):
+    """Keep upper rates where set; add per-rate origins only when a rate was inherited."""
+    layered = copy.deepcopy(upper_card)
+    provenance = copy.deepcopy(upper_card.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) or {})
+    inherited_rate = False
+    for field in CATALOG_PRICE_RATE_FIELDS:
+        lower_value = lower_card.get(field)
+        upper_value = upper_card.get(field)
+        if lower_value is None and upper_value is None:
+            continue
+        inherited = upper_value is None and lower_value is not None
+        inherited_rate |= inherited
+        layered[field] = _merge_catalog_overlay_fact(lower_value, upper_value)
+        origin = lower_card if inherited else upper_card
+        prior = origin.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) or {}
+        provenance[field] = copy.deepcopy(prior.get(field) or {
+            key: origin.get(key) for key in CATALOG_FACT_PROVENANCE_FIELDS})
+    if inherited_rate and provenance:
+        layered[CATALOG_PRICE_FIELD_PROVENANCE_FIELD] = provenance
+    return layered
+
+
+def _layer_dated_catalog_price_cards(lower_record, overlay_cards):
+    """Layer an overlay's dated price cards over the lower layers' price for the same dates, by field.
+
+    Dated cards replace the lower price for their dates, so a field one of them leaves absent or null would
+    hide the lower layers' value. Each overlay card is cut at every date where the lower price starts or ends
+    inside it, and each field of a piece is merged, by the rule every other catalog fact uses, with the same
+    field of the one lower card in force over that piece. The fields an overlay card sets, its provenance and
+    its outer dates stay its own. A piece with no lower card in force, or more than one, stays as written, and
+    so does a card whose dates do not order.
+    """
+    spans = _catalog_lower_price_spans(lower_record)
+    layered = []
+    for card in overlay_cards:
+        start, end = _catalog_price_card_window(card) or (None, None)
+        if start is None or not spans:
+            layered.append(copy.deepcopy(card))
+            continue
+        cuts = sorted({edge for span in spans for edge in span[:2]
+                       if edge is not None and edge != start and _catalog_price_window_holds(start, end, edge)})
+        edges = [start, *cuts, end]
+        for piece_start, piece_end in zip(edges, edges[1:]):
+            in_force = [lower_card for span_start, span_end, lower_card in spans
+                        if _catalog_price_window_holds(span_start, span_end, piece_start)]
+            piece = copy.deepcopy(card)
+            if len(in_force) == 1:
+                piece = _layer_catalog_price_card_fields(in_force[0], card)
+            piece[CATALOG_PRICE_CARD_START_FIELD] = piece_start
+            if piece_end != end:
+                piece[CATALOG_PRICE_CARD_END_FIELD] = piece_end
+            layered.append(piece)
+    return layered
+
+
+def _layer_single_catalog_price_over_dated_cards(lower_record, upper_record):
+    """Preserve dated catalogue cards before the single price starts, then layer that price over later cards."""
+    single_price = upper_record["price"]
+    start = single_price.get("verified") or upper_record.get("as_of")
+    if start is None:
+        return None
+    earlier = []
+    for lower_card in lower_record[CATALOG_DATED_PRICE_CARDS_FIELD]:
+        card = copy.deepcopy(lower_card)
+        card_start, card_end = _catalog_price_card_window(card) or (None, None)
+        if card_start is None or card_start >= start:
+            continue
+        if card_end is None or card_end > start:
+            card[CATALOG_PRICE_CARD_END_FIELD] = start
+        earlier.append(card)
+    upper_card = {**single_price, CATALOG_PRICE_CARD_START_FIELD: start,
+                  CATALOG_PRICE_CARD_END_FIELD: None}
+    return [*earlier, *_layer_dated_catalog_price_cards(lower_record, [upper_card])]
+
+
+def _layer_catalog_overlay_record(lower, record):
+    """One overlay record over the layers below it: facts by field, dated price cards by field and by date.
+
+    A list replaces the lower list whole in the fact merge, so the overlay's dated price cards are layered
+    over the lower price first; the fact merge then decides, as for any record, what the overlay contributes.
+    """
+    dated_cards = record.get(CATALOG_DATED_PRICE_CARDS_FIELD) if isinstance(record, dict) else None
+    if dated_cards and isinstance(dated_cards, list) and isinstance(lower, dict):
+        record = {**record, CATALOG_DATED_PRICE_CARDS_FIELD: _layer_dated_catalog_price_cards(lower, dated_cards)}
+    elif (isinstance(record, dict) and isinstance(record.get("price"), dict)
+          and isinstance(lower, dict) and isinstance(lower.get(CATALOG_DATED_PRICE_CARDS_FIELD), list)):
+        layered_cards = _layer_single_catalog_price_over_dated_cards(lower, record)
+        if layered_cards is not None:
+            record = {**record, CATALOG_DATED_PRICE_CARDS_FIELD: layered_cards}
+    merged = _merge_catalog_overlay_fact(lower, record)
+    lower_price = lower.get("price") if isinstance(lower, dict) else None
+    upper_price = record.get("price") if isinstance(record, dict) else None
+    if isinstance(lower_price, dict) and isinstance(upper_price, dict):
+        merged_price = merged["price"]
+        accepted_upper = ({} if _catalog_overlay_fact_rejects_incoming(lower_price, upper_price)
+                          else upper_price)
+        provenance = _layer_catalog_price_card_fields(
+            lower_price, accepted_upper).get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD)
+        if provenance:
+            merged_price[CATALOG_PRICE_FIELD_PROVENANCE_FIELD] = provenance
+    if dated_cards and isinstance(lower, dict) and not lower.get(CATALOG_DATED_PRICE_CARDS_FIELD):
+        undated = _legacy_catalog_price_as_open_card(lower)
+        if undated is not None and undated[CATALOG_PRICE_CARD_START_FIELD] is None:
+            merged[CATALOG_UNDATED_LOWER_PRICE_FIELD] = copy.deepcopy(lower["price"])
+    return merged
 
 
 @functools.lru_cache(maxsize=8)
@@ -496,7 +670,7 @@ def _merged_records(floor_b, legacy_overlay_b, local_b):
     merged = copy.deepcopy(floor)
     for overlay in (_parse_models(legacy_overlay_b), _parse_models(local_b)):
         for identifier, record in overlay.items():
-            merged[identifier] = _merge_catalog_overlay_fact(merged.get(identifier, {}), record)
+            merged[identifier] = _layer_catalog_overlay_record(merged.get(identifier, {}), record)
     for identifier, record in merged.items():
         record = dict(record)
         record.pop("successor", None)
@@ -807,12 +981,9 @@ def price_for_date_from_record(record, on_date=None):
         return None
     intervals = record.get("price_intervals")
     if not intervals:
-        legacy = record.get("price")
-        if not legacy:
+        interval = _legacy_catalog_price_as_open_card(record)
+        if interval is None:
             return None
-        interval = dict(legacy)
-        interval.setdefault("valid_from", legacy.get("verified") or record.get("as_of"))
-        interval.setdefault("valid_until", None)
         if on_date is None and interval["valid_from"] is None:
             return interval
         intervals = [interval]
@@ -822,7 +993,14 @@ def price_for_date_from_record(record, on_date=None):
                and (interval.get("valid_until") is None or target < interval["valid_until"])]
     if len(matches) > 1:
         raise ValueError(f"overlapping price intervals for {record.get('id')!r} on {target}")
-    return dict(matches[0]) if matches else None
+    if not matches:
+        return None
+    selected = dict(matches[0])
+    if on_date is None:
+        undated = record.get(CATALOG_UNDATED_LOWER_PRICE_FIELD)
+        if isinstance(undated, dict):
+            selected = _layer_catalog_price_card_fields(undated, selected)
+    return selected
 
 
 def model_default_effort_fact(model_id):
