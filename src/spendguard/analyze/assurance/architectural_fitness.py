@@ -44,6 +44,24 @@ ARCHITECTURAL_LEGACY_SHIM_REGISTRY_KEY = "domain_legacy_path_shims"
 ARCHITECTURAL_LEGACY_SHIM_MODULE_KEY = "legacy_module"
 ARCHITECTURAL_CURRENT_SHIM_MODULE_KEY = "current_module"
 ARCHITECTURAL_CONTEXT_ASSIGNMENT_KEY = "context_id"
+ARCHITECTURAL_CONTEXT_LAYER_KEY = "layer"
+ARCHITECTURAL_LAYER_TAG_PREFIX = "L"
+ARCHITECTURAL_LAYER_RANGE_SEPARATOR = "-"
+ARCHITECTURAL_IMPORT_EDGE_SEPARATOR = " -> "
+ARCHITECTURAL_COMPUTED_IMPORT_TARGET = "<computed at run time>"
+ARCHITECTURAL_IMPORTLIB_MODULE = "importlib"
+ARCHITECTURAL_IMPORT_MODULE_FUNCTION = "import_module"
+ARCHITECTURAL_BUILTIN_IMPORT_FUNCTION = "__import__"
+ARCHITECTURAL_IMPORT_MODULE_BINDING = "importlib module"
+ARCHITECTURAL_IMPORT_FUNCTION_BINDING = "importlib function"
+ARCHITECTURAL_BUILTIN_IMPORT_BINDING = "builtin import"
+ARCHITECTURAL_STRUCTURE_COUNT_BASELINE_KEY = "recorded_structure_counts"
+ARCHITECTURAL_STRUCTURE_COUNTED_KEY = "counted"
+ARCHITECTURAL_STRUCTURE_UNEVALUATED_KEY = "unevaluated"
+ARCHITECTURAL_STRUCTURE_CHANNEL_LABELS = {
+    ARCHITECTURAL_STRUCTURE_COUNTED_KEY: "counted",
+    ARCHITECTURAL_STRUCTURE_UNEVALUATED_KEY: "could not be evaluated",
+}
 
 
 def validate_architectural_source_identity(source):
@@ -258,14 +276,17 @@ def assemble_architectural_context_assignments(root, registry):
         context["backing_modules"].sort()
 
 
-def measure_architectural_boundary_violations(edges, registry):
-    """Return cross-context non-surface edges and edges lacking complete context coverage."""
-    shim_map = {
+def architectural_legacy_shim_table(registry):
+    """Map every declared legacy module name to the current module it resolves to."""
+    return {
         declaration[ARCHITECTURAL_LEGACY_SHIM_MODULE_KEY]:
             declaration[ARCHITECTURAL_CURRENT_SHIM_MODULE_KEY]
         for declaration in registry.get(ARCHITECTURAL_LEGACY_SHIM_REGISTRY_KEY, ())
     }
-    edges = collapse_architectural_shim_edges(edges, shim_map)
+
+
+def map_architectural_modules_to_contexts(registry):
+    """Map each surface and home-context module to its context, and each context to its surface."""
     package = registry["contexts"][0]["surface_module"].split(".", 1)[0]
     home_contexts = {
         module: declaration["home_context"]
@@ -282,6 +303,13 @@ def measure_architectural_boundary_violations(edges, registry):
             if home_contexts.get(module, context_id) == context_id:
                 qualified = package if module == "__init__" else package + "." + module
                 module_context[qualified] = context_id
+    return module_context, context_surfaces
+
+
+def measure_architectural_boundary_violations(edges, registry):
+    """Return cross-context non-surface edges and edges lacking complete context coverage."""
+    edges = collapse_architectural_shim_edges(edges, architectural_legacy_shim_table(registry))
+    module_context, context_surfaces = map_architectural_modules_to_contexts(registry)
     exempt_sources = set(registry.get(ARCHITECTURAL_BOUNDARY_SHIM_KEY, ()))
     violations = set()
     unassigned = set()
@@ -309,6 +337,18 @@ def measure_architectural_toplevel_flat_modules(root, settings):
     )
 
 
+def require_architectural_reviewed_justification(settings, justification, key, *, action, subject):
+    """Require a non-empty review under a ``reviewed_`` key that records no different review."""
+    if not isinstance(justification, str) or not justification.strip():
+        raise ValueError(f"A non-empty reviewed justification is required to {action}")
+    if (not isinstance(key, str) or not key.startswith(ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX)
+            or key == ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX):
+        raise ValueError(f"The {subject} justification key must start with '{ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX}'")
+    recorded_justification = settings.get(key)
+    if recorded_justification is not None and recorded_justification != justification:
+        raise ValueError(f"The justification key already records a different review: {key}")
+
+
 def regenerate_architectural_boundary_baseline(root, reviewed_justification=None, reviewed_justification_key=None):
     """Record measured boundaries, requiring review when new edges increase debt."""
     root = Path(root).resolve()
@@ -316,25 +356,17 @@ def regenerate_architectural_boundary_baseline(root, reviewed_justification=None
     registry = load_architectural_context_registry(root)
     units = collect_architectural_source_units(root, settings)
     measured, unassigned = measure_architectural_boundary_violations(
-        collect_architectural_import_edges(units, legacy_modules={
-            declaration[ARCHITECTURAL_LEGACY_SHIM_MODULE_KEY]
-            for declaration in registry.get(ARCHITECTURAL_LEGACY_SHIM_REGISTRY_KEY, ())
-        }), registry,
+        collect_architectural_import_edges(units, legacy_modules=architectural_legacy_shim_table(registry)), registry,
     )
     recorded = {tuple(edge) for edge in settings.get(ARCHITECTURAL_BOUNDARY_BASELINE_KEY, ())}
     additions = set(measured) - recorded
     if recorded and not additions and not set(measured) < recorded:
         return {"updated": False, "violations": measured, "unassigned": unassigned}
     if additions:
-        if not isinstance(reviewed_justification, str) or not reviewed_justification.strip():
-            raise ValueError("A non-empty reviewed justification is required to record new boundary edges")
-        if (not isinstance(reviewed_justification_key, str)
-                or not reviewed_justification_key.startswith(ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX)
-                or reviewed_justification_key == ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX):
-            raise ValueError("The boundary justification key must start with 'reviewed_'")
-        previous = settings.get(reviewed_justification_key)
-        if previous is not None and previous != reviewed_justification:
-            raise ValueError(f"The justification key already records a different review: {reviewed_justification_key}")
+        require_architectural_reviewed_justification(
+            settings, reviewed_justification, reviewed_justification_key,
+            action="record new boundary edges", subject="boundary",
+        )
     baseline_path = root / ARCHITECTURAL_PACKAGE_RELATIVE_ROOT / ARCHITECTURAL_BASELINE_RESOURCE
 
     def tighten_architectural_boundary_baseline(data):
@@ -393,57 +425,122 @@ def collect_architectural_source_units(root, settings):
     return units
 
 
-def resolve_architectural_dynamic_import_target(node, *, package, root_package):
-    """Resolve a literal package dynamic import, leaving semantic expressions unresolved."""
+def collect_architectural_import_bindings(tree):
+    """Resolve dynamic import callees from lexical bindings in one parsed file."""
+    bound_calls = {}
+
+    def collect_architectural_scope_bindings(scope):
+        bindings = {}
+
+        def bind_architectural_scope_name(name, kind):
+            bindings.setdefault(name, set()).add(kind)
+
+        def inspect_architectural_scope_node(node):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node is not scope:
+                bind_architectural_scope_name(node.name, None)
+                return
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    bind_architectural_scope_name(
+                        alias.asname or alias.name.partition(".")[0],
+                        ARCHITECTURAL_IMPORT_MODULE_BINDING if alias.name == ARCHITECTURAL_IMPORTLIB_MODULE else None,
+                    )
+                return
+            if isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    bind_architectural_scope_name(
+                        alias.asname or alias.name,
+                        ARCHITECTURAL_IMPORT_FUNCTION_BINDING
+                        if node.module == ARCHITECTURAL_IMPORTLIB_MODULE
+                        and alias.name == ARCHITECTURAL_IMPORT_MODULE_FUNCTION else None,
+                    )
+                return
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                bind_architectural_scope_name(node.id, None)
+            if isinstance(node, ast.arg):
+                bind_architectural_scope_name(node.arg, None)
+            for child in ast.iter_child_nodes(node):
+                inspect_architectural_scope_node(child)
+
+        for statement in scope.body:
+            inspect_architectural_scope_node(statement)
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            inspect_architectural_scope_node(scope.args)
+        return bindings
+
+    def visit_architectural_binding_scope(scope, inherited):
+        current = {**inherited, **collect_architectural_scope_bindings(scope)}
+
+        def walk_architectural_binding_node(node):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node is not scope:
+                visit_architectural_binding_scope(node, current)
+                return
+            if isinstance(node, ast.Call):
+                callee = node.func
+                if isinstance(callee, ast.Name):
+                    kind = current.get(
+                        callee.id,
+                        {ARCHITECTURAL_BUILTIN_IMPORT_BINDING}
+                        if callee.id == ARCHITECTURAL_BUILTIN_IMPORT_FUNCTION else set(),
+                    )
+                    bound_calls[id(node)] = kind in (
+                        {ARCHITECTURAL_IMPORT_FUNCTION_BINDING}, {ARCHITECTURAL_BUILTIN_IMPORT_BINDING},
+                    )
+                elif isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name):
+                    bound_calls[id(node)] = (
+                        callee.attr == ARCHITECTURAL_IMPORT_MODULE_FUNCTION
+                        and current.get(callee.value.id) == {ARCHITECTURAL_IMPORT_MODULE_BINDING}
+                    )
+            for child in ast.iter_child_nodes(node):
+                walk_architectural_binding_node(child)
+
+        for statement in scope.body:
+            walk_architectural_binding_node(statement)
+
+    visit_architectural_binding_scope(tree, {})
+    return bound_calls
+
+
+def read_architectural_dynamic_import_call(node, *, bound_calls=None):
+    """Return a bound dynamic import call with its target and package expressions."""
     if not isinstance(node, ast.Call):
-        return None
+        return False, None, None
     callee = node.func
-    recognized = (
+    recognized = bound_calls.get(id(node), False) if bound_calls is not None else (
         isinstance(callee, ast.Name) and callee.id in {"import_module", "__import__"}
         or isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name)
         and callee.value.id == "importlib" and callee.attr == "import_module"
     )
     if not recognized:
-        return None
+        return False, None, None
     name_node = node.args[0] if node.args else next(
         (keyword.value for keyword in node.keywords if keyword.arg == "name"), None,
     )
-    if not isinstance(name_node, ast.Constant) or not isinstance(name_node.value, str):
-        return None
-    target = name_node.value
     package_node = node.args[1] if len(node.args) > 1 else next(
         (keyword.value for keyword in node.keywords if keyword.arg == "package"), None,
     )
+    return True, name_node, package_node
+
+
+def resolve_architectural_dynamic_import_target(node, *, package, root_package, bound_calls=None):
+    """Resolve a literal package dynamic import, leaving semantic expressions unresolved."""
+    recognized, name_node, package_node = read_architectural_dynamic_import_call(node, bound_calls=bound_calls)
+    if not recognized or not isinstance(name_node, ast.Constant) or not isinstance(name_node.value, str):
+        return None
+    target = name_node.value
     package_name = package if isinstance(package_node, ast.Name) and package_node.id == "__package__" else None
     if isinstance(package_node, ast.Constant) and isinstance(package_node.value, str):
         package_name = package_node.value
     if target.startswith(".") and package_name:
         target = importlib.util.resolve_name(target, package_name)
-    elif package_name and target != root_package and not target.startswith(root_package + "."):
-        target = package_name + "." + target
     return target if target == root_package or target.startswith(root_package + ".") else None
 
 
 def architectural_dynamic_import_is_unresolved(node, *, package, root_package):
     """Identify package-anchored dynamic imports whose target AST is not literal."""
-    if not isinstance(node, ast.Call):
+    recognized, name_node, package_node = read_architectural_dynamic_import_call(node)
+    if not recognized or name_node is None or isinstance(name_node, ast.Constant) and isinstance(name_node.value, str):
         return False
-    callee = node.func
-    recognized = (
-        isinstance(callee, ast.Name) and callee.id in {"import_module", "__import__"}
-        or isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name)
-        and callee.value.id == "importlib" and callee.attr == "import_module"
-    )
-    if not recognized:
-        return False
-    name_node = node.args[0] if node.args else next(
-        (keyword.value for keyword in node.keywords if keyword.arg == "name"), None,
-    )
-    if name_node is None or isinstance(name_node, ast.Constant) and isinstance(name_node.value, str):
-        return False
-    package_node = node.args[1] if len(node.args) > 1 else next(
-        (keyword.value for keyword in node.keywords if keyword.arg == "package"), None,
-    )
     anchored_package = (
         isinstance(package_node, ast.Name) and package_node.id == "__package__"
         or isinstance(package_node, ast.Constant) and package_node.value in {package, root_package}
@@ -457,33 +554,35 @@ def architectural_dynamic_import_is_unresolved(node, *, package, root_package):
     )
 
 
+def resolve_architectural_import_candidates(node, *, package, root_package, known_modules, bound_calls=None):
+    """Return the module each name of one import node refers to: one entry per imported name."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if isinstance(node, ast.ImportFrom):
+        base = importlib.util.resolve_name("." * node.level + (node.module or ""), package) if node.level else node.module
+        if not base:
+            return []
+        imported_modules = (base + "." + alias.name for alias in node.names)
+        return [imported_module if imported_module in known_modules else base for imported_module in imported_modules]
+    target = resolve_architectural_dynamic_import_target(
+        node, package=package, root_package=root_package, bound_calls=bound_calls,
+    )
+    return [target] if target else []
+
+
 def collect_architectural_import_edges(units, legacy_modules=()):
     """Resolve absolute and relative Python imports, including deferred imports."""
     edges = {name: set() for name in units}
     legacy_modules = set(legacy_modules)
+    known_modules = legacy_modules.union(units)
     root_package = min(units, key=lambda candidate: (candidate.count("."), len(candidate))).split(".")[0]
     for name, (path, tree) in units.items():
         package = name if path.stem == "__init__" else name.rpartition(".")[0]
+        bound_calls = collect_architectural_import_bindings(tree)
         for node in ast.walk(tree):
-            candidates = []
-            if isinstance(node, ast.Import):
-                candidates.extend(alias.name for alias in node.names)
-            elif isinstance(node, ast.ImportFrom):
-                base = importlib.util.resolve_name("." * node.level + (node.module or ""), package) if node.level else node.module
-                if base:
-                    for alias in node.names:
-                        imported_module = base + "." + alias.name
-                        candidates.append(
-                            imported_module
-                            if imported_module in units or imported_module in legacy_modules
-                            else base
-                        )
-            elif isinstance(node, ast.Call):
-                target = resolve_architectural_dynamic_import_target(
-                    node, package=package, root_package=root_package,
-                )
-                if target:
-                    candidates.append(target)
+            candidates = resolve_architectural_import_candidates(
+                node, package=package, root_package=root_package, known_modules=known_modules, bound_calls=bound_calls,
+            )
             for candidate in candidates:
                 if candidate in legacy_modules:
                     edges.setdefault(candidate, set())
@@ -664,10 +763,7 @@ def regenerate_architectural_cycle_magnitude_baseline(root):
     settings = load_architectural_fitness_baseline(root)
     units = collect_architectural_source_units(root, settings)
     registry = load_architectural_context_registry(root)
-    shim_map = {
-        declaration[ARCHITECTURAL_LEGACY_SHIM_MODULE_KEY]: declaration[ARCHITECTURAL_CURRENT_SHIM_MODULE_KEY]
-        for declaration in registry.get(ARCHITECTURAL_LEGACY_SHIM_REGISTRY_KEY, ())
-    }
+    shim_map = architectural_legacy_shim_table(registry)
     edges = collect_architectural_import_edges(units, legacy_modules=shim_map)
     magnitude = measure_architectural_cycle_magnitude(collapse_architectural_shim_edges(edges, shim_map))
     dynamic_imports = sorted(collect_unresolved_architectural_dynamic_imports(units, root))
@@ -718,19 +814,10 @@ def regenerate_architectural_legacy_shim_count_baseline(
         return {"updated": False, "legacy_shim_count": measured_count}
     raising = recorded_count is not None and measured_count > recorded_count
     if raising:
-        if not isinstance(reviewed_justification, str) or not reviewed_justification.strip():
-            raise ValueError("A non-empty reviewed justification is required to raise legacy shim debt")
-        if (
-            not isinstance(reviewed_justification_key, str)
-            or not reviewed_justification_key.startswith(ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX)
-            or reviewed_justification_key == ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX
-        ):
-            raise ValueError("The legacy shim justification key must start with 'reviewed_'")
-        recorded_justification = settings.get(reviewed_justification_key)
-        if recorded_justification is not None and recorded_justification != reviewed_justification:
-            raise ValueError(
-                f"The justification key already records a different review: {reviewed_justification_key}"
-            )
+        require_architectural_reviewed_justification(
+            settings, reviewed_justification, reviewed_justification_key,
+            action="raise legacy shim debt", subject="legacy shim",
+        )
     baseline_path = root / ARCHITECTURAL_PACKAGE_RELATIVE_ROOT / ARCHITECTURAL_BASELINE_RESOURCE
 
     def record_architectural_legacy_shim_count(data):
@@ -1081,6 +1168,344 @@ def evaluate_architectural_dead_reviews(root, settings):
     return violations, detail
 
 
+def collect_architectural_scan_units(root, scan_root):
+    """Parse every Python file beneath one scan root; a file that cannot be parsed is reported, never skipped."""
+    if Path(scan_root).is_absolute() or ".." in Path(scan_root).parts:
+        raise ValueError(f"Invalid architectural scan root: {scan_root}")
+    parsed = {}
+    unparseable = []
+    for path in sorted((root / scan_root).rglob("*" + ARCHITECTURAL_PYTHON_SOURCE_SUFFIX)):
+        relative = path.relative_to(root).as_posix()
+        try:
+            parsed[relative] = (path, ast.parse(path.read_bytes(), filename=str(path)))
+        except (SyntaxError, ValueError, RecursionError) as error:
+            unparseable.append(f"{relative}: cannot parse: {error}")
+    if not parsed and not unparseable:
+        raise ValueError(f"Architectural scan root holds no Python files: {scan_root}")
+    return parsed, unparseable
+
+
+def open_architectural_structure_scope():
+    """Start one scan root's measurement: a weight per identity, where each was seen, and what was unreadable."""
+    return {
+        **{channel: {} for channel in ARCHITECTURAL_STRUCTURE_CHANNEL_LABELS},
+        "located": {channel: {} for channel in ARCHITECTURAL_STRUCTURE_CHANNEL_LABELS},
+        "unparseable": [],
+        "examined": 0,
+    }
+
+
+def record_architectural_structure_finding(scope, channel, identity, place):
+    """Add one occurrence to an identity's weight and keep where it was seen."""
+    scope[channel][identity] = scope[channel].get(identity, 0) + 1
+    scope["located"][channel].setdefault(identity, []).append(place)
+
+
+def architectural_unevaluated_import_identity(file, node):
+    """Identify an unresolved import by file and source expression, independent of line movement."""
+    return f"{file}: {ast.unparse(node)}"
+
+
+def read_architectural_string_literal(node):
+    """Return a node's value when it is a string literal, else None."""
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def architectural_legacy_module_named_by(module_name, shim_map):
+    """Return the shim-table module that a written module name is, or lies beneath."""
+    parts = module_name.split(".")
+    prefixes = (".".join(parts[:end]) for end in range(len(parts), 0, -1))
+    return next((prefix for prefix in prefixes if prefix in shim_map), None)
+
+
+def architectural_relative_import_exists_beside(path, node, alias):
+    """Whether a relative import in a file outside the package names a module that exists beside that file."""
+    if node.level > len(path.parents):
+        return False
+    target = path.parents[node.level - 1].joinpath(*(node.module or alias.name).split("."))
+    return target.is_dir() or target.with_suffix(ARCHITECTURAL_PYTHON_SOURCE_SUFFIX).is_file()
+
+
+def read_architectural_legacy_import_node(node, *, path, package, root_package, shim_map, bound_calls):
+    """Return the shim-table modules one import node names, and each reason it could not be evaluated."""
+    recognized, name_node, package_node = read_architectural_dynamic_import_call(node, bound_calls=bound_calls)
+    if recognized:
+        written = read_architectural_string_literal(name_node)
+        anchored = bool(read_architectural_string_literal(package_node)) or (
+            isinstance(package_node, ast.Name) and package_node.id == "__package__" and package is not None
+        )
+        if written is None:
+            return [], ["dynamic import whose target is computed at run time"]
+        if written.startswith(".") and not anchored:
+            return [], [f"dynamic relative import of {written} with no package to resolve it against"]
+    elif isinstance(node, ast.ImportFrom) and node.level and package is None:
+        return [], [
+            f"relative import of {alias.name}: the file is outside the package and no such module is beside it"
+            for alias in node.names if not architectural_relative_import_exists_beside(path, node, alias)
+        ]
+    candidates = resolve_architectural_import_candidates(
+        node, package=package, root_package=root_package, known_modules=shim_map, bound_calls=bound_calls,
+    )
+    named = (architectural_legacy_module_named_by(candidate, shim_map) for candidate in candidates)
+    return [legacy for legacy in named if legacy], []
+
+
+def measure_architectural_legacy_name_imports(root, settings, scan_roots):
+    """Count, per file, each imported name written through a module name only the legacy shim table keeps alive."""
+    shim_map = architectural_legacy_shim_table(load_architectural_context_registry(root))
+    package_root = root / settings["source_root"]
+    measurement = {}
+    for scan_root in scan_roots:
+        scope = measurement[scan_root] = open_architectural_structure_scope()
+        parsed, scope["unparseable"] = collect_architectural_scan_units(root, scan_root)
+        scope["examined"] = len(parsed)
+        for relative, (path, tree) in parsed.items():
+            bound_calls = collect_architectural_import_bindings(tree)
+            package = None
+            if path.is_relative_to(package_root):
+                package = ".".join((settings["package"], *path.parent.relative_to(package_root).parts))
+            for node in ast.walk(tree):
+                named, reasons = read_architectural_legacy_import_node(
+                    node, path=path, package=package, root_package=settings["package"], shim_map=shim_map,
+                    bound_calls=bound_calls,
+                )
+                for legacy in named:
+                    record_architectural_structure_finding(
+                        scope, ARCHITECTURAL_STRUCTURE_COUNTED_KEY, relative,
+                        f"line {node.lineno}: {legacy} (now {shim_map[legacy]})",
+                    )
+                for reason in reasons:
+                    record_architectural_structure_finding(
+                        scope, ARCHITECTURAL_STRUCTURE_UNEVALUATED_KEY,
+                        architectural_unevaluated_import_identity(relative, node), f"line {node.lineno}: {reason}",
+                    )
+    return measurement
+
+
+def resolve_architectural_layer_bounds(tag):
+    """Parse a declared layer tag, ``L<n>`` or the range ``L<n>-L<m>``, into its lowest and highest layer."""
+    parts = tag.split(ARCHITECTURAL_LAYER_RANGE_SEPARATOR) if isinstance(tag, str) else []
+    numbers = [part.removeprefix(ARCHITECTURAL_LAYER_TAG_PREFIX) for part in parts]
+    well_formed = (
+        len(parts) in (1, 2)
+        and all(part.startswith(ARCHITECTURAL_LAYER_TAG_PREFIX) for part in parts)
+        and all(number.isascii() and number.isdecimal() for number in numbers)
+        and int(numbers[0]) <= int(numbers[-1])
+    )
+    if not well_formed:
+        raise ValueError(f"Invalid declared layer: {tag!r}")
+    return int(numbers[0]), int(numbers[-1])
+
+
+def compare_architectural_layer_order(source_context, target_context, layers):
+    """Place one import against the declared layer order: wrong way, not decidable, or in order."""
+    if source_context is not None and source_context == target_context:
+        return None, ""
+    if source_context not in layers or target_context not in layers:
+        return ARCHITECTURAL_STRUCTURE_UNEVALUATED_KEY, (
+            f"{source_context or 'a module outside every context'} imports "
+            f"{target_context or 'a module outside every context'}: no declared layer on one side"
+        )
+    (source_tag, (source_low, source_high)), (target_tag, (target_low, target_high)) = (
+        layers[source_context], layers[target_context],
+    )
+    relation = f"{source_context} {source_tag} imports {target_context} {target_tag}"
+    if source_high < target_low:
+        return ARCHITECTURAL_STRUCTURE_COUNTED_KEY, relation
+    if source_low < target_high:
+        return ARCHITECTURAL_STRUCTURE_UNEVALUATED_KEY, (
+            relation + ": the order depends on which end of a declared layer range applies"
+        )
+    return None, ""
+
+
+def require_architectural_package_scope(settings, scan_roots):
+    """Reject scan roots other than the declared package for a count only the package can answer."""
+    if tuple(scan_roots) != (settings["source_root"],):
+        raise ValueError(
+            f"This structure count is measured over {settings['source_root']} only, not {list(scan_roots)}"
+        )
+
+
+def measure_architectural_wrong_way_layer_imports(root, settings, scan_roots):
+    """Count imported names whose importing module's declared layer is below the imported module's."""
+    require_architectural_package_scope(settings, scan_roots)
+    registry = load_architectural_context_registry(root)
+    units = collect_architectural_source_units(root, settings)
+    shim_map = architectural_legacy_shim_table(registry)
+    module_context, _ = map_architectural_modules_to_contexts(registry)
+    layers = {
+        context["id"]: (
+            context[ARCHITECTURAL_CONTEXT_LAYER_KEY],
+            resolve_architectural_layer_bounds(context[ARCHITECTURAL_CONTEXT_LAYER_KEY]),
+        )
+        for context in registry["contexts"] if ARCHITECTURAL_CONTEXT_LAYER_KEY in context
+    }
+    known_modules = set(shim_map).union(units)
+    root_package = settings["package"]
+    scope = open_architectural_structure_scope()
+    scope["examined"] = len(units)
+    for name, (path, tree) in units.items():
+        package = name if path.stem == "__init__" else name.rpartition(".")[0]
+        place = path.relative_to(root).as_posix()
+        bound_calls = collect_architectural_import_bindings(tree)
+        for node in ast.walk(tree):
+            recognized, name_node, _ = read_architectural_dynamic_import_call(node, bound_calls=bound_calls)
+            if recognized and read_architectural_string_literal(name_node) is None:
+                record_architectural_structure_finding(
+                    scope, ARCHITECTURAL_STRUCTURE_UNEVALUATED_KEY,
+                    name + ARCHITECTURAL_IMPORT_EDGE_SEPARATOR + ARCHITECTURAL_COMPUTED_IMPORT_TARGET
+                    + ": " + ast.unparse(node),
+                    f"{place}:{node.lineno}",
+                )
+                continue
+            for candidate in resolve_architectural_import_candidates(
+                node, package=package, root_package=root_package, known_modules=known_modules, bound_calls=bound_calls,
+            ):
+                target = shim_map.get(candidate, candidate)
+                if target == name or target != root_package and not target.startswith(root_package + "."):
+                    continue
+                channel, relation = compare_architectural_layer_order(
+                    module_context.get(name), module_context.get(target), layers,
+                )
+                if channel:
+                    record_architectural_structure_finding(
+                        scope, channel, name + ARCHITECTURAL_IMPORT_EDGE_SEPARATOR + target,
+                        f"{place}:{node.lineno} ({relation})",
+                    )
+    return {scan_roots[0]: scope}
+
+
+def measure_architectural_package_source_files(root, settings, scan_roots):
+    """Count the Python source files of the declared package."""
+    require_architectural_package_scope(settings, scan_roots)
+    scope = open_architectural_structure_scope()
+    for path, _ in collect_architectural_source_units(root, settings).values():
+        scope[ARCHITECTURAL_STRUCTURE_COUNTED_KEY][path.relative_to(root).as_posix()] = 1
+    scope["examined"] = len(scope[ARCHITECTURAL_STRUCTURE_COUNTED_KEY])
+    return {scan_roots[0]: scope}
+
+
+ARCHITECTURAL_STRUCTURE_COUNT_MEASURES = {
+    "legacy_name_imports": measure_architectural_legacy_name_imports,
+    "wrong_way_layer_imports": measure_architectural_wrong_way_layer_imports,
+    "package_source_files": measure_architectural_package_source_files,
+}
+
+
+def measure_architectural_structure_count(root, settings, count_name, scan_roots=()):
+    """Measure one structure count over the package, its recorded scan roots and any newly named ones."""
+    recorded = settings.get(ARCHITECTURAL_STRUCTURE_COUNT_BASELINE_KEY, {}).get(count_name, {})
+    scopes = tuple(dict.fromkeys((settings["source_root"], *recorded, *scan_roots)))
+    return ARCHITECTURAL_STRUCTURE_COUNT_MEASURES[count_name](Path(root).resolve(), settings, scopes)
+
+
+def compare_architectural_structure_count(measured, recorded):
+    """Compare each scan root's totals with its record and name every identity behind a rise."""
+    comparison = {
+        "rises": {channel: [] for channel in ARCHITECTURAL_STRUCTURE_CHANNEL_LABELS},
+        "lowerable": [],
+        "totals": {},
+    }
+    for scope, measurement in measured.items():
+        if scope not in recorded:
+            raise ValueError(f"The recorded structure count has no scan root {scope}")
+        for channel, label in ARCHITECTURAL_STRUCTURE_CHANNEL_LABELS.items():
+            now, was = measurement[channel], recorded[scope][channel]
+            total, ceiling = sum(now.values()), sum(was.values())
+            comparison["totals"][scope, channel] = (total, ceiling)
+            new_identities = [(identity, weight) for identity, weight in sorted(now.items())
+                              if weight > was.get(identity, 0)]
+            if total > ceiling or channel == ARCHITECTURAL_STRUCTURE_UNEVALUATED_KEY and new_identities:
+                relation = "exceeds" if total > ceiling else "contains new identities against"
+                comparison["rises"][channel].append(f"{scope}: {total} {label} {relation} {ceiling} recorded")
+                comparison["rises"][channel].extend(
+                    "; ".join((
+                        f"{identity}: {weight} {label}, {was.get(identity, 0)} recorded",
+                        *measurement["located"][channel].get(identity, ()),
+                    ))
+                    for identity, weight in new_identities
+                )
+            elif total < ceiling:
+                comparison["lowerable"].append(f"{scope} ({total} {label} < {ceiling})")
+    return comparison
+
+
+def evaluate_architectural_structure_count(root, settings, count_name):
+    """Hold one structure count to its record: a rise fails; a new item that cannot be evaluated is unreviewed."""
+    recorded = settings.get(ARCHITECTURAL_STRUCTURE_COUNT_BASELINE_KEY, {}).get(count_name)
+    if not recorded:
+        raise ValueError(
+            f"No recorded baseline for structure count {count_name}; "
+            "record it with regenerate_architectural_structure_count_baseline"
+        )
+    measured = measure_architectural_structure_count(root, settings, count_name)
+    comparison = compare_architectural_structure_count(measured, recorded)
+    unparseable = [failure for measurement in measured.values() for failure in measurement["unparseable"]]
+    violations = unparseable + comparison["rises"][ARCHITECTURAL_STRUCTURE_COUNTED_KEY]
+    unevaluated = comparison["rises"][ARCHITECTURAL_STRUCTURE_UNEVALUATED_KEY]
+    totals = comparison["totals"]
+    summary = "; ".join(
+        f"{scope}: {totals[scope, ARCHITECTURAL_STRUCTURE_COUNTED_KEY][0]} measured, "
+        f"{totals[scope, ARCHITECTURAL_STRUCTURE_COUNTED_KEY][1]} recorded, "
+        f"{totals[scope, ARCHITECTURAL_STRUCTURE_UNEVALUATED_KEY][0]} could not be evaluated "
+        f"({totals[scope, ARCHITECTURAL_STRUCTURE_UNEVALUATED_KEY][1]} recorded), "
+        f"{measurement['examined']} files examined"
+        for scope, measurement in measured.items()
+    )
+    detail = (
+        f"Structure count {count_name} may only go down. {summary}. "
+        f"Files that could not be parsed: {len(unparseable)}. "
+        f"The recorded baseline can be lowered for: {', '.join(comparison['lowerable']) or 'none'}."
+    )
+    status = "FAIL" if violations else "UNREVIEWED" if unevaluated else "PASS"
+    return CapabilityReadinessEvidence(status, detail, tuple(violations + unevaluated) or (detail,))
+
+
+def regenerate_architectural_structure_count_baseline(
+    root, count_name, scan_roots=(), reviewed_justification=None, reviewed_justification_key=None,
+):
+    """Record one structure count as measured; afterwards write only when no counted total has risen."""
+    root = Path(root).resolve()
+    settings = load_architectural_fitness_baseline(root)
+    recorded = settings.get(ARCHITECTURAL_STRUCTURE_COUNT_BASELINE_KEY, {}).get(count_name, {})
+    measured = measure_architectural_structure_count(root, settings, count_name, scan_roots)
+    unparseable = [failure for measurement in measured.values() for failure in measurement["unparseable"]]
+    if unparseable:
+        raise ValueError(f"A structure count is not recorded while files cannot be parsed: {unparseable}")
+    comparison = compare_architectural_structure_count(
+        {scope: measurement for scope, measurement in measured.items() if scope in recorded}, recorded,
+    )
+    measured_record = {
+        scope: {
+            channel: dict(sorted(measurement[channel].items()))
+            for channel in ARCHITECTURAL_STRUCTURE_CHANNEL_LABELS
+        }
+        for scope, measurement in measured.items()
+    }
+    refused = comparison["rises"][ARCHITECTURAL_STRUCTURE_COUNTED_KEY]
+    if refused or measured_record == recorded:
+        return {"updated": False, "refused": refused, "record": measured_record}
+    reviewing = bool(comparison["rises"][ARCHITECTURAL_STRUCTURE_UNEVALUATED_KEY])
+    if reviewing:
+        require_architectural_reviewed_justification(
+            settings, reviewed_justification, reviewed_justification_key,
+            action=f"record new items that could not be evaluated for {count_name}", subject="structure count",
+        )
+    baseline_path = root / ARCHITECTURAL_PACKAGE_RELATIVE_ROOT / ARCHITECTURAL_BASELINE_RESOURCE
+
+    def record_architectural_structure_count(data):
+        data.setdefault(ARCHITECTURAL_STRUCTURE_COUNT_BASELINE_KEY, {})[count_name] = measured_record
+        if reviewing:
+            data[reviewed_justification_key] = reviewed_justification
+
+    config.update_json(
+        baseline_path, record_architectural_structure_count,
+        reason="architectural structure count ratchet regeneration", keep_backups=0, required=True,
+    )
+    return {"updated": True, "refused": [], "record": measured_record}
+
+
 def run_architectural_fitness_gate(*, context, invariant):
     """Execute a named architectural check with fail-closed dependency handling."""
     root = Path(context["repo_root"]).resolve()
@@ -1092,11 +1517,7 @@ def run_architectural_fitness_gate(*, context, invariant):
             units = collect_architectural_source_units(root, settings)
             registry = load_architectural_context_registry(root)
             shim_declarations = registry.get(ARCHITECTURAL_LEGACY_SHIM_REGISTRY_KEY, ())
-            shim_map = {
-                declaration[ARCHITECTURAL_LEGACY_SHIM_MODULE_KEY]:
-                    declaration[ARCHITECTURAL_CURRENT_SHIM_MODULE_KEY]
-                for declaration in shim_declarations
-            }
+            shim_map = architectural_legacy_shim_table(registry)
             edges = collect_architectural_import_edges(units, legacy_modules=shim_map)
             if invariant == "boundaries":
                 measured, unassigned = measure_architectural_boundary_violations(edges, registry)
@@ -1240,6 +1661,8 @@ def run_architectural_fitness_gate(*, context, invariant):
                 return CapabilityReadinessEvidence("UNREVIEWED", f"ERROR: mypy tool crashed or could not run (exit {completed.returncode})", (detail,))
             if completed.returncode:
                 violations.append(detail)
+        elif invariant in ARCHITECTURAL_STRUCTURE_COUNT_MEASURES:
+            return evaluate_architectural_structure_count(root, settings, invariant)
         else:
             raise ValueError(f"Unknown architectural invariant: {invariant}")
         return CapabilityReadinessEvidence("FAIL" if violations else "PASS", detail, tuple(map(str, violations)) or (detail,))
