@@ -137,6 +137,7 @@ def exercise_delegate_worktree_contract(*, fail_worker=False, missing_peer=False
         def assemble_isolated_fixture(execution, **kwargs):
             delegate_router._schedule_terminal_delegate_workspace_reclaim(execution)
             return {"status": "executed", "execution": execution,
+                    "receipt": {"status": "fixture"},
                     "changed_files": kwargs["changed_files"]}
         with patch.object(codex_exec, "run_prompt", provider_edits_isolated_fixture), patch.object(
                 delegate_router, "_assemble_delegate_execution_result", assemble_isolated_fixture):

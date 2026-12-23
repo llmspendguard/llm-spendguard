@@ -21,6 +21,7 @@ DELEGATE_CLOCK_ROW = "2026-01-01T00:30:00+00:00"
 DELEGATE_CLOCK_UTC = datetime.datetime.fromisoformat("2026-01-01T01:00:00+00:00")
 DELEGATE_CLOCK_OFFSET = datetime.timezone(datetime.timedelta(hours=2))
 DELEGATE_CLOCK_HOUR = int(datetime.timedelta(hours=1).total_seconds())
+DELEGATE_CLOCK_EXECUTION_ID = "bound-shape-delegate-clock-execution"
 
 
 @contextmanager
@@ -83,6 +84,7 @@ def test_delegate_lifecycle_fractional_cutoffs_include_boundary_second():
     assert exact["reap_eligible_total"] == 0
     assert fractional["reap_eligible_total"] == 1
     assert fractional["reclaimed"] == [DELEGATE_CLOCK_JOB]
+    assert fractional["skipped"] == []
 
 
 def test_delegate_lifecycle_fractional_archive_cutoff_includes_boundary_second():
@@ -116,7 +118,7 @@ def test_delegate_lifecycle_reclaimed_updated_timestamp_is_utc_second():
     connection.execute("CREATE TABLE delegate_jobs (job_id TEXT, state TEXT, updated_ts TEXT, owning_host TEXT, execution_id TEXT, terminal_reason TEXT)")
     connection.execute("INSERT INTO delegate_jobs VALUES (?, ?, ?, ?, ?, ?)",
                        (DELEGATE_CLOCK_JOB, delegate_jobs.DELEGATE_JOB_RUNNING_STATE,
-                        DELEGATE_CLOCK_ROW, socket.gethostname(), None, None))
+                       DELEGATE_CLOCK_ROW, socket.gethostname(), DELEGATE_CLOCK_EXECUTION_ID, None))
 
     @contextmanager
     def reclaimed_timestamp_connection(*_args, **_kwargs):
@@ -126,6 +128,10 @@ def test_delegate_lifecycle_reclaimed_updated_timestamp_is_utc_second():
     try:
         with patch.object(delegate_jobs, "_open_delegate_jobs_connection", reclaimed_timestamp_connection), \
              patch.object(delegate_jobs, "_delegate_jobs_maintenance_settings", return_value=settings), \
+             patch("spendguard.manage.token_operations.execution_journal.recover_durable_execution", return_value={}), \
+             patch.object(delegate_jobs, "_delegate_job_executor_proven_gone", return_value=True), \
+             patch.object(delegate_jobs, "recover_delegate_job_execution"), \
+             patch.object(delegate_jobs, "_delegate_job_row", return_value={"state": delegate_jobs.DELEGATE_JOB_RUNNING_STATE}), \
              patch.object(delegate_jobs, "_vacuum_delegate_job_free_pages", return_value="completed"):
             delegate_jobs.maintain_delegate_job_lifecycle(
                 execute=True, retain_payloads=False,

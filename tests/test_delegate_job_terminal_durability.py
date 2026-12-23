@@ -27,7 +27,8 @@ def reproduce_delegate_job_terminal_immutable():
     terminal_job = delegate_jobs.create_delegate_job(
         kind="agentic", task_fingerprint="immutable", cwd=os.getcwd(), provider=None,
         intent=None, dirty_before=set())
-    first_payload = {"status": "executed", "execution": {"text": "original complete output"}}
+    first_payload = {"status": "executed", "execution": {"text": "original complete output"},
+                     "receipt": {"source": "offline-fixture"}}
     delegate_jobs.finish_delegate_job(terminal_job, state="done", result_payload=first_payload)
     delegate_jobs.finish_delegate_job(terminal_job, state="failed", result_payload={"error": "late finalizer"})
     assert delegate_jobs.read_delegate_job_result(terminal_job) == {**first_payload, "state": "done"}
@@ -61,6 +62,10 @@ def reproduce_delegate_job_dead_owner_terminal(journal_completed=False):
     expected_state = "done" if journal_completed else "lost"
     assert recovered_job["state"] == expected_state
     assert delegate_jobs.read_delegate_job(killed_job)["state"] == expected_state
+    if journal_completed:
+        recovered_result = delegate_jobs.read_delegate_job_result(killed_job)
+        assert recovered_result["execution"]["text"] == "completed before owner died"
+        assert recovered_result["receipt"]["status"] == "unavailable"
     assert delegate_jobs.find_inflight_delegate_job("dead-owner", os.getcwd()) is None
 
 
