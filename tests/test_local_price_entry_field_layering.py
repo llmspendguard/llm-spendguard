@@ -20,7 +20,7 @@ import tempfile
 from unittest.mock import patch
 
 import spendguard
-from spendguard import config
+from spendguard.store.configuration import config
 from spendguard.generate.spend_capture import claudecode
 from spendguard.store.reference_data import model_catalog, pricing
 
