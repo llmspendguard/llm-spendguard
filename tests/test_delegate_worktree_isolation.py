@@ -13,6 +13,8 @@ import threading
 import sys
 from unittest.mock import patch
 
+from _runner_budget_calibration import runner_budget_scale_from_environment_or_measurement
+
 WORKTREE_FIXTURE_REPO_NAME = "repository"
 WORKTREE_FIXTURE_EMAIL = "fixture@example.invalid"
 WORKTREE_FIXTURE_AUTHOR = "Worktree fixture"
@@ -32,7 +34,9 @@ WORKTREE_FIXTURE_PROMPT = "fixture"
 WORKTREE_FIXTURE_COMMIT_MESSAGE = "baseline"
 WORKTREE_FIXTURE_FAILURE = "fixture failure"
 # Per-operation fixture budget; barrier and guard budgets reserve room for cleanup.
-WORKTREE_FIXTURE_OPERATION_BUDGET_S = 30
+# All three follow the measured machine speed (no fixed cap): a busy host stretches
+# every git and subprocess operation the same way the yardstick is stretched.
+WORKTREE_FIXTURE_OPERATION_BUDGET_S = 30 * runner_budget_scale_from_environment_or_measurement()
 WORKTREE_FIXTURE_BARRIER_BUDGET_S = WORKTREE_FIXTURE_OPERATION_BUDGET_S / WORKTREE_FIXTURE_PARALLEL_COUNT
 WORKTREE_FIXTURE_GUARD_BUDGET_S = WORKTREE_FIXTURE_BARRIER_BUDGET_S / WORKTREE_FIXTURE_PARALLEL_COUNT
 WORKTREE_FIXTURE_FAILURE_FLAG = "--fail-worker"

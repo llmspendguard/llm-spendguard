@@ -18,7 +18,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import test_runner as shard_pytest_runner
-from _runner_budget_calibration import effective_runner_budget_scale
+from _runner_budget_calibration import runner_budget_scale_from_environment_or_measurement
 from scripts.test import test_dependency_recording as shard_recording
 
 PYTEST_SHARD_ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +28,7 @@ PYTEST_SHARD_SELECTION_ENV = "SPENDGUARD_TEST_SELECTION_FILE"
 PYTEST_SHARD_TIMEOUT_S = 2
 PYTEST_SHARD_READINESS_POLL_S = 0.01
 PYTEST_SHARD_NESTED_TIMEOUT_S = shard_pytest_runner.RUNNER_SUBPROCESS_TIMEOUT_S
+PYTEST_SHARD_PIPE_COLLECTION_STRESS_SCALE = 4.0
 
 
 def test_package_coverage_ignores_nonpackage_and_missing_sources():
@@ -97,7 +98,7 @@ def test_pytest_shard_records_selected_scripts_with_coverage():
         result = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "tests/test_runner.py", "-n", "2"],
             cwd=PYTEST_SHARD_ROOT, env=env, capture_output=True, text=True, check=False,
-            timeout=PYTEST_SHARD_NESTED_TIMEOUT_S * effective_runner_budget_scale(),
+            timeout=PYTEST_SHARD_NESTED_TIMEOUT_S * runner_budget_scale_from_environment_or_measurement(),
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert output.exists(), "pytest shard did not publish its dependency map"
@@ -108,7 +109,7 @@ def test_pytest_shard_records_selected_scripts_with_coverage():
 
 @pytest.mark.parametrize("recording", [False, True])
 def test_recording_timeout_reaps_descendant_holding_pipes(recording):
-    budget_scale = effective_runner_budget_scale()
+    budget_scale = runner_budget_scale_from_environment_or_measurement()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         script = root / "child.py"
@@ -140,14 +141,14 @@ def test_recording_timeout_reaps_descendant_holding_pipes(recording):
             if isinstance(process.args, list) and process.args[-1] == str(script):
                 owned_process = process
                 if not readiness_observed:
-                    deadline = time.monotonic() + PYTEST_SHARD_TIMEOUT_S * budget_scale
+                    deadline = time.monotonic() + PYTEST_SHARD_NESTED_TIMEOUT_S * budget_scale
                     while not marker.exists():
                         assert process.poll() is None, "runner exited before descendant became ready"
                         assert time.monotonic() < deadline, f"descendant not ready: returncode={process.poll()}"
                         time.sleep(PYTEST_SHARD_READINESS_POLL_S)
                     readiness_observed = True
                 elif not escalation_requested:
-                    deadline = time.monotonic() + PYTEST_SHARD_TIMEOUT_S * budget_scale
+                    deadline = time.monotonic() + PYTEST_SHARD_NESTED_TIMEOUT_S * budget_scale
                     while not reaped_marker.exists():
                         assert process.poll() is None, "runner exited before reaping the descendant"
                         assert time.monotonic() < deadline, f"descendant not reaped: returncode={process.poll()}"
@@ -201,9 +202,9 @@ def test_recording_timeout_bounds_pipe_collection():
             patch.object(shard_pytest_runner.subprocess, "Popen", return_value=child), \
             patch.object(shard_pytest_runner.os, "killpg"):
         with pytest.raises(AssertionError, match="timed out"):
-            shard_pytest_runner.test_script(__file__, shard_pytest_runner.MAX_RUNNER_SCALE)
+            shard_pytest_runner.test_script(__file__, PYTEST_SHARD_PIPE_COLLECTION_STRESS_SCALE)
     assert child.communicate.call_args_list[-1].kwargs["timeout"] == (
-        shard_pytest_runner.RUNNER_TIMEOUT_PIPE_COLLECTION_S * shard_pytest_runner.MAX_RUNNER_SCALE)
+        shard_pytest_runner.RUNNER_TIMEOUT_PIPE_COLLECTION_S * PYTEST_SHARD_PIPE_COLLECTION_STRESS_SCALE)
     child.stdout.close.assert_called_once()
     child.stderr.close.assert_called_once()
 

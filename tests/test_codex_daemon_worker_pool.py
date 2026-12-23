@@ -3,6 +3,7 @@
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-codex-daemon-worker-pool-")
+from _runner_budget_calibration import runner_budget_scale_from_environment_or_measurement
 import concurrent.futures
 import fcntl
 import json
@@ -42,6 +43,10 @@ POOL_CHAOS_PIPE_BLOCK = b"x" * 65536
 POOL_CHAOS_RECOVERY_PROMPT = "post-chaos"
 POOL_CHAOS_TEMP_PREFIX = "sgc-"
 POOL_CHAOS_SOCKET_FILENAME = "gate.sock"
+# The broker can return the lease-deadline error before the pool's recovery thread has been
+# registered (the serving thread's deadline return does not wait for the lease body), so the
+# chaos wedge must await the wedged child's shutdown itself, not a snapshot of the recovery set.
+POOL_CHAOS_SHUTDOWN_BUDGET_S = POOL_THREAD_ENTRY_TIMEOUT_S * runner_budget_scale_from_environment_or_measurement()
 DEAD_OWNER_PID = 99999999
 IMMEDIATE_STALE_AGE_S = 0.0
 POOL_RESOURCE_BACKOFF_S = 0.001
@@ -603,6 +608,7 @@ def _pool_chaos_exercise_wedge(wedge_mode):
     release = threading.Event()
     allow_stall = threading.Event()
     write_finished = threading.Event()
+    shutdown_observed = threading.Event()
     read_fd, write_fd = os.pipe()
     pipe = os.fdopen(write_fd, "wb", buffering=0)
     os.set_blocking(write_fd, False)
@@ -639,6 +645,7 @@ def _pool_chaos_exercise_wedge(wedge_mode):
         if not children:
             child.seconds_since_last_activity = lambda: (
                 POOL_CHAOS_TURN_BUDGET_S if allow_stall.is_set() else IMMEDIATE_STALE_AGE_S)
+            child.shutdown.side_effect = shutdown_observed.set
         if len(children) >= POOL_GUARD_SIZE:
             child.ensure_running.side_effect = [None, object()]
         children.append(child)
@@ -695,8 +702,13 @@ def _pool_chaos_exercise_wedge(wedge_mode):
             allow_stall.set()
             result = wedged.result(timeout=POOL_EVENT_TIMEOUT_S)
             assert result and result["error"]
-            _pool_guard_wait_recovery(pool)
+            # The broker reply can arrive before the recovery thread is registered, so wait
+            # for the wedged child's shutdown itself; registration precedes the shutdown call,
+            # which makes the recovery snapshot below deterministic.
+            assert shutdown_observed.wait(POOL_CHAOS_SHUTDOWN_BUDGET_S), (
+                wedge_mode, "wedged child shutdown was not called within the scaled budget")
             assert children[0].shutdown.called
+            _pool_guard_wait_recovery(pool)
             assert all(not child.shutdown.called for child in children[1:POOL_GUARD_SIZE])
             assert broker._listener is listener and broker.broker_running()
             # Check the recovered slot explicitly: monitor ordering must not hide a sick fixture.

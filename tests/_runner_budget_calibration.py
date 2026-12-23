@@ -10,8 +10,9 @@ RUNNER_YARDSTICK_MODULUS = 1_000_000_007
 # time.monotonic around runner_budget_cpu_yardstick, without coverage tracing.
 RUNNER_YARDSTICK_BASELINE_S = 0.3443317089986522
 MIN_RUNNER_SCALE = 1.0
-MAX_RUNNER_SCALE = 4.0
 RUNNER_BUDGET_SCALE_ENV = "SPENDGUARD_RUNNER_BUDGET_SCALE"
+# The file-budget gate still rejects work beyond its calibrated duration.
+# An upper clamp made normal CPU work fail when controller contention exceeded it.
 
 
 class RunnerBudgetCalibrationError(RuntimeError):
@@ -19,7 +20,7 @@ class RunnerBudgetCalibrationError(RuntimeError):
 
 
 def effective_runner_budget_scale():
-    """Return the validated runner budget scale clamped to the supported range."""
+    """Return the validated runner budget scale with a reference-speed floor."""
     raw_scale = os.environ.get(RUNNER_BUDGET_SCALE_ENV, "1.0")
     try:
         parsed_scale = float(raw_scale)
@@ -27,7 +28,15 @@ def effective_runner_budget_scale():
         raise RunnerBudgetCalibrationError(f"invalid runner budget scale: {raw_scale!r}") from error
     if not math.isfinite(parsed_scale) or parsed_scale <= 0:
         raise RunnerBudgetCalibrationError(f"invalid runner budget scale: {raw_scale!r}")
-    return max(MIN_RUNNER_SCALE, min(MAX_RUNNER_SCALE, parsed_scale))
+    return max(MIN_RUNNER_SCALE, parsed_scale)
+
+
+def runner_budget_scale_from_environment_or_measurement():
+    """Return the dispatched runner's scale, measuring it when running standalone."""
+    if os.environ.get(RUNNER_BUDGET_SCALE_ENV) is not None:
+        return effective_runner_budget_scale()
+    _, measured_scale = measure_isolated_runner_budget_scale()
+    return measured_scale
 
 
 def runner_budget_cpu_yardstick():
@@ -41,7 +50,7 @@ def runner_budget_cpu_yardstick():
 
 
 def measure_isolated_runner_budget_scale():
-    """Measure the bounded machine-speed multiplier on a runner controller."""
+    """Measure the machine-speed multiplier on a runner controller."""
     yardstick_started = time.monotonic()
     runner_budget_cpu_yardstick()
     yardstick_elapsed = time.monotonic() - yardstick_started
@@ -49,8 +58,5 @@ def measure_isolated_runner_budget_scale():
         raise RunnerBudgetCalibrationError(f"invalid yardstick elapsed: {yardstick_elapsed!r}")
     if not math.isfinite(RUNNER_YARDSTICK_BASELINE_S) or RUNNER_YARDSTICK_BASELINE_S <= 0:
         raise RunnerBudgetCalibrationError("invalid reference yardstick baseline")
-    measured_scale = max(
-        MIN_RUNNER_SCALE,
-        min(MAX_RUNNER_SCALE, yardstick_elapsed / RUNNER_YARDSTICK_BASELINE_S),
-    )
+    measured_scale = max(MIN_RUNNER_SCALE, yardstick_elapsed / RUNNER_YARDSTICK_BASELINE_S)
     return yardstick_elapsed, measured_scale

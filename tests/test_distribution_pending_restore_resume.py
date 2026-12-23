@@ -604,6 +604,90 @@ def guard_distribution_overlapping_site_convergences():
             assert results[1][1] is None, results[1]
 
 
+def guard_distribution_retention_scan_excludes_staging_publication():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        other_site = root / 'other-site'
+        other_site.mkdir()
+        quarantine_root = root / 'quarantine'
+        committed = distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+        distribution_user_site.commit_distribution_user_quarantine(committed)
+        other = distribution_user_site.quarantine_distribution_user_artifacts(other_site, [], quarantine_root)
+        staging = other.with_name(distribution_user_site.USER_SITE_STAGING_PREFIX
+                                  + other.name.removeprefix(distribution_user_site.USER_SITE_FINAL_PREFIX))
+        other.rename(staging)
+        original_glob = Path.glob
+        scans = []
+
+        def publish_when_unserialized(path, pattern, *args, **kwargs):
+            entries = list(original_glob(path, pattern, *args, **kwargs))
+            if path == quarantine_root and staging.exists():
+                descriptor = os.open(quarantine_root, os.O_RDONLY)
+                try:
+                    try:
+                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        scans.append('serialized')
+                    else:
+                        fcntl.flock(descriptor, fcntl.LOCK_UN)
+                        staging.rename(other)
+                        scans.append('published')
+                finally:
+                    os.close(descriptor)
+            return iter(entries)
+
+        with mock.patch.object(Path, 'glob', publish_when_unserialized):
+            distribution_user_site.prune_distribution_user_site_backups(site, quarantine_root, 1)
+        assert scans and 'published' not in scans, scans
+        assert staging.exists() and committed.exists()
+        staging.rename(other)
+        distribution_user_site.prune_distribution_user_site_backups(site, quarantine_root, 1)
+        assert committed.exists() and other.exists()
+
+
+def guard_distribution_backup_scan_excludes_staging_publication():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        other_site = root / 'other-site'
+        other_site.mkdir()
+        quarantine_root = root / 'quarantine'
+        other = distribution_user_site.quarantine_distribution_user_artifacts(other_site, [], quarantine_root)
+        staging = other.with_name(distribution_user_site.USER_SITE_STAGING_PREFIX
+                                  + other.name.removeprefix(distribution_user_site.USER_SITE_FINAL_PREFIX))
+        other.rename(staging)
+        original_glob = Path.glob
+        scans = []
+
+        def publish_when_unserialized(path, pattern, *args, **kwargs):
+            entries = list(original_glob(path, pattern, *args, **kwargs))
+            if path == quarantine_root and staging.exists():
+                descriptor = os.open(quarantine_root, os.O_RDONLY)
+                try:
+                    try:
+                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        scans.append('serialized')
+                    else:
+                        fcntl.flock(descriptor, fcntl.LOCK_UN)
+                        staging.rename(other)
+                        scans.append('published')
+                finally:
+                    os.close(descriptor)
+            return iter(entries)
+
+        with mock.patch.object(Path, 'glob', publish_when_unserialized):
+            assert not distribution_user_site.has_committed_distribution_user_backup(site, quarantine_root)
+        assert scans and 'published' not in scans, scans
+        assert staging.exists()
+        staging.rename(other)
+        assert not distribution_user_site.has_committed_distribution_user_backup(site, quarantine_root)
+        assert other.exists()
+
+
 def guard_distribution_live_staging_check_and_abandonment():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -849,6 +933,8 @@ if __name__ == '__main__':
     cases = [('concurrent_quarantine_root_creation', guard_distribution_concurrent_quarantine_root_creation, ()),
              ('legacy_adoption_overlaps_staging', guard_distribution_legacy_adoption_overlaps_staging, ()),
              ('overlapping_site_convergences', guard_distribution_overlapping_site_convergences, ()),
+             ('retention_scan_excludes_staging_publication', guard_distribution_retention_scan_excludes_staging_publication, ()),
+             ('backup_scan_excludes_staging_publication', guard_distribution_backup_scan_excludes_staging_publication, ()),
              ('intent_before_mkdir', guard_distribution_intent_before_mkdir_recovers, ()),
              ('existing_staging_destination', guard_distribution_existing_staging_destination_is_untouched, ()),
              ('live_staging_check', guard_distribution_live_staging_check_and_abandonment, ()),

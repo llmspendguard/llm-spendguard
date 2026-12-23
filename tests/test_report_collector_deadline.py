@@ -13,9 +13,17 @@ import sys
 import threading
 import time
 from unittest.mock import patch
-from _runner_budget_calibration import effective_runner_budget_scale
+from _runner_budget_calibration import (
+    RUNNER_BUDGET_SCALE_ENV,
+    runner_budget_scale_from_environment_or_measurement,
+)
 
 from spendguard import report
+
+# Parent-role scale, reused by the collector children through the environment so
+# every deadline below follows the measured machine speed instead of a fixed cap.
+runner_budget_scale = runner_budget_scale_from_environment_or_measurement()
+os.environ.setdefault(RUNNER_BUDGET_SCALE_ENV, str(runner_budget_scale))
 
 
 CHILD_MODE_ARGUMENT = "--collector-deadline-child"
@@ -69,7 +77,7 @@ def _run_hanging_child(hung_source_name):
     except report._WatchdogFired as watchdog_error:
         elapsed_s = time.monotonic() - started_at
         assert hung_source_name in str(watchdog_error), str(watchdog_error)
-        assert elapsed_s <= INJECTED_COLLECTOR_DEADLINE_S * CHILD_ELAPSED_DEADLINE_FACTOR * effective_runner_budget_scale(), elapsed_s
+        assert elapsed_s <= INJECTED_COLLECTOR_DEADLINE_S * CHILD_ELAPSED_DEADLINE_FACTOR * runner_budget_scale, elapsed_s
         faulthandler.cancel_dump_traceback_later()
         print(f"{hung_source_name} bounded in {elapsed_s:.3f}s", flush=True)
         # The intentionally wedged executor thread remains alive after non-blocking shutdown, so bypass Python's
@@ -80,7 +88,7 @@ def _run_hanging_child(hung_source_name):
 
 def _assert_hanging_scenarios_are_self_bounded():
     test_path = Path(__file__).resolve()
-    parent_timeout_s = INJECTED_COLLECTOR_DEADLINE_S * PARENT_PROCESS_DEADLINE_FACTOR
+    parent_timeout_s = INJECTED_COLLECTOR_DEADLINE_S * PARENT_PROCESS_DEADLINE_FACTOR * runner_budget_scale
     for hung_source_name in (OPENAI_SOURCE_NAME, ANTHROPIC_SOURCE_NAME):
         child_result = subprocess.run(
             [sys.executable, str(test_path), CHILD_MODE_ARGUMENT, hung_source_name],

@@ -17,16 +17,17 @@ with patch.object(calibration, "measure_isolated_runner_budget_scale", return_va
 
 PROMPTNESS_PROOF_MIDPOINT_DIVISOR = 2
 PROMPTNESS_PROOF_CLOCK_ORIGIN = 0.0
+PROMPTNESS_PROOF_SLOW_SCALE = 4.0
 
 
 def test_runner_scale_accepts_simulated_slow_promptness_and_rejects_unscaled_bound():
-    simulated_yardstick = calibration.RUNNER_YARDSTICK_BASELINE_S * calibration.MAX_RUNNER_SCALE
+    simulated_yardstick = calibration.RUNNER_YARDSTICK_BASELINE_S * PROMPTNESS_PROOF_SLOW_SCALE
     with patch.object(calibration, "runner_budget_cpu_yardstick"), patch.object(
             calibration.time, "monotonic", side_effect=(PROMPTNESS_PROOF_CLOCK_ORIGIN,
                                                        simulated_yardstick)):
         measured_elapsed, slow_scale = calibration.measure_isolated_runner_budget_scale()
     assert measured_elapsed == simulated_yardstick
-    assert slow_scale == calibration.MAX_RUNNER_SCALE > calibration.MIN_RUNNER_SCALE
+    assert slow_scale == PROMPTNESS_PROOF_SLOW_SCALE > calibration.MIN_RUNNER_SCALE
     scaled_bound = AMBIENT_WAIT_PROMPTNESS_S * slow_scale
     simulated_elapsed = (AMBIENT_WAIT_PROMPTNESS_S + scaled_bound) / PROMPTNESS_PROOF_MIDPOINT_DIVISOR
     assert simulated_elapsed <= scaled_bound, "scaled promptness must accept a valid slow response"

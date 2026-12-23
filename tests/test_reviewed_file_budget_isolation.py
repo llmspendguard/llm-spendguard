@@ -18,6 +18,7 @@ REVIEWED_BUDGET_EXPECTED_PERF_MULTIPLIER = 2.0
 REVIEWED_BUDGET_PERF_FILE = "test_reconcile_read_containment.py"
 REVIEWED_BUDGET_ORDINARY_MULTIPLIER = 1.0
 REVIEWED_BUDGET_HOG_EXTRA_FACTOR = 2.0
+REVIEWED_BUDGET_STRESS_SCALE = 4.0
 REVIEWED_BUDGET_RUNNER_MODULE_NAME = "reviewed_budget_runner_probe"
 REVIEWED_BUDGET_CHILD_FAILURE_CODE = 1
 REVIEWED_BUDGET_SYNTHETIC_PID = 1
@@ -72,14 +73,14 @@ for reviewed_budget_script in reviewed_budget_runner.SCRIPTS:
     else:
         raise AssertionError(f"runner accepted over-budget file {reviewed_budget_script}")
     reviewed_budget_hog_elapsed = (REVIEWED_BUDGET_EXPECTED_GLOBAL_S * reviewed_budget_multiplier
-                                   * (reviewed_budget_runner.MAX_RUNNER_SCALE + REVIEWED_BUDGET_HOG_EXTRA_FACTOR))
+                                   * (REVIEWED_BUDGET_STRESS_SCALE + REVIEWED_BUDGET_HOG_EXTRA_FACTOR))
     try:
         exercise_reviewed_budget_elapsed_fault(reviewed_budget_script, reviewed_budget_hog_elapsed,
-                                              reviewed_budget_runner.MAX_RUNNER_SCALE)
-    except AssertionError as reviewed_budget_max_scale_hog:
-        assert "sleep, live network" in str(reviewed_budget_max_scale_hog)
+                                              REVIEWED_BUDGET_STRESS_SCALE)
+    except AssertionError as reviewed_budget_stress_scale_hog:
+        assert "sleep, live network" in str(reviewed_budget_stress_scale_hog)
     else:
-        raise AssertionError(f"max-scale hog escaped for {reviewed_budget_script}")
+        raise AssertionError(f"stress-scale hog escaped for {reviewed_budget_script}")
 
 reviewed_budget_probe_script = str(reviewed_budget_runner_path)
 with tempfile.TemporaryDirectory() as reviewed_budget_record_directory:

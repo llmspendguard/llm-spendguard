@@ -121,8 +121,7 @@ def verify_chunked_child_validation_refuses_git_repository_local_environment():
 
 
 def verify_pytest_runner_child_strips_git_repository_local_environment():
-    assert (test_runner.MIN_RUNNER_SCALE <= GIT_LOCAL_STRIP_PYTEST_RUNNER_BUDGET_SCALE
-            <= test_runner.MAX_RUNNER_SCALE)
+    assert test_runner.MIN_RUNNER_SCALE <= GIT_LOCAL_STRIP_PYTEST_RUNNER_BUDGET_SCALE
     with tempfile.TemporaryDirectory() as repository_root, tempfile.TemporaryDirectory() as child_root:
         repository = Path(repository_root)
         subprocess.run(GIT_LOCAL_STRIP_INIT_COMMAND, cwd=repository, check=True)
