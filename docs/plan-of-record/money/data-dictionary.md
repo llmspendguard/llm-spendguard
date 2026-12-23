@@ -329,6 +329,289 @@ contents.
   - F3-b. No published allowance, no scope by model, no record of whether a window is fixed,
     rolling or starts at first use.
 
+### What each provider publishes about how plan usage is counted (read 2026-12-23)
+
+All pages below were read on 2026-12-23; where a page carries its own date it is kept with the
+fact. "Not published" means the provider's own pages did not say. Quotes are kept under 15 words.
+Secondary (third-party) evidence is labelled as such and kept apart from provider facts.
+
+**Anthropic (Claude Pro / Max / Ultra).**
+
+- **Unit of the limit.** Not published: no token, message or credit unit. "How fast you reach a
+  limit depends on the model you use" (claude.com/pricing, read 2026-12-23); usage is called a
+  "conversation budget" (support.claude.com/en/articles/11647753, read 2026-12-23).
+- **Windows and resets.** A 5-hour window that "starts when you send your first message" and
+  "resets in full five hours later"; and a weekly limit: "Weekly limits reset at a fixed time each
+  week that is assigned to your account", with the next reset in Settings > Usage
+  (support.claude.com/en/articles/11647753). A separate weekly limit for Fable
+  (support.claude.com/en/articles/11049741, page date 2026-12-15). Weekly reset timezone: not
+  published.
+- **Model consumption rates.** Yes, qualitative only: "Opus costs several times more per turn than
+  Sonnet, and Sonnet more than Haiku." (support.claude.com/en/articles/14552983, page date
+  2026-12-10). No numeric multiplier is published. The weekly limit "applies across all models"
+  (11049741).
+- **Token types.** Effort level is a consumption factor ("the effort level you've selected",
+  11647753) through the tokens produced; no separate effort surcharge is documented. Caching
+  counts for less ("caching that helps you optimize your limits",
+  support.claude.com/en/articles/9797557, page date 2026-12-09). No published weighting of input
+  vs cached input vs output vs thinking tokens.
+- **Not counted.** Claude Duet background work "counts toward your weekly limit but not your
+  five-hour limit" (11647753). Nothing else is explicitly excluded.
+- **Allotments.** Relative only: Max has "five times the Pro plan's usage every five hours and
+  every week" (11049741). Pricing table: Pro 1x, Max 5x per 5 hours and per week; Ultra 10x weekly
+  with "No 5-hour limit‡" for verified accounts; Fable "50% of weekly limits"; Max includes
+  "$100/month" API credits, Ultra $200 (claude.com/pricing, read 2026-12-23).
+- **At the limit.** Block until reset, upgrade, or paid overage; "usage credits are billed at
+  standard API rates" (support.claude.com/en/articles/12429409, read 2026-12-23). Claude Code "may
+  keep working briefly so it can finish the step in progress"
+  (support.claude.com/en/articles/11145838, read 2026-12-23); on Max at each 5-hour limit, on Pro
+  once per week.
+- **Reading the allowance.** `/usage` in Claude Code shows plan usage limits with "a breakdown of
+  what counts against your plan limits", as progress bars/percent plus reset times, no token unit
+  (code.claude.com/docs/en/commands, read 2026-12-23). Settings > Usage on claude.ai shows use and
+  time remaining (11647753). No public API endpoint, response header or documented local file.
+- **Price.** "The Max plan is available for $100 per month." (11049741, page date 2026-12-15);
+  billing cycle monthly only (claude.com/pricing, read 2026-12-23).
+- **Secondary evidence (third-party, unverified).** Anthropic's July 2025 emails estimated ~225
+  messages per 5 hours on Max 5x (TechCrunch/Yahoo, 2025-07-28), later withdrawn; historical only.
+  A reported bug: Agent SDK usage drains the 5-hour limit faster than Claude Code (daily.dev,
+  2026-10-25). A class action alleges Max 20x delivered six to eight times Pro (Kahn v. Anthropic,
+  filed 2026-06-14; allegation, not provider-published).
+
+**OpenAI (ChatGPT / Codex).**
+
+- **Unit of the limit.** Tokens, surfaced only as a percentage: "your usage for ChatGPT and Codex
+  will be measured in tokens"; "The percentage left doesn't translate to a fixed number of images,
+  reports, messages, or minutes" (help.openai.com/en/articles/20001625, updated ~2026-12-18).
+- **Windows and resets.** Pro tiers weekly only ("Pro 100, Pro 200, and Pro 500 | Weekly only");
+  Plus and Business Standard have a 5-hour and a weekly window; "A 5-hour reset doesn't refill
+  your weekly allowance." (help.openai.com/en/articles/12642688, updated 2026-12-23). Reset times
+  are account-specific, shown in Settings → Usage; rolling-vs-fixed and timezone not stated.
+- **Model consumption rates.** Yes, published per-model credit rates per 1M tokens
+  (input/cached/output): GPT-6.2 Sol 50/2.5/250 vs GPT-6 Astra 250/25/1,250
+  (developers.openai.com/codex/pricing, read 2026-12-23). "Ultrafast uses your included allowance
+  at 8× the Standard rate and purchased credits at 6×" (help.openai.com/en/articles/9793128,
+  ~2026-12-21). Images use "3–5 times as much of your allowance as a similar turn without an
+  image" (Codex pricing page).
+- **Token types.** Input, cached input and output are priced separately ("Input is what the model
+  reads."; "Cached input is the part it can reuse."). Reasoning effort changes token volume only:
+  "Higher reasoning can use more tokens."; "The price per token stays the same for a given model
+  and speed." No separate reasoning-token billing class is published.
+- **Not counted.** Instant text chats ("don't count toward your allowance"); cache writes ("Codex
+  doesn't charge for cache writes."); auto-review safety checks ("are free and don't count toward
+  your plan's usage limits", help.openai.com/en/articles/11369540, ~2026-12-22). Counted: failed
+  tasks ("even if ChatGPT or Codex makes a mistake") and tool use ("Tool use, retrieval, and
+  caching also affect the total.").
+- **Allotments.** Pro tiers have none — only "More than Pro 100" / "Highest of the three tiers"
+  (9793128). Plus/Business 5-hour message estimates per model are published (GPT-6.2 Sol 17–180,
+  GPT-6 Luna 350–3,000) with the caveat "These estimates are not fixed message limits"
+  (developers.openai.com/codex/pricing). Weekly quotas for any tier: not published. A typical
+  GPT-6.2 Sol Codex task "can use 2–15 credits" (12642688).
+- **At the limit.** The turn may continue "subject to fair-use limits" (11369540); then wait,
+  upgrade, or "buy personal credits" (20001625). Overage is purchased credits at the per-1M-token
+  credit rates; the USD price per credit is not fixed on-page. "Switching to Instant won't restart
+  a Codex task."
+- **Reading the allowance.** No API or header for personal plans. Official surfaces: Codex CLI
+  `/status` and Settings → Usage. Enterprise only: Compliance API / Codex Enterprise Analytics API
+  (11369540).
+- **Price.** Tiers Pro 100 / 200 / 500 at $100 / $200 / $500 per month, monthly only (9793128);
+  "Paid plans … are priced per user per month." (openai.com/chatgpt/pricing, read 2026-12-23).
+- **Secondary evidence.** Session-log tools report a 300-minute and a 10,080-minute window, with
+  Pro showing only the weekly window (caprock.dev, 2026-12-19); windows are reported as rolling,
+  with a rate_limits snapshot in session files (usagebar.com, 2026-12-20). Pro per-window message
+  estimates are relayed without an official source (jdhodges.com, 2026-09-05). Pre-2026-12 figures
+  predate the ChatGPT+Codex allowance merge and are likely stale.
+
+**Google (Gemini / Antigravity).**
+
+- **Unit of the limit.** Compute, no token or message unit: "Gemini Apps have compute-based usage
+  limits" (support.google.com/gemini/answer/16275805, read 2026-12-23); "rate limits correlate
+  with the amount of work done by the agent" (antigravity.google/docs/plans/, read 2026-12-23).
+  The legacy Gemini CLI counts requests: "1000 model requests / user / day" and "60 model
+  requests / user / minute" (Gemini CLI repo quota doc, read 2026-12-23); "one prompt might result
+  in multiple model requests" (cloud.google.com/gemini/docs/quotas, updated 2026-12-23).
+- **Windows and resets.** "Your limit refreshes every 5 hours until you reach your weekly limit."
+  (help page). Antigravity: Pro "refreshed every five hours until the weekly limit is reached";
+  Ultra "refreshed every five hours" plus "highest weekly rate limits"; Free/Plus "refreshed
+  weekly" (antigravity.google/docs/plans/). "The models in a group share a weekly limit and a
+  five-hour limit." (antigravity.google/docs/cli/commands/usage/, read 2026-12-23).
+  Rolling-vs-fixed and timezone not stated.
+- **Model consumption rates.** Plan multipliers: Plus "Two times (non-AI plans)", Pro "Four
+  times", Ultra "5x (Pro plan)" and "20x (Pro plan)" (one.google.com/about/google-ai-plans/, read
+  2026-12-23); "AI Ultra: 5x or 20x higher than AI Pro limits depending on your subscription"
+  (help page). No per-model numeric multiplier; Antigravity groups quota per model group.
+- **Token types.** Nothing published on input/cached/output/thinking accounting for plan quota.
+  Overage only: "AI credits are deducted based on standard API pricing" (help page); "AI credits
+  are consumed at standard Gemini Enterprise consumption pricing" (plans page). Thinking levels
+  Low/Medium/High/Extra exist (antigravity.google/docs/models/, read 2026-12-23); no numeric quota
+  effect is published.
+- **Not counted.** Only "Unlimited Tab completions" on all plans (plans page). Cache reads, failed
+  requests and tool calls are not addressed.
+- **Allotments.** Legacy/free numbers: 1,000 requests/day plus 60/minute on a free Google login;
+  "250 model requests / user / day" and 10/minute on an unpaid API key (Gemini CLI repo doc). Code
+  Assist Standard 1,500 requests/day, Enterprise 2,000/day (cloud.google.com/gemini/docs/quotas,
+  updated 2026-12-23). Antigravity numeric allotments: not published — quota is "primarily
+  determined by available capacity" (plans page).
+- **At the limit.** Gemini Apps: continue with Flash-Lite, or upgrade, wait, or purchase AI
+  credits on Pro/Ultra (help page). Antigravity: an overage toggle — on, it spends credits and
+  switches back at refresh; off, it waits (plans page). Cloud quotas: once the daily maximum is
+  reached, "no further requests can be made" (cloud quotas page).
+- **Reading the allowance.** `agy usage` (v1.5.22+) prints one row per quota limit — "a percentage
+  or a count, and when it resets" — with `agy usage --json` for scripts, plus in-session `/usage`
+  (alias `/quota`) (antigravity.google/docs/cli/commands/usage/, read 2026-12-23). Gemini Apps
+  Settings > Usage Limits; legacy CLI `/stats`.
+- **Price.** Google AI Pro $19.99/month or $199.99/year; Ultra 5x $99.99/month; Ultra 20x
+  $199.99/month; "Ultra plans are billed monthly only" (one.google.com, read 2026-12-23).
+- **Secondary evidence.** Consumer access to the legacy Gemini CLI reportedly ended 2026-06-18
+  (The New Stack, 2026-05-26). Third parties claim Pro 1,500 and Ultra 2,000 requests/day for
+  Gemini CLI (aftergradient.com, 2026-10); the current repo page shows numbers only for Code
+  Assist. A forum thread reports multi-day lockouts on Pro despite the 5-hour refresh (Google AI
+  Developers Forum, 2026-03-06).
+
+**Moonshot AI (Kimi).**
+
+- **Unit of the limit.** A shared monthly credit pool "metered by token usage", displayed as a
+  percentage (kimi.ai/help/membership/membership-overview, read 2026-12-23; page prices captured
+  2026-10-19).
+- **Windows and resets.** "Only the rolling 5-hour rate window applies" plus the monthly pool;
+  "The weekly quota limit is removed for both legacy and new plans"
+  (kimi.com/code/docs/en/kimi-code/membership.html, read 2026-12-23). "Credits reset at the start
+  of each billing cycle" and "refresh credits monthly, with no rollover" (help overview). "Your
+  quota will reset when the current 5-hour window ends."
+  (kimi.com/code/docs/en/kimi-code/error-reference.html, read 2026-12-23). No timezone published
+  for either reset.
+- **Model consumption rates.** Published: K3.1 Pro Highspeed "about twice the quota usage of the
+  regular version"; K2.7 Code Highspeed "3× quota usage"; "k3 (1M) consumes about twice as much
+  quota as k3-256k" (kimi.com/code/docs/en/kimi-code/models.html, read 2026-12-23). K3.2 Flash
+  offers "several times the token quota of models such as K2.8 and K3.1 Pro" (docs membership
+  page).
+- **Token types.** Published only for the paid Extra Usage wallet: "Billing depends on the
+  request's input/output volume and cache hit rate" (docs membership page). No per-effort
+  multiplier; "Changing thinking effort also invalidates the context cache" (docs models page);
+  K3.1 Pro and K3.2 Flash require thinking.
+- **Not counted.** Not published.
+- **Allotments.** Relative only: Plus 1×, Pro 2×, Max 5×, Ultra 10× — "Ultra provides 10× Agent
+  credits, twice the 5× offered by Max" (help overview). Labelled Agent credits; whether they
+  apply 1:1 to Kimi Code quota is not published. Absolute quota sizes for any window or tier: not
+  published.
+- **At the limit.** HTTP 429 block: "You've reached your 5-hour usage limit"; monthly exhaustion
+  puts the account in "a frozen state" (error-reference). "Tasks already in progress can be
+  completed normally." (kimi.ai/help/membership/membership-pricing, read 2026-12-23). Overage: the
+  prepaid Extra Usage wallet — "Extra Usage pricing is close to the official API pricing",
+  "minimum ¥25 per top-up", balance never expires, optional monthly spending cap (docs membership
+  page).
+- **Reading the allowance.** CLI `/usage` ("type /usage on the command line to check directly",
+  docs membership page); the Kimi Code Console shows remaining quota and reset time; web/app
+  Settings → Subscription shows balance percent, next refresh and the last 1,000 usage records.
+  Freshness: "Usage details may have a brief delay." No published API endpoint, header or file.
+- **Price.** Ultra $199/month or $1,908/year ($159/month equivalent); Plus $19, Pro $39, Max $99
+  monthly (kimi.ai/help/membership/membership-pricing, read 2026-12-23). Personal memberships: all
+  devices and up to 5 API keys share one quota; a separate Enterprise plan exists.
+- **Secondary evidence.** DigIntoAI (2026-10-22) says legacy plans keep a weekly window; the
+  current official docs say it is removed. A third-party extrapolation puts Ultra at about 3.8
+  billion tokens a month on K3 (BenchLeader/Real API Pricing, 2026-09-08; not provider data).
+
+**Z.ai (GLM Coding Plan).**
+
+- **Unit of the limit.** Credits. Credit usage = (input tokens × input multiplier + cached input
+  tokens × cached multiplier + output tokens × output multiplier) ÷ 10,000
+  (docs.z.ai/devpack/overview, no page date, read 2026-12-23).
+- **Windows and resets.** "5-hour credits: Dynamically refreshed; credit quota resets 5 hours
+  after consumption" (rolling) and "Weekly credits: Activated upon subscription; resets every 7
+  days" — a 7-day cycle from order time, not a calendar week (docs overview;
+  docs.z.ai/devpack/faq: "quota is refreshed and reset on a 7-day cycle"). No reset timezone
+  stated. "Peak hours: Monday to Friday, 14:00–18:00 Singapore Standard Time (UTC+8)"; "During
+  off-peak hours, model usage is charged at 50% of the standard credit rate." (docs overview).
+- **Model consumption rates.** Published table (docs overview): GLM-5.4 input 4.6 / cached 1.1 /
+  output 16; GLM-5.3 6.9 / 1.7 / 24; GLM-5.3-Flash 1.15 / 0.28 / 4. Tools: MCP credit usage =
+  number of calls × the output multiplier; Web Search, Web Reader and Zread 1.2 per call.
+- **Token types.** Input, cached input and output are priced separately; cached input is about
+  4–6× cheaper than fresh input. Reasoning/thinking tokens and any effort surcharge: not
+  published.
+- **Not counted.** Nothing is listed as free; cached input is counted but discounted, and MCP
+  vision understanding is counted inside GLM-5.3-Flash usage (docs table note).
+- **Allotments.** Published: Lite 2,000 / 10,000; Pro 12,000 / 60,000; Max 28,000 / 140,000
+  credits (5-hour / weekly) (docs overview). Derived estimate, not provider-published: at 95–98%
+  cache hit the Max weekly allotment is about 1,014–2,195M tokens on GLM-5.4, 676–1,463M on
+  GLM-5.3, 4,094–8,866M on Flash.
+- **At the limit.** Hard block until the next 5-hour refresh; "The system will not deduct from
+  your account balance." (FAQ). No auto-overage. A paid "Credits Pack" exists for extra usage; its
+  price is not stated (docs overview).
+- **Reading the allowance.** In-console only: "You can view the progress of your quota consumption
+  in the subscription" (FAQ); a Charge Type page shows tokens consumed under each pricing type
+  (docs). No documented API endpoint, header or file.
+- **Price.** "Starting at just 18 USD per month" — only Lite's price is published (docs overview).
+  Official Pro and Max USD prices: not published. Per subscriber: "Account sharing or multi-user
+  access is prohibited" (docs.z.ai/devpack/usage-policy).
+- **Secondary evidence.** Trackers report Lite $18 / Pro $80 / Max $168 monthly (costgoat.com,
+  2026-12-02; aipricing.guru, 2026-11-29). Community tools call GET
+  api.z.ai/api/monitor/usage/quota/limit for 5-hour/weekly percentages and reset times, described
+  as official monitor endpoints but not found in Z.ai's own docs. An unresolved feedback issue
+  alleges Flash billed about 10× the documented cached multiplier (github.com/zai-org/feedback
+  #1428, 2026-11-07).
+
+**xAI (Grok / X Subscription).**
+
+- **Unit of the limit.** A percentage of a compute pool: "The usage pool is shown as a percentage
+  used and will be broken down by product."; "Different products cost different amounts depending
+  on how much compute that product requires." (grok.com/faq, read 2026-12-23).
+- **Windows and resets.** Weekly: the pool "resets every week on a schedule shown in the Usage
+  tab" (grok.com/faq); the date and time are per account. Free Chat/Voice usage "are separate from
+  your weekly usage limit and resets on their own schedule" (schedule unpublished).
+  Rolling-vs-fixed and timezone not stated.
+- **Model consumption rates.** Product-level only: "Usage rates vary by product, so different
+  activities can draw different amounts." (docs.x.ai usage-limits, page dated 2026-10-11). "A chat
+  message uses little compute"; "a long coding task uses far more" (grok.com/faq). Voice draws
+  from the weekly pool by audio time, "including quiet stretches". No per-model multiplier is
+  published. 720p video falls back to 480p at the tier cap (grok.com/faq).
+- **Token types.** Nothing published for the subscription pool.
+- **Not counted.** Third-party models "are not included in the weekly usage pool" (docs.x.ai
+  usage-limits); "Third-party models in Grok Build are billed separately." (x.ai/pricing, read
+  2026-12-23). Cache reads, tool calls, failed requests: no statement.
+- **Allotments.** None. Only tier relatives: Premium 4x, Super 15x, Ultra 50x vs Plus
+  (x.ai/pricing); Free is "Limited".
+- **At the limit.** "paid features will pause until your weekly limit resets"; free Chat/Voice
+  remain — "not a hard stop" (grok.com/faq). Overage: Extra Usage Credits from $5, web-only,
+  expiring one year after purchase, "priced at standard rates"; optional Auto Top Up with a
+  user-set monthly cap (grok.com/faq).
+- **Reading the allowance.** Settings → Usage shows a progress-bar percentage, a per-product
+  breakdown, "your weekly reset date and time," and the credits balance (grok.com/faq). No
+  documented API, CLI command or header; freshness not stated.
+- **Price.** Premium $30/month; also Plus $8, Super $100, Ultra $200 (x.ai/pricing, read
+  2026-12-23). "each paid seat has its own weekly pool" (docs.x.ai usage-limits).
+- **Secondary evidence.** Undocumented endpoints are reported to return tier, percent used and
+  reset time (github.com/toml01/grok-usage, read 2026-12-23). Third-party quota tools see only
+  "percent + reset" for xAI (github.com/Willxup/cpa-usage-keeper#329). Whether subscription-OAuth
+  API traffic shares the pool is unsettled (Warp docs say it does; secondary blogs say API is
+  billed separately).
+
+### What this means for plan weights
+
+- **Published consumption rates that can serve as starting weights.**
+  - Z.ai: exact per-token-type multipliers per model — GLM-5.4: input 4.6, cached 1.1, output 16;
+    GLM-5.3: 6.9, 1.7, 24; GLM-5.3-Flash: 1.15, 0.28, 4 — plus off-peak at 50%, MCP calls at the
+    output multiplier, and Web Search / Web Reader / Zread at 1.2 per call
+    (docs.z.ai/devpack/overview).
+  - OpenAI: credit rates per 1M tokens per model — GPT-6.2 Sol 50/2.5/250, GPT-6 Astra
+    250/25/1,250 (input/cached/output) — Ultrafast at 8× Standard, images at 3–5× a comparable
+    text turn (developers.openai.com/codex/pricing; help.openai.com/en/articles/9793128).
+  - Moonshot: relative model multipliers only — K3.1 Pro Highspeed 2×, K2.7 Code Highspeed 3×, k3
+    (1M) about 2× k3-256k (kimi.com/code/docs/en/kimi-code/models.html).
+- **No published consumption rates** — weights can only be fitted from the provider's own usage
+  readings: Anthropic (qualitative ordering only), Google (tier multipliers only, no per-model or
+  per-token rates), xAI (product-level variation only).
+- **Readings a program can read.**
+  - Google: `agy usage --json` — percentage or count plus reset time
+    (antigravity.google/docs/cli/commands/usage/).
+  - Moonshot: CLI `/usage`, Console remaining quota and reset time, web balance percent (docs
+    membership page).
+  - OpenAI: Codex CLI `/status` and Settings → Usage on personal plans; Enterprise Analytics API
+    for Enterprise only.
+  - Anthropic: `/usage` in Claude Code — percent plus reset times, no token unit
+    (code.claude.com/docs/en/commands).
+  - xAI: Settings → Usage percent only; no documented programmatic read.
+  - Z.ai: console only; the reported monitor API endpoint is third-party, not in Z.ai docs.
+
 ## 5. Usage readings
 
 ### R1. Usage readers
