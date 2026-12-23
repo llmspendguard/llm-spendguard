@@ -7384,12 +7384,14 @@ Returns: `Existing bound core result; printed output retained by JSON surfaces.`
 
 Source: `src/spendguard/residency_gate.py:180`
 
-Return a PostToolUse hook dict: {} (silent) unless a LARGE result in a LONG session is judged delegable, in
-which case a systemMessage naming the resident-vs-subagent cost. Never blocks, never raises.
+Return the threshold-gated size notice and optional session-model cost notice.
+
+Return an empty dict when disabled, below threshold, or on an unexpected
+error; expose a short message when the context ledger read fails.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
-| payload | Any | yes | required | Return a PostToolUse hook dict: {} (silent) unless a LARGE result in a LONG session is judged delegable, in<br>which case a systemMessage naming the resident-vs-subagent cost. Never blocks, never raises. |
+| payload | Any | yes | required | Return the threshold-gated size notice and optional session-model cost notice.<br><br>Return an empty dict when disabled, below threshold, or on an unexpected<br>error; expose a short message when the context ledger read fails. |
 
 Returns: `Any`
 

@@ -8,6 +8,7 @@ import os
 import pathlib
 import tempfile
 import uuid
+from unittest.mock import patch
 
 from spendguard import agent_spawn_gate, codex, residency_gate
 
@@ -50,16 +51,16 @@ def test_codex_native_hook_contract():
         finally:
             agent_spawn_gate._plan_in_band = original_band
             agent_spawn_gate.delegate_router.classify_task = original_classifier
-        original_threshold = residency_gate.residency_nudge_thresholds_met
-        original_judge = residency_gate._judge_residency_delegability
-        residency_gate.residency_nudge_thresholds_met = lambda *args: True
-        residency_gate._judge_residency_delegability = lambda *args: {"delegable": True, "why": task_name}
         payload["tool_response"] = message
-        try:
-            assert task_name in residency_gate.evaluate_posttooluse(payload)["systemMessage"]
-        finally:
-            residency_gate.residency_nudge_thresholds_met = original_threshold
-            residency_gate._judge_residency_delegability = original_judge
+        with patch.object(residency_gate, "residency_nudge_thresholds_met", return_value=True):
+            codex_notice = residency_gate.evaluate_posttooluse(payload)
+            assert codex_notice["systemMessage"] == codex_notice["hookSpecificOutput"]["additionalContext"]
+            from spendguard.generate.spend_capture import claudecode
+            with patch.dict(os.environ, {"SPENDGUARD_HOOK_HOST": "claude"}), \
+                    patch.object(claudecode, "context_trajectory",
+                                 return_value=codex.codex_hook_context_trajectory(payload)):
+                claude_notice = residency_gate.evaluate_posttooluse(payload)
+            assert claude_notice["systemMessage"] == codex_notice["systemMessage"]
         payload["session_id"] = str(uuid.uuid4())
         try:
             codex.codex_hook_context_trajectory(payload)

@@ -1196,6 +1196,14 @@ def _resident_instruction_tokens(paths):
     return total, measured
 
 
+def residency_block_retention_cost(model, tokens, remaining_turns):
+    """Catalog-priced cache reads for keeping a block through remaining turns."""
+    from ... import pricing
+    if _cache_read_rate(model) is None:
+        return None
+    return pricing.realtime_cost(model, tokens, 0, cached_in_tok=tokens) * remaining_turns
+
+
 def residency_counterfactual_costs(model, tokens, remaining_turns, return_tokens):
     """Price a resident block versus delegating its read once and returning a bounded summary.
 
@@ -1204,7 +1212,7 @@ def residency_counterfactual_costs(model, tokens, remaining_turns, return_tokens
     classes: passing the evidence as both ordinary input and cache creation would charge the read twice.
     """
     from ... import pricing
-    resident = pricing.realtime_cost(model, tokens, 0, cached_in_tok=tokens) * remaining_turns
+    resident = residency_block_retention_cost(model, tokens, remaining_turns)
     delegated = pricing.realtime_cost(model, 0, return_tokens, cache_creation_tok=tokens)
     return resident, delegated
 

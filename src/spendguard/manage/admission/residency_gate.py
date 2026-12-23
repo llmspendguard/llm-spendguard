@@ -1,22 +1,29 @@
-"""PostToolUse residency NUDGE — the live guard for context residency (Review 1, #3b).
+"""PostToolUse notice for a large result in a long session.
 
-A tool result that lands in the MAIN conversation thread is paid on EVERY subsequent turn (cache_read re-reads it),
-forever — RESIDENT context. A self-contained exploration read once in a subagent is paid ONCE — TRANSIENT. This hook
-fires AT the tool call, because once a 40KB result is in the transcript nothing can remove it; it WARNS (never blocks:
-the output already exists and the agent cannot un-read it — only the human can /compact or start fresh).
+The hook speaks when ``residency_gate.enabled`` is true, the ``GATE_DISABLE=1``
+or ``spendguard off`` kill switch is inactive, the measured text reaches ``residency_gate.min_result_bytes``,
+and either session turns reach ``residency_gate.min_turns`` or resident context
+tokens reach ``residency_gate.min_resident_tokens``. Claude Code and Codex hosts
+use the same gate and notice.
 
-Two-stage, exactly as the agent-spawn gate: (1) a MECHANICAL size+turn gate (size is a MEASUREMENT, so a threshold is
-legitimate) decides whether to even consider it; (2) an AGENTIC verdict — could this work's SHAPE have been delegated
-(self-contained exploration) vs did it need the thread (a file about to be edited, interactive multi-step) — decided
-by ONE model call on a READY $0 lane (plan_admission.ready_meta_model, so it is never refused/expensive on a capped
-plan), with the verdict CONTENT-HASH cached (keyed by the evidence, not the session) in a hook-owned store so a
-repeated pattern is judged once across sessions. It must NOT become the
-thing it warns about: never a subagent/session spawn to make this judgement (the symgrep grep-classifier failure —
-166 cold sessions, $70/day). FAIL-OPEN always: a nudge that crashes the hook would be worse than silence."""
-from spendguard.generate.execution import execution_accessors as _execution_accessors
+The first sentence is ``spendguard residency: this <tool> result added <size>
+KB (about <tokens> tokens) to the conversation.`` Size comes from UTF-8 bytes
+of the text in the hook input, displayed in KiB; the rounded token count comes
+from tokenizing that text. In this version the hook's measured text can differ
+from the text the model receives. When the trajectory names a model with a
+catalogue cache-read price, the second sentence is ``Keeping it costs <amount>
+if the session runs <turns> more turns.`` The amount uses only that session
+model's cache-read price and the measured tokens; the configured
+``residency_gate.remaining_turns_est`` is an assumption, always stated in the
+sentence. With no trajectory model or no cache-read price for it, the cost
+sentence is omitted; another model's price is never substituted.
+
+The hook makes no model call, network request, or child process, and gives no
+advice about delegation or plans. Invalid input and unexpected errors fail
+open: ``cmd`` prints ``{}`` and exits 0. A context ledger read failure instead
+produces the short visible ``context ledger read failed`` message."""
 
 from ...capability_cli_parsing import registered_cli_option_token
-import hashlib
 import json
 import os
 import pathlib
@@ -27,14 +34,15 @@ import sys
 from ... import config
 from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError
 
-_HOOK_SUFFIX = "residency-gate --posttooluse-hook"
 from .admission_accessors import (RESIDENCY_HOOK_TIMEOUT_SECONDS_DEFAULT,  # noqa: F401  (public compatibility re-exports)
-    RESIDENCY_JSON_ESCAPE_CHARS_PER_INPUT_CHAR_MAX, RESIDENCY_JUDGE_REPLY_FIXED_TOKEN_MARGIN,
-    RESIDENCY_JUDGE_OUTPUT_TOKENS_DEFAULT, RESIDENCY_JUDGE_RATIONALE_MAX_CHARS_DEFAULT,
     RESIDENCY_MIN_CONTEXT_TOKENS_DEFAULT, RESIDENCY_MIN_RESULT_BYTES_DEFAULT,
     RESIDENCY_MIN_TURNS_DEFAULT, RESIDENCY_NUDGE_ENABLED_DEFAULT,
-    RESIDENCY_RECEIPT_TOP_CONTRIBUTORS_DEFAULT, RESIDENCY_REMAINING_TURNS_DEFAULT,
-    RESIDENCY_SUBAGENT_RETURN_TOKENS_DEFAULT, RESIDENCY_VERDICT_CACHE_ENTRIES_DEFAULT)
+    RESIDENCY_RECEIPT_TOP_CONTRIBUTORS_DEFAULT, RESIDENCY_REMAINING_TURNS_DEFAULT)
+
+_HOOK_SUFFIX = "residency-gate --posttooluse-hook"
+RESIDENCY_BYTES_PER_KIB = 1024
+RESIDENCY_TOKEN_ROUND_DIGITS = -2
+RESIDENCY_DISPLAY_CENT_USD = 0.01
 
 
 def _residency_configured_boolean(key):
@@ -60,12 +68,6 @@ def _residency_configured_integer(key):
         return int(spec["default"])
 
 
-def residency_judge_minimum_output_tokens(rationale_max_chars):
-    """Conservative whole-JSON budget: even surrogate-pair escaping fits at one output token per ASCII byte."""
-    return (rationale_max_chars * RESIDENCY_JSON_ESCAPE_CHARS_PER_INPUT_CHAR_MAX
-            + RESIDENCY_JUDGE_REPLY_FIXED_TOKEN_MARGIN)
-
-
 def _result_text(payload):
     """The tool result's text, WHOLE (its size is the measurement). Handles the dict/list/str shapes a tool_response
     takes; '' when absent."""
@@ -86,85 +88,6 @@ def _result_text(payload):
     return ""
 
 
-def _verdict_store_path():
-    """The hook-owned delegability-verdict cache. A SINGLE owner — the PostToolUse hook path — writes it, kept apart
-    from resource_state (which the main gate process owns and rewrites wholesale), so a hook subprocess can never
-    clobber lane/cooldown state. Merge-written, so concurrent hook subprocesses never lose each other's verdicts."""
-    return config.HOME / "residency_gate" / "verdicts.json"
-
-
-def _record_delegability_verdict(key, verdict):
-    """Persist a schema-checked verdict by MERGING it into the hook-owned cache (never a whole-file clobber), trimmed
-    to verdict_cache_max by insertion order so the file stays bounded. Best-effort: a cache miss only re-judges on a
-    $0 lane, so a write failure never fails the hook."""
-    cap = max(1, _residency_configured_integer("verdict_cache_max"))
-
-    def _merge_bounded_verdict(old):
-        store = dict(old) if isinstance(old, dict) else {}
-        store.pop(key, None)                        # re-insert at the end so a trim drops the OLDEST, not this one
-        store[key] = dict(verdict)
-        for stale in list(store)[: max(0, len(store) - cap)]:
-            store.pop(stale, None)
-        return store
-
-    try:
-        _verdict_store_path().parent.mkdir(parents=True, exist_ok=True)
-        config.update_json(_verdict_store_path(), _merge_bounded_verdict, reason="residency-verdict-cache",
-                           quarantine_unparseable=True)
-    except Exception:
-        pass
-
-
-def _judge_residency_delegability(tool_name, tool_input, result_text):
-    """Agentic delegability verdict {delegable, why}, CONTENT-HASH cached in the hook-owned verdict store. ONE call on
-    a READY $0 lane (ready_meta_model — never refused on a capped plan); never a subagent/session spawn. None on any
-    failure (→ the nudge stays silent, never a false alarm). Tool input and result are both supplied whole; only the
-    response is bounded."""
-    key = "residency:" + hashlib.sha256(json.dumps([tool_name, tool_input, result_text], sort_keys=True,
-                                     ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
-    cached = config.read_json_cache_entry(_verdict_store_path(), key)
-    if cached is not None:
-        return cached
-    try:
-        from spendguard.manage.admission import admission_accessors
-        from ... import plan_admission
-        from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-        admission_accessors.resolve_require()
-        model = plan_admission.ready_meta_model(config.advisor_judge_model())
-        rationale_max_chars = max(1, _residency_configured_integer("judge_rationale_max_chars"))
-        judge_output_tokens = max(
-            _residency_configured_integer("judge_output_tokens"),
-            residency_judge_minimum_output_tokens(rationale_max_chars),
-        )
-        prompt = (f"A tool result from `{tool_name}` ({len(result_text.encode('utf-8', 'ignore'))} bytes) landed in "
-                  f"the MAIN conversation thread, so "
-                  f"it is re-read on EVERY following turn. Could the work that produced it have been DELEGATED to a "
-                  f"subagent (which reads it once and returns a short summary) — i.e. is it self-contained exploration "
-                  f"— or did it need to stay in the thread (a file about to be edited, interactive multi-step work)?\n"
-                  f"Tool input (whole): {json.dumps(tool_input, ensure_ascii=False)}\n"
-                  f"Tool result (whole): {result_text}\n"
-                  f'Reply JSON only: {{"delegable": true|false, "why": "<one short line, at most '
-                  f'{rationale_max_chars} characters>"}}.')
-        with _call_corpus_accessors.resolve_calls_context(intent="spendguard:residency-nudge"):
-            r = _execution_accessors.resolve_call(model, prompt, sig="spendguard:residency-nudge", reasoning="minimal",
-                              max_tokens=judge_output_tokens,
-                              no_metered_fallback=True,
-                              schema={"type": "object", "additionalProperties": False,
-                                      "required": ["delegable", "why"],
-                                      "properties": {"delegable": {"type": "boolean"},
-                                                     "why": {"type": "string", "maxLength": rationale_max_chars}}})
-        j = _execution_accessors.resolve_structured_reply(r)
-    except LedgerReadError:
-        raise
-    except Exception:
-        return None
-    if not (isinstance(j, dict) and isinstance(j.get("delegable"), bool)):
-        return None
-    verdict = {"delegable": bool(j["delegable"]), "why": str(j.get("why") or "")}
-    _record_delegability_verdict(key, verdict)
-    return verdict
-
-
 def residency_nudge_thresholds_met(result_bytes, session_turns, resident_tokens):
     """Mechanical gate: result is large AND the session is long by turns OR current resident context."""
     return (result_bytes >= _residency_configured_integer("min_result_bytes")
@@ -173,8 +96,11 @@ def residency_nudge_thresholds_met(result_bytes, session_turns, resident_tokens)
 
 
 def evaluate_posttooluse(payload):
-    """Return a PostToolUse hook dict: {} (silent) unless a LARGE result in a LONG session is judged delegable, in
-    which case a systemMessage naming the resident-vs-subagent cost. Never blocks, never raises."""
+    """Return the threshold-gated size notice and optional session-model cost notice.
+
+    Return an empty dict when disabled, below threshold, or on an unexpected
+    error; expose a short message when the context ledger read fails.
+    """
     silent = {}
     try:
         if config.disabled() or not _residency_configured_boolean("enabled"):
@@ -196,36 +122,19 @@ def evaluate_posttooluse(payload):
         resident_tokens = int(trajectory.get("current") or 0)
         if not residency_nudge_thresholds_met(nbytes, session_turns, resident_tokens):
             return silent
-        verdict = _judge_residency_delegability(tool_name, payload.get("tool_input") or {}, text)
-        if not verdict or not verdict.get("delegable"):
-            return silent                                  # couldn't judge, or it genuinely belongs in the thread
-        toks = max(1, claudecode._toklen(text))
+        toks = claudecode._toklen(text)
         rem = _residency_configured_integer("remaining_turns_est")
-        model = trajectory.get("model") or config.advisor_model()
+        model = trajectory.get("model")
+        msg = (f"spendguard residency: this {tool_name} result added {nbytes / RESIDENCY_BYTES_PER_KIB:.1f} KB "
+               f"(about {round(toks, RESIDENCY_TOKEN_ROUND_DIGITS):,} tokens) to the conversation.")
         try:
-            resident, subagent = claudecode.residency_counterfactual_costs(
-                model, toks, rem, _residency_configured_integer("subagent_return_tokens"))
+            resident = claudecode.residency_block_retention_cost(model, toks, rem) if model else None
         except Exception:
-            resident = subagent = None
-        cost = ""
-        if resident is not None and subagent is not None:
-            cost = (f" ~${resident:.2f} to re-read over ~{rem} more turns as a resident, vs ~${subagent:.4f} read once "
-                    f"in a subagent")
-        # Share the spawn gate's plan-state policy, including its configured hosting lane and near-cap band.
-        # The evidence's meaning remains the agentic verdict above; this branch only chooses the permitted route.
-        from . import plan_admission
-        from ...config_schema import configured_agent_near_cap_threshold
-        recommendation = (
-            "prefer an off-plan route via `spendguard delegate` (estimate first), or another provider's ready "
-            "agent CLI such as `codex exec`; the hosting plan is near cap/overage, so avoid its subagents"
-            if plan_admission.hosting_plan_in_near_cap_band(
-                plan_admission.hosting_plan_lane(), configured_agent_near_cap_threshold())
-            else "prefer a subagent (reads once, returns a summary)"
-        )
-        msg = (f"⚠ spendguard residency: a {nbytes:,}-byte {tool_name} result is now RESIDENT in the main thread"
-               f"{cost}. The classifier judged it delegable: {verdict.get('why', '')}. For this SHAPE of work, "
-               f"{recommendation}; you can't un-read it now, but /compact or a fresh session "
-               f"drops it.")
+            resident = None
+        if resident is not None:
+            amount = (f"about ${resident:.2f}" if round(resident, 2) >= RESIDENCY_DISPLAY_CENT_USD
+                      else f"less than ${RESIDENCY_DISPLAY_CENT_USD:.2f}")
+            msg += f" Keeping it costs {amount} if the session runs {rem} more turns."
         return {"systemMessage": msg,
                 "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}
     except LedgerReadError as error:
@@ -237,6 +146,7 @@ def evaluate_posttooluse(payload):
 
 
 def cmd(argv=None):
+    """Print the fail-open PostToolUse JSON result and return its CLI exit code."""
     args = list(argv or [])
     if registered_cli_option_token('residency-gate/--posttooluse-hook') not in args:
         print("usage: spendguard residency-gate --posttooluse-hook", file=sys.stderr)

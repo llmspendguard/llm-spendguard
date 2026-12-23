@@ -19,7 +19,7 @@ from . import config
 from .config_store import advisor_judge_schema_default
 from .config import CODEX_POOL_SIZE_DEFAULT
 from spendguard.manage.admission.admission_accessors import WEEKLY_CAP_GUARD_BLOCKED_SPAWN_TOOLS_DEFAULT, WEEKLY_CAP_GUARD_ENABLED_DEFAULT, WEEKLY_CAP_GUARD_ON_UNKNOWN_DEFAULT, WEEKLY_CAP_GUARD_THRESHOLD_DEFAULT
-from spendguard.manage.admission.admission_accessors import RESIDENCY_HOOK_TIMEOUT_SECONDS_DEFAULT, RESIDENCY_JUDGE_OUTPUT_TOKENS_DEFAULT, RESIDENCY_JUDGE_RATIONALE_MAX_CHARS_DEFAULT, RESIDENCY_MIN_CONTEXT_TOKENS_DEFAULT, RESIDENCY_MIN_RESULT_BYTES_DEFAULT, RESIDENCY_MIN_TURNS_DEFAULT, RESIDENCY_NUDGE_ENABLED_DEFAULT, RESIDENCY_RECEIPT_TOP_CONTRIBUTORS_DEFAULT, RESIDENCY_REMAINING_TURNS_DEFAULT, RESIDENCY_SUBAGENT_RETURN_TOKENS_DEFAULT, RESIDENCY_VERDICT_CACHE_ENTRIES_DEFAULT
+from spendguard.manage.admission.admission_accessors import RESIDENCY_HOOK_TIMEOUT_SECONDS_DEFAULT, RESIDENCY_MIN_CONTEXT_TOKENS_DEFAULT, RESIDENCY_MIN_RESULT_BYTES_DEFAULT, RESIDENCY_MIN_TURNS_DEFAULT, RESIDENCY_NUDGE_ENABLED_DEFAULT, RESIDENCY_RECEIPT_TOP_CONTRIBUTORS_DEFAULT, RESIDENCY_REMAINING_TURNS_DEFAULT, RESIDENCY_SUBAGENT_RETURN_TOKENS_DEFAULT
 
 from .config import DISK_GUARD_FLOOR_DEFAULT_BYTES, DISK_GUARD_FLOOR_ENV
 from spendguard.platform.platform_accessors import FLEET_RESTARTS_ENABLED_DEFAULT, FLEET_RESTARTS_ENABLED_ENV
@@ -442,25 +442,13 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
          desc="Current resident-context threshold that can satisfy the long-session gate when min_turns is not met."),
     dict(section="residency_gate", key="remaining_turns_est", store="config.json:residency_gate.remaining_turns_est",
          env="SPENDGUARD_RESIDENCY_REMAINING_TURNS_EST", default=RESIDENCY_REMAINING_TURNS_DEFAULT, kind="int", secret=False,
-         desc="Configured planning horizon used only for the resident-cost warning counterfactual."),
-    dict(section="residency_gate", key="judge_output_tokens", store="config.json:residency_gate.judge_output_tokens",
-         env="SPENDGUARD_RESIDENCY_JUDGE_OUTPUT_TOKENS", default=RESIDENCY_JUDGE_OUTPUT_TOKENS_DEFAULT, kind="int", secret=False,
-         desc="Strict upper bound on the delegability judge's JSON response."),
-    dict(section="residency_gate", key="judge_rationale_max_chars",
-         store="config.json:residency_gate.judge_rationale_max_chars",
-         env="SPENDGUARD_RESIDENCY_JUDGE_RATIONALE_MAX_CHARS",
-         default=RESIDENCY_JUDGE_RATIONALE_MAX_CHARS_DEFAULT, kind="int", secret=False,
-         desc="Maximum rationale length in the delegability judge's JSON response."),
+         desc="Assumed remaining turns used to price keeping a tool result in the conversation."),
     dict(section="residency_gate", key="subagent_return_tokens", store="config.json:residency_gate.subagent_return_tokens",
          env="SPENDGUARD_RESIDENCY_SUBAGENT_RETURN_TOKENS", default=RESIDENCY_SUBAGENT_RETURN_TOKENS_DEFAULT, kind="int", secret=False,
          desc="Bounded return size used in the subagent cost counterfactual."),
     dict(section="residency_gate", key="receipt_top_n", store="config.json:residency_gate.receipt_top_n",
          env="SPENDGUARD_RESIDENCY_RECEIPT_TOP_N", default=RESIDENCY_RECEIPT_TOP_CONTRIBUTORS_DEFAULT, kind="int", secret=False,
          desc="Maximum resident contributors rendered by receipt and doctor."),
-    dict(section="residency_gate", key="verdict_cache_max", store="config.json:residency_gate.verdict_cache_max",
-         env="SPENDGUARD_RESIDENCY_VERDICT_CACHE_MAX", default=RESIDENCY_VERDICT_CACHE_ENTRIES_DEFAULT, kind="int", secret=False,
-         desc="Maximum delegability verdicts kept in the hook-owned content-hash cache (oldest trimmed first) so the "
-              "cache file stays bounded."),
     dict(section="residency_gate", key="hook_timeout_seconds", store="config.json:residency_gate.hook_timeout_seconds",
          env="SPENDGUARD_RESIDENCY_HOOK_TIMEOUT_SECONDS", default=RESIDENCY_HOOK_TIMEOUT_SECONDS_DEFAULT,
          kind="int", secret=False, desc="Host hook timeout for the fail-open PostToolUse residency advisory."),
