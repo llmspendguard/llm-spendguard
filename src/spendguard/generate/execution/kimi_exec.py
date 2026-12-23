@@ -271,8 +271,6 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             if timeout <= 0:
                 return {"error": "kimi task deadline expired"}
     cmd = [exe, "-p", full, "--output-format", "stream-json"]
-    if agentic:
-        cmd += ["--auto"]
     alias = _kimi_model_alias(model)
     if alias:
         cmd += ["-m", alias]
