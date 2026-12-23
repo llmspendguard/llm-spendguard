@@ -11,8 +11,9 @@ capped plan, or delegate a self-contained task to another provider's CLI. It als
 - **CONTEXT** — what was it *for*, and was it worth it? (the job, the outcome, quality-at-cost)
 
 **The mission is that those three are CORRECT.** If attribution/discovery/context are wrong, nothing downstream —
-dashboards, org rollups, savings claims — has any value. Every number is cross-checked against **ground truth**
-(the provider's actual bill + known repos), never against fixtures rigged to pass.
+dashboards, org rollups, savings claims — has any value. Every number is cross-checked against **ground truth**,
+never against fixtures rigged to pass: the provider's bill for what was paid, the provider's own price page for list
+prices, and known repositories for attribution.
 
 **The lens — the FinOps agent for AI compute.** The north star is one governance layer that sits between any caller
 — human · agent · code — and **all AI compute**, and does four things so every user reliably and easily gets the
@@ -49,8 +50,10 @@ caller states intent, not routing params.
    codex/gemini/zai/kimi's CLI — never a Claude subagent.
    At the API boundary, an unnamed labelled best-value call delegates `(model, effort)` selection to that measured
    frontier. Every other `model=None` call resolves to the configured default or the catalog's cheapest priced chat
-   model; an unnamed measurement, or a catalog with no priced chat default, is deliberately refused rather than
-   guessed. `metered_only`, `no_substitution`, and `measurement` are explicit pins, not routing hints.
+   model. An unnamed measurement is refused, because a measurement must name what it measures. A missing price alone
+   never refuses a call: the price is estimated and labelled as an estimate, caps are checked against the high end of
+   that estimate, and a paid batch with only an estimated price waits for the operator's approval.
+   `metered_only`, `no_substitution`, and `measurement` are explicit pins, not routing hints.
 3. **Reconciles the local ledger to the provider's real bill** across **batch · realtime · GPU**, and **reconstructs
    realtime spend WITHOUT a provider admin key** — agentically, from conversation token records — so you know your
    realtime spend even when the provider offers no cooperation.
@@ -66,17 +69,22 @@ caller states intent, not routing params.
    vs the vendor's TPM ceiling and **paces or batches BEFORE it happens**.
 6. **Keeps model facts CURRENT and SOURCED, never guessed.** Price · token upper-bounds · capabilities (vision / response
    schema / function-calling / …) are one authored record per model (`model_catalog`, the SSOT; `prices.json` is
-   generated, never hand-edited), sourced from LiteLLM's community dataset — a verifiable **FACT**, because an LLM judge
-   cannot know models past its cutoff. The org server's daily-refreshed `/v1/models` is the authoritative "first place to
-   check"; the client checks it **first** and **FAILS OPEN** to its own local LiteLLM sync when it is unreachable.
+   generated, never hand-edited). List prices come from each provider's own pricing page, with the date they took
+   effect. LiteLLM, OpenRouter and other datasets are cross-checks, and a difference over 10% raises an alarm. Each
+   price is a sourced **FACT**, because an LLM judge cannot know models past its cutoff. The org server's
+   daily-refreshed `/v1/models` is the first place the client checks. When it is unreachable the client **FAILS OPEN**
+   to the catalog it shipped with and says how old that copy is. A local sync from LiteLLM is a cross-check and never
+   replaces a provider-sourced price, so every machine prices the same call the same way.
    The authored record owns a row `as_of` that advances only when its tracked price/capability payload changes; cache
    and server-ingest clocks are distinct. The same global facts have a no-login human surface at `/catalog`.
 7. **Runs warm shared MCP daemons and reports fleet health.** Long-lived per-tool daemons serve many sessions
    (`mcp_server.py` and the provider daemon modules); `fleet.py` compares each live consumer's loaded version with the
    green pointer and reports stale consumers.
 8. **Reports optimization outcomes end to end.** `guard.py` keeps guarded savings (measured + counterfactual) as a
-   third axis and separates shed effectiveness into avoided-overage dollars and quota-preserved value; `saas.py`
-   sends those outcomes and fleet/client status to the server for the website.
+   third axis and separates shed effectiveness into estimated avoided overage and quota-preserved value. Avoided
+   overage is its own kind of estimate: it is recorded separately from plan-lane estimates, stays an estimate until a
+   bill proves it, and is never shown as real dollars. `saas.py` sends those outcomes and fleet/client status to the
+   server for the website.
 
 **Three cost axes, never one blended total.** Real dollars are named components — API (per-token) + Subscription
 (flat plan fee) + Remote (compute). Estimated subscription value is separate after `::`. Guarded savings (measured +
@@ -125,9 +133,12 @@ silently betray while the code still "works"; the honestreview intent-alignment 
   WHOLE (stream or chunk if large), never a silent head-slice.
 - *Every spend control is REAL at the moment it matters, or fails LOUD.* A pinned reasoning effort is honored; an unsupported
   explicitly requested effort is translated to the nearest supported value with a visible warning, and requested and effective (sent) effort are recorded on the call row (never silently dropped); `budget_usd` is a running cap enforced at the CALL DOOR (not just the upfront estimate); a
-  reasoning call is never cut mid-thought before its cost is measured; reasoning tokens are priced as output.
-- *Model facts are one SOURCED record* (`model_catalog` SSOT — price · limits · capabilities from LiteLLM, a verifiable
-  FACT never a guess); every derived copy (`prices.json`) is GENERATED, never hand-edited.
+  reasoning call is never cut mid-thought before its cost is measured; reasoning tokens are priced by the rule the
+  provider publishes for that model and lane at the time of the call, and as output tokens only where that is the
+  published rule.
+- *Model facts are one SOURCED record* (`model_catalog` SSOT — price · limits · capabilities from each provider's own
+  pages, cross-checked against LiteLLM and others; a verifiable FACT never a guess); every derived copy
+  (`prices.json`) is GENERATED, never hand-edited.
 - *One concept, one home* (the canonical-concern registry): a capability is implemented once, not re-derived per caller.
 - *Names are unique and semantically true* across the repo.
 - *A deliberate stop is never downgraded to a fail-open "keep going" or a fake success.* A spend refusal / deadline
@@ -135,8 +146,9 @@ silently betray while the code still "works"; the honestreview intent-alignment 
   silent retry or empty-read-as-success — and a fan/queue-level stop HALTS the batch.
 
 **Cost is controlled by the RAILS** — the gate · estimate-first · Batch-API packing · caching · the cheapest
-(model, effort) whose MEASURED quality holds (best-value, floor-preserving) · TRUE-marginal-cost lane-vs-batch-vs-combo
-routing · capability-aware routing (a strict schema a plan lane can't guarantee goes to the vendor's enforcing meter) ·
+(model, effort) whose MEASURED quality holds (best-value, floor-preserving) · lane-vs-batch-vs-combo routing on each
+route's cost, where a plan lane is priced at its estimated input and output token price (the month's fee divided by
+the estimated allotment) and never at zero · capability-aware routing (a strict schema a plan lane can't guarantee goes to the vendor's enforcing meter) ·
 the whole-job contract (`run_jobs(jobs, goal)` — hand spendguard the job set + goal; it plans, budget-gates, executes,
 returns; the caller never hand-tunes metered_only/batch/lanes/model) — NEVER by swapping the LLM for a keyword hack. A
 $0 attribution that is wrong is worth less than nothing.
