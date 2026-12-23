@@ -1108,7 +1108,7 @@ class Governor:
         lane = explicit_lane
         if lane is None and not skip_lane:
             try:
-                got = _execution_accessors.resolve__lane_for(vendor)
+                got = _execution_accessors.resolve__lane_for(vendor, include_cooling=True)
                 lane = got[0] if got else None
             except Exception:
                 lane = None
@@ -1342,6 +1342,12 @@ def release(vendor, model, skip_lane=False, sla_class=None):
     _GOV.release(vendor, model, skip_lane=skip_lane, sla_class=sla_class)
 
 
+def release_admissions_after(depth):
+    """Release only admissions opened after a caller's thread-stack snapshot."""
+    while len(_held()) > depth:
+        _GOV.release("", "")
+
+
 def acquire_explicit_lane(lane, deadline_s):
     """Admit a direct executor to its named lane even when routing is disabled."""
     if not lane or not deadline_s or float(deadline_s) <= 0:
@@ -1400,6 +1406,21 @@ def reacquire_suspended_admission(token, deadline_s):
         stack.append(None)
         raise
     return True
+
+
+def reserve_caller_admission_for_fallback():
+    """Detach the caller's stack marker while retaining its physical governor permit."""
+    stack = _held()
+    if not stack or stack[-1] is None:
+        raise RuntimeError("no caller admission to reserve for fallback")
+    return stack.pop()
+
+
+def restore_reserved_caller_admission(token):
+    """Return the still-held permit to the caller's stack without competing to reacquire it."""
+    if token is None:
+        raise RuntimeError("no reserved caller admission to restore")
+    _held().append(token)
 
 
 from . import token_operations_accessors as _dispatch_accessors
@@ -1462,7 +1483,7 @@ def admit(vendor, model, deadline_s, no_metered_fallback=False, est_tokens=0, sh
     if not deadline_s or float(deadline_s) <= 0:
         return _Admission(True, False, False, vendor, model, False)
     try:
-        rode_lane = (not skip_lane) and bool(_execution_accessors.resolve__lane_for(vendor))   # skip_lane=True (a metered_only call) →
+        rode_lane = (not skip_lane) and bool(_execution_accessors.resolve__lane_for(vendor, include_cooling=True))   # skip_lane=True (a metered_only call) →
     except Exception:                                                      # gate on the metered VENDOR bucket (with
         rode_lane = False                                                  # its RPM/TPM), never the $0 lane bucket
     t0 = time.monotonic()

@@ -330,7 +330,7 @@ def reprobe_rejected(lane):
         corpus.resolve_calls_record_call(provider=provider, model=model, kind="subscription", cost=0.0,
                                          in_tok=int(result.get("in_tok") or 0), out_tok=result.get("out_tok"),
                                          latency=result.get("latency"), intent="spendguard:lane-reprobe",
-                                         executor=lane, outcome="ok")
+                                         executor=lane, outcome="ok", served_call_row=False)
         out["recovered"].append(model)
         reliability.note_lane_model_ok(lane, model)
     if out["recovered"]:
