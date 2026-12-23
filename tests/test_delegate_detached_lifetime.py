@@ -146,7 +146,7 @@ def install_detached_lifetime_fixture():
             plan=plan, model=model, cwd=cwd))
     def assemble_detached_lifetime_result(execution, **kwargs):
         delegate_router._schedule_terminal_delegate_workspace_reclaim(execution)
-        return {"status": "executed", "execution": execution}
+        return {"status": "executed", "execution": execution, "receipt": {"source": "offline-fixture"}}
     delegate_router._assemble_delegate_execution_result = assemble_detached_lifetime_result
 
 

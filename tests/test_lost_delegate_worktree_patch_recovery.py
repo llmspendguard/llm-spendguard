@@ -27,6 +27,8 @@ LOST_PATCH_EXECUTION_ID = "recovery-execution"
 LOST_PATCH_ENVELOPE_NAME = "envelope.json"
 LOST_PATCH_RECOVERY_LOCK_SUFFIX = ".recovery.lock"
 LOST_PATCH_LOCK_BLOCKED = "blocked"
+LOST_PATCH_OWNER_CODE = "import sys; sys.stdin.read()"
+LOST_PATCH_OWNER_WAIT_S = 10
 LOST_PATCH_GIT_ADD_ARGUMENTS = ("add", "-A")
 LOST_PATCH_LOCK_PROBE = """import errno, fcntl, sys
 with open(sys.argv[1], 'a') as fd:
@@ -96,12 +98,20 @@ def lost_patch_fixture_uncaptured(repository, fixture_root, envelope):
 def lost_patch_fixture_job_recovery(envelope):
     row = {"execution_id": LOST_PATCH_EXECUTION_ID, "state": delegate_jobs.DELEGATE_JOB_RUNNING_STATE,
            "result_payload": None, "terminal_reason": None, "error": None}
+    with subprocess.Popen([sys.executable, "-c", LOST_PATCH_OWNER_CODE],
+                          stdin=subprocess.PIPE) as owner:
+        try:
+            dead_owner_pid = owner.pid
+        finally:
+            owner.kill()
+            owner.wait(timeout=LOST_PATCH_OWNER_WAIT_S)
     def lost_patch_fixture_finish(job_id, *, state, **kwargs):
         assert job_id == LOST_PATCH_JOB_ID
         row["state"] = state
     with patch.object(delegate_jobs, "_delegate_job_row", return_value=row), \
             patch.object(delegate_jobs, "finish_delegate_job", side_effect=lost_patch_fixture_finish), \
-            patch.object(execution_journal, "recover_durable_execution", return_value={"state": "lost"}), \
+            patch.object(execution_journal, "recover_durable_execution",
+                         return_value={"state": "lost", "owner_pid": dead_owner_pid}), \
             patch.object(execution_journal, "durable_execution_payload_paths", return_value={"envelope": envelope}):
         yield
 

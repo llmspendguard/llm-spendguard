@@ -28,6 +28,7 @@ import uuid
 from pathlib import Path
 
 from ... import config
+from ...store.reference_data import lane_spec
 from ...store.money_ledger import append_locked_spend_deadletter_event, locked_spend_deadletter_path
 from ...store.spend_search import ledger_evidence_persistence_scope
 from .process_group_reaper import (observed_process_group_id, owned_process_group_alive,
@@ -44,13 +45,82 @@ DELEGATE_JOB_TERMINAL_STATES = (DELEGATE_JOB_DONE_STATE, DELEGATE_JOB_FAILED_STA
                                 DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_KILLED_STATE,
                                 DELEGATE_JOB_RECLAIMED_STATE)
 DELEGATE_JOB_JOURNAL_STATES = {"done": "success", "failed": "failure", "lost": "lost", "killed": "killed"}
+DELEGATE_EXECUTION_INVALID_RESULT = "delegate_execution_invalid_result"
+DELEGATE_EXECUTION_DEGRADED_TOOL_ENVELOPE = "delegate_execution_degraded_tool_envelope"
+DELEGATE_EXECUTION_NO_RESULT = "delegate_execution_no_result"
+DELEGATE_EXECUTION_RESULT_TOO_LONG = "delegate_execution_result_too_long"
+DELEGATE_EXECUTION_REFUSED = "delegate_execution_refused"
+DELEGATE_EXECUTION_NOT_STARTED = "delegate_execution_not_started"
+DELEGATE_TOOL_DEGRADED_MARKER = "DEGRADED_TOOL_ENVELOPE"
+DELEGATE_TOOL_DEGRADED_PREFIX = f"{DELEGATE_TOOL_DEGRADED_MARKER}:"
 DELEGATE_JOB_WORKTREE_RECOVERY_LOCK_SUFFIX = ".recovery.lock"
+
+
+def resolve_delegate_result_line_limit(max_lines=None):
+    """Resolve a caller limit against the declared setting and validate it."""
+    from ...store.configuration import sections
+    declared = next(setting["default"] for setting in sections()["delegate"]
+                    if setting["key"] == "result_max_lines")
+    value = (config._cfg_get("delegate", "result_max_lines", declared)
+             if max_lines is None else max_lines)
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("delegate.result_max_lines must be a positive integer")
+    return value
+
+
+def extract_delegate_degraded_tool_lines(execution_text):
+    """Parse the fixed, line-leading degradation wire form without inferring meaning."""
+    signalled_lines = []
+    structured_payloads = []
+    for execution_line in execution_text.splitlines():
+        if not execution_line.startswith(DELEGATE_TOOL_DEGRADED_PREFIX):
+            continue
+        signalled_lines.append(execution_line)
+        payload = execution_line[len(DELEGATE_TOOL_DEGRADED_PREFIX):].strip()
+        tool, separator, error = payload.partition(":")
+        if separator and tool.strip() and error.strip():
+            structured_payloads.append({"tool": tool.strip(), "error": error.strip()})
+    return signalled_lines, structured_payloads
+
+
+def validate_delegate_execution_result(execution, *, max_lines, classification, estimate):
+    """Apply the same answer contract to live and recovered transport evidence."""
+    max_lines = resolve_delegate_result_line_limit(max_lines)
+    if not isinstance(execution, dict):
+        return {"reason": DELEGATE_EXECUTION_INVALID_RESULT,
+                "why": "executor returned no structured execution result"}
+    execution_error = execution.get("error")
+    execution_text = execution.get("text")
+    if execution_error or not isinstance(execution_text, str) or not execution_text.strip():
+        return {"reason": DELEGATE_EXECUTION_REFUSED if execution_error else DELEGATE_EXECUTION_NO_RESULT,
+                "why": str(execution_error) if execution_error else "executor produced no final result"}
+    degraded_signal_lines, degraded_tool_payloads = extract_delegate_degraded_tool_lines(execution_text)
+    if degraded_tool_payloads:
+        return {"reason": DELEGATE_EXECUTION_DEGRADED_TOOL_ENVELOPE,
+                "why": ("delegated execution reported an unavailable required capability; "
+                        "the task could not be confirmed complete"),
+                "degraded_tools": degraded_tool_payloads}
+    if len(execution_text.splitlines()) > max_lines:
+        return {"reason": DELEGATE_EXECUTION_RESULT_TOO_LONG,
+                "why": ("delegated execution exceeded the result line contract; complete evidence remains "
+                        "available in the structured execution result")}
+    executor_spec = lane_spec(estimate["plan"]) if estimate.get("plan") else None
+    if (classification.get("kind") == "agentic" and executor_spec and executor_spec["exec"] == "codex_exec"
+            and execution.get("execution_started") is not True):
+        return {"reason": DELEGATE_EXECUTION_NOT_STARTED,
+                "why": "Codex executor supplied no confirmed agent process/thread/turn start"}
+    return None
 # A codex child writes its own completion evidence, so it can outlive the owner that would have recorded it.
 DELEGATE_JOB_CHILD_COMPLETION_PROVIDER = "codex"
 DELEGATE_JOB_CHILD_COMPLETION_REASON = "owner-lost-child-completed-turn"
-DELEGATE_JOB_CHILD_COMPLETION_STATUS = "executed"
+DELEGATE_JOB_EXECUTED_STATUS = "executed"
+DELEGATE_JOB_CHILD_COMPLETION_STATUS = DELEGATE_JOB_EXECUTED_STATUS
 DELEGATE_JOB_CHILD_COMPLETION_RECEIPT_NOTE = ("not booked: the owner that books the receipt died before the "
                                               "child completed; reconcile plan value via `spendguard codex sync`")
+DELEGATE_JOB_RECOVERED_RECEIPT_NOTE = ("unavailable: the owner died after capturing execution but before "
+                                       "booking the delegate receipt")
+DELEGATE_JOB_RECEIPT_UNAVAILABLE_STATUS = "unavailable"
+DELEGATE_JOB_RECOVERED_RESULT_SOURCE = "journal.result"
 DELEGATE_JOB_CODEX_TURN_COMPLETED_EVENT = "turn.completed"
 DELEGATE_JOB_CODEX_TURN_LIFECYCLE_EVENTS = ("turn.started", DELEGATE_JOB_CODEX_TURN_COMPLETED_EVENT,
                                             "turn.failed", "error")
@@ -63,6 +133,7 @@ DELEGATE_JOB_WARM_COMPLETED_STATUS = "completed"
 DELEGATE_JOB_WARM_MESSAGE_TYPE = "agentMessage"
 DELEGATE_JOB_RESTART_REASON = "server-restart-unknown"
 DELEGATE_JOB_STORE_UNREADABLE_REASON = "store-unreadable"
+DELEGATE_JOB_RESULT_UNRECOVERABLE_REASON = "executor-exited-before-complete-result-was-stored"
 DELEGATE_JOB_DEFAULT_BUSY_TIMEOUT_MS = 5000
 CODEX_LEASE_BUSY_TIMEOUT_MS = 0
 DELEGATE_JOB_MILLISECONDS_PER_SECOND = 1000
@@ -197,7 +268,7 @@ def _delegate_job_timestamp():
 
 
 def create_delegate_job(*, kind, task_fingerprint, cwd, provider, intent, dirty_before, owner_pid=None,
-                        model=None):
+                        model=None, max_lines=None):
     """Insert one running delegate job and immediately return its UUID4 hex id."""
     try:
         from .delegate_worktrees import reclaim_expired_delegate_worktrees
@@ -215,6 +286,8 @@ def create_delegate_job(*, kind, task_fingerprint, cwd, provider, intent, dirty_
                 "schema_version": token_operations_accessors.resolve_CODEX_AGENTIC_EVENTS_SCHEMA_VERSION()}
     if owner_pid is not None:
         metadata["owner_pid"] = owner_pid
+    if max_lines is not None:
+        metadata["max_lines"] = max_lines
     execution_id = begin_durable_execution(metadata=metadata)
     now = _delegate_job_timestamp()
     prune_delegate_jobs()
@@ -263,11 +336,13 @@ def finish_delegate_job(job_id, *, state, result_payload=None, terminal_reason=N
             return {"cas_conflict": terminal["cas_conflict"]}
         winner_state = next(job_state for job_state, journal_state in DELEGATE_JOB_JOURNAL_STATES.items()
                             if journal_state == terminal["state"])
-        if winner_state != state:
+        if winner_state != state and not (
+                winner_state == DELEGATE_JOB_DONE_STATE
+                and state in (DELEGATE_JOB_FAILED_STATE, DELEGATE_JOB_LOST_STATE)):
             payload = None
             terminal_reason = None
             error = None
-        state = winner_state
+            state = winner_state
     with _open_delegate_jobs_connection(job_id=job_id) as connection:
         archive_path = None
         inline_limit = int(config._cfg_get(
@@ -277,13 +352,16 @@ def finish_delegate_job(job_id, *, state, result_payload=None, terminal_reason=N
         # Hold the writer reservation through archival and projection: concurrent
         # terminalizers must not replace the winning result's archive.
         connection.execute("UPDATE delegate_jobs SET state=state WHERE job_id=?", (job_id,))
-        existing_state = connection.execute(
-            "SELECT state FROM delegate_jobs WHERE job_id=?", (job_id,)).fetchone()[0]
+        existing_state, existing_payload = connection.execute(
+            "SELECT state,result_payload FROM delegate_jobs WHERE job_id=?", (job_id,)).fetchone()
         if codex_thread_id:
             connection.execute("UPDATE delegate_jobs SET codex_thread_id=COALESCE(codex_thread_id,?) "
                                "WHERE job_id=?", (codex_thread_id, job_id))
+        repairing_done_payload = (existing_state == DELEGATE_JOB_DONE_STATE and existing_payload is None
+                                  and state == DELEGATE_JOB_DONE_STATE and payload is not None)
         if existing_state != DELEGATE_JOB_RUNNING_STATE and not (
-                existing_state == DELEGATE_JOB_LOST_STATE and state != DELEGATE_JOB_LOST_STATE):
+                existing_state == DELEGATE_JOB_LOST_STATE and state != DELEGATE_JOB_LOST_STATE
+                or repairing_done_payload):
             if existing_state != state:
                 return {"cas_conflict": {"expected": DELEGATE_JOB_RUNNING_STATE, "actual": existing_state}}
             return
@@ -292,10 +370,12 @@ def finish_delegate_job(job_id, *, state, result_payload=None, terminal_reason=N
         updated = connection.execute(
             "UPDATE delegate_jobs SET state=?,updated_ts=?,result_payload=?,terminal_reason=?,error=?,"
             "codex_thread_id=COALESCE(?,codex_thread_id),payload_archive_path=? "
-            "WHERE job_id=? AND (state=? OR (state=? AND ?!=?))",
+            "WHERE job_id=? AND (state=? OR (state=? AND ?!=?) OR "
+            "(state=? AND result_payload IS NULL AND ? IS NOT NULL AND ?=?))",
             (state, _delegate_job_timestamp(), payload, terminal_reason, error, codex_thread_id, archive_path,
              job_id, DELEGATE_JOB_RUNNING_STATE,
-             DELEGATE_JOB_LOST_STATE, state, DELEGATE_JOB_LOST_STATE))
+             DELEGATE_JOB_LOST_STATE, state, DELEGATE_JOB_LOST_STATE,
+             DELEGATE_JOB_DONE_STATE, payload, state, DELEGATE_JOB_DONE_STATE))
         if updated.rowcount != 1:
             return {"cas_conflict": {"expected": existing_state, "actual": "changed"}}
     prune_delegate_jobs()
@@ -303,7 +383,7 @@ def finish_delegate_job(job_id, *, state, result_payload=None, terminal_reason=N
 
 def recover_delegate_job_execution(job_id):
     """Recover complete captured transport evidence and reconcile a dead executor."""
-    from .execution_journal import _durable_execution_owner_alive, recover_durable_execution
+    from .execution_journal import recover_durable_execution
     row = _delegate_job_row(job_id)
     if row is None:
         return {"error": "not-found", "job_id": job_id}
@@ -313,14 +393,42 @@ def recover_delegate_job_execution(job_id):
         recovered = recover_durable_execution(row["execution_id"])
     reverse_states = {value: key for key, value in DELEGATE_JOB_JOURNAL_STATES.items()}
     terminal_state = reverse_states.get(recovered.get("state"))
-    owner_alive = True
-    if recovered.get("owner_pid"):
-        owner_alive = _durable_execution_owner_alive(recovered)
-    if (row["state"] in (DELEGATE_JOB_RUNNING_STATE, DELEGATE_JOB_LOST_STATE)
+    repair_missing_done = row["state"] == DELEGATE_JOB_DONE_STATE and row["result_payload"] is None
+    repairable_done_payload = None
+    if repair_missing_done and terminal_state == DELEGATE_JOB_DONE_STATE:
+        candidate_payload = _project_recovered_delegate_job_result(recovered)
+        if _complete_recovered_delegate_job_result(candidate_payload) and not validate_delegate_execution_result(
+                candidate_payload["execution"], max_lines=recovered.get("metadata", {}).get("max_lines"),
+                classification={"kind": row["kind"] if "kind" in row.keys() else None},
+                estimate={"plan": row["provider"] if "provider" in row.keys() else None}):
+            # A complete recorded answer stands on its own evidence: the row can be
+            # repaired whether or not the process that wrote it is still running.
+            repairable_done_payload = candidate_payload
+    if ((row["state"] in (DELEGATE_JOB_RUNNING_STATE, DELEGATE_JOB_LOST_STATE) or repair_missing_done)
             and terminal_state
-            and (not owner_alive or terminal_state in (DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_KILLED_STATE))):
-        finish_delegate_job(job_id, state=terminal_state, result_payload=recovered.get("result"),
-                            terminal_reason=recovered.get("terminal_reason"))
+            and (_delegate_job_executor_proven_gone(recovered) or repairable_done_payload is not None)):
+        recovered_payload = _project_recovered_delegate_job_result(recovered)
+        terminal_reason = recovered.get("terminal_reason")
+        execution = recovered_payload.get("execution") if isinstance(recovered_payload, dict) else None
+        rejection = validate_delegate_execution_result(
+            execution, max_lines=recovered.get("metadata", {}).get("max_lines"),
+            classification={"kind": row["kind"] if "kind" in row.keys() else None},
+            estimate={"plan": row["provider"] if "provider" in row.keys() else None})
+        if terminal_state == DELEGATE_JOB_DONE_STATE and recovered_payload is not None and rejection:
+            terminal_state = DELEGATE_JOB_FAILED_STATE
+            recovered_payload = {**recovered_payload, "status": "error", **rejection}
+            terminal_reason = rejection["reason"]
+        elif terminal_state == DELEGATE_JOB_DONE_STATE and not _complete_recovered_delegate_job_result(recovered_payload):
+            terminal_state = DELEGATE_JOB_LOST_STATE
+            recovered_payload = None
+            terminal_reason = DELEGATE_JOB_RESULT_UNRECOVERABLE_REASON
+        elif terminal_state in (DELEGATE_JOB_FAILED_STATE, DELEGATE_JOB_LOST_STATE) and not terminal_reason:
+            terminal_reason = (rejection or {}).get("reason") or DELEGATE_JOB_RESULT_UNRECOVERABLE_REASON
+        if terminal_state in (DELEGATE_JOB_FAILED_STATE, DELEGATE_JOB_LOST_STATE) and recovered_payload:
+            recovered_payload = {**recovered_payload, "status": "error", "reason": terminal_reason,
+                                 "why": recovered_payload.get("why") or terminal_reason}
+        finish_delegate_job(job_id, state=terminal_state, result_payload=recovered_payload,
+                            terminal_reason=terminal_reason)
         row = _delegate_job_row(job_id)
     if row["state"] == DELEGATE_JOB_LOST_STATE and row["execution_id"]:
         try:
@@ -331,6 +439,65 @@ def recover_delegate_job_execution(job_id):
             print(f"[spendguard] recover_delegate_job_execution: worktree recovery failed: {error}",
                   file=sys.stderr, flush=True)
     return {**recovered, "job_id": job_id, "state": row["state"]}
+
+
+def _delegate_job_executor_proven_gone(execution):
+    """Require a recorded dead owner or child and no remaining live process group."""
+    from .execution_journal import _durable_execution_has_live_process
+    from .owner_liveness import OWNER_LIVENESS_DEAD, classify_recorded_owner_liveness
+    if _durable_execution_has_live_process(execution):
+        return False
+    identity_prefix = "owner" if execution.get("owner_pid") else "child" if execution.get("child_pid") else None
+    if identity_prefix is None:
+        return False
+    return classify_recorded_owner_liveness(
+        execution.get(f"{identity_prefix}_pid"), execution.get(f"{identity_prefix}_birth"),
+        execution.get(f"{identity_prefix}_psutil_version")) == OWNER_LIVENESS_DEAD
+
+
+def _complete_recovered_delegate_job_result(payload):
+    """A dead owner's journal can settle success only with its complete job envelope."""
+    if not isinstance(payload, dict) or payload.get("status") != DELEGATE_JOB_EXECUTED_STATUS:
+        return False
+    execution = payload.get("execution")
+    return (isinstance(execution, dict) and isinstance(execution.get("text"), str)
+            and bool(execution["text"].strip()) and isinstance(payload.get("receipt"), dict))
+
+
+def _project_recovered_delegate_job_result(recovered):
+    """Restore the completed job shape from captured journal evidence, without fabricating booked money."""
+    result = recovered.get("result")
+    if isinstance(result, str):
+        try:
+            decoded = json.loads(result)
+        except json.JSONDecodeError:
+            pass
+        else:
+            if isinstance(decoded, (dict, str)):
+                result = decoded
+    if _complete_recovered_delegate_job_result(result):
+        return result
+    try:
+        envelope = json.loads(recovered.get("envelope") or "null")
+    except json.JSONDecodeError:
+        envelope = None
+    execution = dict(envelope) if isinstance(envelope, dict) else {}
+    if isinstance(result, dict):
+        nested_execution = result.get("execution")
+        execution.update(nested_execution if isinstance(nested_execution, dict) else result)
+    text = result if isinstance(result, str) else execution.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    receipt = (result.get("receipt") if isinstance(result, dict) and isinstance(result.get("receipt"), dict)
+               else {"status": DELEGATE_JOB_RECEIPT_UNAVAILABLE_STATUS,
+                     "reason": DELEGATE_JOB_RECOVERED_RECEIPT_NOTE})
+    return {"status": DELEGATE_JOB_EXECUTED_STATUS,
+            "execution": {**execution, "text": text},
+            "receipt": receipt,
+            "recovery": {"result_source": recovered.get("result_source") or DELEGATE_JOB_RECOVERED_RESULT_SOURCE,
+                         "receipt": (DELEGATE_JOB_RECOVERED_RECEIPT_NOTE
+                                     if receipt.get("status") == DELEGATE_JOB_RECEIPT_UNAVAILABLE_STATUS
+                                     else DELEGATE_JOB_RECOVERED_RESULT_SOURCE)}}
 
 
 def read_codex_child_turn_completion(stdout):
@@ -510,17 +677,18 @@ def promote_lost_delegate_job_from_child_completion(row, recovered):
     between the journal and the job row cannot strand the job as lost.
     """
     from .codex_daemon import codex_event_stream_usage
-    from .execution_journal import (EXECUTION_INFERENTIAL_AUTHORITY, _durable_execution_owner_alive,
+    from .execution_journal import (EXECUTION_INFERENTIAL_AUTHORITY,
                                     durable_execution_payload_paths,
                                     parse_execution_codex_thread, terminalize_durable_execution)
     lost, success = (DELEGATE_JOB_JOURNAL_STATES[DELEGATE_JOB_LOST_STATE],
                      DELEGATE_JOB_JOURNAL_STATES[DELEGATE_JOB_DONE_STATE])
     inferred_loss = (recovered.get("state") == lost
-                     and recovered.get("terminal_authority") == EXECUTION_INFERENTIAL_AUTHORITY)
+                     and recovered.get("terminal_authority") == EXECUTION_INFERENTIAL_AUTHORITY
+                     and _delegate_job_executor_proven_gone(recovered))
     promoted_unfinished = (recovered.get("state") == success
                            and row["state"] in (DELEGATE_JOB_RUNNING_STATE, DELEGATE_JOB_LOST_STATE)
                            and recovered.get("terminal_reason") == DELEGATE_JOB_CHILD_COMPLETION_REASON
-                           and not _durable_execution_owner_alive(recovered))
+                           and _delegate_job_executor_proven_gone(recovered))
     # result_source is set only when the result came from the envelope rather than the child's own result.txt.
     if (dict(row).get("provider") != DELEGATE_JOB_CHILD_COMPLETION_PROVIDER or not (inferred_loss or promoted_unfinished)
             or recovered.get("result_source")):
@@ -539,11 +707,14 @@ def promote_lost_delegate_job_from_child_completion(row, recovered):
         if terminal["state"] != success:
             return False
     input_tokens, output_tokens = (warm["in_tok"], warm["out_tok"]) if warm else codex_event_stream_usage(recovered["stdout"])
-    payload = {"status": DELEGATE_JOB_CHILD_COMPLETION_STATUS, "text": result_text,
-               "execution": {"thread": warm["thread"] if warm else parse_execution_codex_thread(recovered["stdout"]),
+    payload = {"status": DELEGATE_JOB_CHILD_COMPLETION_STATUS,
+               "execution": {"text": result_text,
+                             "thread": warm["thread"] if warm else parse_execution_codex_thread(recovered["stdout"]),
                              "in_tok": input_tokens, "out_tok": output_tokens, "exit_code": None,
                              "worktree": worktree},
-               "changed_files": worktree.get("changed_files"), "receipt": None,
+               "changed_files": worktree.get("changed_files"),
+               "receipt": {"status": DELEGATE_JOB_RECEIPT_UNAVAILABLE_STATUS,
+                           "reason": DELEGATE_JOB_CHILD_COMPLETION_RECEIPT_NOTE},
                "recovery": {"terminal_reason": DELEGATE_JOB_CHILD_COMPLETION_REASON,
                             "receipt": DELEGATE_JOB_CHILD_COMPLETION_RECEIPT_NOTE}}
     finish_delegate_job(row["job_id"], state=DELEGATE_JOB_DONE_STATE, result_payload=payload,
@@ -585,16 +756,6 @@ def _delegate_job_row(job_id):
         raise DelegateJobStoreUnreadable(job_id) from error
 
 
-def _delegate_running_is_stale(updated_ts):
-    """Return whether a running job predates the configured timeout and margin."""
-    updated = datetime.datetime.fromisoformat(updated_ts)
-    timeout_s = float(config._cfg_get(
-        "delegate", "agentic_timeout_s", DELEGATE_JOB_DEFAULT_CODEX_TIMEOUT_S)
-        or DELEGATE_JOB_DEFAULT_CODEX_TIMEOUT_S)
-    stale_after = datetime.timedelta(seconds=timeout_s + DELEGATE_JOB_STALENESS_MARGIN_S)
-    return datetime.datetime.now(datetime.timezone.utc) - updated > stale_after
-
-
 def _delegate_job_workspace_details(row):
     from .delegate_execution_record_store import delegate_record_member_exists, read_delegate_record_text
     from .delegate_worktrees import DELEGATE_WORKTREE_METADATA_FILENAME
@@ -605,6 +766,16 @@ def _delegate_job_workspace_details(row):
     if not delegate_record_member_exists(directory, DELEGATE_WORKTREE_METADATA_FILENAME):
         return {}
     return {"worktree": json.loads(read_delegate_record_text(directory, DELEGATE_WORKTREE_METADATA_FILENAME))}
+
+
+def _delegate_running_is_stale(updated_ts):
+    """Return whether a running job predates the configured timeout and margin."""
+    updated = datetime.datetime.fromisoformat(updated_ts)
+    timeout_s = float(config._cfg_get(
+        "delegate", "agentic_timeout_s", DELEGATE_JOB_DEFAULT_CODEX_TIMEOUT_S)
+        or DELEGATE_JOB_DEFAULT_CODEX_TIMEOUT_S)
+    stale_after = datetime.timedelta(seconds=timeout_s + DELEGATE_JOB_STALENESS_MARGIN_S)
+    return datetime.datetime.now(datetime.timezone.utc) - updated > stale_after
 
 
 def read_delegate_job(job_id):
@@ -618,10 +789,15 @@ def read_delegate_job(job_id):
                 "terminal_reason": DELEGATE_JOB_STORE_UNREADABLE_REASON}
     if row is None:
         return {"error": "not-found", "job_id": job_id}
-    if row["state"] == DELEGATE_JOB_RUNNING_STATE and row["execution_id"]:
+    if (row["state"] == DELEGATE_JOB_RUNNING_STATE or
+            row["state"] == DELEGATE_JOB_DONE_STATE and row["result_payload"] is None) and row["execution_id"]:
         recover_delegate_job_execution(job_id)
         row = _delegate_job_row(job_id)
     result = dict(row)
+    if result["state"] == DELEGATE_JOB_DONE_STATE and not _complete_recovered_delegate_job_result(
+            _read_delegate_job_stored_payload(row)):
+        result["state"] = DELEGATE_JOB_LOST_STATE
+        result["terminal_reason"] = DELEGATE_JOB_RESULT_UNRECOVERABLE_REASON
     result.update(_delegate_job_workspace_details(row))
     if row["execution_id"]:
         from .delegate_phase_evidence import summarize_delegate_phase_evidence
@@ -651,9 +827,15 @@ def read_delegate_job_result(job_id):
                 "terminal_reason": DELEGATE_JOB_STORE_UNREADABLE_REASON}
     if row is None:
         return {"error": "not-found", "job_id": job_id}
-    if row["state"] == DELEGATE_JOB_RUNNING_STATE and row["execution_id"]:
+    if (row["state"] == DELEGATE_JOB_RUNNING_STATE or
+            row["state"] == DELEGATE_JOB_DONE_STATE and row["result_payload"] is None) and row["execution_id"]:
         recover_delegate_job_execution(job_id)
         row = _delegate_job_row(job_id)
+    payload = _read_delegate_job_stored_payload(row)
+    if row["state"] == DELEGATE_JOB_DONE_STATE and not _complete_recovered_delegate_job_result(payload):
+        return {"state": DELEGATE_JOB_LOST_STATE, "status": DELEGATE_JOB_LOST_STATE, "job_id": job_id,
+                "terminal_reason": DELEGATE_JOB_RESULT_UNRECOVERABLE_REASON,
+                **_delegate_job_workspace_details(row)}
     if row["state"] == DELEGATE_JOB_RUNNING_STATE:
         if _delegate_running_is_stale(row["updated_ts"]):
             return {"state": DELEGATE_JOB_FAILED_STATE, "status": DELEGATE_JOB_FAILED_STATE, "job_id": job_id,
@@ -661,19 +843,27 @@ def read_delegate_job_result(job_id):
         return {"state": DELEGATE_JOB_RUNNING_STATE, "status": DELEGATE_JOB_RUNNING_STATE, "job_id": job_id,
                 "terminal_reason": None}
     if row["result_payload"] is not None:
-        payload = json.loads(row["result_payload"])
-        if (isinstance(payload, dict)
-                and payload.get("kind") == DELEGATE_JOB_ARCHIVE_POINTER_KIND):
-            with gzip.open(Path(payload["path"]), "rt", encoding="utf-8") as archive_stream:
-                payload = json.load(archive_stream)
         if isinstance(payload, dict):
-            return {**payload, **_delegate_job_workspace_details(row), "state": row["state"]}
+            final = {**payload, **_delegate_job_workspace_details(row), "state": row["state"]}
+            if row["state"] != DELEGATE_JOB_DONE_STATE:
+                final["terminal_reason"] = row["terminal_reason"] or payload.get("reason")
+            return final
         return {"state": row["state"], "status": row["state"], "job_id": job_id,
                 "terminal_reason": row["terminal_reason"], "error": row["error"],
                 "result": payload, **_delegate_job_workspace_details(row)}
     return {"state": row["state"], "status": row["state"], "job_id": job_id,
             "terminal_reason": row["terminal_reason"], "error": row["error"],
             **_delegate_job_workspace_details(row)}
+
+
+def _read_delegate_job_stored_payload(row):
+    if row["result_payload"] is None:
+        return None
+    payload = json.loads(row["result_payload"])
+    if isinstance(payload, dict) and payload.get("kind") == DELEGATE_JOB_ARCHIVE_POINTER_KIND:
+        with gzip.open(Path(payload["path"]), "rt", encoding="utf-8") as archive_stream:
+            payload = json.load(archive_stream)
+    return payload
 
 
 def wait_for_delegate_job(job_id, timeout=None):
@@ -907,9 +1097,7 @@ def _delegate_jobs_maintenance_settings():
 
 def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_payloads=True, now=None):
     """Plan or apply bounded reaping and lossless payload archiving for delegate jobs."""
-    from .execution_journal import (EXECUTION_TERMINAL_STATES, _durable_execution_has_live_process,
-                                    recover_durable_execution)
-    from .warm_stdio_daemon import _warm_owner_identity_state, WARM_OWNER_IDENTITY_DEAD
+    from .execution_journal import recover_durable_execution
     from spendguard.store.spend_search.ledger_read_accessors import resolve_normalize_ledger_time_bound as normalize_ledger_time_bound, resolve_bind_ledger_time_bound as bind_ledger_time_bound
 
     clock = normalize_ledger_time_bound(now if now not in (None, "") else datetime.datetime.now(datetime.timezone.utc), "now", "<=")
@@ -943,35 +1131,34 @@ def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_
                     report["skipped"].append(row["job_id"])
                     continue
                 if not row["execution_id"]:
+                    # Creation persists the execution identity before inserting the job.
+                    # An ID-less row has no valid launch path; retain the orphan grace for
+                    # older or incomplete rows, then settle it only while the ID is still absent.
                     if row["updated_ts"] >= orphan_cutoff:
                         report["skipped"].append(row["job_id"])
                         continue
-                    report["reclaimed"].append(row["job_id"])
-                    if execute:
-                        updated = connection.execute(
-                            "UPDATE delegate_jobs SET state=?,updated_ts=?,terminal_reason=? "
-                            "WHERE job_id=? AND state=?",
-                            (DELEGATE_JOB_RECLAIMED_STATE, written_clock, DELEGATE_JOB_ORPHAN_REASON,
-                             row["job_id"], DELEGATE_JOB_RUNNING_STATE))
-                        if updated.rowcount != 1:
-                            report["reclaimed"].remove(row["job_id"])
-                            report["errors"].append(f"{row['job_id']}: terminal state CAS conflict")
+                    if not execute:
+                        report["reclaimed"].append(row["job_id"])
+                        continue
+                    updated = connection.execute(
+                        "UPDATE delegate_jobs SET state=?,updated_ts=?,terminal_reason=? "
+                        "WHERE job_id=? AND state=? AND (execution_id IS NULL OR execution_id='')",
+                        (DELEGATE_JOB_RECLAIMED_STATE, written_clock, DELEGATE_JOB_ORPHAN_REASON,
+                         row["job_id"], DELEGATE_JOB_RUNNING_STATE))
+                    if updated.rowcount == 1:
+                        report["reclaimed"].append(row["job_id"])
+                    else:
+                        report["errors"].append(f"{row['job_id']}: orphan state CAS conflict")
                     continue
                 try:
                     execution = recover_durable_execution(row["execution_id"])
-                    identity_state = _warm_owner_identity_state(
-                        execution.get("owner_pid"), execution.get("owner_birth"),
-                        execution.get("owner_psutil_version"))
                 except Exception as error:
                     report["errors"].append(f"{row['job_id']}: liveness unavailable: {error}")
                     continue
                 if execution.get("state") == "cancelling":
                     report["skipped"].append(row["job_id"])
                     continue
-                execution_is_terminal = execution.get("state") in EXECUTION_TERMINAL_STATES
-                execution_has_live_process = _durable_execution_has_live_process(execution)
-                if (not execution_is_terminal and execution_has_live_process
-                        and identity_state != WARM_OWNER_IDENTITY_DEAD):
+                if not _delegate_job_executor_proven_gone(execution):
                     report["skipped"].append(row["job_id"])
                     continue
                 if not execute:

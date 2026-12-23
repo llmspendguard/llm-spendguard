@@ -9,6 +9,7 @@ or a provider whose stream format is not codex's — must leave the inferred `lo
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from unittest.mock import patch
 
@@ -22,6 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from spendguard.manage.token_operations import delegate_jobs, execution_journal  # noqa: E402
 
 CHILD_COMPLETION_PROVIDER = "codex"
+CHILD_COMPLETION_OWNER_CODE = "import sys; sys.stdin.read()"
+CHILD_COMPLETION_OWNER_WAIT_S = 10
 CHILD_COMPLETION_THREAD = "child-completion-thread"
 CHILD_COMPLETION_FINAL_MESSAGE = "child completed after its owner died\n"
 CHILD_COMPLETION_INPUT_TOKENS = 1234
@@ -39,11 +42,22 @@ CHILD_COMPLETION_COMPLETED_EVENT = {
 CHILD_COMPLETION_FAILED_EVENT = {"type": "turn.failed", "error": {"message": "child turn failed"}}
 
 
-def child_completion_lost_job(provider, events, final_message):
+def child_completion_lost_job(provider, events, final_message, *, live_owner=False):
     """A job whose owner was inferred lost, with the given child artifacts already on disk."""
-    job_id = delegate_jobs.create_delegate_job(
-        kind="agentic", task_fingerprint=__name__, cwd=os.getcwd(), provider=provider,
-        intent=None, dirty_before=set())
+    if live_owner:
+        job_id = delegate_jobs.create_delegate_job(
+            kind="agentic", task_fingerprint=__name__, cwd=os.getcwd(), provider=provider,
+            intent=None, dirty_before=set(), owner_pid=os.getpid())
+    else:
+        with subprocess.Popen([sys.executable, "-c", CHILD_COMPLETION_OWNER_CODE],
+                              stdin=subprocess.PIPE) as owner:
+            try:
+                job_id = delegate_jobs.create_delegate_job(
+                    kind="agentic", task_fingerprint=__name__, cwd=os.getcwd(), provider=provider,
+                    intent=None, dirty_before=set(), owner_pid=owner.pid)
+            finally:
+                owner.kill()
+                owner.wait(timeout=CHILD_COMPLETION_OWNER_WAIT_S)
     execution_id = delegate_jobs._delegate_job_row(job_id)["execution_id"]
     paths = execution_journal.durable_execution_payload_paths(execution_id)
     paths["stdout"].write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
@@ -71,14 +85,15 @@ def test_completed_codex_child_supersedes_inferred_loss():
     assert row["state"] == delegate_jobs.DELEGATE_JOB_DONE_STATE, dict(row)
     assert row["terminal_reason"] == delegate_jobs.DELEGATE_JOB_CHILD_COMPLETION_REASON, dict(row)
     result = delegate_jobs.read_delegate_job_result(job_id)
-    assert result["text"] == CHILD_COMPLETION_FINAL_MESSAGE, result
+    assert result["execution"]["text"] == CHILD_COMPLETION_FINAL_MESSAGE, result
     assert result["status"] == "executed", result
     assert result["changed_files"] == CHILD_COMPLETION_CHANGED_FILES, result
     assert result["execution"]["thread"] == CHILD_COMPLETION_THREAD, result
     assert result["execution"]["in_tok"] == CHILD_COMPLETION_INPUT_TOKENS, result
     assert result["execution"]["out_tok"] == CHILD_COMPLETION_OUTPUT_TOKENS, result
     # The owner books the receipt; a recovered completion must say it was not booked, never invent one.
-    assert result["receipt"] is None, result
+    assert result["receipt"]["status"] == "unavailable", result
+    assert result["receipt"]["reason"] == delegate_jobs.DELEGATE_JOB_CHILD_COMPLETION_RECEIPT_NOTE, result
     record = execution_journal.recover_durable_execution(execution_id)
     assert record["state"] == "success", record
     assert record["terminal_authority"] == execution_journal.EXECUTION_CAPTURED_AUTHORITY, record
@@ -181,8 +196,9 @@ def warm_subagent_stream(include_completion=True):
     return events
 
 
-def warm_completion_lost_job(events, suffix=""):
-    job_id, execution_id = child_completion_lost_job(CHILD_COMPLETION_PROVIDER, events, "")
+def warm_completion_lost_job(events, suffix="", *, live_owner=False):
+    job_id, execution_id = child_completion_lost_job(
+        CHILD_COMPLETION_PROVIDER, events, "", live_owner=live_owner)
     paths = execution_journal.durable_execution_payload_paths(execution_id)
     if suffix:
         with paths["stdout"].open("a", encoding="utf-8") as stream:
@@ -204,7 +220,7 @@ def test_completed_warm_child_promotes_with_its_message_and_usage():
         delegate_jobs.recover_delegate_job_execution(job_id)
         result = delegate_jobs.read_delegate_job_result(job_id)
         assert result["state"] == delegate_jobs.DELEGATE_JOB_DONE_STATE, result
-        assert result["text"] == message, result
+        assert result["execution"]["text"] == message, result
         assert result["execution"]["thread"] == WARM_COMPLETION_THREAD, result
         assert (result["execution"]["in_tok"], result["execution"]["out_tok"]) == expected_tokens, result
         before = dict(delegate_jobs._delegate_job_row(job_id))
@@ -244,7 +260,7 @@ def test_incomplete_warm_child_evidence_stays_lost():
 def test_warm_completed_turn_survives_torn_tail_but_not_terminated_bad_line():
     job_id, _ = warm_completion_lost_job(warm_completion_stream(), suffix="{invalid")
     delegate_jobs.recover_delegate_job_execution(job_id)
-    assert delegate_jobs.read_delegate_job_result(job_id)["text"] == WARM_COMPLETION_MESSAGE
+    assert delegate_jobs.read_delegate_job_result(job_id)["execution"]["text"] == WARM_COMPLETION_MESSAGE
     bad_job_id, _ = warm_completion_lost_job(warm_completion_stream(), suffix="{invalid\n")
     delegate_jobs.recover_delegate_job_execution(bad_job_id)
     assert delegate_jobs._delegate_job_row(bad_job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
@@ -269,7 +285,7 @@ def test_warm_final_message_preserves_unicode_line_separators():
         delegate_jobs.recover_delegate_job_execution(job_id)
         result = delegate_jobs.read_delegate_job_result(job_id)
         assert result["state"] == delegate_jobs.DELEGATE_JOB_DONE_STATE, (separator, result)
-        assert result["text"] == commentary + final_message, (separator, result)
+        assert result["execution"]["text"] == commentary + final_message, (separator, result)
 
 
 def test_warm_bad_terminated_line_before_completion_stays_lost():
@@ -341,7 +357,7 @@ def test_warm_completed_turn_survives_missing_shared_stderr_archive(tmp_path):
     missing = tmp_path / "pruned-stderr.txt"
     execution_journal.reference_durable_execution_stderr(execution_id, missing)
     delegate_jobs.recover_delegate_job_execution(job_id)
-    assert delegate_jobs.read_delegate_job_result(job_id)["text"] == WARM_COMPLETION_MESSAGE
+    assert delegate_jobs.read_delegate_job_result(job_id)["execution"]["text"] == WARM_COMPLETION_MESSAGE
     recovered = execution_journal.recover_durable_execution(execution_id)
     assert recovered["shared_daemon_stderr_errors"] == [
         {"path": str(missing.resolve()), "exception": "FileNotFoundError"}]
@@ -360,7 +376,7 @@ def test_warm_promotion_resumes_after_journal_write():
     assert delegate_jobs._delegate_job_row(job_id)["state"] == delegate_jobs.DELEGATE_JOB_RUNNING_STATE
     with patch.object(execution_journal, "_durable_execution_owner_alive", return_value=False):
         delegate_jobs.recover_delegate_job_execution(job_id)
-    assert delegate_jobs.read_delegate_job_result(job_id)["text"] == WARM_COMPLETION_MESSAGE
+    assert delegate_jobs.read_delegate_job_result(job_id)["execution"]["text"] == WARM_COMPLETION_MESSAGE
 
 
 def test_unfinished_root_is_not_promoted_by_completed_subagent():
@@ -377,7 +393,7 @@ def test_completed_root_survives_later_open_subagent_turn():
     delegate_jobs.recover_delegate_job_execution(job_id)
     result = delegate_jobs.read_delegate_job_result(job_id)
     assert result["state"] == delegate_jobs.DELEGATE_JOB_DONE_STATE, result
-    assert result["text"] == WARM_COMPLETION_MESSAGE, result
+    assert result["execution"]["text"] == WARM_COMPLETION_MESSAGE, result
 
 
 def test_interleaved_subagent_messages_and_usage_do_not_enter_root_result():
@@ -396,7 +412,7 @@ def test_interleaved_subagent_messages_and_usage_do_not_enter_root_result():
     delegate_jobs.recover_delegate_job_execution(job_id)
     result = delegate_jobs.read_delegate_job_result(job_id)
     assert result["state"] == delegate_jobs.DELEGATE_JOB_DONE_STATE, result
-    assert result["text"] == WARM_COMPLETION_MESSAGE, result
+    assert result["execution"]["text"] == WARM_COMPLETION_MESSAGE, result
     assert (result["execution"]["in_tok"], result["execution"]["out_tok"]) == (
         WARM_COMPLETION_INPUT_TOKENS, WARM_COMPLETION_OUTPUT_TOKENS), result
 
@@ -431,7 +447,8 @@ def test_live_running_owner_is_not_promoted_by_captured_subagent_completion():
     assert dict(delegate_jobs._delegate_job_row(job_id)) == before
     assert execution_journal.recover_durable_execution(execution_id)["state"] == "running"
 
-    promoted_job_id, promoted_execution_id = warm_completion_lost_job(warm_completion_stream())
+    promoted_job_id, promoted_execution_id = warm_completion_lost_job(
+        warm_completion_stream(), live_owner=True)
     execution_journal.terminalize_durable_execution(
         promoted_execution_id, "success", expected_state="lost", result=WARM_COMPLETION_MESSAGE,
         terminal_reason=delegate_jobs.DELEGATE_JOB_CHILD_COMPLETION_REASON)

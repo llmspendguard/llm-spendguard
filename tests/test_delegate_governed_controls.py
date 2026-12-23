@@ -67,7 +67,8 @@ def create_controls_fixture_job():
 
 def assert_controls_wait_and_finish_signal():
     waiting_job_id = create_controls_fixture_job()
-    completion_payload = {"status": "executed", "execution": {"text": __name__}}
+    completion_payload = {"status": "executed", "execution": {"text": __name__},
+                          "receipt": {"source": __name__}}
     terminal_written = threading.Event()
     timeout_observed = threading.Event()
 
@@ -253,7 +254,11 @@ def assert_controls_cancel_refuses_under_worker_psutil_skew():
 
 def assert_controls_canonical_terminal_key():
     key_job_id = create_controls_fixture_job()
-    delegate_jobs.finish_delegate_job(key_job_id, state="done", result_payload={"status": "executed"})
+    delegate_jobs.finish_delegate_job(
+        key_job_id,
+        state="done",
+        result_payload={"status": "executed", "execution": {"text": "answer"}, "receipt": {}},
+    )
     assert delegate_jobs.read_delegate_job(key_job_id)["state"] == delegate_jobs.read_delegate_job_result(key_job_id)["state"]
     assert delegate_jobs.read_delegate_job(key_job_id)["status"] == "done"
     assert delegate_jobs.read_delegate_job_result(key_job_id)["status"] == "executed"

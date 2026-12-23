@@ -766,15 +766,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "lost",
+      "status": "failed",
       "status_owner_liveness": null,
       "warm": "unmarked",
       "claimant": "lost",
       "member": "lost",
-      "maintenance": "reclaimed"
+      "maintenance": "skipped"
     },
-    "label": "KEEP",
-    "reason": "No recorded owner follows the legacy path."
+    "label": "CHANGE",
+    "reason": "Promise B: no recorded owner or child cannot prove the executor died."
   },
   {
     "input": {
@@ -787,15 +787,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "lost",
+      "status": "failed",
       "status_owner_liveness": null,
       "warm": "unmarked",
       "claimant": "lost",
       "member": "lost",
-      "maintenance": "reclaimed"
+      "maintenance": "skipped"
     },
-    "label": "KEEP",
-    "reason": "No recorded owner follows the legacy path."
+    "label": "CHANGE",
+    "reason": "Promise B: no recorded owner or child cannot prove the executor died."
   },
   {
     "input": {
@@ -851,7 +851,7 @@
       "scenario": "terminal_execution"
     },
     "label": "CHANGE",
-    "reason": "Maintenance selects the terminal execution, while stale status reports the live owner failed.",
+    "reason": "Promise B: a live owner retains its job even after writing a terminal journal.",
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
@@ -860,7 +860,7 @@
       "warm": "alive",
       "claimant": "cancelling",
       "member": "success",
-      "maintenance": "reclaimed"
+      "maintenance": "skipped"
     }
   },
   {

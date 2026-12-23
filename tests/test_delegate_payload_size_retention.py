@@ -38,14 +38,16 @@ def test_delegate_payload_finish_containment_and_retention():
                     "cwd,dirty_before) VALUES(?,?,?,?,?,?,?,?)",
                     (PAYLOAD_TEST_JOB, timestamp, timestamp, payload_jobs.DELEGATE_JOB_RUNNING_STATE,
                      "agentic", PAYLOAD_TEST_JOB, home, "[]"))
-            whole_payload = {"text": "whole evidence 🐘" * PAYLOAD_REPETITIONS, "tail": "final evidence"}
+            whole_payload = {"status": payload_jobs.DELEGATE_JOB_EXECUTED_STATUS,
+                             "execution": {"text": "whole evidence 🐘" * PAYLOAD_REPETITIONS},
+                             "receipt": {"source": __name__}, "tail": "final evidence"}
             payload_jobs.finish_delegate_job(PAYLOAD_TEST_JOB, state=payload_jobs.DELEGATE_JOB_DONE_STATE,
                                              result_payload=whole_payload)
             row = payload_jobs._delegate_job_row(PAYLOAD_TEST_JOB)
             assert len(row["result_payload"].encode()) < PAYLOAD_LIMIT_BYTES, "large body stayed inline"
             archive = Path(row["payload_archive_path"])
             assert archive.is_file()
-            assert payload_jobs.read_delegate_job_result(PAYLOAD_TEST_JOB)["text"] == whole_payload["text"]
+            assert payload_jobs.read_delegate_job_result(PAYLOAD_TEST_JOB)["execution"]["text"] == whole_payload["execution"]["text"]
             assert payload_jobs.read_delegate_job_result(PAYLOAD_TEST_JOB)["tail"] == whole_payload["tail"]
             with payload_jobs._open_delegate_jobs_connection() as connection:
                 allocated_bytes = (connection.execute("PRAGMA page_count").fetchone()[0]

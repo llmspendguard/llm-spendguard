@@ -22,7 +22,9 @@ if DOOR_CHILD_ARG not in sys.argv:
     raise SystemExit(result.returncode)
 
 from spendguard.interface import mcp_server
-from spendguard.interface.capability_registry import CAPABILITIES, MCP_CONTRACTS, resolve_capability_callable
+from spendguard.interface.capability_registry import (
+    CAPABILITIES, MCP_CONTRACTS, resolve_capability_callable,
+)
 from spendguard.interface.capability_surface_generation import build_generated_capability_tools
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -190,7 +192,21 @@ def assert_registry_mcp_contract(capabilities, legacy, baseline, dispatch, listi
             parameter.name for parameter in parameters
             if parameter.required and parameter.kind != "VAR_POSITIONAL"}, name
     for name in legacy_names:
-        assert published[name] == frozen[name], name
+        if name == "spendguard_delegate":
+            current = json.loads(json.dumps(published[name]))
+            max_lines_property = current["inputSchema"]["properties"].pop("max_lines")
+            assert max_lines_property == {
+                "type": "integer",
+                "minimum": 1,
+            "default": mcp_server.mcp_declared_setting_default("delegate", "result_max_lines"),
+                "description": "maximum answer lines; defaults to delegate.result_max_lines setting",
+            }
+            description_line = "max_lines: " + max_lines_property["description"] + "\n"
+            assert current["description"].count(description_line) == 1
+            current["description"] = current["description"].replace(description_line, "")
+            assert current == frozen[name], name
+        else:
+            assert published[name] == frozen[name], name
 
 
 def verify_mcp_contract_registry_variants():
