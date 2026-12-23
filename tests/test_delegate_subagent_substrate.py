@@ -250,7 +250,7 @@ def test_delegate_overlong_result_fails_without_truncating_execution_evidence(tm
     estimate = {"plan": SUBSTRATE_TEST_PLAN, "model": SUBSTRATE_TEST_MODEL,
                 "input_tokens": 1, "output_tokens": 1, "real_api_usd": 0.0}
     complete_lines = [f"evidence line {index}"
-                      for index in range(delegate_router.DELEGATE_EXECUTION_RESULT_MAX_LINES + 1)]
+        for index in range(delegate_router._delegate_result_line_limit() + 1)]
     complete_text = "\n".join(complete_lines)
     with patch.object(delegate_router, "classify_task", return_value=classification), \
             patch.object(delegate_router, "delegation_lanes_ready",

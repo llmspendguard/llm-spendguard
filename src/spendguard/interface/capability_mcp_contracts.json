@@ -134,6 +134,12 @@
           "type": "string",
           "description": "configured plan or auto (default auto)"
         },
+        "max_lines": {
+          "type": "integer",
+          "minimum": 1,
+          "default_setting": ["delegate", "result_max_lines"],
+          "description": "maximum answer lines; defaults to delegate.result_max_lines setting"
+        },
         "cwd": {
           "type": "string",
           "description": "absolute trusted target repo path; required for execute=true agentic tasks"
