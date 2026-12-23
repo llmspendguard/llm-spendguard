@@ -88,12 +88,10 @@ with patch.object(ledger_connection, "LEDGER_READ_ROW_CAP", HOOK_TEST_ROW_CAP), 
         patch.object(ledger_read, "DEFAULT_LEDGER_READ_ROW_CAP", HOOK_TEST_ROW_CAP), \
         patch.object(config, "disabled", return_value=False), \
         patch.object(residency_gate, "_residency_configured_boolean", return_value=True), \
-        patch.object(residency_gate, "residency_nudge_thresholds_met", return_value=True), \
-        patch.object(residency_gate, "_judge_residency_delegability", return_value={"delegable": True}), \
-        patch("spendguard.manage.admission.plan_admission.hosting_plan_in_near_cap_band", return_value=False):
+        patch.object(residency_gate, "residency_nudge_thresholds_met", return_value=True):
     hook_result = residency_gate.evaluate_posttooluse(hook_payload)
     record_script_check(fails, "hook fires using real trajectory above the read cap",
-                        "classifier judged it delegable" in hook_result.get("systemMessage", ""))
+                        hook_result.get("systemMessage", "").startswith("spendguard residency: this fixture result added "))
     try:
         claudecode._cc_conv_rows()
     except LedgerReadTooLarge:

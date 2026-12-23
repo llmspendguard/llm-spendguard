@@ -2,6 +2,22 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [Unreleased]
+
+### Changed
+- **The residency hook states size and cost only, and makes no model call.** For a large tool result in a long session it prints
+  one line: how large the result is, about how many tokens, and what keeping it costs if the session runs the configured number of
+  further turns. The cost is shown only when the session's model has a cache-read price in the catalogue; another model's price is
+  never used. The hook no longer asks a model whether the result could have been delegated, keeps no verdict cache and gives no
+  advice about subagents or plans. Thresholds, the kill switch and fail-open behaviour are unchanged, and Claude Code and Codex get
+  the same line. Sizes are still measured from the hook's own input, which can differ from what the model received, for example
+  after an Edit or when another hook replaced the result with a preview.
+
+### Removed
+- Settings `residency_gate.judge_output_tokens`, `residency_gate.judge_rationale_max_chars` and `residency_gate.verdict_cache_max`,
+  with their environment variables. A config file that still has them causes no error; `spendguard config` lists them as
+  undeclared. The file `residency_gate/verdicts.json` in spendguard's home is no longer read or written.
+
 ## [0.16.85] — 2026-12-22
 
 ### Added
