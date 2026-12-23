@@ -674,25 +674,16 @@ class _MeteredRateAttempt:
         self.lock = threading.Lock()
 
     def admit_prepared_metered_request(self):
-        """The SDK request callable is the conservative send boundary; every later retry reserves again."""
+        """Claim one row at the SDK boundary; every later entry reserves its own row."""
         from . import xp_rate_window
         with self.lock:
             if self.closed:
                 raise xp_rate_window.RateDeadline("metered admission closed before provider request")
-            retry = self.sent
-        if retry:
-            extra = _MeteredRateRowHandle()
-            xp_rate_window.reserve(self.key, self.limits, self.est_tokens,
-                                   deadline_s=max(0.0, self.deadline_at - time.monotonic()), reservation=extra)
-            with self.lock:
-                if self.closed:
-                    self.return_unsent_metered_row(extra)
-                    raise xp_rate_window.RateDeadline("metered admission closed before provider retry")
-                self.sent = True
-        else:
-            with self.lock:
-                if self.closed:
-                    raise xp_rate_window.RateDeadline("metered admission closed before provider request")
+            if self.sent:
+                extra = _MeteredRateRowHandle()
+                xp_rate_window.reserve(self.key, self.limits, self.est_tokens,
+                                       deadline_s=max(0.0, self.deadline_at - time.monotonic()), reservation=extra)
+            else:
                 self.sent = True
 
     def finish_metered_rate_attempt(self):
@@ -701,7 +692,15 @@ class _MeteredRateAttempt:
             self.closed = True
             never_sent = not self.sent
         if never_sent:
-            self.return_unsent_metered_row(self.initial)
+            try:
+                self.return_unsent_metered_row(self.initial)
+            except Exception as error:
+                # A refused cleanup keeps its row charged until window expiry.
+                # The caller's pre-send outcome, including an acquire failure,
+                # must not be replaced by this cleanup failure.
+                print(f"[spendguard] shared rate reservation return failed "
+                      f"(key={self.key}, reservation_id={self.initial.identifier}; "
+                      f"{type(error).__name__}: {error})", file=sys.stderr)
 
     def return_unsent_metered_row(self, reservation):
         """Remove only this attempt's unsent row from the cross-process rate window."""
@@ -1394,8 +1393,10 @@ class Governor:
                     if not rate_attempt.sent:
                         bucket.return_unsent_bucket_rate(rate_attempt.est_tokens)
         except Exception as error:
-            print(f"[spendguard] shared rate reservation return failed ({type(error).__name__}: {error})",
-                  file=sys.stderr)
+            print(f"[spendguard] shared rate reservation return failed "
+                  f"(key={rate_attempt.key if rate_attempt else key}, "
+                  f"reservation_id={rate_attempt.initial.identifier if rate_attempt else None}; "
+                  f"{type(error).__name__}: {error})", file=sys.stderr)
         if xp is not None:
             try:
                 xp.release()
