@@ -23,10 +23,21 @@ from ..manage.admission.budget_accessors import conv_id, project_tag
 
 _callbacks = []
 _q = None
-_worker = None
+_worker = None      # None: never started; Thread: draining; False: stopped at interpreter exit
 _lock = threading.Lock()
 _cfg_cache = None
 _cfg_mtime = 0.0        # config.json mtime the cache was built from — re-read when it changes (long-lived process)
+
+
+def _reset_emit_worker_in_child():
+    global _q, _worker, _lock
+    _q = None
+    _worker = None
+    _lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_emit_worker_in_child)
 
 
 def on_event(fn: "Callable[[dict], Any]") -> "Callable[[dict], Any]":
@@ -69,18 +80,45 @@ def _emit_config():
 def _ensure_worker():
     global _q, _worker
     if _worker is not None:
+        # A running worker — or the stopped-at-exit sentinel, so a late emit during
+        # shutdown never restarts a worker nobody can still join.
         return
     with _lock:
         if _worker is not None:
             return
         _q = queue.Queue(maxsize=2000)
         _worker = threading.Thread(target=_drain, name="spendguard-emit", daemon=True)
+        from spendguard.store.configuration import EXIT_PHASE_PRODUCERS, register_configured_package_exit_stop
+        if not register_configured_package_exit_stop("emit_worker", EXIT_PHASE_PRODUCERS, stop_emit_worker):
+            _worker = False
+            _q = None
+            return
         _worker.start()
+
+
+def stop_emit_worker(deadline=None):
+    """Drain accepted sink events within the shared exit grace."""
+    global _worker
+    with _lock:
+        worker, _worker = _worker, False   # False: the stopped sentinel — no restart after exit
+    if _q is not None:
+        try:
+            _q.put_nowait((None, None))
+        except queue.Full:
+            # A full queue already wakes its consumer. It drains before exit.
+            pass
+    from spendguard.store.configuration import join_package_exit_thread
+    join_package_exit_thread(worker if worker is not False else None, deadline)
 
 
 def _drain():
     while True:
-        event, cfg = _q.get()
+        try:
+            event, cfg = _q.get_nowait() if _worker is False else _q.get()
+        except queue.Empty:
+            return
+        if event is None:
+            continue
         url = cfg.get("webhook")
         if url:
             try:
@@ -183,9 +221,12 @@ def emit(event):
         cfg = _emit_config()
         if cfg.get("webhook") or cfg.get("otel"):
             _ensure_worker()
-            try:
-                _q.put_nowait((event, cfg))
-            except queue.Full:
-                pass
+            with _lock:
+                if _worker is False:
+                    return
+                try:
+                    _q.put_nowait((event, cfg))
+                except queue.Full:
+                    pass
     except Exception:
         pass

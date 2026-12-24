@@ -19,6 +19,7 @@ import logging
 import traceback
 import time
 import threading
+import os
 import contextvars
 from typing import TypedDict, NotRequired, Literal
 
@@ -33,6 +34,30 @@ _SWEEP_SETUP_REASON_SINK = contextvars.ContextVar("sweep_setup_reason_sink", def
 _REMEDIATION_REASON_SINK = contextvars.ContextVar("remediation_reason_sink", default=None)
 _METERED_REASON_SINK = contextvars.ContextVar("metered_reason_sink", default=None)
 _HEALTH_WRITE_REASON_SINK = contextvars.ContextVar("health_write_reason_sink", default=None)
+_HEALTH_SWEEP_SETUP_STOP = threading.Event()   # cooperative release for an in-flight setup at interpreter exit
+_health_sweep_setup_threads = []
+_health_sweep_setup_lock = threading.Lock()
+
+
+def _reset_health_sweep_setup_in_child():
+    global _HEALTH_SWEEP_SETUP_STOP, _health_sweep_setup_threads, _health_sweep_setup_lock
+    _HEALTH_SWEEP_SETUP_STOP = threading.Event()
+    _health_sweep_setup_threads = []
+    _health_sweep_setup_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_health_sweep_setup_in_child)
+
+
+def stop_health_sweep_setup_worker(deadline=None):
+    """Stop setup admission and bound joins on its real work."""
+    with _health_sweep_setup_lock:
+        _HEALTH_SWEEP_SETUP_STOP.set()
+        workers = tuple(_health_sweep_setup_threads)
+    from spendguard.store.configuration import join_package_exit_thread
+    for worker in workers:
+        join_package_exit_thread(worker, deadline)
 
 
 class SweepReasonAccumulator:
@@ -375,6 +400,9 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
             pl = plan()
             estimate = sweep_estimate(pl)
             if any(mid for _, mid in pl["metered"]):
+                if _HEALTH_SWEEP_SETUP_STOP.is_set():
+                    # Interpreter exit stopped the sweep; nobody consumes the result.
+                    return
                 import importlib
                 for sdk in ("anthropic", "openai"):
                     try:
@@ -391,7 +419,26 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
         finally:
             _SWEEP_SETUP_REASON_SINK.reset(token)
 
-    threading.Thread(target=_health_sweep_setup, daemon=True).start()
+    global _health_sweep_setup_thread
+    if _HEALTH_SWEEP_SETUP_STOP.is_set():
+        # After the interpreter-exit stop, no setup thread restarts: answer with the
+        # stopped partial shape instead of starting a worker nobody will stop.
+        shared_reasons.record_health_cause("unreviewed", "warmup", "interpreter exit stopped the sweep")
+        result = {"estimate": None, "lanes": {}, "metered": {},
+                  "partial_reason": "interpreter exit stopped the sweep",
+                  "warmup_s": time.monotonic() - warmup_started, "lane_scheduling": {}}
+        sweep_outcome(result, reasons=shared_reasons)
+        return result
+    _health_sweep_setup_thread = threading.Thread(target=_health_sweep_setup,
+                                                  name="spendguard-health-sweep-setup", daemon=True)
+    from spendguard.store.configuration import (
+        EXIT_PHASE_LEDGER_WORKERS, register_configured_package_exit_stop,
+    )
+    with _health_sweep_setup_lock:
+        if not _HEALTH_SWEEP_SETUP_STOP.is_set() and register_configured_package_exit_stop(
+                "health_sweep_setup", EXIT_PHASE_LEDGER_WORKERS, stop_health_sweep_setup_worker):
+            _health_sweep_setup_threads.append(_health_sweep_setup_thread)
+            _health_sweep_setup_thread.start()
     try:
         pl, estimate, setup_error = setup_result.get(timeout=min(HEALTH_WARMUP_DEADLINE_S, max(0.0, deadline - time.monotonic())))
     except queue.Empty:

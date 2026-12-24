@@ -14,7 +14,7 @@ import threading
 import time
 
 from ... import config
-from ...ledger_fork_locks import new_fork_reset_ledger_state
+from ..configuration import new_fork_reset_ledger_state
 from ...config_schema import SETTINGS
 from ...schema_indexes import ensure_ordered_index_coverage
 from .content_compression import decompress_retained_text

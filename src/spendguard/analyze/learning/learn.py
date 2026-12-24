@@ -7,7 +7,7 @@ conversation/decision/script nodes + edges come in Layer 2 (mining).
 """
 import datetime, threading, json
 from ...store.configuration.config_accessors import open_ledger_op, open_pooled_ledger_conn, new_uid
-from ...ledger_fork_locks import new_fork_reset_ledger_state
+from ...store.configuration import new_fork_reset_ledger_state
 from spendguard.store.money_ledger.ledger_write_decorators import serialize_ledger_function
 
 _lock = new_fork_reset_ledger_state(globals(), "_lock", threading.RLock)

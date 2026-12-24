@@ -1,10 +1,13 @@
-"""Child probe: run the doctor startup-gate flow, then report threads alive at exit.
+"""Child probe: start one package thread through the package's own code path, exit, report.
 
-The probe hook drains every later-registered atexit hook first (atexit is LIFO and
-the package's own hooks registered during interpreter startup), so the observation
-matches the thread state the interpreter will actually finalize with. The doctor
-test re-execs [sys.executable] + sys.argv for its isolation pass, so its source is
-exec'd in-process rather than via runpy, keeping sys.argv[0] on this probe.
+Scenario argv[1] selects which package thread to start; with no argument the probe
+runs the doctor startup-gate flow (the original probe). The probe hook is registered
+first, so it runs after every package hook: it drains any remaining exit hooks, runs
+the scenario's extra exit checks, then reports every non-main thread with its FULL
+stack so an unnamed package thread is visible through its package frames. Scenarios
+that block a worker do so on the module's stop signal when the code has one
+(getattr fallback: a never-set local event on code that predates the fix), so the
+case is deterministic on both sides of the fix — never a timing race.
 """
 import atexit
 import sys
@@ -12,8 +15,11 @@ import threading
 
 DOCTOR_STARTUP_GATE_TEST = "tests/test_doctor_startup_gate_verdict.py"
 EXIT_THREAD_PROBE_SENTINEL = "EXIT-THREAD-PROBE-COMPLETE"
+PROBE_PACKAGE_EXIT_GRACE_S = 0.01
+EXIT_GRACE_LAZY_RESOLVED_MARKER = "EXIT-GRACE-LAZY-RESOLVED"
 
 _exit_hooks_drained = False
+_extra_exit_checks = []
 
 
 def report_threads_alive_after_exit_hooks():
@@ -22,18 +28,582 @@ def report_threads_alive_after_exit_hooks():
         return
     _exit_hooks_drained = True
     atexit._run_exitfuncs()
+    for check in _extra_exit_checks:
+        check()
     frames = sys._current_frames()
     for thread in threading.enumerate():
         if thread is threading.main_thread():
             continue
+        locations = []
         frame = frames.get(thread.ident)
-        location = f"{frame.f_code.co_filename}:{frame.f_lineno}" if frame is not None else "no-frame"
-        print(f"ALIVE-THREAD name={thread.name!r} at={location}", file=sys.stderr, flush=True)
+        while frame is not None:
+            locations.append(f"{frame.f_code.co_filename}:{frame.f_lineno}")
+            frame = frame.f_back
+        print(f"ALIVE-THREAD name={thread.name!r} at={';'.join(locations) or 'no-frame'}",
+              file=sys.stderr, flush=True)
     print(EXIT_THREAD_PROBE_SENTINEL, file=sys.stderr, flush=True)
 
 
 atexit.register(report_threads_alive_after_exit_hooks)
 
-with open(DOCTOR_STARTUP_GATE_TEST) as doctor_test_source:
-    exec(compile(doctor_test_source.read(), DOCTOR_STARTUP_GATE_TEST, "exec"),
-         {"__name__": "__main__", "__file__": DOCTOR_STARTUP_GATE_TEST})
+
+def _scenario_emit_worker():
+    """The webhook/OTel drain worker, started by the emit() fan-out."""
+    import os
+    os.environ["SPENDGUARD_WEBHOOK"] = "http://127.0.0.1:9/exit-probe"  # refused loopback; never leaves the host
+    from spendguard.egress import emit
+    emit.emit({"kind": "realtime", "provider": "exit-probe", "model": "exit-probe", "cost": 0.0})
+
+
+def _scenario_ledger_pool_reaper():
+    """The ledger thread-pool reaper, started by registering a pool from a worker thread."""
+    from spendguard.store.configuration import ledger_connection
+    registered = threading.Event()
+    hold = threading.Event()
+
+    def pool_owner():
+        ledger_connection._LEDGER_THREAD_POOL_REAPER.register_ledger_thread_pool({})
+        registered.set()
+        hold.wait()   # stay alive so the reaper keeps sweeping this pool
+
+    threading.Thread(target=pool_owner, name="exit-probe-pool-owner", daemon=True).start()
+    registered.wait()
+
+
+def _scenario_mcp_deadletter_worker():
+    """The MCP deadletter drain worker, started by service_mcp_spend_deadletters."""
+    import spendguard.store.money_ledger.ledger_deadletter as ledger_deadletter
+    from spendguard.interface import mcp_fd_lifecycle
+    from spendguard.manage.admission import admission_accessors
+
+    spool = admission_accessors.resolve_spend_event_retry_paths()[0]
+    spool.parent.mkdir(parents=True, exist_ok=True)
+    spool.write_bytes(b'{"event": "exit-probe"}\n')
+
+    def blocked_drain(*args, **kwargs):
+        gate = getattr(mcp_fd_lifecycle, "_mcp_deadletter_stop", None)
+        if gate is None:
+            threading.Event().wait()   # pre-fix code has no stop signal: block forever
+        else:
+            gate.wait()
+        return {"errors": [], "retained": [], "committed": []}
+
+    ledger_deadletter.drain_spend_deadletter_events = blocked_drain
+    mcp_fd_lifecycle.service_mcp_spend_deadletters()
+
+
+def _scenario_storm_planner():
+    """The storm coalescer planner, started by submit_request with injected fakes."""
+    from spendguard.manage.token_operations.storm_coalescer import StormCoalescer
+    coalescer = StormCoalescer(
+        execute_realtime=lambda request: {"text": "ok"},
+        execute_batch=lambda items: {},
+        batch_chunk_planner=lambda count, provider: {"chunks": [count]},
+        sustainable_rate_per_s=1000.0, horizon_s=1.0)
+    # The fake resolves without any timing assumption; the planner then idles in its
+    # condition wait, which is the state the exit hook must stop and join.
+    coalescer.submit_request({"prompt": "exit-probe"}).result()
+
+
+def _scenario_settlement_callback_executor():
+    """The settlement workers and their per-task callback thread, started by the shared executor."""
+    from spendguard.manage.routing import lane_balance
+    executor = lane_balance._shared_settlement_callback_executor()
+
+    def blocked_settlement():
+        gate = getattr(executor, "_stopping", None)
+        if gate is None:
+            threading.Event().wait()   # pre-fix code has no stop signal: block forever
+        else:
+            gate.wait()
+
+    executor.submit_settlement(blocked_settlement)
+
+
+def _scenario_health_sweep_setup_worker():
+    """The health sweep setup worker, started by sweep(run=True) and abandoned at the warmup deadline."""
+    import time
+    from spendguard.analyze.measurement import reliability
+    real_plan = reliability.plan
+
+    def blocked_plan():
+        gate = getattr(reliability, "_HEALTH_SWEEP_SETUP_STOP", None)
+        if gate is None:
+            threading.Event().wait()   # pre-fix code has no stop signal: block forever
+        else:
+            gate.wait()
+        return real_plan()
+
+    reliability.plan = blocked_plan
+    # The plan can never finish inside the deadline, so sweep returns through the
+    # warmup-deadline branch while the setup worker is still blocked — on any machine.
+    reliability.sweep(run=True, deadline=time.monotonic() + 0.2)
+
+
+def _scenario_zero_billable_worker():
+    """The zero-billable worker that outlives its call on the confirmed-cancel path."""
+    from spendguard.manage.admission import escalation_ladder
+
+    def blocked_run():
+        gate = getattr(escalation_ladder, "_ZERO_BILLABLE_STOP", None)
+        if gate is None:
+            threading.Event().wait()   # pre-fix code has no stop signal: block forever
+        else:
+            gate.wait()
+
+    outcome = escalation_ladder.cancel_on_zero_billable(
+        blocked_run, 0.05, transport="subscription", cancel=lambda: True)
+    assert outcome["stall_outcome"] == "stalled_zerobill_cancelled", outcome
+
+
+def _scenario_mcp_health_operation_thread():
+    """The MCP health operation thread, abandoned when the response deadline wins."""
+    from spendguard.analyze.measurement import reliability
+    from spendguard.interface import mcp_server
+
+    def blocked_health_operation(args, deadline, progress, reasons):
+        gate = getattr(mcp_server, "_mcp_health_operation_stop", None)
+        if gate is None:
+            threading.Event().wait()   # pre-fix code has no stop signal: block forever
+        else:
+            gate.wait()
+        return {}
+
+    mcp_server._health_operation_until_deadline = blocked_health_operation
+    reliability.HEALTH_OVERALL_DEADLINE_S = 0.2
+    mcp_server.capability_health_operation({})
+
+
+def _scenario_codex_prewarm_thread():
+    """The codex pre-warm thread, started by _prewarm_codex_daemon."""
+    from spendguard.generate.execution import execution_accessors
+    from spendguard.interface import mcp_server
+    from spendguard.manage.token_operations import token_operations_accessors
+
+    def blocked_resolve_ensure_running():
+        gate = getattr(mcp_server, "_codex_prewarm_stop", None)
+        if gate is None:
+            threading.Event().wait()   # pre-fix code has no stop signal: block forever
+        else:
+            gate.wait()
+
+    execution_accessors.resolve__daemon_enabled = lambda: True
+    # The prewarm thread body calls resolve_ensure_running() itself, so the block
+    # lives inside the resolver, not in the callable it returns.
+    token_operations_accessors.resolve_ensure_running = blocked_resolve_ensure_running
+    mcp_server._prewarm_codex_daemon()
+
+
+def _scenario_codex_broker_serve_waiter():
+    """Start the broker's accept waiter without starting provider workers."""
+    from spendguard.manage.token_operations import codex_daemon
+    from spendguard.manage.token_operations import codex_broker_owner
+
+    broker = codex_daemon._DAEMON
+    codex_broker_owner.launchd_codex_broker_owner_supported = lambda: False
+    broker._local.ensure_running = lambda: None
+    broker._local.shutdown = lambda deadline=None: None
+    assert broker._become_owner_if_available()
+    assert broker._serve_thread is not None and broker._serve_thread.is_alive()
+
+
+def _scenario_snapshot_verifier_waiter():
+    """The verifier waiter preserves accepted process work at package shutdown."""
+    from unittest.mock import patch
+    from spendguard.platform import full_snapshot_retention
+
+    class WaitingVerifier:
+        def __init__(self):
+            self.done = threading.Event()
+            self.terminated = False
+
+        def poll(self):
+            return 0 if self.done.is_set() else None
+
+        def terminate(self):
+            self.terminated = True
+            self.done.set()
+
+        def wait(self):
+            self.done.wait()
+            return 0
+
+    process = WaitingVerifier()
+    with patch("subprocess.Popen", return_value=process):
+        full_snapshot_retention._start_full_snapshot_verifier("state", 0)
+
+    def verifier_process_preserved_then_reaped():
+        waiter, _ = full_snapshot_retention._full_snapshot_waiters[-1]
+        assert not process.terminated, "exit stop cut off accepted verification"
+        assert waiter.is_alive(), "waiter unexpectedly exited before verifier"
+        process.terminate()  # test cleanup after checking the production exit policy
+        waiter.join()
+
+    _extra_exit_checks.append(verifier_process_preserved_then_reaped)
+
+
+def _scenario_health_sweep_setup_never_started():
+    """A setup worker whose start was suppressed must not trip the exit hook.
+
+    Mirrors tests/test_reliability_unmeasured_health.py's warmup test, which
+    patches threading.Thread.start: the worker object is registered but never
+    started, and a stop hook that joins it raises RuntimeError at interpreter
+    exit (exit code stays 0, so only the stderr text exposes it).
+    """
+    import queue
+    from unittest.mock import patch
+    from spendguard.analyze.measurement import reliability
+    with patch("threading.Thread.start"), patch("queue.Queue.get", side_effect=queue.Empty):
+        reliability.sweep(run=True)
+
+
+def _scenario_blocked_worker_respects_shared_grace():
+    """The exit hook returns while an uncooperative setup worker is still blocked."""
+    import json
+    import time
+    from spendguard.store.configuration import config
+    from spendguard.analyze.measurement import reliability
+
+    config.CONFIG_JSON.parent.mkdir(parents=True, exist_ok=True)
+    config.CONFIG_JSON.write_text(json.dumps({
+        config.PACKAGE_EXIT_GRACE_CONFIG_SECTION: {
+            config.PACKAGE_EXIT_GRACE_CONFIG_KEY: PROBE_PACKAGE_EXIT_GRACE_S,
+        },
+    }))
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocked_plan():
+        entered.set()
+        release.wait()
+        return None
+
+    reliability.plan = blocked_plan
+    reliability.sweep(run=True, deadline=time.monotonic() + reliability.HEALTH_WARMUP_DEADLINE_S)
+    entered.wait()
+
+    def check_grace_returned():
+        assert any(worker.is_alive() for worker in reliability._health_sweep_setup_threads)
+        print("BLOCKED-WORKER-EXIT-HOOK-RETURNED", file=sys.stderr, flush=True)
+        release.set()
+        for worker in reliability._health_sweep_setup_threads:
+            worker.join()
+
+    _extra_exit_checks.append(check_grace_returned)
+
+
+def _scenario_deadletter_precedes_late_ledger_close():
+    """Replay finishes before ledger close even when that phase registers last."""
+    import spendguard.store.money_ledger.ledger_deadletter as ledger_deadletter
+    from spendguard.interface import mcp_fd_lifecycle
+    from spendguard.manage.admission import admission_accessors
+
+    observed = []
+    entered = threading.Event()
+    spool = admission_accessors.resolve_spend_event_retry_paths()[0]
+    spool.parent.mkdir(parents=True, exist_ok=True)
+    spool.write_bytes(b'{}\n')
+
+    def replay(*args, **kwargs):
+        entered.set()
+        mcp_fd_lifecycle._mcp_deadletter_stop.wait()
+        observed.append("replay")
+        return {"errors": [], "retained": [], "committed": []}
+
+    ledger_deadletter.drain_spend_deadletter_events = replay
+    mcp_fd_lifecycle.service_mcp_spend_deadletters()
+    entered.wait()
+    from spendguard.store.money_ledger import ledger_writer
+    from spendguard.platform.package_process_lifecycle_hooks import (
+        EXIT_PHASE_LEDGER_CLOSE, register_package_exit_stop,
+    )
+    ledger_writer.close_ledger_writers = lambda: observed.append("close")
+    register_package_exit_stop("ledger_writer_close", EXIT_PHASE_LEDGER_CLOSE,
+                               lambda _deadline: ledger_writer.close_ledger_writers(), persistent=True)
+    _extra_exit_checks.append(lambda: observed == ["replay", "close"] or
+                              (_ for _ in ()).throw(AssertionError(observed)))
+
+
+def _scenario_fork_can_start_after_parent_stop(stop_parent):
+    """Fork child gets fresh owner and coordinator state in either parent state."""
+    import os
+    from spendguard.egress import emit
+    from spendguard.platform.package_process_lifecycle_hooks import run_package_exit_stops
+
+    emit._ensure_worker()
+    if stop_parent:
+        run_package_exit_stops()
+    child_pid = os.fork()
+    if child_pid == 0:
+        emit._ensure_worker()
+        worker = emit._worker
+        assert worker is not False and worker.is_alive()
+        run_package_exit_stops()
+        assert not worker.is_alive()
+        return
+    _, status = os.waitpid(child_pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+
+def _scenario_reaper_join_mutation_guard():
+    """The reaper's join must run; removing only it fails this probe."""
+    from spendguard.store.configuration.ledger_thread_pool_reaper import LedgerThreadPoolReaper
+
+    reaper = LedgerThreadPoolReaper(threading.Condition())
+    registered = threading.Event()
+    release = threading.Event()
+
+    def register_from_owner():
+        reaper.register_ledger_thread_pool({})
+        registered.set()
+        release.wait()
+
+    owner = threading.Thread(target=register_from_owner, daemon=True)
+    owner.start()
+    registered.wait()
+    worker = reaper.thread
+    original_join = worker.join
+    joined = threading.Event()
+
+    def observed_join(*args, **kwargs):
+        joined.set()
+        return original_join(*args, **kwargs)
+
+    worker.join = observed_join
+    def assert_join_and_release_owner():
+        assert joined.is_set(), "reaper join was removed"
+        release.set()
+        owner.join()
+
+    _extra_exit_checks.append(assert_join_and_release_owner)
+
+
+def _scenario_fork_coordinator_latch_resets_in_child():
+    """A parent-stopped coordinator must run fresh stops in the forked child."""
+    import os
+    from spendguard.platform.package_process_lifecycle_hooks import (
+        EXIT_PHASE_PRODUCERS, register_package_exit_stop, run_package_exit_stops,
+    )
+    parent_ran = []
+    register_package_exit_stop("fork_latch_parent_probe", EXIT_PHASE_PRODUCERS,
+                               lambda _deadline: parent_ran.append("parent"))
+    run_package_exit_stops()
+    assert parent_ran == ["parent"]
+    child_pid = os.fork()
+    if child_pid == 0:
+        child_ran = []
+        register_package_exit_stop("fork_latch_child_probe", EXIT_PHASE_PRODUCERS,
+                                   lambda _deadline: child_ran.append("child"))
+        run_package_exit_stops()
+        assert child_ran == ["child"], "child stop never ran: the one-way latch survived the fork"
+        assert parent_ran == ["parent"], "the parent's non-persistent stop re-ran in the child"
+        return
+    _, status = os.waitpid(child_pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+
+def _scenario_fork_pool_reaper_restarts_in_child():
+    """The forked child's fresh reaper starts for the child's own pool registration."""
+    import os
+    from spendguard.store.configuration import ledger_connection
+    from spendguard.platform.package_process_lifecycle_hooks import run_package_exit_stops
+
+    registered = threading.Event()
+    hold = threading.Event()
+
+    def pool_owner():
+        ledger_connection._LEDGER_THREAD_POOL_REAPER.register_ledger_thread_pool({})
+        registered.set()
+        hold.wait()   # stay alive so the reaper keeps sweeping this pool
+
+    threading.Thread(target=pool_owner, name="exit-probe-pool-owner", daemon=True).start()
+    registered.wait()
+    assert ledger_connection._LEDGER_THREAD_POOL_REAPER.thread is not None
+    child_pid = os.fork()
+    if child_pid == 0:
+        child_reaper = ledger_connection._LEDGER_THREAD_POOL_REAPER
+        assert child_reaper.thread is None, "child inherited the parent's reaper thread"
+        child_registered = threading.Event()
+        child_hold = threading.Event()
+
+        def child_pool_owner():
+            child_reaper.register_ledger_thread_pool({})
+            child_registered.set()
+            child_hold.wait()
+
+        child_owner = threading.Thread(target=child_pool_owner,
+                                       name="exit-probe-child-pool-owner", daemon=True)
+        child_owner.start()
+        child_registered.wait()
+        reaper_thread = child_reaper.thread
+        assert reaper_thread is not None and reaper_thread.is_alive(), \
+            "the child's own registration never started a fresh reaper"
+        run_package_exit_stops()
+        assert not reaper_thread.is_alive()
+        child_hold.set()
+        child_owner.join()
+        return
+    _, status = os.waitpid(child_pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+
+def _scenario_fork_managed_read_expiry_restarts_in_child():
+    """The forked child's fresh expiry coordinator starts its own sweeper."""
+    import os
+    from spendguard.store.spend_search import ledger_request_cursor
+    from spendguard.platform.package_process_lifecycle_hooks import run_package_exit_stops
+
+    class IdleExpiryState:
+        scope = None   # never deadline-expired: the sweeper just idles on its condition
+
+    ledger_request_cursor._register_managed_read_expiry(
+        IdleExpiryState(), ledger_request_cursor._DEFAULT_MANAGED_READ_EXPIRY_COORDINATOR)
+    assert ledger_request_cursor._DEFAULT_MANAGED_READ_EXPIRY_COORDINATOR.worker is not None
+    child_pid = os.fork()
+    if child_pid == 0:
+        coordinator = ledger_request_cursor._DEFAULT_MANAGED_READ_EXPIRY_COORDINATOR
+        assert coordinator.worker is None, "child inherited the parent's expiry sweeper"
+        ledger_request_cursor._register_managed_read_expiry(IdleExpiryState(), coordinator)
+        assert coordinator.worker is not None and coordinator.worker.is_alive(), \
+            "the child's own registration never started a fresh sweeper"
+        run_package_exit_stops()
+        assert coordinator.worker is None, "expiry sweeper survived the child's exit stop"
+        return
+    _, status = os.waitpid(child_pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+
+def _scenario_fork_codex_pool_reset_in_child():
+    """The codex pool discards its inherited monitor; the child's exit stop completes."""
+    import os
+    from spendguard.manage.token_operations import codex_daemon
+    from spendguard.platform.package_process_lifecycle_hooks import run_package_exit_stops
+
+    pool = codex_daemon._LOCAL_DAEMON
+    assert pool._pool_monitor is None
+
+    def hold_monitor():
+        pool._pool_stopping.wait()
+
+    monitor = threading.Thread(target=hold_monitor, name="exit-probe-pool-monitor", daemon=True)
+    monitor.start()
+    pool._pool_monitor = monitor
+    child_pid = os.fork()
+    if child_pid == 0:
+        assert pool._pool_monitor is None, "child inherited the parent's pool monitor"
+        assert pool._workers == [] and not pool._pool_recoveries, \
+            "child inherited pool workers or recovery threads"
+        run_package_exit_stops()
+        return
+    _, status = os.waitpid(child_pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+
+def _scenario_fork_settlement_executor_restarts_in_child():
+    """The forked child builds a fresh settlement executor and stops it cleanly."""
+    import os
+    from spendguard.manage.routing import lane_balance
+    from spendguard.platform.package_process_lifecycle_hooks import run_package_exit_stops
+
+    executor = lane_balance._shared_settlement_callback_executor()
+    assert all(worker.is_alive() for worker in executor._workers)
+    child_pid = os.fork()
+    if child_pid == 0:
+        child_executor = lane_balance._shared_settlement_callback_executor()
+        assert child_executor is not executor, "child inherited the parent's settlement executor"
+        assert not child_executor._tasks, "child inherited queued settlement work"
+        assert all(worker.is_alive() for worker in child_executor._workers), \
+            "the child's fresh executor never started its workers"
+        run_package_exit_stops()
+        assert all(not worker.is_alive() for worker in child_executor._workers)
+        return
+    _, status = os.waitpid(child_pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+
+def _scenario_exit_grace_resolved_without_config_import():
+    """A worker started with configuration never imported still gets the DECLARED grace.
+
+    `import spendguard.__main__` is the CLI-launch path: the package root skips its
+    eager domain load, so nothing imports configuration before the worker starts. The
+    coordinator is a leaf and never imports configuration, so the declared grace
+    reaches it only because stop registration resolves THROUGH the configuration
+    surface (register_configured_package_exit_stop), whose platform-side seam
+    installs the grace reader; registering straight with the coordinator would
+    grant zero. The probe parent runs this scenario with GATE_DISABLE=1 so the
+    venv's own gate hook does not pre-import the package.
+    """
+    import time
+    import spendguard.__main__   # noqa: F401 — CLI-launch import: lazy package root
+    from spendguard.platform.package_process_lifecycle_hooks import (
+        EXIT_PHASE_PRODUCERS, join_package_exit_thread,
+    )
+    assert "spendguard.store.configuration.config" not in sys.modules, \
+        "configuration was imported before the worker started"
+    stop_entered = threading.Event()
+    recorded = {}
+
+    def grace_worker():
+        stop_entered.wait()
+
+    worker = threading.Thread(target=grace_worker, name="exit-probe-grace-worker", daemon=True)
+    worker.start()
+
+    def record_exit_deadline(deadline):
+        recorded["deadline"] = deadline
+        recorded["entered_at"] = time.monotonic()
+        stop_entered.set()
+        join_package_exit_thread(worker, deadline)
+
+    from spendguard.store.configuration import register_configured_package_exit_stop
+    register_configured_package_exit_stop("exit_grace_lazy_probe", EXIT_PHASE_PRODUCERS,
+                                          record_exit_deadline)
+
+    def check_declared_grace_reached_the_stop():
+        from spendguard.store.configuration import config
+        declared = float(config._cfg_get(config.PACKAGE_EXIT_GRACE_CONFIG_SECTION,
+                                         config.PACKAGE_EXIT_GRACE_CONFIG_KEY,
+                                         config.PACKAGE_EXIT_GRACE_DEFAULT_S))
+        granted = recorded["deadline"] - recorded["entered_at"]
+        assert granted > declared / 2, \
+            f"worker was granted {granted}s of the declared {declared}s grace"
+        print(EXIT_GRACE_LAZY_RESOLVED_MARKER, file=sys.stderr, flush=True)
+        worker.join()
+
+    _extra_exit_checks.append(check_declared_grace_reached_the_stop)
+
+
+_SCENARIO_DISPATCH = {
+    "emit-worker": _scenario_emit_worker,
+    "ledger-pool-reaper": _scenario_ledger_pool_reaper,
+    "mcp-deadletter-worker": _scenario_mcp_deadletter_worker,
+    "storm-planner": _scenario_storm_planner,
+    "settlement-callback-executor": _scenario_settlement_callback_executor,
+    "health-sweep-setup-worker": _scenario_health_sweep_setup_worker,
+    "health-sweep-setup-never-started": _scenario_health_sweep_setup_never_started,
+    "zero-billable-worker": _scenario_zero_billable_worker,
+    "mcp-health-operation-thread": _scenario_mcp_health_operation_thread,
+    "codex-prewarm-thread": _scenario_codex_prewarm_thread,
+    "codex-broker-serve-waiter": _scenario_codex_broker_serve_waiter,
+    "snapshot-verifier-waiter": _scenario_snapshot_verifier_waiter,
+    "blocked-worker-shared-grace": _scenario_blocked_worker_respects_shared_grace,
+    "deadletter-before-late-ledger-close": _scenario_deadletter_precedes_late_ledger_close,
+    "fork-parent-active": lambda: _scenario_fork_can_start_after_parent_stop(False),
+    "fork-parent-stopped": lambda: _scenario_fork_can_start_after_parent_stop(True),
+    "reaper-join-mutation-guard": _scenario_reaper_join_mutation_guard,
+    "fork-coordinator-latch": _scenario_fork_coordinator_latch_resets_in_child,
+    "fork-pool-reaper": _scenario_fork_pool_reaper_restarts_in_child,
+    "fork-read-expiry": _scenario_fork_managed_read_expiry_restarts_in_child,
+    "fork-codex-pool": _scenario_fork_codex_pool_reset_in_child,
+    "fork-settlement": _scenario_fork_settlement_executor_restarts_in_child,
+    "grace-without-config-import": _scenario_exit_grace_resolved_without_config_import,
+}
+
+
+_scenario = sys.argv[1] if len(sys.argv) > 1 else None
+if _scenario is None:
+    with open(DOCTOR_STARTUP_GATE_TEST) as doctor_test_source:
+        exec(compile(doctor_test_source.read(), DOCTOR_STARTUP_GATE_TEST, "exec"),
+             {"__name__": "__main__", "__file__": DOCTOR_STARTUP_GATE_TEST})
+else:
+    _SCENARIO_DISPATCH[_scenario]()

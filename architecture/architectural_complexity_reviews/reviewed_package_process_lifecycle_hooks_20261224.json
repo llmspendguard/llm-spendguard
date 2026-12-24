@@ -1,0 +1,73 @@
+{
+  "justification": "Owner decisions 2026-12-15 (function first, complexity iteratively) and 2026-12-23 (yes): the change stops and joins package threads at interpreter exit through one process-lifecycle module; values recorded for the files it touches or adds, simplification queued as follow-up.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/egress/emit.py": {
+      "old": {
+        "max_cc": 11,
+        "mi": 57.44704323569343
+      },
+      "new": {
+        "max_cc": 11,
+        "mi": 52.78272489498559
+      }
+    },
+    "src/spendguard/interface/mcp_fd_lifecycle.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 36.04521807685376
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 40.46655632252723
+      }
+    },
+    "src/spendguard/manage/admission/escalation_ladder.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 61.015689492322885
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 54.83745727392137
+      }
+    },
+    "src/spendguard/manage/token_operations/storm_coalescer.py": {
+      "old": {
+        "max_cc": 24,
+        "mi": 29.90763602023225
+      },
+      "new": {
+        "max_cc": 24,
+        "mi": 26.795439908584555
+      }
+    },
+    "src/spendguard/platform/full_snapshot_retention.py": {
+      "old": {
+        "max_cc": 39,
+        "mi": 8.88967057004374
+      },
+      "new": {
+        "max_cc": 39,
+        "mi": 8.450369745990066
+      }
+    },
+    "src/spendguard/platform/package_process_lifecycle_hooks.py": {
+      "old": null,
+      "new": {
+        "max_cc": 6,
+        "mi": 61.57275334857524
+      }
+    },
+    "src/spendguard/store/spend_search/ledger_request_cursor.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 29.582462009186894
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 29.382030970632652
+      }
+    }
+  }
+}

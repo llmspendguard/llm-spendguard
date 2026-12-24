@@ -7,7 +7,6 @@ Global lock order: acquire and release subsystem locks INSIDE writer callbacks,
 never around synchronous writer dispatch (including read-lease schema initialization).
 Independent SQLite read leases need no subsystem lock; SQLite supplies their snapshots.
 """
-import atexit
 import contextvars
 import contextlib
 import os
@@ -868,7 +867,10 @@ def close_ledger_writers():
 
 
 
-atexit.register(close_ledger_writers)
+from spendguard.store.configuration import EXIT_PHASE_LEDGER_CLOSE, register_configured_package_exit_stop
+
+register_configured_package_exit_stop("ledger_writer_close", EXIT_PHASE_LEDGER_CLOSE,
+                                      lambda _deadline: close_ledger_writers(), persistent=True)
 
 
 def _wire_run_ledger_write(write_thunk):

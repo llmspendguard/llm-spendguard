@@ -9,7 +9,7 @@ import pathlib as _pathlib
 import threading
 from pathlib import Path
 
-from spendguard.ledger_fork_locks import new_fork_reset_ledger_state
+from spendguard.store.configuration import new_fork_reset_ledger_state
 
 
 DEFAULT_SPENDGUARD_HOME = Path.home() / ".spendguard"

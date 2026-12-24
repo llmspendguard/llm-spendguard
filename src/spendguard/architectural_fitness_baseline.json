@@ -559,15 +559,7 @@
     ],
     [
       "spendguard.analyze.cost_estimation.content_tokens",
-      "spendguard.generate.execution.execution_accessors"
-    ],
-    [
-      "spendguard.analyze.cost_estimation.content_tokens",
       "spendguard.store.configuration.config"
-    ],
-    [
-      "spendguard.analyze.cost_estimation.content_tokens",
-      "spendguard.store.reference_data.pricing"
     ],
     [
       "spendguard.analyze.cost_estimation.estimate",
@@ -896,10 +888,6 @@
     [
       "spendguard.analyze.learning.learn",
       "spendguard.store.configuration.config_accessors"
-    ],
-    [
-      "spendguard.analyze.learning.learn",
-      "spendguard.store.money_ledger.ledger_fork_locks"
     ],
     [
       "spendguard.analyze.learning.learn",
@@ -1671,10 +1659,6 @@
     ],
     [
       "spendguard.analyze.spend_reporting.receipt_cli",
-      "spendguard.analyze.treasury.lane_value"
-    ],
-    [
-      "spendguard.analyze.spend_reporting.receipt_cli",
       "spendguard.generate.spend_capture.claudecode"
     ],
     [
@@ -1703,23 +1687,11 @@
     ],
     [
       "spendguard.analyze.spend_reporting.receipt_emit",
-      "spendguard.analyze.treasury.lane_value"
-    ],
-    [
-      "spendguard.analyze.spend_reporting.receipt_emit",
       "spendguard.generate.spend_capture.claudecode"
     ],
     [
       "spendguard.analyze.spend_reporting.receipt_emit",
       "spendguard.generate.spend_capture.compaction"
-    ],
-    [
-      "spendguard.analyze.spend_reporting.receipt_emit",
-      "spendguard.manage.admission.admission_accessors"
-    ],
-    [
-      "spendguard.analyze.spend_reporting.receipt_emit",
-      "spendguard.store.call_corpus.call_corpus_accessors"
     ],
     [
       "spendguard.analyze.spend_reporting.receipt_emit",
@@ -1783,15 +1755,7 @@
     ],
     [
       "spendguard.analyze.spend_reporting.receipt_tally",
-      "spendguard.store.money_ledger.ledger"
-    ],
-    [
-      "spendguard.analyze.spend_reporting.receipt_tally",
       "spendguard.store.reference_data.model_catalog"
-    ],
-    [
-      "spendguard.analyze.spend_reporting.receipt_tally",
-      "spendguard.store.reference_data.money_scale"
     ],
     [
       "spendguard.analyze.spend_reporting.receipt_tally",
@@ -2308,10 +2272,6 @@
     [
       "spendguard.generate.execution.batch_tracker",
       "spendguard.store.configuration.config"
-    ],
-    [
-      "spendguard.generate.execution.batch_tracker",
-      "spendguard.store.money_ledger.ledger_fork_locks"
     ],
     [
       "spendguard.generate.execution.batch_tracker",
@@ -2834,10 +2794,6 @@
       "spendguard.store.configuration.config"
     ],
     [
-      "spendguard.generate.spend_capture.plan_usage_basis",
-      "spendguard.store.spend_search.ledger_read_contracts"
-    ],
-    [
       "spendguard.generate.spend_capture.realtime_spend_recorder",
       "spendguard.manage.admission.admission_accessors"
     ],
@@ -3347,10 +3303,6 @@
     ],
     [
       "spendguard.manage.admission.budget_ledger_access",
-      "spendguard.store.money_ledger.ledger_fork_locks"
-    ],
-    [
-      "spendguard.manage.admission.budget_ledger_access",
       "spendguard.store.money_ledger.ledger_writer"
     ],
     [
@@ -3440,10 +3392,6 @@
     [
       "spendguard.manage.admission.bulkgate",
       "spendguard.store.configuration.config"
-    ],
-    [
-      "spendguard.manage.admission.bulkgate",
-      "spendguard.store.money_ledger.ledger_fork_locks"
     ],
     [
       "spendguard.manage.admission.bulkgate",
@@ -3667,10 +3615,6 @@
     ],
     [
       "spendguard.manage.admission.residency_gate",
-      "spendguard.generate.execution.execution_accessors"
-    ],
-    [
-      "spendguard.manage.admission.residency_gate",
       "spendguard.generate.spend_capture.claudecode"
     ],
     [
@@ -3680,10 +3624,6 @@
     [
       "spendguard.manage.admission.residency_gate",
       "spendguard.interface.capability_cli_parsing"
-    ],
-    [
-      "spendguard.manage.admission.residency_gate",
-      "spendguard.store.call_corpus.call_corpus_accessors"
     ],
     [
       "spendguard.manage.admission.residency_gate",
@@ -3716,10 +3656,6 @@
     [
       "spendguard.manage.admission.semcache",
       "spendguard.store.configuration.config"
-    ],
-    [
-      "spendguard.manage.admission.semcache",
-      "spendguard.store.money_ledger.ledger_fork_locks"
     ],
     [
       "spendguard.manage.admission.semcache",
@@ -4631,10 +4567,6 @@
     ],
     [
       "spendguard.store.call_corpus.callio",
-      "spendguard.store.money_ledger.ledger_fork_locks"
-    ],
-    [
-      "spendguard.store.call_corpus.callio",
       "spendguard.store.money_ledger.ledger_write_decorators"
     ],
     [
@@ -4664,10 +4596,6 @@
     [
       "spendguard.store.call_corpus.calls",
       "spendguard.store.money_ledger.ledger"
-    ],
-    [
-      "spendguard.store.call_corpus.calls",
-      "spendguard.store.money_ledger.ledger_fork_locks"
     ],
     [
       "spendguard.store.call_corpus.calls",
@@ -4719,10 +4647,6 @@
     ],
     [
       "spendguard.store.call_corpus.content_retention",
-      "spendguard.store.money_ledger.ledger_fork_locks"
-    ],
-    [
-      "spendguard.store.call_corpus.content_retention",
       "spendguard.store.money_ledger.schema_indexes"
     ],
     [
@@ -4744,14 +4668,6 @@
     [
       "spendguard.store.configuration.config_schema",
       "spendguard.platform.platform_accessors"
-    ],
-    [
-      "spendguard.store.configuration.config_store",
-      "spendguard.store.money_ledger.ledger_fork_locks"
-    ],
-    [
-      "spendguard.store.configuration.ledger_connection",
-      "spendguard.store.call_corpus.content_compression"
     ],
     [
       "spendguard.store.configuration.ledger_connection",
@@ -5143,7 +5059,6 @@
           "src/spendguard/analyze/learning/history.py": 3,
           "src/spendguard/analyze/learning/intent_model_prior.py": 3,
           "src/spendguard/analyze/learning/lane_bandit.py": 3,
-          "src/spendguard/analyze/learning/learn.py": 1,
           "src/spendguard/analyze/learning/validate.py": 2,
           "src/spendguard/analyze/measurement/bakeoff.py": 6,
           "src/spendguard/analyze/measurement/cacheaudit.py": 4,
@@ -5195,7 +5110,7 @@
           "src/spendguard/egress/signal.py": 8,
           "src/spendguard/generate/execution/adapters.py": 72,
           "src/spendguard/generate/execution/antigravity_exec.py": 6,
-          "src/spendguard/generate/execution/batch_tracker.py": 14,
+          "src/spendguard/generate/execution/batch_tracker.py": 13,
           "src/spendguard/generate/execution/codex_exec.py": 20,
           "src/spendguard/generate/execution/embeddings.py": 5,
           "src/spendguard/generate/execution/grok_exec.py": 3,
@@ -5233,19 +5148,19 @@
           "src/spendguard/interface/serve.py": 6,
           "src/spendguard/manage/admission/agent_spawn_gate.py": 5,
           "src/spendguard/manage/admission/budget.py": 14,
-          "src/spendguard/manage/admission/budget_ledger_access.py": 10,
+          "src/spendguard/manage/admission/budget_ledger_access.py": 9,
           "src/spendguard/manage/admission/budget_quarantine.py": 3,
           "src/spendguard/manage/admission/budget_reattribution.py": 5,
           "src/spendguard/manage/admission/budget_reconciliation.py": 1,
           "src/spendguard/manage/admission/budget_true_down.py": 4,
           "src/spendguard/manage/admission/budget_unpriced.py": 5,
-          "src/spendguard/manage/admission/bulkgate.py": 17,
+          "src/spendguard/manage/admission/bulkgate.py": 16,
           "src/spendguard/manage/admission/escalation_ladder.py": 1,
           "src/spendguard/manage/admission/gate.py": 62,
           "src/spendguard/manage/admission/model_preflight.py": 3,
           "src/spendguard/manage/admission/plan_admission.py": 7,
           "src/spendguard/manage/admission/residency_gate.py": 6,
-          "src/spendguard/manage/admission/semcache.py": 8,
+          "src/spendguard/manage/admission/semcache.py": 7,
           "src/spendguard/manage/admission/weekly_cap_guard.py": 2,
           "src/spendguard/manage/routing/best_value.py": 5,
           "src/spendguard/manage/routing/cascade.py": 8,
@@ -5286,12 +5201,11 @@
           "src/spendguard/platform/runner.py": 2,
           "src/spendguard/platform/schedule.py": 2,
           "src/spendguard/platform/setup.py": 12,
-          "src/spendguard/store/call_corpus/callio.py": 7,
-          "src/spendguard/store/call_corpus/calls.py": 20,
+          "src/spendguard/store/call_corpus/callio.py": 6,
+          "src/spendguard/store/call_corpus/calls.py": 19,
           "src/spendguard/store/call_corpus/content_compression_backfill.py": 2,
-          "src/spendguard/store/call_corpus/content_retention.py": 4,
+          "src/spendguard/store/call_corpus/content_retention.py": 3,
           "src/spendguard/store/call_corpus/routing_audit.py": 5,
-          "src/spendguard/store/configuration/config_store.py": 1,
           "src/spendguard/store/configuration/ledger_connection.py": 2,
           "src/spendguard/store/money_ledger/ledger.py": 7,
           "src/spendguard/store/money_ledger/ledger_deadletter.py": 1,
@@ -7331,6 +7245,7 @@
           "src/spendguard/platform/manifest.py": 1,
           "src/spendguard/platform/mcp_http_launchd.py": 1,
           "src/spendguard/platform/offline_python_build.py": 1,
+          "src/spendguard/platform/package_process_lifecycle_hooks.py": 1,
           "src/spendguard/platform/platform_accessors.py": 1,
           "src/spendguard/platform/platform_resolver_bootstrap.py": 1,
           "src/spendguard/platform/protected_lane_outcomes.py": 1,
@@ -7387,7 +7302,6 @@
           "src/spendguard/store/money_ledger/ledger_deadletter.py": 1,
           "src/spendguard/store/money_ledger/ledger_deadletter_outcomes.py": 1,
           "src/spendguard/store/money_ledger/ledger_deadletter_row_shapes.py": 1,
-          "src/spendguard/store/money_ledger/ledger_fork_locks.py": 1,
           "src/spendguard/store/money_ledger/ledger_money_aggregation.py": 1,
           "src/spendguard/store/money_ledger/ledger_project_est_rollup.py": 1,
           "src/spendguard/store/money_ledger/ledger_project_spend_rollup.py": 1,

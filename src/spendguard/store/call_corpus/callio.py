@@ -20,7 +20,7 @@ import json, threading, datetime
 import logging
 import traceback
 from ... import config
-from ...ledger_fork_locks import new_fork_reset_ledger_state
+from ..configuration import new_fork_reset_ledger_state
 from spendguard.store.money_ledger.ledger_write_decorators import best_effort_ledger_function, serialize_ledger_function
 from .content_compression import compress_retained_text, decompress_retained_text
 from . import call_corpus_accessors as _call_corpus_accessors
