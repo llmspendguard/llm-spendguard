@@ -382,6 +382,92 @@ def check_synchronous_delegate_contract():
 
 check_synchronous_delegate_contract()
 
+print("-- a successful execution ends done however long its answer, complete on every reader --")
+
+
+def run_delegate_job_with_executor(executor_payload):
+    """Settle one job through the real worker path with a stand-in executor result."""
+    from spendguard.store.reference_data import lane_registry as executor_lane_registry
+    agentic_plan = next(spec["lane"] for spec in executor_lane_registry.LANES if spec.get("agentic"))
+    executor_job_id = delegate_jobs.create_delegate_job(
+        kind="agentic", task_fingerprint=f"executor-result-{uuid.uuid4().hex}", cwd=os.getcwd(),
+        provider=agentic_plan, intent="fixture-intent", dirty_before=set())
+    original_route = delegate_router._route_agentic
+    original_ratio = delegate_router._measured_claude_overage_ratio
+    original_cost = delegate_router.pricing.realtime_cost
+    original_decision = delegate_router.guard.record_decision
+    original_saving = delegate_router.guard.record_saving
+    original_reclaim = delegate_router._schedule_terminal_delegate_workspace_reclaim
+    delegate_router._route_agentic = lambda *args, **kwargs: executor_payload
+    delegate_router._measured_claude_overage_ratio = lambda: None
+    delegate_router.pricing.realtime_cost = lambda *args, **kwargs: 0
+    delegate_router.guard.record_decision = lambda **kwargs: None
+    delegate_router.guard.record_saving = lambda *args: None
+    delegate_router._schedule_terminal_delegate_workspace_reclaim = lambda execution: None
+    try:
+        delegate_router._run_delegate_job_to_completion(
+            executor_job_id, agentic_plan, "executor result task", None, None, os.getcwd(), set(),
+            result={"status": "estimate"}, classification={"kind": "agentic", "why": "fixture"},
+            estimate={"plan": agentic_plan, "model": agentic_plan, "input_tokens": 1, "output_tokens": 1},
+            intent="fixture-intent")
+    finally:
+        delegate_router._route_agentic = original_route
+        delegate_router._measured_claude_overage_ratio = original_ratio
+        delegate_router.pricing.realtime_cost = original_cost
+        delegate_router.guard.record_decision = original_decision
+        delegate_router.guard.record_saving = original_saving
+        delegate_router._schedule_terminal_delegate_workspace_reclaim = original_reclaim
+    return executor_job_id
+
+
+def collect_executor_job_through_cli(job_id, extra_args):
+    collect_stdout = io.StringIO()
+    with contextlib.redirect_stdout(collect_stdout):
+        exit_code = delegate_router.delegate_cli(["--collect", job_id, *extra_args])
+    return exit_code, json.loads(collect_stdout.getvalue())
+
+
+def check_successful_long_answer_is_done_and_complete_on_every_reader():
+    answer_line_limit = delegate_router._delegate_result_line_limit()
+    for label, line_count in (("just over the declared limit", answer_line_limit + 1),
+                              ("far over the declared limit", answer_line_limit * 10)):
+        answer_text = "\n".join(f"{label} line {index}" for index in range(line_count))
+        answer_job_id = run_delegate_job_with_executor({"text": answer_text, "execution_started": True})
+        answer_status = delegate_jobs.read_delegate_job(answer_job_id)
+        answer_result = delegate_jobs.read_delegate_job_result(answer_job_id)
+        collect_exit, collected = collect_executor_job_through_cli(answer_job_id, [])
+        wait_exit, waited = collect_executor_job_through_cli(answer_job_id, ["--wait"])
+        mcp_status = mcp_server._tool_delegate_status({"job_id": answer_job_id})
+        mcp_result = mcp_server._tool_delegate_result({"job_id": answer_job_id})
+        check_delegate_job_contract(
+            f"successful answer {label} ends done with the complete text on every reader",
+            answer_status["state"] == "done" and answer_status["status"] == "done"
+            and answer_result["state"] == "done" and answer_result["execution"]["text"] == answer_text
+            and collect_exit == 0 and collected["state"] == "done"
+            and collected["execution"]["text"] == answer_text
+            and wait_exit == 0 and waited["state"] == "done"
+            and waited["execution"]["text"] == answer_text
+            and mcp_status["state"] == "done" and mcp_status["status"] == "done"
+            and mcp_result["state"] == "done" and mcp_result["execution"]["text"] == answer_text)
+
+
+def check_refused_execution_still_ends_failed_with_named_reason():
+    refused_payload = {"error": "executor refused fixture"}
+    refused_job_id = run_delegate_job_with_executor(refused_payload)
+    refused_status = delegate_jobs.read_delegate_job(refused_job_id)
+    refused_result = delegate_jobs.read_delegate_job_result(refused_job_id)
+    check_delegate_job_contract(
+        "refused execution still ends failed with the named reason and its evidence",
+        refused_status["state"] == "failed"
+        and refused_status["terminal_reason"] == delegate_jobs.DELEGATE_EXECUTION_REFUSED
+        and refused_result["state"] == "failed"
+        and refused_result["terminal_reason"] == delegate_jobs.DELEGATE_EXECUTION_REFUSED
+        and refused_result["execution"] == refused_payload)
+
+
+check_successful_long_answer_is_done_and_complete_on_every_reader()
+check_refused_execution_still_ends_failed_with_named_reason()
+
 print("-- cold and unreadable delegate stores remain distinguishable --")
 original_database_path = delegate_jobs.delegate_jobs_database_path
 original_readonly_connection = delegate_jobs._open_delegate_jobs_readonly_connection

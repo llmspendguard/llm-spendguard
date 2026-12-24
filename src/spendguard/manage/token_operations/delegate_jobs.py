@@ -48,7 +48,6 @@ DELEGATE_JOB_JOURNAL_STATES = {"done": "success", "failed": "failure", "lost": "
 DELEGATE_EXECUTION_INVALID_RESULT = "delegate_execution_invalid_result"
 DELEGATE_EXECUTION_DEGRADED_TOOL_ENVELOPE = "delegate_execution_degraded_tool_envelope"
 DELEGATE_EXECUTION_NO_RESULT = "delegate_execution_no_result"
-DELEGATE_EXECUTION_RESULT_TOO_LONG = "delegate_execution_result_too_long"
 DELEGATE_EXECUTION_REFUSED = "delegate_execution_refused"
 DELEGATE_EXECUTION_NOT_STARTED = "delegate_execution_not_started"
 DELEGATE_TOOL_DEGRADED_MARKER = "DEGRADED_TOOL_ENVELOPE"
@@ -83,9 +82,13 @@ def extract_delegate_degraded_tool_lines(execution_text):
     return signalled_lines, structured_payloads
 
 
-def validate_delegate_execution_result(execution, *, max_lines, classification, estimate):
-    """Apply the same answer contract to live and recovered transport evidence."""
-    max_lines = resolve_delegate_result_line_limit(max_lines)
+def validate_delegate_execution_result(execution, *, classification, estimate):
+    """Apply the same answer contract to live and recovered transport evidence.
+
+    The declared answer-line budget is a prompt contract for the executor, never
+    terminal evidence: a completed execution is done however long its answer is,
+    and the full text stays in the stored result every reader returns.
+    """
     if not isinstance(execution, dict):
         return {"reason": DELEGATE_EXECUTION_INVALID_RESULT,
                 "why": "executor returned no structured execution result"}
@@ -100,10 +103,6 @@ def validate_delegate_execution_result(execution, *, max_lines, classification, 
                 "why": ("delegated execution reported an unavailable required capability; "
                         "the task could not be confirmed complete"),
                 "degraded_tools": degraded_tool_payloads}
-    if len(execution_text.splitlines()) > max_lines:
-        return {"reason": DELEGATE_EXECUTION_RESULT_TOO_LONG,
-                "why": ("delegated execution exceeded the result line contract; complete evidence remains "
-                        "available in the structured execution result")}
     executor_spec = lane_spec(estimate["plan"]) if estimate.get("plan") else None
     if (classification.get("kind") == "agentic" and executor_spec and executor_spec["exec"] == "codex_exec"
             and execution.get("execution_started") is not True):
@@ -400,7 +399,7 @@ def recover_delegate_job_execution(job_id):
     if repair_missing_done and terminal_state == DELEGATE_JOB_DONE_STATE:
         candidate_payload = _project_recovered_delegate_job_result(recovered)
         if _complete_recovered_delegate_job_result(candidate_payload) and not validate_delegate_execution_result(
-                candidate_payload["execution"], max_lines=recovered.get("metadata", {}).get("max_lines"),
+                candidate_payload["execution"],
                 classification={"kind": row["kind"] if "kind" in row.keys() else None},
                 estimate={"plan": row["provider"] if "provider" in row.keys() else None}):
             # A complete recorded answer stands on its own evidence: the row can be
@@ -413,7 +412,7 @@ def recover_delegate_job_execution(job_id):
         terminal_reason = recovered.get("terminal_reason")
         execution = recovered_payload.get("execution") if isinstance(recovered_payload, dict) else None
         rejection = validate_delegate_execution_result(
-            execution, max_lines=recovered.get("metadata", {}).get("max_lines"),
+            execution,
             classification={"kind": row["kind"] if "kind" in row.keys() else None},
             estimate={"plan": row["provider"] if "provider" in row.keys() else None})
         if terminal_state == DELEGATE_JOB_DONE_STATE and recovered_payload is not None and rejection:

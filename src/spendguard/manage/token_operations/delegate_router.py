@@ -27,7 +27,6 @@ from .delegate_jobs import (
     DELEGATE_EXECUTION_NO_RESULT as DELEGATE_EXECUTION_NO_RESULT,
     DELEGATE_EXECUTION_NOT_STARTED as DELEGATE_EXECUTION_NOT_STARTED,
     DELEGATE_EXECUTION_REFUSED as DELEGATE_EXECUTION_REFUSED,
-    DELEGATE_EXECUTION_RESULT_TOO_LONG as DELEGATE_EXECUTION_RESULT_TOO_LONG,
     DELEGATE_TOOL_DEGRADED_MARKER, validate_delegate_execution_result,
 )
 
@@ -526,7 +525,7 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
     max_lines = _delegate_result_line_limit(max_lines)
     result = {**result, "max_lines": max_lines}
     rejection = validate_delegate_execution_result(
-        execution, max_lines=max_lines, classification=classification, estimate=estimate)
+        execution, classification=classification, estimate=estimate)
     if rejection:
         return {**result, "status": "error", "execution": execution, **rejection}
     degraded_signal_lines, degraded_tool_payloads = _delegate_job_contract.extract_delegate_degraded_tool_lines(

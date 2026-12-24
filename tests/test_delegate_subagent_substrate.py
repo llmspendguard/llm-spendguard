@@ -243,7 +243,7 @@ def test_delegate_ordinary_success_without_degradation_stays_successful(tmp_path
     assert "warnings" not in result
 
 
-def test_delegate_overlong_result_fails_without_truncating_execution_evidence(tmp_path):
+def test_delegate_overlong_result_stays_executed_with_complete_answer(tmp_path):
     classification = {"route": delegate_router.DELEGATE_ROUTE_CODEX, "kind": "agentic",
                       "provider": SUBSTRATE_TEST_PLAN, "self_contained": True,
                       "why": "self-contained fixture", "fingerprint": "fixture"}
@@ -257,10 +257,15 @@ def test_delegate_overlong_result_fails_without_truncating_execution_evidence(tm
                          return_value={"ready": [SUBSTRATE_TEST_PLAN], "unavailable": []}), \
             patch.object(delegate_router, "_estimate_route", return_value=estimate), \
             patch.object(delegate_router, "_route_agentic",
-                         return_value={"text": complete_text, "execution_started": True}):
+                         return_value={"text": complete_text, "execution_started": True}), \
+            patch.object(delegate_router.lane_registry, "lane_spec",
+                         return_value={"exec": "codex_exec", "provider": SUBSTRATE_TEST_PROVIDER}), \
+            patch.object(delegate_router.pricing, "realtime_cost", return_value=0.0), \
+            patch.object(delegate_router, "_measured_claude_overage_ratio", return_value=None), \
+            patch.object(delegate_router.guard, "record_decision"), \
+            patch.object(delegate_router.guard, "record_saving"):
         result = delegate_router.delegate_task(SUBSTRATE_TEST_TASK, execute=True, cwd=tmp_path)
-    assert result["status"] == "error"
-    assert result["reason"] == delegate_router.DELEGATE_EXECUTION_RESULT_TOO_LONG
+    assert result["status"] == "executed"
     assert result["execution"]["text"] == complete_text
 
 
@@ -333,7 +338,7 @@ if __name__ == "__main__":
     test_delegate_classifier_cache_is_content_addressed()
     with tempfile.TemporaryDirectory() as substrate_test_directory:
         substrate_test_path = Path(substrate_test_directory)
-        test_delegate_overlong_result_fails_without_truncating_execution_evidence(substrate_test_path)
+        test_delegate_overlong_result_stays_executed_with_complete_answer(substrate_test_path)
         test_delegate_timeout_fails_fast_with_typed_error(substrate_test_path)
         test_delegate_claude_route_is_a_brief_defect_without_execution(substrate_test_path)
         test_codex_delegate_disables_stdio_and_scopes_automatic_review(substrate_test_path)
