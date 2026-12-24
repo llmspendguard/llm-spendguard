@@ -73,15 +73,15 @@ the change and passes after. Every gate reports a numerator, denominator, and pa
 | 11 | Record one estimated price row for a model the catalogue lacks | 2, 8, 23 | |
 | 12 | Declare held plans in settings; publish plan facts in the catalogue | 2 | 13, 14, 15, 24 |
 | 13 | Keep every plan limit reading | 12 | 15, 19, 24 |
-| 14 | Open a plan month and post evidenced fee payments | 4, 12 | 16, 19, 23, 24 |
+| 14 | Open a plan month and post evidenced fee charges | 4, 12 | 16, 19, 23, 24 |
 | 15 | Estimate each plan's weights and allowance | 3, 12, 13 | 16, 19, 24 |
 | 16 | Price a plan call at its plan lane price | 4, 14, 15 | 17, 19, 20, 24, 25 |
 | 16A | Record admission-time plan coverage and overage tariff | 16 | 17, 23 |
 | 17 | Compare routes at the plan lane price | 16, 16A | 18 |
 | 18 | Replace the wording that calls a plan lane free | 17 | |
-| 19 | Close a plan month: true-up, uncaptured usage, unused part, identity, coverage | 13 to 16 | 20, 24, 25 |
+| 19 | Close a plan month: true-up, uncaptured usage, unused part, identity, coverage | 13 to 16A | 20, 24, 25 |
 | 19A | Freeze issued-report manifests and contribution membership | 19 | 20, 25 |
-| 20 | Show guarded savings as their own axis | 16, 19, 19A | |
+| 20 | Show guarded savings as their own axis | 16A, 19, 19A | |
 | 21 | Cross-check list prices and raise an alarm over 10% | 2 | 24 |
 | 22 | History corrections keep the original | 4 | 23, 25 |
 | 23 | Bill lines and matches; overage stays pending until billed | 14, 22 | 11, 24, 25 |
@@ -116,8 +116,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 - **Source.** Rules 6 to 9. The catalogue records as they are
   (`store/reference_data/pricing.py:497-558`).
 - **Step.** Add `cost_of_usage`, `UsageCost`, `NOT_KNOWN` and the three errors, as section 7 of
-  the target model defines them. Metered kinds are priced from today's records. A plan call is
-  priced from a positive, sourced provisional allowance until pull request 16. No caller yet.
+  the target model defines them. Metered kinds are priced from today's records. Define the plan
+  interface here; pull request 16 makes that branch callable after its plan, period, weight and
+  allowance evidence exists. No caller yet.
 - **Gate.** `tests/test_cost_of_usage_contract.py`. Leaving out each of the ten arguments is an
   error that names it (ten cases). Each invalid value is rejected. An unknown model with price
   evidence returns an estimate with a high end. With no dated price evidence for the model it
@@ -133,7 +134,7 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   returns an estimate when evidence exists, or `rate_not_known` with no invented total.
 - **Output.** One function with a tested contract.
 - **Leaves unchanged.** Every caller and every stored number.
-- **Depends on** decision 1 (the `NOT_KNOWN` marker) and decision 5 (allotment). The plan kind
+- **Depends on** decision 1 (the `NOT_KNOWN` marker). The plan kind
   receives its full lane price in pull request 16.
 
 ### 1A. Retain immutable money evidence and audit authoritative inputs
@@ -267,10 +268,13 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   empty estimated amount; a zero estimate fails this case.
   A $10 charge written to old and new columns projects as $10, not $20; a legacy $10
   `est_chat_usd` remains a $10 API-price value. A corrected or duplicate row contributes once.
+  A $10 exact usage charge on Monday and $10 settlement on Friday contributes $10 incurred
+  on Monday and $10 cash paid on Friday, never $20 incurred or Monday cash; an unpaid $10
+  invoice contributes $10 incurred and $0 cash paid (decision 18).
   Coverage: writers of money rows that fill the new columns, out of all writers found by walking
   the source tree; rollup tables reviewed, out of the 8 named in the dictionary; call-kind money
   rows with matching usage, out of all call-kind money rows, target all (fails before: no link).
-- **Output.** Two honest sides on every new row.
+- **Output.** Incurred, cash-paid and estimated axes on every new row, each with its own state.
 - **Leaves unchanged.** Old rows. Today's totals. `est_chat_usd` is still written.
 - **Depends on** decision 2.
 
@@ -444,8 +448,11 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   provider's own page. The settings list (215 declared settings). The 7 settings that money code
   reads without a declaration (dictionary S1-a).
 - **Step.** Declare `held_plans` in the settings list. Add `published_plan`,
-  `published_plan_limit`, versioned `plan_limit_model_scope` and `plan_usage_weight` to the shipped
-  catalogue. Each fact carries its source, the date it was read and an empty confirmation date.
+  `published_plan_limit`, versioned `plan_limit_model_scope` and published initial
+  `plan_consumption_weight` rows where providers publish numeric values; qualitative counting
+  facts leave numeric weights unresolved. Each fact carries its source, the
+  date it was read and an empty confirmation date. Declare the versioned waiting-cost schedule
+  zone, defaulting to the configured account zone (decision 20).
   Declare or remove the 7 undeclared settings. Version billing and reporting calendars with
   account zone, renewal rule and half-open UTC period boundaries before plan periods open.
 - **Gate.** `tests/test_held_plans_and_published_plan_facts.py`. Every setting that money code
@@ -458,6 +465,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   can still be November in Los Angeles but December in UTC; membership follows the selected
   calendar. A January 31 renewal's successor is the defined February boundary, not an invalid
   February 31. A boundary instant belongs to exactly one `[start, end)` UTC interval.
+  A declared account zone of UTC makes a 02:30–03:30 UTC wait cost $50 on every
+  machine; changing the configured zone changes only later schedule versions. A machine-local
+  zone overriding it fails.
   Coverage: lanes whose provider has a published plan with limits, out of 6; published facts
   confirmed on the provider's page, out of all. The second number starts at 0, and every price
   that depends on an unconfirmed fact is labelled estimated.
@@ -481,7 +491,7 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 - **Output.** A history of readings that a month can be recomputed from.
 - **Leaves unchanged.** What the headroom function returns. Admission.
 
-### 14. Open a plan month and post evidenced fee payments
+### 14. Open a plan month and post evidenced fee charges
 
 - **Source.** `held_plans`. The built-in assumed plans
   (`analyze/spend_reporting/receipt_tally.py:901-914`).
@@ -490,8 +500,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   posting. An invoice and a recorded payment for the same charge resolve to one stable
   `payment_evidence_id` before insertion; differing source IDs require evidence-backed agentic
   review, and an ambiguous second item remains open without a second real row. Only that charge
-  identity posts one real `plan_fee_charge` on the evidence date; a failed card charge posts none.
-  A longer term allocates the one payment in whole nano-dollars:
+  identity posts one incurred `plan_fee_charge` on the charge date, or the payment evidence date
+  when no earlier charge evidence exists. A failed card charge without invoice evidence posts
+  none. Settlement posts cash paid separately on its own date. A longer term allocates the one charge in whole nano-dollars:
   equal base shares and the last month takes the remainder. `plan_period.fee_money_row_id` links
   its funded months to the row. Pull request 23 expands the evidence intake into reconciliation.
   Usage and posting instants are separate. A late arrival into a locked month posts a linked
@@ -500,39 +511,57 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 - **Gate.** `tests/test_plan_fee_row_per_period.py`. One invoice line or recorded payment gives
   exactly one real fee row, also when the step runs twice. An invoice followed by its recorded
   payment retains one row; ambiguous identity remains open and never posts another row (fails
-  before: there is no fee row without an invoice import). A declaration without payment evidence
-  gives only an expected fee, even after a failed payment. A yearly payment is real once and its
+  before: there is no fee row without an invoice import). A declaration without charge evidence
+  gives only an expected fee, even after a failed payment. A yearly charge is incurred once and its
   monthly nano-dollar shares sum exactly
-  to that payment, with the remainder in the last month; twelve real rows fail. With no plan
+  to that charge, with the remainder in the last month; twelve incurred rows fail. A $100
+  invoice on Monday paid Friday yields $100 incurred Monday and $100 cash Friday; an unpaid
+  invoice still yields $100 incurred and no cash, and a failed card attempt adds no cash. With no plan
   declared, no assumed amount enters the real total (fails before:
   `analyze/spend_reporting/receipt_tally.py:785`, `:822-823`).
   Coverage: evidenced charge identities with exactly one real fee row, out of invoice lines and
   recorded payments for plan fees; real fee
-  rows with payment evidence, out of real fee rows; term allocations summing to their payment,
+  rows with charge evidence, out of real fee rows; term allocations summing to their charge,
   out of payment terms. Every target is all.
-- **Output.** One real fee row per payment, and a plan month funded for every month of the term.
+- **Output.** One incurred fee row per charge, separate cash settlement, and a plan month funded for every month of the term.
 - **Leaves unchanged.** Full bill-line matching, until pull request 23.
-- **Depends on** decisions 3 and 11.
+- **Depends on** decisions 3, 11 and 18.
 
 ### 15. Estimate each plan's weights and allowance
 
-- **Source.** `plan_limit_reading`, `call_usage` and `plan_usage_weight`.
-- **Step.** Add `plan_allotment_estimate`. Weights: published, else the ratio of API prices, with
-  the method recorded. Allowance: section 8.2 of the target model, using usage and provider
-  fractions from the same evidenced interval. API prices never change allotment. Choose the
-  capacity limit. Separate consumption and fee-allocation weights await owner question M5;
-  shared-plan pools await M10.
+- **Source.** `plan_limit_reading`, `call_usage`, provider-published counting facts and separate
+  consumption and allocation weight versions.
+- **Step.** Add `plan_allotment_estimate`, `plan_consumption_weight`,
+  `plan_fee_allocation_weight` and `plan_weight_accuracy`. Initialize consumption weights from
+  dated, sourced provider publications. Fit them from many complete intervals of fraction-used
+  readings and token counts by model and kind over the same span; record reasoning level on every
+  row and give it a separate consumption coefficient only when it reduces prediction error
+  beyond token counts. Report predicted versus shown fraction per plan/week and gate accuracy
+  against a declared setting. With no reading, retain only estimates supported by dated provider
+  publications; if those publications give no numeric basis, mark the numeric weight unresolved.
+  Allowance follows section 8.2 of the target model using consumption weights only. Allocation
+  weights and their own scale spread the fee; API prices never change capacity. Choose the
+  capacity limit and record independent pools and comparable capacity evidence.
   Retire the median estimate (`analyze/treasury/lane_economics.py:135-143`) and the reading of a
   window's length from words in its label (`:50-51`, `:172-182`).
 - **Gate.** `tests/test_plan_allotment_estimate.py`. Fixture windows with distinct consumption
   fractions yield their implied capacity, not their median. A window that moved less than the
   minimum is not used alone. A confirmed published allowance wins. With no reading the method is
-  `closest_plan` or `configured_initial`, with its source. The estimate is never below the units
+  `closest_plan` or `configured_initial` only with a provider-published numeric basis and its source;
+  otherwise the numeric consumption allowance remains unresolved. The estimate is never below the units
   seen in one window. A reading at 10% followed by 90 units after that reading cannot yield
   909 units of allotment; the unobserved tail is unresolved. Report display-rounding bounds
-  for each measured interval. A $100 fee and ten measured units yield $10 per unit even when
-  the API price is $1; the allotment cannot become 100. Evidence-backed alternatives 50, 100
+  for each measured interval. A $100 fee and ten measured consumption units establish ten
+  capacity units even when the API price is $1; when the separate aligned allocation scale is
+  also ten units, the lane price is $10 per allocation unit. Evidence-backed alternatives 50, 100
   and 200 units yield $2, $1 and $0.50; without a supported bound report `no_bound`.
+  Two aligned intervals with respectively 10 input and 10 output tokens causing 10% and 30%
+  movement must predict those distinct movements with fitted model/kind weights; applying one
+  weight to both fails. Ten not-counted cached tokens with no observed movement may fit a
+  near-zero consumption weight, while their allocation weight remains positive. A third
+  10-token interval whose displayed use is 20% but predicted use is 10% fails a fixture's
+  declared five-percentage-point weekly accuracy gate and cannot be called measured. An interval crossing a reset or containing
+  unknown usage cannot be fitted. No-reader weights remain labelled estimates.
   Fails before: the function does not exist and the existing estimate takes the median.
   Coverage: positive-fee held plans with a sourced positive pricing allowance, out of all
   positive-fee held plans; threshold all. Zero-fee plans report `not_applicable`, never a
@@ -540,7 +569,7 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   initial methods rather than counting only the first two.
 - **Output.** A versioned allowance per limit, with its method.
 - **Leaves unchanged.** Every price on a row. Nothing uses the estimate yet.
-- **Depends on** decision 5.
+- **Depends on** decisions 5, 16 and 19.
 
 ### 16. Price a plan call at its plan lane price
 
@@ -550,44 +579,50 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   row gets its estimate, its price row and its API-price value. Its real state is
   `covered_by_plan_fee`. A declared zero-fee plan has no plan lane price (decision 14): its call
   rows record their tokens and the value at API prices labelled free tier, and no plan token
-  price and no plan call amount is written, never zero. A token type the provider publishes as
-  not counted against the plan is priced at the plan's ordinary rate for its direction (decision
-  16), so a call consisting only of published not-counted units still receives the positive
-  `zero_weight_call_floor` estimate and never a zero plan price. Each such call row records that
-  the provider publishes the token type as not counted and the weight actually applied, where 1.0
-  means the ordinary rate. The applied weight is a dated catalogue value per plan and token type,
-  with an effective date and a source, changed only through the one catalogue door with history
-  kept; changing it re-prices earlier rows only under the correction rule (decision 12). The
-  month-end true-up absorbs the difference meanwhile.
-- **Gate.** `tests/test_plan_lane_price_never_zero.py`. Every positive-fee plan call with counted tokens gets
-  a positive estimate, including a call consisting only of published not-counted units, priced
-  at the plan's ordinary rate for its direction (decision 16) (fails before: a cost of 0.0
+  price and no plan call amount is written, never zero. Each positive-fee plan call retains
+  dated consumption and allocation weight versions and its reasoning level. The positive
+  allocation weight prices the call; consumption weight estimates capacity only. A published
+  not-counted kind can fit near-zero consumption without becoming a free allocation. Changing
+  either version re-prices earlier rows only under decision 12; month-end true-up absorbs the
+  difference meanwhile.
+- **Gate.** `tests/test_plan_lane_price_never_zero.py`. Every positive-fee plan call with sourced numeric allocation weight and scale gets
+  a positive estimate, including a call consisting only of published not-counted units (fails before: a cost of 0.0
   and no estimate, `generate/execution/adapters.py:2135-2140`). Fixture calls independently exercise fresh input,
   cached input, cache write and output rates. The off-peak band is applied in the band's
-  zone. A row with a published not-counted token type that lacks the not-counted note or the
-  applied weight fails the gate: such rows are counted, threshold zero. A declared zero-fee plan
+  zone. A fixture with ten provider-not-counted cached tokens, consumption weight 0.01 and
+  allocation weight 1 yields 0.1 consumption units but ten allocation units; swapping the two
+  weights or omitting either version fails. A row with a published not-counted type lacking the
+  source note, reasoning level or either applied weight fails the gate. A declared zero-fee plan
   writes no plan lane price, no plan token price and no plan call amount; its call rows carry the
   tokens and the API-price value labelled free tier, never a zero amount. A plan with a sourced
-  provisional allowance has a positive estimated price. Its estimated amount never enters real
-  totals.
+  provisional consumption allowance and separate allocation scale has a positive estimated
+  price. Its estimated amount never enters real totals. If evidence provides no numeric basis
+  for a required allocation weight or scale, the call reports `rate_not_known` and no invented total;
+  a zero price fails.
   Coverage: plan call writers that record an estimate, out of 10.
 - **Output.** Rule 4 holds on every plan call.
 - **Leaves unchanged.** Real totals, caps and `calls.cost`.
-- **Depends on** decisions 8, 14 and 16 (owner rulings, 2026-12-23).
+- **Depends on** decisions 8, 14 and 16.
 
 ### 16A. Record admission-time plan coverage and overage tariff
 
 - **Source.** Provider limit signals, per-unit usage, overage terms and the plan call writer.
 - **Step.** Preserve admission-time coverage state and tariff version. Split each unit quantity
   into covered, billable and unresolved parts that sum to the reported quantity. The unresolved
-  split remains named until provider evidence or a bill settles it. Credit treatment awaits
-  owner question M2; beneficiary allocation awaits M10.
+  split remains named until provider evidence or a bill settles it. Add conserved prepaid
+  credit lots and movements: purchase is cash paid and an asset; use is incurred usage cost;
+  refund reverses cash paid; expiry is a separately named incurred loss. Link plan calls to
+  beneficiary and independent pool keys for measured fee allocation (decisions 17 and 19).
 - **Gate.** `tests/test_plan_coverage_split.py` reports conserved quantities out of all
   reported plan quantities, target all. A hundred units with 60 covered and 40 billed at $0.10
   yield $4 pending overage, not a second 100-unit charge. An unknown coverage signal remains
   unresolved. An admission route with $0.20 plan allocation plus $8 overage exposure ranks
   behind an otherwise eligible $2 alternative. A free-tier route has no plan lane price and
   uses only evidenced billable exposure and separately labelled API-price value.
+  Buy $100 credit, use $60, refund $20 and expire $20: cash paid is $80 net, incurred cost is
+  $60 usage plus $20 expiry loss, and the credit balance is zero; recording $160 cash or $100
+  usage fails. A $100 pool with $60 evidenced used share assigns only that $60 to measured
+  beneficiaries and leaves $40 unassigned unused; assigning $100 to them fails.
 - **Output.** Prospective routing can compare overage exposure before bill settlement in PR23.
 
 ### 17. Compare routes at the plan lane price
@@ -608,7 +643,8 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   attempts. Compare eligible candidates only. The first release uses the simple positive
   allocation price as an initial comparison and does not claim a proved least-cost route or
   saving. Retain capacity, reset and expected-demand evidence for the later named
-  remaining-capacity routing optimization. Waiting-time zone awaits owner question M23.
+  remaining-capacity routing optimization. Waiting cost uses the versioned account schedule
+  zone from PR12 by default and splits waits crossing local band boundaries (decision 20).
 - **Gate.** `tests/test_route_compare_at_lane_price.py`. No positive-fee plan route reports a
   cost of zero for a call with counted tokens (fails before: 0.0 at
   `manage/routing/route_economics.py:193-208`). A plan with unused allowance is not ranked as
@@ -622,6 +658,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   ineligible or a $12 retry was omitted from actual attempts. The candidate and attempt
   snapshot must reproduce the comparison. A zero-fee plan is routed as `free_tier` with no
   plan price; its API-price value is only a separate display figure.
+  In the configured account zone, a wait from 01:30 to 02:30 costs $75: half an hour at
+  $100/hour and half an hour at $50/hour. A machine-local zone giving $100 fails; a wait
+  crossing 06:00 is split the same way.
   Coverage: comparison sites that ask the cost function, out of the 10 listed above.
 - **Output.** Routes compared on the same footing.
 - **Leaves unchanged.** Lane readiness, and limits and holds on plan use. Checks that are about
@@ -665,6 +704,10 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   signed. Freeze a component-level input manifest and calendar version. Late arrivals to a
   locked month propose a linked correction for decision 12 approval without rewriting the
   issued close.
+  Independent pool fee shares follow comparable evidenced consumption capacity; within each
+  pool, measured allocation use assigns the used fee to beneficiaries. The unused share stays
+  unassigned, and unknown pool capacity or capture remains unresolved. Weekly consumption
+  prediction accuracy must pass its declared gate before a measured close claim.
 - **Gate.** `tests/test_plan_period_close_identity.py`. Parameterized fixture months close with
   true-up, uncaptured and unused rows and a zero residual (fails before: nothing closes a plan
   month). The final component takes the nano-dollar rounding remainder. A close before fee
@@ -682,6 +725,12 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   followed by 90 units in an unobserved tail cannot support a 909-unit allotment.
   The December 1 00:30 UTC and January 31 renewal fixtures from PR12 keep the same calendar
   membership; a late locked-month arrival has original usage date and later posting date.
+  A $100 fee with two evidenced independent pools of 60 and 40 capacity units gives $60 and
+  $40 pool shares. If the first pool used $30 and two beneficiaries measured 2:1 allocation
+  units, they receive $20 and $10; its other $30 stays unassigned unused. If the second pool
+  used $20, its other $20 stays unassigned. Assigning the $50 unused to a beneficiary or
+  splitting the fee twice fails. A week predicting 40% when the provider shows 60% fails a
+  fixture's declared five-percentage-point accuracy gate; a `no_reader` week remains estimated.
   Every close reproduces its real, estimated and API axes from its immutable component manifest.
   Coverage: calls captured, out of independently evidenced calls per plan, reported at each
   close when a denominator exists; coverage values or an explicit unresolved state, out of all
@@ -712,7 +761,8 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 
 - **Source.** `api_price_value_usd`, `savings`, `decisions`, the receipt and `INTENT.md`.
 - **Step.** The receipt and the reports keep the axes separate and never add one into another:
-  real dollars in their named components, estimated dollars, and guarded savings, measured plus
+  real dollars as cost incurred in their named components, separately dated cash paid, estimated
+  dollars, and guarded savings, measured plus
   counterfactual, as their own third axis. The API-price value of plan usage is a different
   figure with its own label; it is never shown as guarded savings and never summed with it.
   Avoided overage is recorded with its own
@@ -733,6 +783,8 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   avoided-overage row changes only the separately labelled avoided-overage figure; guarded
   savings and API-price value remain identical. Coverage: report axes with no cross-axis
   addition, out of all report axes, target all.
+  A $100 credit purchase followed by $60 use and a $20 refund shows $60 incurred usage and
+  $80 net cash paid on their respective dates; a receipt that calls $160 real dollars fails.
   A receipt with $40 of plan-call use and $60 unused shows $40 on its usage figure while the
   close identity is $100; the API-price value is separate. A $10 gross API alternative with
   $8 overage avoided and $2 destination cost yields $8 net avoided cost, not $20 of savings.
@@ -804,6 +856,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   from effective signed bill and money components in their native currency. Conversion and
   payment-date exchange differences have separate rows. The two sides conserve independently;
   an unmatched amount is never made to look matched by netting another bill line.
+  Credit purchase, use, refund and expiry match their own evidence and lot movements; a use
+  settles a credit asset but does not create a second cash-paid bill line. An invoice charge
+  remains incurred before its later payment, with separate dates (decisions 17 and 18).
 - **Gate.** `tests/test_bill_line_match.py`. An import keeps its lines. A fee line turns the fee
   row's state to `billed`. An overage window without a bill has no real amount (fails before:
   booked as real dollars, `generate/spend_capture/claudecode.py:645-700`). A difference is stored
@@ -817,6 +872,10 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   another unmatched line. A €100 bill at a 1.10 booking rate yields $110 booked, while a 1.12 payment rate
   yields $112 paid and a separate $2 exchange difference. Three 0.4 nano-dollar components
   aggregate to one nano-dollar after rounding once; per-line rounding that loses it fails.
+  A $100 credit purchase, $60 use, $20 refund and $20 expiry matches $80 net cash and $80
+  incurred ($60 usage plus $20 named expiry loss); matching the $60 use as a second cash bill,
+  or treating the $20 refund as negative usage, fails. A $100 invoice charged Monday and paid
+  Friday stays $100 incurred Monday and $100 cash paid Friday after both imports.
   Coverage: billed nano-dollars correctly matched to rows, out of all billed nano-dollars, per
   provider and month; threshold all. An open gap counts as unmatched. A fixture with an
   unmatched part of a bill fails below the threshold.
@@ -846,6 +905,12 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   by at least one gate, out of all model names. Each target is all. A missing
   `receipt_basis_totals` key or access path, an undefined tested state, or an untested model
   constraint fails.
+  A fixture omitting `cash_paid_at_utc_ms` from a $100 credit purchase, omitting a separate
+  allocation-weight version from a ten-token plan call, or omitting the zone from a 01:30–02:30
+  wait scheduled across the 02:00 band boundary fails the schema contract. A $100 fee split
+  across independently evidenced 60:40 capacity pools requires two pool shares that sum to
+  $100 and a separate beneficiary-use relation; a single generic weight column cannot satisfy
+  both weight references.
 - **Output.** Every named money-plan table and tested model contract has a verified schema and gate.
 
 ### 25. Reconcile usage and money on request
@@ -853,7 +918,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 - **Source.** The usage and money invariant and six checks in the target model's “Tick and tie”
   section, including linked corrections and bill matches.
 - **Step.** A reconciliation request checks both orphan directions and compares independently
-  computed real, estimated and API-price-value vectors per call, day, plan month and provider.
+  computed incurred, cash-paid, estimated and API-price-value vectors per call, day, plan month
+  and provider. It checks credit-lot conservation, pool and beneficiary fee conservation,
+  weekly consumption prediction against readings, and waiting-cost schedule versions.
   The report includes the checked scope, counts, sums, differences and row identifiers. An
   unexplained difference fails the request; it is never dismissed as rounding. It uses the
   authoritative row-version projection, the issued-report frontier when applicable, and both
@@ -877,7 +944,14 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   UTC on December 1 enters November in the configured Los Angeles reporting calendar, while a
   January 31 local posting that falls in February UTC enters January's billing period. A route
   settlement cannot claim $9 saved from $10 against $1 when the $5 candidate was ineligible or
-  a $12 retry is absent from the retained snapshot. Fails before: no reconciliation
+  a $12 retry is absent from the retained snapshot.
+  A credit lot purchased for $100, used for $60, refunded for $20 and expired for $20 has
+  zero remaining face, $80 net cash and $80 incurred split into usage and expiry; duplicate
+  cash at use fails. A $100 shared fee split into 60:40 capacity pools with $50 total unused
+  keeps that $50 unassigned; allocating it to beneficiaries fails. A week with 40% predicted
+  and 60% displayed use fails a fixture's declared five-percentage-point accuracy gate, and a 01:30–02:30 wait in the configured zone costs
+  $75, not $100. A $10 Monday incurred charge paid Friday has no Monday cash and no second
+  Friday incurred charge. Fails before: no reconciliation
   request or bidirectional link check exists. Coverage: usage rows checked for linked money,
   out of usage rows in scope; call-kind money rows checked for usage, out of call-kind money rows
   in scope; call/day/plan-month/provider groups compared, out of groups in scope; billed
@@ -915,8 +989,9 @@ pull request replaces it with an exact count of calls.
 
 ## 6. Not in this flow
 
-- Measured weights (rule 4B, second option). The model stores them. The method needs months of
-  readings and is not designed yet.
+- An accuracy claim for a provider with no accessible reading. Pull request 15 retains only
+  sourced published-value estimates where a numeric basis exists and reports `no_reader`
+  until aligned evidence exists; a missing numeric basis stays unresolved.
 - Moving every setting into the one settings file. That belongs to the settings plan. This flow
   only declares what money code reads.
 - A cap on estimated plan dollars. Decision 8 sets none.

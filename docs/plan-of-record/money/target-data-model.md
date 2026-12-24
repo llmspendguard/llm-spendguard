@@ -8,7 +8,7 @@ with algebraic close checks.
 - Companion documents: `data-dictionary.md` (what exists today), `build-flow.md` (the
   order of work), `decisions.md` (decided 2026-12-23).
 - Code is cited as `file:line` against this worktree. Paths are relative to `src/spendguard/`.
-- Every new name here was searched for in the repository and is not in use (section 12).
+- Section 12 lists proposed names; pull request 24 verifies uniqueness before implementation.
 - "Decision N" points to `decisions.md` and was decided 2026-12-23.
 - "Dictionary P1-a" and the like point to a defect in `data-dictionary.md`.
 
@@ -17,16 +17,18 @@ with algebraic close checks.
 1. List prices come from each provider's own page. Other public price lists are checks only. A
    difference over 10% raises an alarm.
 2. Every row carries real dollars and estimated dollars. The two are never added together.
-3. Real dollars include API charges, plan fees and remote compute, each named. The headline
-   recognition basis is open question M3 in `decisions.md`.
+3. Real dollars are cost incurred: API usage charges, plan fees, remote compute and separately
+   named credit expiry losses, including charges before payment. Cash paid is a separate dated
+   figure (section 3); neither figure is added to estimated value.
 4. A model has two prices. The metered price is the provider's API price at that time. The plan
-   lane price is the month's fee divided by the month's estimated token allowance, with separate
-   input and output prices. It is never zero. Readings and prices are kept by day, week and month,
+   lane price is the applicable fee share divided by a separate estimated allocation-unit scale,
+   with separate input and output prices; the provider's allowance is inferred with consumption
+   weights. The allocation price is never zero for a positive-fee plan. Readings and prices are kept by day, week and month,
    with the time of day. A price that differs by hour is applied by the hour of the call.
    - 4A. Cached input has its own plan lane price.
-   - 4B. The fee is split between token types by how fast each one uses up the plan: the provider's
-     published weights first, then our own measured use, then the ratio of the API prices. The
-     method is recorded.
+   - 4B. Consumption weights describe allowance use and are fitted from aligned provider
+     readings, initialized from dated, sourced provider publications. Separate allocation weights
+     spread the plan fee over observed use. Capacity uses only consumption weights (decision 16).
    - 4C. At month end, the plan lane costs plus the unused part equal the fee.
    - 4D. A plan declared with a zero fee has no plan lane price, because there is no fee to
      divide (decision 14). Its calls record their tokens, and their use is shown only as value at
@@ -80,7 +82,8 @@ with algebraic close checks.
 2. **What that forces.** A price that depends on the instant must be a dated row found by the
    instant, so every cost request carries the instant. An open set of units must be rows, one per
    unit, not a fixed set of columns. One call counts against several limits at once, so a fee
-   cannot be divided limit by limit: one limit carries the fee and the others only restrict. A
+   cannot be divided limit by limit: one selected capacity limit governs consumption, and
+   independently evidenced pools of the plan each carry their stated fee share. Other limits only restrict. A
    reading has no count, so the allowance must be worked out from the usage we saw divided by the
    fraction that moved over the same evidenced span. A display-rounded fraction and unseen usage
    make an unmatched quotient only an estimate; an aligned interval with a proved upper fraction
@@ -88,7 +91,7 @@ with algebraic close checks.
    it.
 3. **Floor.** Per call: one price lookup, no model call, one usage row with its unit rows, one
    initial money row. Per plan and month: one allocated fee share and one close; one real fee
-   charge per evidenced payment, which can fund several months. Per reading: one row.
+   charge per evidenced charge identity, which can fund several months. Per reading: one row.
 4. **Why this design.** Dated price rows and one cost function follow from the first sentence of
    line 2. The usage row with unit rows follows from the open set of units. The capacity limit,
    evidence-based allowance and month-end split follow from the last four sentences. No
@@ -109,9 +112,20 @@ with algebraic close checks.
 - **Limit.** One usage limit of a plan. **Window.** One stretch of time that a limit counts over.
 - **Reading.** What a provider shows for one limit at one instant: the fraction used and the reset
   time.
-- **Weight.** How fast one unit of usage uses up a plan. **Weighted unit.** Usage after weights.
+- **Consumption weight.** How fast a unit on a model consumes provider allowance; it is fitted
+  against aligned fraction-used readings. **Allocation weight.** How a unit shares the plan fee;
+  it is kept separately and positive for priced use on a positive-fee plan. **Weighted unit.**
+  Usage after the named weight, always marked consumption or allocation.
+- **Real dollars / cost incurred.** The effective charge for usage or service, or a separately
+  named loss on expiry of paid credit, at its incurred instant, whether settled or not. An exact
+  metered computation can be incurred before billing; a plan fee requires charge evidence. A
+  credit purchase is an asset transfer, not incurred cost.
+  **Cash paid.** Net cash sent to a provider, dated to payment; a prepaid credit purchase adds
+  cash on its purchase date and a refund reverses it on its refund date. Credit use and expiry do
+  not add to cash paid. These are separate axes.
 - **Allowance.** How many weighted units one window of a limit allows.
-- **Capacity limit.** The one limit of a plan that carries the fee.
+- **Capacity limit.** The selected limit used to infer allowance consumption; independent pools
+  receive fee shares by evidenced comparable capacity, never by counting one fee per limit.
 - **Label.** Exact or estimated; a proved lower bound may be labelled floor (rule 6).
 - **API-price value.** What plan usage would have cost at the metered price (rule 13).
 - **Plan call.** A call served by a plan. **Metered call.** A call billed per token.
@@ -131,7 +145,12 @@ with algebraic close checks.
 | Time band | `price_time_band` | shipped catalogue | new |
 | Published plan | `published_plan` | shipped catalogue | new |
 | Plan limit | `published_plan_limit`, `plan_limit_model_scope` | shipped catalogue | new |
-| Weight | `plan_usage_weight` | catalogue (see below) | new |
+| Consumption weight | `plan_consumption_weight` | catalogue and account ledger (see below) | new |
+| Fee-allocation weight | `plan_fee_allocation_weight` | account ledger | new |
+| Weight accuracy | `plan_weight_accuracy` | ledger database | new |
+| Credit lot and movement | `prepaid_credit_lot`, `prepaid_credit_movement` | ledger database | new |
+| Plan pool and beneficiary use | `plan_capacity_pool`, `plan_beneficiary_use` | ledger database | new |
+| Waiting-cost schedule | `waiting_cost_schedule` | ledger database | new |
 | Held plan | entries under `held_plans` | the one settings file | new key |
 | Plan month | `plan_period` | ledger database | new |
 | Reading | `plan_limit_reading` | ledger database | new |
@@ -149,10 +168,10 @@ with algebraic close checks.
 
 The catalogue has a shipped layer and a local layer today (dictionary P1, P2). In the target:
 
-- The shipped layer holds list prices, time bands, published plans, limits, and weights that are
-  published or derived from API prices. It is the same on every machine (rule 10).
+- The shipped layer holds list prices, time bands, published plans, limits and published
+  consumption starting weights. It is the same on every machine (rule 10).
 - The local layer holds only what belongs to one machine or one account: negotiated rates, plan
-  lane prices, measured weights, and an estimated price for a model the shipped layer lacks. It can
+  lane prices, fitted consumption and fee-allocation weights, and an estimated price for a model the shipped layer lacks. It can
   never replace a shipped list price (decision 7).
 - A fee the user pays is in settings only. It is never shipped.
 
@@ -173,13 +192,13 @@ The default is many to many. Each "one to many" says why.
 | 6 | account | held plan | one to many | A subscription is billed to one account. |
 | 7 | published plan | held plan | one to many | A held plan entry names one published plan. A change of tier ends the entry and starts a new one. |
 | 8 | held plan | plan month | one to many | A plan month is a billing period of one held plan. |
-| 9 | plan fee charge row | plan month | one to many | `plan_period.fee_money_row_id` links each funded month to the one evidenced payment. A charge for a year covers twelve months. A month with no payment evidence has no fee row link. |
+| 9 | plan fee charge row | plan month | one to many | `plan_period.fee_money_row_id` links each funded month to one evidenced charge. A charge for a year covers twelve months. A month with no charge evidence has no fee row link. Settlement links to the charge separately. |
 | 10 | published plan | limit | one to many | A limit is a term of one plan. The same wording on another tier is another row, because its allowance differs. |
 | 11 | limit | model | many to many | `plan_limit_model_scope`. A limit can count some models only; a model can count against several limits. |
 | 12 | usage row | limit | many to many | One plan call counts against every limit of its plan whose scope includes its model. Not stored: it follows from scope and time. |
 | 13 | limit | reading | one to many | A reading reports one limit at one instant. |
 | 14 | limit of a held plan | allowance estimate | one to many | Estimates are versions over time. |
-| 15 | published plan, model | weight row | one to many each | A weight row is for one plan and one model. Between plans and models it is many to many. |
+| 15 | published plan, model | consumption and allocation weight rows | one to many each | Each weight row has one plan and model; the two weight kinds have separate versions and purposes. |
 | 16 | lane | held plan | many to many | Over time a lane can run on a new plan, and one plan can serve more than one client tool. Today one lane per provider is asserted (`store/reference_data/lane_registry.py:116`). |
 | 17 | call record | usage row | one to many | A usage row has zero or one call record: a mined turn has none. Whether one `calls` row can stand for several provider attempts: could not determine. |
 | 18 | usage row | unit quantity | one to many | A quantity is a part of one usage row. |
@@ -197,6 +216,8 @@ The default is many to many. Each "one to many" says why.
 | 30 | authoritative input | audit transition | one to many | Every new quantity, price, weight, reading, setting, match, attribution and money state has an append-only version or audited transition, including direct writes. Legacy deletions remain visible in `spend_audit`; new deletions are retired by pull request 22. |
 | 31 | savings row | decision and attempts | many to one and one to many | A saving names its decision, selected baseline and actual attempts, and links later settlement or correction. The same decision can have several saving versions but one effective net amount per kind. |
 | 32 | calendar lock row | other table | no stored reference | `ledger_locks` is keyed by accounting period; it is not a plan-month close. |
+| 33 | credit lot | credit movement | one to many | Purchase establishes the cash-paid lot; use, refund and expiry conserve its balance without a second cash purchase. |
+| 34 | plan pool | beneficiary use | one to many | Independent pools receive evidenced capacity shares; measured use assigns each pool's used fee to its beneficiaries and leaves unused fee unassigned. |
 
 ### Usage and money write invariant
 
@@ -302,6 +323,7 @@ prices.
 | `plan_period_id` | whole number | The plan month of a plan call. |
 | `executor` | text | The lane or client that ran it. Same meaning as `calls.executor`. |
 | `service_tier` | text, required | The provider's tier or speed option, or `not_known`. |
+| `reasoning_level` | text, required | The requested or reported reasoning level, or `not_known`; recorded on every usage row, independent of the token counts. |
 | `context_length_tokens` | whole number | The input size that decides the provider's context price band. Empty means not known. |
 | `region` | text, required | The provider's region or residency class, or `not_known`. |
 | `grouped_request_count` | whole number, required | Always 1. Retained as an explicit assertion that a batch row never groups requests. |
@@ -328,10 +350,11 @@ equality. A `possible_duplicate` row is never summed independently in a total or
 | `usage_unit` | text | A unit from `usage_unit_definition`. |
 | `quantity` | whole number or empty | Empty means not known. Never 0 as a stand-in (rule 5). |
 | `quantity_basis` | text | `reported` by the provider, `estimated` by spendguard, or `not_known`. |
-| `published_not_counted` | text | `yes` when the provider publishes this token type as not counted against the plan, `no` otherwise; empty on metered rows (decision 16). |
+| `published_not_counted` | text | `yes` when the provider publishes this token type as not counted against the plan, `no` otherwise; empty on metered rows. This is source evidence, not a forced numeric weight (decision 16). |
 | `covered_quantity`, `billable_overage_quantity`, `coverage_unknown_quantity` | whole numbers or empty | An evidenced per-unit split. When resolved, the first two sum to `quantity`; otherwise the unresolved part is explicit and all known parts sum to `quantity`. Never infer coverage from a fee row. |
 | `coverage_state_at_admission`, `coverage_evidence_id`, `overage_tariff_version_id` | text or keys | The admission-time limit state, provider signal and applicable overage tariff, preserved for later bill settlement. |
-| `applied_weight` | decimal | The weight actually applied to this unit on a plan call; 1.0 means the plan's ordinary rate for the unit's direction. Empty on metered rows (decision 16). |
+| `consumption_weight_version_id`, `allocation_weight_version_id` | keys | The distinct dated weight versions applied to this unit on a plan call; empty on metered rows. |
+| `applied_consumption_weight`, `applied_allocation_weight` | decimals | The distinct weights actually applied; a published not-counted unit can have a fitted consumption weight near zero and a positive allocation weight. |
 
 Key: `usage_id` with `usage_unit`. Units never overlap: each token is counted in exactly one unit.
 The token units are `input_fresh_token`, `input_cached_token`, `cache_write_token`, `output_token`
@@ -348,9 +371,11 @@ Every existing column stays (dictionary M1). These columns are added.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `entry_kind` | text | `metered_call`, `plan_call`, `overage_charge`, `plan_fee_charge`, `plan_true_up`, `uncaptured_plan_usage`, `plan_fee_unused`, `plan_fee_remainder`, and the existing kinds for remote compute and external charges. |
-| `real_amount_usd` | money | Real dollars. Present only when the state is `billed` or `computed`. |
-| `real_amount_state` | text | `billed`: proved by an invoice line or recorded payment. `computed`: an exact price times reported usage, not yet matched to a bill (decision 2). `pending`: real money is expected and the amount is not known yet. `covered_by_plan_fee`: no amount, the plan's fee charge row carries it when payment is proved. `not_real_money`: the row is an estimate only. |
+| `entry_kind` | text | `metered_call`, `plan_call`, `overage_charge`, `plan_fee_charge`, `credit_expiry_loss`, `plan_true_up`, `uncaptured_plan_usage`, `plan_fee_unused`, `plan_fee_remainder`, and the existing kinds for remote compute and external charges. Credit purchase and refund are cash movements, not incurred-cost rows. |
+| `real_amount_usd` | money | Cost incurred. Present only when the state is `billed` or `computed`. |
+| `real_amount_state` | text | `billed`: proved by an invoice line or recorded charge/payment. `computed`: an exact price times reported usage, not yet matched to a bill (decision 2). `pending`: cost is expected and the amount is not known yet. `covered_by_plan_fee`: no amount, the plan's evidenced fee charge row carries it. `not_real_money`: the row is an estimate only. |
+| `incurred_at_utc_ms` | whole number | Recognition instant for cost incurred: usage/service charge date or evidenced charge date. A payment-only fee source uses its evidence date once, labelled as such. |
+| `cash_paid_usd`, `cash_paid_at_utc_ms` | money, whole number | Separately projected settlement amount and date on a charge row when settled; empty for credit use or expiry and for an unpaid charge. Credit purchases and signed refunds come from their lot and movement records in the same cash projection. Not added to `real_amount_usd`. |
 | `estimated_amount_usd` | money | Estimated dollars. |
 | `estimated_amount_state` | text | `priced`: a complete amount is present. `rate_not_known`: one or more units have no sourced rate and only a priced subtotal is shown. `quantity_not_known`: a unit has no count. `free_tier`: no plan lane price or call amount applies. `forecast_not_made` and `apportioned_to_plan_months` name other absent-amount cases. None writes zero as a substitute. |
 | `estimate_label` | text | The selected price evidence label, `exact` or `estimated`; `floor` only with a proved lower bound. An estimated selected row never yields an exact money label. |
@@ -363,7 +388,7 @@ Every existing column stays (dictionary M1). These columns are added.
 | `held_plan_key`, `plan_period_id` | text, whole number | The plan and the plan month, on plan rows. |
 | `api_price_value_usd` | money | On a plan call: what the same usage would have cost at the metered price at that instant (rule 13). |
 | `api_price_value_label` | text | The label of that figure. |
-| `payment_evidence_id` | text | On a real `plan_fee_charge`: the canonical charge identity resolved from invoice-line or recorded-payment evidence. Unique among fee rows; absent from expected fees. |
+| `payment_evidence_id` | text | Legacy name for the canonical fee charge identity resolved from invoice-line or recorded-payment evidence. Unique among fee rows; payment evidence may arrive later. |
 
 Rules for the money row:
 
@@ -371,6 +396,9 @@ Rules for the money row:
   as a stand-in.
 - No reader adds `real_amount_usd` to `estimated_amount_usd`, or either to `api_price_value_usd`
   (rules 2 and 13).
+- The authoritative cash projection combines settlement fields on incurred rows with credit-lot
+  purchases and refund movements, using each payment identity once; credit use contributes only
+  to incurred cost and credit expiry contributes only to its named incurred loss.
 - `calls.cost` stays what it is: real metered dollars. Caps per intent sum it
   (`store/call_corpus/calls.py:985-1008`), so an estimated plan cost must never be written there.
 - The older column `est_chat_usd` holds the API-price value today (dictionary M1-b). Old rows keep
@@ -385,7 +413,8 @@ written to both old and new columns projects as $10, never $20.
 
 `money_calculation_component` is immutable per money row, axis and usage unit. It stores the
 reported or estimated quantity and basis, occurrence-time precision, selected rate and label,
-weight and version, source evidence id, rounding rule and version, and exact integer nano-dollar
+applicable consumption or allocation weight and version, source evidence id, rounding rule and
+version, and exact integer nano-dollar
 contribution. A component for plan cost and one for API-price value may use different price
 versions. The sum of effective components reproduces each axis of the projected money row.
 
@@ -405,7 +434,7 @@ versions. The sum of effective components reproduces each axis of the projected 
 | `effective_from_utc_ms` | whole number, required | The first instant the price applies. |
 | `effective_until_utc_ms` | whole number | Empty means still in force. |
 | `price_label` | text | `exact`: taken from the stated source. `estimated`: made under rule 7. A `metered_list` row is labelled exact only when its source is the provider's own pricing page (rule 1); a price taken from any other public list is never exact. |
-| `price_method` | text | For an estimate, the evidence used in rule 7E order, or `no_direct_evidence` for a sourced policy proxy. For a plan lane price: `published_allowance`, `measured_interval`, `closest_plan`, `configured_initial` or `zero_weight_call_floor`. An API comparison is not an allotment method. |
+| `price_method` | text | For an estimate, the evidence used in rule 7E order, or `no_direct_evidence` for a sourced policy proxy. For a plan lane price: the sourced allocation-scale method and allocation-weight version, with the separate consumption-allowance method recorded on its own estimate row. An API comparison is not an allotment method. |
 | `price_source_url` | text | Where the price was read. On a `metered_list` row labelled exact: the provider's own page. |
 | `source_read_on` | date | When this immutable price version's source was read. A reread is a new source-check observation, not an edit. |
 | `source_confirmed_on` | date | Confirmation at creation of this immutable version, if any. Later rereads append `price_source_check` rows and never change this date. |
@@ -431,7 +460,7 @@ gate for list prices tests this coverage, not the number of sources compared.
 | Column | Type | Meaning |
 |---|---|---|
 | `price_version_id` | whole number | The price row. |
-| `usage_unit` | text | A unit from the unit list. On a plan lane row: the single unit `weighted_unit`. |
+| `usage_unit` | text | A unit from the unit list. On a plan lane row: the single unit `allocation_weighted_unit`. |
 | `usd_per_million` | decimal text | Dollars per 1,000,000 units. |
 | `rate_basis` | text | `listed`: the source states it. `derived`: worked out from another rate by a stated fraction. |
 
@@ -475,8 +504,12 @@ A band is chosen by turning the call's instant into the band's zone and comparin
 | `price_source_url`, `source_read_on` | text, date | Where and when it was read. |
 | `source_confirmed_on` | date | Confirmation when this immutable fact version was created, if any. A later reread appends evidence; a changed fact creates a new version. Empty means not confirmed. A price that depends on an unconfirmed fact is labelled estimated. |
 
-Credit purchase, use and refund treatment awaits open question M2 in `decisions.md`.
-Shared-plan beneficiary and independent-pool allocation awaits open question M10.
+Prepaid credit lots record the purchase as cash paid on the purchase date, then record each use as a
+usage charge in cost incurred. A refund of unused balance is negative cash paid on its refund
+date; expiry is a separately named incurred loss on its expiry date. For each lot, purchased
+face value equals used, refunded, expired and remaining face value; its paid basis is allocated
+by the provider's stated conversion rule, with any discount or currency difference explicit.
+Neither use nor expiry is a second cash payment (decisions 17 and 18).
 
 Held plan (one entry under `held_plans` in the settings file):
 
@@ -490,6 +523,8 @@ Held plan (one entry under `held_plans` in the settings file):
 | `first_period_start` | The first billing day. Later plan months follow from it. |
 | `ended_on` | Optional end date. |
 | `lanes_served` | The lanes that run on this plan. |
+| `beneficiaries` | The people or organisations eligible to use this plan, named by configured keys. |
+| `capacity_pools` | Independent pool keys and their evidenced limits and model scope; unresolved pool structure is explicit. |
 
 ### 6.8 Plan month: `plan_period`
 
@@ -501,22 +536,28 @@ Held plan (one entry under `held_plans` in the settings file):
 | `period_start_utc_ms`, `period_end_utc_ms` | whole numbers | The versioned billing calendar's half-open UTC interval, from one local billing renewal to the next. |
 | `billing_calendar_version_id`, `reporting_calendar_version_id` | whole numbers | Calendar rules used to derive billing membership and reporting dates. |
 | `plan_fee_usd` | money | The evidenced fee allocated to this month in whole nano-dollars. Before evidence, the declared expected share, labelled estimated. The last month of a multi-month payment takes the division remainder. |
-| `fee_source` | text | `expected` from settings, `invoice_line` or `recorded_payment`. Only the latter two support real dollars. |
-| `fee_money_row_id` | text | The evidenced `plan_fee_charge` row's `spend_events.id`; empty while the fee is only expected. |
+| `fee_source` | text | `expected` from settings, `invoice_line` or `recorded_payment`. Only the latter two support incurred fee cost. |
+| `fee_money_row_id` | whole number | The evidenced `plan_fee_charge` row's `spend_events.id`; empty while the fee is only expected. |
 | `period_state` | text | `open`, `closing` (ended, waiting for a window to end) or `closed`. |
 | `recorded_at_utc_ms` | whole number | When the row was written. |
 
-Only a declared held plan opens a `plan_period`. Opening a plan month posts no real charge: a
+Only a declared held plan opens a `plan_period`. Opening a plan month posts no incurred charge: a
 plan month accounts for a share of a charge, it never is one. A real `plan_fee_charge` row is
 written only for a charge supported by an imported invoice line or recorded payment — exactly
 one row per charge identity (section 8.4). On a
 monthly term one payment covers one plan month. On a longer term one payment covers several
 plan months; the later months carry only their estimated-side allocation
-  (`apportioned_to_plan_months`), never a second real charge. Before payment evidence, the month
+  (`apportioned_to_plan_months`), never a second incurred charge. Before charge evidence, the month
   carries only an expected fee on the estimated side. An undeclared lane's
 usage still has a linked money row with a labelled estimate and `held_plan_key = not_known`;
 its `plan_period_id` is empty until a held plan is declared and evidence supports allocation.
-The shared-plan fee allocation is open question M10 in `decisions.md`.
+For a shared plan, divide its fee across independent pools in proportion to evidenced
+consumption-weighted capacity for the same period. Within each pool, the evidenced used fraction
+of its fee is assigned to beneficiaries in proportion to their measured allocation-weighted
+usage; the unused fraction stays unassigned and is shown as unused. Uncaptured usage and unknown
+pool capacity remain unresolved rather than assigned to a beneficiary. Pool shares, assigned
+use, unresolved and unused must conserve the one fee. The live pool boundaries and comparable
+capacities remain undetermined (decision 19).
 
 ### 6.9 Plan limit: `published_plan_limit`, its scope, and weights
 
@@ -544,7 +585,7 @@ referencing row. A model-scope row itself is versioned because a promotion can c
 particular limit version means that version counts every model. The scope row references the
 composite key of `published_plan_limit`; older scope versions remain queryable.
 
-`plan_usage_weight`:
+`plan_consumption_weight` and `plan_fee_allocation_weight` have separate versioned rows:
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -552,12 +593,24 @@ composite key of `published_plan_limit`; older scope versions remain queryable.
 | `service_tier` | text | A tier, or `any`. |
 | `context_min_tokens`, `context_max_tokens` | whole numbers | The context band; the unique key uses explicit `any` sentinels for absent bounds. |
 | `time_band_id` | whole number | The time band, or an explicit `any` sentinel in the unique key for all hours. |
-| `weight_per_unit` | decimal | Weighted units per unit of usage. |
-| `weight_method` | text | `published`, `measured` or `api_price_ratio`: the order of rule 4B. |
-| `published_not_counted` | text | `yes` when the provider publishes this token type as not counted against the plan (decision 16). `weight_per_unit` then holds the applied weight as a dated catalogue value, where 1.0 means the plan's ordinary rate for the direction. It carries an effective date and a source, is changed only through this one catalogue table with history kept, and a change re-prices earlier rows only under the correction rule (decision 12); the month-end true-up absorbs the difference meanwhile. |
+| `weight_per_unit` | decimal | Consumption-weighted or allocation-weighted units per reported unit, according to the table. |
+| `weight_method` | text | Consumption: `published_initial` or `fitted_readings`; allocation: `declared_allocation` or `calibrated_allocation`. Never substitute an API-price ratio for provider allowance evidence. |
+| `published_not_counted` | text | On consumption rows, the provider's dated and sourced statement. It does not force the fitted numeric weight. |
+| `reasoning_level` | text | An allocation dimension. Consumption rows use an explicit `any` sentinel unless aligned readings show a separate reasoning dimension improves prediction beyond model and token-kind counts. |
 | effective and source columns | | As for `published_plan_limit`. |
 
-How consumption weights differ from fee-allocation weights is open question M5 in `decisions.md`.
+Fit consumption weights to movement between provider fraction-used readings over many complete,
+aligned intervals. The design matrix contains token counts by model and kind (fresh input,
+cached input, output, reasoning); the observed response is fraction movement. Usage and both
+readings must cover the same window span, with reset and unobserved-tail intervals excluded from
+the fit. Resolve scale against a published allowance or an evidenced capacity anchor; otherwise
+retain relative weights and an estimated scale. Start from provider-published counting facts,
+dated and sourced as prices (dictionary section 4); publish fit method, interval set and error.
+Provider-not-counted units can fit near zero, but are not set to zero by assumption. Record
+predicted versus displayed usage per plan and week as `plan_weight_accuracy`; failure of the
+declared accuracy gate blocks a measured claim. With no provider reading, retain only labelled
+estimates supported by dated published values; if they provide no numeric basis, mark the numeric
+weight unresolved. Capacity inference uses only consumption weights.
 
 ### 6.10 Reading: `plan_limit_reading`
 
@@ -583,11 +636,29 @@ Readings are stored by instant, so each of these can be read out.
 
 - `plan_allotment_estimate`: `allotment_estimate_id`, `held_plan_key`, `plan_limit_key`,
   `allotment_version`, `allowance_units` (estimated weighted units per evidenced interval),
-  `pricing_allowance_units` (equal to the selected evidence-based allowance), `allotment_method`
+  `allocation_scale_units` (separate positive fee-allocation denominator),
+  `allocation_scale_method`, `allocation_weight_version_id`, `allotment_method`
   (`published_allowance`, `measured_interval`, `closest_plan`, `configured_initial`),
   interval start/end, observed fraction bounds, used units, unobserved-tail state, evidence ids,
   alternative allowances or a named `no_bound` state, routing sensitivity, `is_capacity_limit`,
-  `effective_from_utc_ms`, `recorded_at_utc_ms`. API prices never change either allowance field.
+  `effective_from_utc_ms`, `recorded_at_utc_ms`. API prices never change either scale.
+- `plan_weight_accuracy`: `held_plan_key`, plan week, reading and usage interval ids, weight
+  version ids, observed fraction movement, predicted fraction movement, absolute and relative
+  error, configured gate version and pass state. Report every plan/week with readings; a missing
+  comparable interval is `unresolved`, never an accurate zero. No-reader plans retain sourced
+  published-value estimates only where a numeric basis exists, otherwise an unresolved numeric
+  weight, and an explicit `no_reader` accuracy state.
+- `prepaid_credit_lot`: provider, account, purchase identity, face value, paid basis, currency,
+  purchase cash amount and date, remaining face and basis. `prepaid_credit_movement`: lot,
+  movement kind (`use`, `refund`, `expiry`), face and basis, usage or refund evidence, incurred
+  and cash dates as applicable. Lot conservation is checked in face and paid-basis units.
+- `plan_capacity_pool`: held plan, pool key, limit and scope versions, evidenced comparable
+  consumption-weighted capacity, capacity-share method and period. `plan_beneficiary_use`:
+  plan period, pool, beneficiary key, measured allocation-weighted units, assigned used fee,
+  and evidence ids. Uncaptured and unused shares have no beneficiary.
+- `waiting_cost_schedule`: account key, configured zone, rate and local band, effective instant
+  and source version. The account zone is the default until explicitly changed; a wait crossing
+  a band boundary is split by elapsed time in each band (decision 20).
 - `plan_period_close`: `plan_period_id`, `allotment_estimate_id`, `plan_fee_usd`,
   `plan_call_estimates_usd`, `true_up_usd`, `uncaptured_usd`, `unused_usd`,
   `remainder_unsplit_usd`, `identity_residual_nano` (must be 0), `seen_units`, `capture_coverage`,
@@ -674,7 +745,7 @@ aggregates as well as normal reads. All tables here need at least one index.
 | `call_usage_quantity` | `usage_id, usage_unit` | U | new | Recompute each usage row; reject duplicate unit |
 | `call_usage_quantity` | `usage_unit, usage_id` | N | new | Unit totals for allowance estimate |
 | `call_usage_quantity` | `coverage_state_at_admission, usage_id` | N | new | Covered, overage and unknown quantity tie |
-| `call_usage_quantity` | `published_not_counted, usage_id` | N | new | Decision-16 audit: rows with a published not-counted token type carry the note and the applied weight (gate of pull request 16) |
+| `call_usage_quantity` | `published_not_counted, usage_id` | N | new | Audit provider not-counted notes against both applied weight versions (pull request 16) |
 | `usage_unit_definition` | `usage_unit` | U | new | Validate a quantity or rate unit |
 | `spend_events` | `id` | U | today | Ledger identity and correction links |
 | `spend_events` | `day` | N | today | Existing receipt day range |
@@ -710,8 +781,14 @@ aggregates as well as normal reads. All tables here need at least one index.
 | `published_plan_limit` | `published_plan_key, effective_from_utc_ms` | N | new | Applicable limits at period start |
 | `plan_limit_model_scope` | `plan_limit_key, limit_effective_from_utc_ms, model` | U | new | Versioned membership and duplicate prevention |
 | `plan_limit_model_scope` | `model, plan_limit_key, limit_effective_from_utc_ms` | N | new | Limits a served model consumes at an instant |
-| `plan_usage_weight` | `published_plan_key, model, usage_unit, service_tier, context_min_tokens, context_max_tokens, time_band_id, effective_from_utc_ms` | U | new | One version per weight key; null dimensions normalized to explicit `any` values |
-| `plan_usage_weight` | `published_plan_key, model, effective_from_utc_ms` | N | new | Applicable weights for call at instant |
+| `plan_consumption_weight` | `published_plan_key, model, usage_unit, service_tier, context_min_tokens, context_max_tokens, time_band_id, reasoning_level, effective_from_utc_ms` | U | new | Dated consumption weight; reasoning dimension only when evidenced |
+| `plan_fee_allocation_weight` | `published_plan_key, model, usage_unit, service_tier, context_min_tokens, context_max_tokens, time_band_id, reasoning_level, effective_from_utc_ms` | U | new | Dated allocation weight distinct from capacity |
+| `plan_weight_accuracy` | `held_plan_key, plan_week_start_utc_ms, plan_limit_key` | U | new | Per-plan weekly predicted versus observed reading gate |
+| `prepaid_credit_lot` | `provider, account_key, purchase_identity` | U | new | One cash purchase and conserved lot |
+| `prepaid_credit_movement` | `lot_id, movement_id` | U | new | Use, refund and expiry chronology |
+| `plan_capacity_pool` | `held_plan_key, period_start_utc_ms, pool_key` | U | new | Independent capacity shares |
+| `plan_beneficiary_use` | `plan_period_id, pool_key, beneficiary_key` | U | new | Measured use and assigned fee per beneficiary |
+| `waiting_cost_schedule` | `account_key, effective_from_utc_ms` | U | new | Versioned waiting time zone and bands |
 | `plan_period` | `plan_period_id` | U | new | Period identity and fee-row resolution |
 | `plan_period` | `held_plan_key, period_start_utc_ms` | U | new | Idempotent period open; plan month lookup |
 | `plan_period` | `fee_money_row_id, period_start_utc_ms` | N | new | One evidenced fee row to many funded months |
@@ -947,22 +1024,16 @@ returns `rate_not_known` and an unresolved total. Admission then applies the cap
 
 - No model call and one lookup.
 - The same answer on every machine for a list price (rule 10).
-- The price of a weighted unit and of every counted plan-call unit is positive for every plan
-  with a positive fee (rule 4). A token type the provider publishes as not counted against the
-  plan is priced at the plan's ordinary rate for its direction (decision 16): the applied weight
-  is 1.0, so no plan lane token price and no plan call amount
-  is zero, and the month-end true-up absorbs the difference. Each such call row records that the
-  provider publishes the token type as not counted and the weight actually applied. The applied
-  weight is a dated catalogue value per plan and token type, with an effective date and a source,
-  changed only through the one catalogue door with history kept; changing it re-prices earlier
-  rows only under the correction rule (decision 12). A price made under this
-  rule is labelled `estimated` with method `zero_weight_call_floor`. It is an allocation
-  estimate, not a new real charge or an assertion that the provider counted the units. Any
-  unpublished zero weight is a data error. A plan with a zero fee has no plan lane price
+- The allocation price of a unit on a positive-fee plan is positive for recorded use even when
+  its fitted consumption weight is near zero. The call retains both applied weights, their
+  versions and any provider not-counted statement. A change of either weight version re-prices
+  history only through decision 12; the month-end true-up absorbs timing differences. A plan
+  with a zero fee has no plan lane price
   (decision 14): its calls record their tokens, no plan token price and no plan call amount is
   written, never zero, and its use is shown only as value at API prices, labelled free tier.
-- How consumption weights differ from fee-allocation weights awaits open question M5.
-- The time zone for the waiting-rate window awaits open question M23 in `decisions.md`.
+- Consumption weights determine capacity; allocation weights determine fee share (decision 16).
+- Waiting cost uses the versioned account schedule zone and prices boundary crossings piecewise
+  (decision 20).
 - The API-price value of a plan call is the same function, asked with `usage_kind` set to
   `realtime_metered` and `held_plan` set to `None`.
 
@@ -981,18 +1052,24 @@ L        the window length of the capacity limit
 f(k)     the fee share of window k
          = the sum, over the plan months that k touches, of r x (the time of k inside that month)
          = F x L / D                          for a window wholly inside one plan month
-w        the weight of one unit of usage      (plan_usage_weight: model, unit, tier,
-                                               context band, time band, date)
-u(c)     = the sum over the units of call c of  quantity x w      weighted units of the call
-a(v)     the estimated allotment for the evidenced window
-         (plan_allotment_estimate.pricing_allowance_units, equal to allowance_units)
-p(k,v)   = f(k) / a(v)                        the plan lane price of one weighted unit
-e(c)     = u(c) x p(k,v)                      the estimated dollars of plan call c
+wC       consumption weight of one unit     (model, unit, tier, context band, date;
+                                               reasoning level only when evidenced)
+wA       separate fee-allocation weight      (model, unit, tier, context band,
+                                               reasoning level, date)
+uC(c)    = sum of quantity x wC              allowance consumption of call c
+uA(c)    = sum of quantity x wA              allocation units of call c
+aC(v)    the estimated consumption allotment for the evidenced window
+         (plan_allotment_estimate.allowance_units)
+aA(v)    estimated allocation-unit allowance for the same window, calibrated from
+         aligned usage/readings (plan_allotment_estimate.allocation_scale_units);
+         provisional and labelled when no reading exists
+p(k,v)   = f(k) / aA(v)                       the plan lane price of one allocation unit
+e(c)     = uA(c) x p(k,v)                    the estimated dollars of plan call c
 ```
 
-- The plan lane price of one token of a type is `w x p(k,v)`. Fresh input, cached input and output
+- The plan lane price of one token of a type is `wA x p(k,v)`. Fresh input, cached input and output
   each have their own weight, so each has its own price (rules 4 and 4A).
-- `p(k,v)` is stored as a `plan_lane_derived` price row with the one unit `weighted_unit`. The
+- `p(k,v)` is stored as a `plan_lane_derived` price row with the one unit `allocation_weighted_unit`. The
   price per
   token type is the product of two stored rows, so it is not stored a third time.
 - A price that differs by hour is a weight with a time band. The band is chosen by the call's
@@ -1006,17 +1083,17 @@ e(c)     = u(c) x p(k,v)                      the estimated dollars of plan call
   for a zero-fee plan. A plan month whose expected fee share is nonpositive
   does not open. A declared fee is estimated until payment evidence exists and never enters
   real dollars merely because a period opened.
-- `a(v)` is the evidence-based `pricing_allowance_units`, required positive and finite. An API
+- `aC(v)` is the evidence-based `allowance_units` when numeric consumption evidence exists;
+  it is positive and finite when used for capacity inference, and unresolved otherwise. `aA(v)`
+  is a separate positive allocation scale fitted from aligned allocation units and the
+  provider's used fraction, or a labelled sourced provisional value. An API
   price comparison is a separate figure and never changes allotment. A missing or nonpositive denominator
-  is a data error; a held plan cannot be declared without a sourced provisional allowance.
-- `f(k)` is above zero and `a(v)` is positive and finite, so `p(k,v)` is never zero. The plan
-  lane price of a token type is `w x p(k,v)`, so it is above zero for every unit whose weight is
-  positive. A token type the provider publishes as not counted against the plan is priced at the
-  plan's ordinary rate for its direction (decision 16): its applied weight is 1.0, so every plan
-  lane token price and every plan call amount is above zero, and the month-end true-up absorbs
-  the difference. The applied weight is a dated catalogue value per plan and token type, with an
-  effective date and a source, changed only through the one catalogue door with history kept;
-  changing it re-prices earlier rows only under the correction rule (decision 12).
+  is a data error for plan pricing; a held plan cannot price a call without a sourced allocation
+  scale and weight. Unknown consumption weights never produce an inferred capacity figure.
+- `f(k)` and `aA(v)` are positive, so `p(k,v)` is positive. Allocation weights are positive for
+  priced use on a positive-fee plan. A published not-counted token kind can have a near-zero
+  fitted `wC` while retaining a positive `wA`; no claim of provider consumption follows from
+  the allocation. Each version is dated and sourced, and historical repricing follows decision 12.
 - Price rows are dated and found by instant, and a plan's limits come in windows of hours, a week
   or a month. So a plan lane price can be read out by day, by week and by month (rule 4).
 - This is the simple allocation price required first by owner ruling R-A. It may vary with the
@@ -1028,8 +1105,9 @@ e(c)     = u(c) x p(k,v)                      the estimated dollars of plan call
   demand, using the last covered unit now can be dearer than $1. The router must not claim an
   optimal outcome from the initial price alone.
 
-The separate consumption and fee-allocation weight method is open question M5. The shared-plan
-beneficiary allocation is open question M10 in `decisions.md`.
+For a shared plan, `f(k)` is first split among independent pools by evidenced capacity shares
+and then its used part among beneficiaries by measured `uA`. Unused stays unassigned (decision
+19). A pool with unknown comparable capacity has an unresolved share, not an invented one.
 
 The capacity limit is the limit that counts all models and allows the fewest weighted units per
 plan month: allowance times `D / L`. When that cannot be told, it is the limit with the longest
@@ -1042,7 +1120,7 @@ span. The baseline fraction at the interval start and the later fraction must re
 span; a reset, rolling-window overlap or unknown intervening usage prevents a complete proof:
 
 ```
-U(k)     weighted units spendguard saw within the evidenced interval
+U(k)     consumption-weighted units spendguard saw within the evidenced interval
 g(k)     provider fraction used within that same interval
 s        provider display step and rounding convention
 proof(k) = U(k) / upper_bound(g(k), s) when an upper bound is evidenced
@@ -1061,11 +1139,14 @@ The allowance is taken in this order:
    `measured_interval`.
 3. With no reading and no published allowance: the evidence of the closest published plan of the
    same provider, scaled by its published multiple; failing that, a configured positive initial
-   estimate with its evidence and source. These are estimates, never capacity proofs.
-4. Set `pricing_allowance_units` equal to the selected evidence-based `allowance_units`. An
-   equivalent API rate may be shown beside the plan price, but never changes either allowance.
-   A $100 fee and ten measured units give $10 per unit even when API price is $1; do not turn
-   the allotment into 100 units.
+   estimate only when its provider-published numeric basis and source are recorded. Otherwise
+   the numeric consumption allowance remains unresolved. These are estimates, never capacity proofs.
+4. Retain the selected evidence-based `allowance_units` for capacity and a separate
+   `allocation_scale_units` for fee pricing. An equivalent API rate may be shown beside the
+   plan price, but never changes either scale.
+   A $100 fee and ten measured consumption units establish ten capacity units even when API
+   price is $1; do not turn capacity into 100 units. If the aligned allocation scale is also
+   ten units, its separate lane price is $10 per allocation unit.
 
 - The allowance is always labelled estimated.
 - A changed figure is a new version. Old versions are kept.
@@ -1085,15 +1166,18 @@ side `e(c)` at the version in force at the call. A plan with a zero fee is excep
 plan lane price, so its calls record their tokens and the value at API prices labelled free tier,
 and the fee identity below is not computed for it (decision 14).
 
-The fee-allocation effect of separate consumption weights awaits open question M5.
+Consumption-weight accuracy is reported per plan and week against provider fractions before a
+measured capacity claim is used. Allocation weights and their scale price calls; consumption
+weights alone infer capacity. A no-reader plan retains labelled estimates.
 
 When the plan month and its last window have ended, the plan month is closed with the closing
-allowance `a*`. `a*` is never smaller than the weighted units seen in any one window. If a
+consumption allowance `aC*` and separate allocation scale `aA*`. `aC*` is never smaller than
+the consumption-weighted units seen in any one window. If a
 published allowance is smaller than what was seen, the close uses what was seen and records the
 contradiction: the weights are wrong or usage was counted twice.
 
 ```
-e*(c)          = u(c) x f(k) / a*                      the call at the closing allowance
+e*(c)          = uA(c) x f(k) / aA*                    the call at the closing allocation scale
 captured(k)    = the sum of e*(c) over the calls in window k
 used(k)        = the larger of  f(k) x g(k)  and  captured(k)
 uncaptured(k)  = used(k) - captured(k)
@@ -1101,6 +1185,8 @@ unused(k)      = f(k) - used(k)
 ```
 
 Each of the three parts is zero or more, and `captured(k) + uncaptured(k) + unused(k) = f(k)`.
+If a provisional allocation scale makes `captured(k) > f(k)`, the close fails and requires a
+new evidenced allocation version and decision-12 correction; it never writes negative unused.
 
 A plan month takes a share of each window: the fee it gave the window, divided by `f(k)`. For a
 window wholly inside the plan month the share is 1. A window that crosses the end of a plan month
@@ -1131,7 +1217,7 @@ estimated side with `fee_evidence_state = expected`; later payment evidence adds
   corrections after decision 12 approval and does not silently turn the original into a proved
   payment.
 
-- **Capture coverage** = seen weighted units divided by independently evidenced used weighted
+- **Capture coverage** = seen consumption-weighted units divided by independently evidenced used consumption-weighted
   units when that evidence exists. It is reported per plan at each close with an evidence state;
   without that denominator it is unresolved, never a fabricated percentage.
 - **No reading for a window.** The part of its fee share beyond `captured(k)` cannot be split. The
@@ -1152,18 +1238,23 @@ estimated side with `fee_evidence_state = expected`; later payment evidence adds
 
 ### 8.4 Real side of a plan
 
-The real dollars of a plan are its evidenced charges, dated to the invoice line or recorded
-payment: exactly one `plan_fee_charge` row per charge identity, no more. Evidence is an
+The real dollars of a plan are its evidenced incurred charges, dated to the invoice charge
+or, when only a payment establishes a charge, to that payment evidence: exactly one
+`plan_fee_charge` row per charge identity, no more. Evidence is an
 imported invoice line or a recorded payment. Their source IDs are retained, but an invoice and
 a payment for the same charge resolve to one stable `payment_evidence_id` before insertion.
 When source IDs do not establish that identity, an agentic review of the complete evidence
 must resolve it; an ambiguous second item remains open and creates no second real row.
-Opening a period from settings creates only an expected estimated fee. On a longer term one
+Opening a period from settings creates only an expected estimated fee. Cash paid is recorded
+separately on the settlement date; an unpaid invoice has incurred cost but no cash paid. On a longer term one
 charge covers several months: divide its integer nano-dollars by the number of covered months
 and give the last month the remainder. Each month holds one estimated allocation; no later
-month creates another real row. The allocations sum exactly to the evidenced payment.
-Credit purchase, use and refund treatment awaits open question M2; the headline recognition
-basis awaits open question M3 in `decisions.md`.
+month creates another incurred charge row. The allocations sum exactly to the evidenced charge.
+A prepaid purchase adds cash paid and a credit asset, not incurred cost. Credit use adds the
+provider's usage charge to incurred cost and reduces that asset; refund reverses cash paid and
+reduces the asset; expiry adds a separately named incurred loss and reduces the asset. One lot's
+movements conserve its face value and paid basis, so purchase plus use is never two cash
+payments (decisions 17 and 18).
 
 ## 9. Algebraic close check
 
@@ -1187,13 +1278,18 @@ and unused or unsplit remainder. It must equal zero. The input manifest reproduc
 | Plan call on a zero-fee plan | `plan_call` | State `not_real_money`. | State `free_tier`: no plan lane price and no plan call amount (decision 14); the tokens are recorded and the use is shown only as value at API prices, labelled free tier. |
 | Paid overage | `overage_charge` | `pending` until a bill line proves it (rule 5D), then `billed`. | Until billed: the best estimate of the charge. The part the plan covered is on its own `plan_call` row. |
 | Plan fee | `plan_fee_charge` | The charge only with invoice-line or recorded-payment evidence; no real row exists for an expected fee alone. | State `apportioned_to_plan_months`: the used and unused parts are the rows of its plan months. |
+| Credit purchase | `prepaid_credit_lot` cash movement | No incurred amount; creates a credit asset. Cash paid on purchase date. | No usage estimate. |
+| Credit use | `metered_call` linked to credit movement | The usage charge is incurred once; no new cash paid. | Forecast until charge is known. |
+| Unused credit refund | `prepaid_credit_movement` | No usage cost; negative cash paid on refund date and reduced asset. | No usage estimate. |
+| Credit expiry | `credit_expiry_loss` | Separately named incurred loss for unused paid basis; no cash paid. | No usage estimate. |
 | Close rows | `plan_true_up`, `uncaptured_plan_usage`, `plan_fee_unused`, `plan_fee_remainder` | State `not_real_money`. | The amount. |
 | Remote compute, external charge | the existing kinds | The charge. | The forecast when made; otherwise state `forecast_not_made`. |
 
 Consequences:
 
 - Over a closed plan month the estimated side adds to its allocated fee. The real side records
-  an evidenced payment once on its payment day; it is reconciled to the sum of its linked month
+  an evidenced charge once on its incurred date; cash paid appears separately on its settlement
+  date. The charge is reconciled to the sum of its linked month
   allocations, not duplicated into each month. A month with only an expected fee has no real
   plan charge. These are separate views and are never added (rule 2).
 - A cap counts real dollars, using the high end of a pending real charge (rule 7F). A plan call
@@ -1217,8 +1313,8 @@ excludes `plan_true_up`, `uncaptured_plan_usage`, `plan_fee_unused` and `plan_fe
 The close identity includes those rows so its full estimated side equals the allocated fee.
 If use is $40 and unused is $60, the receipt shows $40 and the close shows $100. The API-price
 value of use is a separately labelled figure and never added to either. A zero-fee plan shows
-only its API-price value, labelled free tier, with no plan-usage amount. The real-side recognition
-basis is open question M3 and credit treatment is open question M2.
+only its API-price value, labelled free tier, with no plan-usage amount. Credit lot conservation
+and incurred-versus-cash separation follow decisions 17 and 18.
 
 ## 11. Where the design frame is corrected
 
@@ -1229,7 +1325,7 @@ published plan facts.
 |---|---|---|
 | F1 one cost function | corrected | The frame makes service tier, context length, region, plan and account optional. Rule 9I makes them required. The contract requires all ten and adds the `NOT_KNOWN` marker (decision 1). |
 | F2 dated metered prices | holds, with repairs | Today a price has a date, not an instant. A single price starts at its last check. Checking again moves the start. No lookup returns a floor (dictionary P1-b, P1-c, P2-b, P4-b). The frame says 5 of 76 catalogue models carry dated prices. The packaged files hold 75 models, 1 of them with dated rows. A machine's local layer can add models and dated rows; it was not read. |
-| F3 plan lane price | refined | The fee is shared by window time. Weights also depend on tier, context band and date. A token type the provider publishes as not counted is priced at the plan's ordinary rate for its direction with the positive `zero_weight_call_floor` estimate (decision 16), so a published not-counted weight does not make a plan call free. A plan with a zero fee can be declared; it has no plan lane price, and its use is shown only as value at API prices labelled free tier (decision 14). |
+| F3 plan lane price | refined | The fee is shared by window time. Consumption weights determine capacity; separately versioned positive allocation weights spread the fee. A published not-counted kind may fit near-zero consumption but still receives a positive allocation price on a positive-fee plan (decision 16). A zero-fee plan has no plan lane price and shows only separately labelled API-price value (decision 14). |
 | F4 allowance | refined | Aligned provider reading intervals yield an estimated allotment with display-rounding bounds. An API-price comparison is separate and never changes allotment. Today's code takes a median of tokens without weights (dictionary R3-b, R3-c). |
 | F5 rows and month end | corrected | The frame's identity is plan call estimates + true-up + unused = fee. It leaves out the uncaptured usage of F6. Corrected: plan call estimates + true-up + uncaptured + unused = fee. The frame does not say what happens to a window that crosses the end of a month. |
 | F6 uncaptured usage | holds | Added: with no reading the two parts cannot be told apart, so one remainder row. Coverage is an upper bound when the allowance is measured. |
@@ -1245,12 +1341,14 @@ fact is asserted here. A price depending on an unconfirmed fact is labelled esti
 
 ## 12. New names
 
-Each name below was searched for across `src`, `tests`, `docs`, `specs` and `scripts` with the
-structure-aware search and had no match.
+These are proposed names. Pull request 24 verifies uniqueness across source, tests,
+documentation, specifications and scripts before implementation.
 
 - Tables: `call_usage`, `call_usage_quantity`, `usage_unit_definition`, `dated_price`,
   `dated_price_unit_rate`, `price_time_band`, `published_plan`, `published_plan_limit`,
-  `plan_limit_model_scope`, `plan_usage_weight`, `plan_period`, `plan_limit_reading`,
+  `plan_limit_model_scope`, `plan_consumption_weight`, `plan_fee_allocation_weight`,
+  `plan_weight_accuracy`, `prepaid_credit_lot`, `prepaid_credit_movement`,
+  `plan_capacity_pool`, `plan_beneficiary_use`, `waiting_cost_schedule`, `plan_period`, `plan_limit_reading`,
   `plan_allotment_estimate`, `plan_period_close`, `batch_price_approval`, `price_source_gap`,
   `bill_line`, `bill_match`.
 - Settings key: `held_plans`.
@@ -1281,8 +1379,7 @@ Reused on purpose with the same meaning: `service_tier`, `region`, `executor`, `
   are in the rows. It was not read.
 - Which bucket label of each reader is which published limit, and whether each provider's percent
   is rounded or cut. `reader_bucket_label` and `reported_resolution` need these facts.
-- Whether any plan has no limit that counts all models. If one does, fee sharing between its
-  pools awaits open question M10 in `decisions.md`.
+- Which plans have independent pools and whether comparable evidenced capacity exists for each.
 - Whether a plan call made through a provider's own tool also appears in that tool's mined
   transcripts. `usage_dedup_key` is there for this case; how often it happens is not known.
 - Whether one `calls` row can stand for several provider attempts, and whether a batch job is
@@ -1292,5 +1389,5 @@ Reused on purpose with the same meaning: `service_tier`, `region`, `executor`, `
 - Which money columns each rollup table carries (dictionary K2).
 - Whether every image token rule has a highest possible count. If one has none, an image whose
   size is not known has no mechanical bound (section 7.1).
-- How measured weights (rule 4B, second option) can be worked out from readings. The model stores
-  them; the method is not designed here.
+- Which providers expose enough complete, aligned reading intervals to fit consumption weights
+  and measure weekly prediction error.

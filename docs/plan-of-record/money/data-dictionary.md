@@ -597,9 +597,10 @@ Secondary (third-party) evidence is labelled as such and kept apart from provide
     text turn (developers.openai.com/codex/pricing; help.openai.com/en/articles/9793128).
   - Moonshot: relative model multipliers only — K3.1 Pro Highspeed 2×, K2.7 Code Highspeed 3×, k3
     (1M) about 2× k3-256k (kimi.com/code/docs/en/kimi-code/models.html).
-- **No published consumption rates** — weights can only be fitted from the provider's own usage
-  readings: Anthropic (qualitative ordering only), Google (tier multipliers only, no per-model or
-  per-token rates), xAI (product-level variation only).
+- **No published numeric consumption rates** — Anthropic supplies qualitative ordering, Google
+  tier multipliers but no per-model/token rates, and xAI product-level variation. Those dated,
+  sourced facts can initialize only labelled estimates. A numeric fit requires aligned provider
+  readings and complete observed usage; no reading leaves the estimate labelled.
 - **Readings a program can read.**
   - Google: `agy usage --json` — percentage or count plus reset time
     (antigravity.google/docs/cli/commands/usage/).
@@ -611,6 +612,14 @@ Secondary (third-party) evidence is labelled as such and kept apart from provide
     (code.claude.com/docs/en/commands).
   - xAI: Settings → Usage percent only; no documented programmatic read.
   - Z.ai: console only; the reported monitor API endpoint is third-party, not in Z.ai docs.
+
+The target interpretation is in [target model sections 3, 6.9 and 8](target-data-model.md):
+provider counting facts initialize **consumption** weights, not fee allocation. Fit model and
+token-kind consumption rates to movement between readings over the same span; record reasoning
+level on each row and give it a separate consumption dimension only if it explains additional
+error. A published not-counted token kind is evidence to test against readings, not an assumed
+zero. Fee-allocation weights separately spread a positive plan fee. Weekly predicted versus
+observed fractions are reported per plan and gated; capacity uses consumption weights only.
 
 ## 5. Usage readings
 
@@ -966,6 +975,10 @@ cardinality are in the target model's supporting-table matrix (pull request 24).
 | Savings at API prices as a separately labelled figure | 13 | stored as `est_chat_usd`; no separate display from guarded savings |
 | Bill lines and their match to rows | 11 | totals by day, computed on demand |
 | A correction that always keeps the original | 12 | `reverse` and `adjust` do; `delete` does not |
+| Incurred charge and separately dated cash paid, including prepaid credit purchase, use, refund and expiry | 2, 3, 5 | no conserved credit-lot ledger or separate cash axis |
+| Measured beneficiary use and independent plan-pool shares, with unused fee unassigned | 4 | no beneficiary or independent-pool attribution |
+| Separate consumption and fee-allocation weights with weekly prediction accuracy | 4 | no fitted weights or accuracy record |
+| Versioned waiting-cost time zone and piecewise schedule | 4 | no declared account schedule zone |
 
 ## 10. Could not determine
 
