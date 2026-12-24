@@ -213,8 +213,9 @@ contents.
 - **Defects.**
   - P4-a. No date. `_cost` calls `price(model, provider)` without one (`pricing.py:561-562`).
     `realtime_cost` and `batch_cost` take no date (`:625-630`, `:656-662`). Rules 8 and 9.
-  - P4-b. With a date that no interval covers, `price` raises (`pricing.py:523-525`). Rule 8 asks
-    for the nearest later price, marked "at least".
+  - P4-b. With a date that no interval covers, `price` raises (`pricing.py:523-525`). The target
+    uses the nearest later price as a labelled historical proxy; it is a floor only with separate
+    dated lower-bound evidence. A later $5 price alone cannot prove a $5 floor for earlier usage.
   - P4-c. An unknown price raises `PriceUnknownError` (`pricing.py:442-443`) or becomes 0.0
     (`cost_or_unpriced`, `:612-622`). Rules 6 and 7.
   - P4-d. A missing cache-read rate is replaced by the full input rate (`pricing.py:587-589`). A
@@ -361,6 +362,9 @@ Secondary (third-party) evidence is labelled as such and kept apart from provide
   every week" (11049741). Pricing table: Pro 1x, Max 5x per 5 hours and per week; Ultra 10x weekly
   with "No 5-hour limit‡" for verified accounts; Fable "50% of weekly limits"; Max includes
   "$100/month" API credits, Ultra $200 (claude.com/pricing, read 2026-12-23).
+  The target treats included-credit use as covered by that one subscription fee, with no second
+  incurred charge: a $100 fee and $100 face of included-credit use remain $100 incurred, not
+  $200. Purchased credits instead incur their allocated paid basis on use (target model §6.7).
 - **At the limit.** Block until reset, upgrade, or paid overage; "usage credits are billed at
   standard API rates" (support.claude.com/en/articles/12429409, read 2026-12-23). Claude Code "may
   keep working briefly so it can finish the step in progress"
@@ -617,7 +621,8 @@ The target interpretation is in [target model sections 3, 6.9 and 8](target-data
 provider counting facts initialize **consumption** weights, not fee allocation. Fit model and
 token-kind consumption rates to movement between readings over the same span; record reasoning
 level on each row and give it a separate consumption dimension only if it explains additional
-error. A published not-counted token kind is evidence to test against readings, not an assumed
+error. Scope consumption to account, limit and independent pool: 10 units may count 10 against
+a weekly limit and 0 against a five-hour limit. A published not-counted token kind is evidence to test against readings, not an assumed
 zero. Fee-allocation weights separately spread a positive plan fee. Weekly predicted versus
 observed fractions are reported per plan and gated; capacity uses consumption weights only.
 
