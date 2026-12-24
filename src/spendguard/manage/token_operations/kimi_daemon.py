@@ -23,7 +23,8 @@ A refusal or cancellation is NOT a protocol error in ACP — it returns a normal
 `refusal`/`cancelled`; we surface it as a HARD (non-retryable) tool_error, exactly as codex treats a non-completed
 turn, so the caller falls back to the metered API and backs off the lane rather than recording a refusal as content.
 """
-import atexit
+import os
+import threading
 
 from ... import config
 from .warm_stdio_daemon import _SAFE_CWD, _WarmStdioJsonRpcDaemon
@@ -123,6 +124,9 @@ class _KimiAcpDaemon(_WarmStdioJsonRpcDaemon):
         cold-start. See README.md's routing cheat-sheet."""
         import os
         import time
+
+        if _kimi_exit_stopped:
+            return {"text": None, "error": KIMI_EXIT_STOPPED_REFUSAL}
 
         from spendguard.manage.routing import FanAdmissionClock
 
@@ -243,4 +247,41 @@ ensure_running = _DAEMON.ensure_running
 running = _DAEMON.running
 shutdown = _DAEMON.shutdown
 
-atexit.register(shutdown)
+# After the exit stop ran, a late prompt is REFUSED with a recorded reason: the warm server is a
+# resident paid-lane process, so respawning one that no exit hook still owns is the silent-leak
+# shape the package exit coordinator exists to prevent.
+KIMI_EXIT_STOPPED_REFUSAL = "kimi warm lane stopped at package exit; the prompt is refused, not run on an unowned server"
+_kimi_exit_stopped = False
+
+
+def stop_kimi_daemon_at_exit(deadline=None):
+    """Stop the warm kimi server inside the shared exit grace; later prompts are refused."""
+    global _kimi_exit_stopped
+    _kimi_exit_stopped = True
+    shutdown(deadline=deadline)
+
+
+def _reset_kimi_daemon_in_child():
+    """Drop inherited server/lock state: the forked child spawns — and stops — its OWN server."""
+    global _kimi_exit_stopped
+    _kimi_exit_stopped = False
+    _DAEMON._state_lock = threading.Lock()
+    _DAEMON._spawn_lock = threading.Lock()
+    _DAEMON._write_lock = threading.Lock()
+    _DAEMON._proc = None
+    _DAEMON._reader_threads_by_process = {}
+    _DAEMON._idle_timer = None
+    _DAEMON._waiters = {}
+    _DAEMON._session_waiters = {}
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_kimi_daemon_in_child)
+
+from spendguard.store.configuration import (  # noqa: E402
+    EXIT_PHASE_LEDGER_WORKERS, register_configured_package_exit_stop,
+)
+
+if not register_configured_package_exit_stop("kimi_daemon_shutdown", EXIT_PHASE_LEDGER_WORKERS,
+                                             stop_kimi_daemon_at_exit, persistent=True):
+    _kimi_exit_stopped = True   # imported after the exit stop ran: every prompt is refused

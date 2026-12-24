@@ -5,7 +5,6 @@ Most providers expose an OpenAI-compatible API, so adding one is a single regist
 with register_provider(...). Calls go through the openai/anthropic SDKs, so the spend gate
 already meters + budgets them.
 """
-import atexit
 import os
 import spendguard.manage.admission.spend_refusal_error as _admission_refusal_errors
 import time
@@ -3697,13 +3696,18 @@ _consumer_registration_start_lock = threading.Lock()
 _consumer_registration_started_pid = None
 _consumer_registration_workers = []
 _consumer_registration_exit_hook_registered = False
+_consumer_registration_exit_stopped = False
 
 
-def _wait_for_consumer_registration_at_exit():
+def _wait_for_consumer_registration_at_exit(deadline=None):
     """Bound shutdown even if a probe or registry operation becomes stuck."""
-    deadline = time.monotonic() + CONSUMER_REGISTRATION_EXIT_WAIT_SECONDS
+    global _consumer_registration_exit_stopped
+    _consumer_registration_exit_stopped = True
+    wait_deadline = time.monotonic() + CONSUMER_REGISTRATION_EXIT_WAIT_SECONDS
+    if deadline is not None:
+        wait_deadline = min(wait_deadline, deadline)   # never outspend the shared exit grace
     for worker in _consumer_registration_workers:
-        worker.join(max(0, deadline - time.monotonic()))
+        worker.join(max(0, wait_deadline - time.monotonic()))
     from spendguard.platform import platform_accessors
     if any(worker.is_alive() for worker in _consumer_registration_workers) or (
         _consumer_registration_workers and not platform_accessors.resolve_consumer_registered_here()
@@ -3726,14 +3730,26 @@ def _finish_consumer_registration():
 def _start_consumer_registration():
     """Start fleet bookkeeping once per process without charging request latency."""
     global _consumer_registration_started_pid, _consumer_registration_exit_hook_registered
+    global _consumer_registration_exit_stopped
     pid = os.getpid()
     if _consumer_registration_started_pid == pid:
         return
     with _consumer_registration_start_lock:
         if _consumer_registration_started_pid == pid:
             return
+        if _consumer_registration_exit_stopped:
+            # After the exit stop ran, a late start would be a worker nobody still joins;
+            # the row is skipped and a fleet liveness pass reaps any stale identity.
+            config.warn_once("spendguard: consumer registration refused after the package exit stop")
+            return
         if not _consumer_registration_exit_hook_registered:
-            atexit.register(_wait_for_consumer_registration_at_exit)
+            from spendguard.store.configuration import EXIT_PHASE_WAITERS, register_configured_package_exit_stop
+            if not register_configured_package_exit_stop(
+                    "consumer_registration_wait", EXIT_PHASE_WAITERS,
+                    _wait_for_consumer_registration_at_exit):
+                _consumer_registration_exit_stopped = True
+                config.warn_once("spendguard: consumer registration refused after the package exit stop")
+                return
             _consumer_registration_exit_hook_registered = True
         # Daemon status lets the bounded exit hook abandon a stuck worker without blocking shutdown.
         worker = threading.Thread(target=_finish_consumer_registration, daemon=True)
@@ -3748,9 +3764,12 @@ def _start_consumer_registration():
 
 def _reset_consumer_registration_after_fork():
     global _consumer_registration_start_lock, _consumer_registration_started_pid, _consumer_registration_workers
+    global _consumer_registration_exit_hook_registered, _consumer_registration_exit_stopped
     _consumer_registration_start_lock = threading.Lock()
     _consumer_registration_started_pid = None
     _consumer_registration_workers = []
+    _consumer_registration_exit_hook_registered = False   # the forked child registers its own wait
+    _consumer_registration_exit_stopped = False
 
 
 if hasattr(os, "register_at_fork"):

@@ -1,0 +1,36 @@
+{
+  "justification": "Owner decisions 2026-12-15 (function first, complexity iteratively) and 2026-12-23 (yes): the remaining private exit hooks stop through the one package exit coordinator and a late submit is refused; values recorded for the files this change touches, simplification queued as follow-up.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/grok_exec.py": {
+      "old": {
+        "max_cc": 20,
+        "mi": 35.00831433493859
+      },
+      "new": {
+        "max_cc": 22,
+        "mi": 40.525256810367516
+      }
+    },
+    "src/spendguard/manage/token_operations/kimi_daemon.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 50.332319484695134
+      },
+      "new": {
+        "max_cc": 35,
+        "mi": 48.11649344916865
+      }
+    },
+    "src/spendguard/manage/token_operations/warm_stdio_daemon.py": {
+      "old": {
+        "max_cc": 16,
+        "mi": 20.30325537978061
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 20.12221272117808
+      }
+    }
+  }
+}

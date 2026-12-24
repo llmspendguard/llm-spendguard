@@ -15,6 +15,14 @@ A second group of cases drives every stop function directly through the five
 thread states it must survive without raising: never created, created but not
 started (joining a never-started thread raises RuntimeError), running, already
 finished, and called twice.
+
+A third group covers the owners whose exit hooks were still private atexit
+registrations (the warm kimi daemon, the grok leader pool, and the consumer
+registration wait): the child scenarios prove each stop now runs inside the
+coordinator's phase order — against a ledger close registered in the opposite
+order, with the coordinator driven directly so no case depends on atexit
+sequencing — and the in-process cases prove a submit that arrives after the
+exit stop is refused with a recorded reason rather than run unowned.
 """
 
 from _pytest_fixture_bridge import align_test_startup_home
@@ -175,6 +183,18 @@ def test_blocked_worker_exit_hook_returns_within_shared_grace():
 
 def test_deadletter_replay_precedes_ledger_close_registered_later():
     run_exit_thread_probe("deadletter-before-late-ledger-close")
+
+
+def test_kimi_daemon_stops_before_late_ledger_close():
+    run_exit_thread_probe("kimi-daemon-before-late-ledger-close")
+
+
+def test_grok_leader_pool_reaps_before_late_ledger_close():
+    run_exit_thread_probe("grok-leader-pool-before-late-ledger-close")
+
+
+def test_consumer_registration_wait_follows_ledger_close():
+    run_exit_thread_probe("consumer-registration-after-ledger-close")
 
 
 def test_fork_child_restarts_threads_with_parent_active():
@@ -577,6 +597,14 @@ def test_fork_codex_pool_reset_in_child():
     run_exit_thread_probe("fork-codex-pool")
 
 
+def test_fork_grok_leader_pool_restarts_in_child():
+    run_exit_thread_probe("fork-grok-leader-pool")
+
+
+def test_fork_consumer_registration_restarts_in_child():
+    run_exit_thread_probe("fork-consumer-registration")
+
+
 def test_fork_settlement_executor_restarts_in_child():
     run_exit_thread_probe("fork-settlement")
 
@@ -670,6 +698,91 @@ def test_exit_stop_emit_worker_handles_all_thread_states():
         emit.stop_emit_worker()                     # called twice
     finally:
         emit._worker, emit._q = saved
+
+
+def test_kimi_exit_stop_registered_in_ledger_workers_phase():
+    """The kimi daemon shutdown is a coordinator stop, not a private atexit hook."""
+    from spendguard.manage.token_operations import kimi_daemon   # noqa: F401 — registration runs at import
+    from spendguard.platform import package_process_lifecycle_hooks as coordinator
+    registration = coordinator._package_exit_stops.get("kimi_daemon_shutdown")
+    assert registration is not None, "kimi daemon shutdown is not registered with the package exit coordinator"
+    assert registration[0] == coordinator.EXIT_PHASE_LEDGER_WORKERS, registration
+
+
+def test_exit_stop_then_late_kimi_run_warm_refused():
+    """A kimi prompt after the exit stop is refused with a recorded reason, never respawned."""
+    from spendguard.manage.token_operations import kimi_daemon
+    saved_stopped = getattr(kimi_daemon, "_kimi_exit_stopped", False)
+    spawn_calls = []
+    real_spawn = kimi_daemon._KimiAcpDaemon._spawn
+    try:
+        kimi_daemon._KimiAcpDaemon._spawn = lambda self: spawn_calls.append(self) or None
+        exit_stop = getattr(kimi_daemon, "stop_kimi_daemon_at_exit", None)
+        if exit_stop is None:
+            kimi_daemon.shutdown()   # the pre-fix private-hook shape
+        else:
+            exit_stop()
+        result = kimi_daemon.run_warm("exit-state-probe")
+        assert result["error"] and "package exit" in result["error"], result
+        assert not spawn_calls, "a late kimi submit spawned a server after the exit stop"
+    finally:
+        kimi_daemon._KimiAcpDaemon._spawn = real_spawn
+        if hasattr(kimi_daemon, "_kimi_exit_stopped"):
+            kimi_daemon._kimi_exit_stopped = saved_stopped
+
+
+def test_exit_stop_then_late_grok_completion_refused():
+    """A grok completion after the pool reap is refused, never run on an unreaped leader."""
+    from spendguard.generate.execution import grok_exec
+    from spendguard.platform import package_process_lifecycle_hooks as coordinator
+    saved_pool = grok_exec._grok_leader_pool
+    saved_stopped = getattr(grok_exec, "_grok_leader_pool_stopped", None)
+    try:
+        grok_exec._bin = lambda: None   # no CLI in this probe: the reap only removes the directory
+        pool = grok_exec._warm_grok_leader_pool()
+        assert pool is not None
+        registration = coordinator._package_exit_stops.get("grok_leader_pool_reap")
+        assert registration is not None and registration[0] == coordinator.EXIT_PHASE_LEDGER_WORKERS, \
+            "grok leader pool reap is not registered with the package exit coordinator"
+        exit_stop = getattr(grok_exec, "stop_grok_leader_pool_at_exit", None)
+        if exit_stop is None:
+            pool.reap()   # the pre-fix private-hook shape
+        else:
+            exit_stop()
+        assert grok_exec._warm_grok_leader_pool() is None, \
+            "a late grok submit still received a leader pool after the exit stop"
+        result = grok_exec.run_prompt("exit-state-probe")
+        assert result["error"] and "package exit" in result["error"], result
+    finally:
+        grok_exec._grok_leader_pool = saved_pool
+        if saved_stopped is not None:
+            grok_exec._grok_leader_pool_stopped = saved_stopped
+        grok_exec._bin = lambda: None   # keep the CLI out of any reap still queued at process exit
+
+
+def test_exit_stop_then_late_consumer_registration_refused():
+    """A consumer registration after the exit wait is refused, never an unjoined worker."""
+    from spendguard.generate.execution import adapters
+    saved = (adapters._consumer_registration_started_pid, adapters._consumer_registration_workers,
+             adapters._consumer_registration_exit_hook_registered,
+             getattr(adapters, "_consumer_registration_exit_stopped", None))
+    started_workers = []
+    try:
+        adapters._consumer_registration_started_pid = None
+        adapters._consumer_registration_workers = []
+        adapters._wait_for_consumer_registration_at_exit()   # the exit stop, both shapes
+        adapters._start_consumer_registration()
+        started_workers = list(adapters._consumer_registration_workers)
+        for worker in started_workers:
+            worker.join(EXIT_THREAD_CHILD_WATCHDOG_S * runner_budget_scale)
+        assert not started_workers, "a late consumer registration started a worker after the exit stop"
+        assert getattr(adapters, "_consumer_registration_exit_stopped", False) is True
+    finally:
+        adapters._consumer_registration_started_pid = saved[0]
+        adapters._consumer_registration_workers = saved[1]
+        adapters._consumer_registration_exit_hook_registered = saved[2]
+        if saved[3] is not None:
+            adapters._consumer_registration_exit_stopped = saved[3]
 
 
 def test_exit_stop_then_late_emit_does_not_restart_worker():
@@ -1025,6 +1138,13 @@ if __name__ == "__main__":
     test_exit_hook_clean_when_sweep_worker_never_started()
     test_blocked_worker_exit_hook_returns_within_shared_grace()
     test_deadletter_replay_precedes_ledger_close_registered_later()
+    test_kimi_daemon_stops_before_late_ledger_close()
+    test_grok_leader_pool_reaps_before_late_ledger_close()
+    test_consumer_registration_wait_follows_ledger_close()
+    test_kimi_exit_stop_registered_in_ledger_workers_phase()
+    test_exit_stop_then_late_kimi_run_warm_refused()
+    test_exit_stop_then_late_grok_completion_refused()
+    test_exit_stop_then_late_consumer_registration_refused()
     test_fork_child_restarts_threads_with_parent_active()
     test_fork_child_restarts_threads_with_parent_stopped()
     test_reaper_join_removal_fails_exit_proof()
@@ -1045,6 +1165,8 @@ if __name__ == "__main__":
     test_fork_pool_reaper_restarts_in_child()
     test_fork_managed_read_expiry_restarts_in_child()
     test_fork_codex_pool_reset_in_child()
+    test_fork_grok_leader_pool_restarts_in_child()
+    test_fork_consumer_registration_restarts_in_child()
     test_fork_settlement_executor_restarts_in_child()
     test_exit_grace_resolved_without_config_import()
     test_exit_cutoff_settlement_callback_recorded_abandoned()
