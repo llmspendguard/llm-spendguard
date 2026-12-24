@@ -134,8 +134,37 @@ def test_stale_health_snapshot_uses_ledger_read_api():
              patch.object(spend_search, "ledger_read_table_exists", return_value=True) as exists, \
              patch.object(spend_search, "read_ledger_sql", return_value=()) as read:
             assert health_read_only._read_stale_healthy_snapshot(48) == []
-        exists.assert_called_once_with("lane_health", path)
+        # The reader resolves the configured path before opening it, so the check sees the
+        # resolved spelling however the temporary directory was spelled.
+        exists.assert_called_once_with("lane_health", path.resolve())
         assert read.call_count == 1
+
+
+def test_stale_health_snapshot_reads_the_same_db_through_an_unresolved_spelling():
+    import tempfile
+    from pathlib import Path
+    from spendguard.analyze.measurement import health_read_only
+    from spendguard.store import spend_search
+
+    with tempfile.TemporaryDirectory() as temp:
+        real_dir = Path(temp).resolve()
+        link_dir = real_dir.parent / f"{real_dir.name}-link"
+        link_dir.symlink_to(real_dir)
+        try:
+            rows_seen = []
+            for spelling in (real_dir, link_dir):
+                path = spelling / "health.sqlite"
+                path.touch()
+                with patch("spendguard.store.configuration.db_path", return_value=path), \
+                     patch.object(spend_search, "ledger_read_table_exists", return_value=True) as exists, \
+                     patch.object(spend_search, "read_ledger_sql", return_value=()) as read:
+                    assert health_read_only._read_stale_healthy_snapshot(48) == []
+                rows_seen.append(exists.call_args.args)
+                assert read.call_count == 1
+            # Both spellings address one database: the read API sees the same resolved path.
+            assert rows_seen[0] == rows_seen[1] == ("lane_health", real_dir / "health.sqlite")
+        finally:
+            link_dir.unlink()
 
 
 def test_health_read_failure_is_unreviewed_in_alert_and_sweep():
@@ -197,6 +226,7 @@ if __name__ == "__main__":
     test_stale_healthy_snapshot_is_reported()
     test_stale_healthy_snapshot_reads_only_old_successes()
     test_stale_health_snapshot_uses_ledger_read_api()
+    test_stale_health_snapshot_reads_the_same_db_through_an_unresolved_spelling()
     test_health_read_failure_is_unreviewed_in_alert_and_sweep()
     test_reliability_empty_warmup_reports_actual_reason()
 

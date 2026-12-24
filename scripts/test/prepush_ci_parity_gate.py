@@ -179,6 +179,29 @@ def verify_prepush_script_verdict_identity():
         raise RuntimeError('CI and local script verdict predicates differ')
 
 
+def prepush_record_missing_leg_progress(label, path, run_id, deadline):
+    """Name and record a leg that exited before the runner's first progress write.
+
+    The runner writes the progress file only once its lint and selection gates pass, so a
+    missing file is a first-class outcome (early exit or failed interpreter setup), not an
+    unexpected error. Recording keeps the shadow summary complete; nothing here may raise.
+    """
+    from datetime import datetime, timezone
+    if __package__:
+        from . import shadow_test_selection as shadow
+    else:
+        import shadow_test_selection as shadow
+    detail = f'no leg progress file at {path} (the leg exited before reporting)'
+    print(f'[shadow {label}] {detail}', flush=True)
+    try:
+        shadow.shadow_append_observation(shadow.shadow_state_directory(), {
+            'time': datetime.now(timezone.utc).isoformat(), 'run_id': run_id,
+            'mode': shadow.SHADOW_DIAGNOSTIC_MODE, 'error': f'{label}: {detail}'},
+            deadline=deadline, completed_modes=[label])
+    except Exception as error:
+        print(f'[shadow {label}] observation unavailable: {type(error).__name__}: {error}', flush=True)
+
+
 def prepush_observe_results(results, run_id, deadline):
     if __package__:
         from . import shadow_test_selection as shadow
@@ -187,6 +210,13 @@ def prepush_observe_results(results, run_id, deadline):
     for label, path in results:
         try:
             progress = json.loads(path.read_text())
+        except FileNotFoundError:
+            prepush_record_missing_leg_progress(label, path, run_id, deadline)
+            continue
+        except Exception as error:
+            print(f'[shadow {label}] {type(error).__name__}: {error}', flush=True)
+            continue
+        try:
             shadow.shadow_observe_leg(label, progress['failing_files'], progress.get('completed', False),
                                       run_id, deadline=deadline)
         except Exception as error:

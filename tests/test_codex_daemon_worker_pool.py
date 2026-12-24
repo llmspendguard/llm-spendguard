@@ -29,6 +29,9 @@ POOL_EVENT_TIMEOUT_S = 10
 # A loaded CI runner can starve fake workers behind roughly twenty parallel shards.
 # Keep thread-entry and rendezvous waits bounded, but allow a full scheduler minute.
 POOL_THREAD_ENTRY_TIMEOUT_S = 60
+# A future whose turn rendezvous waits up to the thread-entry bound must be awaited LONGER
+# than that bound, or a starved thread entry fails the await while the rendezvous still allows it.
+POOL_RENDEZVOUS_RESULT_TIMEOUT_S = POOL_THREAD_ENTRY_TIMEOUT_S + POOL_EVENT_TIMEOUT_S
 POOL_QUEUE_TIMEOUT_S = 0.02
 POOL_TRANSPORT_TIMEOUT_S = 0.5
 POOL_TEST_PROMPT = "pool-guard"
@@ -37,7 +40,11 @@ POOL_AUTH_FIXTURE = b'{"auth_mode":"chatgpt","tokens":{}}'
 POOL_CONFIG_FIXTURE = 'model = "fixture-model"\n[features]\nexample = false\n'
 POOL_CHAOS_WRITE_BUDGET_S = 0.1
 POOL_CHAOS_TURN_BUDGET_S = 0.8
-POOL_CHAOS_SCHEDULING_DELAY_S = POOL_CHAOS_TURN_BUDGET_S * 2
+POOL_CHAOS_RUNNER_SCALE = runner_budget_scale_from_environment_or_measurement()
+# Fixed wall-clock window that simulates scheduler starvation for the negative assertion
+# below (the wedged child must NOT be recycled while it reports progress); it scales with
+# the machine so the health monitor sees the same number of ticks inside the window.
+POOL_CHAOS_SCHEDULING_DELAY_S = POOL_CHAOS_TURN_BUDGET_S * 2 * POOL_CHAOS_RUNNER_SCALE
 POOL_CHAOS_RETRY_BUDGET_S = 0.01
 POOL_CHAOS_PIPE_BLOCK = b"x" * 65536
 POOL_CHAOS_RECOVERY_PROMPT = "post-chaos"
@@ -46,7 +53,7 @@ POOL_CHAOS_SOCKET_FILENAME = "gate.sock"
 # The broker can return the lease-deadline error before the pool's recovery thread has been
 # registered (the serving thread's deadline return does not wait for the lease body), so the
 # chaos wedge must await the wedged child's shutdown itself, not a snapshot of the recovery set.
-POOL_CHAOS_SHUTDOWN_BUDGET_S = POOL_THREAD_ENTRY_TIMEOUT_S * runner_budget_scale_from_environment_or_measurement()
+POOL_CHAOS_SHUTDOWN_BUDGET_S = POOL_THREAD_ENTRY_TIMEOUT_S * POOL_CHAOS_RUNNER_SCALE
 DEAD_OWNER_PID = 99999999
 IMMEDIATE_STALE_AGE_S = 0.0
 POOL_RESOURCE_BACKOFF_S = 0.001
@@ -293,7 +300,8 @@ def test_pool_parallel_turns_use_distinct_children_with_real_overlap():
         assert all(worker.ensure_running.called for worker in workers)
         with concurrent.futures.ThreadPoolExecutor(max_workers=POOL_GUARD_SIZE) as executor:
             futures = [executor.submit(pool.run_warm, prompt=POOL_TEST_PROMPT) for _ in range(POOL_GUARD_SIZE)]
-            assert all(future.result(timeout=POOL_EVENT_TIMEOUT_S) == POOL_SUCCESS_REPLY for future in futures)
+            assert all(future.result(timeout=POOL_RENDEZVOUS_RESULT_TIMEOUT_S) == POOL_SUCCESS_REPLY
+                       for future in futures)
         assert len(worker_identities) == POOL_GUARD_SIZE
     finally:
         pool.shutdown()
@@ -306,7 +314,9 @@ def test_pool_responsive_deadline_preserves_all_children():
 
     def pool_wedge_turn(*args, **kwargs):
         entered.set()
-        assert release_timeout.wait(POOL_EVENT_TIMEOUT_S)
+        # Deadlock guard only: the reply is identical whether the test releases the wedge or
+        # this bound lapses, and the outer wedged.result bound catches a genuinely stuck test.
+        release_timeout.wait(POOL_RENDEZVOUS_RESULT_TIMEOUT_S)
         return {"text": None, "thread": None, "error": "deadline expired", "timed_out": True}
 
     def pool_wedge_factory():
@@ -321,7 +331,7 @@ def test_pool_responsive_deadline_preserves_all_children():
             wedged = executor.submit(pool.run_warm, prompt=POOL_TEST_PROMPT)
             assert entered.wait(POOL_THREAD_ENTRY_TIMEOUT_S)
             healthy = executor.submit(pool.run_warm, prompt=POOL_TEST_PROMPT)
-            assert healthy.result(timeout=POOL_EVENT_TIMEOUT_S) == POOL_SUCCESS_REPLY
+            assert healthy.result(timeout=POOL_RENDEZVOUS_RESULT_TIMEOUT_S) == POOL_SUCCESS_REPLY
             assert not workers[0].shutdown.called
             release_timeout.set()
             wedged.result(timeout=POOL_EVENT_TIMEOUT_S)
@@ -353,7 +363,7 @@ def test_pool_auth_error_recycles_child_and_fails_over_to_healthy_child():
 
         def pool_auth_stalled_restart():
             recovery_entered.set()
-            assert recovery_release.wait(POOL_EVENT_TIMEOUT_S)
+            assert recovery_release.wait(POOL_THREAD_ENTRY_TIMEOUT_S)
             return object()
 
         workers[0].ensure_running.side_effect = pool_auth_stalled_restart
@@ -458,7 +468,7 @@ def test_pool_all_busy_wait_is_bounded_and_raised_worker_releases_slot():
 
     def pool_busy_turn(*args, **kwargs):
         entered.wait(timeout=POOL_THREAD_ENTRY_TIMEOUT_S)
-        assert released.wait(POOL_EVENT_TIMEOUT_S)
+        assert released.wait(POOL_THREAD_ENTRY_TIMEOUT_S)
         return dict(POOL_SUCCESS_REPLY)
 
     pool = codex_daemon._CodexDaemonPool(
@@ -552,7 +562,7 @@ def test_pool_transport_timeout_recycles_only_the_unresponsive_real_worker():
                 pool.run_warm, prompt=POOL_TEST_PROMPT, timeout=POOL_TRANSPORT_TIMEOUT_S)
             assert entered.wait(POOL_THREAD_ENTRY_TIMEOUT_S)
             healthy = executor.submit(pool.run_warm, prompt=POOL_TEST_PROMPT)
-            assert healthy.result(timeout=POOL_EVENT_TIMEOUT_S) == POOL_SUCCESS_REPLY
+            assert healthy.result(timeout=POOL_RENDEZVOUS_RESULT_TIMEOUT_S) == POOL_SUCCESS_REPLY
             timeout_result = unresponsive.result(timeout=POOL_EVENT_TIMEOUT_S)
         assert timeout_result["error"]
         assert timeout_result["text"] is None
@@ -695,7 +705,8 @@ def _pool_chaos_exercise_wedge(wedge_mode):
             children[0].ensure_running.side_effect = pool_chaos_respawn_original
             healthy = [executor.submit(broker._call_owner, {"prompt": POOL_TEST_PROMPT})
                        for _ in range(POOL_GUARD_SIZE - 1)]
-            assert all(f.result(timeout=POOL_EVENT_TIMEOUT_S) == POOL_SUCCESS_REPLY for f in healthy)
+            assert all(f.result(timeout=POOL_RENDEZVOUS_RESULT_TIMEOUT_S) == POOL_SUCCESS_REPLY
+                       for f in healthy)
             assert not children[0].shutdown.called
             if wedge_mode == "stdin":
                 assert write_finished.wait(POOL_EVENT_TIMEOUT_S), "blocked write did not hit its deadline"
@@ -725,7 +736,7 @@ def _pool_chaos_exercise_wedge(wedge_mode):
                 child.run_warm.side_effect = pool_chaos_healthy_turn
             full = [executor.submit(broker._call_owner, {"prompt": POOL_TEST_PROMPT})
                     for _ in range(POOL_GUARD_SIZE)]
-            assert all(f.result(timeout=POOL_EVENT_TIMEOUT_S) == POOL_SUCCESS_REPLY for f in full)
+            assert all(f.result(timeout=POOL_RENDEZVOUS_RESULT_TIMEOUT_S) == POOL_SUCCESS_REPLY for f in full)
             assert fcntl.fcntl(write_fd, fcntl.F_GETFL) & os.O_NONBLOCK or wedge_mode == "never-return"
         finally:
             release.set()
