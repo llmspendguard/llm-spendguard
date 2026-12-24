@@ -2,6 +2,26 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.90] — 2026-12-24
+
+### Fixed
+- **Package threads are stopped at interpreter exit.** A background thread that the package started and never stopped could
+  wake while the interpreter was finalizing and crash the process. One module, `platform/package_process_lifecycle_hooks`,
+  now owns what the package does at process fork and at exit. One exit hook runs the registered stops in a fixed order
+  whatever the import order: producers, workers that need the ledger, the ledger writer close, then waiters. Threads that
+  only wait are woken and joined (the Codex broker wakes its accept thread by connecting to its own socket). Threads that may
+  be inside real work are signalled and share one grace for the whole exit, the new declared setting
+  `runtime.package_exit_grace_s` (default 10 seconds), then are left; no unbounded wait is added. A start after the exit stop
+  is refused without raising, and state is reset in a forked child.
+- **Exit behaviour that improves with it.** Queued emit events drain within the grace instead of being abandoned; a running
+  snapshot verification is no longer terminated; dead-letter replay runs before the ledger writer closes; a settlement
+  callback cut off at the grace is recorded as abandoned and counted, not recorded as finished.
+
+### Not changed
+- Executor pool threads are left as before: the interpreter joins them without a limit before exit hooks run, so a blocked
+  callback in a pool can still delay exit. Delegate job workers, the DNS worker, Codex lease threads, broker handler threads
+  and vendor attempt threads are deliberately not stopped, because stopping them could cut off paid work in flight.
+
 ## [0.16.89] — 2026-12-24
 
 ### Fixed
