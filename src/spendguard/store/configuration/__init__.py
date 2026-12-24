@@ -47,6 +47,7 @@ install_domain_context_surface(globals(), {
     "content_hash": "spendguard.store.configuration.config:content_hash",
     "daily_cap": "spendguard.store.configuration.config:daily_cap",
     "db_path": "spendguard.store.configuration.config:db_path",
+    "declared_setting_value": "spendguard.store.configuration.config_store:declared_setting_value",
     "disabled": "spendguard.store.configuration.config:disabled",
     "disk_guard_floor_bytes": "spendguard.store.configuration.config:disk_guard_floor_bytes",
     "dotenv_key_shadow_report": "spendguard.store.configuration.config:dotenv_key_shadow_report",

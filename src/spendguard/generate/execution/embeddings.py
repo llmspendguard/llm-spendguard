@@ -79,14 +79,16 @@ def migrate_cold_legacy_embed_checkpoints(keep_path=None):
 
 
 def _embed_default_model():
-    """The embed model to use when a caller passes none: config `advisor.embed_model` if set, else the CATALOG's cheapest
-    OpenAI embedding model (model_catalog.embedding_models — the SSOT for "which models embed"). No embedding-model id is
-    hardcoded at a call site; adding/retiring one is a catalog ROW. The bare literal is a fail-safe used ONLY when the
-    catalog curates no OpenAI embedding model, never the normal path."""
+    """The embed model to use when a caller passes none: the DECLARED `advisor.embed_model` (env
+    SPENDGUARD_EMBED_MODEL > config.json advisor.embed_model > the schema default, unset) when it names a model,
+    else the CATALOG's cheapest OpenAI embedding model (model_catalog.embedding_models — the SSOT for "which models
+    embed"). No embedding-model id is hardcoded at a call site; adding/retiring one is a catalog ROW. The bare
+    literal is a fail-safe used ONLY when the catalog curates no OpenAI embedding model, never the normal path."""
     try:
-        ov = config._cfg_get("advisor", "embed_model", None)
-        if ov:
-            return ov
+        from spendguard.store.configuration import declared_setting_value
+        declared = declared_setting_value("advisor", "embed_model")
+        if declared:
+            return declared
         from ... import model_catalog
         oai = model_catalog.embedding_models("openai")
         return oai[0][1] if oai else _DEFAULT_EMBED_MODEL     # (provider, model_id), cheapest input first
@@ -97,8 +99,9 @@ def _embed_default_model():
 def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None, checkpoint=None):
     """The first-class REALTIME embedding surface — embed a list of texts on an OpenAI-COMPATIBLE provider (openai
     + gemini today; both speak /embeddings), gated + priced + metered exactly like adapters.call (the gate already
-    intercepts .embeddings.create). `model` defaults to the OpenAI default (config advisor.embed_model, else
-    text-embedding-3-small); pass a gemini id (e.g. 'gemini-embedding-001') to embed there, so the SAME corpus can
+    intercepts .embeddings.create). `model` defaults to the DECLARED advisor.embed_model (env
+    SPENDGUARD_EMBED_MODEL > config.json advisor.embed_model), else the catalog's cheapest OpenAI embedding model;
+    pass a gemini id (e.g. 'gemini-embedding-001') to embed there, so the SAME corpus can
     be embedded on both for an A/B.
 
     ROBUST BULK (the CHUNK-never-single-shot rule, all four parts):

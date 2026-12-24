@@ -103,8 +103,10 @@ def estimate_llm_retag():
     """Zero-spend estimate for the LLM residual pass (per the API spend protocol — estimate BEFORE spending).
     Returns {rows, est_usd, model}. The actual capped pass is a separate, explicitly-approved step."""
     n = ambiguous_count()
-    # tiny classifier on a short conversation/intent snippet; pack ~25/req on a nano model. Rough upper bound.
-    model = "gpt-5-nano"
+    # tiny classifier on a short conversation/intent snippet; pack ~25/req on the DECLARED recall model
+    # (advisor.recall_model — the same cheap classifier the recall pass uses). Rough upper bound.
+    from spendguard.store.configuration import recall_model
+    model = recall_model()
     # 6 places, not 4: a small batch's real cost (n=1 → ~$0.00003) must NOT round to $0.00 and read as free —
     # the estimate-first protocol relies on this number being honestly nonzero when there IS spend.
     est_usd = round(n / 25 * 0.0008, 6)   # ~packed reqs × a conservative per-req cost

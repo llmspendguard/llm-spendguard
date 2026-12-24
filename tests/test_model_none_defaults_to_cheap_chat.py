@@ -1,4 +1,4 @@
-"""Offline guard: unnamed chat calls default cheaply; only unnamed measurements refuse."""
+"""Offline guard: unnamed chat calls use the declared default; only unnamed measurements refuse."""
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -113,11 +113,18 @@ try:
     catalog_record = model_catalog.model_record(catalog_default)
     check("chat default is a catalog chat id",
           (catalog_record or {}).get("capabilities", {}).get("mode") == "chat")
-    config._cfg_get = lambda section, key, default=None: (
-        "provider:configured-chat" if (section, key) == ("advisor", "default_model") else default
-    )
-    check("advisor.default_model overrides the catalog default",
-          adapters._chat_default_model() == "provider:configured-chat")
+    os.environ["SPENDGUARD_DEFAULT_MODEL"] = "claude-haiku-4-5"
+    try:
+        check("a usable declared advisor.default_model overrides the built-in default",
+              adapters._chat_default_model() == "claude-haiku-4-5")
+    finally:
+        del os.environ["SPENDGUARD_DEFAULT_MODEL"]
+    os.environ["SPENDGUARD_DEFAULT_MODEL"] = "provider:configured-chat"
+    try:
+        check("an unusable declared advisor.default_model falls back to the catalog scan, never verbatim",
+              adapters._chat_default_model() != "provider:configured-chat")
+    finally:
+        del os.environ["SPENDGUARD_DEFAULT_MODEL"]
 
     config._cfg_get = lambda section, key, default=None: default
     fake_catalog = types.SimpleNamespace(
