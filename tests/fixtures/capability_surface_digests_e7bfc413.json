@@ -1,5 +1,5 @@
 {
-  "api_existing_documentation": "0987579d493de6efb53d4e073b8c4fb2157c29bfcdd51ab7b8418708536e4fa7",
+  "api_existing_documentation": "d3d4ce728a405b39cb89d4f6c311d14ca058dc78a837d249f5e8946916cd9907",
   "mcp": "008d9baf33983b4fcdc3090553d35e26d58c9e3354786ddb75a757ab1bd1e1b2",
   "cli_callable": "2f2e580d28ba51c69b47316cb1ca3f538da6c3ac02e769c43009b7c971341bb2",
   "cli_dispatch": "a716f295d92f561a7177f2d1e9ed62f5cb9dea68ecbcc863251322db89a2d3bf",
@@ -7,8 +7,8 @@
   "cli_grouped_help": "dfc68413cc6caa9acd3b8fb76196264c5e3738854d759cdff2b2742330638b3c",
   "cli_parser": "b7ff5ddf29ddf6ec412bf48ef7dd2eca169e9bf19a1fdb5fd714ee13f80ce8dd",
   "cli_command_help": "15df5b3cff1d2471322d1d6431d6f378321357c2b117139cf284b41ca6d53106",
-  "reference": "62ad20605411c354d2f50802cb1e7586ed365cb95c598e886be8494b6b764721",
+  "reference": "503310aa5aebe96074af6def62c1fb2d2900cdcafdff0fbfd53709a6aed4531c",
   "scorecard": "b788689ca84a39f2ce13830307eaba84cd68fa1591d65c2db90a241787f3975d",
-  "api_hooked": "b9b34db41198feb30fe74e77b16ebc3c97ec9deebb8a34b8eb3e4ee00029b2a4",
-  "api_hookless": "e5b8b5108c7c24c290fcbc33c2e70fc2f42e75f71e88fcf296fb7baab943ce64"
+  "api_hooked": "881d3e33c4c2a0a5698eb1e95aaa6e787b119eb63f2d4e9f2283f42b7794f3fa",
+  "api_hookless": "9ceb7d0356391b58cc3a49684b9e1a7494c55ff8bfb43f03c1f0c8f61b6d8a54"
 }

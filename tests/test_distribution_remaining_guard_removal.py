@@ -30,14 +30,25 @@ def assert_remaining_capstone_gap(surface, settings):
     return result
 
 
+def assert_remaining_capstone_retired_gone(surface, settings):
+    """A proven-gone interpreter is reported in the retired_gone count and never turns the run red."""
+    result = distribution.distribute_fleet(check=True, settings=settings)
+    gone = [row["surface"] for row in result["surfaces"]
+            if distribution.distribution_rollout_row_verdict(row)
+            == distribution.DISTRIBUTION_ROLL_OUT_VERDICT_RETIRED_GONE]
+    assert str(surface) in gone and result["summary"]["retired_gone"] == len(gone) >= 1
+    assert result["exit_code"] == 0 and str(surface) not in result["summary"]["stragglers"], result
+    return result
+
+
 def test_distribution_aggregation_unhealthy_guard_removal():
     with distribution_inventory_fixture() as (_, _, _, settings), patch.object(
             distribution, "attest_distribution_host", return_value=distribution.distribution_surface_row(
                 "host", "host", True, False)):
-        mutant = compile_distribution_guard_removal(distribution.distribute_fleet, (
-            ('int(bool(stragglers or unreviewed or preflight["failures"]) or not rows)', 'int(bool(preflight["failures"]) or not rows)'),))
+        mutant = compile_distribution_guard_removal(distribution.summarize_distribution_rollout, (
+            ('int(bool(stragglers or unreviewed))', 'int(False)'),))
         require_distribution_guard_mutant_killed(
-            lambda: assert_remaining_capstone_gap("host", settings), distribution, "distribute_fleet", mutant)
+            lambda: assert_remaining_capstone_gap("host", settings), distribution, "summarize_distribution_rollout", mutant)
 
 
 def test_distribution_aggregation_denied_inventory_guard_removal():
@@ -83,14 +94,17 @@ def test_distribution_discovery_subguards_removal():
         ("walk", 'gaps.append({"surface": str(error.filename or scan_root), "reason": f"enumeration failed: {error}"})'),
         ("budget", 'gaps.append({"surface": str(root), "reason": "enumeration directory budget exhausted"})'),
         ("root", 'gaps.append({"surface": str(root), "reason": "discovery root missing"})'),
-        ("venv", 'gaps.append({"surface": str(current), "reason": "venv interpreter missing"})'),
-        ("interpreter", 'gaps.append({"surface": str(venv_path or executable), "reason": "interpreter missing"})'),
+        ("venv", 'gaps.append({"surface": str(current), "reason": "venv interpreter missing",\n'
+         '                                 "interpreter_absent": True})'),
+        ("interpreter", 'gaps.append({"surface": str(venv_path or executable), "reason": "interpreter missing",\n'
+         '                         "interpreter_absent": True})'),
     )
     for axis, guard in cases:
         with distribution_inventory_fixture() as (root, _, workspace, settings), contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(fleet, "registered_interpreters", return_value=[]))
             stack.enter_context(patch.object(fleet, "discover_host_spendguard_installations", return_value=[]))
             surface = workspace
+            capstone = assert_remaining_capstone_gap
             if axis == "walk":
                 def fail_remaining_discovery_walk(scan_root, onerror=None, **_kwargs):
                     if onerror:
@@ -104,10 +118,13 @@ def test_distribution_discovery_subguards_removal():
                 surface = root / "missing-root"
                 settings["workspace_roots"] = [surface]
             elif axis == "venv":
+                # Proven-gone interpreters are retired, not red; the guard keeps them reported.
+                capstone = assert_remaining_capstone_retired_gone
                 surface = workspace / "broken-venv"
                 surface.mkdir()
                 (surface / "pyvenv.cfg").touch()
             else:
+                capstone = assert_remaining_capstone_retired_gone
                 surface = root / "missing-python"
                 stack.enter_context(patch.object(fleet, "registered_interpreters", return_value=[
                     {"python_executable": str(surface)}]))
@@ -118,7 +135,7 @@ def test_distribution_discovery_subguards_removal():
                 guard = 'if not executable.is_file():\n            ' + guard + '\n            return'
                 replacement = 'if False:\n            return'
             mutant = compile_distribution_guard_removal(setup.discover_distribution_interpreters, ((guard, replacement),))
-            require_distribution_guard_mutant_killed(lambda surface=surface: assert_remaining_capstone_gap(surface, settings),
+            require_distribution_guard_mutant_killed(lambda surface=surface, capstone=capstone: capstone(surface, settings),
                                                    setup, "discover_distribution_interpreters", mutant)
             print("MUTATION RED->GREEN discovery", axis)
 

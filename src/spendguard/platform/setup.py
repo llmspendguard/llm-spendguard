@@ -821,7 +821,8 @@ def discover_distribution_interpreters(roots=None, settings=None, extra=None):
         if consumer_audit._consumer_path_is_exempt(None, venv_path or executable, exemptions):
             return
         if not executable.is_file():
-            gaps.append({"surface": str(venv_path or executable), "reason": "interpreter missing"})
+            gaps.append({"surface": str(venv_path or executable), "reason": "interpreter missing",
+                         "interpreter_absent": True})
             return
         identity = str(executable)
         candidates.setdefault(identity, {"python": identity,
@@ -921,7 +922,8 @@ def discover_distribution_interpreters(roots=None, settings=None, extra=None):
                 executable = next((resolved_directory.joinpath(*parts) for parts in executable_paths
                                    if resolved_directory.joinpath(*parts).is_file()), None)
                 if executable is None:
-                    gaps.append({"surface": str(resolved_directory), "reason": "venv interpreter missing"})
+                    gaps.append({"surface": str(resolved_directory), "reason": "venv interpreter missing",
+                                 "interpreter_absent": True})
                 else:
                     retain_distribution_interpreter(executable, resolved_directory, "venv")
             names[:] = [name for name in names if name not in linked_directory_names]
@@ -931,7 +933,8 @@ def discover_distribution_interpreters(roots=None, settings=None, extra=None):
                 executable = next((current.joinpath(*parts) for parts in executable_paths
                                    if current.joinpath(*parts).is_file()), None)
                 if executable is None:
-                    gaps.append({"surface": str(current), "reason": "venv interpreter missing"})
+                    gaps.append({"surface": str(current), "reason": "venv interpreter missing",
+                                 "interpreter_absent": True})
                 else:
                     retain_distribution_interpreter(executable, current, "venv")
     return {"interpreters": sorted(candidates.values(), key=lambda row: row["python"]), "gaps": gaps}
