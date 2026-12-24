@@ -96,6 +96,7 @@
         "content_hash",
         "daily_cap",
         "db_path",
+        "declared_setting_value",
         "disabled",
         "disk_guard_floor_bytes",
         "dotenv_key_shadow_report",

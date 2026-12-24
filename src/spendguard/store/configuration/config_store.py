@@ -17,6 +17,20 @@ HOME = Path(os.getenv("SPENDGUARD_HOME") or DEFAULT_SPENDGUARD_HOME)
 # Resolve paths without creating state during import. Writers create their own
 # parent directories; verify-only CLI startup must also work with no state root.
 
+# Built-in MODEL defaults declared in config_schema.py — named once so the schema entry, the runtime readers, and
+# the superseded-default guard test share one spelling (never a repeated literal). They live in THIS bottom module:
+# both config.py (the facade) and config_schema.py already import config_store, so no import edge is added. The
+# guard test fails when a built-in default names a model the catalog records as superseded (its successor fact),
+# and reports a default whose successor is unknown separately, as not evaluable.
+UNNAMED_CALL_DEFAULT_MODEL = "gpt-6-luna"
+ADVISOR_REASONING_DEFAULT_MODEL = "claude-opus-5-5"
+# The recall pass classifies the whole corpus (cheap yes/no), so its default is the catalog's SUCCESSOR to the
+# retired nano default — the same current cheapest tier, never the retired id. The adjudicator is deliberately
+# OPUS-tier (it rules only the calls the cheap screen flags). The catalog records neither a successor for its model
+# nor that the model is current, so the guard cannot evaluate that default.
+RECALL_DEFAULT_MODEL = "gpt-6-luna"
+ADVISOR_ADJUDICATOR_DEFAULT_MODEL = "claude-opus-4-8"
+
 
 def sync_published_directory(directory):
     """Persist directory entry changes after publishing a durable file."""
@@ -395,6 +409,37 @@ def _cfg():
 
 def _cfg_get(section, key, default=None):
     return (_cfg().get(section) or {}).get(key, default)
+
+
+_declared_settings_registry = None
+
+
+def set_declared_settings_registry(registry):
+    """Inject the configuration schema's SETTINGS provider. Dependency inversion, the same pattern as
+    config_accessors.set_config_accessors: config_schema imports config_store (never the reverse — the
+    import-cycle ceiling in tests/test_architectural_fitness_guards.py), so it registers its SETTINGS provider
+    here and declared_setting_value resolves declared settings without config_store importing the schema."""
+    global _declared_settings_registry
+    _declared_settings_registry = registry
+
+
+def declared_setting_value(section, key):
+    """Resolve one DECLARED setting through the configuration schema (the SSOT): its registered environment
+    variable (a non-empty value), then config.json, then the declared default. Reading an UNDECLARED
+    (section, key) raises ValueError — an undeclared read is exactly the drift the schema registry exists to
+    eliminate. The config.json read goes through _cfg() directly, NOT _cfg_get: the SETTINGS spec is resolved
+    first, so the read is structurally incapable of an undeclared read — it must not wear the name the
+    undeclared-read ratchet (tests/test_configuration_read_declarations.py) counts as an unreviewed dynamic
+    site."""
+    if _declared_settings_registry is None:
+        raise RuntimeError(
+            "declared settings registry not wired: import spendguard.store.configuration.config_schema first")
+    spec = {(entry["section"], entry["key"]): entry
+            for entry in _declared_settings_registry()}.get((section, key))
+    if spec is None:
+        raise ValueError(f"undeclared setting {section}.{key} — declare it in config_schema.py")
+    env_value = os.environ.get(spec.get("env") or "")
+    return env_value or (_cfg().get(section) or {}).get(key, spec["default"])
 
 
 def consumer_audit_settings(checkout_path=None):
@@ -800,8 +845,10 @@ def external_cap():
 
 def advisor_model():
     """Model for the advisor's REASONING (insight synthesis + `optimize`). Realtime; capped by caps.meta.
-    Configurable: env SPENDGUARD_ADVISOR_MODEL > config.json advisor.model > default (Opus 4.8)."""
-    return os.getenv("SPENDGUARD_ADVISOR_MODEL") or _cfg_get("advisor", "model", "claude-opus-4-8")
+    Configurable: env SPENDGUARD_ADVISOR_MODEL > config.json advisor.model > the built-in default
+    (ADVISOR_REASONING_DEFAULT_MODEL — the same constant the advisor.model schema entry declares, so the reader
+    and the registry can never drift; the successor the catalog records for its retired opus records)."""
+    return os.getenv("SPENDGUARD_ADVISOR_MODEL") or _cfg_get("advisor", "model", ADVISOR_REASONING_DEFAULT_MODEL)
 
 
 def advisor_judge_catalog_default(*, read_only=False):
@@ -836,17 +883,22 @@ def advisor_adjudicator_model():
     """Model for the OPUS-tier ADJUDICATOR in the two-tier requirement judge: the screen (advisor_judge_model, Haiku)
     rules the CLEAR calls, and this stronger model rules only the ones the screen flags as NOT confident. Realtime,
     capped by caps.meta. Configurable: env SPENDGUARD_ADVISOR_ADJUDICATOR_MODEL > config.json advisor.adjudicator_model
-    > default (Opus 4.8)."""
-    return os.getenv("SPENDGUARD_ADVISOR_ADJUDICATOR_MODEL") or _cfg_get("advisor", "adjudicator_model", "claude-opus-4-8")
+    > the built-in default (ADVISOR_ADJUDICATOR_DEFAULT_MODEL — the same constant the advisor.adjudicator_model
+    schema entry declares, so the reader and the registry can never drift)."""
+    return os.getenv("SPENDGUARD_ADVISOR_ADJUDICATOR_MODEL") or _cfg_get(
+        "advisor", "adjudicator_model", ADVISOR_ADJUDICATOR_DEFAULT_MODEL)
 
 
 def recall_model():
     """Model for the AGENTIC RECALL pass (conv.classify_evidence — "is this chunk spend evidence / a cost lesson?").
-    A high-volume, simple yes/no classification over the whole corpus, so default to the CHEAPEST capable model
-    (gpt-5-nano, $0.05/1M in) — whole-corpus recall lands <10c (~free), which is what lets it replace the keyword
-    pre-filters everywhere (incl. the old 'free' index stages) instead of preserving them. Capped by caps.meta.
-    Configurable: env SPENDGUARD_RECALL_MODEL > config.json advisor.recall_model > default (gpt-5-nano)."""
-    return os.getenv("SPENDGUARD_RECALL_MODEL") or _cfg_get("advisor", "recall_model", "gpt-5-nano")
+    A high-volume, simple yes/no classification over the whole corpus, so default to the CHEAPEST capable model:
+    RECALL_DEFAULT_MODEL, the catalog's recorded successor to the retired nano default — whole-corpus recall stays
+    in the cents, which is what lets it replace the keyword pre-filters everywhere (incl. the old 'free' index
+    stages) instead of preserving them. Classifications are cached by content hash, never keyed to the model id,
+    so moving the default rewrites no history. Capped by caps.meta. Configurable: env SPENDGUARD_RECALL_MODEL >
+    config.json advisor.recall_model > the built-in default (the same constant the advisor.recall_model schema
+    entry declares, so the reader and the registry can never drift)."""
+    return os.getenv("SPENDGUARD_RECALL_MODEL") or _cfg_get("advisor", "recall_model", RECALL_DEFAULT_MODEL)
 
 
 def budget_backend():

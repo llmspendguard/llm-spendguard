@@ -1,0 +1,30 @@
+{
+  "description": "Recorded exemptions for tests/test_builtin_model_defaults_not_superseded.py: string literals under src/spendguard that are exactly a catalog-SUPERSEDED model id but are DATA ABOUT that model (never a model selection). Each entry names one (file, literal) pair and the one reason it is exempt. A literal that CHOOSES a model (a default, a fallback, a tier or lane seed) is never exempt: it is fixed or declared in the configuration schema. An entry that no longer matches a scanned literal is stale and fails the guard.",
+  "exemptions": [
+    {
+      "file": "src/spendguard/analyze/measurement/cachetest.py",
+      "literal": "gpt-5-mini",
+      "reason": "_model_from_script maps a script filename keyword to the model that script ACTUALLY used (cachetest.py:41-53) — identification of a historical artifact, not a model selection; renaming the keyword would misidentify scripts written against that generation."
+    },
+    {
+      "file": "src/spendguard/analyze/measurement/cachetest.py",
+      "literal": "gpt-5-nano",
+      "reason": "Same filename-keyword table (cachetest.py:41-53): 'gpt5nano' in a script's filename records that the script used gpt-5-nano — data about that model, never a choice to run it."
+    },
+    {
+      "file": "src/spendguard/analyze/measurement/cachetest.py",
+      "literal": "gpt-5",
+      "reason": "Same filename-keyword table (cachetest.py:41-53): 'gpt5' in a script's filename records that the script used gpt-5 — data about that model, never a choice to run it."
+    },
+    {
+      "file": "src/spendguard/analyze/measurement/cachetest.py",
+      "literal": "claude-sonnet-4-5",
+      "reason": "Same filename-keyword table (cachetest.py:41-53): 'sonnet' in a script's filename records that the script used claude-sonnet-4-5 — data about that model, never a choice to run it."
+    },
+    {
+      "file": "src/spendguard/generate/spend_capture/resources.py",
+      "literal": "gpt-5",
+      "reason": "_FAMILY_CANONICAL keyword (resources.py:549-556): the loose family name a TRANSCRIPT uses, matched as a substring of historical text — data about how past usage was named, not a model selection; the canonical id it maps TO (gpt-5.5) is current."
+    }
+  ]
+}

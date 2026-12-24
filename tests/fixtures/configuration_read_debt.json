@@ -7,14 +7,6 @@
   "undeclared": [
     {
       "section": "advisor",
-      "key": "adjudicator_model",
-      "read_sites": 1,
-      "modules": [
-        "src/spendguard/store/configuration/config_store.py"
-      ]
-    },
-    {
-      "section": "advisor",
       "key": "bandit_denylist_sources",
       "read_sites": 1,
       "modules": [
@@ -172,28 +164,12 @@
     },
     {
       "section": "advisor",
-      "key": "default_model",
-      "read_sites": 1,
-      "modules": [
-        "src/spendguard/generate/execution/adapters.py"
-      ]
-    },
-    {
-      "section": "advisor",
       "key": "delegate_lanes",
       "read_sites": 7,
       "modules": [
         "src/spendguard/analyze/learning/lane_bandit.py",
         "src/spendguard/analyze/treasury/lane_economics.py",
         "src/spendguard/manage/routing/lane_balance.py"
-      ]
-    },
-    {
-      "section": "advisor",
-      "key": "embed_model",
-      "read_sites": 1,
-      "modules": [
-        "src/spendguard/generate/execution/embeddings.py"
       ]
     },
     {
@@ -242,14 +218,6 @@
       "read_sites": 1,
       "modules": [
         "src/spendguard/analyze/treasury/lane_economics.py"
-      ]
-    },
-    {
-      "section": "advisor",
-      "key": "recall_model",
-      "read_sites": 1,
-      "modules": [
-        "src/spendguard/store/configuration/config_store.py"
       ]
     },
     {

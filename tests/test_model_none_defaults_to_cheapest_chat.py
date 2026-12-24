@@ -1,4 +1,5 @@
-"""Regression: model=None resolves from config/catalog before provider routing. Hermetic and offline."""
+"""Regression: model=None resolves from the DECLARED default before provider routing, with the catalog's cheapest
+priced routable chat model as the fallback for an unusable declared model. Hermetic and offline."""
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -37,9 +38,10 @@ def _routable(model_id):
 
 
 def _cheapest_priced_routable_chat():
-    """Re-derive the contract independently of _chat_default_model: the cheapest priced chat model whose provider has a
-    registered adapter. A priced chat model on an attribution-only provider (no adapter — e.g. typesafe/jev) is
-    uncallable, so it must NEVER be the default even though it may be the cheapest priced chat model overall."""
+    """Re-derive the FALLBACK contract independently of _chat_default_model: the cheapest priced chat model whose
+    provider has a registered adapter. A priced chat model on an attribution-only provider (no adapter — e.g.
+    typesafe/jev) is uncallable, so it must NEVER serve an unnamed call even though it may be the cheapest priced
+    chat model overall."""
     rows = []
     for record_id, record in model_catalog.all_records().items():
         capabilities = record.get("capabilities") or {}
@@ -52,7 +54,9 @@ def _cheapest_priced_routable_chat():
 
 
 _priced_routable_chat = _cheapest_priced_routable_chat()
-expected = _priced_routable_chat[0][1]
+fallback = _priced_routable_chat[0][1]
+expected = config.UNNAMED_CALL_DEFAULT_MODEL      # the DECLARED built-in default wins when usable
+assert expected != fallback, "test is vacuous: declared default and catalog fallback coincide"
 
 print("-- reported model=None + metered_only path --")
 seen = {}
@@ -75,20 +79,31 @@ finally:
     adapters._resolve_guard.on = False
 
 ck("call returns a dict and does not raise", isinstance(result, dict))
-ck("model resolves before dispatch to the catalog's cheapest routable chat model", seen.get("model") == expected)
+ck("model resolves before dispatch to the DECLARED default model", seen.get("model") == expected)
 ck("resolved result model is the default", result.get("model") == adapters._chat_default_model() == expected)
 ck("default provenance is stamped", result.get("model_defaulted") is True)
+ck("the caller is told the declared default was used",
+   result.get("model_default_reason") == "declared advisor.default_model")
 
-print("\n-- _chat_default_model config/catalog SSOT --")
-saved_cfg_get = config._cfg_get
-config._cfg_get = lambda section, key, default=None: "provider:configured-chat" \
-    if (section, key) == ("advisor", "default_model") else saved_cfg_get(section, key, default)
+print("\n-- _chat_default_model declared-setting SSOT --")
+os.environ["SPENDGUARD_DEFAULT_MODEL"] = "claude-haiku-4-5"
 try:
-    ck("advisor.default_model override wins", adapters._chat_default_model() == "provider:configured-chat")
+    ck("a usable declared advisor.default_model override wins",
+       adapters._chat_default_model() == "claude-haiku-4-5")
 finally:
-    config._cfg_get = saved_cfg_get
+    del os.environ["SPENDGUARD_DEFAULT_MODEL"]
 
-ck("unset override uses minimum ROUTABLE catalog chat input price", expected == _priced_routable_chat[0][1])
+os.environ["SPENDGUARD_DEFAULT_MODEL"] = "provider:configured-chat"
+try:
+    ck("an UNUSABLE declared model falls back to the catalog's cheapest routable chat model",
+       adapters._chat_default_model() == fallback)
+    _model, _reason = adapters._chat_default_model_resolution()
+    ck("the fallback tells the caller which model was used and why",
+       _model == fallback and "provider:configured-chat" in _reason and "fell back" in _reason)
+finally:
+    del os.environ["SPENDGUARD_DEFAULT_MODEL"]
+
+ck("the fallback row is the minimum ROUTABLE catalog chat input price", fallback == _priced_routable_chat[0][1])
 # A priced chat model on a provider with NO registered adapter (attribution-only) may be cheaper than `expected`, but
 # must be excluded from the default because it is uncallable — prove such a model, if present, is NOT chosen.
 _unroutable_cheaper = [

@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 
 from . import config
-from .config_store import advisor_judge_schema_default
+from .config_store import advisor_judge_schema_default, set_declared_settings_registry
 from .config import CODEX_POOL_SIZE_DEFAULT
 from spendguard.manage.admission.admission_accessors import WEEKLY_CAP_GUARD_BLOCKED_SPAWN_TOOLS_DEFAULT, WEEKLY_CAP_GUARD_ENABLED_DEFAULT, WEEKLY_CAP_GUARD_ON_UNKNOWN_DEFAULT, WEEKLY_CAP_GUARD_THRESHOLD_DEFAULT
 from spendguard.manage.admission.admission_accessors import RESIDENCY_HOOK_TIMEOUT_SECONDS_DEFAULT, RESIDENCY_MIN_CONTEXT_TOKENS_DEFAULT, RESIDENCY_MIN_RESULT_BYTES_DEFAULT, RESIDENCY_MIN_TURNS_DEFAULT, RESIDENCY_NUDGE_ENABLED_DEFAULT, RESIDENCY_RECEIPT_TOP_CONTRIBUTORS_DEFAULT, RESIDENCY_REMAINING_TURNS_DEFAULT, RESIDENCY_SUBAGENT_RETURN_TOKENS_DEFAULT
@@ -298,8 +298,31 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
          default=config.SETTLEMENT_CALLBACK_ABANDONED_CAP_DEFAULT, kind="int", secret=False,
          desc="Maximum abandoned settlement callback threads before callback execution is suspended."),
     dict(section="advisor", key="model", store="config.json:advisor.model", env="SPENDGUARD_ADVISOR_MODEL",
-         default="claude-opus-4-8", kind="string", secret=False,
-         desc="Model for the advisor's REASONING (insight synthesis + `optimize`). Realtime; must exist in pricing.py."),
+         default=config.ADVISOR_REASONING_DEFAULT_MODEL, kind="string", secret=False,
+         desc="Model for the advisor's REASONING (insight synthesis + `optimize`). Realtime; must exist in pricing.py. "
+              "The built-in default is the successor the model catalog records for its retired opus records."),
+    dict(section="advisor", key="default_model", store="config.json:advisor.default_model",
+         env="SPENDGUARD_DEFAULT_MODEL", default=config.UNNAMED_CALL_DEFAULT_MODEL, kind="string", secret=False,
+         desc="The model used when the caller names none (an unnamed adapters.call / vision). Must resolve to a "
+              "priced, routable CHAT model in the model catalog; when it is not usable on this host, an unnamed "
+              "call falls back to the catalog's cheapest priced routable chat model and says which model was used "
+              "and why (model_default_reason + a one-time warning)."),
+    dict(section="advisor", key="embed_model", store="config.json:advisor.embed_model",
+         env="SPENDGUARD_EMBED_MODEL", default=None, kind="string|null", secret=False,
+         desc="The embedding model used when the caller names none. Unset keeps the catalog resolution: the "
+              "catalog's cheapest OpenAI embedding model (model_catalog.embedding_models), then the last-resort "
+              "built-in fail-safe when the catalog curates none."),
+    dict(section="advisor", key="recall_model", store="config.json:advisor.recall_model",
+         env="SPENDGUARD_RECALL_MODEL", default=config.RECALL_DEFAULT_MODEL, kind="string", secret=False,
+         desc="Model for the agentic RECALL pass (conv.classify_evidence) — a high-volume yes/no classification "
+              "over the whole corpus. The built-in default is the model catalog's recorded successor to the "
+              "retired nano default; classifications are cached by content hash, not keyed to the model id."),
+    dict(section="advisor", key="adjudicator_model", store="config.json:advisor.adjudicator_model",
+         env="SPENDGUARD_ADVISOR_ADJUDICATOR_MODEL", default=config.ADVISOR_ADJUDICATOR_DEFAULT_MODEL,
+         kind="string", secret=False,
+         desc="Model for the OPUS-tier ADJUDICATOR in the two-tier requirement judge (bakeoff/effort-titration "
+              "--requirement-aware): the cheap screen rules the confident calls, this stronger model rules the "
+              "rest. Realtime; must exist in pricing.py."),
     dict(section="advisor", key="full_snapshot_verify_max_seconds",
          store="config.json:advisor.full_snapshot_verify_max_seconds", env=None,
          default=None, kind="float", secret=False,
@@ -1099,6 +1122,14 @@ def __getattr__(name):
     if name in ("SETTINGS", "configured_agent_near_cap_threshold", "sections"):
         return config.resolve_config_schema_lazy_export(name, _CONFIG_SCHEMA_BASE_SETTINGS, config)
     raise AttributeError(name)
+
+
+# Wire the declared-setting reader (config_store.declared_setting_value, published to other contexts on the
+# spendguard.store.configuration surface) to this registry: the reader lives in config_store (its complexity
+# record has the headroom) and may not import this module, so this module — the importer — registers its
+# SETTINGS provider instead.
+set_declared_settings_registry(
+    lambda: config.resolve_config_schema_lazy_export("SETTINGS", _CONFIG_SCHEMA_BASE_SETTINGS, config))
 
 
 # Where to GET each provider / compute key — public console URLs. STABLE REFERENCE DATA (the same for every user, not

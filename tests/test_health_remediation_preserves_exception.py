@@ -75,6 +75,14 @@ class HealthExceptionDiagnosticGuard(unittest.TestCase):
                 self.assertIn("could not be cached", result["note"])
                 result.update(causes=baseline["causes"], partial=baseline["partial"], partial_reason=baseline["partial_reason"],
                               outcome_reasons=baseline["outcome_reasons"], note=baseline["note"])
+                # settlement_backlog.executor_pools.pools_tracked is LIVE process state, not a health
+                # outcome: package_exit_pool_health counts the exit-bounded pools still referenced in
+                # this interpreter, and the registry is a weakref.WeakSet
+                # (package_process_lifecycle_hooks.py:190), so a pool an earlier test in this process
+                # started flips the count whenever its last strong reference happens to die between
+                # the two snapshots. That liveness is not what this guard compares.
+                result["settlement_backlog"]["executor_pools"]["pools_tracked"] = (
+                    baseline["settlement_backlog"]["executor_pools"]["pools_tracked"])
                 self.assertEqual(result, baseline)
 
     def test_resource_remediation_failure_keeps_exception_and_resource(self):

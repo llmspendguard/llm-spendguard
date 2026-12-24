@@ -58,10 +58,12 @@ n_doc = budget._ledger().count_events(filt="lower(COALESCE(project_primary,''))=
 record_script_check(fails, "after move: both rows are 'vision-pipeline', none left as documents", n_vp == 2 and n_doc == 0)
 
 # ── estimate_llm_retag: ZERO-SPEND estimate (per the API spend protocol), exact formula ──
+# The estimate names the DECLARED recall model (advisor.recall_model), not a hardcoded id.
+from spendguard.store.configuration import recall_model
 est = tag.estimate_llm_retag()
 exp = round(tag.ambiguous_count() / 25 * 0.0008, 6)   # 6dp: a small batch's estimate must not round to $0.00
 record_script_check(fails, "estimate_llm_retag returns {rows, est_usd, model, note}, est = rows/25*0.0008 (6dp, honestly nonzero)",
-   est["rows"] == tag.ambiguous_count() and est["est_usd"] == exp and est["model"] == "gpt-5-nano" and "llm-spendguard" in est["note"])
+   est["rows"] == tag.ambiguous_count() and est["est_usd"] == exp and est["model"] == recall_model() and "llm-spendguard" in est["note"])
 
 # ── cmd: dispatch + return codes ──
 record_script_check(fails, "cmd move → 0", tag.cmd(["move", "a", "b"]) == 0)

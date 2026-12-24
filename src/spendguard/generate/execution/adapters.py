@@ -759,6 +759,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     except Exception:
         pass
     _model_defaulted = not model
+    _model_default_reason = None
     _successor_notice = aliases.pop("_successor_notice", None)
     _successor_defer = aliases.pop("_successor_defer", False)
     # metered_only pins ordinary routing to the named provider and model. Recovery from an unavailable model still
@@ -849,15 +850,16 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         from spendguard.manage.admission.spend_refusal_error import ModelSelectionContractRefused
         raise ModelSelectionContractRefused(_model_contract_error)
 
-    # Unnamed measurement → refused above; labelled best-value → router picks; every other unnamed call → cheap chat.
+    # Unnamed measurement → refused above; labelled best-value → router picks; every other unnamed call → the
+    # declared default model (advisor.default_model).
     _effective_reasoning = _apply_best_value_default(reasoning, intent, sig, no_substitution, _probe)
     _best_value_selects = (isinstance(_effective_reasoning, str)
                            and _effective_reasoning.strip().lower() == "best-value" and bool(intent or sig))
     if model is None and not _best_value_selects:
-        # No metered_only forward: _chat_default_model only ever returns a priced (metered-capable) model, so a
-        # metered_only=True caller is satisfied by construction — threading the flag would imply a filter that
-        # does not exist, and would read as a paid-routing edge it is not.
-        model = _chat_default_model()
+        # No metered_only forward: _chat_default_model_resolution only ever returns a priced (metered-capable)
+        # model, so a metered_only=True caller is satisfied by construction — threading the flag would imply a
+        # filter that does not exist, and would read as a paid-routing edge it is not.
+        model, _model_default_reason = _chat_default_model_resolution()
 
     # DETERMINISM KNOBS (temperature/top_p/seed) — resolved from THREE precedence levels so the same capability is
     # usable per-call AND broadly: an explicit per-call arg WINS over a SCOPED default (`with adapters.generation(...)`
@@ -1438,7 +1440,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         _book_substitution(r)   # linked call_id is now present; book the value proof + learner evidence
         if _model_defaulted:
             r["model_defaulted"] = True
-            r["model_default_reason"] = "advisor.default_model or catalog cheapest chat model"
+            r["model_default_reason"] = _model_default_reason or "best-value routing chose the model"
         if soft_deadline_s is not None:
             r["stall_outcome"] = "produced_tokens_ran"
             r["zero_billable_cancel_feasible"] = False
@@ -1568,24 +1570,46 @@ def _model_is_routable(model_id):
         return False
 
 
-def _chat_default_model():
-    """The chat model for an unnamed call: config ``advisor.default_model`` if set, else the CATALOG's cheapest priced
-    chat model THAT SPENDGUARD CAN ROUTE. Catalog prices denote direct metered APIs, so every candidate is
-    metered-capable and no $0 lane is ever returned here — an unnamed call made under ``metered_only=True`` is satisfied
-    by construction, which is why the caller forwards no flag. Routability is an extra, non-negotiable filter: a priced
-    chat model on a provider with no registered adapter (attribution-only, e.g. typesafe/jev) is tracked for pricing but
-    cannot actually be called, so it must never be the default — otherwise the cheapest such model silently wins and
-    `provider_for` crashes the call it was chosen for. A broken/empty catalog is NOT papered over with a hardcoded id:
-    catalog errors propagate, and an absent priced *routable* chat model with no ``advisor.default_model`` raises
-    ModelSelectionContractRefused (a deliberate SpendGateRefused, never a silent fallback) so a broken pricing/routing
-    SSOT is loud rather than masking a model nobody chose."""
-    ov = config._cfg_get("advisor", "default_model", None)
-    if ov:
-        return ov
+def _chat_default_declared_usable(declared, records, embedding_ids):
+    """True iff the DECLARED default names a priced, routable CHAT model in this catalog — the SAME predicate the
+    cheapest-row scan applies to its candidates, so 'the declared model is usable' and 'the scan would admit it'
+    can never drift into two different answers."""
+    for record_id, record in records.items():
+        if declared != record_id and declared != (record.get("metered_id") or record_id):
+            continue
+        capabilities = record.get("capabilities") or {}
+        return (capabilities.get("mode") == "chat" and declared not in embedding_ids
+                and (record.get("price") or {}).get("in_") is not None
+                and _model_is_routable(declared))
+    return False
+
+
+def _chat_default_model_resolution():
+    """(model_id, reason) — the chat model for an unnamed call, and WHY that model serves it (the reason rides the
+    result's ``model_default_reason`` so the caller is always told which model was used and why).
+
+    The DECLARED ``advisor.default_model`` — env SPENDGUARD_DEFAULT_MODEL > config.json advisor.default_model > the
+    schema's built-in default (config.UNNAMED_CALL_DEFAULT_MODEL) — wins when it names a priced, routable CHAT model
+    in the catalog. When the declared model is NOT usable on this host, the existing behaviour for an unusable model
+    applies UNCHANGED: the CATALOG's cheapest priced chat model THAT SPENDGUARD CAN ROUTE, with a one-time warning
+    naming the declared id that was passed over. Catalog prices denote direct metered APIs, so every candidate is
+    metered-capable and no $0 lane is ever returned here — an unnamed call made under ``metered_only=True`` is
+    satisfied by construction, which is why the caller forwards no flag. Routability is an extra, non-negotiable
+    filter: a priced chat model on a provider with no registered adapter (attribution-only, e.g. typesafe/jev) is
+    tracked for pricing but cannot actually be called, so it must never be the default — otherwise the cheapest such
+    model silently wins and `provider_for` crashes the call it was chosen for. A broken/empty catalog is NOT papered
+    over with a hardcoded id: catalog errors propagate, and no usable declared model with an absent priced
+    *routable* chat model raises ModelSelectionContractRefused (a deliberate SpendGateRefused, never a silent
+    fallback) so a broken pricing/routing SSOT is loud rather than masking a model nobody chose."""
+    from spendguard.store.configuration import declared_setting_value
+    declared = declared_setting_value("advisor", "default_model")
     from ... import model_catalog
+    records = model_catalog.all_records()
     embedding_ids = {model_id for _provider, model_id in model_catalog.embedding_models(None)}
+    if declared and _chat_default_declared_usable(declared, records, embedding_ids):
+        return declared, "declared advisor.default_model"
     rows = []
-    for record_id, record in model_catalog.all_records().items():
+    for record_id, record in records.items():
         capabilities = record.get("capabilities") or {}
         model_id = record.get("metered_id") or record_id
         price_in = (record.get("price") or {}).get("in_")
@@ -1595,11 +1619,26 @@ def _chat_default_model():
     if not rows:
         from spendguard.manage.admission.spend_refusal_error import ModelSelectionContractRefused
         raise ModelSelectionContractRefused(
-            "no priced, routable chat model in the model catalog and no advisor.default_model configured — cannot "
-            "choose a default for an unnamed call (a priced chat model whose provider has no registered adapter is "
-            "attribution-only and uncallable). Set advisor.default_model or repair the model catalog (the pricing SSOT).")
+            "no priced, routable chat model in the model catalog and the declared advisor.default_model "
+            f"({declared!r}) is not usable on this host — cannot choose a default for an unnamed call (a priced "
+            "chat model whose provider has no registered adapter is attribution-only and uncallable). Set "
+            "advisor.default_model to a priced, routable chat model or repair the model catalog (the pricing SSOT).")
     rows.sort(key=lambda row: (row[0], str(row[1])))
-    return rows[0][1]
+    chosen = rows[0][1]
+    if not declared:
+        return chosen, "the catalog's cheapest priced routable chat model"
+    config.warn_once(
+        f"[spendguard] the declared advisor.default_model ({declared!r}) is not a priced, routable chat model on "
+        f"this host — unnamed calls are served by {chosen}, the catalog's cheapest priced routable chat model. "
+        "Fix advisor.default_model or repair the model catalog (the pricing SSOT).")
+    return chosen, (f"declared advisor.default_model {declared!r} is not usable on this host; fell back to the "
+                    "catalog's cheapest priced routable chat model")
+
+
+def _chat_default_model():
+    """The chat model for an unnamed call — the id half of _chat_default_model_resolution (which see for the
+    contract)."""
+    return _chat_default_model_resolution()[0]
 
 
 class _CallDeadline(TimeoutError):
