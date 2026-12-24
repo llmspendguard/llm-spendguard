@@ -15,7 +15,7 @@ from decimal import Decimal
 from numbers import Number
 
 from ... import config
-from ...ledger_fork_locks import new_fork_reset_ledger_state
+from ...store.configuration import new_fork_reset_ledger_state
 from .admission_accessors import (BUDGET_AUXILIARY_POOL_KEY, UNATTRIBUTED_PROJECT,
                                   SPEND_RETRY_DURABLE_DESCRIPTION, SPEND_RETRY_TEMP_DESCRIPTION)
 

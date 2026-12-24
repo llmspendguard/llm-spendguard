@@ -92,6 +92,24 @@ def _close_broker_client_connection(connection):
             connection.close()
 
 
+def _wake_broker_accept_waiter():
+    """Interrupt the owner's blocking accept so the serve loop sees the stop now.
+
+    Closing the listener from another thread does not interrupt an accept already
+    blocked on it, so the loop would only notice the stop at its next accept
+    timeout — past any plausible exit grace. Connecting to the owner's own
+    endpoint returns the wake connection from accept at once; the loop, seeing
+    the stop set, closes it and exits.
+    """
+    wake = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        wake.connect(str(_socket_path()))
+    except OSError:
+        pass
+    finally:
+        wake.close()
+
+
 def _broker_budget_deadline(budget):
     key = object()
     clock = FanAdmissionClock([key], admission_bound=budget, execution_bound=budget, monotonic=time.monotonic)
@@ -323,6 +341,12 @@ def _send_frame(connection, value, deadline=None):
 class _CodexDaemonBroker:
     """Bound-method facade preserving the codex_daemon module API while sharing one host owner."""
 
+    # Class-level defaults so the exit state reads safe however the object was
+    # constructed (a test may build a broker with __new__ and never run __init__);
+    # __init__ and _reset_in_forked_child replace them with per-instance state.
+    _serve_thread = None
+    _broker_exited = False
+
     def __init__(self, local_daemon, owner_marker=None):
         self._local = local_daemon
         self._owner_marker = dict(owner_marker or {})
@@ -330,6 +354,8 @@ class _CodexDaemonBroker:
         self._owner_pid = None
         self._lock_context = None
         self._listener = None
+        self._serve_thread = None
+        self._broker_exited = False   # one-way latch set by broker_shutdown (the interpreter-exit path)
         self._stopping = threading.Event()
         self._handler_slots = threading.BoundedSemaphore(
             config.codex_daemon_pool_settings()["size"] + config.codex_daemon_admission_settings()["max_waiters"])
@@ -346,11 +372,16 @@ class _CodexDaemonBroker:
         self._owner_pid = None
         self._lock_context = None
         self._listener = None
+        self._serve_thread = None
+        self._broker_exited = False
         self._stopping = threading.Event()
         self._handler_slots = threading.BoundedSemaphore(
             config.codex_daemon_pool_settings()["size"] + config.codex_daemon_admission_settings()["max_waiters"])
 
     def _become_owner_if_available(self):
+        if self._broker_exited:
+            # After the interpreter-exit shutdown, no serve thread or owner restarts.
+            return False
         current_marker = _warm_owner_marker_env(CODEX_BROKER_OWNER_LANE)
         from .codex_broker_owner import launchd_codex_broker_owner_supported
         from .warm_stdio_daemon import WARM_OWNER_BOOT_ENV, WARM_OWNER_PID_ENV
@@ -398,7 +429,9 @@ class _CodexDaemonBroker:
             self._listener = listener
             self._stopping.clear()
             self._local.ensure_running()
-            threading.Thread(target=self._serve_connections, name="codex-daemon-broker", daemon=True).start()
+            self._serve_thread = threading.Thread(target=self._serve_connections,
+                                                  name="spendguard-codex-daemon-broker", daemon=True)
+            self._serve_thread.start()
             return True
 
     def _serve_connections(self):
@@ -408,6 +441,10 @@ class _CodexDaemonBroker:
             except socket.timeout:
                 continue
             except OSError:
+                break
+            if self._stopping.is_set():
+                # The exit wake connection is not a request: close it and leave.
+                connection.close()
                 break
             if not self._handler_slots.acquire(blocking=False):
                 with contextlib.closing(connection):
@@ -743,6 +780,10 @@ class _CodexDaemonBroker:
         return result if isinstance(result, dict) else {"error": "codex warm-pool broker unavailable"}
 
     def broker_ensure_running(self):
+        if self._broker_exited:
+            # After the interpreter-exit shutdown, a late caller gets "not running"
+            # instead of a restarted owner nobody will stop.
+            return False
         if self._become_owner_if_available():
             return self._local.ensure_running()
         if self.broker_running():
@@ -791,21 +832,27 @@ class _CodexDaemonBroker:
         finally:
             connection.close()
 
-    def broker_shutdown(self):
+    def broker_shutdown(self, deadline=None):
         with self._role_lock:
+            self._broker_exited = True
             if self._owner_pid != os.getpid():
-                self._local.shutdown()
+                self._local.shutdown(deadline=deadline)
                 return
             self._stopping.set()
             listener, self._listener = self._listener, None
+            serve_thread, self._serve_thread = self._serve_thread, None
             lock_context, self._lock_context = self._lock_context, None
             self._owner_pid = None
+            if listener is not None:
+                _wake_broker_accept_waiter()
+            from spendguard.store.configuration import join_package_exit_thread
+            join_package_exit_thread(serve_thread, deadline)
             if listener is not None:
                 listener.close()
             try:
                 _socket_path().unlink()
             except FileNotFoundError:
                 pass
-            self._local.shutdown()
+            self._local.shutdown(deadline=deadline)
             if lock_context is not None:
                 lock_context.__exit__(None, None, None)

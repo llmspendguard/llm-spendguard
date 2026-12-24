@@ -18,7 +18,7 @@ from decimal import Decimal, localcontext
 from typing import Optional
 
 from ... import config
-from ...ledger_fork_locks import new_fork_reset_ledger_state
+from ..configuration import new_fork_reset_ledger_state
 from ...schema_indexes import ensure_ordered_index_coverage
 from ...ledger_schema_migrations import (own_spend_ledger_schema_reads, nano_schema_migration_completed,
                      record_nano_schema_migration_completion, CALL_NANO_SCHEMA_MIGRATION)

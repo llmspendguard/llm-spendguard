@@ -16,7 +16,6 @@ warm server a POOL of independent prompts rather than one growing conversation.
 
 from spendguard.platform import iter_jsonl_records
 from spendguard.generate.execution import execution_accessors as _execution_accessors
-import atexit
 import contextvars
 from collections import Counter, deque
 import errno
@@ -606,6 +605,13 @@ class _CodexDaemonPool:
     CALL_TIMEOUT_S = CALL_TIMEOUT_S
     STARTUP_TIMEOUT_S = STARTUP_TIMEOUT_S
 
+    # Class-level defaults so the exit/fork state reads safe however the object was
+    # constructed (a test may build a pool with __new__ and never run __init__);
+    # __init__ and _reset_codex_pool_in_child replace them with per-instance state.
+    _pool_exited = False
+    _pool_fork_pending = False
+    _pool_fork_lock = threading.Lock()
+
     def __init__(self, worker_factory, size=None):
         from .dispatch import _Bucket, codex_pool_sizing_snapshot
         settings = config.codex_daemon_pool_settings()
@@ -627,6 +633,7 @@ class _CodexDaemonPool:
         self._pool_lock = threading.Condition()
         self._idle_workers = list(self._workers)
         self._pool_stopping = threading.Event()
+        self._pool_exited = False   # one-way latch set by pool_shutdown (the interpreter-exit path)
         self._pool_monitor = None
         self._pool_recoveries = set()
         self._pool_degraded = {}
@@ -637,6 +644,16 @@ class _CodexDaemonPool:
         self._pool_leases = {}
         self._pool_worker_started = {}
         self._pool_last_errors = {}
+        self._pool_fork_lock = threading.Lock()
+        self._pool_fork_pending = False
+
+    def _ensure_codex_pool_after_fork(self):
+        if not self._pool_fork_pending:
+            return
+        with self._pool_fork_lock:
+            if self._pool_fork_pending:
+                replacement = type(self)(self._pool_worker_factory, size=self._configured_size)
+                self.__dict__.update(replacement.__dict__)
 
     def _pool_record_lifecycle(self, event, reason, worker):
         with self._pool_lock:
@@ -651,6 +668,7 @@ class _CodexDaemonPool:
 
     def pool_lifecycle_status(self):
         """Return bounded lifecycle evidence and lifetime event counts."""
+        self._ensure_codex_pool_after_fork()
         from .dispatch import codex_pool_sizing_snapshot
         current_sizing = codex_pool_sizing_snapshot()
         restart_required = current_sizing != self._started_sizing
@@ -678,6 +696,7 @@ class _CodexDaemonPool:
 
     def pool_log_capacity_limit(self):
         """Explain a binding capacity limit when the owner starts."""
+        self._ensure_codex_pool_after_fork()
         print(f"[spendguard] codex pool configured {self._configured_size}, "
               f"effective {self._size}: limited by {self._binding_setting}={self._binding_value}", file=sys.stderr)
 
@@ -695,6 +714,12 @@ class _CodexDaemonPool:
         _remove_codex_worker_home(self._worker_homes.pop(id(worker), None))
 
     def pool_ensure_running(self):
+        self._ensure_codex_pool_after_fork()
+        if self._pool_exited:
+            # After pool_shutdown (the interpreter-exit path), no pool thread
+            # restarts: a late caller gets "not running" instead of workers and a
+            # monitor nobody will stop.
+            return None
         # Before warming a fresh pool, reclaim any codex app-servers orphaned by a previously-dead host, so a new
         # pool never starts on top of a pile of leaked servers from earlier sessions.
         _reap_codex_orphans()
@@ -868,6 +893,7 @@ class _CodexDaemonPool:
             self._pool_checkin_worker(worker, release_slot=owns_slot)
 
     def pool_run_warm(self, prompt, **kwargs):
+        self._ensure_codex_pool_after_fork()
         from .dispatch import DispatchTimeout
         pool_attempt_started = time.monotonic()
         admission_timeout = kwargs.pop("admission_timeout", None)
@@ -1046,6 +1072,7 @@ class _CodexDaemonPool:
 
     def read_pool_rate_limits(self, timeout=None):
         """Lease one warm worker for a bounded control-surface read."""
+        self._ensure_codex_pool_after_fork()
         from .dispatch import DispatchTimeout
         effective_timeout = timeout if timeout and timeout > 0 else RATE_LIMITS_READ_TIMEOUT_S
         deadline = time.monotonic() + effective_timeout
@@ -1072,15 +1099,22 @@ class _CodexDaemonPool:
             self._slots.release()
 
     def pool_running(self):
+        self._ensure_codex_pool_after_fork()
         return any(worker.running() for worker in self._workers)
 
     def pool_restart_requested(self):
         """Expose the resource-exhaustion health signal to the launchd-supervised broker owner."""
+        self._ensure_codex_pool_after_fork()
         return self._pool_restart_requested.is_set()
 
-    def pool_shutdown(self):
+    def pool_shutdown(self, deadline=None):
+        if self._pool_fork_pending:
+            self._pool_exited = True
+            return
         with self._pool_lock:
             self._pool_stopping.set()
+            self._pool_exited = True
+            monitor = self._pool_monitor
             recoveries = tuple(self._pool_recoveries)
             workers = tuple(self._workers)
         for worker in workers:
@@ -1088,16 +1122,23 @@ class _CodexDaemonPool:
                 self._pool_record_lifecycle("retire", "pool shutdown", worker)
             worker.shutdown()
             self._remove_pool_worker_home(worker)
-        from spendguard.manage.routing import FanAdmissionClock
-        lifecycle_key = object()
-        lifecycle_clock = FanAdmissionClock([lifecycle_key], admission_bound=self.STARTUP_TIMEOUT_S,
-                                           execution_bound=self.STARTUP_TIMEOUT_S, monotonic=time.monotonic)
-        deadline = lifecycle_clock.task_deadlines(lifecycle_key).admission_deadline
+        from spendguard.store.configuration import join_package_exit_thread
+        join_package_exit_thread(monitor, deadline)
         for recovery in recoveries:
-            if recovery is not threading.current_thread():
-                recovery.join(max(0, deadline - time.monotonic()))
+            join_package_exit_thread(recovery, deadline)
             if recovery.is_alive():
                 config.warn_once(f"[spendguard] codex pool recovery thread did not stop: {recovery.name}")
+
+    def _reset_codex_pool_in_child(self):
+        """Discard inherited leases, locks, and worker transports after fork."""
+        self._pool_fork_lock = threading.Lock()
+        self._pool_lock = threading.Condition()
+        self._pool_stopping = threading.Event()
+        self._pool_monitor = None
+        self._pool_recoveries = set()
+        self._workers = []
+        self._idle_workers = []
+        self._pool_fork_pending = True
 
     ensure_running = pool_ensure_running
     run_warm = pool_run_warm
@@ -1110,6 +1151,8 @@ from .codex_daemon_broker import _CodexDaemonBroker
 
 _LOCAL_DAEMON = _CodexDaemonPool(_CodexDaemon)
 _DAEMON = _CodexDaemonBroker(_LOCAL_DAEMON)
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_LOCAL_DAEMON._reset_codex_pool_in_child)
 run_warm = _DAEMON.broker_run_warm      # existing lane/callers' API (codex_exec.run_prompt → codex_daemon.run_warm)
 read_rate_limits = _DAEMON.broker_read_rate_limits
 pool_lifecycle_status = _DAEMON.broker_pool_lifecycle_status
@@ -1124,7 +1167,10 @@ def run_dedicated_codex_broker_owner():
     owner = _CodexDaemonBroker(_LOCAL_DAEMON, owner_marker=_warm_owner_marker_env(_CodexDaemon._LANE_LABEL))
     return owner.broker_owner_serve_forever()
 
-atexit.register(shutdown)
+from spendguard.store.configuration import EXIT_PHASE_LEDGER_WORKERS, register_configured_package_exit_stop
+
+register_configured_package_exit_stop("codex_daemon_shutdown", EXIT_PHASE_LEDGER_WORKERS,
+                                      lambda deadline: shutdown(deadline=deadline), persistent=True)
 
 
 from . import token_operations_accessors as _token_operations_accessors

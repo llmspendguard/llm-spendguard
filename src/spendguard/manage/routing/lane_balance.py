@@ -13,6 +13,7 @@ Numbers come from the receipt's OWN per-source est-value cache, re-windowed the 
 rather than being a parallel computation that could disagree.
 """
 import threading as _settlement_threading
+import os as _settlement_os
 
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
@@ -77,6 +78,14 @@ SETTLEMENT_CALLBACK_WORKERS = 4
 class _SettlementCallbackExecutor:
     """Run callbacks with replaceable slots and a bound on abandoned threads."""
 
+    # Class-level defaults so the exit state reads safe however the object was
+    # constructed (a test may build an executor with __new__ and never run __init__);
+    # __init__ replaces them with per-instance state.
+    _stopping = _settlement_threading.Event()
+    _inflight = {}
+    _callback_threads = ()
+    _workers = ()
+
     def __init__(self):
         from collections import deque
         import threading
@@ -88,8 +97,25 @@ class _SettlementCallbackExecutor:
         self._abandoned_cap = max(1, int(config._cfg_get(
             "advisor", "settlement_callback_abandoned_cap", config.SETTLEMENT_CALLBACK_ABANDONED_CAP_DEFAULT)))
         self._condition = threading.Condition()
-        for _ in range(SETTLEMENT_CALLBACK_WORKERS):
-            threading.Thread(target=self._run_settlement_tasks, daemon=True).start()
+        self._stopping = threading.Event()
+        self._inflight = {}   # finished event -> task token, for exit-cutoff accounting
+        self._callback_threads = set()
+        self._workers = [threading.Thread(target=self._run_settlement_tasks,
+                                          name="spendguard-settlement-worker", daemon=True)
+                         for _ in range(SETTLEMENT_CALLBACK_WORKERS)]
+
+        from spendguard.store.configuration import (
+            EXIT_PHASE_PRODUCERS, register_configured_package_exit_stop,
+        )
+        if register_configured_package_exit_stop(f"settlement_callbacks_{id(self)}", EXIT_PHASE_PRODUCERS,
+                                                 self.stop_settlement_callbacks):
+            self.start_settlement_workers()
+        else:
+            self.stop_settlement_callbacks()
+
+    def start_settlement_workers(self):
+        for worker in self._workers:
+            worker.start()
 
     def _run_settlement_tasks(self):
         import threading
@@ -97,8 +123,12 @@ class _SettlementCallbackExecutor:
 
         while True:
             with self._condition:
-                while not self._tasks or len(self._abandoned) >= self._abandoned_cap:
+                while (not self._tasks or len(self._abandoned) >= self._abandoned_cap) \
+                        and not self._stopping.is_set():
                     self._condition.wait()
+                if not self._tasks:
+                    # The queue is drained; only the exit stop remains.
+                    return
                 token, task, deadline = self._tasks.popleft()
             finished = threading.Event()
 
@@ -109,27 +139,68 @@ class _SettlementCallbackExecutor:
                     with self._condition:
                         self._pending.pop(callback_token, None)
                         self._abandoned.discard(callback_token)
+                        self._callback_threads.discard(threading.current_thread())
                         done.set()
                         self._condition.notify_all()
 
-            threading.Thread(target=run_callback, daemon=True).start()
+            callback_thread = threading.Thread(target=run_callback,
+                                               name="spendguard-settlement-callback", daemon=True)
+            with self._condition:
+                self._callback_threads.add(callback_thread)
+                self._inflight[finished] = token
+            callback_thread.start()
             remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
-            if not finished.wait(remaining):
+            completed = finished.wait(remaining)
+            with self._condition:
+                self._inflight.pop(finished, None)
+            if not completed:
                 with self._condition:
                     if token in self._pending:
                         self._abandoned.add(token)
                         self._timed_out_count += 1
                         self._condition.notify_all()
 
+    def stop_settlement_callbacks(self, deadline=None):
+        """Stop admission, drain queued tasks, and bound callback joins."""
+        with self._condition:
+            self._stopping.set()
+            self._condition.notify_all()
+            workers = list(self._workers)
+            inflight = list(self._inflight.items())
+        for finished, token in inflight:
+            with self._condition:
+                if token in self._pending:
+                    # Cut off at the exit grace: the callback did NOT finish, so it
+                    # is recorded abandoned (like a deadline timeout), never settled.
+                    self._abandoned.add(token)
+                    self._timed_out_count += 1
+                    self._condition.notify_all()
+            finished.set()
+        from spendguard.store.configuration import join_package_exit_thread
+        for worker in workers:
+            join_package_exit_thread(worker, deadline)
+        with self._condition:
+            callbacks = list(self._callback_threads)
+        for callback in callbacks:
+            join_package_exit_thread(callback, deadline)
+
     def submit_settlement(self, task, deadline_s=None):
         import time
 
         with self._condition:
-            token = object()
-            self._pending[token] = time.monotonic()
-            deadline = None if deadline_s is None else time.monotonic() + max(0.0, deadline_s)
-            self._tasks.append((token, task, deadline))
-            self._condition.notify_all()
+            if self._stopping.is_set():
+                # After the interpreter-exit stop, no worker will drain the queue;
+                # run the settlement inline so it is never silently dropped.
+                run_inline = True
+            else:
+                run_inline = False
+                token = object()
+                self._pending[token] = time.monotonic()
+                deadline = None if deadline_s is None else time.monotonic() + max(0.0, deadline_s)
+                self._tasks.append((token, task, deadline))
+                self._condition.notify_all()
+        if run_inline:
+            task()
 
     def settlement_backlog(self):
         import time
@@ -146,6 +217,16 @@ class _SettlementCallbackExecutor:
 
 
 _settlement_callback_executor = None
+
+
+def _reset_settlement_executor_in_child():
+    global _settlement_callback_executor, _settlement_executor_lock
+    _settlement_callback_executor = None
+    _settlement_executor_lock = _settlement_threading.Lock()
+
+
+if hasattr(_settlement_os, "register_at_fork"):
+    _settlement_os.register_at_fork(after_in_child=_reset_settlement_executor_in_child)
 
 
 def _shared_settlement_callback_executor():

@@ -25,6 +25,7 @@ MCP_DEADLETTER_DRAIN_DEFAULT_S = 60.0
 _mcp_next_deadletter_drain_at = 0.0
 _mcp_deadletter_worker = None
 _mcp_deadletter_schedule_lock = threading.Lock()
+_mcp_deadletter_stop = threading.Event()   # cooperative release for an in-flight drain at interpreter exit
 MCP_DEADLETTER_WORKER_NAME = "spendguard-mcp-deadletters"
 MCP_LEDGER_FD_SAMPLES_DEFAULT = 3
 MCP_LEDGER_FD_SAMPLE_SPACING_DEFAULT_S = 0.05
@@ -32,8 +33,10 @@ MCP_LEDGER_FD_SAMPLE_SPACING_DEFAULT_S = 0.05
 
 def _reset_mcp_deadletter_scheduler_in_child():
     global _mcp_deadletter_schedule_lock, _mcp_deadletter_worker, _mcp_next_deadletter_drain_at
+    global _mcp_deadletter_stop
     _mcp_deadletter_schedule_lock = threading.Lock()
     _mcp_deadletter_worker = None
+    _mcp_deadletter_stop = threading.Event()
     _mcp_next_deadletter_drain_at = 0.0
 
 
@@ -67,11 +70,29 @@ def service_mcp_spend_deadletters():
         _mcp_deadletter_worker = threading.Thread(
             target=_run_mcp_deadletter_drain, args=(paths, deadline),
             name=MCP_DEADLETTER_WORKER_NAME, daemon=True)
+        from spendguard.store.configuration import (
+            EXIT_PHASE_LEDGER_WORKERS, register_configured_package_exit_stop,
+        )
+        if not register_configured_package_exit_stop("mcp_deadletter_worker", EXIT_PHASE_LEDGER_WORKERS,
+                                                     stop_mcp_deadletter_worker):
+            _mcp_next_deadletter_drain_at = math.inf
+            return
         _mcp_deadletter_worker.start()
     except OSError:
         MCP_FD_LOG.exception("MCP spend retry scheduling failed; retrying at the next interval")
     finally:
         _mcp_deadletter_schedule_lock.release()
+
+
+def stop_mcp_deadletter_worker(deadline=None):
+    """Let an admitted replay finish for at most the shared exit grace."""
+    global _mcp_next_deadletter_drain_at
+    _mcp_deadletter_stop.set()
+    with _mcp_deadletter_schedule_lock:
+        worker = _mcp_deadletter_worker
+        _mcp_next_deadletter_drain_at = math.inf
+    from spendguard.store.configuration import join_package_exit_thread
+    join_package_exit_thread(worker, deadline)
 
 
 def _run_mcp_deadletter_drain(paths, deadline):

@@ -25,6 +25,8 @@ refilled; siblings are untouched). A result dict carrying status_code/http_statu
 MECHANISMS OPENED (Prompt 8): the bucket starts full (→ own pacer, I5); submit_chat_tasks is OpenAI-only (→ injected
 provider-aware batch seam); plan_batch_chunks returns int counts (→ slice overflow by count, never drop the tail, I14).
 """
+import os
+import weakref
 import math
 import contextvars
 import logging
@@ -32,6 +34,18 @@ import traceback
 import threading
 import time
 from concurrent.futures import Future, InvalidStateError, ThreadPoolExecutor
+
+
+_storm_coalescer_instances = weakref.WeakSet()
+
+
+def _reset_storm_coalescers_in_child():
+    for coalescer in tuple(_storm_coalescer_instances):
+        coalescer._reset_storm_coalescer_in_child()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_storm_coalescers_in_child)
 from typing import Callable
 
 from .storm_realtime_wait import await_realtime_attempt
@@ -88,6 +102,13 @@ class StormCoalescer:
     """Accumulate concurrent submissions into cohorts cut at an adaptive LOGICAL BREAK, then route each cohort as the
     COMBO (pace sustainable realtime + batch the overflow), resolving every future exactly once. Execution injected."""
 
+    # Class-level default so the exit-hook flag reads safe however the object was
+    # constructed (a test may build a coalescer with __new__ and never run __init__);
+    # __init__ and _reset_storm_coalescer_in_child replace it with per-instance state.
+    # (_exit_stopped stays getattr-read in submit_request; _route/_batch_concurrency
+    # are read only by the fork reset of WeakSet-registered, i.e. constructed, instances.)
+    _exit_hook_registered = False
+
     def __init__(self, *, execute_realtime, execute_batch, batch_chunk_planner: Callable[[int, str], dict],
                  sustainable_rate_per_s, horizon_s,
                  idle_gap_s=0.01, max_wait_s=1.0, realtime_concurrency=8, route_concurrency=4,
@@ -121,10 +142,16 @@ class StormCoalescer:
         self._seq = 0
         self._stop = False
         self._planner = None
+        self._exit_hook_registered = False
+        # `_exit_stopped` is created by the exit hook itself (getattr-read in submit_request):
+        # late submits after the interpreter-exit stop resolve, never raise.
         self._realtime_concurrency = int(realtime_concurrency)
         self._rt_pool = ThreadPoolExecutor(max_workers=self._realtime_concurrency, thread_name_prefix="storm-rt")
-        self._route_pool = ThreadPoolExecutor(max_workers=int(route_concurrency), thread_name_prefix="storm-route")
-        self._batch_pool = ThreadPoolExecutor(max_workers=int(batch_concurrency), thread_name_prefix="storm-batch")
+        self._route_concurrency = int(route_concurrency)
+        self._batch_concurrency = int(batch_concurrency)
+        self._route_pool = ThreadPoolExecutor(max_workers=self._route_concurrency, thread_name_prefix="storm-route")
+        self._batch_pool = ThreadPoolExecutor(max_workers=self._batch_concurrency, thread_name_prefix="storm-batch")
+        _storm_coalescer_instances.add(self)
         self._inflight = []              # routing/batch futures, so close() can drain to completion (N:N on shutdown)
         self._rt_reserved = []           # monotonic ts of realtime slots RESERVED in the rolling horizon (I20: reserve
         #                                  realtime capacity ACROSS overlapping cohorts so a sustained fan overflows to
@@ -186,22 +213,47 @@ class StormCoalescer:
     # ── submission ────────────────────────────────────────────────────────────────────────────────────────────
     def submit_request(self, req):
         """Enqueue one request; returns a Future resolved EXACTLY ONCE with its result dict. Thread-safe; lazily starts
-        the background planner. (Named submit_request, not submit, to stay unique vs lane_queue.submit — see
-        docs/NAME_REGISTRY: a coalescer method and a queue-enqueue function are different jobs.)"""
+        the background planner. After the interpreter-exit stop, a late submit resolves with the stopped outcome
+        instead of raising (storm_route treats an admitted result as authoritative). (Named submit_request, not
+        submit, to stay unique vs lane_queue.submit — see docs/NAME_REGISTRY: a coalescer method and a queue-enqueue
+        function are different jobs.)"""
+        rejected = []
         with self._cond:
             if self._stop:
-                raise RuntimeError("StormCoalescer is closed")
-            p = _Pending(req, self._seq)
-            self._seq += 1
-            self._queue.append(p)
-            # Start the planner lazily, and RESTART it if a prior one died unexpectedly (is_alive() False while _stop is
-            # still False) — otherwise a crashed planner would leave this and every later arrival stranded in _queue
-            # with nothing to drain it. (_stop was checked above, so a not-alive planner here means an unexpected exit.)
-            if self._planner is None or not self._planner.is_alive():
-                self._planner = threading.Thread(target=self._plan_loop, name="storm-planner", daemon=True)
-                self._planner.start()
-            self._cond.notify()
-        return p.future
+                if getattr(self, "_exit_stopped", False):
+                    # The interpreter-exit stop ran: no planner restarts, and a late
+                    # caller on an exit path gets the stopped outcome resolved on its
+                    # future rather than a raise (see stop_planner_at_exit).
+                    late = _Pending(req, self._seq)   # cohort ordering is moot after the exit stop
+                    rejected = [late]
+                    result = late.future
+                else:
+                    raise RuntimeError("StormCoalescer is closed")
+            else:
+                p = _Pending(req, self._seq)
+                result = p.future
+                self._seq += 1
+                self._queue.append(p)
+                # Start the planner lazily, including after an unexpected planner exit.
+                if self._planner is None or not self._planner.is_alive():
+                    self._planner = threading.Thread(target=self._plan_loop, name="storm-planner", daemon=True)
+                    if not self._exit_hook_registered:
+                        from spendguard.store.configuration import (
+                            EXIT_PHASE_PRODUCERS, register_configured_package_exit_stop,
+                        )
+                        self._exit_hook_registered = register_configured_package_exit_stop(
+                            f"storm_planner_{id(self)}", EXIT_PHASE_PRODUCERS, self.stop_planner_at_exit)
+                        if not self._exit_hook_registered:
+                            self._exit_stopped = True
+                            self._stop = True
+                            rejected, self._queue = self._queue, []
+                    if not rejected:
+                        self._planner.start()
+                if not rejected:
+                    self._cond.notify()
+        if rejected:
+            self._resolve_error(rejected, "planner stopped")
+        return result
 
     def submit_all(self, reqs):
         """Submit an iterable of requests at once (the one-caller fan shape); returns futures in submission order."""
@@ -444,6 +496,29 @@ class StormCoalescer:
             self._set(p, {"text": None, "error": "coalescer: %s" % msg, "provider": self.provider,
                           "status_code": None}, "error")
 
+    def _reset_storm_coalescer_in_child(self):
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._queue = []
+        self._inflight = []
+        self._planner = None
+        self._stop = False
+        self._exit_stopped = False
+        self._exit_hook_registered = False
+        self._rt_pool = ThreadPoolExecutor(max_workers=self._realtime_concurrency, thread_name_prefix="storm-rt")
+        self._route_pool = ThreadPoolExecutor(max_workers=self._route_concurrency, thread_name_prefix="storm-route")
+        self._batch_pool = ThreadPoolExecutor(max_workers=self._batch_concurrency, thread_name_prefix="storm-batch")
+
+    def stop_planner_at_exit(self, deadline=None):
+        """Stop planner admission; let already submitted pool work finish as before."""
+        with self._cond:
+            self._exit_stopped = True
+            self._stop = True
+            planner = self._planner
+            self._cond.notify_all()
+        from spendguard.store.configuration import join_package_exit_thread
+        join_package_exit_thread(planner, deadline)
+
     def close(self, wait=True, drain_timeout_s=None):
         """Stop accepting work, let the planner exit, and (if wait) DRAIN in-flight routing/batch work so every future
         is resolved before shutdown (N:N on shutdown) — BOUNDED by drain_timeout_s so a HUNG batch can never hang
@@ -456,7 +531,9 @@ class StormCoalescer:
             self._cond.notify_all()
         deadline = (time.monotonic() + float(drain_timeout_s if drain_timeout_s is not None
                                              else (self.max_wait_s * 3 + 10.0))) if wait else None
-        if self._planner is not None:
+        if getattr(self._planner, "ident", None) is not None:
+            # A planner whose start failed (ident is None) is skipped: joining a
+            # never-started thread raises.
             self._planner.join(timeout=(max(0.0, deadline - time.monotonic()) if deadline else None))
         timed_out = False
         if wait:

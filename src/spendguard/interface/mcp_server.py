@@ -36,7 +36,9 @@ from spendguard.generate.execution import execution_accessors as _execution_acce
 from .capability_cli_parsing import add_registered_cli_argument
 import json
 import logging
+import os
 import sys
+import threading
 import traceback
 from contextlib import contextmanager
 from http import HTTPStatus
@@ -569,6 +571,53 @@ HEALTH_DEFAULT_TIMEOUT_S = 20
 # Leave time to serialize the completed sweep before the MCP response deadline.
 HEALTH_MCP_RESPONSE_RESERVE_S = 1.0
 
+_mcp_health_operation_thread = None
+_mcp_health_operation_stop = None   # threading.Event, created with the first operation thread
+_mcp_health_operation_threads = []
+_mcp_background_start_lock = threading.Lock()
+
+
+def _reset_mcp_background_threads_in_child():
+    global _mcp_health_operation_thread, _mcp_health_operation_stop, _mcp_health_operation_threads
+    global _codex_prewarm_thread, _codex_prewarm_stop, _mcp_background_start_lock
+    _mcp_health_operation_thread = None
+    _mcp_health_operation_stop = None
+    _mcp_health_operation_threads = []
+    _codex_prewarm_thread = None
+    _codex_prewarm_stop = None
+    _mcp_background_start_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_mcp_background_threads_in_child)
+
+
+def stop_mcp_health_operation_thread(deadline=None):
+    """Stop health admission and bound every concurrent health join."""
+    with _mcp_background_start_lock:
+        if _mcp_health_operation_stop is not None:
+            _mcp_health_operation_stop.set()
+        workers = tuple(_mcp_health_operation_threads)
+        if _mcp_health_operation_thread is not None and _mcp_health_operation_thread not in workers:
+            workers += (_mcp_health_operation_thread,)
+    from spendguard.store.configuration import join_package_exit_thread
+    for worker in workers:
+        join_package_exit_thread(worker, deadline)
+
+
+_codex_prewarm_thread = None
+_codex_prewarm_stop = None   # threading.Event, created with the prewarm thread
+
+
+def stop_codex_prewarm_thread(deadline=None):
+    """Stop prewarm admission and bound its SDK work."""
+    with _mcp_background_start_lock:
+        if _codex_prewarm_stop is not None:
+            _codex_prewarm_stop.set()
+        worker = _codex_prewarm_thread
+    from spendguard.store.configuration import join_package_exit_thread
+    join_package_exit_thread(worker, deadline)
+
 
 def health_cli_exception_outcome(exc):
     """Produce the shared outcome when the CLI cannot call the health tool."""
@@ -613,9 +662,25 @@ def capability_health_operation(args: dict):
         finally:
             completed.set()
 
-    threading.Thread(target=contextvars.copy_context().run, args=(run_health_operation,),
-                     name="spendguard-mcp-health", daemon=True).start()
-    completed.wait(max(0.0, response_deadline - time.monotonic()))
+    global _mcp_health_operation_thread, _mcp_health_operation_stop
+    with _mcp_background_start_lock:
+        if _mcp_health_operation_stop is None:
+            _mcp_health_operation_stop = threading.Event()
+        from spendguard.store.configuration import (
+            EXIT_PHASE_LEDGER_WORKERS, register_configured_package_exit_stop,
+        )
+        start_health = not _mcp_health_operation_stop.is_set() and register_configured_package_exit_stop(
+            "mcp_health_operations", EXIT_PHASE_LEDGER_WORKERS, stop_mcp_health_operation_thread)
+        if start_health:
+            _mcp_health_operation_thread = threading.Thread(
+                target=contextvars.copy_context().run, args=(run_health_operation,),
+                name="spendguard-mcp-health", daemon=True)
+            _mcp_health_operation_threads.append(_mcp_health_operation_thread)
+            _mcp_health_operation_thread.start()
+    if start_health:
+        completed.wait(max(0.0, response_deadline - time.monotonic()))
+    # After the interpreter-exit stop, no health thread restarts: the unset
+    # `completed` falls through to the deadline-exceeded partial result below.
     if not completed.is_set():
         result = {**progress, "causes": list(progress.get("causes", []))}
         for cause in reasons.snapshot_health_causes():
@@ -1361,8 +1426,22 @@ def _prewarm_codex_daemon():
                 print(f"[spendguard] codex daemon pre-warm failed (non-fatal): {str(err)[:80]}",
                       file=sys.stderr, flush=True)
 
+        global _codex_prewarm_thread, _codex_prewarm_stop
+        if _codex_prewarm_stop is not None and _codex_prewarm_stop.is_set():
+            # After the interpreter-exit stop, no pre-warm thread restarts.
+            return
         print("[spendguard] pre-warming codex app-server daemon (background)…", file=sys.stderr, flush=True)
-        threading.Thread(target=_run, daemon=True).start()
+        with _mcp_background_start_lock:
+            if _codex_prewarm_stop is None:
+                _codex_prewarm_stop = threading.Event()
+            from spendguard.store.configuration import (
+                EXIT_PHASE_LEDGER_WORKERS, register_configured_package_exit_stop,
+            )
+            if _codex_prewarm_stop.is_set() or not register_configured_package_exit_stop(
+                    "codex_prewarm", EXIT_PHASE_LEDGER_WORKERS, stop_codex_prewarm_thread):
+                return
+            _codex_prewarm_thread = threading.Thread(target=_run, name="spendguard-codex-prewarm", daemon=True)
+            _codex_prewarm_thread.start()
     except Exception as err:
         print(f"[spendguard] codex daemon pre-warm failed (non-fatal): {str(err)[:80]}",
               file=sys.stderr, flush=True)

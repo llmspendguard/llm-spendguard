@@ -225,6 +225,10 @@ from spendguard.store.configuration.ledger_connection import (  # absolute so ru
     fresh_ledger_conn as fresh_ledger_conn,
 )
 
+PACKAGE_EXIT_GRACE_DEFAULT_S = LEDGER_WRITE_TIMEOUT_S
+PACKAGE_EXIT_GRACE_CONFIG_SECTION = "runtime"
+PACKAGE_EXIT_GRACE_CONFIG_KEY = "package_exit_grace_s"
+
 import os as os
 
 from spendguard.store.configuration.cli_resolution import resolve_cli as resolve_cli
@@ -259,6 +263,22 @@ from spendguard.store.configuration.provider_keys import (  # absolute so runpy.
 # resource_state/route_realized/disk_guard→config cycles (all read via the config_accessors leaf).
 set_config_accessors(load_state, save_state, _cfg_get, db_path, disk_guard_floor_bytes, ledger_op, pooled_ledger_conn, uid,
                      lambda: HOME, ssl_context, api_key, KEYS_ENV, warn_once)
+
+
+def read_declared_package_exit_grace_s():
+    """Read the declared package-exit grace for the exit coordinator's shared deadline.
+
+    Configuration is the declared-grace home but must not import upward into
+    platform: the exit coordinator's grace reader is installed by the
+    platform-side registration seam, which reads the value through the
+    configuration surface.
+    """
+    # Literal section/key: the configuration read ratchet
+    # (tests/test_configuration_read_declarations.py) counts constant-fed reads as
+    # unreviewed dynamic reads; the setting is declared in config_schema.SETTINGS.
+    return _cfg_get("runtime", "package_exit_grace_s", PACKAGE_EXIT_GRACE_DEFAULT_S)
+
+
 set_ledger_connection_accessors(
     open_ledger_connection, db_path, ledger_wal_checkpoint_interval_s,
     ledger_wal_checkpoint_busy_timeout_ms, LEDGER_READ_TIME_BUDGET_S,

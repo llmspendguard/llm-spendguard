@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextvars
+import os
 import threading
 import time
 from typing import Callable
@@ -11,6 +12,30 @@ from ... import config
 
 _ZERO_SAFE = {"subscription"}
 _SIGNALLED = {"metered_streaming"}
+_ZERO_BILLABLE_STOP = threading.Event()   # cooperative release for a cancelled worker at interpreter exit
+_zero_billable_workers = set()
+_zero_billable_workers_lock = threading.Lock()
+
+
+def _reset_zero_billable_workers_in_child():
+    global _ZERO_BILLABLE_STOP, _zero_billable_workers, _zero_billable_workers_lock
+    _ZERO_BILLABLE_STOP = threading.Event()
+    _zero_billable_workers = set()
+    _zero_billable_workers_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_zero_billable_workers_in_child)
+
+
+def stop_zero_billable_workers(deadline=None):
+    """Bound joins on cancelled workers that are still unwinding."""
+    with _zero_billable_workers_lock:
+        _ZERO_BILLABLE_STOP.set()
+        workers = list(_zero_billable_workers)
+    from spendguard.store.configuration import join_package_exit_thread
+    for worker in workers:
+        join_package_exit_thread(worker, deadline)
 
 
 def relative_escalation_gate(baseline, escalation, absolute_cap, *, quality_bar_met=True,
@@ -66,11 +91,28 @@ def cancel_on_zero_billable(run: Callable[[], object], soft_deadline_s: float, *
             box["error"] = exc
         finally:
             done.set()
+            with _zero_billable_workers_lock:
+                _zero_billable_workers.discard(threading.current_thread())
 
+    if _ZERO_BILLABLE_STOP.is_set():
+        # After the interpreter-exit stop, no worker restarts: run inline, matching
+        # the fail-safe path where an unproved cancellation runs to completion.
+        return {"result": run(), "stall_outcome": "produced_tokens_ran", "cost": None, "disposition": None}
     started = time.monotonic()
     worker = threading.Thread(target=contextvars.copy_context().run, args=(target,),
                               name="spendguard-zero-billable", daemon=True)
-    worker.start()
+    start_worker = False
+    with _zero_billable_workers_lock:
+        from spendguard.store.configuration import (
+            EXIT_PHASE_LEDGER_WORKERS, register_configured_package_exit_stop,
+        )
+        if not _ZERO_BILLABLE_STOP.is_set() and register_configured_package_exit_stop(
+                "zero_billable_workers", EXIT_PHASE_LEDGER_WORKERS, stop_zero_billable_workers):
+            _zero_billable_workers.add(worker)
+            worker.start()
+            start_worker = True
+    if not start_worker:
+        return {"result": run(), "stall_outcome": "produced_tokens_ran", "cost": None, "disposition": None}
     expired = not done.wait(float(soft_deadline_s))
     proof = transport in _ZERO_SAFE
     if transport in _SIGNALLED:

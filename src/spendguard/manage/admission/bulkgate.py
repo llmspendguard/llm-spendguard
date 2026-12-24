@@ -26,7 +26,7 @@ import contextlib
 import uuid
 from functools import partial
 from ... import config
-from ...ledger_fork_locks import new_fork_reset_ledger_state
+from ...store.configuration import new_fork_reset_ledger_state
 from decimal import Decimal, localcontext
 import logging
 from spendguard.store.money_ledger.ledger_write_decorators import best_effort_ledger_function, serialize_ledger_function

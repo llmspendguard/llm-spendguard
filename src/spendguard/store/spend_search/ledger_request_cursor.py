@@ -4,7 +4,6 @@ The SQLite parser supplies operation codes; no SQL text heuristics decide whethe
 a statement writes. Writes retain their transaction ownership and are never
 registered for transport interruption.
 """
-import atexit
 import sqlite3
 import logging
 import math
@@ -171,22 +170,21 @@ def _sweep_managed_read_deadlines(coordinator):
             coordinator.condition.wait(config.LEDGER_REQUEST_DISCONNECT_POLL_S)
 
 
-def stop_managed_read_expiry_worker():
-    """Stop and join the process expiry worker before the interpreter finalizes.
-
-    The worker wakes from its condition wait on the notify (event-bounded, no
-    fixed sleep); the join returns once it has exited its sweep loop.
-    """
+def stop_managed_read_expiry_worker(deadline=None):
+    """Wake the sweeper and bound any in-progress SQLite cleanup."""
     coordinator = _DEFAULT_MANAGED_READ_EXPIRY_COORDINATOR
     with coordinator.condition:
         coordinator.stopping = True
         worker = coordinator.worker
         coordinator.condition.notify_all()
-    if worker is not None and worker is not threading.current_thread():
-        worker.join()
+    from spendguard.store.configuration import join_package_exit_thread
+    join_package_exit_thread(worker, deadline)
 
 
-atexit.register(stop_managed_read_expiry_worker)
+from spendguard.store.configuration import EXIT_PHASE_LEDGER_WORKERS, register_configured_package_exit_stop
+
+register_configured_package_exit_stop("managed_read_expiry", EXIT_PHASE_LEDGER_WORKERS,
+                                      stop_managed_read_expiry_worker, persistent=True)
 
 
 def _register_managed_read_expiry(state, coordinator):

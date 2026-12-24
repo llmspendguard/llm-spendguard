@@ -2,6 +2,8 @@
 
 from contextlib import closing, contextmanager
 import errno
+import os
+import threading
 from pathlib import Path
 from sqlite3 import connect as _connect_snapshot_state
 
@@ -219,16 +221,57 @@ def _execute_full_snapshot_attempt(state_path, *, checker=None, monotonic=None):
         _write_full_snapshot_verification(state_path, state)
 
 
+FULL_SNAPSHOT_WAITER_THREAD_NAME = "spendguard-snapshot-verifier-wait"
+_full_snapshot_waiters = []   # (waiter thread, verifier process) pairs
+_full_snapshot_verifier_stopped = False
+_full_snapshot_waiters_lock = threading.Lock()
+
+
+def _reset_full_snapshot_waiters_in_child():
+    global _full_snapshot_waiters, _full_snapshot_verifier_stopped, _full_snapshot_waiters_lock
+    _full_snapshot_waiters = []
+    _full_snapshot_verifier_stopped = False
+    _full_snapshot_waiters_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_full_snapshot_waiters_in_child)
+
+
+def stop_full_snapshot_verifier_waiters(deadline=None):
+    """Leave verifier children running and bound waits on their reap threads."""
+    global _full_snapshot_verifier_stopped
+    with _full_snapshot_waiters_lock:
+        _full_snapshot_verifier_stopped = True
+        waiters = tuple(_full_snapshot_waiters)
+    from spendguard.platform.package_process_lifecycle_hooks import join_package_exit_thread
+    for thread, _process in waiters:
+        join_package_exit_thread(thread, deadline)
+
+
 def _start_full_snapshot_verifier(state_path, lease_fd):
     import subprocess
     import sys
     import threading
 
+    if _full_snapshot_verifier_stopped:
+        # After the interpreter-exit stop, no verifier restarts: verification is
+        # deferrable by design, so a late call during shutdown simply skips it.
+        return
     process = subprocess.Popen([sys.executable, "-m", "spendguard.platform.full_snapshot_retention",
                                 str(state_path), str(lease_fd)], pass_fds=(lease_fd,),
                                start_new_session=True, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    threading.Thread(target=process.wait, daemon=True).start()
+    waiter = threading.Thread(target=process.wait, name=FULL_SNAPSHOT_WAITER_THREAD_NAME, daemon=True)
+    from spendguard.platform.package_process_lifecycle_hooks import EXIT_PHASE_LEDGER_WORKERS
+    from spendguard.store.configuration import register_configured_package_exit_stop
+    with _full_snapshot_waiters_lock:
+        if _full_snapshot_verifier_stopped or not register_configured_package_exit_stop(
+                "snapshot_verifier_waiters", EXIT_PHASE_LEDGER_WORKERS, stop_full_snapshot_verifier_waiters):
+            return
+        _full_snapshot_waiters[:] = [(t, p) for t, p in _full_snapshot_waiters if t.is_alive()]
+        _full_snapshot_waiters.append((waiter, process))
+        waiter.start()
 
 
 def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_seconds=FULL_SNAPSHOT_VERIFY_SECONDS,

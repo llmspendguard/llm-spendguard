@@ -122,6 +122,10 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
     dict(section="disk_guard", key="floor_bytes", store="config.json:disk_guard.floor_bytes",
          env=DISK_GUARD_FLOOR_ENV, default=DISK_GUARD_FLOOR_DEFAULT_BYTES, kind="int", secret=False,
          desc="Positive free-byte reserve required before bulk ledger copies; unsafe writes deliberately refuse."),
+    dict(section="runtime", key="package_exit_grace_s", store="config.json:runtime.package_exit_grace_s",
+         env=None, default=config.PACKAGE_EXIT_GRACE_DEFAULT_S, kind="float", minimum=0, secret=False,
+         desc="Shared interpreter-exit grace in seconds: one deadline bounds stopping and joining "
+              "every package-started thread."),
     # ── core ──
     dict(section="core", key="home", store="env", env="SPENDGUARD_HOME", default="~/.spendguard",
          kind="path", secret=False,
