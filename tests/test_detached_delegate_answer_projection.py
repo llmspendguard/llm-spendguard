@@ -387,7 +387,7 @@ def test_adoption_exception_after_spawn_cannot_fail_live_worker():
             worker.communicate(timeout=ANSWER_PROJECTION_WAIT_S)
 
 
-def test_recovery_rejects_answer_exceeding_executor_limit():
+def test_recovery_keeps_over_contract_answer_done_and_complete():
     answer_projection_longer_limit_exceeds_source_default()
     with subprocess.Popen([sys.executable, "-c", ANSWER_PROJECTION_OWNER_CODE],
                           stdin=subprocess.PIPE) as owner:
@@ -402,9 +402,9 @@ def test_recovery_rejects_answer_exceeding_executor_limit():
                       ANSWER_PROJECTION_LONGER_LINE_LIMIT if (section, key) == ("delegate", "result_max_lines")
                       else configured(section, key, default)):
         result = delegate_jobs.read_delegate_job_result(job_id)
-    assert result["state"] == delegate_jobs.DELEGATE_JOB_FAILED_STATE, result
-    assert result["reason"] == delegate_router.DELEGATE_EXECUTION_RESULT_TOO_LONG, result
-    assert result["execution"]["text"].endswith("extra"), result
+    assert result["state"] == delegate_jobs.DELEGATE_JOB_DONE_STATE, result
+    assert result["status"] == ANSWER_PROJECTION_EXECUTED_STATUS, result
+    assert result["execution"]["text"] == ANSWER_PROJECTION_LONG_TEXT + "\nextra", result
 
 
 def test_recovered_failure_retains_named_reason_and_error_status():
@@ -745,7 +745,7 @@ def answer_projection_adapter_execution(spec, invoke=None, answer_text=ANSWER_PR
 def test_postroute_validation_failure_keeps_executor_evidence():
     job_id, execution_id = create_answer_projection_job()
     execution = {"text": ANSWER_PROJECTION_TEXT}
-    validation_reason = delegate_router.DELEGATE_EXECUTION_RESULT_TOO_LONG
+    validation_reason = delegate_router.DELEGATE_EXECUTION_NO_RESULT
 
     def complete_route(*args, **kwargs):
         execution_journal.persist_durable_execution_payload(execution_id, envelope=json.dumps(execution))
