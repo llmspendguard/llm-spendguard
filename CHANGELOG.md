@@ -2,6 +2,24 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.88] — 2026-12-24
+
+### Fixed
+- **A rollout keeps the gate in environments it skips, and reports what a probe found.** `spendguard distribute` removed the
+  start-up hooks from every environment it skipped (temporary, scratch and any git worktree, including another project's) and
+  reported those rows as on version and healthy without probing them. Skipped environments now keep their hook files; an
+  environment inside another repository's worktree is a normal consumer and is upgraded; every row reports what a probe of that
+  environment found, and one that cannot be probed is `UNREVIEWED` and counts toward the exit code. Environments that were already
+  unarmed are listed in `already_unarmed_skipped`. A failed install restores the hook files it changed, each in one step.
+- **The ledger read-expiry thread is stopped and joined before the interpreter exits.** The sweeper waited on a condition with a
+  timeout and nothing stopped it at exit, so on a busy machine it could wake while the interpreter was finalizing and end the
+  process with a segmentation fault. An exit hook now signals it and joins it after the ledger writer has drained.
+- **Test time limits follow the machine's measured speed.** The runner's speed allowance was capped at four times the yardstick and
+  several tests used fixed seconds for nested runs, probes and deadlines, so they failed on a busy machine. The cap is removed and
+  those limits come from the one calibration or wait on the event they check.
+- **Three publication scans take the publication lock.** Scans of quarantine audit files in the user-site distribution path ran
+  outside the lock that guards publication, and now run under it.
+
 ## [0.16.87] — 2026-12-23
 
 ### Fixed
