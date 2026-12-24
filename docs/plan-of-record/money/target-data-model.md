@@ -217,7 +217,7 @@ The default is many to many. Each "one to many" says why.
 | 26 | plan month | money row | one to many for call and close rows | A call or close money row names at most one plan month through `spend_events.plan_period_id`. A fee charge row names no single month: its funded months link back through `plan_period.fee_money_row_id`. |
 | 27 | plan month | usage row | one to many | A plan call's usage row names its plan month through `call_usage.plan_period_id`; the field is empty on metered usage. A plan month collects many usage rows. |
 | 28 | unit definition | unit quantity, unit rate | one to many each | A quantity or rate names one unit from `usage_unit_definition`. A unit appears on many quantity and rate rows. |
-| 29 | allowance estimate | close | one to many | A close cites the one allowance version it used. One version can close many plan months. |
+| 29 | allowance estimate | close | many to many through close manifests | A close cites one consumption-allotment version per account/limit/pool and one allocation-price version per pool in its manifests. A version can close many plan months. |
 | 30 | authoritative input | audit transition | one to many | Every new quantity, price, weight, reading, setting, match, attribution and money state has an append-only version or audited transition, including direct writes. Legacy deletions remain visible in `spend_audit`; new deletions are retired by pull request 22. |
 | 31 | savings row | decision and attempts | many to one and one to many | A saving names its decision, selected baseline and actual attempts, and links later settlement or correction. The same decision can have several saving versions but one effective net amount per kind. |
 | 32 | calendar lock row | other table | no stored reference | `ledger_locks` is keyed by accounting period; it is not a plan-month close. |
@@ -956,7 +956,7 @@ cost_of_usage(
 |---|---|
 | `amount_usd` | A complete amount when every unit is counted and has a sourced rate or decision 15's catalogue-wide proxy. A proxy total is always estimated. Without either rate, empty, with a separate priced subtotal and count of unpriced units. |
 | `label` | `exact` only with provider-reported quantities, precise-enough time and exact selected rate evidence. Otherwise `estimated`; `floor` only with a proved lower bound. |
-| `low_usd`, `high_usd` | Evidenced bounds only. A catalogue maximum is a policy proxy, not a proven upper bound. An absent bound is named and never treated as a silent cap pass. |
+| `low_usd`, `high_usd` | Evidenced bounds only. A catalogue maximum may appear separately as a non-evidenced estimate-range high end, never as `high_usd` or a cap ceiling. An absent bound is named and warned about. |
 | `method` | One word from a fixed list, given below. |
 | `basis` | The price rows and sources used. With no dated price evidence for the model: no direct evidence, with the source rows that supplied a rate or catalogue-wide proxy (decision 15). |
 | `weighted_units` | For a plan call: the usage after weights. Empty for a metered call. |
@@ -977,14 +977,19 @@ Its high end exists only when evidenced, exhaustive rate and count bounds cover 
   in force at the instant. If none is in force, its nearest later rows as historical proxies. When no dated price
   evidence exists for the model, the rate is the first of these that exists (decision 15): the
   same model's rate from any other dated source; the highest dated rate for the same provider,
-  direction and row kind on that date; the highest dated rate in the catalogue for that direction
-  and row kind on that date. If no catalogue row prices the unit at all — today
+  direction and row kind on that date; applicable dated catalogue evidence for the priced unit.
+  Generic same-kind rows across providers do not by themselves supply a sourced rate. If no
+  catalogue row prices the unit at all — today
   the shipped rates cover tokens only, so an image or a search call has none (dictionary P1) —
-  the rate is sought in rule 7E's evidence order. A catalogue maximum can guide policy but does
-  not prove an upper bound. With no sourced unit rate, use the median of the dated catalogue's
+  the rate is sought in rule 7E's evidence order. A catalogue maximum can describe a non-evidenced
+  estimate range, but cannot prove an upper bound or justify refusal. With no sourced unit rate,
+  use the median of the dated catalogue's
   rates for the same unit kind and direction across all providers, naming the source rows;
   label the total `catalogue-wide proxy, low confidence` and estimated, never exact or a bound
-  or ceiling, and retain `rate_not_known` as a counted disclosed gap. With no catalogue-priced
+  or ceiling. The highest of those rows may be shown separately as a non-evidenced estimate-range
+  high end, never as the estimate, `high_usd` or a reason to refuse. For $2, $4 and $9 per million,
+  one million units estimates $4; the optional range high end is $9, not an evidenced ceiling.
+  Retain `rate_not_known` as a counted disclosed gap. With no catalogue-priced
   row for that unit kind, retain its units and flag, show only the priced subtotal and unpriced-unit
   count, and alert for a price to be added.
 - Plan call: a positive, labelled estimate from the separate allocation scale in section 8.1;
@@ -1011,9 +1016,11 @@ does not turn a proxy into a cap pass. A later rate creates a new version only t
 5. No dated price evidence for the model: the sourced proxy of decision 15. Label
    estimated. Method `no_direct_evidence`. The rate is the first of these that exists: the same
    model's rate from any other dated source; the highest dated rate for the same provider,
-   direction and row kind on that date; the highest dated rate in the catalogue for that
-   direction and row kind on that date. The basis records no direct evidence with the source
-   used. If a unit has no sourced rate, use the catalogue-wide median proxy in section 7.2;
+   direction and row kind on that date; applicable dated catalogue evidence for the priced unit.
+   Generic same-kind rows across providers are reserved for the fallback, not selected by their
+   maximum. The basis records no direct evidence with the source used. If this search finds a
+   sourced rate, use it. Otherwise use the catalogue-wide median proxy in section 7.2, with
+   the optional non-evidenced estimate-range high end shown separately;
    retain `rate_not_known` and name its source rows. With no catalogue-priced row for that unit
    kind, return only a priced subtotal and unpriced-unit count and alert for a price.
 
@@ -1221,21 +1228,29 @@ Consumption-weight accuracy is reported per plan and week against provider fract
 measured capacity claim is used. Allocation weights and their scale price calls; consumption
 weights alone infer capacity. A no-reader plan retains labelled estimates.
 
-When the plan month and its last window have ended, the plan month is closed with the closing
-consumption allowance `aC*` and separate allocation scale `aA*`. `aC*` is never smaller than
+When the plan month and its last window have ended, the plan month is closed with the scoped
+closing consumption allowances `aC*` and separate per-pool allocation scales `aA*` from its
+manifests. Each `aC*` is never smaller than
 the consumption-weighted units seen in any one window. If a
 published allowance is smaller than what was seen, the close uses what was seen and records the
 contradiction: the weights are wrong or usage was counted twice.
 
 ```
-e*(c)          = uA(c) x f(k) / aA*                    the call at the closing allocation scale
-captured(k)    = the sum of e*(c) over the calls in window k
-used(k)        = f(k) x g(k) when provider use fraction g(k) is evidenced
-uncaptured(k)  = used(k) - captured(k)
-unused(k)      = f(k) - used(k)
+e*(c,pool)     = uA(c,pool) x f(k,pool) / aA*(pool)   the call at that pool's closing allocation scale
+e*(c)          = sum over pools of e*(c,pool)
+captured(k,pool) = sum of e*(c,pool) over calls in window k
+used(k,pool)   = f(k,pool) x g(k,pool) when that pool's provider use fraction is evidenced
+uncaptured(k,pool) = used(k,pool) - captured(k,pool)
+unused(k,pool) = f(k,pool) - used(k,pool)
+captured(k), used(k), uncaptured(k), unused(k) = sums of their per-pool components
 ```
 
-Each of the three parts is zero or more only when `captured(k) <= used(k)`; otherwise close
+For fee shares $60 and $40 with separate allocation scales of 60 and 20 units, the
+closing rates are $1 and $2 per unit. One covered allocation unit in each pool costs
+$1 + $2 = $3 at close; using one denominator for both pools fails.
+
+Each of the three parts is zero or more only when `captured(k,pool) <= used(k,pool)` in every
+pool; otherwise close
 reports a reconciliation failure and cannot claim a resolved split. With fee $100, evidenced
 provider use 20% and captured estimates $60, evidenced used is $20 and evidenced unused $80;
 the $40 overcapture is a reported mismatch, never another $40 of use. Until corrected, the
@@ -1367,8 +1382,10 @@ a $2 alternative preferable. The plan fee and overage charge are never counted t
 
 **Booked real spend** sums effective `computed` and `billed` real rows only. **Prospective cap
 exposure** adds bounded pending real charges and the proposed call to booked spend without
-booking them as real. With $8 pending and a new $5 call under a $10 cap, admission refuses while
-booked real remains unchanged. The absence of a finite evidenced bound refuses a capped call.
+booking them as real. With $8 pending and a new call with an evidenced $5 high end under a $10 cap,
+admission refuses while
+booked real remains unchanged. A $5 proxy with no evidenced ceiling under a $10 cap admits
+with a warning and named unresolved exposure; an evidenced $12 high end under that cap refuses.
 
 The receipt's estimated plan-usage figure includes effective `plan_call` use rows only; it
 excludes `plan_true_up`, `uncaptured_plan_usage`, `plan_fee_unused` and `plan_fee_remainder`.

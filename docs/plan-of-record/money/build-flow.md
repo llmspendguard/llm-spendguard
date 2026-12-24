@@ -353,11 +353,14 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   no rule for counting its tokens is refused whether or not a cap exists. The surfaces priced per
   unit and realtime embeddings, which use the first handler (B3).
 - **Step.** With inexact price evidence, check a dollar cap against a finite evidenced exposure
-  bound when one exists. If a unit has no sourced rate, retain `rate_not_known` as a counted,
+  bound when one exists. Search decision 15's sourced-rate order first and use a rate found there.
+  If a unit has no sourced rate after that search, retain `rate_not_known` as a counted,
   disclosed gap; use the median of the dated catalogue's rates for the same unit kind and
   direction across all providers, name the source rows, and label the total as an estimate,
-  `catalogue-wide proxy, low confidence`, never exact or a bound or ceiling. With no catalogue
-  row priced for that kind, retain its units and flag, show only the priced subtotal and count
+  `catalogue-wide proxy, low confidence`, never exact or a bound or ceiling. The catalogue
+  maximum may appear separately as a non-evidenced estimate-range high end, never as the estimate
+  or a cap ceiling. With no catalogue row priced for that kind, retain its units and flag, show
+  only the priced subtotal and count
   of unpriced units, and alert for a price to be added. Admit the call with a warning
   even when capped exposure has no proved ceiling; disclose that cap gap. A later rate leads to
   a correction under decision 12.
@@ -366,16 +369,23 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   admitted when finite evidence gives a high end within the cap (fails before: refused,
   `manage/admission/gate.py:1790-1798`). A high end above the cap is refused and the cap is named.
   An image or search unit with no finite high end is admitted under a dollar cap with a warning
-  and unresolved cap exposure, with a named `rate_not_known` state. Three dated catalogue
-  source rows for the same unit kind and direction at $2, $4 and $9 per million yield a
-  $4-per-million proxy: one million units gives a $4 estimated total labelled `catalogue-wide
-  proxy, low confidence`, with all three source rows named and the gap counted. With zero
+  and unresolved cap exposure, with a named `rate_not_known` state. A same-model dated sourced
+  rate of $2 per million gives a $2 estimate for one million units, even when other dated
+  same-kind rows are $4 and $9 per million. When none of these rows supplies an applicable
+  sourced rate after the search, the $2, $4 and $9 per-million rows yield a $4-per-million
+  proxy: one million units gives a $4
+  estimated total labelled `catalogue-wide proxy, low confidence`, with all three source rows
+  named and the gap counted. The optional $9 estimate-range high end is labelled not evidenced;
+  it is neither the estimate nor a ceiling or refusal trigger. With zero
   catalogue-priced rows for that kind, no number is written for that unit and an alert asks for
   a price. A $5 proxy without exhaustive evidence cannot supply `high_usd = $5` or prove a
-  cap pass. A fixture with $0.01 of priced tokens and two unpriced search calls, when no
+  cap pass. A $5 proxy with no evidenced ceiling under a $10 cap admits with a warning; an
+  evidenced $12 high end under that cap refuses. A fixture with $0.01 of priced tokens and two
+  unpriced search calls, when no
   catalogue row prices search calls, reports a $0.01 subtotal and two unpriced units but no
   total. The request path makes no model call. A separate cap
-  fixture has $8 pending real exposure and a proposed $5 under a $10 cap; it refuses while the
+  fixture has $8 pending real exposure and a proposed call with an evidenced $5 high end under
+  a $10 cap; it refuses while the
   booked real total stays unchanged.
   Coverage: correct admission outcomes, out of all price-evidence and cap combinations; target all.
   Coverage: B3 items closed, out of the 11 kinds of place B3 lists. This pull request closes
@@ -435,7 +445,8 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   end against a $10 cap refuses.
   The $0.01 priced-token plus two unpriced-search-call fixture, with no catalogue row pricing
   search calls, displays only the $0.01 subtotal and two unpriced units on every surface.
-  The $8 pending plus $5 proposed under a $10 cap refuses without booking $8.
+  The $8 pending plus a proposed call with an evidenced $5 high end under a $10 cap refuses
+  without booking $8.
   Coverage: B3 items closed, 11 of 11: items 1, 2 and 5 in pull request 8; 3, 4 and 6 in pull
   request 9; 7 to 10 here; item 11, the dated lookup that raises, in pull requests 2 and 5. Zero
   places closed: 3 of 3.
@@ -710,8 +721,8 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   affect headroom only; separately evidenced allocation scales of 50 and 200 units at a $100
   fee show $2 and $0.50 versus a $0.75 API route. Missing bounds show `no_bound`.
   A selected $1 route versus an independently eligible $10 baseline can claim $9 even if an
-  unrelated $5 option was ineligible; a $12 retry omitted from actual attempts invalidates
-  that saving. The candidate and attempt
+  unrelated $5 option was ineligible; a $12 retry makes actual cost $13 and settled saving −$3.
+  Omitting that retry from actual attempts invalidates the saving. The candidate and attempt
   snapshot must reproduce the comparison. A zero-fee plan is routed as `free_tier` with no
   plan price; its API-price value is only a separate display figure.
   In the configured account zone, a wait from 01:30 to 02:30 costs $75: half an hour at
@@ -754,7 +765,7 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 - **Source.** Plan calls, readings, the closing allowance and `plan_period`.
 - **Step.** Add `plan_period_close` and one capability that closes a plan month, as section 8.3 of
   the target model defines it. It waits for the last window to end, prices the plan month's calls
-  at the closing allowance, writes true-up, uncaptured and unused rows when evidence resolves
+  at each pool's closing allocation scale, writes true-up, uncaptured and unused rows when evidence resolves
   them, or a `plan_fee_remainder` when it does not. A trailing rolling reading cannot establish
   usage in a shorter final stretch; the close records `rolling_unresolved`. It checks the
   arithmetic identity to the nano-dollar, locks the month and reports capture coverage. The
@@ -793,6 +804,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   used $20, its other $20 stays unassigned. Assigning the $50 unused to a beneficiary or
   splitting the fee twice fails. A week predicting 40% when the provider shows 60% fails a
   fixture's declared five-percentage-point accuracy gate; a `no_reader` week remains estimated.
+  Separate close allocation scales of 60 and 20 units on the $60 and $40 pool shares give
+  $1 and $2 per unit; one covered allocation unit in each pool closes at $3 total. A single
+  denominator fails.
   With a $100 fee and provider-evidenced 20% use, $60 of captured allocation estimates cannot
   raise used fee above $20: the close reports evidenced $20 used, $80 unused and a $40 capture
   mismatch, while captured $60 plus an unresolved $40 remainder balances the $100 fee. A
@@ -858,7 +872,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   close identity is $100; the API-price value is separate. A $10 gross API alternative with
   $8 overage avoided and $2 destination cost yields $8 net API-counterfactual saving and $6
   net avoided overage; these distinct figures cannot be added. If a later bill proves the
-  original route was covered, the $6 forecast net avoided-overage figure is reversed.
+  original route was covered, settled net avoided overage is $0 − $2 = −$2: reverse the $6
+  forecast and replace it with −$2, a net −$8 adjustment. The $8 API-counterfactual saving
+  remains a separate figure.
   A $10 charge present in legacy and new columns appears once in every
   report and server push.
 - **Output.** Rule 13 holds, and guarded savings keep their own axis.
@@ -1023,8 +1039,8 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   January 31 local posting that falls in February UTC enters January's billing period. A route
   settlement can claim $9 from a $10 eligible baseline against a $1 eligible destination even
   when an unrelated $5 candidate was ineligible; suppressing that claim solely because of the
-  third candidate fails. A $12 retry absent from the retained snapshot blocks a settled claim
-  until the attempt set is complete.
+  third candidate fails. A $12 retry makes actual cost $13 and settled saving −$3; omitting it
+  from the retained snapshot blocks a settled claim until the attempt set is complete.
   A credit lot purchased for $100, used for $60, refunded for $20 and expired for $20 has
   zero remaining face, $80 net cash and $80 incurred split into usage and expiry; duplicate
   cash at use fails. A $100 shared fee split into 60:40 capacity pools with $50 total unused
@@ -1045,7 +1061,7 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 |---|---|---|---|
 | Models with at least one dated price row | 1 of 75 | 72 of 72 with a price | 2 |
 | Lines that call or name an old price function | 145 by search, 8 of them definitions | 0 calls outside the wrapper module | 5 to 7 |
-| Kinds of place that refuse solely for an inexact price despite finite evidence and a fitting cap | 11 (B3, items 1 to 11) | 0; no-evidence dollar-capped refusals remain required | 2, 5, 8 to 10 |
+| Kinds of place that refuse for unresolved price exposure without an evidenced cap exceedance | 11 (B3, items 1 to 11) | 0; warn and admit, except estimate-only paid batches wait for owner approval | 2, 5, 8 to 10 |
 | Places that put zero in place of a price | 3 (B3) | 0 | 10 |
 | Money settings read but not declared | 7 | 0 | 12 |
 | Published plan facts confirmed on the provider's page | 0 | all | 12, then by hand |
