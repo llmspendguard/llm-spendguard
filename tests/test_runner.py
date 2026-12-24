@@ -27,7 +27,6 @@ from _runner_script_verdict import runner_script_failed
 import pytest
 
 from _runner_budget_calibration import (
-    MAX_RUNNER_SCALE,
     MIN_RUNNER_SCALE,
     RUNNER_YARDSTICK_BASELINE_S,  # noqa: F401 - public calibration test seam
     RUNNER_YARDSTICK_ITERATIONS,  # noqa: F401 - public calibration test seam
@@ -64,6 +63,7 @@ REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
 from scripts.test.chunked_suite import (  # noqa: E402
     CHUNKED_NODEID_TEMPLATE,
+    GATE_RUNNER_TMPDIR_BASE_ENV,
     GATE_SHORT_TMPDIR_BASE,
     RUNNER_COMPRESSED_READ_AUDIT_NAME,
     _child_env,
@@ -210,7 +210,7 @@ def await_runner_record_writers(directory, budget_scale):
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=[os.path.basename(s) for s in SCRIPTS])
 def test_script(script, runner_budget_scale):
-    if not math.isfinite(runner_budget_scale) or not MIN_RUNNER_SCALE <= runner_budget_scale <= MAX_RUNNER_SCALE:
+    if not math.isfinite(runner_budget_scale) or runner_budget_scale < MIN_RUNNER_SCALE:
         raise RunnerBudgetCalibrationError(f"invalid runner scale: {runner_budget_scale!r}")
     scratch_home = tempfile.mkdtemp(prefix=RUNNER_SCRATCH_HOME_PREFIX, dir=GATE_SHORT_TMPDIR_BASE)
     scratch_tmpdir = None
@@ -311,23 +311,23 @@ def test_script(script, runner_budget_scale):
         f"call, or runaway loop is hiding in an 'offline' test. Profile it: time python {script}")
 
 
-def runner_scratch_entries():
-    """Return the exact repo-owned runner entries in Python's configured temp directory."""
-    temp_root = pathlib.Path(tempfile.gettempdir())
-    return {entry.name for entry in temp_root.iterdir()
-            if entry.name.startswith(RUNNER_SCRATCH_PREFIXES)}
-
-
 def test_runner_subprocess_scratch_has_no_net_growth(runner_budget_scale, monkeypatch):
-    """A nested runner ignores the controller shard and leaves no scratch."""
+    """A nested runner ignores the controller shard and removes its own scratch."""
     monkeypatch.setenv(conftest.GATE_SHARD_INDEX_ENV, str(conftest.GATE_SHARD_FIRST_INDEX - 1))
-    scratch_before = runner_scratch_entries()
+    owned_scratch = []
+    original_mkdtemp = tempfile.mkdtemp
+
+    def track_runner_scratch_mkdtemp(*args, **kwargs):
+        path = original_mkdtemp(*args, **kwargs)
+        if kwargs.get("prefix") in RUNNER_SCRATCH_PREFIXES:
+            owned_scratch.append(path)
+        return path
+
+    monkeypatch.setattr(tempfile, "mkdtemp", track_runner_scratch_mkdtemp)
     test_script(__file__, runner_budget_scale)
-    scratch_after = runner_scratch_entries()
-    assert scratch_after == scratch_before, (
-        "runner subprocess scratch survived result collection: "
-        f"added={sorted(scratch_after - scratch_before)!r}, removed={sorted(scratch_before - scratch_after)!r}"
-    )
+    assert owned_scratch, "runner did not allocate scratch"
+    survivors = [path for path in owned_scratch if pathlib.Path(path).exists()]
+    assert not survivors, f"runner subprocess scratch survived result collection: {survivors!r}"
 
 
 def test_session_temp_leak_guard_rejects_deliberate_directory(tmp_path):
@@ -346,7 +346,9 @@ def test_session_temp_leak_guard_rejects_deliberate_directory(tmp_path):
 @pytest.mark.parametrize("detached", [False, True])
 def test_runner_timeout_bounds_pipe_holding_descendant(tmp_path, recording, detached, runner_budget_scale):
     """A descendant retaining both pipes cannot prevent a bounded timeout report."""
-    budget = 0.5 * runner_budget_scale
+    # Reference-machine seconds for the nested runner's own timeout: the child driver
+    # stretches it by the measured machine speed itself, never a fixed scale.
+    budget = 0.5
     watchdog = 8.0 * runner_budget_scale
     readiness_poll_interval = 0.01
     probe = tmp_path / "timeout_probe.py"
@@ -370,6 +372,7 @@ def test_runner_timeout_bounds_pipe_holding_descendant(tmp_path, recording, deta
         "import os, pathlib, subprocess, sys, time\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "import test_runner as runner\n"
+        "from _runner_budget_calibration import runner_budget_scale_from_environment_or_measurement\n"
         "original_communicate = subprocess.Popen.communicate\n"
         "def communicate_after_probe_ready(process, *args, **kwargs):\n"
         "    if isinstance(process.args, list) and process.args[-1] == sys.argv[2]:\n"
@@ -382,12 +385,16 @@ def test_runner_timeout_bounds_pipe_holding_descendant(tmp_path, recording, deta
         "runner.SCRIPTS.append(sys.argv[2])\n"
         "os.environ.pop(runner.RUNNER_DEPENDENCY_MAP_ENV, None)\n"
         "if sys.argv[4] == '1': os.environ[runner.RUNNER_DEPENDENCY_MAP_ENV] = sys.argv[5]\n"
-        "runner.test_script(sys.argv[2], 1.0)\n"
+        "runner.test_script(sys.argv[2], runner_budget_scale_from_environment_or_measurement())\n"
     )
     # Reserve or inherit admission before starting the watchdog, and pass its lock
     # through the driver so its nested runner does not compete for another slot.
     with host_test_subprocess_slot(str(probe)) as (slot_fds, slot_name):
         driver_env = os.environ.copy()
+        # The driver is a nested runner child: give it the runner's scratch base like
+        # _child_env does, or it re-derives scratch paths from this session's longer
+        # TMPDIR and the broker socket capacity check kills it before the timeout path.
+        driver_env[GATE_RUNNER_TMPDIR_BASE_ENV] = GATE_SHORT_TMPDIR_BASE
         set_host_test_slot_environment(driver_env, slot_fds, slot_name)
         child = subprocess.Popen(
             [sys.executable, "-c", driver, HERE, str(probe), str(budget), str(int(recording)), str(tmp_path / "map"),

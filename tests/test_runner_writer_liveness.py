@@ -14,7 +14,14 @@ import time
 import pytest
 import test_runner as runner
 
-WRITER_WAIT_SECONDS = 10.0
+from _runner_budget_calibration import runner_budget_scale_from_environment_or_measurement
+
+# Every wait below follows the measured machine speed (no fixed cap): a busy host
+# stretches the runner's subprocess and coverage-writer work the same way the
+# yardstick is stretched. A dispatched run inherits the controller's scale from the
+# environment; a standalone run measures it here, via the one shared helper.
+WRITER_BUDGET_SCALE = runner_budget_scale_from_environment_or_measurement()
+WRITER_WAIT_SECONDS = 10.0 * WRITER_BUDGET_SCALE
 WRITER_POLL_SECONDS = 0.01
 WRITER_COLLECTION_BOUND_SECONDS = 0.5
 
@@ -92,7 +99,7 @@ def test_runner_waits_for_detached_coverage_writer(tmp_path, monkeypatch, record
     errors = []
     def execute():
         try:
-            runner.test_script(str(script), 1.0)
+            runner.test_script(str(script), WRITER_BUDGET_SCALE)
         except BaseException as error:
             errors.append(error)
     thread = threading.Thread(target=execute)
@@ -125,7 +132,7 @@ def test_runner_waits_for_detached_coverage_writer(tmp_path, monkeypatch, record
 def test_runner_reports_surviving_coverage_writer(tmp_path, monkeypatch, capsys, recording):
     script, release, pid_path, _ = configure_runner_writer_probe(tmp_path, monkeypatch, hold=True, recording=recording)
     try:
-        runner.test_script(str(script), 1.0)
+        runner.test_script(str(script), WRITER_BUDGET_SCALE)
         output = capsys.readouterr().out.lower()
         assert script.name in output and pid_path.read_text() in output
         assert "writer" in output and "gap" in output and "1" in output
@@ -146,7 +153,7 @@ def test_runner_reports_vanished_coverage_file(tmp_path, monkeypatch, capsys, re
         Path(source).unlink()
         return original_copy(source, destination, *args, **kwargs)
     monkeypatch.setattr(runner.shutil, "copyfile", vanish_before_copy)
-    runner.test_script(str(script), 1.0)
+    runner.test_script(str(script), WRITER_BUDGET_SCALE)
     output = capsys.readouterr().out.lower()
     assert vanished and all(name.lower() in output for name in vanished)
     assert "gap" in output and str(len(vanished)) in output

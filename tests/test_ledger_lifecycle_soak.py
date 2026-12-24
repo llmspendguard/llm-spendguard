@@ -89,7 +89,7 @@ def run_spend_ledger_instance_soak(ledger_path, baseline):
     for _ in range(LIFECYCLE_SOAK_OPERATIONS):
         ledger = SpendLedger(ledger_path)
         retained_ledgers.append(ledger)
-        assert ledger.spent_dec() == "0"
+        assert ledger.spent_dec(deadline_s=config.LEDGER_QUERY_DEADLINE_S * runner_budget_scale) == "0"
         assert ledger._conn is None
         assert config.ledger_connection_count() - baseline <= 1
     close_ledger_writers()

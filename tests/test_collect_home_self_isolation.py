@@ -12,7 +12,12 @@ import subprocess
 import sys
 import tempfile
 
-TEST_TIMEOUT_SECONDS = 120
+from _runner_budget_calibration import runner_budget_scale_from_environment_or_measurement
+
+# Reference-machine seconds; the measured runner scale stretches the per-script limit
+# on a busy host (no fixed cap). A dispatched run inherits the controller's scale from
+# the environment; a standalone run measures it here, via the one shared helper.
+TEST_TIMEOUT_SECONDS = 120 * runner_budget_scale_from_environment_or_measurement()
 ISOLATED_TEST_MARKERS = {
     "SPENDGUARD_EMBED_TEST_CHILD": "1",
     "SPENDGUARD_WRITER_TEST_CHILD": "1",

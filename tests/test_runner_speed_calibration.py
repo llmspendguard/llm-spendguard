@@ -14,7 +14,7 @@ CALIBRATION_GUARD_MODULE_NAME = "runner_speed_calibration_probe"
 CALIBRATION_GUARD_CLOCK_START_S = 0.0
 CALIBRATION_GUARD_FAST_RATIO = 0.5
 CALIBRATION_GUARD_SLOW_RATIO = 2.0
-CALIBRATION_GUARD_CLAMP_EXCESS = 2.0
+CALIBRATION_GUARD_UNCAPPED_RATIO = 6.0
 CALIBRATION_GUARD_COVERAGE_OFF = "0"
 CALIBRATION_GUARD_FIXED_COMPARE = "took <= FILE_BUDGET_S"
 CALIBRATION_GUARD_COMPARE_NAME = "file_budget_s"
@@ -70,13 +70,13 @@ assert calibration_guard_worker._spendguard_runner_budget_scale == CALIBRATION_G
 assert calibration_guard_conftest.runner_budget_scale.__wrapped__(
     SimpleNamespace(config=calibration_guard_worker)) == CALIBRATION_GUARD_SLOW_RATIO
 for calibration_guard_ratio in (CALIBRATION_GUARD_FAST_RATIO, CALIBRATION_GUARD_SLOW_RATIO,
-                                calibration_guard_runner.MAX_RUNNER_SCALE + CALIBRATION_GUARD_CLAMP_EXCESS):
+                                CALIBRATION_GUARD_UNCAPPED_RATIO):
     with patch.object(calibration_guard_shared["time"], "monotonic", side_effect=(
             CALIBRATION_GUARD_CLOCK_START_S,
             calibration_guard_runner.RUNNER_YARDSTICK_BASELINE_S * calibration_guard_ratio)):
         calibration_guard_scale = calibration_guard_runner.measure_runner_budget_scale()
-    assert calibration_guard_scale == min(calibration_guard_runner.MAX_RUNNER_SCALE,
-                                         max(calibration_guard_runner.MIN_RUNNER_SCALE, calibration_guard_ratio))
+    assert calibration_guard_scale == max(calibration_guard_runner.MIN_RUNNER_SCALE,
+                                         calibration_guard_ratio)
 
 
 def invoke_calibration_guard_child(probe_callable, elapsed_s):
@@ -100,8 +100,7 @@ def require_calibration_guard_hog_refusal(probe_callable, elapsed_s):
 
 
 calibration_guard_honest_s = calibration_guard_runner.FILE_BUDGET_S * CALIBRATION_GUARD_SLOW_RATIO
-calibration_guard_hog_s = calibration_guard_runner.FILE_BUDGET_S * (
-    calibration_guard_runner.MAX_RUNNER_SCALE + CALIBRATION_GUARD_CLAMP_EXCESS)
+calibration_guard_hog_s = calibration_guard_runner.FILE_BUDGET_S * CALIBRATION_GUARD_UNCAPPED_RATIO
 invoke_calibration_guard_child(calibration_guard_runner.test_script, calibration_guard_honest_s)
 require_calibration_guard_hog_refusal(calibration_guard_runner.test_script, calibration_guard_hog_s)
 
@@ -133,4 +132,4 @@ else:
 require_calibration_guard_hog_refusal(calibration_guard_mutant, calibration_guard_hog_s)
 invoke_calibration_guard_child(calibration_guard_runner.test_script, calibration_guard_honest_s)
 require_calibration_guard_hog_refusal(calibration_guard_runner.test_script, calibration_guard_hog_s)
-print("RESTORED PASS: honest-heavy accepted, hog refused; deterministic fast/slow/clamp faults pass")
+print("RESTORED PASS: honest-heavy accepted, hog refused; deterministic fast/slow/uncapped faults pass")

@@ -317,8 +317,8 @@ def distribution_conflict_digest(path):
     return digest.hexdigest()
 
 
-def distribution_conflict_items(root):
-    """Match every on-disk conflict to its durable audit entry."""
+def distribution_conflict_items_locked(root):
+    """Match every on-disk conflict to its durable audit entry with staging publication excluded."""
     if not root.exists():
         return []
     if root.is_symlink() or not root.is_dir():
@@ -376,8 +376,12 @@ def describe_distribution_conflict(audit, entry, moved):
 
 def list_distribution_restore_conflicts(quarantine_root=None):
     """List unresolved restore conflicts and their filesystem evidence."""
-    return [describe_distribution_conflict(audit, entry, moved)
-            for audit, _state, entry, moved in distribution_conflict_items(distribution_conflict_root(quarantine_root))]
+    root = distribution_conflict_root(quarantine_root)
+    if not root.exists():
+        return []
+    with lock_distribution_quarantine_publication(root):
+        return [describe_distribution_conflict(audit, entry, moved)
+                for audit, _state, entry, moved in distribution_conflict_items_locked(root)]
 
 
 def resolve_distribution_restore_conflict(conflict_id, choice, quarantine_root=None):
@@ -390,7 +394,7 @@ def resolve_distribution_restore_conflict(conflict_id, choice, quarantine_root=N
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         root_id = verify_distribution_quarantine_root(root, locked=True)
         verify_distribution_quarantine_audits_locked(root, root_id)
-        matches = [(audit, state, entry, moved) for audit, state, entry, moved in distribution_conflict_items(root)
+        matches = [(audit, state, entry, moved) for audit, state, entry, moved in distribution_conflict_items_locked(root)
                    if f'{audit.parent.name}/{moved.parent.name}' == conflict_id]
         if len(matches) != 1:
             raise ValueError(f'unknown conflict id: {conflict_id}')
@@ -714,10 +718,15 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
 def has_committed_distribution_user_backup(site, quarantine_root):
     """Identify a retained backup for this site without resuming it."""
     root = Path(quarantine_root).expanduser()
-    for audit in root.glob(f'*/{USER_SITE_AUDIT_FILENAME}'):
-        state = json.loads(audit.read_text())
-        if state.get('state') == 'committed' and Path(state['site']).resolve() == Path(site).resolve():
-            return True
+    if not root.exists():
+        return False
+    root_id = verify_distribution_quarantine_root(root)
+    with lock_distribution_quarantine_publication(root):
+        verify_distribution_quarantine_audits_locked(root, root_id)
+        for audit in root.glob(f'*/{USER_SITE_AUDIT_FILENAME}'):
+            state = json.loads(audit.read_text())
+            if state.get('state') == 'committed' and Path(state['site']).resolve() == Path(site).resolve():
+                return True
     return False
 
 
@@ -753,15 +762,16 @@ def prune_committed_distribution_user_backups(quarantine, retention_count):
         raise ValueError('user-site backup retention count must be positive')
     newest = Path(quarantine)
     root_id = verify_distribution_quarantine_root(newest.parent)
-    verify_distribution_quarantine_audits(newest.parent, root_id)
     newest_audit = newest / USER_SITE_AUDIT_FILENAME
     newest_state = json.loads(newest_audit.read_text())
     site = Path(newest_state['site']).resolve()
-    committed = []
-    for audit in newest.parent.glob(f'*/{USER_SITE_AUDIT_FILENAME}'):
-        state = json.loads(audit.read_text())
-        if (state.get('state') == 'committed' or state.get('restored') is True) and Path(state['site']).resolve() == site:
-            committed.append(audit.parent)
+    with lock_distribution_quarantine_publication(newest.parent):
+        verify_distribution_quarantine_audits_locked(newest.parent, root_id)
+        committed = []
+        for audit in newest.parent.glob(f'*/{USER_SITE_AUDIT_FILENAME}'):
+            state = json.loads(audit.read_text())
+            if (state.get('state') == 'committed' or state.get('restored') is True) and Path(state['site']).resolve() == site:
+                committed.append(audit.parent)
     older = sorted((path for path in committed if path != newest),
                    key=lambda path: (path.stat().st_mtime_ns, path.name), reverse=True)
     conflict_gaps = []

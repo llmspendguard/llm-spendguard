@@ -3,8 +3,10 @@
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-distribution-restore-conflict-review-")
+import fcntl
 import hashlib
 import json
+import os
 import tempfile
 from contextlib import redirect_stdout
 from io import StringIO
@@ -133,8 +135,47 @@ def check_restore_conflict_retention():
         assert not old.exists()
 
 
+def check_restore_conflict_scan_excludes_staging_publication():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        other_site = root / 'other-site'
+        other_site.mkdir()
+        quarantine_root = root / 'quarantine'
+        other = user_site.quarantine_distribution_user_artifacts(other_site, [], quarantine_root)
+        staging = other.with_name(user_site.USER_SITE_STAGING_PREFIX
+                                  + other.name.removeprefix(user_site.USER_SITE_FINAL_PREFIX))
+        other.rename(staging)
+        original_glob = Path.glob
+        scans = []
+
+        def publish_when_unserialized(path, pattern, *args, **kwargs):
+            entries = list(original_glob(path, pattern, *args, **kwargs))
+            if path == quarantine_root and staging.exists():
+                descriptor = os.open(quarantine_root, os.O_RDONLY)
+                try:
+                    try:
+                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        scans.append('serialized')
+                    else:
+                        fcntl.flock(descriptor, fcntl.LOCK_UN)
+                        staging.rename(other)
+                        scans.append('published')
+                finally:
+                    os.close(descriptor)
+            return iter(entries)
+
+        with patch.object(Path, 'glob', publish_when_unserialized):
+            assert user_site.list_distribution_restore_conflicts(quarantine_root) == []
+        assert scans and 'published' not in scans, scans
+        assert staging.exists()
+        staging.rename(other)
+        assert user_site.list_distribution_restore_conflicts(quarantine_root) == []
+        assert other.exists()
+
+
 if __name__ == '__main__':
     for check in (check_restore_conflict_listing, check_restore_conflict_resolution, check_restore_conflict_cli_json,
-                  check_restore_conflict_retention):
+                  check_restore_conflict_retention, check_restore_conflict_scan_excludes_staging_publication):
         check()
         print(f'[OK] {check.__name__}')
