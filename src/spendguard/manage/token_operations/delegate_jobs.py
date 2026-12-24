@@ -133,6 +133,8 @@ DELEGATE_JOB_WARM_COMPLETED_STATUS = "completed"
 DELEGATE_JOB_WARM_MESSAGE_TYPE = "agentMessage"
 DELEGATE_JOB_RESTART_REASON = "server-restart-unknown"
 DELEGATE_JOB_STORE_UNREADABLE_REASON = "store-unreadable"
+DELEGATE_JOB_INDETERMINATE_STATE = "indeterminate"
+DELEGATE_JOB_EXECUTOR_LIVENESS_UNKNOWN_REASON = "executor-liveness-undetermined"
 DELEGATE_JOB_RESULT_UNRECOVERABLE_REASON = "executor-exited-before-complete-result-was-stored"
 DELEGATE_JOB_DEFAULT_BUSY_TIMEOUT_MS = 5000
 CODEX_LEASE_BUSY_TIMEOUT_MS = 0
@@ -768,29 +770,100 @@ def _delegate_job_workspace_details(row):
     return {"worktree": json.loads(read_delegate_record_text(directory, DELEGATE_WORKTREE_METADATA_FILENAME))}
 
 
-def _delegate_running_is_stale(updated_ts):
-    """Return whether a running job predates the configured timeout and margin."""
+def _delegate_running_within_handoff_window(updated_ts):
+    """Bound the launch hand-off window: only inside it may a young row lack worker evidence."""
     updated = datetime.datetime.fromisoformat(updated_ts)
     timeout_s = float(config._cfg_get(
         "delegate", "agentic_timeout_s", DELEGATE_JOB_DEFAULT_CODEX_TIMEOUT_S)
         or DELEGATE_JOB_DEFAULT_CODEX_TIMEOUT_S)
-    stale_after = datetime.timedelta(seconds=timeout_s + DELEGATE_JOB_STALENESS_MARGIN_S)
-    return datetime.datetime.now(datetime.timezone.utc) - updated > stale_after
+    handoff_window = datetime.timedelta(seconds=timeout_s + DELEGATE_JOB_STALENESS_MARGIN_S)
+    return datetime.datetime.now(datetime.timezone.utc) - updated <= handoff_window
+
+
+def _delegate_execution_record_or_none(execution_id):
+    """Read the durable execution record as persisted, without settling it; None when unreadable."""
+    if not execution_id:
+        return None
+    try:
+        from .delegate_execution_record_store import read_delegate_record_text
+        from .execution_journal import (
+            EXECUTION_STATE_FILENAME, _durable_execution_directory, _locked_durable_execution)
+        directory = _durable_execution_directory(execution_id)
+        if not directory.is_dir():
+            # A compacted record has no lock file left; read its archive member directly.
+            return json.loads(read_delegate_record_text(directory, EXECUTION_STATE_FILENAME))
+        with _locked_durable_execution(execution_id):
+            return json.loads(read_delegate_record_text(directory, EXECUTION_STATE_FILENAME))
+    except Exception as error:
+        config.warn_once(f"[spendguard] delegate_jobs: execution record {execution_id} unreadable; "
+                         f"executor liveness is indeterminate: {type(error).__name__}: {error}")
+        return None
+
+
+def _delegate_job_executor_proven_alive(execution):
+    """Require a recorded executor identity observed alive at its recorded birth time."""
+    from .execution_journal import durable_execution_worker_handoff_alive
+    from .owner_liveness import OWNER_LIVENESS_ALIVE, classify_recorded_owner_liveness
+    if durable_execution_worker_handoff_alive(execution):
+        return True
+    return any(classify_recorded_owner_liveness(
+        execution.get(f"{prefix}_pid"), execution.get(f"{prefix}_birth"),
+        execution.get(f"{prefix}_psutil_version")) == OWNER_LIVENESS_ALIVE
+        for prefix in ("owner", "child", "worker") if execution.get(f"{prefix}_pid"))
+
+
+def _delegate_running_status_projection(row, record):
+    """Decide a stored-running row's reported state from executor-liveness evidence.
+
+    A proven-live executor (same pid, same recorded birth) reports running however
+    old the row is; the job's own applied deadline is enforced by the worker, not
+    guessed by the reader. A proven-gone executor with no terminal record reports
+    the restart reason. Anything undetermined stays running only inside the bounded
+    launch hand-off window and is a named indeterminate status past it — a reported
+    status never comes from the age of a timestamp alone.
+    """
+    if record is not None:
+        if _delegate_job_executor_proven_alive(record):
+            return {"state": DELEGATE_JOB_RUNNING_STATE, "terminal_reason": None}
+        if _delegate_job_executor_proven_gone(record):
+            return {"state": DELEGATE_JOB_FAILED_STATE, "terminal_reason": DELEGATE_JOB_RESTART_REASON}
+    if _delegate_running_within_handoff_window(row["updated_ts"]):
+        return {"state": DELEGATE_JOB_RUNNING_STATE, "terminal_reason": None}
+    return {"state": DELEGATE_JOB_INDETERMINATE_STATE,
+            "terminal_reason": DELEGATE_JOB_EXECUTOR_LIVENESS_UNKNOWN_REASON}
+
+
+def _delegate_running_row_evidence(row):
+    """Settle terminal journal evidence, then project a stored-running row's reported state.
+
+    Returns (row, projection): row is the freshest stored row, and projection is
+    None once the row itself no longer reads running.
+    """
+    record = _delegate_execution_record_or_none(row["execution_id"])
+    if record is not None and record.get("state") != DELEGATE_JOB_RUNNING_STATE:
+        recover_delegate_job_execution(row["job_id"])
+        row = _delegate_job_row(row["job_id"])
+        if row["state"] != DELEGATE_JOB_RUNNING_STATE:
+            return row, None
+        record = _delegate_execution_record_or_none(row["execution_id"])
+    return row, _delegate_running_status_projection(row, record)
 
 
 def read_delegate_job(job_id):
-    """Read job status; stale running jobs are reported failed without mutating history."""
+    """Read job status from durable evidence, projecting running rows without mutating history."""
     try:
         row = _delegate_job_row(job_id)
     except DelegateJobStoreUnreadable:
         print(f"[spendguard] delegate_jobs.read_delegate_job: store unreadable while looking for job "
               f"{job_id}; state is indeterminate", file=sys.stderr, flush=True)
-        return {"state": "indeterminate", "status": "indeterminate", "job_id": job_id,
-                "terminal_reason": DELEGATE_JOB_STORE_UNREADABLE_REASON}
+        return {"state": DELEGATE_JOB_INDETERMINATE_STATE, "status": DELEGATE_JOB_INDETERMINATE_STATE,
+                "job_id": job_id, "terminal_reason": DELEGATE_JOB_STORE_UNREADABLE_REASON}
     if row is None:
         return {"error": "not-found", "job_id": job_id}
-    if (row["state"] == DELEGATE_JOB_RUNNING_STATE or
-            row["state"] == DELEGATE_JOB_DONE_STATE and row["result_payload"] is None) and row["execution_id"]:
+    projection = None
+    if row["state"] == DELEGATE_JOB_RUNNING_STATE:
+        row, projection = _delegate_running_row_evidence(row)
+    elif row["state"] == DELEGATE_JOB_DONE_STATE and row["result_payload"] is None and row["execution_id"]:
         recover_delegate_job_execution(job_id)
         row = _delegate_job_row(job_id)
     result = dict(row)
@@ -808,10 +881,9 @@ def read_delegate_job(job_id):
             result["phase_timings"] = phases
     result.pop("result_payload", None)
     result["dirty_before"] = json.loads(result["dirty_before"])
-    if (result["state"] == DELEGATE_JOB_RUNNING_STATE
-            and _delegate_running_is_stale(result["updated_ts"])):
-        result["state"] = DELEGATE_JOB_FAILED_STATE
-        result["terminal_reason"] = DELEGATE_JOB_RESTART_REASON
+    if projection is not None:
+        result["state"] = projection["state"]
+        result["terminal_reason"] = projection["terminal_reason"]
     result["status"] = result["state"]
     return result
 
@@ -823,12 +895,14 @@ def read_delegate_job_result(job_id):
     except DelegateJobStoreUnreadable:
         print(f"[spendguard] delegate_jobs.read_delegate_job_result: store unreadable while looking for job "
               f"{job_id}; status is indeterminate", file=sys.stderr, flush=True)
-        return {"state": "indeterminate", "status": "indeterminate", "job_id": job_id,
-                "terminal_reason": DELEGATE_JOB_STORE_UNREADABLE_REASON}
+        return {"state": DELEGATE_JOB_INDETERMINATE_STATE, "status": DELEGATE_JOB_INDETERMINATE_STATE,
+                "job_id": job_id, "terminal_reason": DELEGATE_JOB_STORE_UNREADABLE_REASON}
     if row is None:
         return {"error": "not-found", "job_id": job_id}
-    if (row["state"] == DELEGATE_JOB_RUNNING_STATE or
-            row["state"] == DELEGATE_JOB_DONE_STATE and row["result_payload"] is None) and row["execution_id"]:
+    projection = None
+    if row["state"] == DELEGATE_JOB_RUNNING_STATE:
+        row, projection = _delegate_running_row_evidence(row)
+    elif row["state"] == DELEGATE_JOB_DONE_STATE and row["result_payload"] is None and row["execution_id"]:
         recover_delegate_job_execution(job_id)
         row = _delegate_job_row(job_id)
     payload = _read_delegate_job_stored_payload(row)
@@ -837,11 +911,11 @@ def read_delegate_job_result(job_id):
                 "terminal_reason": DELEGATE_JOB_RESULT_UNRECOVERABLE_REASON,
                 **_delegate_job_workspace_details(row)}
     if row["state"] == DELEGATE_JOB_RUNNING_STATE:
-        if _delegate_running_is_stale(row["updated_ts"]):
-            return {"state": DELEGATE_JOB_FAILED_STATE, "status": DELEGATE_JOB_FAILED_STATE, "job_id": job_id,
-                    "terminal_reason": DELEGATE_JOB_RESTART_REASON}
-        return {"state": DELEGATE_JOB_RUNNING_STATE, "status": DELEGATE_JOB_RUNNING_STATE, "job_id": job_id,
-                "terminal_reason": None}
+        if projection is None:
+            projection = _delegate_running_status_projection(
+                row, _delegate_execution_record_or_none(row["execution_id"]))
+        return {"state": projection["state"], "status": projection["state"], "job_id": job_id,
+                "terminal_reason": projection["terminal_reason"]}
     if row["result_payload"] is not None:
         if isinstance(payload, dict):
             final = {**payload, **_delegate_job_workspace_details(row), "state": row["state"]}
@@ -867,10 +941,12 @@ def _read_delegate_job_stored_payload(row):
 
 
 def wait_for_delegate_job(job_id, timeout=None):
-    """Block on the durable terminal signal, returning a running handle on deadline.
+    """Block on the durable terminal signal, returning the last observed status on deadline.
 
     The database and journal are the notification channel across process exits;
-    no caller-owned thread or pipe is needed to observe completion.
+    no caller-owned thread or pipe is needed to observe completion. Running and
+    indeterminate statuses are both waited through; the deadline return names
+    what it was waiting on.
     """
     if timeout is not None and timeout < 0:
         raise ValueError("delegate wait timeout must be nonnegative")
@@ -880,11 +956,13 @@ def wait_for_delegate_job(job_id, timeout=None):
         raise ValueError("delegate.wait_poll_s must be positive")
     while True:
         status = read_delegate_job(job_id)
-        if status.get("state") != DELEGATE_JOB_RUNNING_STATE:
-            return read_delegate_job_result(job_id) if status.get("state") in DELEGATE_JOB_TERMINAL_STATES else status
+        observed = status.get("state")
+        if observed not in (DELEGATE_JOB_RUNNING_STATE, DELEGATE_JOB_INDETERMINATE_STATE):
+            return read_delegate_job_result(job_id) if observed in DELEGATE_JOB_TERMINAL_STATES else status
         remaining = None if deadline is None else deadline - time.monotonic()
         if remaining is not None and remaining <= 0:
-            return {**read_delegate_job_result(job_id), "wait_timed_out": True}
+            return {**read_delegate_job_result(job_id), "wait_timed_out": True,
+                    "waiting_on": {"state": observed, "terminal_reason": status.get("terminal_reason")}}
         time.sleep(interval if remaining is None else min(interval, remaining))
 
 
@@ -999,7 +1077,7 @@ def find_inflight_delegate_job(task_fingerprint, cwd):
                 (task_fingerprint, os.fspath(cwd), DELEGATE_JOB_RUNNING_STATE)).fetchone()
         if row:
             status = read_delegate_job(row[0])
-            if status.get("state") == "indeterminate":
+            if status.get("state") == DELEGATE_JOB_INDETERMINATE_STATE:
                 raise DelegateJobStoreUnreadable(row[0])
             if status.get("state") == DELEGATE_JOB_RUNNING_STATE:
                 return row[0]

@@ -9,9 +9,11 @@ import io
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 
 TEST_SPENDGUARD_HOME = tempfile.mkdtemp(prefix="sg-delegate-jobs-")
 os.environ["SPENDGUARD_HOME"] = TEST_SPENDGUARD_HOME
@@ -29,7 +31,9 @@ DELEGATE_JOB_COMPLETION_BASE_SECONDS = 1.0
 DELEGATE_JOB_SCHEDULER_CUSHION = 30
 TEST_WORKER_COMPLETION_WAIT_S = DELEGATE_JOB_COMPLETION_BASE_SECONDS * DELEGATE_JOB_SCHEDULER_CUSHION
 TEST_STALE_AGE_DAYS = 1
-TEST_STALE_TIMEOUT_S = 0
+TEST_BIRTH_MISMATCH_S = 3600.0
+TEST_COLLECT_WAIT_TIMEOUT_S = 2.0
+TEST_WORKER_EXIT_BOUND_S = 30
 
 
 def check_delegate_job_contract(label, condition):
@@ -114,29 +118,178 @@ check_delegate_job_contract(
     worker_job["state"] == "running"
     and delegate_jobs.read_delegate_job_result(worker_job["job_id"]) == {**thread_payload, "state": "done"})
 
-print("-- stale running rows fail closed instead of remaining perpetual --")
-stale_job_id = delegate_jobs.create_delegate_job(
-    kind="agentic", task_fingerprint="stale-fingerprint", cwd=os.getcwd(),
-    provider="fixture-provider", intent="fixture-intent", dirty_before=set())
-stale_timestamp = (
-    datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=TEST_STALE_AGE_DAYS)
-).isoformat(timespec="seconds")
-with delegate_jobs._open_delegate_jobs_connection() as stale_connection:
-    stale_connection.execute("UPDATE delegate_jobs SET updated_ts=? WHERE job_id=?", (stale_timestamp, stale_job_id))
-original_cfg_get = delegate_jobs.config._cfg_get
-original_margin = delegate_jobs.DELEGATE_JOB_STALENESS_MARGIN_S
-delegate_jobs.config._cfg_get = lambda section, key, default=None: (
-    TEST_STALE_TIMEOUT_S if key == "agentic_timeout_s" else original_cfg_get(section, key, default)
-)
-delegate_jobs.DELEGATE_JOB_STALENESS_MARGIN_S = TEST_STALE_TIMEOUT_S
-try:
-    stale_status = delegate_jobs.read_delegate_job(stale_job_id)
-finally:
-    delegate_jobs.config._cfg_get = original_cfg_get
-    delegate_jobs.DELEGATE_JOB_STALENESS_MARGIN_S = original_margin
-check_delegate_job_contract(
-    "stale running row reports restart-unknown failure",
-    stale_status["state"] == "failed" and stale_status["terminal_reason"] == "server-restart-unknown")
+print("-- running job status comes from executor liveness evidence, never from row age --")
+
+
+def insert_delegate_liveness_fixture_row(fingerprint, execution_id):
+    """Insert one stored-running delegate job row aged far past the global timeout."""
+    aged_timestamp = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=TEST_STALE_AGE_DAYS)
+    ).isoformat(timespec="seconds")
+    job_id = uuid.uuid4().hex
+    with delegate_jobs._open_delegate_jobs_connection() as connection:
+        connection.execute(
+            "INSERT INTO delegate_jobs(job_id,created_ts,updated_ts,state,kind,task_fingerprint,cwd,provider,"
+            "intent,dirty_before,execution_id,owning_host) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (job_id, aged_timestamp, aged_timestamp, "running", "agentic", fingerprint, os.getcwd(),
+             "fixture-provider", "fixture-intent", "[]", execution_id, delegate_jobs.socket.gethostname()))
+    return job_id
+
+
+def write_delegate_liveness_fixture_record(execution_id, job_id, record_fields):
+    """Write one durable execution record by hand, without spawning an observer."""
+    from spendguard.manage.token_operations import execution_journal
+    directory = execution_journal._durable_execution_directory(execution_id)
+    directory.mkdir(parents=True)
+    (directory / execution_journal.EXECUTION_LOCK_FILENAME).touch()
+    for filename in execution_journal.EXECUTION_PAYLOAD_FILENAMES.values():
+        (directory / filename).touch()
+    record = {"execution_id": execution_id, "state": "running",
+              "metadata": {"job_id": job_id}, "exit_code": None, **record_fields}
+    (directory / execution_journal.EXECUTION_STATE_FILENAME).write_text(json.dumps(record))
+
+
+def write_delegate_liveness_fixture_job(fingerprint, record_fields):
+    """Insert an aged stored-running row whose hand-written record carries the given identity."""
+    execution_id = uuid.uuid4().hex
+    job_id = insert_delegate_liveness_fixture_row(fingerprint, execution_id)
+    write_delegate_liveness_fixture_record(execution_id, job_id, record_fields)
+    return job_id
+
+
+def start_delegate_liveness_fixture_worker():
+    """Start one idle recorded worker process with a verifiable pid and birth time."""
+    import psutil
+    worker = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                              stdin=subprocess.PIPE, start_new_session=True)
+    birth = psutil.Process(worker.pid).create_time()
+    return worker, {"owner_pid": worker.pid, "owner_birth": birth,
+                    "owner_psutil_version": psutil.__version__}
+
+
+def stop_delegate_liveness_fixture_worker(worker):
+    worker.kill()
+    worker.wait(timeout=TEST_WORKER_EXIT_BOUND_S)
+
+
+def check_stale_running_row_with_live_worker_stays_running():
+    worker, identity = start_delegate_liveness_fixture_worker()
+    try:
+        job_id = write_delegate_liveness_fixture_job("liveness-live-worker-fingerprint", identity)
+        status = delegate_jobs.read_delegate_job(job_id)
+        result = delegate_jobs.read_delegate_job_result(job_id)
+    finally:
+        stop_delegate_liveness_fixture_worker(worker)
+    check_delegate_job_contract(
+        "aged running row with a proven-live recorded worker reports running",
+        status["state"] == "running" and status["status"] == "running")
+    check_delegate_job_contract(
+        "aged running row result read with a proven-live recorded worker reports running",
+        result["state"] == "running" and result["status"] == "running"
+        and result["terminal_reason"] is None)
+
+
+def check_stale_running_row_with_exited_worker_reports_restart_failure():
+    worker, identity = start_delegate_liveness_fixture_worker()
+    job_id = write_delegate_liveness_fixture_job("liveness-exited-worker-fingerprint", identity)
+    stop_delegate_liveness_fixture_worker(worker)
+    status = delegate_jobs.read_delegate_job(job_id)
+    result = delegate_jobs.read_delegate_job_result(job_id)
+    check_delegate_job_contract(
+        "aged running row whose recorded worker exited reports the restart failure",
+        status["state"] == "failed" and status["terminal_reason"] == "server-restart-unknown")
+    check_delegate_job_contract(
+        "result read of a running row whose recorded worker exited reports the restart failure",
+        result["state"] == "failed" and result["terminal_reason"] == "server-restart-unknown")
+
+
+def check_running_row_with_birth_mismatched_worker_reports_gone():
+    worker, identity = start_delegate_liveness_fixture_worker()
+    try:
+        recycled_identity = {**identity, "owner_birth": identity["owner_birth"] + TEST_BIRTH_MISMATCH_S}
+        job_id = write_delegate_liveness_fixture_job("liveness-recycled-pid-fingerprint", recycled_identity)
+        status = delegate_jobs.read_delegate_job(job_id)
+    finally:
+        stop_delegate_liveness_fixture_worker(worker)
+    check_delegate_job_contract(
+        "recorded pid observed at a different birth time is treated as gone",
+        status["state"] == "failed" and status["terminal_reason"] == "server-restart-unknown")
+
+
+def check_running_row_without_liveness_evidence_reports_indeterminate():
+    unknown_reason = getattr(delegate_jobs, "DELEGATE_JOB_EXECUTOR_LIVENESS_UNKNOWN_REASON",
+                             "executor-liveness-undetermined")
+    null_identity = {"owner_pid": None, "owner_birth": None, "owner_psutil_version": None}
+    no_identity_job_id = write_delegate_liveness_fixture_job(
+        "liveness-missing-fields-fingerprint", null_identity)
+    no_identity_status = delegate_jobs.read_delegate_job(no_identity_job_id)
+    no_identity_result = delegate_jobs.read_delegate_job_result(no_identity_job_id)
+    check_delegate_job_contract(
+        "record with a null executor identity reports indeterminate, never failed",
+        no_identity_status["state"] == "indeterminate"
+        and no_identity_status["terminal_reason"] == unknown_reason)
+    check_delegate_job_contract(
+        "result read of a record with a null executor identity reports indeterminate, never failed",
+        no_identity_result["state"] == "indeterminate"
+        and no_identity_result["terminal_reason"] == unknown_reason)
+    missing_record_job_id = insert_delegate_liveness_fixture_row(
+        "liveness-unreadable-record-fingerprint", uuid.uuid4().hex)
+    try:
+        missing_record_status = delegate_jobs.read_delegate_job(missing_record_job_id)
+    except Exception as error:
+        missing_record_status = {"state": "raised", "terminal_reason": type(error).__name__}
+    check_delegate_job_contract(
+        "unreadable execution record reports indeterminate rather than raising or failing",
+        missing_record_status["state"] == "indeterminate"
+        and missing_record_status["terminal_reason"] == unknown_reason)
+
+
+def check_collect_wait_keeps_waiting_while_worker_lives():
+    worker, identity = start_delegate_liveness_fixture_worker()
+    try:
+        job_id = write_delegate_liveness_fixture_job("liveness-collect-wait-fingerprint", identity)
+
+        class DelegateLivenessProofClock:
+            now = 0.0
+
+            def monotonic(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.now += seconds
+
+        original_time = delegate_jobs.time
+        delegate_jobs.time = DelegateLivenessProofClock()
+        try:
+            collect_stdout = io.StringIO()
+            with contextlib.redirect_stdout(collect_stdout):
+                collect_exit_code = delegate_router.delegate_cli(
+                    ["--collect", job_id, "--wait", "--timeout-s", str(TEST_COLLECT_WAIT_TIMEOUT_S)])
+        finally:
+            delegate_jobs.time = original_time
+        collected = json.loads(collect_stdout.getvalue())
+    finally:
+        stop_delegate_liveness_fixture_worker(worker)
+    check_delegate_job_contract(
+        "collect --wait keeps waiting on a proven-live worker instead of returning an early failure",
+        collect_exit_code == 0 and collected.get("wait_timed_out") is True
+        and collected.get("state") == "running" and "waiting_on" in collected)
+
+
+def run_delegate_liveness_case(case):
+    """Run one liveness proof case; a raised error fails that case without aborting the rest."""
+    try:
+        case()
+    except Exception as error:
+        check_delegate_job_contract(
+            f"{case.__name__} reports a status instead of raising {type(error).__name__}", False)
+
+
+run_delegate_liveness_case(check_stale_running_row_with_live_worker_stays_running)
+run_delegate_liveness_case(check_stale_running_row_with_exited_worker_reports_restart_failure)
+run_delegate_liveness_case(check_running_row_with_birth_mismatched_worker_reports_gone)
+run_delegate_liveness_case(check_running_row_without_liveness_evidence_reports_indeterminate)
+run_delegate_liveness_case(check_collect_wait_keeps_waiting_while_worker_lives)
 
 print("-- bounded handoff returns inline when fast and a collectible handle when slow --")
 original_handoff = delegate_router.DELEGATE_HANDOFF_AFTER_S
