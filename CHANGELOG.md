@@ -2,6 +2,18 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.89] — 2026-12-24
+
+### Fixed
+- **A delegated job's status comes from evidence that its executor is alive.** A running job was reported as failed with the
+  reason `server-restart-unknown` once its row was older than the global agentic time limit plus a margin (31 minutes with the
+  defaults), even while its worker was alive and even when the job had a longer time limit of its own, so
+  `delegate --collect --wait` returned early and the answer was never collected. One function now decides the status for every
+  reader: a terminal record is reported as recorded; an executor proven alive (same process id and birth time) is `running`
+  however old the row is; an executor proven gone with no terminal record is `failed` with the restart reason; when liveness
+  cannot be determined the status is `indeterminate` with its own reason, never `failed`. Waiting continues through `running`
+  and `indeterminate` and says what it is waiting on.
+
 ## [0.16.88] — 2026-12-24
 
 ### Fixed
