@@ -499,6 +499,65 @@ def _scenario_fork_codex_pool_reset_in_child():
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
 
 
+def _scenario_fork_grok_leader_pool_restarts_in_child():
+    """The forked child builds, uses, and reaps its OWN grok leader pool."""
+    import os
+    from spendguard.generate.execution import grok_exec
+    from spendguard.platform.package_process_lifecycle_hooks import run_package_exit_stops
+
+    grok_exec._bin = lambda: None   # no CLI here: a reap only removes the pool directory
+    parent_pool = grok_exec._warm_grok_leader_pool()
+    assert parent_pool is not None
+    child_pid = os.fork()
+    if child_pid == 0:
+        assert grok_exec._grok_leader_pool is None, "child inherited the parent's leader pool"
+        child_pool = grok_exec._warm_grok_leader_pool()
+        assert child_pool is not None and child_pool is not parent_pool, \
+            "the child's own warm never built a fresh leader pool"
+        socket_path = child_pool.acquire_grok_leader_socket()
+        child_pool.release_grok_leader_socket(socket_path)   # the child's pool is usable
+        child_pool_directory = child_pool._directory
+        run_package_exit_stops()
+        assert not child_pool_directory.exists(), "the child's exit stop never reaped the child's pool"
+        assert parent_pool._directory.exists(), "the child's exit stop reaped the PARENT's pool"
+        return
+    _, status = os.waitpid(child_pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+
+def _scenario_fork_consumer_registration_restarts_in_child():
+    """The forked child registers its OWN consumer-registration wait with the coordinator."""
+    import os
+    from spendguard.generate.execution import adapters
+    from spendguard.platform.package_process_lifecycle_hooks import run_package_exit_stops
+
+    adapters._start_consumer_registration()
+    for worker in list(adapters._consumer_registration_workers):
+        worker.join()   # real fleet registration against the scenario's fresh home; bounded local work
+    child_pid = os.fork()
+    if child_pid == 0:
+        assert adapters._consumer_registration_started_pid is None, \
+            "child inherited the parent's consumer-registration start"
+        observed = []
+        real_wait = adapters._wait_for_consumer_registration_at_exit
+
+        def recording_wait(*args, **kwargs):
+            observed.append("wait")
+            return real_wait(*args, **kwargs)
+
+        adapters._wait_for_consumer_registration_at_exit = recording_wait
+        adapters._start_consumer_registration()
+        child_workers = list(adapters._consumer_registration_workers)
+        assert len(child_workers) == 1, "the child's own start never started a fresh registration worker"
+        for worker in child_workers:
+            worker.join()   # real fleet registration in the child; bounded local work, never a wait on timing
+        run_package_exit_stops()
+        assert observed == ["wait"], "the child's exit run never ran the child's registration wait"
+        return
+    _, status = os.waitpid(child_pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+
 def _scenario_fork_settlement_executor_restarts_in_child():
     """The forked child builds a fresh settlement executor and stops it cleanly."""
     import os
@@ -573,6 +632,104 @@ def _scenario_exit_grace_resolved_without_config_import():
     _extra_exit_checks.append(check_declared_grace_reached_the_stop)
 
 
+def _scenario_kimi_daemon_before_late_ledger_close():
+    """The warm kimi server stops in the ledger-workers phase, before a ledger close registered later.
+
+    The coordinator is run DIRECTLY, so the verdict never depends on atexit ordering: on pre-fix
+    code the daemon shutdown is a private atexit hook the coordinator does not know, the close
+    observes a live server, and the assert below fires; post-fix the shutdown runs in its phase
+    first. The server is the repo's fake ACP server, started through the real run_warm path.
+    """
+    import os
+    from pathlib import Path
+    from spendguard.manage.token_operations import kimi_daemon
+    from spendguard.platform.package_process_lifecycle_hooks import (
+        EXIT_PHASE_LEDGER_CLOSE, run_package_exit_stops,
+    )
+    from spendguard.store.configuration import register_configured_package_exit_stop
+    from spendguard.store.configuration.lane_subprocess_env import CLI_TEST_OFFLINE_ENVIRONMENT_KEY
+
+    fake_server = Path(__file__).with_name("fake_kimi_acp_server.py").resolve()
+    # The gate runs every child with the CLI-offline signal set; the fake ACP server is the
+    # repo's lane fixture (the same one tests/test_kimi_daemon_acp_server.py drives), never a
+    # real subscription CLI, so the spawn lifts the signal for this call only, as those tests do.
+    cli_offline = os.environ.pop(CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
+    try:
+        reply = kimi_daemon.run_warm("exit-probe", kimi_cli_path=str(fake_server))
+    finally:
+        if cli_offline is not None:
+            os.environ[CLI_TEST_OFFLINE_ENVIRONMENT_KEY] = cli_offline
+    assert reply["error"] is None, reply
+    server = kimi_daemon._DAEMON._proc
+    assert server is not None and server.poll() is None
+    observed = {}
+
+    def record_ledger_close(_deadline):
+        observed["server_dead_at_ledger_close"] = server.poll() is not None
+
+    register_configured_package_exit_stop(
+        "exit_probe_kimi_late_ledger_close", EXIT_PHASE_LEDGER_CLOSE, record_ledger_close)
+    run_package_exit_stops()
+    assert observed.get("server_dead_at_ledger_close") is True, observed
+    assert server.poll() is not None
+
+
+def _scenario_grok_leader_pool_before_late_ledger_close():
+    """The grok leader pool is reaped in the ledger-workers phase, before a ledger close registered later.
+
+    Same direct-coordinator shape as the kimi scenario: pre-fix the reap is a private atexit hook
+    the coordinator does not run, so the close still sees the pool directory.
+    """
+    from spendguard.generate.execution import grok_exec
+    from spendguard.platform.package_process_lifecycle_hooks import (
+        EXIT_PHASE_LEDGER_CLOSE, run_package_exit_stops,
+    )
+    from spendguard.store.configuration import register_configured_package_exit_stop
+
+    grok_exec._bin = lambda: None   # no CLI here: the reap only removes the pool directory
+    pool = grok_exec._warm_grok_leader_pool()
+    observed = {}
+
+    def record_ledger_close(_deadline):
+        observed["pool_directory_gone_at_ledger_close"] = not pool._directory.exists()
+
+    register_configured_package_exit_stop(
+        "exit_probe_grok_late_ledger_close", EXIT_PHASE_LEDGER_CLOSE, record_ledger_close)
+    run_package_exit_stops()
+    assert observed.get("pool_directory_gone_at_ledger_close") is True, observed
+    assert not pool._directory.exists()
+
+
+def _scenario_consumer_registration_after_ledger_close():
+    """The consumer-registration wait runs in the waiters phase, AFTER the ledger close.
+
+    Pre-fix the wait is a private atexit hook, so the direct coordinator run records only the
+    close and the assert fires; post-fix the wait is a coordinator stop in the later phase.
+    """
+    from spendguard.generate.execution import adapters
+    from spendguard.platform.package_process_lifecycle_hooks import (
+        EXIT_PHASE_LEDGER_CLOSE, run_package_exit_stops,
+    )
+    from spendguard.store.configuration import register_configured_package_exit_stop
+
+    observed = []
+    real_wait = adapters._wait_for_consumer_registration_at_exit
+
+    def recording_wait(*args, **kwargs):
+        observed.append("wait")
+        return real_wait(*args, **kwargs)
+
+    adapters._wait_for_consumer_registration_at_exit = recording_wait
+    adapters._start_consumer_registration()
+    for worker in list(adapters._consumer_registration_workers):
+        worker.join()   # real fleet registration against the scenario's fresh home; bounded local work
+    register_configured_package_exit_stop(
+        "exit_probe_registration_early_ledger_close", EXIT_PHASE_LEDGER_CLOSE,
+        lambda _deadline: observed.append("close"))
+    run_package_exit_stops()
+    assert observed == ["close", "wait"], observed
+
+
 _SCENARIO_DISPATCH = {
     "emit-worker": _scenario_emit_worker,
     "ledger-pool-reaper": _scenario_ledger_pool_reaper,
@@ -588,6 +745,9 @@ _SCENARIO_DISPATCH = {
     "snapshot-verifier-waiter": _scenario_snapshot_verifier_waiter,
     "blocked-worker-shared-grace": _scenario_blocked_worker_respects_shared_grace,
     "deadletter-before-late-ledger-close": _scenario_deadletter_precedes_late_ledger_close,
+    "kimi-daemon-before-late-ledger-close": _scenario_kimi_daemon_before_late_ledger_close,
+    "grok-leader-pool-before-late-ledger-close": _scenario_grok_leader_pool_before_late_ledger_close,
+    "consumer-registration-after-ledger-close": _scenario_consumer_registration_after_ledger_close,
     "fork-parent-active": lambda: _scenario_fork_can_start_after_parent_stop(False),
     "fork-parent-stopped": lambda: _scenario_fork_can_start_after_parent_stop(True),
     "reaper-join-mutation-guard": _scenario_reaper_join_mutation_guard,
@@ -595,6 +755,8 @@ _SCENARIO_DISPATCH = {
     "fork-pool-reaper": _scenario_fork_pool_reaper_restarts_in_child,
     "fork-read-expiry": _scenario_fork_managed_read_expiry_restarts_in_child,
     "fork-codex-pool": _scenario_fork_codex_pool_reset_in_child,
+    "fork-grok-leader-pool": _scenario_fork_grok_leader_pool_restarts_in_child,
+    "fork-consumer-registration": _scenario_fork_consumer_registration_restarts_in_child,
     "fork-settlement": _scenario_fork_settlement_executor_restarts_in_child,
     "grace-without-config-import": _scenario_exit_grace_resolved_without_config_import,
 }

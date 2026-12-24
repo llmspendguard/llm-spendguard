@@ -589,14 +589,19 @@ class _WarmStdioJsonRpcDaemon:
             except Exception as exc:
                 config.warn_once(f"[spendguard] warm daemon: reaping process {p.pid} after kill failed: {exc}")
 
-    def _terminate_and_join_reader(self, process):
-        """Terminate ``process``, then bound-wait for its sole reader's final evidence flush."""
+    def _terminate_and_join_reader(self, process, deadline=None):
+        """Terminate ``process``, then bound-wait for its sole reader's final evidence flush.
+        A package-exit ``deadline`` bounds the join to the remaining shared exit grace."""
         self._terminate(process)
         with self._state_lock:
             reader_thread = self._reader_threads_by_process.pop(process, None)
         if (reader_thread is not None and reader_thread is not threading.current_thread()
                 and reader_thread.is_alive()):
-            reader_thread.join(timeout=_WARM_READER_JOIN_TIMEOUT_S)
+            if deadline is not None:
+                from spendguard.store.configuration import join_package_exit_thread
+                join_package_exit_thread(reader_thread, deadline)
+            else:
+                reader_thread.join(timeout=_WARM_READER_JOIN_TIMEOUT_S)
             if reader_thread.is_alive():
                 config.warn_once(
                     "[spendguard] warm daemon: reader for process %s did not stop within %ss after termination; "
@@ -701,13 +706,13 @@ class _WarmStdioJsonRpcDaemon:
     def running(self):
         return self._proc is not None and self._proc.poll() is None
 
-    def shutdown(self):
+    def shutdown(self, deadline=None):
         self._cancel_idle_shutdown()
         with self._state_lock:
             p, self._proc = self._proc, None          # detach under the lock; REAP outside it (wait() can block)
         if p is None:
             return
-        self._terminate_and_join_reader(p)
+        self._terminate_and_join_reader(p, deadline=deadline)
         self._fail_all_waiters()                      # anything still pending on the dead proc is woken, not hung
 
     # ── a shared request/response primitive the subclass run_warm() composes ──────────────────────────────────

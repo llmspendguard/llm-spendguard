@@ -1,5 +1,4 @@
 """SuperGrok subscription lane driven by the authenticated Grok CLI."""
-import atexit
 import json
 import os
 import pathlib
@@ -50,14 +49,20 @@ class _GrokLeaderSocketPool:
     def release_grok_leader_socket(self, socket_path):
         self._available.put(socket_path)
 
-    def reap(self):
+    def reap(self, deadline=None):
         executable = _bin()
         if executable:
             for socket_path in self._socket_paths:
+                kill_timeout = TIMEOUT_S
+                if deadline is not None:
+                    from spendguard.store.configuration import remaining_package_exit_grace
+                    kill_timeout = min(kill_timeout, remaining_package_exit_grace(deadline))
+                    if kill_timeout <= 0:
+                        break
                 try:
                     subprocess.run(
                         [executable, GROK_LEADER_SOCKET_FLAG, str(socket_path), "leader", "kill"],
-                        capture_output=True, text=True, timeout=TIMEOUT_S, stdin=subprocess.DEVNULL,
+                        capture_output=True, text=True, timeout=kill_timeout, stdin=subprocess.DEVNULL,
                     )
                 except Exception:
                     pass
@@ -65,18 +70,55 @@ class _GrokLeaderSocketPool:
 
 
 _grok_leader_pool = None
+_grok_leader_pool_stopped = False
 _grok_leader_pool_lock = threading.Lock()
+
+# After the exit stop reaped the pool, a late completion is REFUSED with a recorded reason: a
+# leader spawned now is one no exit hook still reaps.
+GROK_EXIT_STOPPED_REFUSAL = "grok leader pool stopped at package exit; the completion is refused, not run on an unreaped leader"
+
+
+def stop_grok_leader_pool_at_exit(deadline=None):
+    """Reap the leader pool inside the shared exit grace; later completions are refused."""
+    global _grok_leader_pool_stopped
+    with _grok_leader_pool_lock:
+        _grok_leader_pool_stopped = True
+        pool = _grok_leader_pool
+    if pool is not None:
+        pool.reap(deadline=deadline)
+
+
+def _reset_grok_leader_pool_in_child():
+    """The forked child builds — and reaps — its OWN pool; the inherited one is the parent's."""
+    global _grok_leader_pool, _grok_leader_pool_stopped, _grok_leader_pool_lock
+    _grok_leader_pool = None
+    _grok_leader_pool_stopped = False
+    _grok_leader_pool_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_grok_leader_pool_in_child)
 
 
 def _warm_grok_leader_pool():
-    """Create the process-wide pool once, sized from the shared lane-concurrency config."""
-    global _grok_leader_pool
-    if _grok_leader_pool is None:
+    """Create the process-wide pool once, sized from the shared lane-concurrency config; None after the exit stop."""
+    global _grok_leader_pool, _grok_leader_pool_stopped
+    if _grok_leader_pool is None or _grok_leader_pool_stopped:
         with _grok_leader_pool_lock:
+            if _grok_leader_pool_stopped:
+                return None
             if _grok_leader_pool is None:
                 from ... import config
-                _grok_leader_pool = _GrokLeaderSocketPool(config.grok_lane_concurrency())
-                atexit.register(_grok_leader_pool.reap)
+                pool = _GrokLeaderSocketPool(config.grok_lane_concurrency())
+                from spendguard.store.configuration import (
+                    EXIT_PHASE_LEDGER_WORKERS, register_configured_package_exit_stop,
+                )
+                if not register_configured_package_exit_stop(
+                        "grok_leader_pool_reap", EXIT_PHASE_LEDGER_WORKERS, stop_grok_leader_pool_at_exit):
+                    _grok_leader_pool_stopped = True   # the exit stop already ran: hand out no pool
+                    pool.reap()
+                    return None
+                _grok_leader_pool = pool
     return _grok_leader_pool
 
 
@@ -143,9 +185,12 @@ def _begin_non_agentic_grok_completion(command):
     """Reserve a warm leader socket and a scratch directory for the lean non-agentic completion path.
 
     Returns ``(extended_command, completion_context)`` where the context carries the resources the caller
-    releases in its ``finally`` block via :func:`_finish_grok_completion`.
+    releases in its ``finally`` block via :func:`_finish_grok_completion`; ``None`` when the exit stop
+    already reaped the pool (the caller refuses the completion with the recorded reason).
     """
     leader_pool = _warm_grok_leader_pool()
+    if leader_pool is None:
+        return None
     leader_socket_path = leader_pool.acquire_grok_leader_socket()
     extended_command = command + [GROK_LEADER_SOCKET_FLAG, str(leader_socket_path), *GROK_NON_AGENTIC_FLAGS,
                                   GROK_BUILTIN_TOOLS_FLAG, GROK_DISABLED_BUILTIN_TOOLS]
@@ -171,6 +216,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     from ... import execution_journal
     from . import execution_accessors
     from spendguard.manage.admission import SpendGateRefused
+    if not agentic and _grok_leader_pool_stopped:
+        return {"text": None, "error": GROK_EXIT_STOPPED_REFUSAL}
     durable_id = execution_journal.current_durable_execution_id()
     process_runner = (execution_journal.run_durable_delegate_subprocess if durable_id else run_owned_lane_subprocess)
     executable = _bin()
@@ -192,7 +239,10 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     completion_context = None
     run_directory = cwd
     if not agentic:
-        command, completion_context = _begin_non_agentic_grok_completion(command)
+        begun = _begin_non_agentic_grok_completion(command)
+        if begun is None:
+            return {"text": None, "error": GROK_EXIT_STOPPED_REFUSAL}
+        command, completion_context = begun
         run_directory = completion_context["neutral_directory"]
     from .subscription_cli_results import decode_lane_completed_output
     try:
