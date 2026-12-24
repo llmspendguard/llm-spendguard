@@ -213,6 +213,20 @@ def test_adjudicator_model_is_declared():
        config_store.advisor_adjudicator_model())
 
 
+def test_opus_tier_defaults_name_one_model():
+    # The advisor reasoning model and the adjudicator are both the Opus-tier built-in. When one moved to a newer
+    # model and the other stayed, the catalog could not show the gap (it records no successor for the older one),
+    # so the promise is stated directly: the two built-in defaults are one model, and that model is priced.
+    reasoning = (_spec("advisor", "model") or {}).get("default")
+    adjudicator = (_spec("advisor", "adjudicator_model") or {}).get("default")
+    ck("the adjudicator built-in default is the advisor reasoning built-in default",
+       adjudicator is not None and adjudicator == reasoning, f"adjudicator={adjudicator} reasoning={reasoning}")
+    ck("that model is in the catalog", adjudicator in model_catalog.all_records(), str(adjudicator))
+    os.environ.pop("SPENDGUARD_ADVISOR_ADJUDICATOR_MODEL", None)
+    ck("advisor_adjudicator_model() returns it when nothing is configured",
+       config_store.advisor_adjudicator_model() == reasoning, config_store.advisor_adjudicator_model())
+
+
 def test_declared_reader_refuses_undeclared_reads():
     try:
         from spendguard.store.configuration import declared_setting_value
@@ -240,6 +254,7 @@ if __name__ == "__main__":
     test_advisor_reasoning_default_is_recorded_opus_successor()
     test_recall_model_is_declared_and_current()
     test_adjudicator_model_is_declared()
+    test_opus_tier_defaults_name_one_model()
     test_declared_reader_refuses_undeclared_reads()
     print(f"\n{'[FAIL]' if fails else 'OK'} test_declared_default_model_setting: {len(fails)} failure(s)")
     sys.exit(1 if fails else 0)

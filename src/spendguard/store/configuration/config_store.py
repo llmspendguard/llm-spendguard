@@ -26,10 +26,10 @@ UNNAMED_CALL_DEFAULT_MODEL = "gpt-6-luna"
 ADVISOR_REASONING_DEFAULT_MODEL = "claude-opus-5-5"
 # The recall pass classifies the whole corpus (cheap yes/no), so its default is the catalog's SUCCESSOR to the
 # retired nano default — the same current cheapest tier, never the retired id. The adjudicator is deliberately
-# OPUS-tier (it rules only the calls the cheap screen flags). The catalog records neither a successor for its model
-# nor that the model is current, so the guard cannot evaluate that default.
+# OPUS-tier (it rules only the calls the cheap screen flags), so its built-in default IS the advisor reasoning
+# default: one spelling, and the two Opus-tier defaults cannot drift apart when one of them moves.
 RECALL_DEFAULT_MODEL = "gpt-6-luna"
-ADVISOR_ADJUDICATOR_DEFAULT_MODEL = "claude-opus-4-8"
+ADVISOR_ADJUDICATOR_DEFAULT_MODEL = ADVISOR_REASONING_DEFAULT_MODEL
 
 
 def sync_published_directory(directory):
