@@ -55,7 +55,12 @@ development worktrees. A venv in another repository's linked worktree is a norma
 interpreter gets a post-run probe, including skipped environments. The report names an unarmed interpreter and its
 observed version; `summary.already_unarmed_skipped` lists skipped environments that were already unarmed. A skipped
 interpreter whose probe cannot run is UNREVIEWED with the probe reason and makes the command exit nonzero, including
-under `--check`. Failed or refused installs retain the previous hook files. Declared hook-free and superseded service
+under `--check` — except a declared temporary-root interpreter, whose attrition between enumeration and probe is
+expected: it is counted in `summary.temporary_roots` and does not fail the run. Deliberately skipped classes
+(`summary.development_checkouts`, `summary.hook_free_declared`, `summary.superseded_service_venvs`,
+`summary.temporary_roots`) and proven-gone rows (`summary.retired_gone`) are counted in the summary and never make
+the exit code nonzero; only `summary.stragglers` and `summary.unreviewed` do. Failed or refused installs retain the
+previous hook files. Declared hook-free and superseded service
 environments retain their explicit hook-removal behavior.
 
 Distribution stores and selects wheels in a commit-specific cache directory. It only reuses a wheel when its

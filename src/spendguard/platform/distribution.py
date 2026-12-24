@@ -1198,6 +1198,10 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
                           (wheel_on_target or (candidate.get("served_sha") == target["sha"]
                                                and distribution_interpreter_on_target(probe, target))))
         identity = fleet._classify_fleet_pid_identity(candidate.get("pid"), candidate.get("pid_create_time"), candidate.get("pid_psutil_version")) if candidate else None
+        if identity == fleet._FLEET_PID_GONE:
+            # The consumer died between inventory and attestation: restart_stale's prune already
+            # recorded the retirement, and the next enumeration will not list the registration.
+            continue
         healthy = bool(candidate.get("identity_verified") and candidate.get("liveness") == fleet._FLEET_PID_VERIFIED_LIVE
                        and identity == fleet._FLEET_PID_VERIFIED_LIVE and candidate.get("dirty") is False
                        and candidate.get("gate_enforcing") is True
@@ -1543,7 +1547,7 @@ def refresh_distribution_interpreter_probes_after_audit(interpreter_rows, policy
                 observed_probe=probe)
             if row["kind"] not in ("hook_free_declared", "superseded_service_venv") and (
                     prior_probe.get("gate_enforcing") and probe.get("confirmed") and not probe.get("gate_enforcing")):
-                updated["straggler_reason"] = "left unarmed by this run"
+                updated["straggler_reason"] = DISTRIBUTION_ROLL_OUT_LEFT_UNARMED_REASON
             row.update(on_version=updated["on_version"], healthy=updated["healthy"],
                        straggler_reason=updated["straggler_reason"])
             continue
@@ -1569,7 +1573,7 @@ def refresh_distribution_interpreter_probes_after_audit(interpreter_rows, policy
         if not probe.get("gate_enforcing"):
             row["healthy"] = False
             if prior_probe.get("gate_enforcing"):
-                gate_reason = "left unarmed by this run"
+                gate_reason = DISTRIBUTION_ROLL_OUT_LEFT_UNARMED_REASON
             elif row.get("straggler_reason") == "was already unarmed":
                 continue
             else:
@@ -1583,12 +1587,63 @@ def refresh_distribution_interpreter_probes_after_audit(interpreter_rows, policy
                                                       "post-run interpreter version differs from target"))
 
 
+# The one rollout verdict decider lives in consumer_audit (already imported above, so no new
+# cross-context edge); these bindings keep the distribution-facing names stable.
+DISTRIBUTION_ROLL_OUT_VERDICT_CONVERGED = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_VERDICT_CONVERGED
+DISTRIBUTION_ROLL_OUT_VERDICT_DELIBERATE_SKIP = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_VERDICT_DELIBERATE_SKIP
+DISTRIBUTION_ROLL_OUT_VERDICT_RETIRED_GONE = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_VERDICT_RETIRED_GONE
+DISTRIBUTION_ROLL_OUT_VERDICT_UNREVIEWED = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_VERDICT_UNREVIEWED
+DISTRIBUTION_ROLL_OUT_VERDICT_STRAGGLER = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_VERDICT_STRAGGLER
+DISTRIBUTION_ROLL_OUT_DELIBERATE_SKIP_KINDS = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_DELIBERATE_SKIP_KINDS
+DISTRIBUTION_ROLL_OUT_LEFT_UNARMED_REASON = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_LEFT_UNARMED_REASON
+distribution_rollout_row_verdict = consumer_audit.rollout_row_verdict
+
+
 def distribution_rollout_row_unreviewed(row, interpreter_surfaces):
     """Count unavailable interpreter probes and other unreviewed evidence."""
-    return bool(row["straggler_reason"] and (
-        row["kind"] in ("enumeration", "attestation") or
-        row["surface"] in interpreter_surfaces and not (row.get("probe") or {}).get("confirmed") or
-        row.get("probe") is not None and not row["probe"].get("confirmed")))
+    return distribution_rollout_row_verdict(row, interpreter_surfaces) == DISTRIBUTION_ROLL_OUT_VERDICT_UNREVIEWED
+
+
+def summarize_distribution_rollout(rows, planned, retired_dead):
+    """Aggregate the shared per-row verdicts into the rollout summary and its exit code.
+
+    Exit 0 exactly when no row is a straggler and no row is unreviewed; deliberately skipped
+    and proven-gone rows are reported in their own counts and never decide the exit code.
+    """
+    interpreter_surfaces = {python for python, *_rest in planned}
+    verdicts = [distribution_rollout_row_verdict(row, interpreter_surfaces) for row in rows]
+    unreviewed = [row["surface"] for row, verdict in zip(rows, verdicts)
+                  if verdict == DISTRIBUTION_ROLL_OUT_VERDICT_UNREVIEWED]
+    stragglers = [row["surface"] for row, verdict in zip(rows, verdicts)
+                  if verdict == DISTRIBUTION_ROLL_OUT_VERDICT_STRAGGLER]
+    deliberate_kinds = {kind: 0 for kind in DISTRIBUTION_ROLL_OUT_DELIBERATE_SKIP_KINDS}
+    retired_gone = 0
+    converged = 0
+    for row, verdict in zip(rows, verdicts):
+        if verdict == DISTRIBUTION_ROLL_OUT_VERDICT_DELIBERATE_SKIP:
+            if row["kind"] in deliberate_kinds:
+                deliberate_kinds[row["kind"]] += 1
+        elif verdict == DISTRIBUTION_ROLL_OUT_VERDICT_RETIRED_GONE:
+            retired_gone += 1
+        elif verdict == DISTRIBUTION_ROLL_OUT_VERDICT_CONVERGED and row["kind"] != "declared-non-probeable":
+            converged += 1
+    already_unarmed_skipped = [row["surface"] for row in rows
+                               if row["straggler_reason"] == "was already unarmed"
+                               and row["kind"] in ("temporary_root", "scratchpad", "linked_worktree",
+                                                   "development_checkout")]
+    # A declared transport limitation is known coverage, not a failed or unknown proof.
+    declared_non_probeable = sum(row["kind"] == "declared-non-probeable" and not row["straggler_reason"]
+                                 for row in rows)
+    summary = {"converged": converged, "total": len(rows), "coverage_denominator": len(rows),
+               "stragglers": stragglers, "retired_dead": retired_dead, "retired_gone": retired_gone,
+               "unreviewed": unreviewed, "already_unarmed_skipped": already_unarmed_skipped,
+               "declared_non_probeable": declared_non_probeable,
+               "development_checkouts": deliberate_kinds["development_checkout"],
+               "hook_free_declared": deliberate_kinds["hook_free_declared"],
+               "superseded_service_venvs": deliberate_kinds["superseded_service_venv"],
+               "temporary_roots": deliberate_kinds["temporary_root"],
+               "classification_counts": annotate_distribution_target_classes(rows, planned)}
+    return summary, int(bool(stragglers or unreviewed))
 
 
 def append_distribution_interpreter_rows(planned, check, dry_run, checkout, editable_results,
@@ -2412,21 +2467,18 @@ def distribution_running_source_drift(target):
 
 
 def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
-    """Idempotent scheduler/library entry. Any missing proof is a named straggler."""
+    """Idempotent scheduler/library entry. Missing proof is unreviewed; provable non-convergence is a named straggler; only those two fail the run."""
     host_pip_prefix, host_pip_error = distribution_host_pip_capability()
     if host_pip_error:
         failure = {"surface": "host-pip", "unprovidable_requirements": [], "error": host_pip_error}
         host_rows = [distribution_surface_row("host-pip", "enumeration", reason=host_pip_error)]
-        host_classes = annotate_distribution_target_classes(host_rows, [])
+        host_summary, host_exit_code = summarize_distribution_rollout(host_rows, [], None)
         return {"target": None, "running_source_drift": None, "check": check, "dry_run": dry_run,
                 "surfaces": host_rows,
                 "preflight": {"evaluated": False, "passed": False, "failures": [failure], "reason": host_pip_error},
                 "manifest_cache": None, "enumeration": {"audit_pruned_at_depth": []},
-                "summary": {"converged": 0, "total": 1, "coverage_denominator": 1,
-                            "stragglers": ["host-pip"], "retired_dead": None,
-                            "unreviewed": [], "already_unarmed_skipped": [], "declared_non_probeable": 0, "development_checkouts": 0,
-                            "classification_counts": host_classes},
-                "exit_code": 1}
+                "summary": host_summary,
+                "exit_code": host_exit_code}
     if not check and not dry_run:
         from .host_scheduler_boundary import require_host_installation_consistency
         require_host_installation_consistency(sys.executable)
@@ -2441,13 +2493,10 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         except Exception as exc:
             pending_restores.append(distribution_surface_row("fleet-preflight", "enumeration", reason=str(exc)))
     if not check and not dry_run and pending_restores:
-        pending_classes = annotate_distribution_target_classes(pending_restores, [])
+        pending_summary, pending_exit_code = summarize_distribution_rollout(pending_restores, [], None)
         return {"target": None, "running_source_drift": None, "check": check, "dry_run": dry_run, "surfaces": pending_restores,
                 "manifest_cache": None, "enumeration": {"audit_pruned_at_depth": []},
-                "summary": {"converged": 0, "total": len(pending_restores),
-                        "coverage_denominator": len(pending_restores), "development_checkouts": 0, "stragglers": [],
-                            "retired_dead": None, "unreviewed": [row["surface"] for row in pending_restores],
-                            "already_unarmed_skipped": [], "declared_non_probeable": 0, "classification_counts": pending_classes}, "exit_code": 1}
+                "summary": pending_summary, "exit_code": pending_exit_code}
     rows = pending_restores
     target = None
     audit_pruning = []
@@ -2484,7 +2533,9 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             else:
                 rows.append(distribution_surface_row(consumer["repo"], "api", reason=consumer.get("hint") or "no interpreter"))
         for gap in inventory["gaps"]:
-            rows.append(distribution_surface_row(gap["surface"], "enumeration", reason=gap["reason"]))
+            rows.append(distribution_surface_row(
+                gap["surface"], "enumeration", reason=gap["reason"],
+                **({"interpreter_absent": True} if gap.get("interpreter_absent") else {})))
         # Shared discovery walks beyond audit's workspace depth and names any real gaps.
         audit_pruning = audit["pruned_at_depth"]
         checkout = None
@@ -2583,18 +2634,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
     except Exception as exc:
         retired_dead = None
         rows.append(distribution_surface_row("retirement-audit", "enumeration", reason=str(exc)))
-    interpreter_surfaces = {python for python, _item, _install, _status, _error in planned}
-    unreviewed = [row["surface"] for row in rows if distribution_rollout_row_unreviewed(row, interpreter_surfaces)]
-    stragglers = [row["surface"] for row in rows if row["straggler_reason"] and row["surface"] not in unreviewed]
-    already_unarmed_skipped = [row["surface"] for row in rows if row["straggler_reason"] == "was already unarmed"
-                               and row["kind"] in ("temporary_root", "scratchpad", "linked_worktree",
-                                                   "development_checkout")]
-    # A declared transport limitation is known coverage, not a failed or unknown proof.
-    declared_non_probeable = sum(row["kind"] == "declared-non-probeable" and not row["straggler_reason"] for row in rows)
-    development_checkouts = sum(row["kind"] == "development_checkout" and not row["straggler_reason"] for row in rows)
-    hook_free_declared = sum(row["kind"] == "hook_free_declared" and not row["straggler_reason"] for row in rows)
-    converged = sum(not row["straggler_reason"] and row["kind"] not in ("declared-non-probeable", "development_checkout", "hook_free_declared") for row in rows)
-    class_counts = annotate_distribution_target_classes(rows, planned)
+    summary, exit_code = summarize_distribution_rollout(rows, planned, retired_dead)
     running_source_drift = distribution_running_source_drift(target)
     public_target = dict(target) if target else target
     return {"target": public_target, "running_source_drift": running_source_drift, "check": check, "dry_run": dry_run, "surfaces": rows,
@@ -2602,12 +2642,8 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             "preflight": preflight,
             "would_retire": retirement_candidates if dry_run else [],
             "enumeration": {"audit_pruned_at_depth": audit_pruning},
-            "summary": {"converged": converged, "total": len(rows), "coverage_denominator": len(rows),
-                        "stragglers": stragglers, "retired_dead": retired_dead, "unreviewed": unreviewed,
-                        "already_unarmed_skipped": already_unarmed_skipped,
-                        "declared_non_probeable": declared_non_probeable, "development_checkouts": development_checkouts,
-                        "hook_free_declared": hook_free_declared, "classification_counts": class_counts},
-            "exit_code": int(bool(stragglers or unreviewed or preflight["failures"]) or not rows)}
+            "summary": summary,
+            "exit_code": exit_code}
 
 
 def render_distribution_table(result):

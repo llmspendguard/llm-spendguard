@@ -240,6 +240,10 @@ with patch("spendguard.platform.host_scheduler_boundary.require_host_installatio
             (consumer_venv / consumer_audit.CONSUMER_AUDIT_VENV_CONFIGURATION_NAME).write_text(
                 FIXTURE_VENV_MARKER_CONTENT
             )
+            # The interpreter exists but cannot be confirmed: present-but-unproven stays a gap,
+            # while a proven-absent interpreter retires out of the remaining-gaps count.
+            (consumer_venv / "bin").mkdir()
+            (consumer_venv / "bin" / "python").touch()
         exempt_venv = exempt_repository / "environment"
         sibling_venv = sibling_repository / "environment"
         guard_settings = {"workspace_roots": (guard_root,), "workspace_extra_venv_dirs": (),

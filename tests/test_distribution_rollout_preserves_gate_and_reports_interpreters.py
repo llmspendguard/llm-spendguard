@@ -297,7 +297,10 @@ def test_rollout_rows_probe_every_interpreter_and_name_unarmed_states():
                     and rows[unavailable]["probe"]["error"] == PROOF_UNAVAILABLE_ERROR
                     and rows[unavailable]["straggler_reason"].startswith("UNREVIEWED:")
                     and not rows[unavailable]["on_version"] and not rows[unavailable]["healthy"]
-                    and unavailable in result["summary"]["unreviewed"] and result["exit_code"] != 0):
+                    and unavailable not in result["summary"]["unreviewed"]
+                    and unavailable not in result["summary"]["stragglers"]
+                    and result["summary"]["temporary_roots"] == 2
+                    and (result["exit_code"] != 0) == check):
                 failures.append(
                     f"check={check}; missing_probes={missing}; unchecked_healthy={unchecked_healthy}; "
                     f"left_unarmed={left_unarmed}; recovered={recovering}; rows={rows}; summary={result['summary']}; "

@@ -51,6 +51,17 @@ CONSUMER_AUDIT_ASSOCIATION_UNASSOCIATED = "unassociated"
 CONSUMER_AUDIT_ACTION_NONE = "none"
 CONSUMER_AUDIT_ACTION_ARMED = "armed"
 CONSUMER_AUDIT_ACTION_WOULD_ARM = "would-arm"
+CONSUMER_AUDIT_ROLL_OUT_VERDICT_CONVERGED = "converged"
+CONSUMER_AUDIT_ROLL_OUT_VERDICT_DELIBERATE_SKIP = "deliberate_skip"
+CONSUMER_AUDIT_ROLL_OUT_VERDICT_RETIRED_GONE = "retired_gone"
+CONSUMER_AUDIT_ROLL_OUT_VERDICT_UNREVIEWED = "unreviewed"
+CONSUMER_AUDIT_ROLL_OUT_VERDICT_STRAGGLER = "straggler"
+# Declared classes that rollout never converges on purpose (the registration refusal and the
+# development/service classifiers own each class decision; this list only names the verdict).
+CONSUMER_AUDIT_ROLL_OUT_DELIBERATE_SKIP_KINDS = ("temporary_root", "scratchpad", "linked_worktree",
+                                                 "development_checkout", "hook_free_declared",
+                                                 "superseded_service_venv")
+CONSUMER_AUDIT_ROLL_OUT_LEFT_UNARMED_REASON = "left unarmed by this run"
 CONSUMER_AUDIT_PROBE = r'''import json, sys, importlib.metadata
 result_distributions = sorted({(d.metadata.get("Name") or "", d.version) for d in importlib.metadata.distributions()})
 result_entry_points = sorted((e.group, e.name, e.value) for d in importlib.metadata.distributions() for e in d.entry_points)
@@ -262,6 +273,57 @@ class ConsumerInventoryUnreviewed(Exception):
     """Process inventory could not establish whether an interpreter is idle."""
 
 
+def rollout_row_verdict(row, interpreter_surfaces=()):
+    """The one rollout verdict decider shared by distribute, distribute --check and deploy.
+
+    A row is exactly one of: converged (proved on target and enforcing), deliberate_skip (its
+    declared class excludes it from convergence on purpose), retired_gone (its interpreter path
+    or process was recorded absent), unreviewed (evidence could not be obtained), or straggler
+    (it should carry the target and provably does not). Decisions use the row's declared class
+    and recorded facts, never a reason-string pattern. Consumer-audit rows carry
+    ``final_verdict``; distribution surface rows carry ``kind`` and ``straggler_reason``.
+    """
+    if "final_verdict" in row:
+        final = row["final_verdict"]
+        if final == CONSUMER_AUDIT_EXEMPT:
+            return CONSUMER_AUDIT_ROLL_OUT_VERDICT_DELIBERATE_SKIP
+        if final in (CONSUMER_AUDIT_SUCCESS, CONSUMER_AUDIT_NOT_LLM):
+            return CONSUMER_AUDIT_ROLL_OUT_VERDICT_CONVERGED
+        if row.get("venv") is not None and row.get("interpreter_present") is False:
+            return CONSUMER_AUDIT_ROLL_OUT_VERDICT_RETIRED_GONE
+        if final in (CONSUMER_AUDIT_INVENTORY_UNREVIEWED, CONSUMER_AUDIT_LLM_USE_UNDETERMINED,
+                     CONSUMER_AUDIT_UNCONFIRMED_INTERPRETER):
+            return CONSUMER_AUDIT_ROLL_OUT_VERDICT_UNREVIEWED
+        return CONSUMER_AUDIT_ROLL_OUT_VERDICT_STRAGGLER
+    reason = row.get("straggler_reason")
+    if row.get("interpreter_absent") is True:
+        return CONSUMER_AUDIT_ROLL_OUT_VERDICT_RETIRED_GONE
+    kind = row.get("kind")
+    if kind in CONSUMER_AUDIT_ROLL_OUT_DELIBERATE_SKIP_KINDS:
+        if reason == CONSUMER_AUDIT_ROLL_OUT_LEFT_UNARMED_REASON:
+            return CONSUMER_AUDIT_ROLL_OUT_VERDICT_STRAGGLER
+        # A temporary-root interpreter is declared short-lived (OS temporary directory): its
+        # attrition between enumeration and probe is expected, never reviewable evidence.
+        if kind != "temporary_root":
+            probe = row.get("probe")
+            if probe is not None and not probe.get("confirmed"):
+                return CONSUMER_AUDIT_ROLL_OUT_VERDICT_UNREVIEWED
+        return CONSUMER_AUDIT_ROLL_OUT_VERDICT_DELIBERATE_SKIP
+    if reason and (kind in ("enumeration", "attestation") or
+                   row["surface"] in interpreter_surfaces and not (row.get("probe") or {}).get("confirmed") or
+                   row.get("probe") is not None and not row["probe"].get("confirmed")):
+        return CONSUMER_AUDIT_ROLL_OUT_VERDICT_UNREVIEWED
+    return CONSUMER_AUDIT_ROLL_OUT_VERDICT_STRAGGLER if reason else CONSUMER_AUDIT_ROLL_OUT_VERDICT_CONVERGED
+
+
+def consumer_audit_rollout_gap_count(rows):
+    """Attach the shared rollout verdict to each audited row and count the still-red ones."""
+    red = (CONSUMER_AUDIT_ROLL_OUT_VERDICT_STRAGGLER, CONSUMER_AUDIT_ROLL_OUT_VERDICT_UNREVIEWED)
+    for row in rows:
+        row["rollout_verdict"] = rollout_row_verdict(row)
+    return sum(row["rollout_verdict"] in red for row in rows)
+
+
 def _consumer_verdict(llm_calling, probe, deployed_sha):
     if llm_calling is not True:
         if llm_calling is False and probe.get("confirmed") and probe.get("gate_enforcing"):
@@ -355,8 +417,8 @@ def audit_consumer_workspaces(deployed_sha, roots=None, auto_arm=True, dry_run=F
                                              deployed_sha, consumer_audit_arm_permitted(auto_arm, arm_allowed, venv), dry_run,
                                              _consumer_path_is_exempt(associated_repository, venv, exempt_paths)))
     rows.sort(key=lambda row: ((row["repo"] or ""), (row["venv"] or "")))
-    terminal_verdicts = (CONSUMER_AUDIT_SUCCESS, CONSUMER_AUDIT_NOT_LLM, CONSUMER_AUDIT_EXEMPT)
-    remaining = sum(row["final_verdict"] not in terminal_verdicts for row in rows)
+    # One function decides a row's verdict for distribute, distribute --check and deploy.
+    remaining = consumer_audit_rollout_gap_count(rows)
     remaining += len(pruned_at_depth)
     armed = sum(row["action"] == CONSUMER_AUDIT_ACTION_ARMED for row in rows)
     return {"deployed_sha": deployed_sha, "armed": armed, "remaining_gaps": remaining,
@@ -426,6 +488,7 @@ def _audit_consumer_venv(repository, venv, source_import_facts, repository_llm, 
     return {"declaration": declaration, "classification": classification,
             "repo": os.fspath(repository) if repository else None, "venv": os.fspath(venv),
             "python": os.fspath(python_executable), "sdk_imports_source": source_import_facts["sdk"],
+            "interpreter_present": python_executable.is_file(),
             "spendguard_import_source": source_import_facts["spendguard_import"],
             "source_text_mentions": source_import_facts["source_text_mentions"],
             "completeness_flag": source_import_facts["completeness_flag"], "probe": final_probe,

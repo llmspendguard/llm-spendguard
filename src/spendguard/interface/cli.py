@@ -594,7 +594,8 @@ def cli_core_deploy(rest, cmd, argv):
                   "    --no-auto-arm  audit consumers without arming safely-fixable venvs\n"
                   "    --dry-run      show which safely-fixable venvs would be armed; write no hooks\n"
                   "  Exit 0: promotion and checks succeeded; 1: gate or promotion failed; "
-                  "2: deploy could not start; 3: promoted but convergence gaps remain.")
+                  "2: deploy could not start; 3: promoted but convergence gaps remain (named stragglers "
+                  "or unreviewed rows only; deliberate skips and proven-gone rows are counted and do not fail).")
             return 0
         _no_gate, _allow_dirty = (registered_cli_option_token('deploy/--no-gate') in r), (registered_cli_option_token('deploy/--allow-dirty') in r)
         if _rel._tracked_dirty() and not _allow_dirty:
@@ -742,7 +743,8 @@ def cli_core_deploy(rest, cmd, argv):
         _distribution = _rel.converge_deployed_release(dry_run=registered_cli_option_token('deploy/--dry-run') in r)
         print(render_distribution_table(_distribution))
         if _distribution["exit_code"]:
-            print("🔴 DEPLOY INCOMPLETE — pointer promoted; distribution has named stragglers", file=sys.stderr)
+            print("🔴 DEPLOY INCOMPLETE — pointer promoted; distribution has named stragglers or unreviewed rows",
+                  file=sys.stderr)
             return _DEPLOY_PROMOTED_GAPS_EXIT
         return _deploy_succeeded_verdict(rec)
 
