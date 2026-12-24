@@ -49,8 +49,10 @@ with algebraic close checks.
    - 7E. Evidence, in order: our bills, our measured use, the provider's site, other public price
      lists, the closest model.
    - 7F. Caps check the high end.
-   - 7G. With no sourced rate for a unit, mark `rate_not_known`, show the evidenced priced
-     subtotal and unpriced units, and leave the total unresolved. Admit the call with a warning
+   - 7G. With no sourced rate for a unit, mark `rate_not_known` and use decision 15's
+     catalogue-wide median proxy for an estimated total when available. With no catalogue row
+     for the unit kind, show the priced subtotal and count of unpriced units, with no total, and
+     alert for a price. Admit the call with a warning
      even when a cap's exposure bound is unknown; only an evidenced cap exceedance refuses.
      An estimate-only paid batch waits for owner approval. Decision 15.
 8. A past call uses the price of its time. If that is not known, the nearest later price is a
@@ -380,11 +382,11 @@ Every existing column stays (dictionary M1). These columns are added.
 | `incurred_at_utc_ms` | whole number | Recognition instant for cost incurred: usage/service charge date or evidenced charge date. A payment-only fee source uses its evidence date once, labelled as such. |
 | `cash_paid_usd`, `cash_paid_at_utc_ms` | money, whole number | Legacy settlement projection only; new cash totals use immutable `settlement_event` and `charge_settlement_allocation` rows, permitting multiple dates per charge. Never added to `real_amount_usd`. |
 | `estimated_amount_usd` | money | Estimated dollars. |
-| `estimated_amount_state` | text | `priced`: a complete amount is present. `rate_not_known`: one or more units have no sourced rate and only a priced subtotal is shown. `quantity_not_known`: a unit has no count. `free_tier`: no plan lane price or call amount applies. `forecast_not_made` and `apportioned_to_plan_months` name other absent-amount cases. None writes zero as a substitute. |
+| `estimated_amount_state` | text | `priced`: a complete amount is present. `rate_not_known`: one or more units have no sourced rate; a catalogue-wide proxy may supply an estimated total, otherwise only a priced subtotal and unpriced-unit count are shown. `quantity_not_known`: a unit has no count. `free_tier`: no plan lane price or call amount applies. `forecast_not_made` and `apportioned_to_plan_months` name other absent-amount cases. None writes zero as a substitute. |
 | `estimate_label` | text | The selected price evidence label, `exact` or `estimated`; `floor` only with a proved lower bound. An estimated selected row never yields an exact money label. |
 | `estimate_low_usd`, `estimate_high_usd` | money | The range of the estimate. |
 | `estimate_method` | text | How the estimate was made (section 7). |
-| `price_version_id` | whole number | The price row that was used. |
+| `price_version_id` | whole number | The selected price row, if one was used. A catalogue-wide proxy names all source rows in the calculation manifest. |
 | `calculation_version_id` | whole number | The immutable component manifest for every real, estimated and API-price-value axis. The single `price_version_id` does not replace the manifest. |
 | `coverage_state`, `coverage_evidence_id` | text, key | Covered, billable or unresolved split linked to per-unit quantities and the admission snapshot. |
 | `usage_id` | whole number, foreign key | References `call_usage.usage_id`. Required for every call-kind money row; empty on fee, close, remote-compute and other non-call rows. |
@@ -952,14 +954,14 @@ cost_of_usage(
 
 | Field | Meaning |
 |---|---|
-| `amount_usd` | The complete amount only when every unit is priced and counted. Otherwise empty, with a separate evidenced priced subtotal and named unpriced units. |
+| `amount_usd` | A complete amount when every unit is counted and has a sourced rate or decision 15's catalogue-wide proxy. A proxy total is always estimated. Without either rate, empty, with a separate priced subtotal and count of unpriced units. |
 | `label` | `exact` only with provider-reported quantities, precise-enough time and exact selected rate evidence. Otherwise `estimated`; `floor` only with a proved lower bound. |
 | `low_usd`, `high_usd` | Evidenced bounds only. A catalogue maximum is a policy proxy, not a proven upper bound. An absent bound is named and never treated as a silent cap pass. |
 | `method` | One word from a fixed list, given below. |
-| `basis` | The price rows and sources used. With no dated price evidence for the model: no direct evidence, with the source that supplied the rate (decision 15). |
+| `basis` | The price rows and sources used. With no dated price evidence for the model: no direct evidence, with the source rows that supplied a rate or catalogue-wide proxy (decision 15). |
 | `weighted_units` | For a plan call: the usage after weights. Empty for a metered call. |
 | `quantity_basis`, `time_precision`, `time_interval` | The basis for each count and the full time uncertainty, preserved through money components. |
-| `unpriced_units`, `priced_subtotal_usd`, `rate_state` | `rate_not_known` identifies units without a sourced rate. The subtotal is a disclosed floor only when nonnegative tariffs prove it; it is never a complete total. |
+| `unpriced_units`, `priced_subtotal_usd`, `rate_state` | `rate_not_known` identifies units without a sourced rate and remains a counted, disclosed gap even when a catalogue-wide proxy supplies an estimated total. Without a proxy, show the priced subtotal and count of unpriced units, never a complete total. |
 
 | Label | When | `low_usd` | `high_usd` |
 |---|---|---|---|
@@ -967,7 +969,8 @@ cost_of_usage(
 | `estimated` | Every other case that is not a floor. | A lower bound when known; empty when no finite quantity lower bound is known. | The high end when a finite rate and quantity bound exist. |
 | `floor` | Dated evidence proves the selected rate is a lower bound for this usage. | the proven lower bound | Only an independently evidenced upper bound. |
 
-An estimate uses sourced rates after any closest-model selection has been judged and recorded.
+An estimate uses sourced rates after any closest-model selection has been judged and recorded,
+or decision 15's catalogue-wide proxy when no sourced unit rate is found.
 Its high end exists only when evidenced, exhaustive rate and count bounds cover every unit:
 
 - Metered call: each quantity times the highest rate for that unit among the provider's price rows
@@ -978,13 +981,19 @@ Its high end exists only when evidenced, exhaustive rate and count bounds cover 
   and row kind on that date. If no catalogue row prices the unit at all — today
   the shipped rates cover tokens only, so an image or a search call has none (dictionary P1) —
   the rate is sought in rule 7E's evidence order. A catalogue maximum can guide policy but does
-  not prove an upper bound. With no sourced unit rate, `rate_not_known` replaces a total.
+  not prove an upper bound. With no sourced unit rate, use the median of the dated catalogue's
+  rates for the same unit kind and direction across all providers, naming the source rows;
+  label the total `catalogue-wide proxy, low confidence` and estimated, never exact or a bound
+  or ceiling, and retain `rate_not_known` as a counted disclosed gap. With no catalogue-priced
+  row for that unit kind, retain its units and flag, show only the priced subtotal and unpriced-unit
+  count, and alert for a price to be added.
 - Plan call: a positive, labelled estimate from the separate allocation scale in section 8.1;
   a configured provisional scale is used when provider numeric evidence is absent.
 
 Caps check a finite evidenced `high_usd` when one exists (rule 7F). A missing price never blocks
-a call: use a sourced estimated or proved floor price when available, warn, and disclose any
-`rate_not_known` units and unresolved total. An absent evidenced ceiling is a named cap-exposure
+a call: use a sourced estimate or catalogue-wide proxy when available, warn, and disclose any
+`rate_not_known` units; with no catalogue-priced row for their kind, show only the priced subtotal
+and unpriced-unit count and alert for a price. An absent evidenced ceiling is a named cap-exposure
 gap, not a zero or a proxy ceiling; an evidenced high end over a cap still refuses. Only an
 estimate-only paid batch waits for owner approval. Approval records unresolved exposure and
 does not turn a proxy into a cap pass. A later rate creates a new version only through decision 12.
@@ -1004,10 +1013,12 @@ does not turn a proxy into a cap pass. A later rate creates a new version only t
    model's rate from any other dated source; the highest dated rate for the same provider,
    direction and row kind on that date; the highest dated rate in the catalogue for that
    direction and row kind on that date. The basis records no direct evidence with the source
-   used. If a unit has no sourced rate, return `rate_not_known` and only a priced subtotal.
+   used. If a unit has no sourced rate, use the catalogue-wide median proxy in section 7.2;
+   retain `rate_not_known` and name its source rows. With no catalogue-priced row for that unit
+   kind, return only a priced subtotal and unpriced-unit count and alert for a price.
 
-After step 5 a background job records one estimated row for the model, using the evidence order of
-rule 7E. "The closest model" is judged by a model, once, and recorded. It is never decided by
+After step 5, when rule 7E supplies rate evidence, a background job records one estimated row
+for the model using that evidence order. "The closest model" is judged by a model, once, and recorded. It is never decided by
 matching names. Later calls then use step 4. The copy of a public price list on the machine is
 evidence for such an estimate only. It is never the price of a model that has a shipped row
 (dictionary P3-a).
@@ -1041,8 +1052,9 @@ A plan call is priced as in section 8.
 | `PriceCatalogUnreadable` | The catalogue or the ledger database cannot be read. The function does not guess. |
 
 Never a cost-function error: an unknown model, an unknown provider, no price row, no rate for a
-unit, a plan with no reading. Available evidence returns a labelled estimate; an unsourced unit
-returns `rate_not_known` and an unresolved total. Admission then applies the cap rule above.
+unit, a plan with no reading. An unsourced unit retains `rate_not_known` and receives an
+estimated catalogue-wide proxy total when possible; with no catalogue-priced row for its kind,
+only the priced subtotal and unpriced-unit count are shown. Admission then applies the cap rule above.
 
 ### 7.5 What the function promises
 
@@ -1323,7 +1335,7 @@ an unbalanced $110 effective view fails.
 | Row | `entry_kind` | Real side | Estimated side |
 |---|---|---|---|
 | Metered call, exact price and reported quantity | `metered_call` | The amount, state `computed`. `billed` once a bill line proves it. | The same computation: our forecast of the charge. Label exact only with precise enough time. |
-| Metered call, estimated price or quantity | `metered_call` | State `pending`. | The best estimate, with label and range; `rate_not_known` gives only the priced subtotal and named unpriced units. |
+| Metered call, estimated price or quantity | `metered_call` | State `pending`. | The best estimate, with label and evidenced range; `rate_not_known` remains a disclosed gap beside a catalogue-wide proxy estimate, or gives only the priced subtotal and unpriced-unit count when no catalogue row prices the kind. |
 | Plan call | `plan_call` | State `covered_by_plan_fee`. | Weighted units times the plan lane price. |
 | Plan call on a zero-fee plan | `plan_call` | State `not_real_money`. | State `free_tier`: no plan lane price and no plan call amount (decision 14); the tokens are recorded and the use is shown only as value at API prices, labelled free tier. |
 | Paid overage | `overage_charge` | `pending` until a bill line proves it (rule 5D), then `billed`. | Until billed: the best estimate of the charge. The part the plan covered is on its own `plan_call` row. |
@@ -1380,7 +1392,7 @@ published plan facts.
 | F5 rows and month end | corrected | The frame's identity is plan call estimates + true-up + unused = fee. It leaves out the uncaptured usage of F6. Corrected: plan call estimates + true-up + uncaptured + unused = fee. The frame does not say what happens to a window that crosses the end of a month. |
 | F6 uncaptured usage | holds | Added: with no reading the two parts cannot be told apart, so one remainder row. Coverage is an upper bound when the allowance is measured. |
 | F7 savings | holds | Today the API-price value sits in `est_chat_usd` and is shown as the estimated figure, and `record_saving` refuses the source `plan` (dictionary M1-b, M4). |
-| F8 admission | corrected | A held batch expires after its declared interval. An image or search unit gets a finite high end only with sourced count and rate bounds. Without a rate, decision 15 marks `rate_not_known`, reports only the priced subtotal and admits calls with a warning. Only evidenced cap exceedance refuses a call; an estimate-only paid batch waits for approval. |
+| F8 admission | corrected | A held batch expires after its declared interval. An image or search unit gets a finite high end only with sourced count and rate bounds. Without a sourced rate, decision 15 retains `rate_not_known`, uses a catalogue-wide median proxy estimate when possible, and admits calls with a warning. With no catalogue-priced row for the unit kind, it reports only the priced subtotal and unpriced-unit count and alerts for a price. Only evidenced cap exceedance refuses a call; an estimate-only paid batch waits for approval. |
 | F9 routing | holds, with one line drawn | The sites that compare or rank a plan call at zero today are listed in the build flow (pull request 17). The frame says no path returns zero for a plan token. A path that reports real dollars still shows none for a plan call, because the fee row holds the real dollars (rule 3). |
 | F10 where facts live | corrected | The frame keeps readings "in state". A state file keeps the latest value only, so a month cannot be recomputed (dictionary R2, R3-a). Readings become rows. Seven settings that money code reads are not declared (dictionary S1-a). |
 | F11 history | holds | Today `delete` drops the original in three flows, and overage is booked as real dollars before any bill (dictionary M1-f, M1-h). |

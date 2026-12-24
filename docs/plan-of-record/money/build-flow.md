@@ -122,8 +122,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
 - **Gate.** `tests/test_cost_of_usage_contract.py`. Leaving out each of the eleven arguments is an
   error that names it (eleven cases), including reasoning level. Each invalid value is rejected. An unknown model with price
   evidence returns an estimate; a high end exists only with exhaustive evidenced rate and count bounds. With no dated price evidence for the model it
-  returns a sourced estimate where possible; if a search-call unit has no rate it returns
-  `rate_not_known`, an unpriced-unit list and only the priced subtotal. An exact price gives
+  returns a sourced estimate where possible; if a search-call unit has no sourced rate it retains
+  `rate_not_known` and uses decision 15's catalogue-wide median proxy for an estimated total,
+  or only the priced subtotal and unpriced-unit count when that kind has no catalogue row. An exact price gives
   low, high and amount equal only for provider-reported quantities and sufficiently precise
   occurrence time. A million estimated tokens at an exact $10 per million rate is estimated;
   the provider's later report of 400,000 tokens yields an exact $4 computation. A day-only call
@@ -131,7 +132,8 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   For every catalogue model with a price, the result equals today's `realtime_cost` and
   `batch_cost` for the same tokens. Fails before: the function does not exist.
   Coverage: models compared, out of 72 with a price. Each of the 3 without a shipped price
-  returns an estimate when evidence exists, or `rate_not_known` with no invented total.
+  returns an estimate when a sourced rate or catalogue-wide proxy exists, or `rate_not_known`
+  with no invented total when no catalogue row prices the unit kind.
 - **Output.** One function with a tested contract.
 - **Leaves unchanged.** Every caller and every stored number.
 - **Depends on** decision 1 (the `NOT_KNOWN` marker). The plan kind
@@ -167,7 +169,7 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   unchanged rate again leaves its start and source date where they were, and appends a check (fails before:
   `store/reference_data/catalog_price_authoring.py:60` together with `:114`). A band is chosen in
   the band's own time zone. A unit with no shipped rate follows the evidence order and gives an
-  estimate if evidence exists, otherwise `rate_not_known` and no total; it never uses the input rate (fails
+  estimate if a sourced rate or catalogue-wide proxy exists, otherwise `rate_not_known` and no total; it never uses the input rate (fails
   before: `store/reference_data/pricing.py:587-589`).
   Coverage: models with at least one dated row, out of 72; rows with a source address, out of all
   rows.
@@ -292,15 +294,17 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   (`store/reference_data/lane_stamp_pricing.py:4-12`), and reprice
   (`manage/admission/budget_unpriced.py:20-30`).
 - **Step.** Each asks `cost_of_usage` with the row's own instant and records the price row used.
-  A mined turn that cannot be priced exactly is recorded with a labelled estimate when evidence
-  exists; a unit with no sourced rate records `rate_not_known`, its priced subtotal and unpriced
-  units without inventing a complete total. It is never skipped.
+  A mined turn that cannot be priced exactly is recorded with a labelled estimate when a sourced
+  rate or catalogue-wide proxy exists; a unit with no sourced rate retains `rate_not_known` as
+  a disclosed gap. With no catalogue-priced row for its kind, it records the priced subtotal and
+  unpriced-unit count without inventing a complete total. It is never skipped.
 - **Gate.** `tests/test_row_writers_price_at_call_instant.py`. A row dated before a price change
   gets the older price (fails before: today's price is used,
   `store/money_ledger/ledger.py:492-508`, `generate/spend_capture/claudecode.py:278`). A mined
-  turn with an unknown model is recorded with an estimate when evidence exists, or the named
-  unpriced state otherwise. A $0.01 priced token charge plus two unpriced search calls stays a
-  $0.01 subtotal with no total (fails before: skipped at
+  turn with an unknown model is recorded with an estimate when a sourced rate or catalogue-wide
+  proxy exists, or the named unpriced state otherwise. A $0.01 priced token charge plus two
+  unpriced search calls stays a $0.01 subtotal with two unpriced units and no total when no
+  catalogue row prices search calls (fails before: skipped at
   `generate/spend_capture/claudecode.py:277-283` while the file's progress mark moves on,
   `:296-297`). The price row id is on the row.
   Coverage: row writers moved, out of row writers found.
@@ -349,8 +353,12 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   no rule for counting its tokens is refused whether or not a cap exists. The surfaces priced per
   unit and realtime embeddings, which use the first handler (B3).
 - **Step.** With inexact price evidence, check a dollar cap against a finite evidenced exposure
-  bound when one exists. If a unit has no sourced rate, record `rate_not_known`, list unpriced
-  units and show only the evidenced priced subtotal, with no total. Admit the call with a warning
+  bound when one exists. If a unit has no sourced rate, retain `rate_not_known` as a counted,
+  disclosed gap; use the median of the dated catalogue's rates for the same unit kind and
+  direction across all providers, name the source rows, and label the total as an estimate,
+  `catalogue-wide proxy, low confidence`, never exact or a bound or ceiling. With no catalogue
+  row priced for that kind, retain its units and flag, show only the priced subtotal and count
+  of unpriced units, and alert for a price to be added. Admit the call with a warning
   even when capped exposure has no proved ceiling; disclose that cap gap. A later rate leads to
   a correction under decision 12.
 - **Gate.** `tests/test_unknown_price_admits_with_high_end.py`. An unknown model under a cap is
@@ -358,10 +366,15 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   admitted when finite evidence gives a high end within the cap (fails before: refused,
   `manage/admission/gate.py:1790-1798`). A high end above the cap is refused and the cap is named.
   An image or search unit with no finite high end is admitted under a dollar cap with a warning
-  and unresolved cap exposure, with a named `rate_not_known` state, priced subtotal and unpriced-unit list, not
-  a total. A $5 proxy without exhaustive evidence cannot supply `high_usd = $5` or prove a
-  cap pass. A fixture with $0.01 of priced tokens and two unpriced search calls may report the
-  $0.01 subtotal but no $0.01 total. The request path makes no model call. A separate cap
+  and unresolved cap exposure, with a named `rate_not_known` state. Three dated catalogue
+  source rows for the same unit kind and direction at $2, $4 and $9 per million yield a
+  $4-per-million proxy: one million units gives a $4 estimated total labelled `catalogue-wide
+  proxy, low confidence`, with all three source rows named and the gap counted. With zero
+  catalogue-priced rows for that kind, no number is written for that unit and an alert asks for
+  a price. A $5 proxy without exhaustive evidence cannot supply `high_usd = $5` or prove a
+  cap pass. A fixture with $0.01 of priced tokens and two unpriced search calls, when no
+  catalogue row prices search calls, reports a $0.01 subtotal and two unpriced units but no
+  total. The request path makes no model call. A separate cap
   fixture has $8 pending real exposure and a proposed $5 under a $10 cap; it refuses while the
   booked real total stays unchanged.
   Coverage: correct admission outcomes, out of all price-evidence and cap combinations; target all.
@@ -387,9 +400,11 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   submitted nor refused: it waits (fails before: refused). Approving submits it. A hold approved
   while its high end is above a cap is not submitted: submission checks the high end against the
   caps again and refuses, naming the cap (fails before: approval submits with no cap check). A
-  paid batch with an unpriced unit is `rate_not_known`, lists unpriced units and waits for
-  explicit approval; a cap with unknown bound remains a disclosed gap after approval. A fixture with
-  $0.01 priced tokens and two unpriced search calls has no total or evidenced cap bound. A
+  paid batch with an unsourced unit retains `rate_not_known`, uses a catalogue-wide proxy
+  estimate when available and waits for explicit approval; a cap with unknown bound remains a
+  disclosed gap after approval. A fixture with $0.01 priced tokens and two unpriced search
+  calls has only that subtotal, two unpriced units and no evidenced cap bound or total when no
+  catalogue row prices search calls. A
   hold past its
   time is `expired` and is not submitted. A batch with an exact price is never held. The three
   interfaces show the same holds.
@@ -408,16 +423,19 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   Three places that take a zero in place of a price: the vision estimate on the tool server, the
   corpus estimate and the bulk delegate's running budget. The function behind the first two
   returns 0.0 (`store/reference_data/pricing.py:612-622`).
-- **Step.** Each uses sourced rates and finite bounds when available. A unit with none is
-  `rate_not_known`: work warns and records a priced subtotal without a total; capped work with
+- **Step.** Each uses sourced rates and finite bounds when available. A unit with no sourced
+  rate retains `rate_not_known` and uses decision 15's catalogue-wide proxy when available;
+  with no catalogue-priced row for its kind, work warns, records only the priced subtotal and
+  unpriced-unit count, and alerts for a price. Capped work with
   unknown bound discloses exposure; estimate-only paid batches wait for approval. A place that returned zero
   returns this named state instead. Diagnostics report the same state.
 - **Gate.** `tests/test_unknown_price_other_surfaces.py`. One case per B3 item and per zero place.
   Each fails before with a refusal, a raised error or a zero. A capped request with $5 proxy
   and no evidenced ceiling admits with a warning and no invented high end; a proved $12 high
   end against a $10 cap refuses.
-  The $0.01 priced-token plus two unpriced-search-call fixture never displays a complete total
-  on any surface. The $8 pending plus $5 proposed under a $10 cap refuses without booking $8.
+  The $0.01 priced-token plus two unpriced-search-call fixture, with no catalogue row pricing
+  search calls, displays only the $0.01 subtotal and two unpriced units on every surface.
+  The $8 pending plus $5 proposed under a $10 cap refuses without booking $8.
   Coverage: B3 items closed, 11 of 11: items 1, 2 and 5 in pull request 8; 3, 4 and 6 in pull
   request 9; 7 to 10 here; item 11, the dated lookup that raises, in pull requests 2 and 5. Zero
   places closed: 3 of 3.
@@ -446,8 +464,9 @@ Each entry reads: source, step, gate, output; then what it leaves unchanged.
   proposal keeps the old version and records the unresolved price gap (fails before: no such row is ever
   recorded, and one path returns 0.0 (`store/reference_data/pricing.py:612-622`)).
   Coverage: models seen without a shipped price and with usable rate evidence that have an
-  estimated row, out of all such models; target all. Models with no sourced rate carry
-  `rate_not_known`, a priced subtotal where possible, and no complete total; they do not
+  estimated row, out of all such models; target all. Models with no sourced rate retain
+  `rate_not_known` and use a catalogue-wide proxy estimate when available; with no catalogue
+  row priced for the unit kind, they have only a priced subtotal and unpriced-unit count. They do not
   enter that denominator.
 - **Output.** A lasting, labelled price for an unknown model.
 - **Leaves unchanged.** Shipped prices.
