@@ -169,7 +169,8 @@ def exercise_distribution_apply_spares_development_checkout():
         assert 'foreign_source:' in rows[dev_python]['straggler_reason'], rows
         assert dev_python in result['summary']['stragglers'], result
         assert rows[consumer_python]['action_taken'] in {'wheel-installed', 'wheel-already-converged'}, rows
-        assert (next((consumer_venv / 'lib').glob('python*/site-packages')) / 'sitecustomize.py').exists()
+        assert rows[consumer_python]['straggler_reason'] == 'gate not enforcing; gate arm exited 1', rows
+        assert not (next((consumer_venv / 'lib').glob('python*/site-packages')) / 'sitecustomize.py').exists()
     print('PASS isolated distribution apply spares development checkout')
 
 

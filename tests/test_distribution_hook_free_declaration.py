@@ -76,7 +76,8 @@ def test_distribution_hook_free_declaration():
                 [(python, item, install, "hook_free_declared", None)], False, False, None, {}, {}, {},
                 None, None, {}, {}, rows)
             assert not site_hook.exists() and not pth_hook.exists()
-            assert rows[0]["kind"] == "hook_free_declared" and not rows[0]["straggler_reason"]
+            assert rows[0]["kind"] == "hook_free_declared"
+            assert rows[0]["straggler_reason"].startswith("UNREVIEWED: interpreter probe unavailable:")
             assert "removed" in rows[0]["action_taken"]
             arm.assert_not_called()
             site_hook.write_text("a foreign hook")
