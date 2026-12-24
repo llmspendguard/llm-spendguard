@@ -106,6 +106,8 @@ install_domain_context_surface(globals(), {
     "recycle_idle_ledger_connections": "spendguard.store.configuration.config:recycle_idle_ledger_connections",
     "refuse_isolated_cli_launch": "spendguard.store.configuration.config:refuse_isolated_cli_launch",
     "register_configured_package_exit_stop": "spendguard.platform.platform_resolver_bootstrap:register_configured_package_exit_stop",
+    "new_package_exit_bounded_executor": "spendguard.platform.platform_resolver_bootstrap:new_package_exit_bounded_executor",
+    "package_exit_pool_health": "spendguard.platform.package_process_lifecycle_hooks:package_exit_pool_health",
     "EXIT_PHASE_LEDGER_CLOSE": "spendguard.platform.package_process_lifecycle_hooks:EXIT_PHASE_LEDGER_CLOSE",
     "EXIT_PHASE_LEDGER_WORKERS": "spendguard.platform.package_process_lifecycle_hooks:EXIT_PHASE_LEDGER_WORKERS",
     "EXIT_PHASE_PRODUCERS": "spendguard.platform.package_process_lifecycle_hooks:EXIT_PHASE_PRODUCERS",

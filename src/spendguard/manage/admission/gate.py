@@ -3078,6 +3078,21 @@ def _print_cached_batch_completeness(ledger_sync):
         print(f"  batch completeness: not evaluated — check failed ({verdict_error})")
 
 
+def _print_doctor_executor_pool_health(settlement_backlog):
+    """Show the exit-coordinator pool record that settlement_backlog_health carries:
+    a named degradation when the pool factory fell back to the standard executor, and
+    any pools cut off at the shared exit grace with their per-call terminal counts."""
+    exit_pools = settlement_backlog.get("executor_pools") or {}
+    if exit_pools.get("degraded"):
+        print(f"  executor pools: 🔴 DEGRADED — {exit_pools['degraded_reason']}")
+    if exit_pools.get("pools_cut_off"):
+        print(f"  executor pools: {exit_pools['pools_cut_off']} pool(s) cut off at the exit grace, "
+              f"{exit_pools['calls_abandoned']} call(s) still cut off (this process)")
+    if exit_pools.get("calls_finished_after_cutoff"):
+        print(f"  executor pools: {exit_pools['calls_finished_after_cutoff']} cut-off call(s) later finished "
+              "and were recorded as finished (this process)")
+
+
 def control_gate_runtime(cmd: str = "status", live: bool = False):
     """Render gate status and return the diagnostic contract.
 
@@ -3401,6 +3416,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                 if _settlement_backlog["count"]:
                     print(f"  settlement backlog: {_settlement_backlog['count']} outstanding; "
                           f"oldest {_settlement_backlog['oldest_age_s']:.1f}s (this process)")
+                _print_doctor_executor_pool_health(_settlement_backlog)
                 if not _tc["configured"]:                 # code looks protected. doctor is where that becomes visible.
                     print("  bulk lanes: 🔴 NOT CONFIGURED — advisor.tiers unset, so a --tier bulk_delegate fan refuses every task.")
                     if _tc["idle"]:

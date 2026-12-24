@@ -367,7 +367,8 @@ def sweep_outcome(result, *, read_error=None, write_failed=False, reasons=None):
 
 def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
     """Estimate or concurrently probe lanes and metered providers within one monotonic deadline."""
-    from concurrent.futures import ThreadPoolExecutor, wait
+    from concurrent.futures import wait
+    from spendguard.store.configuration import new_package_exit_bounded_executor
     shared_reasons = reasons if reasons is not None else SweepReasonAccumulator()
     if deadline is None:
         deadline = time.monotonic() + HEALTH_OVERALL_DEADLINE_S
@@ -457,7 +458,7 @@ def sweep(run=False, timeout_s=20, deadline=None, reasons=None):
         return result
     out = {"estimate": estimate, "lanes": {}, "metered": {},
            "warmup_s": time.monotonic() - warmup_started, "lane_scheduling": {}}
-    pool = ThreadPoolExecutor(max_workers=HEALTH_PROBE_WORKERS)
+    pool = new_package_exit_bounded_executor(max_workers=HEALTH_PROBE_WORKERS)
     futures = {}
 
     def _timed_health_metered_probe(prov, mid, budget):
@@ -697,8 +698,9 @@ def remediate(sweep_result, model=None, deadline=None, reasons=None):
     """Classify failed resources concurrently, returning pending actions at the monotonic deadline."""
     import time
     import contextvars
-    from concurrent.futures import ThreadPoolExecutor, wait
+    from concurrent.futures import wait
     import spendguard.manage.admission.admission_accessors as gate
+    from spendguard.store.configuration import new_package_exit_bounded_executor
 
     def _recorded_remediation(kind, name, fields):
         token = _REMEDIATION_REASON_SINK.set(reasons)
@@ -727,7 +729,7 @@ def remediate(sweep_result, model=None, deadline=None, reasons=None):
             if not fields.get("reachable") and fields.get("reason") not in ("overall deadline exceeded", _HEALTH_NO_PROBE_TARGET)]
     if not down:
         return []
-    pool = ThreadPoolExecutor(max_workers=min(len(down), _REMEDIATION_WORKERS))
+    pool = new_package_exit_bounded_executor(max_workers=min(len(down), _REMEDIATION_WORKERS))
     pending = {pool.submit(contextvars.copy_context().run, _recorded_remediation, kind, name, fields):
                (kind, name, fields) for kind, name, fields in down}
     timeout = None if deadline is None else max(0.0, deadline - time.monotonic())

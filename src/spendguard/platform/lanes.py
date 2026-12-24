@@ -439,14 +439,15 @@ def probe(timeout_s=None, deadline=None, scheduling=None, include_disabled=False
 
 def _probe_lane_set(timeout_s, deadline, scheduling, include_disabled, record_reason=None):
     """Probe enabled lanes concurrently, returning explicit timeout rows at the deadline."""
-    from concurrent.futures import ThreadPoolExecutor, wait
+    from concurrent.futures import wait
     import contextvars
+    from spendguard.store.configuration import new_package_exit_bounded_executor
     mods = _lane_mods()
     rows = []
     facts = _lane_probe_scheduling_facts()
     if scheduling is not None:
         scheduling.update(facts)
-    pool = ThreadPoolExecutor(max_workers=facts["workers"])
+    pool = new_package_exit_bounded_executor(max_workers=facts["workers"])
     pending = {}
     try:
         for ln in lanes_status()["lanes"]:

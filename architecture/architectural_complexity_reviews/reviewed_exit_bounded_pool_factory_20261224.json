@@ -1,0 +1,26 @@
+{
+  "justification": "Owner decisions 2026-12-15 (function first, complexity iteratively) and 2026-12-24 (yes build the pool factory): one exit-bounded executor factory in the process-lifecycle module replaces direct pool construction at 14 sites, with per-call cut-off accounting and resolution of waiting requests at exit; values recorded for the files this change touches, simplification queued as follow-up.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/storm_coalescer.py": {
+      "old": {
+        "max_cc": 24,
+        "mi": 26.795439908584555
+      },
+      "new": {
+        "max_cc": 24,
+        "mi": 26.481664122939893
+      }
+    },
+    "src/spendguard/platform/package_process_lifecycle_hooks.py": {
+      "old": {
+        "max_cc": 6,
+        "mi": 61.57275334857524
+      },
+      "new": {
+        "max_cc": 7,
+        "mi": 45.765178358253074
+      }
+    }
+  }
+}

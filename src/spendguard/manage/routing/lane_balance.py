@@ -242,10 +242,19 @@ _settlement_executor_lock = _settlement_threading.Lock()
 
 
 def settlement_backlog_health():
-    """Report outstanding settlement callbacks in this process without starting the pool."""
+    """Report outstanding settlement callbacks in this process without starting the pool.
+
+    The executor-pool exit record (pools cut off at the exit grace, calls
+    abandoned, factory fallback degradation) lives with the package exit
+    coordinator and is merged here — the ONE place the abandoned count is
+    surfaced — rather than inventing a second record.
+    """
     with _settlement_executor_lock:
         executor = _settlement_callback_executor
-    return executor.settlement_backlog() if executor else {"count": 0, "oldest_age_s": 0.0}
+    health = dict(executor.settlement_backlog()) if executor else {"count": 0, "oldest_age_s": 0.0}
+    from spendguard.store.configuration import package_exit_pool_health
+    health["executor_pools"] = package_exit_pool_health()
+    return health
 
 
 def _bulk_sized_lane_deadline(lane, model, prompt, intent, base_s):

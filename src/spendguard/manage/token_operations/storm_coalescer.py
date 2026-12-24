@@ -33,7 +33,7 @@ import logging
 import traceback
 import threading
 import time
-from concurrent.futures import Future, InvalidStateError, ThreadPoolExecutor
+from concurrent.futures import Future, InvalidStateError
 
 
 _storm_coalescer_instances = weakref.WeakSet()
@@ -146,16 +146,14 @@ class StormCoalescer:
         # `_exit_stopped` is created by the exit hook itself (getattr-read in submit_request):
         # late submits after the interpreter-exit stop resolve, never raise.
         self._realtime_concurrency = int(realtime_concurrency)
-        self._rt_pool = ThreadPoolExecutor(max_workers=self._realtime_concurrency, thread_name_prefix="storm-rt")
         self._route_concurrency = int(route_concurrency)
         self._batch_concurrency = int(batch_concurrency)
-        self._route_pool = ThreadPoolExecutor(max_workers=self._route_concurrency, thread_name_prefix="storm-route")
-        self._batch_pool = ThreadPoolExecutor(max_workers=self._batch_concurrency, thread_name_prefix="storm-batch")
+        self._make_exit_bounded_pools()
         _storm_coalescer_instances.add(self)
         self._inflight = []              # routing/batch futures, so close() can drain to completion (N:N on shutdown)
         self._rt_reserved = []           # monotonic ts of realtime slots RESERVED in the rolling horizon (I20: reserve
-        #                                  realtime capacity ACROSS overlapping cohorts so a sustained fan overflows to
-        #                                  batch instead of getting a fresh full budget every cohort)
+                                         # realtime capacity ACROSS overlapping cohorts so a sustained fan overflows to
+                                         # batch instead of getting a fresh full budget every cohort)
         # observability — honest, per-instance evidence the tests assert on (never spendguard's own logs)
         self.cohorts = 0
         self.realtime_served = 0
@@ -164,6 +162,15 @@ class StormCoalescer:
         self.batch_served = 0
         self.batch_jobs = 0
         self.close_abandoned = 0        # futures close() stopped waiting on at its drain deadline — SURFACED, never silent
+
+    def _make_exit_bounded_pools(self):
+        """(Re)create the three pools from the ONE package factory: workers are daemon and the
+        interpreter never joins them at shutdown; the package exit coordinator stops them inside
+        the shared exit grace. Called from __init__ and from the fork-child reset."""
+        from spendguard.store.configuration import new_package_exit_bounded_executor
+        self._rt_pool = new_package_exit_bounded_executor(max_workers=self._realtime_concurrency, thread_name_prefix="storm-rt")
+        self._route_pool = new_package_exit_bounded_executor(max_workers=self._route_concurrency, thread_name_prefix="storm-route")
+        self._batch_pool = new_package_exit_bounded_executor(max_workers=self._batch_concurrency, thread_name_prefix="storm-batch")
 
     @property
     def realtime_budget(self):
@@ -268,6 +275,8 @@ class StormCoalescer:
                 if cohort is None:
                     return
                 fut = self._route_pool.submit(self._route_cohort, cohort)
+                fut.add_done_callback(lambda f, pends=cohort: self._resolve_cancelled_pool_work(
+                    f, pends, "route job cancelled at pool stop"))
                 fut.add_done_callback(self._drop_inflight)
                 with self._lock:
                     self._inflight.append(fut)
@@ -293,6 +302,15 @@ class StormCoalescer:
                 self._inflight.remove(fut)
             except ValueError:
                 pass
+
+    def _resolve_cancelled_pool_work(self, future, pends, msg):
+        """Pool-future done-callback: a future CANCELLED before it ran (the package exit
+        stop cancels queued pool work; a submit after the stop is refused already-cancelled)
+        means its callable never executed, so the requests it carried would wait on a result
+        that never comes. Resolve them now with the typed-error outcome. A future that ran
+        is never cancelled, and _set resolves exactly once, so a raced resolution is safe."""
+        if future.cancelled():
+            self._resolve_error(pends, msg)
 
     def _drain_cohort(self):
         """Block for the first pending, then accumulate until the FIRST logical break: (a) quiescence — no new arrival
@@ -335,6 +353,8 @@ class StormCoalescer:
         if overflow:
             try:
                 fut = self._batch_pool.submit(self._run_batch_overflow, overflow, 0)   # batch may block minutes → own pool
+                fut.add_done_callback(lambda f, pends=overflow: self._resolve_cancelled_pool_work(
+                    f, pends, "batch job cancelled at pool stop"))
                 fut.add_done_callback(self._drop_inflight)
                 with self._lock:
                     self._inflight.append(fut)
@@ -357,7 +377,6 @@ class StormCoalescer:
         if not all(budget > 0 and math.isfinite(budget) for budget in callback_budgets):
             raise ValueError("realtime callback budget must be finite and positive")
         pacing_budget_s = (len(pend) - 1) / self.sustainable_rate_per_s
-        attempt_started = {p.seq: threading.Event() for p in pend}
         attempt_deadlines = {}
         budgets_by_sequence = {p.seq: budget for p, budget in zip(pend, callback_budgets)}
 
@@ -369,7 +388,6 @@ class StormCoalescer:
                         return
                     request_deadline = getattr(p.req, "deadline_at", None) or math.inf
                     attempt_deadlines[p.seq] = min(time.monotonic() + budgets_by_sequence[p.seq], request_deadline)
-                    attempt_started[p.seq].set()
                     if time.monotonic() >= request_deadline:
                         reroute.append(p)
                         return
@@ -396,16 +414,31 @@ class StormCoalescer:
         # workers that never start. It begins once the entire cohort is submitted.
         submitted_at = time.monotonic()
         realtime_timeout_count = 0
+        pool_cancelled = []
         for index, (p, f) in enumerate(zip(pend, futs)):
+            if f.cancelled():
+                # The pool stop cancelled this call before it ran (or the submit was
+                # refused after the stop): no worker owns it, so resolve it here rather
+                # than wait out a queue allowance for an attempt that can never start.
+                pool_cancelled.append(p)
+                continue
             request_deadline = getattr(p.req, "deadline_at", None) or math.inf
             queue_deadline = min(submitted_at + pacing_budget_s
                                  + (index // self._realtime_concurrency + 1) * max(callback_budgets),
                                  request_deadline)
-            attempt_started[p.seq].wait(timeout=max(0.0, queue_deadline - time.monotonic()))
+            # No separate attempt_started wait: the future wait inside await_realtime_attempt
+            # already bounds a never-started attempt at queue_deadline (an attempt that begins
+            # mid-wait is re-read under rl_lock), and unlike the event wait it wakes the MOMENT
+            # the pool stop cancels this future — so a cancelled call resolves promptly instead
+            # of sitting out its queue allowance on a result that can never come.
             if await_realtime_attempt(f, rl_lock, attempt_deadlines, queue_deadline, p.seq,
                                       coordinator_timed_out_sequences):
                 reroute.append(p)
                 realtime_timeout_count += 1
+            elif f.cancelled():
+                pool_cancelled.append(p)   # cancelled behind the coordinator's wait: same stranded case
+        if pool_cancelled:
+            self._resolve_error(pool_cancelled, "realtime call cancelled at pool stop")
         if reroute:
             with self._lock:
                 self.realtime_429_rerouted += len(reroute) - realtime_timeout_count
@@ -505,9 +538,7 @@ class StormCoalescer:
         self._stop = False
         self._exit_stopped = False
         self._exit_hook_registered = False
-        self._rt_pool = ThreadPoolExecutor(max_workers=self._realtime_concurrency, thread_name_prefix="storm-rt")
-        self._route_pool = ThreadPoolExecutor(max_workers=self._route_concurrency, thread_name_prefix="storm-route")
-        self._batch_pool = ThreadPoolExecutor(max_workers=self._batch_concurrency, thread_name_prefix="storm-batch")
+        self._make_exit_bounded_pools()
 
     def stop_planner_at_exit(self, deadline=None):
         """Stop planner admission; let already submitted pool work finish as before."""

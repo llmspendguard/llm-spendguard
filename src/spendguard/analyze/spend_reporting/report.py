@@ -258,8 +258,11 @@ def _fetch_sources_concurrently(month_start):
     missing key still fails the report loudly), while gpu_by_day already returns its own ({}, note) on any error."""
     import concurrent.futures as cf
     import time
+    from spendguard.store.configuration import new_package_exit_bounded_executor
 
-    ex = cf.ThreadPoolExecutor(max_workers=REPORT_SOURCE_FETCH_WORKER_COUNT, thread_name_prefix="sg-report")
+    # The ONE package pool factory: exit-bounded workers the interpreter never joins at
+    # shutdown, stopped by the package exit coordinator inside the shared exit grace.
+    ex = new_package_exit_bounded_executor(max_workers=REPORT_SOURCE_FETCH_WORKER_COUNT, thread_name_prefix="sg-report")
     completed_normally = False
     try:
         f_oai = ex.submit(openai_by_day, since=month_start)      # page-bound to the window (was all-history)

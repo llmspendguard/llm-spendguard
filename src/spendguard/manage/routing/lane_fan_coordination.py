@@ -4,11 +4,19 @@ from dataclasses import dataclass, field
 
 
 def _fan_runtime_dependencies():
-    """Supply the coordinator's clock and futures implementation."""
+    """Supply the coordinator's clock and futures implementation.
+
+    The futures namespace is concurrent.futures with ThreadPoolExecutor rebound
+    to the package's ONE pool factory, so every fan/hedge pool is exit-bounded:
+    workers are daemon and the interpreter never joins them at shutdown."""
     import concurrent.futures
     import time
+    from types import SimpleNamespace
+    from spendguard.store.configuration import new_package_exit_bounded_executor
 
-    return time, concurrent.futures
+    return time, SimpleNamespace(
+        **{**vars(concurrent.futures),
+           "ThreadPoolExecutor": new_package_exit_bounded_executor})
 
 
 HEDGE_AMBIGUOUS_ADMISSION = "broker_connection_lost_after_admission"

@@ -931,7 +931,6 @@ def classify_evidence(chunks, run=False, batch_size=20):
                   for b, body in zip(batches, bodies))
         ui.estimate_only(action="agentic recall: classify %d cost-candidate chunks (spend-evidence + lesson)" % len(todo), cost=est)
         return res
-    import concurrent.futures as _cf
     import contextvars
 
     def _run_batch(arg):                                  # one nano call per batch; PARALLEL (corpus = 100s of batches)
@@ -939,7 +938,8 @@ def classify_evidence(chunks, run=False, batch_size=20):
         with _call_corpus_accessors.resolve_calls_context(intent="spendguard:classify_evidence"):
             r = _execution_accessors.resolve_call(model, body, max_tokens=25 * len(b) + 200, system=_EVIDENCE_SYS)
         return b, r
-    with _cf.ThreadPoolExecutor(max_workers=8) as ex:
+    from spendguard.store.configuration import new_package_exit_bounded_executor
+    with new_package_exit_bounded_executor(max_workers=8) as ex:
         for b, r in (future.result() for future in
                      [ex.submit(contextvars.copy_context().run, _run_batch, arg) for arg in zip(batches, bodies)]):
             if r.get("error"):
