@@ -224,6 +224,7 @@
   "entry_points": {
     "package_import": {
       "atexit_registrations": [
+        "spendguard.store.spend_search.ledger_request_cursor.stop_managed_read_expiry_worker",
         "spendguard.store.money_ledger.ledger_writer.close_ledger_writers",
         "spendguard.generate.spend_capture.realtime_spend_recorder._rt_flush"
       ],
@@ -424,6 +425,7 @@
     },
     "module_main": {
       "atexit_registrations": [
+        "spendguard.store.spend_search.ledger_request_cursor.stop_managed_read_expiry_worker",
         "spendguard.store.money_ledger.ledger_writer.close_ledger_writers",
         "spendguard.generate.spend_capture.realtime_spend_recorder._rt_flush"
       ],
@@ -626,6 +628,7 @@
     },
     "sitecustomize_hook": {
       "atexit_registrations": [
+        "spendguard.store.spend_search.ledger_request_cursor.stop_managed_read_expiry_worker",
         "spendguard.store.money_ledger.ledger_writer.close_ledger_writers",
         "spendguard.generate.spend_capture.realtime_spend_recorder._rt_flush"
       ],
@@ -826,6 +829,7 @@
     },
     "usercustomize_hook": {
       "atexit_registrations": [
+        "spendguard.store.spend_search.ledger_request_cursor.stop_managed_read_expiry_worker",
         "spendguard.store.money_ledger.ledger_writer.close_ledger_writers",
         "spendguard.generate.spend_capture.realtime_spend_recorder._rt_flush"
       ],
@@ -1026,6 +1030,7 @@
     },
     "sdk_before_package": {
       "atexit_registrations": [
+        "spendguard.store.spend_search.ledger_request_cursor.stop_managed_read_expiry_worker",
         "spendguard.store.money_ledger.ledger_writer.close_ledger_writers",
         "spendguard.generate.spend_capture.realtime_spend_recorder._rt_flush"
       ],
@@ -1226,6 +1231,7 @@
     },
     "sdk_after_package": {
       "atexit_registrations": [
+        "spendguard.store.spend_search.ledger_request_cursor.stop_managed_read_expiry_worker",
         "spendguard.store.money_ledger.ledger_writer.close_ledger_writers",
         "spendguard.generate.spend_capture.realtime_spend_recorder._rt_flush"
       ],
@@ -1426,6 +1432,7 @@
     },
     "gate_submodule_import": {
       "atexit_registrations": [
+        "spendguard.store.spend_search.ledger_request_cursor.stop_managed_read_expiry_worker",
         "spendguard.store.money_ledger.ledger_writer.close_ledger_writers",
         "spendguard.generate.spend_capture.realtime_spend_recorder._rt_flush"
       ],
