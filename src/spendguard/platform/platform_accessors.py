@@ -40,6 +40,9 @@ CONSUMER_ROLE_EPHEMERAL = "ephemeral"
 SUPERVISION_LAUNCHD = "launchd"
 FLEET_RESTARTS_ENABLED_DEFAULT = True
 FLEET_RESTARTS_ENABLED_ENV = "SPENDGUARD_FLEET_RESTARTS_ENABLED"
+# Runtime default for the declared fleet.restart_confirm_timeout_s setting: the bounded wait for
+# observing a requested supervised restart running the target code before the rollout judges the row.
+FLEET_RESTART_CONFIRM_TIMEOUT_DEFAULT_S = 30.0
 _SENTINEL = "spendguard-gate-hook/v1"
 _PTH_SENTINEL = "spendguard-gate-hook/v2"
 # Shared by installation checks and user-site management without importing

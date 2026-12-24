@@ -63,6 +63,28 @@ the exit code nonzero; only `summary.stragglers` and `summary.unreviewed` do. Fa
 previous hook files. Declared hook-free and superseded service
 environments retain their explicit hook-removal behavior.
 
+A running process (an `api:` row) is judged by `distribute` and `distribute --check` on one fact both
+commands observe: whether the process is running the target version's code, plus whether anything
+supervises it. A restart is requested only for a process that has not converged, and a supervised
+service is judged on the registration observed after its restart, bounded by the declared
+`fleet.restart_confirm_timeout_s` wait — never on the pre-restart snapshot. If the restart cannot be
+requested, or the service is not observed on the target within the wait, the row is a straggler with
+the named reason. A running process nothing supervises that still runs the earlier code is never
+killed: its verdict is `pending_until_process_ends` — it moves to the new version when the process
+ends, and nothing supervises it, so the rollout cannot restart it — decided by the single mapping in
+`rollout_row_verdict`. Both commands list each such process in `summary.pending` by pid and command
+name only (never arguments); pending rows never make the exit code nonzero — only
+`summary.stragglers` and `summary.unreviewed` do. Every other class that is neither converged nor a
+straggler nor unreviewed carries the path that moves it to the new version in its row reason and in
+`summary.class_paths`. A successful apply run (never `--check` or `--dry-run`, which stay
+read-only) refreshes the surface manifest cache through its one writer, `build_surface_manifest`, so
+the cache carries the running version, and retires each registration whose interpreter is proven
+absent through the one registry writer, reporting the count as
+`summary.absent_registrations_pruned` — a re-created environment registers itself again on its next
+gated run, so the next run lists none. `--check` reports a stale cache as an unreviewed row whose
+reason names the remedy, `spendguard manifest build`, and keeps listing absent registrations as
+proven-gone rows without pruning them.
+
 Distribution stores and selects wheels in a commit-specific cache directory. It only reuses a wheel when its
 recorded build commit matches the target; an unattributed wheel is rebuilt from that commit. The installer receives
 only the selected commit's wheel, and installed content is checked against that wheel. A rollback resolves the

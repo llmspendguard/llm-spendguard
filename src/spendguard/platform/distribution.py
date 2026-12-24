@@ -639,7 +639,7 @@ def distribution_manifest_cache_status(persisted_manifest, roots, audit_settings
               "authoritative": False, "reason": None, "reason_code": None}
     if writer != SPENDGUARD_WRITER_VERSION:
         status["reason_code"] = DISTRIBUTION_MANIFEST_WRITER_MISMATCH_CODE
-        status["reason"] = "writer version mismatch; stale, re-enumerate"
+        status["reason"] = "writer version mismatch; stale, re-enumerate with spendguard manifest build"
         return status
     try:
         ttl = float(distribution_config_value("enumeration_cache_ttl_s"))
@@ -1136,7 +1136,13 @@ def attest_distribution_host(target, settings):
 
 
 def attest_distribution_api_consumers(target, *, check=False, dry_run=False, settings=None, restart_refusal=None):
-    """Require the process's own governance registration plus fresh installation proof."""
+    """Require the process's own governance registration plus fresh installation proof.
+
+    A running process is judged on one fact distribute and distribute --check both observe:
+    whether it is running the target version's code, plus whether anything supervises it. A
+    restart is requested only for a process that has not converged, and a supervised service is
+    judged on the registration observed after its restart within the declared confirmation
+    wait, never on the pre-restart snapshot."""
     policy = distribution_policy() if settings is None else settings
     before = fleet.running_consumers(prune=False)
     rows = []
@@ -1151,72 +1157,91 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
         surface = f"api:{consumer['pid']}"
         action = "none"
         candidate = consumer
-        restart_ok = True
         restarted = None
+        successor = None
         refusal = restart_refusal(consumer) if restart_refusal else None
         python = candidate.get("python_executable")
-        pin = None
-        pin_error = None
-        expected = target["version"]
-        if python:
-            try:
-                venv = Path(python).parent.parent
-                expected = setup.expected_venv_version(venv, target["version"])
-                pin = setup.read_venv_version_pin(venv)
-            except (OSError, ValueError) as exc:
-                pin_error = str(exc)
-        if not check and not dry_run and not refusal and pin is None and not pin_error:
-            restarted = fleet.restart_stale(apply=True, consumer_id=str(consumer["pid"]), all_supervised=True)
-            action = "restart-requested"
-            restart_ok = bool(restarted.get(fleet.FLEET_RESTART_REQUESTED_KEY))
-        elif dry_run and not check and not refusal and pin is None and not pin_error:
-            action = "would-restart"
-        probe = probe_distribution_interpreter(python, policy) if python else {"confirmed": False, "error": "registered interpreter unavailable"}
-        if candidate.get("served_sha") is None and python and pin is None and not pin_error:
-            try:
-                install = inspect_distribution_install(python, policy)
-                from . import manifest
-                record_matches, record_reason = compare_distribution_wheel_record(probe, target)
-                wheel_on_target = (install.get("install_kind") == manifest.MANIFEST_WHEEL_KIND
-                                   and distribution_install_attestation(install, probe, target)[0]
-                                   and probe.get("sha") is None and record_matches)
-            except (OSError, subprocess.SubprocessError, ValueError) as exc:
-                install = {"error": str(exc)}
+        identity = None
+        while True:
+            pin = None
+            pin_error = None
+            expected = target["version"]
+            if python:
+                try:
+                    venv = Path(python).parent.parent
+                    expected = setup.expected_venv_version(venv, target["version"])
+                    pin = setup.read_venv_version_pin(venv)
+                except (OSError, ValueError) as exc:
+                    pin_error = str(exc)
+            probe = probe_distribution_interpreter(python, policy) if python else {"confirmed": False, "error": "registered interpreter unavailable"}
+            if candidate.get("served_sha") is None and python and pin is None and not pin_error:
+                try:
+                    install = inspect_distribution_install(python, policy)
+                    from . import manifest
+                    record_matches, record_reason = compare_distribution_wheel_record(probe, target)
+                    wheel_on_target = (install.get("install_kind") == manifest.MANIFEST_WHEEL_KIND
+                                       and distribution_install_attestation(install, probe, target)[0]
+                                       and probe.get("sha") is None and record_matches)
+                except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                    install = {"error": str(exc)}
+                    record_reason = None
+                    wheel_on_target = False
+            else:
+                install = None
                 record_reason = None
                 wheel_on_target = False
-        else:
-            install = None
-            record_reason = None
-            wheel_on_target = False
-        if pin is not None:
-            on_version = (candidate.get("version") == expected and probe.get("version") == expected
-                          and probe.get("metadata_version") == expected)
-            if not on_version:
-                pin_error = f"pinned version {pin}, installed version {probe.get('metadata_version') or 'missing'}, running version {candidate.get('version') or 'missing'}"
-        else:
-            on_version = (not pin_error and candidate.get("version") == expected and
-                          (wheel_on_target or (candidate.get("served_sha") == target["sha"]
-                                               and distribution_interpreter_on_target(probe, target))))
-        identity = fleet._classify_fleet_pid_identity(candidate.get("pid"), candidate.get("pid_create_time"), candidate.get("pid_psutil_version")) if candidate else None
+            if pin is not None:
+                on_version = (candidate.get("version") == expected and probe.get("version") == expected
+                              and probe.get("metadata_version") == expected)
+                if not on_version:
+                    pin_error = f"pinned version {pin}, installed version {probe.get('metadata_version') or 'missing'}, running version {candidate.get('version') or 'missing'}"
+            else:
+                on_version = (not pin_error and candidate.get("version") == expected and
+                              (wheel_on_target or (candidate.get("served_sha") == target["sha"]
+                                                   and distribution_interpreter_on_target(probe, target))))
+            identity = fleet._classify_fleet_pid_identity(candidate.get("pid"), candidate.get("pid_create_time"), candidate.get("pid_psutil_version")) if candidate else None
+            if identity == fleet._FLEET_PID_GONE:
+                # The consumer died between inventory and attestation: restart_stale's prune already
+                # recorded the retirement, and the next enumeration will not list the registration.
+                break
+            healthy = bool(candidate.get("identity_verified") and candidate.get("liveness") == fleet._FLEET_PID_VERIFIED_LIVE
+                           and identity == fleet._FLEET_PID_VERIFIED_LIVE and candidate.get("dirty") is False
+                           and candidate.get("gate_enforcing") is True
+                           and probe.get("confirmed") and probe.get("gate_enforcing"))
+            if refusal:
+                on_version = healthy = False
+            if check or dry_run or refusal or restarted is not None or pin is not None or pin_error or (on_version and healthy):
+                if dry_run and not check and not refusal and pin is None and not pin_error and not (on_version and healthy):
+                    action = "would-restart"
+                break
+            restarted = fleet.restart_stale(apply=True, consumer_id=str(consumer["pid"]), all_supervised=True, confirm=True)
+            action = "restart-requested"
+            successor = next((entry for entry in restarted.get(fleet.FLEET_RESTART_CONFIRMED_KEY) or ()
+                              if entry.get("launchd_label") == consumer.get("supervision_ref")), None)
+            if successor is None or successor.get("registration") is None:
+                break
+            candidate = successor["registration"]
+            python = candidate.get("python_executable") or python
         if identity == fleet._FLEET_PID_GONE:
-            # The consumer died between inventory and attestation: restart_stale's prune already
-            # recorded the retirement, and the next enumeration will not list the registration.
             continue
-        healthy = bool(candidate.get("identity_verified") and candidate.get("liveness") == fleet._FLEET_PID_VERIFIED_LIVE
-                       and identity == fleet._FLEET_PID_VERIFIED_LIVE and candidate.get("dirty") is False
-                       and candidate.get("gate_enforcing") is True
-                       and probe.get("confirmed") and probe.get("gate_enforcing") and restart_ok)
-        reason = (refusal or "required API consumer restart could not be requested" if not restart_ok or refusal else
-                  f"API installation inspection failed: {install['error']}" if install and install.get("error") else record_reason)
+        unsupervised_stale = not on_version and not candidate.get("supervised") and refusal is None
+        reason = (refusal
+                  or (f"API installation inspection failed: {install['error']}" if install and install.get("error") else record_reason)
+                  or (consumer_audit.CONSUMER_AUDIT_ROLL_OUT_UNSUPERVISED_STALE_REASON if unsupervised_stale else None)
+                  or ("required API consumer restart could not be requested"
+                      if restarted is not None and not restarted.get(fleet.FLEET_RESTART_REQUESTED_KEY) else None)
+                  or ("supervised restart was not observed on the target version within the declared confirmation wait"
+                      if restarted is not None and restarted.get(fleet.FLEET_RESTART_REQUESTED_KEY)
+                      and not on_version
+                      else None))
         if pin_error:
             reason = pin_error
         if probe.get("timed_out"):
             reason = probe["error"]
-        if refusal:
-            on_version = healthy = False
         rows.append(distribution_surface_row(surface, "api", on_version, healthy, action=action, reason=reason,
                                              registration=candidate, probe=probe, restart=restarted,
-                                             pinned_version=pin))
+                                             pinned_version=pin,
+                                             **({"unsupervised_stale": True} if unsupervised_stale else {})))
     return rows
 
 
@@ -1484,17 +1509,25 @@ def distribution_skipped_interpreter_row(python, kind, install, policy, target, 
     on_version = (distribution_interpreter_on_target(probe, target) if kind == "development_checkout"
                   else distribution_wheel_interpreter_on_target(probe, target))
     enforcing = probe.get("gate_enforcing") is True
+    already_unarmed = False
     if not confirmed:
         reason = f"UNREVIEWED: interpreter probe unavailable: {probe.get('error') or 'unconfirmed'}"
     elif not enforcing and not exempt_gate:
         reason = "was already unarmed"
+        already_unarmed = True
     elif not on_version:
         reason = "skipped interpreter version differs from target"
     else:
         reason = None
+    # Every deliberately skipped row names the path that moves it to the new version; the
+    # unreviewed probe gap above keeps its own reason (its class is unreviewed, not skipped).
+    move_path = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_CLASS_MOVE_PATHS.get(kind)
+    if move_path and confirmed:
+        reason = f"{reason}; {move_path}" if reason else move_path
     return distribution_surface_row(
         python, kind, on_version, confirmed and (enforcing or exempt_gate),
-        action=action, reason=reason, probe=probe, install=install, **evidence)
+        action=action, reason=reason, probe=probe, install=install, already_unarmed=already_unarmed,
+        **evidence)
 
 
 def distribution_duplicate_user_site_row(python, primary, policy, target, *, observed_probe=None):
@@ -1503,17 +1536,20 @@ def distribution_duplicate_user_site_row(python, primary, policy, target, *, obs
     confirmed = probe.get("confirmed") is True
     on_version = primary["on_version"] and distribution_framework_on_target(probe, target)[0]
     healthy = primary["healthy"] and confirmed and probe.get("gate_enforcing") is True
+    already_unarmed = False
     if not confirmed:
         reason = f"UNREVIEWED: interpreter probe unavailable: {probe.get('error') or 'unconfirmed'}"
     elif not probe.get("gate_enforcing"):
         reason = "was already unarmed"
+        already_unarmed = True
     elif not on_version:
         reason = primary["straggler_reason"] or "skipped interpreter version differs from target"
     else:
         reason = None
     return distribution_surface_row(
         python, "duplicate_user_site", on_version, healthy, primary["fd_ok"],
-        action="shared user site", reason=reason, duplicate_of=primary["surface"], probe=probe)
+        action="shared user site", reason=reason, duplicate_of=primary["surface"], probe=probe,
+        already_unarmed=already_unarmed)
 
 
 def distribution_interrupted_step_row(python, kind, action, exc, probe, target):
@@ -1548,14 +1584,17 @@ def refresh_distribution_interpreter_probes_after_audit(interpreter_rows, policy
             if row["kind"] not in ("hook_free_declared", "superseded_service_venv") and (
                     prior_probe.get("gate_enforcing") and probe.get("confirmed") and not probe.get("gate_enforcing")):
                 updated["straggler_reason"] = DISTRIBUTION_ROLL_OUT_LEFT_UNARMED_REASON
+                updated["already_unarmed"] = False
             row.update(on_version=updated["on_version"], healthy=updated["healthy"],
-                       straggler_reason=updated["straggler_reason"])
+                       straggler_reason=updated["straggler_reason"],
+                       already_unarmed=updated["already_unarmed"])
             continue
         if row["kind"] == "duplicate_user_site":
             primary = interpreter_rows[row["duplicate_of"]]
             updated = distribution_duplicate_user_site_row(python, primary, policy, target, observed_probe=probe)
             row.update(on_version=updated["on_version"], healthy=updated["healthy"],
-                       straggler_reason=updated["straggler_reason"])
+                       straggler_reason=updated["straggler_reason"],
+                       already_unarmed=updated["already_unarmed"])
             continue
         if not probe.get("confirmed"):
             row.update(on_version=False, healthy=False)
@@ -1574,7 +1613,7 @@ def refresh_distribution_interpreter_probes_after_audit(interpreter_rows, policy
             row["healthy"] = False
             if prior_probe.get("gate_enforcing"):
                 gate_reason = DISTRIBUTION_ROLL_OUT_LEFT_UNARMED_REASON
-            elif row.get("straggler_reason") == "was already unarmed":
+            elif row.get("already_unarmed") is True or row.get("straggler_reason") == "was already unarmed":
                 continue
             else:
                 gate_reason = "gate not enforcing"
@@ -1582,9 +1621,10 @@ def refresh_distribution_interpreter_probes_after_audit(interpreter_rows, policy
             if existing_reason != gate_reason and not (existing_reason or "").startswith(f"{gate_reason}; "):
                 row["straggler_reason"] = (
                     f"{gate_reason}; {existing_reason}" if existing_reason else gate_reason)
-        elif row.get("straggler_reason") in ("gate not enforcing", "was already unarmed"):
-            row.update(healthy=True, straggler_reason=(None if row["on_version"] else
-                                                      "post-run interpreter version differs from target"))
+        elif row.get("already_unarmed") is True or row.get("straggler_reason") in ("gate not enforcing", "was already unarmed"):
+            row.update(healthy=True, already_unarmed=False,
+                       straggler_reason=(None if row["on_version"] else
+                                         "post-run interpreter version differs from target"))
 
 
 # The one rollout verdict decider lives in consumer_audit (already imported above, so no new
@@ -1594,6 +1634,7 @@ DISTRIBUTION_ROLL_OUT_VERDICT_DELIBERATE_SKIP = consumer_audit.CONSUMER_AUDIT_RO
 DISTRIBUTION_ROLL_OUT_VERDICT_RETIRED_GONE = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_VERDICT_RETIRED_GONE
 DISTRIBUTION_ROLL_OUT_VERDICT_UNREVIEWED = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_VERDICT_UNREVIEWED
 DISTRIBUTION_ROLL_OUT_VERDICT_STRAGGLER = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_VERDICT_STRAGGLER
+DISTRIBUTION_ROLL_OUT_VERDICT_PENDING = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_VERDICT_PENDING
 DISTRIBUTION_ROLL_OUT_DELIBERATE_SKIP_KINDS = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_DELIBERATE_SKIP_KINDS
 DISTRIBUTION_ROLL_OUT_LEFT_UNARMED_REASON = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_LEFT_UNARMED_REASON
 distribution_rollout_row_verdict = consumer_audit.rollout_row_verdict
@@ -1604,11 +1645,21 @@ def distribution_rollout_row_unreviewed(row, interpreter_surfaces):
     return distribution_rollout_row_verdict(row, interpreter_surfaces) == DISTRIBUTION_ROLL_OUT_VERDICT_UNREVIEWED
 
 
+def distribution_pending_process_entry(row):
+    """List a pending process by pid and command name only — never its arguments."""
+    registration = row.get("registration") or {}
+    cmdline = (registration.get("cmdline") or "").split()
+    return {"pid": registration.get("pid"),
+            "command": Path(cmdline[0]).name if cmdline else None}
+
+
 def summarize_distribution_rollout(rows, planned, retired_dead):
     """Aggregate the shared per-row verdicts into the rollout summary and its exit code.
 
-    Exit 0 exactly when no row is a straggler and no row is unreviewed; deliberately skipped
-    and proven-gone rows are reported in their own counts and never decide the exit code.
+    Exit 0 exactly when no row is a straggler and no row is unreviewed; deliberately skipped,
+    proven-gone and pending rows are reported in their own counts and never decide the exit
+    code. Every class that is neither converged nor straggler nor unreviewed names, in
+    class_paths, the path that moves it to the new version.
     """
     interpreter_surfaces = {python for python, *_rest in planned}
     verdicts = [distribution_rollout_row_verdict(row, interpreter_surfaces) for row in rows]
@@ -1616,6 +1667,8 @@ def summarize_distribution_rollout(rows, planned, retired_dead):
                   if verdict == DISTRIBUTION_ROLL_OUT_VERDICT_UNREVIEWED]
     stragglers = [row["surface"] for row, verdict in zip(rows, verdicts)
                   if verdict == DISTRIBUTION_ROLL_OUT_VERDICT_STRAGGLER]
+    pending = [distribution_pending_process_entry(row) for row, verdict in zip(rows, verdicts)
+               if verdict == DISTRIBUTION_ROLL_OUT_VERDICT_PENDING]
     deliberate_kinds = {kind: 0 for kind in DISTRIBUTION_ROLL_OUT_DELIBERATE_SKIP_KINDS}
     retired_gone = 0
     converged = 0
@@ -1628,7 +1681,7 @@ def summarize_distribution_rollout(rows, planned, retired_dead):
         elif verdict == DISTRIBUTION_ROLL_OUT_VERDICT_CONVERGED and row["kind"] != "declared-non-probeable":
             converged += 1
     already_unarmed_skipped = [row["surface"] for row in rows
-                               if row["straggler_reason"] == "was already unarmed"
+                               if row.get("already_unarmed") is True
                                and row["kind"] in ("temporary_root", "scratchpad", "linked_worktree",
                                                    "development_checkout")]
     # A declared transport limitation is known coverage, not a failed or unknown proof.
@@ -1636,12 +1689,15 @@ def summarize_distribution_rollout(rows, planned, retired_dead):
                                  for row in rows)
     summary = {"converged": converged, "total": len(rows), "coverage_denominator": len(rows),
                "stragglers": stragglers, "retired_dead": retired_dead, "retired_gone": retired_gone,
+               "pending": pending,
                "unreviewed": unreviewed, "already_unarmed_skipped": already_unarmed_skipped,
                "declared_non_probeable": declared_non_probeable,
+               "absent_registrations_pruned": 0,
                "development_checkouts": deliberate_kinds["development_checkout"],
                "hook_free_declared": deliberate_kinds["hook_free_declared"],
                "superseded_service_venvs": deliberate_kinds["superseded_service_venv"],
                "temporary_roots": deliberate_kinds["temporary_root"],
+               "class_paths": dict(consumer_audit.CONSUMER_AUDIT_ROLL_OUT_CLASS_MOVE_PATHS),
                "classification_counts": annotate_distribution_target_classes(rows, planned)}
     return summary, int(bool(stragglers or unreviewed))
 
@@ -1811,17 +1867,29 @@ def review_distribution_pending_restores(*, resume):
     return rows
 
 
-def sweep_distribution_interpreter_retirements(dry_run, rows):
-    """List missing registrations and retire them unless this is a preview."""
+def sweep_distribution_interpreter_retirements(rows):
+    """List registrations whose interpreter is proven absent; a successful apply run retires them."""
     try:
-        candidates = [entry["python_executable"] for entry in fleet.registered_interpreters()
-                      if fleet._fleet_interpreter_path_is_missing(entry)]
-        if not dry_run:
-            fleet.registered_interpreters(retire=True)
-        return candidates
+        return [entry["python_executable"] for entry in fleet.registered_interpreters()
+                if fleet._fleet_interpreter_path_is_missing(entry)
+                or fleet._fleet_interpreter_file_absent(entry)]
     except Exception as exc:
         rows.append(distribution_surface_row("retirement-audit", "enumeration", reason=str(exc)))
         return []
+
+
+def prune_distribution_absent_interpreter_registrations():
+    """Retire registrations with a proven-absent interpreter through the one registry writer.
+
+    Returns (pruned count, error). A re-created environment registers itself again on its
+    next gated run, so retiring an absent interpreter's record loses no live consumer.
+    """
+    try:
+        before = fleet.registered_interpreters()
+        after = fleet.registered_interpreters(retire=True, retire_absent=True)
+        return len(before) - len(after), None
+    except Exception as exc:
+        return 0, f"{type(exc).__name__}: {exc}"
 
 
 def plan_distribution_interpreter_sources(interpreters, policy, target):
@@ -2484,7 +2552,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         from .host_scheduler_boundary import require_host_installation_consistency
         require_host_installation_consistency(sys.executable)
     pending_restores = review_distribution_pending_restores(resume=not check and not dry_run)
-    retirement_candidates = sweep_distribution_interpreter_retirements(dry_run, pending_restores)
+    retirement_candidates = sweep_distribution_interpreter_retirements(pending_restores)
     if not check and not dry_run and not pending_restores:
         try:
             for consumer in fleet.running_consumers(prune=True):
@@ -2502,6 +2570,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
     target = None
     audit_pruning = []
     manifest_cache = None
+    audit_settings = None
     preflight = {"evaluated": False, "passed": False, "failures": []}
     pip_failures = {}
     planned = []
@@ -2534,8 +2603,12 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             else:
                 rows.append(distribution_surface_row(consumer["repo"], "api", reason=consumer.get("hint") or "no interpreter"))
         for gap in inventory["gaps"]:
+            gap_reason = gap["reason"]
+            if gap.get("interpreter_absent"):
+                gap_reason = (f"{gap_reason}; "
+                              f"{consumer_audit.CONSUMER_AUDIT_ROLL_OUT_CLASS_MOVE_PATHS['retired_gone']}")
             rows.append(distribution_surface_row(
-                gap["surface"], "enumeration", reason=gap["reason"],
+                gap["surface"], "enumeration", reason=gap_reason,
                 **({"interpreter_absent": True} if gap.get("interpreter_absent") else {})))
         # Shared discovery walks beyond audit's workspace depth and names any real gaps.
         audit_pruning = audit["pruned_at_depth"]
@@ -2636,6 +2709,31 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         retired_dead = None
         rows.append(distribution_surface_row("retirement-audit", "enumeration", reason=str(exc)))
     summary, exit_code = summarize_distribution_rollout(rows, planned, retired_dead)
+    if not check and not dry_run and exit_code == 0:
+        # A successful rollout retires the registrations whose interpreter is proven absent,
+        # through the one registry writer; a re-created environment registers itself again on
+        # its next gated run. --check and --dry-run stay read-only.
+        pruned, prune_error = prune_distribution_absent_interpreter_registrations()
+        summary["absent_registrations_pruned"] = pruned
+        refresh_failed = False
+        if prune_error:
+            refresh_failed = True
+            rows.append(distribution_surface_row(
+                "retirement-audit", "enumeration",
+                reason=f"absent registration prune failed: {prune_error}"))
+        # A successful rollout carries the running version; refresh the surface manifest cache
+        # through its one writer so distribute --check no longer reports it as an unreviewed row.
+        try:
+            from . import manifest
+            manifest.build_surface_manifest(roots=roots, settings=audit_settings)
+        except Exception as exc:
+            refresh_failed = True
+            rows.append(distribution_surface_row(
+                "surface-manifest", "enumeration",
+                reason=f"surface manifest cache refresh failed: {type(exc).__name__}: {exc}"))
+        if refresh_failed:
+            summary, exit_code = summarize_distribution_rollout(rows, planned, retired_dead)
+            summary["absent_registrations_pruned"] = pruned
     running_source_drift = distribution_running_source_drift(target)
     public_target = dict(target) if target else target
     return {"target": public_target, "running_source_drift": running_source_drift, "check": check, "dry_run": dry_run, "surfaces": rows,

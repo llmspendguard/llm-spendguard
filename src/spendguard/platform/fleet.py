@@ -101,6 +101,11 @@ FLEET_RETIRED_INTERPRETER_REASON = "interpreter or environment missing"
 FLEET_RETIRED_EXISTING_ROOT_REASON = "binary missing in existing root"
 FLEET_RETIRED_RECORDED_FS_REASON = "missing root on recorded filesystem"
 FLEET_RETIRED_TRUSTED_ROOT_REASON = "legacy missing root inside trusted boundary"
+# The interpreter file itself is proven absent while the recorded-filesystem proofs do not
+# apply. Safe to retire because a re-created environment registers itself again on its next
+# gated run (register_enforcing_interpreter INSERT ... ON CONFLICT refreshes the same path).
+FLEET_RETIRED_ABSENT_REREGISTRATION_REASON = (
+    "interpreter absent; a re-created environment registers itself again on its next gated run")
 # POSIX system temporary directory, independent of per-user TMPDIR.
 FLEET_SYSTEM_TEMP_COMPONENT = "tmp"
 FLEET_CONSUMER_PSUTIL_VERSION_INDEX = 9
@@ -112,6 +117,7 @@ from .platform_accessors import (
     CONSUMER_ROLE_EPHEMERAL,
     FLEET_RESTARTS_ENABLED_DEFAULT,
     FLEET_RESTARTS_ENABLED_ENV,
+    FLEET_RESTART_CONFIRM_TIMEOUT_DEFAULT_S,
     SUPERVISION_LAUNCHD,
     resolve_interpreter_retirement_candidate as interpreter_retirement_candidate,  # noqa: F401
     resolve_consumer_registered_here as consumer_registered_here,  # noqa: F401 (home re-export)
@@ -132,6 +138,7 @@ def __getattr__(name):
 FLEET_RESTART_FAILURE_KEY = "failed"
 FLEET_RESTART_CONFIRMED_KEY = "confirmed"
 FLEET_RESTART_REQUESTED_KEY = "restart-requested"
+FLEET_RESTART_CONFIRM_POLL_INTERVAL_S = 0.5
 CONSUMER_ROLE_PRECEDENCE = {
     CONSUMER_ROLE_UNSPECIFIED: 0,
     CONSUMER_ROLE_EPHEMERAL: 1,
@@ -574,13 +581,34 @@ def _fleet_interpreter_path_is_missing(entry):
     return _fleet_interpreter_retirement_reason(entry) is not None
 
 
-def registered_interpreters(repo_root=None, retire=False):
+def _fleet_interpreter_file_absent(entry):
+    """Prove the recorded interpreter file itself absent; other IO failures prove nothing."""
+    try:
+        pathlib.Path(entry["python_executable"]).stat()
+        return False
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def registered_interpreters(repo_root=None, retire=False, retire_absent=False):
     """Persistent deployment inventory, optionally scoped by recorded venv path containment.
 
     Registrations store the venv root, not an owning repository. An external/shared venv's
     repository affinity cannot be inferred and is excluded from a repository-scoped result.
     With no scope, preserve the complete inventory independent of live process lifetime.
+    ``retire`` removes records whose absence is proven by the recorded-filesystem rules;
+    ``retire_absent`` additionally removes records whose interpreter file itself is proven
+    absent, which is safe because a re-created environment registers itself again on its
+    next gated run.
     """
+    def retirement_reason(entry):
+        reason = _fleet_interpreter_retirement_reason(entry)
+        if reason is None and retire_absent and _fleet_interpreter_file_absent(entry):
+            reason = FLEET_RETIRED_ABSENT_REREGISTRATION_REASON
+        return reason
+
     with closing(_fleet_db(read_only=True)) as connection:
         columns = {row[1] for row in connection.execute(f"PRAGMA table_info({_INTERPRETER_REGISTRATION_TABLE})")}
         device_column = "venv_device" if "venv_device" in columns else "NULL"
@@ -593,7 +621,7 @@ def registered_interpreters(repo_root=None, retire=False):
     inventory = [dict(zip(keys, row)) for row in rows]
     active, missing = [], []
     for entry in inventory:
-        if _fleet_interpreter_path_is_missing(entry):
+        if _fleet_interpreter_path_is_missing(entry) or (retire_absent and _fleet_interpreter_file_absent(entry)):
             missing.append(entry)
         else:
             active.append(entry)
@@ -608,7 +636,7 @@ def registered_interpreters(repo_root=None, retire=False):
                     if current is None:
                         continue
                     current_entry = dict(zip(keys, current))
-                    reason = _fleet_interpreter_retirement_reason(current_entry)
+                    reason = retirement_reason(current_entry)
                     if current_entry != entry or not reason:
                         active.append(current_entry)
                         continue
@@ -970,6 +998,36 @@ def fleet_control_restarts_enabled():
     return raw if isinstance(raw, bool) else str(raw).strip().lower() not in ("0", "false", "no", "off")
 
 
+def fleet_restart_confirm_timeout_s():
+    """Return the declared bounded wait for observing a requested restart's outcome."""
+    return float(config._cfg_get("fleet", "restart_confirm_timeout_s", FLEET_RESTART_CONFIRM_TIMEOUT_DEFAULT_S))
+
+
+def confirm_fleet_restarts(requested, green_sha, *, clock=time.monotonic, sleep=time.sleep):
+    """Observe requested supervised restarts until each runs the green commit, bounded by the declared wait.
+
+    Only launchd-supervised rows can confirm: the restarted process re-registers under the same
+    label with its newly frozen served SHA. Rows still pending when the declared wait expires are
+    reported by the caller as not observed converged; uncertainty never confirms."""
+    pending = {entry["launchd_label"] for entry in requested if entry.get("launchd_label")}
+    confirmed = []
+    deadline = clock() + max(0.0, fleet_restart_confirm_timeout_s())
+    while pending and clock() < deadline:
+        for row in running_consumers(prune=False):
+            if row.get("classification") == "UNREVIEWED":
+                continue
+            label = row.get("supervision_ref") if row.get("supervision_mode") == SUPERVISION_LAUNCHD else None
+            if (label in pending and row.get("identity_verified")
+                    and row.get("liveness") == _FLEET_PID_VERIFIED_LIVE
+                    and green_sha and row.get("served_sha") == green_sha):
+                confirmed.append({"pid": row["pid"], "launchd_label": label,
+                                  "target_sha": green_sha, "registration": row})
+                pending.discard(label)
+        if pending:
+            sleep(min(FLEET_RESTART_CONFIRM_POLL_INTERVAL_S, max(0.0, deadline - clock())))
+    return confirmed
+
+
 def kickstart_declared_launchd_consumer(label):
     """Kickstart one declared launchd label through the package's shared launchctl helper."""
     from ..manage.token_operations import token_operations_accessors
@@ -1002,14 +1060,16 @@ def fleet_restart_inventory_failures(inventory):
             for row in inventory if row.get("classification") == "UNREVIEWED"]
 
 
-def restart_stale(apply=False, consumer_id=None, all_supervised=False):
+def restart_stale(apply=False, consumer_id=None, all_supervised=False, confirm=False):
     """Bring the fleet onto the green commit. For each STALE live consumer, resolve its launchd label; a
     launchd-MANAGED one is kickstarted (`launchctl kickstart -k` → it respawns onto the latest code). An unsupervised
     stale process is NEVER killed (we could not bring it back) — daemons are returned in `warn` for the operator to
     restart, while ephemeral one-shots are returned in `transient` because they will exit on their own. `apply=False`
-    (default) is a DRY RUN: it reports what it WOULD do without touching anything. Returns
-    {restarted:[...], warn:[...], transient:[...], dry_run:bool}. $0, never raises — a restart hiccup is reported,
-    not thrown."""
+    (default) is a DRY RUN: it reports what it WOULD do without touching anything. With `confirm=True` an applied
+    request is then observed within the declared `fleet.restart_confirm_timeout_s` wait and each label proven back
+    on the green commit is appended to `confirmed` with its post-restart registration. Returns
+    {restarted:[...], confirmed:[...], warn:[...], transient:[...], dry_run:bool}. $0, never raises — a restart
+    hiccup is reported, not thrown."""
     restarted, requested, confirmed, failed, warn, transient = [], [], [], [], [], []
     green_sha = None
     try:
@@ -1074,6 +1134,8 @@ def restart_stale(apply=False, consumer_id=None, all_supervised=False):
                            "why": "kickstart failed", "detail": action.get("detail")})
         else:
             requested.append({"pid": c["pid"], "launchd_label": label, "target_sha": green_sha})
+    if apply and confirm and requested:
+        confirmed.extend(confirm_fleet_restarts(requested, green_sha))
     return {"restarted": restarted, FLEET_RESTART_CONFIRMED_KEY: confirmed,
             FLEET_RESTART_REQUESTED_KEY: requested,
             FLEET_RESTART_FAILURE_KEY: failed, "warn": warn,

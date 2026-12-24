@@ -107,7 +107,8 @@ def test_distribution_api_uses_pin():
             assert row["action_taken"] != "would-restart", row
             (root / setup.VENV_VERSION_PIN_MARKER).unlink()
             distribution.attest_distribution_api_consumers(target, settings={})
-            restart.assert_called_once_with(apply=True, consumer_id=str(consumer["pid"]), all_supervised=True)
+            restart.assert_called_once_with(apply=True, consumer_id=str(consumer["pid"]),
+                                            all_supervised=True, confirm=True)
 
 
 def test_fleet_pin_mismatch_is_visible_failure():
