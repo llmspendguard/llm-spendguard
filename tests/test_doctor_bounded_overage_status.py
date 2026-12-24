@@ -7,7 +7,6 @@ import atexit
 import contextlib
 import io
 import json
-import math
 import os
 import sqlite3
 import subprocess
@@ -16,7 +15,7 @@ import tempfile
 import time
 from unittest.mock import patch
 
-from _runner_budget_calibration import MAX_RUNNER_SCALE, MIN_RUNNER_SCALE, RUNNER_BUDGET_SCALE_ENV
+from _runner_budget_calibration import effective_runner_budget_scale
 
 
 _DOCTOR_STARTUP_BUDGET_SECONDS = 2.0
@@ -24,7 +23,6 @@ _DOCTOR_SCHEDULING_HEADROOM_MULTIPLE = 8
 _DOCTOR_WALL_BUDGET_SECONDS = _DOCTOR_STARTUP_BUDGET_SECONDS * _DOCTOR_SCHEDULING_HEADROOM_MULTIPLE
 _DOCTOR_WATCHDOG_MULTIPLE = 2
 _DOCTOR_WATCHDOG_SECONDS = _DOCTOR_WALL_BUDGET_SECONDS * _DOCTOR_WATCHDOG_MULTIPLE
-_DEFAULT_RUNNER_BUDGET_SCALE = 1.0
 _SEEDED_LEDGER_ROWS = 50_000
 _STALE_CACHE_TIMESTAMP = 1.0
 _TRANSCRIPT_FILE_COUNT = 12
@@ -57,15 +55,7 @@ _AMBIENT_PROVIDER_ENVIRONMENT_VARIABLES = (
     "ZAI_CODING_API_KEY",
 )
 
-runner_budget_scale_text = os.environ.get(
-    RUNNER_BUDGET_SCALE_ENV, str(_DEFAULT_RUNNER_BUDGET_SCALE))
-try:
-    runner_budget_scale = float(runner_budget_scale_text)
-except ValueError as error:
-    raise AssertionError(f"invalid runner budget scale: {runner_budget_scale_text!r}") from error
-if not math.isfinite(runner_budget_scale) or runner_budget_scale <= 0:
-    raise AssertionError(f"invalid runner budget scale: {runner_budget_scale!r}")
-runner_budget_scale = max(MIN_RUNNER_SCALE, min(MAX_RUNNER_SCALE, runner_budget_scale))
+runner_budget_scale = effective_runner_budget_scale()
 doctor_wall_budget_seconds = _DOCTOR_WALL_BUDGET_SECONDS * runner_budget_scale
 
 isolated_home_owner = tempfile.TemporaryDirectory(prefix="spendguard-doctor-bounded-")

@@ -134,6 +134,7 @@ def current():
 
 def set_context(intent: Optional[str] = None, chain: Optional[str] = None, who: Optional[str] = None,
                 root_call: Optional[str] = None, attempt: Optional[int] = None,
+                parent_call: Optional[str] = None,
                 fell_from: Optional[str] = None, fell_reason: Optional[str] = None,
                 batch_expected_out: Optional[int] = None,
                 call_class: Optional[str] = None, origin_session: Optional[str] = None,
@@ -142,8 +143,11 @@ def set_context(intent: Optional[str] = None, chain: Optional[str] = None, who: 
                 measurement: Optional[bool] = None, gen_params: Optional[dict] = None,
                 batch_eligible: Optional[bool] = None, routing_snapshot: Optional[dict] = None,
                 request_schema=None, request_max_tokens: Optional[int] = None,
-                request_decomposition=None) -> None:
+                request_decomposition=None, attempt_cancelled=None) -> None:
     c = dict(current())
+    if attempt_cancelled is not None:
+        from .call_corpus_accessors import ATTEMPT_CANCELLED_CONTEXT_KEY
+        c[ATTEMPT_CANCELLED_CONTEXT_KEY] = attempt_cancelled
     if batch_eligible is not None:
         c["batch_eligible"] = bool(batch_eligible)
     if intent is not None:
@@ -170,6 +174,8 @@ def set_context(intent: Optional[str] = None, chain: Optional[str] = None, who: 
         c["who"] = who
     if root_call is not None:
         c["root_call"] = root_call        # ROOT ledger id of this logical call — every retry's row links back (retry_of)
+    if parent_call is not None:
+        c["parent_call"] = parent_call    # separate nested call; its served row links to the enclosing call
     if attempt is not None:
         c["attempt"] = attempt            # 1-based try number; record_call stamps retry_of/attempts from it
     if fell_from is not None:
@@ -298,8 +304,9 @@ def context(intent: Optional[str] = None, chain: Optional[str] = None, contract=
     prev_tally = getattr(_local, "contract_tally", None)
     _local.contract = contract
     _local.contract_tally = {"n": 0, "parsed": 0, "salvaged": 0, "failed": 0, "first": ""}
-    start = (_max_rowid(), _flow_start_usd())          # flow window: (last call rowid, billed-$ so far)
+    start = None
     try:
+        start = (_max_rowid(), _flow_start_usd())          # flow window: (last call rowid, billed-$ so far)
         yield
     finally:
         ctx = current()
@@ -307,11 +314,27 @@ def context(intent: Optional[str] = None, chain: Optional[str] = None, contract=
         _local.ctx = prev or {}
         _local.contract = prev_contract
         _local.contract_tally = prev_tally     # nested flows keep their own tally; none leaks past its block
-        try:
-            from ... import receipt
-            receipt.emit_flow(ctx.get("intent"), ctx.get("chain"), start, contract=tally)
-        except Exception:
-            pass
+        if start is not None:
+            try:
+                from ... import receipt
+                receipt.emit_flow(ctx.get("intent"), ctx.get("chain"), start, contract=tally)
+            except Exception:
+                pass
+
+
+def _call_row_linkage(ctx, outcome, disposition, served_call_row, retry_of, attempts, call_id):
+    """Choose the unique row id and its root or enclosing call link."""
+    root, sequence = ctx.get("root_call"), ctx.get("attempt")
+    served = (served_call_row if served_call_row is not None else
+              outcome in (None, "ok") and disposition in (None, "served", "served_after_retry"))
+    if retry_of is None:
+        retry_of = (root if root and (not served or isinstance(sequence, int) and sequence > 1)
+                    else ctx.get("parent_call") if served else None)
+    if attempts is None and isinstance(sequence, int):
+        attempts = sequence
+    row_id = (call_id if call_id != root or served else None) or (
+        root if root and sequence == 1 and served else None) or _uuid()
+    return retry_of, attempts, row_id
 
 
 def check_output(text):
@@ -702,7 +725,7 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
            prompt=None, output=None, finish=None, intent=None, chain=None, who=None,
            executor=None, project=None, effort=None, *, outcome=None, http_status=None,
            provider_error=None, retry_after=None, attempts=None, disposition=None, disposition_reason=None, retry_of=None,
-           fell_from=None, fell_reason=None, call_id=None, call_class=None, origin_session=None,
+           fell_from=None, fell_reason=None, call_id=None, served_call_row=None, call_class=None, origin_session=None,
            requested_model=None, served_model=None, resolved_lane=None, redirect_reason=None,
            cache_read_tok=None, cache_write_tok=None, routing_snapshot=None, request_schema=None,
            request_max_tokens=None, request_decomposition=None, input_cost_floor=None, partial_usage=False,
@@ -730,7 +753,8 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
       retry_after    — seconds the provider asked us to wait (its Retry-After) — so pacing can be proven to honor it.
       attempts       — how many tries produced THIS row (1 = first).
       disposition    — served | served_after_retry | failed_over | failed (exhausted). What a reliability report counts.
-      retry_of       — the ROOT call id this row is a retry of (NULL on the first try). Every retry is its own row.
+      retry_of       — the ROOT call id this row belongs to when it is not the served call's own row.
+      served_call_row — override the success-row default for a successful probe or other evidence row.
       fell_from      — the $0 lane this METERED call fell over FROM (a down/unsuitable lane forced the paid twin); the
                        mirror of `executor`. A plain fact, never a why. Passed explicitly by the failure recorder, or
                        read from the thread-local context (set by calls.fell_from_context) for the success recorder.
@@ -753,15 +777,16 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
     _content_ok = call_recording_consent_enabled() and _store_prompts()
     try:
         ctx = current()                                  # for the `who` fallback + per-attempt retry linkage below
+        from .call_corpus_accessors import ATTEMPT_CANCELLED_CONTEXT_KEY
+        cancelled_attempt = ctx.get(ATTEMPT_CANCELLED_CONTEXT_KEY)
+        if cancelled_attempt is not None and cancelled_attempt.is_set():
+            raise RuntimeError("cancelled attempt cannot write a call row")
         # PER-ATTEMPT LINKAGE (Ash: "each retry a row pointing to the original"): vendor_call puts the logical call's
         # root_call id + 1-based attempt into the context before each try (propagated to the worker this runs on), so the
         # whole retry chain of ONE call reconstructs as `WHERE id=root OR retry_of=root ORDER BY ts`. An EXPLICIT arg
         # from the caller always wins; a direct single-shot call (no root in context) is its own root, unlinked.
-        _root, _seq = ctx.get("root_call"), ctx.get("attempt")
-        if retry_of is None and _root and isinstance(_seq, int) and _seq > 1:
-            retry_of = _root
-        if attempts is None and isinstance(_seq, int):
-            attempts = _seq
+        retry_of, attempts, cid = _call_row_linkage(
+            ctx, outcome, disposition, served_call_row, retry_of, attempts, call_id)
         # The metered-fallback SUCCESS recorder (gate._record_rt) passes no fell_from arg — it fires during the SDK
         # call on this thread, so read the lane from the context calls.fell_from_context scoped around that dispatch.
         if fell_from is None:
@@ -779,7 +804,6 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
         request_decomposition = (request_decomposition if request_decomposition is not None
                                  else ctx.get("request_decomposition"))
         # An attempt is distinct from the root call and from every other attempt.
-        cid = call_id or (_root if (_root and _seq == 1 and outcome != "lane_failure") else None) or _uuid()
         sp = _snip()
         ph = hashlib.sha256((prompt or "").encode("utf-8", "ignore")).hexdigest()[:16] if prompt else None
         psnip = prompt[:sp] if (prompt and _content_ok) else None
@@ -863,7 +887,10 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
                 reason_class=(routing_snapshot or {}).get(
                     "reason_class", routing_audit.DIRECT_ROUTING_REASON_CLASS),
             )
-            audit_connection.commit()
+            if cancelled_attempt is not None:
+                cancelled_attempt.commit_if_active(audit_connection)
+            else:
+                audit_connection.commit()
         # Reuse alone must leave quality unjudged; the compatibility entrypoint never infers a verdict.
         if chain and prompt:
             _link_used(chain, prompt)

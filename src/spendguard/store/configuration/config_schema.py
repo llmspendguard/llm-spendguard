@@ -55,6 +55,9 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
     dict(section="delegate", key="execution_store", store="config.json:delegate.execution_store",
          env="SPENDGUARD_EXECUTION_STORE", default=None, kind="path|null", secret=False,
          desc="Optional delegate execution journal directory; defaults to the store in the spendguard home."),
+    dict(section="delegate", key="result_max_lines", store="config.json:delegate.result_max_lines",
+         env=None, default=9, kind="int", minimum=1, secret=False,
+         desc="Maximum lines in a delegated executor's final answer."),
     # Operator declarations overlay shipped metered-workload defaults.
     # Validation rejects placeholders before a declaration can be persisted.
     dict(section="tripwire", key="declared_metered", store="config.json:tripwire.declared_metered",

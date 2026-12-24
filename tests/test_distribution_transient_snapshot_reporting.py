@@ -26,7 +26,7 @@ def test_distribution_reports_all_interpreters_after_probe_failure():
     planned = [(name, {"kind": "venv"}, {}, False, None) for name in ("first", "second")]
     rows = []
     probe = {"confirmed": True, "gate_enforcing": True}
-    with patch.object(distribution, "probe_distribution_interpreter", side_effect=[FileNotFoundError("vanished"), probe]), \
+    with patch.object(distribution, "probe_distribution_interpreter", side_effect=[FileNotFoundError("vanished"), probe, probe]), \
          patch.object(distribution, "distribution_install_attestation", return_value=(True, None)):
         distribution.append_distribution_interpreter_rows(planned, True, False, None, {}, {}, {}, None, None, {}, {}, rows)
     assert [row["surface"] for row in rows] == [item[0] for item in planned]

@@ -34,6 +34,7 @@ from lane_failure_reference_text import LANE_REFERENCE_FILE, read_lane_failure_r
 from lane_failure_numeric_matrix import observe_lane_failure_numeric_matrix
 from test_lane_failure_decision_grid import LANE_GRID_MODEL, observe_lane_failure_cell
 
+# Call linkage and fallback changes require regenerated traces and surfaced ledger failures.
 LANE_SUITE_FIXTURE = Path(__file__).parent / "fixtures" / LANE_REFERENCE_FILE
 LANE_FULL_COVERAGE_FUNCTION = "lane_failure_shape"
 LANE_KNOWN_GAP_FUNCTION = "_lane_for"

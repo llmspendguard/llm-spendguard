@@ -19,6 +19,7 @@ import math
 import os
 import sqlite3
 import time
+import uuid
 
 from ... import config
 
@@ -41,10 +42,31 @@ def _xp_rate_off():
 
 
 def _ensure_xp_rate_schema(c):
-    """Create the shared rate-event table + its (key, at) index. Idempotent + race-safe (CREATE IF NOT EXISTS only —
-    no ALTER, so no additive-migration race). One row per admitted call: (key, wall-clock `at`, est tokens)."""
-    c.execute("CREATE TABLE IF NOT EXISTS xp_rate(k TEXT NOT NULL, at REAL NOT NULL, tokens INTEGER DEFAULT 0)")
+    """Create or migrate the shared rate-event table for identifiable reservations.
+
+    Existing rows predate the unsent-request lifecycle and must continue to
+    constrain capacity until their ordinary window expiry. New rows receive
+    independent identifiers because equal keys, estimates and timestamps do
+    not imply that two concurrent admissions belong to the same attempt.
+    Nullable identifiers permit the migration without manufacturing an owner
+    for an old row. A second writer may perform the migration concurrently,
+    so an already added column is harmless while other SQLite failures remain
+    visible. The unique index protects the return path from ambiguous owners.
+    """
+    # Old ledgers have rows without identifiers. They still count against the
+    # shared window, but cannot be mistaken for a newly returnable admission.
+    # The nullable column preserves those rows during migration.
+    c.execute("CREATE TABLE IF NOT EXISTS xp_rate(k TEXT NOT NULL, at REAL NOT NULL, tokens INTEGER DEFAULT 0, reservation_id TEXT)")
+    if "reservation_id" not in {row[1] for row in c.execute("PRAGMA table_info(xp_rate)")}:
+        try:
+            c.execute("ALTER TABLE xp_rate ADD COLUMN reservation_id TEXT")
+        except sqlite3.OperationalError as error:
+            if "duplicate column name" not in str(error).lower():
+                raise
     c.execute("CREATE INDEX IF NOT EXISTS xp_rate_k_at ON xp_rate(k, at)")
+    # A unique identifier lets the owner return one row without a broad
+    # token or timestamp match that might remove another worker's admission.
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS xp_rate_reservation_id ON xp_rate(reservation_id)")
 
 
 def limits_for(rpm=0, tpm=0, per_second_burst=1.0):
@@ -95,17 +117,32 @@ def _try_reserve(c, key, limits, est, now):
             worst_wait = max(worst_wait, (oldest + w) - now)
     if any_over:                                                 # H: OVER always WAITS — never fall through to INSERT
         return (False, max(worst_wait, _MIN_WAIT_S))
-    c.execute("INSERT INTO xp_rate(k, at, tokens) VALUES(?,?,?)", (key, now, est))
+    # Generate identity only when all limits have admitted this attempt.
+    c.execute("INSERT INTO xp_rate(k, at, tokens, reservation_id) VALUES(?,?,?,?)",
+              (key, now, est, uuid.uuid4().hex))
     return (True, 0.0)
 
 
-def _commit_rate_window_reservation(key, limits, est_tokens, clock):
-    """Execute only the local atomic attempt on the ledger writer."""
+def _commit_rate_window_reservation(key, limits, est_tokens, clock, reservation=None):
+    """Execute only the local atomic attempt on the ledger writer.
+
+    The optional handle receives the identity of the row inserted by this
+    connection while the write transaction remains open. The caller may later
+    return that exact row if execution stopped before the provider callable;
+    it must retain the row once the callable is entered. The identifier is
+    kept separate from the public result so existing reserve callers keep
+    their seconds-waited contract.
+    """
     with config.ledger_op(_XP_RATE_KEY, _ensure_xp_rate_schema) as connection:
         from ...ledger_writer import require_ledger_writer_request_live
         require_ledger_writer_request_live()
         connection.execute("BEGIN IMMEDIATE")
         result = _try_reserve(connection, key, limits, est_tokens, clock())
+        # Capture the identifier inside the writer transaction, before any
+        # other connection can change the table or this connection can commit.
+        if result[0] and reservation is not None:
+            reservation.identifier = connection.execute(
+                "SELECT reservation_id FROM xp_rate WHERE rowid=last_insert_rowid()").fetchone()[0]
         require_ledger_writer_request_live()
         connection.commit()
         return result
@@ -120,12 +157,23 @@ def raise_rate_window_ledger_failure(key, error):
                                  f"({type(error).__name__}: {error})") from error
 
 
-def reserve(key, limits, est_tokens=0, deadline_s=30.0, clock=time.time, sleep=time.sleep, *, elapsed_clock=time.monotonic):
+def reserve(key, limits, est_tokens=0, deadline_s=30.0, clock=time.time, sleep=time.sleep, *,
+            elapsed_clock=time.monotonic, reservation=None):
     """Reserve one admission for `key` under the multi-window `limits`, waiting (bounded by deadline_s) until the
     shared window has room. Returns seconds waited. Raises RateDeadline if the aggregate rate stays saturated past the
     deadline. A shared-store infrastructure failure raises RateWindowStoreFailure with the complete reason.
     `clock` supplies wall time for the shared rows; `elapsed_clock` measures elapsed time. Both clocks and `sleep` are
-    injectable for tests."""
+    injectable for tests.
+
+    A caller that owns a metered attempt may provide a reservation handle.
+    Its identifier is populated only after the shared writer commits an
+    admitted row. The handle does not itself release capacity: the caller
+    must prove that execution stopped before entering the SDK request
+    callable. Once that boundary has been crossed, the row stays charged
+    even if the provider raises or the response cannot be observed.
+    Retried requests use fresh admissions so the shared windows still count
+    each request that might have reached the provider.
+    """
     if _xp_rate_off() or not limits:
         return 0.0
     from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline, LedgerReadError, ledger_sqlite_error_is_transient
@@ -161,7 +209,9 @@ def reserve(key, limits, est_tokens=0, deadline_s=30.0, clock=time.time, sleep=t
             from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_request_scope as ledger_request_scope
             with ledger_request_scope(deadline_s=remaining):
                 ok, wait = run_ledger_write(
-                    lambda: _commit_rate_window_reservation(key, limits, est_tokens, clock), deadline_at=reservation_expiry)
+                    lambda: _commit_rate_window_reservation(key, limits, est_tokens, clock, reservation)
+                    if reservation is not None else _commit_rate_window_reservation(key, limits, est_tokens, clock),
+                    deadline_at=reservation_expiry)
         except LedgerReadError as error:
             raise_rate_reservation_failure(error)
         except sqlite3.Error as error:

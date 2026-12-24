@@ -3,6 +3,8 @@
 The fixture is a frozen observation of main commit 4219f228, never regenerated to
 make this test pass. A product change that alters a cell edits that row in the
 same pull request and explains why.
+The no-owner/no-child cells still have execution IDs. Without recorded owner or
+child death, maintenance skips them; the ID-less orphan path is separate.
 """
 import builtins
 import contextlib

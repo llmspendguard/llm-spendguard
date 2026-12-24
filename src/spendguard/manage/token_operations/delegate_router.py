@@ -18,6 +18,18 @@ from pathlib import Path
 
 from spendguard.platform import platform_accessors as _platform_accessors
 from ... import config, guard, lane_balance, lane_registry, pricing, provider_tokens
+from . import delegate_jobs as _delegate_job_contract
+# The execution reasons are defined once, in delegate_jobs. The router keeps publishing them
+# under its own name for existing readers; the `X as X` form marks each as a deliberate re-export.
+from .delegate_jobs import (
+    DELEGATE_EXECUTION_DEGRADED_TOOL_ENVELOPE,
+    DELEGATE_EXECUTION_INVALID_RESULT as DELEGATE_EXECUTION_INVALID_RESULT,
+    DELEGATE_EXECUTION_NO_RESULT as DELEGATE_EXECUTION_NO_RESULT,
+    DELEGATE_EXECUTION_NOT_STARTED as DELEGATE_EXECUTION_NOT_STARTED,
+    DELEGATE_EXECUTION_REFUSED as DELEGATE_EXECUTION_REFUSED,
+    DELEGATE_EXECUTION_RESULT_TOO_LONG as DELEGATE_EXECUTION_RESULT_TOO_LONG,
+    DELEGATE_TOOL_DEGRADED_MARKER, validate_delegate_execution_result,
+)
 
 CLASSIFY_INTENT = "spendguard:classify"
 DEFAULT_DELEGATE_INTENT = "spendguard:delegate-task"
@@ -38,12 +50,6 @@ DELEGATE_HANDOFF_POLL_S = float(config._cfg_get(
     "delegate", "handoff_poll_s", DELEGATE_HANDOFF_POLL_DEFAULT_S) or DELEGATE_HANDOFF_POLL_DEFAULT_S)
 CODEX_AGENTIC_EVENTS_FILENAME = "codex-agentic-executions.jsonl"
 CODEX_AGENTIC_EVENTS_SCHEMA_VERSION = 1
-DELEGATE_EXECUTION_INVALID_RESULT = "delegate_execution_invalid_result"
-DELEGATE_EXECUTION_DEGRADED_TOOL_ENVELOPE = "delegate_execution_degraded_tool_envelope"
-DELEGATE_EXECUTION_NO_RESULT = "delegate_execution_no_result"
-DELEGATE_EXECUTION_RESULT_TOO_LONG = "delegate_execution_result_too_long"
-DELEGATE_EXECUTION_REFUSED = "delegate_execution_refused"
-DELEGATE_EXECUTION_NOT_STARTED = "delegate_execution_not_started"
 DELEGATE_ROUTE_CODEX = "codex"
 DELEGATE_ROUTE_CLAUDE_SUBAGENT = "claude-subagent"
 DELEGATE_ROUTE_LANE = "lane-route"
@@ -53,10 +59,6 @@ DELEGATE_CLASSIFIER_PLAN_VERSION = "delegate-route-v2"
 DELEGATE_INCREMENTAL_SUBSCRIPTION_USD = 0.0
 DELEGATE_WORKER_REQUEST_FILENAME = "delegate-request.json"
 DELEGATE_WORKER_MODULE = "spendguard.manage.token_operations.delegate_worker"
-DELEGATE_CLI_RESULT_MAX_LINES = 10
-DELEGATE_EXECUTION_RESULT_MAX_LINES = DELEGATE_CLI_RESULT_MAX_LINES - 1
-DELEGATE_TOOL_DEGRADED_MARKER = "DEGRADED_TOOL_ENVELOPE"
-DELEGATE_TOOL_DEGRADED_PREFIX = f"{DELEGATE_TOOL_DEGRADED_MARKER}:"
 DELEGATE_UNGOVERNED_CODEX_FALLBACK = "raw `codex exec`"
 DELEGATE_CONTEXT_BOUNDARY = {
     DELEGATE_ROUTE_CLAUDE_SUBAGENT: (
@@ -163,12 +165,14 @@ _CLASSIFY_SYSTEM = (
 )
 
 
-def delegate_route_fingerprint(task, files=None, provider="auto", exclude_plans=None):
+def delegate_route_fingerprint(task, files=None, provider="auto", exclude_plans=None, max_lines=None):
     """Content-address the complete classification plan and evidence."""
     payload = {"version": DELEGATE_CLASSIFIER_PLAN_VERSION, "task": task,
                "evidence": _whole_file_evidence(files), "provider": provider,
                "excluded_plans": sorted(exclude_plans or ()), "configured_plans": _configured_plan_models(),
                "boundary": DELEGATE_CONTEXT_BOUNDARY}
+    if max_lines is not None:
+        payload["result_max_lines"] = max_lines
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -372,28 +376,17 @@ _WORKTREE_AUTHOR_CONSTRAINTS = (
     "- Use configured capabilities for code/content/review/spend evidence by any sanctioned configured interface; an\n"
     "  equivalent interface is not a fallback or degradation. Only when a required capability is unavailable by every\n"
     f"  configured means AND that blocks completion, report {DELEGATE_TOOL_DEGRADED_MARKER}: <tool>: <exact error>.\n"
-    f"- Return no more than {DELEGATE_EXECUTION_RESULT_MAX_LINES} lines: verdict/result, file:line evidence, and unknowns.\n"
 )
 
 
-def _delegate_degraded_tool_lines(execution_text):
-    """Mechanically extract deliberate line-leading degradation signals and their structured payloads.
+def _delegate_result_line_limit(max_lines=None):
+    """Resolve the caller's answer budget, then the configured default."""
+    return _delegate_job_contract.resolve_delegate_result_line_limit(max_lines)
 
-    The fixed wire form is ``MARKER: tool: error``. A line-leading but malformed marker is retained for warning
-    visibility, but cannot by itself produce the fatal typed error. Mentions or quotations elsewhere in prose are not
-    signals. Meaning is deliberately not inferred here.
-    """
-    signalled_lines = []
-    structured_payloads = []
-    for execution_line in execution_text.splitlines():
-        if not execution_line.startswith(DELEGATE_TOOL_DEGRADED_PREFIX):
-            continue
-        signalled_lines.append(execution_line)
-        payload = execution_line[len(DELEGATE_TOOL_DEGRADED_PREFIX):].strip()
-        tool, separator, error = payload.partition(":")
-        if separator and tool.strip() and error.strip():
-            structured_payloads.append({"tool": tool.strip(), "error": error.strip()})
-    return signalled_lines, structured_payloads
+
+def _delegate_worktree_author_constraints(max_lines):
+    return (_WORKTREE_AUTHOR_CONSTRAINTS
+            + f"- Return no more than {max_lines} lines: verdict/result, file:line evidence, and unknowns.\n")
 
 
 def _worktree_state(cwd):
@@ -475,7 +468,7 @@ def _schedule_terminal_delegate_workspace_reclaim(execution):
         retention_s=_configured_delegate_worktree_retention_seconds(DELEGATE_WORKTREE_DEFAULT_RETENTION_S))
 
 
-def _route_agentic(plan, prompt, model, timeout, cwd, warm=False):
+def _route_agentic(plan, prompt, model, timeout, cwd, warm=False, max_lines=None):
     """Run a self-contained AGENTIC subtask in a trusted workspace, using workspace-write where supported.
 
     This is not the one-shot verdict/classification path: use
@@ -505,13 +498,13 @@ def _route_agentic(plan, prompt, model, timeout, cwd, warm=False):
                                       or AGENTIC_DELEGATE_TIMEOUT_S)
         kwargs["recycle_on_timeout"] = config.codex_daemon_admission_settings()["recycle_on_timeout"]
         kwargs["delegate_context"] = not warm
-        prompt = prompt + _WORKTREE_AUTHOR_CONSTRAINTS    # bake the sandbox/git/hook contract into what codex actually receives
+        prompt = prompt + _delegate_worktree_author_constraints(_delegate_result_line_limit(max_lines))
     else:
         kwargs["agentic"] = True
         if timeout is None:
             kwargs["timeout"] = float(config._cfg_get("delegate", "agentic_timeout_s", AGENTIC_DELEGATE_TIMEOUT_S)
                                       or AGENTIC_DELEGATE_TIMEOUT_S)
-        prompt = prompt + _WORKTREE_AUTHOR_CONSTRAINTS
+        prompt = prompt + _delegate_worktree_author_constraints(_delegate_result_line_limit(max_lines))
     def invoke_isolated_provider(workspace):
         from . import token_operations_accessors as lane_dispatch
         started = time.monotonic()
@@ -527,36 +520,17 @@ def _route_agentic(plan, prompt, model, timeout, cwd, warm=False):
                                         plan=plan, model=model, cwd=cwd)
 
 
-def _assemble_delegate_execution_result(execution, *, result, classification, estimate, intent, changed_files):
+def _assemble_delegate_execution_result(execution, *, result, classification, estimate, intent, changed_files,
+                                        max_lines=None):
     """Validate one execution and assemble the established inline delegate result shape."""
-    if not isinstance(execution, dict):
-        return {**result, "status": "error", "execution": execution,
-                "reason": DELEGATE_EXECUTION_INVALID_RESULT,
-                "why": "executor returned no structured execution result"}
-    execution_error = execution.get("error")
-    execution_text = execution.get("text")
-    if execution_error or not isinstance(execution_text, str) or not execution_text.strip():
-        return {**result, "status": "error", "execution": execution,
-                "reason": DELEGATE_EXECUTION_REFUSED if execution_error else DELEGATE_EXECUTION_NO_RESULT,
-                "why": str(execution_error) if execution_error else "executor produced no final result"}
-    degraded_signal_lines, degraded_tool_payloads = _delegate_degraded_tool_lines(execution_text)
-    if degraded_tool_payloads:
-        return {**result, "status": "error", "execution": execution,
-                "reason": DELEGATE_EXECUTION_DEGRADED_TOOL_ENVELOPE,
-                "why": ("delegated execution reported an unavailable required capability; "
-                        "the task could not be confirmed complete"),
-                "degraded_tools": degraded_tool_payloads}
-    if len(execution_text.splitlines()) > DELEGATE_EXECUTION_RESULT_MAX_LINES:
-        return {**result, "status": "error", "execution": execution,
-                "reason": DELEGATE_EXECUTION_RESULT_TOO_LONG,
-                "why": ("delegated execution exceeded the result line contract; complete evidence remains "
-                        "available in the structured execution result")}
-    executor_spec = lane_registry.lane_spec(estimate["plan"])
-    if (classification["kind"] == "agentic" and executor_spec["exec"] == "codex_exec"
-            and execution.get("execution_started") is not True):
-        return {**result, "status": "error", "execution": execution,
-                "reason": DELEGATE_EXECUTION_NOT_STARTED,
-                "why": "Codex executor supplied no confirmed agent process/thread/turn start"}
+    max_lines = _delegate_result_line_limit(max_lines)
+    result = {**result, "max_lines": max_lines}
+    rejection = validate_delegate_execution_result(
+        execution, max_lines=max_lines, classification=classification, estimate=estimate)
+    if rejection:
+        return {**result, "status": "error", "execution": execution, **rejection}
+    degraded_signal_lines, degraded_tool_payloads = _delegate_job_contract.extract_delegate_degraded_tool_lines(
+        execution["text"])
     actual_in = int(execution.get("in_tok") or estimate["input_tokens"])
     actual_out = int(execution.get("out_tok") or estimate["output_tokens"])
     spec = lane_registry.lane_spec(estimate["plan"])
@@ -606,19 +580,19 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
 
 
 def _run_delegate_job_to_completion(job_id, plan, prompt, model, timeout, cwd, dirty_before, *,
-                                    result, classification, estimate, intent, warm=False):
+                                    result, classification, estimate, intent, warm=False, max_lines=None):
     """Run and durably settle a detached delegate using only executor-owned state."""
     from . import delegate_jobs, execution_journal
     execution = None
     try:
         execution_id = delegate_jobs.read_delegate_job(job_id)["execution_id"]
         with execution_journal.durable_execution_scope(execution_id):
-            execution = (_route_agentic(plan, prompt, model, timeout, cwd, warm=True) if warm else
-                         _route_agentic(plan, prompt, model, timeout, cwd))
+            execution = (_route_agentic(plan, prompt, model, timeout, cwd, warm=True, max_lines=max_lines) if warm else
+                         _route_agentic(plan, prompt, model, timeout, cwd, max_lines=max_lines))
         completed = _assemble_delegate_execution_result(
             execution, result=result, classification=classification, estimate=estimate, intent=intent,
             changed_files=(execution.get("worktree", {}).get("changed_files")
-                           if isinstance(execution, dict) else None))
+                           if isinstance(execution, dict) else None), max_lines=max_lines)
         terminal_state = "done" if completed.get("status") == "executed" else "failed"
         if terminal_state == "failed" and isinstance(execution, dict):
             _schedule_terminal_delegate_workspace_reclaim(execution)
@@ -639,28 +613,34 @@ def _run_delegate_job_to_completion(job_id, plan, prompt, model, timeout, cwd, d
 
 
 def start_delegate_job(task, files=None, intent=None, provider="auto", cwd=None, timeout=None,
-                       detached=False, warm=False):
+                       detached=False, warm=False, max_lines=None):
     """Prepare a governed job and start its host thread or independent CLI worker."""
     from . import delegate_jobs
     intent = intent or DEFAULT_DELEGATE_INTENT
-    prepared = delegate_task(task, files=files, intent=intent, provider=provider, execute=False, cwd=cwd)
+    max_lines = _delegate_result_line_limit(max_lines)
+    prepared = delegate_task(task, files=files, intent=intent, provider=provider, execute=False, cwd=cwd,
+                             max_lines=max_lines)
     classification = prepared.get("classification") or {}
     if prepared.get("status") != "estimate" or classification.get("kind") != "agentic":
         return prepared
     estimate = prepared["estimate"]
     dirty_before = _worktree_state(cwd)[1]
-    fingerprint = delegate_route_fingerprint(task, files=files, provider=provider)
+    fingerprint = delegate_route_fingerprint(task, files=files, provider=provider, max_lines=max_lines)
     job_id = delegate_jobs.create_delegate_job(
         kind=classification["kind"], task_fingerprint=fingerprint, cwd=cwd,
-        provider=estimate["plan"], intent=intent, dirty_before=dirty_before, model=estimate["model"])
+        provider=estimate["plan"], intent=intent, dirty_before=dirty_before, model=estimate["model"],
+        max_lines=max_lines)
     worker_args = (job_id, estimate["plan"], task + _whole_file_evidence(files), estimate["model"], timeout, cwd,
                    sorted(dirty_before))
-    worker_kwargs = {"result": prepared, "classification": classification, "estimate": estimate, "intent": intent}
+    worker_kwargs = {"result": prepared, "classification": classification, "estimate": estimate,
+                     "intent": intent, "max_lines": max_lines}
     if warm:
         worker_kwargs["warm"] = True
     if detached:
         try:
             _launch_detached_delegate_worker(job_id, worker_args, worker_kwargs)
+        except DetachedDelegateWorkerAdoptionPending as error:
+            config.warn_once(f"[spendguard] detached worker adoption pending for {job_id}: {error}")
         except Exception as error:
             delegate_jobs.finish_delegate_job(job_id, state="failed", terminal_reason="delegate-worker-start-failed",
                                               error=str(error))
@@ -674,6 +654,10 @@ def start_delegate_job(task, files=None, intent=None, provider="auto", cwd=None,
         name=f"spendguard-delegate-{job_id}", daemon=True)
     worker.start()
     return {"job_id": job_id, "state": "running"}
+
+
+class DetachedDelegateWorkerAdoptionPending(Exception):
+    """Spawn succeeded, so launch failure cannot settle the live worker's row."""
 
 
 def _launch_detached_delegate_worker(job_id, worker_args, worker_kwargs):
@@ -691,14 +675,21 @@ def _launch_detached_delegate_worker(job_id, worker_args, worker_kwargs):
     # The launcher exits after the handoff; the journal that adopts the worker stays its owner for the reaper.
     owning_journal = {"state_path": os.fspath(paths["envelope"].parent / execution_journal.EXECUTION_STATE_FILENAME),
                       "terminal_states": list(execution_journal.EXECUTION_TERMINAL_STATES)}
-    with paths["stderr"].open("ab") as diagnostics:
-        from .process_group_reaper import spawn_recorded_lane_process
-        worker = spawn_recorded_lane_process([sys.executable, "-m", DELEGATE_WORKER_MODULE, os.fspath(request_path)],
-                                  lane=DELEGATE_WORKER_MODULE,
-                                  owning_journal=owning_journal,
-                                  env=environment, stdin=subprocess.DEVNULL, stdout=diagnostics,
-                                  stderr=diagnostics, start_new_session=True, close_fds=True)
-    execution_journal.adopt_durable_execution_owner(execution_id, pid=worker.pid)
+    worker = None
+    try:
+        with execution_journal.locked_durable_execution_worker_handoff(execution_id) as handoff_fd:
+            with paths["stderr"].open("ab") as diagnostics:
+                from .process_group_reaper import spawn_recorded_lane_process
+                worker = spawn_recorded_lane_process(
+                    [sys.executable, "-m", DELEGATE_WORKER_MODULE, os.fspath(request_path)],
+                    lane=DELEGATE_WORKER_MODULE, owning_journal=owning_journal,
+                    env=environment, stdin=subprocess.DEVNULL, stdout=diagnostics,
+                    stderr=diagnostics, start_new_session=True, close_fds=True, pass_fds=(handoff_fd,))
+            execution_journal.adopt_durable_execution_owner(execution_id, pid=worker.pid)
+    except Exception as error:
+        if worker is not None:
+            raise DetachedDelegateWorkerAdoptionPending(str(error)) from error
+        raise
 
 
 def wait_for_delegate_job_handoff(job_id):
@@ -715,13 +706,15 @@ def wait_for_delegate_job_handoff(job_id):
             "note": "agentic run exceeds the inline window; it is still running detached — collect by job_id."}
 
 
-def delegate_task(task, files=None, intent=None, provider="auto", execute=False, timeout=None, cwd=None, warm=False):
+def delegate_task(task, files=None, intent=None, provider="auto", execute=False, timeout=None, cwd=None, warm=False,
+                  max_lines=None):
     """Classify, estimate, and optionally execute one self-contained AGENTIC workspace-write subtask.
 
     Default is zero-execution dry-run; execution requires a trusted absolute ``cwd`` and has a 1,800-second default
     agentic budget. For a one-shot classification, gate, or doctrine verdict, instead use
     ``adapters.call(..., reasoning="best-value", intent=...)`` or ``spendguard ask``. Codex is ~5s warm; >75s is
     cold ``codex exec`` only. See README.md's routing cheat-sheet."""
+    max_lines = _delegate_result_line_limit(max_lines)
     intent = intent or DEFAULT_DELEGATE_INTENT
     resolved_provider = None if provider == "auto" else _resolve_plan_name(provider)
     classification = classify_task(task, files=files, provider=(resolved_provider or provider))
@@ -744,7 +737,8 @@ def delegate_task(task, files=None, intent=None, provider="auto", execute=False,
     estimate = _estimate_route(task, files, classification, intent)
     if estimate.get("error"):
         return {"status": "error", "classification": classification, "estimate": estimate}
-    result = {"status": "estimate", "classification": classification, "estimate": estimate}
+    result = {"status": "estimate", "classification": classification, "estimate": estimate,
+              "max_lines": max_lines}
     if not execute:
         return result
     if classification["kind"] == "agentic" and cwd is None:
@@ -764,13 +758,15 @@ def delegate_task(task, files=None, intent=None, provider="auto", execute=False,
             plan=estimate["plan"], model=estimate["model"], cwd=cwd)
     else:
         _dirty_before = _worktree_state(cwd)[1]            # pre-existing dirt, so changed_files is ONLY the agent's edits
-        execution = (_route_agentic(estimate["plan"], prompt, estimate["model"], timeout, cwd, warm=True)
-                     if warm else _route_agentic(estimate["plan"], prompt, estimate["model"], timeout, cwd))
+        execution = (_route_agentic(estimate["plan"], prompt, estimate["model"], timeout, cwd,
+                                    warm=True, max_lines=max_lines)
+                     if warm else _route_agentic(estimate["plan"], prompt, estimate["model"], timeout, cwd,
+                                                 max_lines=max_lines))
         changed_files = (execution.get("worktree", {}).get("changed_files")
                          if isinstance(execution, dict) else None)
     return _assemble_delegate_execution_result(
         execution, result=result, classification=classification, estimate=estimate, intent=intent,
-        changed_files=changed_files)
+        changed_files=changed_files, max_lines=max_lines)
 
 
 def delegate_cli(argv=None):
@@ -800,6 +796,8 @@ def delegate_cli(argv=None):
     add_registered_cli_argument(parser, 'delegate/delegate_router.delegate_cli/parser/--mixed-stream')
     add_registered_cli_argument(parser, 'delegate/delegate_router.delegate_cli/parser/--timeout', type=float)
     add_registered_cli_argument(parser, 'delegate/delegate_router.delegate_cli/parser/--cwd', default=os.getcwd())
+    parser.add_argument("--max-lines", type=int, default=_delegate_result_line_limit(),
+                        help="maximum answer lines (default: delegate.result_max_lines setting)")
     maintenance = parser.add_argument_group("delegate-job lifecycle maintenance")
     maintenance.add_argument("--jobs-reap", action="store_true",
                              help="plan stale running-job reclamation")
@@ -860,15 +858,18 @@ def delegate_cli(argv=None):
         classification = classify_task(args.task, files=files, provider=args.provider)
         if classification.get("kind") == "agentic":
             started = start_delegate_job(args.task, files=files, intent=args.intent, provider=args.provider,
-                                         cwd=args.cwd, timeout=args.timeout, warm=args.warm, detached=True)
+                                         cwd=args.cwd, timeout=args.timeout, warm=args.warm, detached=True,
+                                         max_lines=args.max_lines)
             result = (wait_for_delegate_job_handoff(started["job_id"])
                       if started.get("state") == "running" else started)
         else:
             result = delegate_task(args.task, files=files, intent=args.intent, provider=args.provider,
-                                   execute=True, timeout=args.timeout, cwd=args.cwd, warm=args.warm)
+                                   execute=True, timeout=args.timeout, cwd=args.cwd, warm=args.warm,
+                                   max_lines=args.max_lines)
     else:
         result = delegate_task(args.task, files=files, intent=args.intent, provider=args.provider,
-                               execute=False, timeout=args.timeout, cwd=args.cwd, warm=args.warm)
+                               execute=False, timeout=args.timeout, cwd=args.cwd, warm=args.warm,
+                               max_lines=args.max_lines)
     classification = result.get("classification") or classification
     estimate = result.get("estimate") or {}
     if result["status"] != "executed":

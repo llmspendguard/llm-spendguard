@@ -4,7 +4,6 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-delegate-reap-recovers-terminal-result-")
 import datetime
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -60,7 +59,9 @@ def test_delegate_reap_recovers_terminal_result_before_reclaim():
     assert recovered_row["state"] == delegate_jobs.DELEGATE_JOB_DONE_STATE, {
         "row": dict(recovered_row), "report": report}
     assert recovered_row["state"] != delegate_jobs.DELEGATE_JOB_RECLAIMED_STATE
-    assert json.loads(recovered_row["result_payload"]) == DELEGATE_REAP_RECOVERY_RESULT
+    recovered_result = delegate_jobs.read_delegate_job_result(DELEGATE_REAP_RECOVERY_JOB_ID)
+    assert recovered_result["execution"]["text"] == DELEGATE_REAP_RECOVERY_RESULT
+    assert recovered_result["receipt"]["status"] == "unavailable"
     assert report["recovered"] == [DELEGATE_REAP_RECOVERY_JOB_ID]
 
 

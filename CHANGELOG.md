@@ -2,6 +2,36 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.87] — 2026-12-23
+
+### Fixed
+- **A plan-lane fallback leaves the calling thread as it found it.** A plan-lane call that fell back to the metered API could leave
+  the calling thread inside an admission, so the next call from that thread was refused as a nested admission or reused a ledger id.
+  The fallback is now admitted as its own metered attempt, and the thread's admission state and call id are restored on every exit.
+- **An unsent request gives back its rate reservation.** A metered admission reserves its estimated tokens in the shared rate
+  window. The reservation is returned only when the request never entered the provider call, and kept otherwise; the direct path and
+  the fallback share this one rule. Two requests that share one admission can no longer both pass on a single reservation. If the
+  return itself fails, the reservation stays until the window expires, its row id is logged and the caller sees the original error.
+- **A detached delegate job keeps its answer.** A detached job could end "done" with no answer text: success was recorded before the
+  answer was validated and stored, a failed finish discarded the payload, and a reader or maintenance pass could settle a job whose
+  worker was still alive. The handoff from spawn to adoption is now covered by a persisted flag and a lock the worker inherits,
+  recovery and live execution use one result validator, and a done row with a missing payload returns the complete journal answer.
+- **A local price entry never hides a catalogue price field it does not set.** A local or synced entry stored as dated price cards
+  replaced the catalogue's price whole, so a field the entry did not set (cache read, batch rates) was lost and the call was priced at
+  another rate or raised. Cards are now layered field by field with the catalogue card in force on the same dates, and each inherited
+  field records the catalogue source it came from.
+- **Kimi Code agentic delegation uses a command the CLI accepts.** The agentic command passed `--auto` together with `--prompt`,
+  which Kimi CLI 2.0.1 refuses, so every agentic task delegated to the Kimi plan failed. The command is now built in prompt mode
+  without `--auto`, and the test reads the contract from the CLI's help text instead of pinning a flag tuple.
+
+### Added
+- **Three structure counts that may only go down.** The architectural fitness gate now records legacy-name imports, wrong-way layer
+  imports and package source files. A counted total above its record fails and names the identities.
+
+### Changed
+- **INTENT.md states the agreed money rules.** Real and estimated dollars are separate columns that are never added, and a plan lane
+  has an estimated price per input and output token.
+
 ## [0.16.86] — 2026-12-23
 
 ### Changed

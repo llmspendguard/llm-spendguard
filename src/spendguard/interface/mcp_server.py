@@ -877,25 +877,30 @@ def capability_delegate_operation(args: dict):
     task = args.get("task")
     files = args.get("files")
     provider = args.get("provider", "auto")
+    max_lines = args.get("max_lines")
     execute = bool(args.get("execute", False))
     if not execute:
         return delegate_router.delegate_task(
-            task, files=files, intent=args.get("intent"), provider=provider, execute=False, cwd=args.get("cwd"))
+            task, files=files, intent=args.get("intent"), provider=provider, execute=False, cwd=args.get("cwd"),
+            max_lines=max_lines)
     classification = delegate_router.classify_task(task, files=files, provider=provider)
     if classification.get("kind") != "agentic":
         return delegate_router.delegate_task(
-            task, files=files, intent=args.get("intent"), provider=provider, execute=True, cwd=args.get("cwd"))
+            task, files=files, intent=args.get("intent"), provider=provider, execute=True, cwd=args.get("cwd"),
+            max_lines=max_lines)
     import os
     cwd = args.get("cwd")
     if cwd is None or not os.path.isabs(os.path.expanduser(os.fspath(cwd))):
         return delegate_router.delegate_task(
-            task, files=files, intent=args.get("intent"), provider=provider, execute=True, cwd=cwd)
+            task, files=files, intent=args.get("intent"), provider=provider, execute=True, cwd=cwd,
+            max_lines=max_lines)
     from .. import delegate_jobs
-    fingerprint = delegate_router.delegate_route_fingerprint(task, files=files, provider=provider)
+    fingerprint = delegate_router.delegate_route_fingerprint(task, files=files, provider=provider,
+                                                             max_lines=delegate_router._delegate_result_line_limit(max_lines))
     job_id = delegate_jobs.find_inflight_delegate_job(fingerprint, cwd)
     if job_id is None:
         started = delegate_router.start_delegate_job(
-            task, files=files, intent=args.get("intent"), provider=provider, cwd=cwd)
+            task, files=files, intent=args.get("intent"), provider=provider, cwd=cwd, max_lines=max_lines)
         if started.get("state") != "running":
             return started
         job_id = started["job_id"]
@@ -1003,6 +1008,12 @@ def register_mcp_tool(dispatch, name, entry, *, capability_id=None):
     dispatch.register_declared_mcp_entry(name, entry, capability_id)
 
 
+def mcp_declared_setting_default(section, key):
+    """Read a tool setting's declared default when publishing its schema."""
+    from ..store.configuration import sections
+    return next(setting["default"] for setting in sections()[section] if setting["key"] == key)
+
+
 def build_registry_mcp_tool_dispatch():
     """Use canonical legacy contracts and additive capability variants."""
     from .capability_cli_projection_models import capability_legacy_mcp_export
@@ -1019,6 +1030,10 @@ def build_registry_mcp_tool_dispatch():
                    f"{name}: {declaration.get('type', 'JSON')} argument for {contract.name}."}
             for name, declaration in contract.schema.get("properties", {}).items()
         }}
+        for declaration in schema["properties"].values():
+            setting_reference = declaration.pop("default_setting", None)
+            if setting_reference is not None:
+                declaration["default"] = mcp_declared_setting_default(*setting_reference)
         parameter_docs = "\n".join(
             f"{name}: {declaration['description']}" for name, declaration in schema["properties"].items())
         description = contract.description + ("\nArguments:\n" + parameter_docs if parameter_docs else "\nTakes no arguments.")

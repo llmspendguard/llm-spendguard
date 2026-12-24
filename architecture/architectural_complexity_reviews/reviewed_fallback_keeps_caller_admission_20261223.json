@@ -1,0 +1,36 @@
+{
+  "justification": "Owner decision 2026-12-15, function first and complexity iteratively: a plan-lane fallback keeps the caller's admission, call context and ledger identity. Simplifying submit, the call corpus accessors and calls is queued as follow-up work.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/submit.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 12.559251692045313
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 12.358254868584226
+      }
+    },
+    "src/spendguard/store/call_corpus/call_corpus_accessors.py": {
+      "old": {
+        "max_cc": 6,
+        "mi": 35.40088829333365
+      },
+      "new": {
+        "max_cc": 6,
+        "mi": 33.94503803602854
+      }
+    },
+    "src/spendguard/store/call_corpus/calls.py": {
+      "old": {
+        "max_cc": 71,
+        "mi": 3.223064707103794
+      },
+      "new": {
+        "max_cc": 63,
+        "mi": 1.0393818470511587
+      }
+    }
+  }
+}

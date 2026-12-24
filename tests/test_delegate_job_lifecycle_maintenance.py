@@ -80,16 +80,21 @@ check_delegate_maintenance_contract("reclaimed state is auditable",
 check_delegate_maintenance_contract("live stale worker is untouched",
                                     delegate_jobs._delegate_job_row("live-stale-job")["state"] == "running")
 aged_orphan_row = delegate_jobs._delegate_job_row("aged-orphan-job")
-check_delegate_maintenance_contract("aged orphan is reclaimed",
+# An ID-less row has no launch path: creation records its execution before insertion.
+check_delegate_maintenance_contract("aged orphan is reclaimed after grace",
                                     aged_orphan_row["state"] == delegate_jobs.DELEGATE_JOB_RECLAIMED_STATE)
-check_delegate_maintenance_contract("aged orphan has its distinct terminal reason",
+check_delegate_maintenance_contract("aged orphan has the orphan terminal reason",
                                     aged_orphan_row["terminal_reason"] == delegate_jobs.DELEGATE_JOB_ORPHAN_REASON)
 check_delegate_maintenance_contract("young orphan is untouched",
                                     delegate_jobs._delegate_job_row("young-orphan-job")["state"]
                                     == delegate_jobs.DELEGATE_JOB_RUNNING_STATE)
 
-old_payload = {"execution": {"text": "whole archived evidence"}, "tail": ["late", "evidence"]}
-young_payload = {"execution": {"text": "young evidence remains hot"}}
+old_payload = {"status": delegate_jobs.DELEGATE_JOB_EXECUTED_STATUS,
+               "execution": {"text": "whole archived evidence"},
+               "receipt": {"source": __name__}, "tail": ["late", "evidence"]}
+young_payload = {"status": delegate_jobs.DELEGATE_JOB_EXECUTED_STATUS,
+                 "execution": {"text": "young evidence remains hot"},
+                 "receipt": {"source": __name__}}
 insert_delegate_maintenance_fixture("old-terminal-job", "done", old, old_payload, None)
 insert_delegate_maintenance_fixture("young-terminal-job", "done",
                                     current - datetime.timedelta(days=YOUNG_AGE_DAYS), young_payload, None)
@@ -162,10 +167,7 @@ check_delegate_maintenance_contract("uncapped archival does not report its limit
                                     uncapped_archive_report["archive_limit_reached"] is False)
 check_delegate_maintenance_contract("uncapped archival reports no remaining rows",
                                     uncapped_archive_report["archive_remaining"] == 0)
-# ── Regression: a stuck-running job whose launcher is dead with NO child_pid. Its owner_pid is unverifiable, so
-# _warm_owner_identity_state returns UNKNOWN (never DEAD); the old reaper reclaimed only on a provably-DEAD owner and
-# skipped UNKNOWN on every pass → stuck "running" forever. The child-aware _durable_execution_has_live_process says
-# there is no live process, so the reaper now reclaims it. ───────────────────────────────────────────────────────
+# Promise B: no recorded owner or child means death is unproven; maintenance leaves the row to its executor.
 with delegate_jobs._open_delegate_jobs_connection() as connection:
     connection.execute("UPDATE delegate_jobs SET state=? WHERE state=?",
                        (delegate_jobs.DELEGATE_JOB_KILLED_STATE, delegate_jobs.DELEGATE_JOB_RUNNING_STATE))
@@ -177,13 +179,13 @@ with mock.patch.object(delegate_jobs.config, "_cfg_get", configured_getter), moc
     dead_launcher_report = delegate_jobs.maintain_delegate_job_lifecycle(
         execute=True, reap_running=True, retain_payloads=False, now=current)
 check_delegate_maintenance_contract(
-    "stuck-running job with a dead launcher and no child process is reclaimed (was UNKNOWN->skipped forever)",
-    "dead-launcher-no-child-job" in dead_launcher_report["reclaimed"]
-    and "dead-launcher-no-child-job" not in dead_launcher_report["skipped"])
+    "running job without owner identity is skipped",
+    "dead-launcher-no-child-job" not in dead_launcher_report["reclaimed"]
+    and "dead-launcher-no-child-job" in dead_launcher_report["skipped"])
 check_delegate_maintenance_contract(
-    "its reclaimed state is auditable",
+    "its running state is preserved",
     delegate_jobs._delegate_job_row("dead-launcher-no-child-job")["state"]
-    == delegate_jobs.DELEGATE_JOB_RECLAIMED_STATE)
+    == delegate_jobs.DELEGATE_JOB_RUNNING_STATE)
 
 if failures:
     raise SystemExit(f"{len(failures)} delegate maintenance contract(s) failed: {failures}")

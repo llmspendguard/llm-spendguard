@@ -142,7 +142,7 @@ _lane_echoed = set()             # lanes already announced this run — echo "a 
                                  # lane so the user KNOWS their work rode a subscription (not once per call = spam).
 
 
-def _lane_for(prov, executor=None):
+def _lane_for(prov, executor=None, include_cooling=False):
     """(lane_name, exec_module) if the configured executor covers this provider's prompts, else None.
     `pool` enables every provider's lane; a single-lane setting enables only its own provider."""
     ex = executor.strip().lower() if executor is not None else _executor()
@@ -151,7 +151,7 @@ def _lane_for(prov, executor=None):
     if _exact_lane_state_gates(enabled=enabled, marked_unserved=None,
                                model_cooling=None)["executor-disabled"]["status"] == "fail":
         return None
-    if _exact_lane_state_gates(lane_cooling=_lane_cooling(lane))["lane-cooling"]["status"] == "fail":
+    if not include_cooling and _exact_lane_state_gates(lane_cooling=_lane_cooling(lane))["lane-cooling"]["status"] == "fail":
         return None
     import importlib
     try:
@@ -445,6 +445,103 @@ def _returns_callresult(fn):
     return _wrapped
 
 
+def _restore_adapter_call_thread(fn):
+    """Keep a call's context and admissions scoped across every early exit and stop."""
+    @functools.wraps(fn)
+    def _restore_adapter_thread_result(*args, **kwargs):
+        from spendguard.store.call_corpus import call_corpus_accessors as corpus
+        from spendguard.manage.token_operations import dispatch
+        before = dict(corpus.resolve_calls_current() or {})
+        admission_depth = len(dispatch._held())
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            try:
+                dispatch.release_admissions_after(admission_depth)
+            finally:
+                corpus._local.ctx = before
+    return _restore_adapter_thread_result
+
+
+class _FallbackAdmissionHandoff:
+    """Move a logical call between lane and metered slots, restoring a caller-owned slot."""
+
+    def __init__(self, owned_admission):
+        self.owned_admission = owned_admission
+        self.primary_released = False
+        self.reserved_caller = False
+        self.caller_token = None
+
+    def release_primary(self):
+        if self.primary_released:
+            return
+        from spendguard.manage.token_operations import dispatch
+        if self.owned_admission is not None:
+            self.owned_admission.release()
+        elif dispatch._held() and dispatch._held()[-1] is not None:
+            self.caller_token = dispatch.reserve_caller_admission_for_fallback()
+            self.reserved_caller = True
+        self.primary_released = True
+
+    @contextlib.contextmanager
+    def metered_attempt(self, vendor, model, deadline_s, est_tokens):
+        from spendguard.manage.token_operations import dispatch
+        self.release_primary()
+        admission = dispatch.admit(vendor, model, deadline_s, est_tokens=est_tokens, shed=False, skip_lane=True)
+        try:
+            if not admission.ok or not admission.held and not dispatch.dispatch_disabled():
+                raise _admission_refusal_errors.LaneRetryableRefusal(
+                    f"metered recovery admission refused: {admission.error or admission.refusal_kind}")
+            yield
+        finally:
+            admission.release()
+
+    def restore_caller(self):
+        if self.reserved_caller:
+            from spendguard.manage.token_operations import dispatch
+            dispatch.restore_reserved_caller_admission(self.caller_token)
+            self.reserved_caller = False
+
+
+@contextlib.contextmanager
+def _metered_fallback_admission(handoff, vendor, model, deadline_s, est_tokens):
+    """Give raw calls a temporary handoff; the public call restores its own handoff."""
+    active_handoff = handoff or _FallbackAdmissionHandoff(None)
+    try:
+        with active_handoff.metered_attempt(vendor, model, deadline_s, est_tokens):
+            yield
+    finally:
+        if handoff is None:
+            active_handoff.restore_caller()
+
+
+def _begin_adapter_call_linkage(corpus, aliases, internal_call, probe):
+    """Give an independent nested call a row id while retaining its parent link."""
+    before = dict(corpus.resolve_calls_current() or {})
+    inherit_root = aliases.pop("_inherit_root_call", False)
+    inherited = internal_call or inherit_root
+    parent = before.get("root_call") if not inherited else None
+    root = before.get("root_call") if inherited else None
+    if not root and not internal_call and not probe:
+        from ... import config as retention_config
+        root = retention_config.uid()
+        corpus.resolve_calls_set_context(root_call=root, attempt=1)
+        if parent:
+            corpus.resolve_calls_set_context(parent_call=parent)
+    return before, root
+
+
+def _finish_adapter_call_handoff(handoff, owned_here, corpus, before, admission):
+    """Restore the reserved caller slot and call context at every exit."""
+    try:
+        if owned_here:
+            handoff.restore_caller()
+    finally:
+        corpus._local.ctx = before
+        if admission is not None:
+            admission.release()
+
+
 def exact_route_executor_spec(lane, provider):
     """Return whether the configured executor matches and its import target."""
     lane_spec = _LANES.get(provider, (None, None))
@@ -531,6 +628,7 @@ def _resolve_lane_drop_preflight(model, no_substitution, measurement, metered_on
 
 
 @_returns_callresult
+@_restore_adapter_call_thread
 def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=None, timeout_s=None,
          sig=None, intent=None, retries=2, files=None, _no_guard=False, no_metered_fallback=False, images=None,
          no_substitution=False, measurement=False, metered_only=False, executor=None, base_fallback=None, _probe=False, _route=True,
@@ -891,9 +989,6 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             if isinstance(_rex, _rgate.resolve_deliberate_stop_types()):
                 raise                                  # a spend/budget refusal or deadline HALTS — never a silent guess
             # unknown provider / resolver hiccup → leave the id UNCHANGED and proceed (the honest unresolved path)
-    if _route and not _probe and not getattr(_resolve_guard, "on", False):
-        model, metered_only, _resolved_from, _resolution = _resolve_lane_drop_preflight(
-            model, no_substitution, measurement, metered_only, allow_metered_fallback, _resolved_from, _resolution, intent=intent or sig)
     # BEST-VALUE RESOLUTION — reasoning="best-value" delegates the (model, effort) choice to the MEASURED frontier:
     # the cheapest (model, effort) whose recorded good_rate for this intent clears the bar (best_value.resolve). It is
     # $0 and makes NO LLM call — the quality was already judged+recorded, so picking the cheapest arm that holds is
@@ -995,6 +1090,11 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             model = _plan_redirect["model"]
             no_substitution = True
             _internal_pin = True
+    _lane_drop_checked = aliases.pop("_lane_drop_checked", False)
+    if _route and not _probe and not _lane_drop_checked and not getattr(_resolve_guard, "on", False):
+        model, metered_only, _resolved_from, _resolution = _resolve_lane_drop_preflight(
+            model, no_substitution, measurement, metered_only, allow_metered_fallback,
+            _resolved_from, _resolution, intent=intent or sig)
     # ATTRIBUTION: a caller that passed a sig/intent but is NOT inside a `with _call_corpus_accessors.resolve_calls_context(...)` must still have
     # THIS call's ledger row tagged. gate._record_rt reads the THREAD-LOCAL intent, and sig= alone never set it — so a
     # metered call passing only sig= landed in '(none)' despite the tag, the exact gap the sig/intent alias claims to
@@ -1002,12 +1102,8 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     # the prior context EXACTLY afterwards, so it never leaks past this call. An ambient context intent WINS — the
     # caller's explicit `with _call_corpus_accessors.resolve_calls_context(...)` is never overridden — and a $0/lane call is tagged the same way.
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-    _ctx_before = dict(_call_corpus_accessors.resolve_calls_current() or {})
-    _retained_call_id = _ctx_before.get("root_call")
-    if not _retained_call_id and not _no_guard and not _probe:
-        from ... import config as _retention_config
-        _retained_call_id = _retention_config.uid()
-        _call_corpus_accessors.resolve_calls_set_context(root_call=_retained_call_id, attempt=1)
+    _ctx_before, _retained_call_id = _begin_adapter_call_linkage(
+        _call_corpus_accessors, aliases, _no_guard, _probe)
     from ... import routing_audit as _routing_audit
     _successor_notice = _successor_notice or (_ctx_before.get("routing_snapshot") or {}).get("substitution_notice")
     _routing_snapshot = _routing_audit.build_routing_snapshot(
@@ -1074,6 +1170,8 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     from ... import dispatch
     _governed = bool(aliases.pop("governed", False))
     _conn_tries = aliases.pop("_conn_tries", None)      # UNIVERSAL connection-429 retransmit budget (the serial/managed
+    _fallback_release_admission = aliases.pop("_fallback_release_admission", None)
+    _handoff_owned_here = _fallback_release_admission is None
     _t_conn0 = aliases.pop("_t_conn0", None) or time.monotonic()   # twin of the fan re-admit loop); _t_conn0 bounds it by deadline
     _storm_deadline_at = aliases.pop("_storm_deadline_at", None)
     _adm = None
@@ -1174,6 +1272,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     _queue_clock = None
     _queue_admission_token = None
     r = None
+    _fallback_release_admission = _fallback_release_admission or _FallbackAdmissionHandoff(_adm)
     if _routed:
         _route_guard.on = True
     try:
@@ -1213,6 +1312,8 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                                   executor=executor,
                                   temperature=temperature, top_p=top_p, seed=seed, intent=intent,
                                   auth_over_quota=auth_over_quota, allow_metered_fallback=allow_metered_fallback,
+                                  _lane_drop_checked=True,
+                                  _fallback_release_admission=_fallback_release_admission,
                                   _successor_defer=not _probe and not _successor_forbidden and not _successor_notice)
             else:
                 r = _call_once(model, prompt, max_tokens=max_tokens, system=system, reasoning=reasoning,
@@ -1221,11 +1322,11 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                                executor=executor,
                                temperature=temperature, top_p=top_p, seed=seed, intent=intent,
                                auth_over_quota=auth_over_quota, allow_metered_fallback=allow_metered_fallback,
+                               _fallback_release_admission=_fallback_release_admission,
                                _successor_defer=_successor_defer)   # metered_only=True → skip the lane
         finally:
-            _call_corpus_accessors._local.ctx = _ctx_before   # restore the caller's context exactly (nested calls keep their own tag)
-            if _adm is not None:
-                _adm.release()                  # free the governor slot (idempotent; no-op when ungoverned)
+            _finish_adapter_call_handoff(_fallback_release_admission, _handoff_owned_here,
+                                         _call_corpus_accessors, _ctx_before, _adm)
     finally:
         if _queue_admission_token is not None:
             _execution_accessors.bulk_fan_admission_context.reset(_queue_admission_token)
@@ -1744,7 +1845,8 @@ ANTHROPIC_VISION_READ_TIMEOUT_FLOOR_S = 60.0
 def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, schema=None, timeout_s=None,
                _skip_lane=False, no_metered_fallback=False, images=None, _no_sub=False, _internal_pin=False,
                temperature=None, top_p=None, seed=None, _recovery_proof=None, intent=None,
-               auth_over_quota=False, executor=None, allow_metered_fallback=False, _successor_defer=False):
+               auth_over_quota=False, executor=None, allow_metered_fallback=False, _successor_defer=False,
+               _fallback_release_admission=None):
     """One raw request. Everything public goes through `call`, which adds the input and output guards.
 
     NO DEFAULT CAP. This carried `max_tokens=512` — the last place a number nobody chose could still reach a
@@ -2129,18 +2231,14 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # it under- or over-reasoned vs its metered twin when it did not. The executor reports the effort it
             # actually applied (`s['effort']`); fall back to the requested tier only for a lane that reports none.
             _applied_eff = s.get("effort") if s.get("effort") is not None else reasoning
-            try:
-                from ... import vendor_call as _vc
-                from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-                _call_corpus_accessors.resolve_calls_record_call(prov, raw, "subscription", 0.0,
-                             in_tok=s.get("in_tok", 0), out_tok=s.get("out_tok"), latency=s.get("latency"),
-                             finish=s.get("finish_reason"),
-                             executor=lane_name, effort=_applied_eff,   # the plan that served it + the effort it APPLIED
-                             outcome=_vc.OK, disposition="served",
-                             disposition_reason="listing_unverified" if _listing_unverified else None)
-                             #   like the chokepoint records a failure's — every call on the ledger with its full fate
-            except Exception:
-                pass
+            from ... import vendor_call as _vc
+            from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+            _call_corpus_accessors.resolve_calls_record_call(prov, raw, "subscription", 0.0,
+                         in_tok=s.get("in_tok", 0), out_tok=s.get("out_tok"), latency=s.get("latency"),
+                         finish=s.get("finish_reason"),
+                         executor=lane_name, effort=_applied_eff,
+                         outcome=_vc.OK, disposition="served",
+                         disposition_reason="listing_unverified" if _listing_unverified else None)
             _recovery.recovery_event("served", executor=lane_name)
             return {**base, "lane_recovery": _recovery.events, "text": s["text"], "in_tok": s.get("in_tok", 0), "out_tok": s.get("out_tok", 0),
                     "latency": s.get("latency", 0.0), "cost": 0.0, "executor": lane_name,
@@ -2237,6 +2335,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 import spendguard.manage.admission.admission_accessors as _recovery_admission
                 if not _rsub_lane or not _recovery_admission.resolve__ready(_rsub_lane):
                     continue
+                if _fallback_release_admission is not None:
+                    _fallback_release_admission.release_primary()
                 _rwhy = "measured quality holds; $0 lane before metered fallback"
                 _lane_chatter(f"[spendguard] lane-balance REACTIVE: {lane_name} lane failed → {_rsub} ({_rwhy})")
                 _sub_guard.on = True
@@ -2251,7 +2351,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                             raise refusal
                         try:
                             _rr = call(_rsub, prompt, max_tokens=max_tokens, system=system, reasoning=reasoning,
-                                       schema=schema, timeout_s=_remaining_timeout, no_metered_fallback=True)
+                                       schema=schema, timeout_s=_remaining_timeout, no_metered_fallback=True,
+                                       _inherit_root_call=True)
                         except Exception as _free_refusal:
                             from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
                             if not isinstance(_free_refusal, MeteredCallRefused):
@@ -2381,9 +2482,14 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 refusal = _admission_refusal_errors.LaneRetryableRefusal("lane deadline exhausted before metered fallback")
                 refusal.reason, refusal.lane, refusal.retry_after = "miss:deadline_expired", lane_name, _ra
                 raise refusal
-            out = _call_once(_fb_model, prompt, max_tokens=max_tokens, system=system, reasoning=_fb_reasoning,
-                             schema=schema, timeout_s=_remaining_fallback, _skip_lane=True, _no_sub=_no_sub, _internal_pin=_internal_pin,
-                             _recovery_proof=_recovery)
+            _fallback_est_tokens = _est_call_tokens(
+                prompt, system, max_tokens, model=_fb_model,
+                intent=intent or (_call_corpus_accessors.resolve_calls_current() or {}).get("intent"))
+            with _metered_fallback_admission(
+                    _fallback_release_admission, prov, _fb_model, _remaining_fallback, _fallback_est_tokens):
+                out = _call_once(_fb_model, prompt, max_tokens=max_tokens, system=system, reasoning=_fb_reasoning,
+                                 schema=schema, timeout_s=_remaining_fallback, _skip_lane=True, _no_sub=_no_sub,
+                                 _internal_pin=_internal_pin, _recovery_proof=_recovery)
         out = out if isinstance(out, dict) else {"error": "metered fallback returned no result dict", "cost": None}
         out["fell_from"] = lane_name
         out["fell_reason"] = _lane_reason

@@ -118,7 +118,9 @@ def exercise_distribution_own_checkout_containment():
             rows = []
             distribution.append_distribution_interpreter_rows(planned, True, False, None, {}, {}, {}, None, None, {}, target, rows)
             if expected:
-                assert rows[0]['kind'] == 'development_checkout' and not rows[0]['straggler_reason'], rows
+                assert (rows[0]['kind'] == 'development_checkout'
+                        and rows[0]['straggler_reason'].startswith('UNREVIEWED: interpreter probe unavailable:')
+                        and rows[0]['probe']['confirmed'] is False), rows
             else:
                 assert 'foreign_source:' in rows[0]['straggler_reason'], rows
 

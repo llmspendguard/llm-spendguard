@@ -24,6 +24,22 @@ from .lane_fan_coordination import (FanAdmissionClock, _fan_runtime_dependencies
 BulkResilienceRefused = bulk_resilience.BulkResilienceRefused
 
 
+def restore_bulk_worker_call_context(task_runner):
+    """Leave a reused bulk worker's call context as each task found it."""
+    from functools import wraps
+    from spendguard.store.call_corpus import call_corpus_accessors as call_accessors
+
+    @wraps(task_runner)
+    def run_bulk_task_with_restored_context(*args, **kwargs):
+        entry_context = dict(call_accessors.resolve_calls_current() or {})
+        try:
+            return task_runner(*args, **kwargs)
+        finally:
+            call_accessors._local.ctx = entry_context
+
+    return run_bulk_task_with_restored_context
+
+
 # Thresholds are CONFIG, never hardcoded: a plan whose est-value is below IDLE_RATIO of its fee has spare capacity;
 # above HOT_RATIO of its fee it is saturated. Defaults are starting points, tunable per `advisor.lane_*_ratio`.
 IDLE_RATIO_DEFAULT = 0.5
@@ -1149,6 +1165,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     import spendguard.manage.admission.admission_accessors as _gate
     _STOP_TYPES = tuple(_gate.resolve_deliberate_stop_types())  # includes DispatchTimeout — fail CLOSED (no degrading fallback)
 
+    @restore_bulk_worker_call_context
     def _run_task_on_api(i, task, _fan_clock):
         # The GOVERNED PINNED-MODEL runner — one core for a TEXT pinned-vendor matrix AND a VISION task. It rides the
         # metered API directly (a lane can't pin a named vendor, and has no image channel), governed like a lane slot
@@ -1321,6 +1338,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         model = f"{_reference_data_accessors.resolve_lane_provider(lane)}:{use_name}"
         return _bulk_sized_lane_deadline(lane, model, prompt, intent, deadline_s)
 
+    @restore_bulk_worker_call_context
     def _attempt_on_lane(i, task, lane, use_name, no_fallback, *, _fan_clock, _leg_admission=None):
         # ONE attempt on ONE named lane — the body shared by the plain path AND each side of a hedge race. `no_fallback`
         # is the caller's refuse_billed for the PRIMARY, but ALWAYS True for a HEDGE (a hedge can never bill — at worst

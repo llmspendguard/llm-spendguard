@@ -375,6 +375,7 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
     assert result["exit_code"] == 0, result
     assert result["summary"] == {"converged": 4, "total": 4, "coverage_denominator": 4,
                                  "stragglers": [], "retired_dead": 0, "unreviewed": [],
+                                 "already_unarmed_skipped": [],
                                  "declared_non_probeable": 0, "development_checkouts": 0, "hook_free_declared": 0,
                                  "classification_counts": {"consumer_venv": 2, "development_venv": 1, "host": 1}}, result["summary"]
     rows = {row["surface"]: row for row in result["surfaces"]}

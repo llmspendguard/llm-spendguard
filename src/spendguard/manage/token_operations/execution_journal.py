@@ -91,6 +91,8 @@ EXECUTION_WATCH_INTERVAL_DEFAULT_S = 0.1
 EXECUTION_STATE_FILENAME = "state.json"
 EXECUTION_EVENTS_FILENAME = "events.jsonl"
 EXECUTION_LOCK_FILENAME = "execution.lock"
+EXECUTION_WORKER_HANDOFF_LOCK_FILENAME = "worker-handoff.lock"
+EXECUTION_WORKER_HANDOFF_PENDING_KEY = "worker_handoff_pending"
 EXECUTION_PAYLOAD_FILENAMES = {"result": "result.txt", "stdout": "stdout.txt", "stderr": "stderr.txt",
                                "envelope": "envelope.json"}
 EXECUTION_CANCELLING_STATE = "cancelling"
@@ -399,7 +401,8 @@ def terminalize_durable_execution(execution_id, state, *, root=None, expected_pr
         if record["state"] != expected_state:
             return {**record, "cas_conflict": {"expected": expected_state, "actual": record["state"]}}
         if expected_process_identity is not None:
-            identity = tuple(record.get(key) for key in ("owner_pid", "owner_birth", "child_pid", "child_birth"))
+            identity = tuple(record.get(key) for key in ("owner_pid", "owner_birth", "child_pid", "child_birth",
+                                                         EXECUTION_WORKER_HANDOFF_PENDING_KEY))
             if identity != expected_process_identity:
                 return {**record, "cas_conflict": {"expected_identity": expected_process_identity, "actual_identity": identity}}
         captured_exit = payload.get("exit_code", record.get("exit_code"))
@@ -514,10 +517,44 @@ def adopt_durable_execution_owner(execution_id, pid=None):
         record["worker_pid"] = owner.pid
         record["worker_birth"] = owner_birth
         record["worker_psutil_version"] = psutil.__version__
+        record[EXECUTION_WORKER_HANDOFF_PENDING_KEY] = False
         _write_durable_execution_state(directory, record)
 
 
-def _durable_execution_has_live_process(record):
+@contextlib.contextmanager
+def locked_durable_execution_worker_handoff(execution_id):
+    """Keep launch ownership across spawn, including a launcher crash before adoption."""
+    lock_path = _durable_execution_directory(execution_id) / EXECUTION_WORKER_HANDOFF_LOCK_FILENAME
+    with lock_path.open("a+b") as lock_stream:
+        fcntl.flock(lock_stream, fcntl.LOCK_EX)
+        with _locked_durable_execution(execution_id) as directory:
+            record = json.loads((directory / EXECUTION_STATE_FILENAME).read_text())
+            record[EXECUTION_WORKER_HANDOFF_PENDING_KEY] = True
+            _write_durable_execution_state(directory, record)
+        yield lock_stream.fileno()
+
+
+def durable_execution_worker_handoff_alive(record, *, root=None):
+    """An inherited launch lock proves a worker or launcher still owns an unadopted job."""
+    if not record.get(EXECUTION_WORKER_HANDOFF_PENDING_KEY):
+        return False
+    lock_path = _durable_execution_directory(record["execution_id"], root) / EXECUTION_WORKER_HANDOFF_LOCK_FILENAME
+    try:
+        with lock_path.open("rb") as probe:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            finally:
+                fcntl.flock(probe, fcntl.LOCK_UN)
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _durable_execution_has_live_process(record, *, root=None):
+    if durable_execution_worker_handoff_alive(record, root=root):
+        return True
     if _durable_execution_owner_alive(record):
         return True
     if record.get("child_pid"):
@@ -553,8 +590,9 @@ def recover_durable_execution(execution_id, *, root=None):
             record = json.loads(read_delegate_record_text(directory, EXECUTION_STATE_FILENAME))
     if archived:
         pass  # Compacted evidence is immutable; the terminal projection was verified before removal.
-    elif record["state"] == "running" and not _durable_execution_has_live_process(record):
-        identity = tuple(record.get(key) for key in ("owner_pid", "owner_birth", "child_pid", "child_birth"))
+    elif record["state"] == "running" and not _durable_execution_has_live_process(record, root=root):
+        identity = tuple(record.get(key) for key in ("owner_pid", "owner_birth", "child_pid", "child_birth",
+                                                     EXECUTION_WORKER_HANDOFF_PENDING_KEY))
         record = terminalize_durable_execution(execution_id, "lost", root=root,
                                                expected_process_identity=identity)
     elif record["state"] == EXECUTION_CANCELLING_STATE and not _durable_execution_owner_alive({
@@ -627,7 +665,7 @@ def _observe_durable_execution(execution_id, root, interval):
                 return
             time.sleep(interval)
             continue
-        if not _durable_execution_has_live_process(record):
+        if not _durable_execution_has_live_process(record, root=root):
             recover_durable_execution(execution_id, root=root)
             metadata = record.get("metadata", {})
             if metadata.get("job_id"):

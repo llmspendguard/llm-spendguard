@@ -5,6 +5,30 @@ import functools
 import sys
 import types
 
+ATTEMPT_CANCELLED_CONTEXT_KEY = "attempt_cancelled"
+
+
+class AttemptLedgerCancellation:
+    """Serialize attempt cancellation with its final ledger commit."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._cancelled = False
+
+    def is_set(self):
+        with self._lock:
+            return self._cancelled
+
+    def set(self):
+        with self._lock:
+            self._cancelled = True
+
+    def commit_if_active(self, connection):
+        with self._lock:
+            if self._cancelled:
+                raise RuntimeError("cancelled attempt cannot commit a call row")
+            connection.commit()
+
 
 def _late_bind_call_corpus_module_function(resolver):
     """Preserve module-attribute dispatch while retaining safe callable fallback."""

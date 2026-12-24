@@ -658,6 +658,69 @@ except ImportError:                              # pragma: no cover - non-POSIX 
 _HELD = threading.local()        # per-thread stack of held cross-process slots (or None): acquire pushes, release pops
 
 
+class _MeteredRateRowHandle:
+    def __init__(self):
+        self.identifier = None
+
+
+class _MeteredRateAttempt:
+    """One metered admission, shared by direct calls and lane recovery, including daemon workers."""
+
+    def __init__(self, key, limits, est_tokens, deadline_at):
+        self.key, self.limits, self.est_tokens, self.deadline_at = key, limits, est_tokens, deadline_at
+        self.initial = _MeteredRateRowHandle()
+        self.sent = False
+        self.closed = False
+        self.lock = threading.Lock()
+
+    def admit_prepared_metered_request(self):
+        """Claim one row at the SDK boundary; every later entry reserves its own row."""
+        from . import xp_rate_window
+        with self.lock:
+            if self.closed:
+                raise xp_rate_window.RateDeadline("metered admission closed before provider request")
+            if self.sent:
+                extra = _MeteredRateRowHandle()
+                xp_rate_window.reserve(self.key, self.limits, self.est_tokens,
+                                       deadline_s=max(0.0, self.deadline_at - time.monotonic()), reservation=extra)
+            else:
+                self.sent = True
+
+    def finish_metered_rate_attempt(self):
+        """Only a request that never entered the SDK request callable returns its reserved row."""
+        with self.lock:
+            self.closed = True
+            never_sent = not self.sent
+        if never_sent:
+            try:
+                self.return_unsent_metered_row(self.initial)
+            except Exception as error:
+                # A refused cleanup keeps its row charged until window expiry.
+                # The caller's pre-send outcome, including an acquire failure,
+                # must not be replaced by this cleanup failure.
+                print(f"[spendguard] shared rate reservation return failed "
+                      f"(key={self.key}, reservation_id={self.initial.identifier}; "
+                      f"{type(error).__name__}: {error})", file=sys.stderr)
+
+    def return_unsent_metered_row(self, reservation):
+        """Remove only this attempt's unsent row from the cross-process rate window."""
+        identifier = reservation.identifier
+        if identifier is None:
+            return
+        from spendguard.store.money_ledger import run_ledger_write
+        from .xp_rate_window import _ensure_xp_rate_schema, _XP_RATE_KEY
+        from spendguard.store.configuration import config
+
+        def remove_reserved_rate_row():
+            with config.ledger_op(_XP_RATE_KEY, _ensure_xp_rate_schema) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                connection.execute("DELETE FROM xp_rate WHERE k=? AND reservation_id=?", (self.key, identifier))
+                connection.commit()
+
+        run_ledger_write(remove_reserved_rate_row)
+        reservation.identifier = None
+
+
 def _held():
     s = getattr(_HELD, "stack", None)
     if s is None:
@@ -852,6 +915,21 @@ class _Bucket:
             deficit = t - state["tpm_tokens"]
             return deficit / (tpm / 60.0)
 
+    def return_unsent_bucket_rate(self, est_tokens, *, rpm=True, tpm=True):
+        """Give back the local RPM/TPM debit when no provider request entered its callable."""
+        state = self._rate_state
+        with state["lock"]:
+            now = time.monotonic()
+            if rpm and state["rpm"] > 0:
+                state["tokens"] = min(float(state["rpm"]), state["tokens"] +
+                                      (now - state["last"]) * state["rpm"] / 60.0 + 1.0)
+                state["last"] = now
+            if tpm and state["tpm"] > 0:
+                state["tpm_tokens"] = min(float(state["tpm"]), state["tpm_tokens"] +
+                                          (now - state["tpm_last"]) * state["tpm"] / 60.0 +
+                                          max(0, int(est_tokens or 0)))
+                state["tpm_last"] = now
+
     def acquire(self, deadline_s, sla_class=None, est_tokens=0, refresh_rate=None):
         """Block until a concurrency slot is free AND (if paced) an RPM token is available, within deadline_s.
         Returns seconds waited. Raises DispatchTimeout if the deadline passes first. sla_class="batch" (with a reserve
@@ -888,13 +966,15 @@ class _Bucket:
         finally:
             with self._lock:
                 self.waiting -= 1
-        def refresh_waiting_rate():
+        def refresh_waiting_rate(*, rpm_debited=False):
             try:
                 if refresh_rate is not None:
                     refresh_rate()
                 if time.monotonic() - t0 >= float(deadline_s):
                     raise DispatchTimeout(f"'{self.key}' rate wait exhausted its deadline")
             except BaseException:
+                if rpm_debited:
+                    self.return_unsent_bucket_rate(est_tokens, tpm=False)
                 self._sem.release()
                 if _batch:
                     self._sem_batch.release()
@@ -926,6 +1006,7 @@ class _Bucket:
                 break
             remaining = float(deadline_s) - (time.monotonic() - t0)
             if remaining <= 0:
+                self.return_unsent_bucket_rate(est_tokens, tpm=False)
                 self._sem.release()
                 if _batch:
                     try:
@@ -936,7 +1017,7 @@ class _Bucket:
                     f"'{self.key}' token rate limit ({self.tpm}/min): {int(est_tokens)} est tokens did not fit "
                     f"within deadline {float(deadline_s):.0f}s")
             time.sleep(min(wait, remaining, DISPATCH_RATE_RECHECK_S))
-            refresh_waiting_rate()
+            refresh_waiting_rate(rpm_debited=True)
         with self._lock:
             self.in_flight += 1
         return time.monotonic() - t0
@@ -1108,7 +1189,7 @@ class Governor:
         lane = explicit_lane
         if lane is None and not skip_lane:
             try:
-                got = _execution_accessors.resolve__lane_for(vendor)
+                got = _execution_accessors.resolve__lane_for(vendor, include_cooling=True)
                 lane = got[0] if got else None
             except Exception:
                 lane = None
@@ -1217,6 +1298,7 @@ class Governor:
                                       f"{float(deadline_s):.0f}s exhausted")
             time.sleep(_cl)
         key, got_bucket, xp, conn_admitted, g, g_acquired = None, False, None, False, None, False
+        rate_attempt = None
         lane_state = None
         try:
             resolved = self._key_and_limit(vendor, model, skip_lane=skip_lane, explicit_lane=explicit_lane)
@@ -1238,8 +1320,11 @@ class Governor:
                 # subscription plan, governed by the flock slots below). Refuses on an infrastructure failure.
                 from . import xp_rate_window as _xpr
                 try:
-                    _xpr.reserve(key, _xpr.limits_for(rpm=_b.rpm, tpm=_b.tpm), est_tokens=est_tokens,
-                                 deadline_s=float(deadline_s) - (time.monotonic() - t0))
+                    rate_attempt = _MeteredRateAttempt(
+                        key, _xpr.limits_for(rpm=_b.rpm, tpm=_b.tpm), est_tokens, t0 + float(deadline_s))
+                    _xpr.reserve(key, rate_attempt.limits, est_tokens=est_tokens,
+                                 deadline_s=float(deadline_s) - (time.monotonic() - t0),
+                                 reservation=rate_attempt.initial)
                 except _xpr.RateDeadline as _e:
                     raise DispatchTimeout(str(_e))   # aggregate vendor rate saturated within the deadline (not a 429)
             if not _xp_off():                        # co-govern ACROSS processes: a lane's shared subscription plan AND
@@ -1269,6 +1354,13 @@ class Governor:
                 raise DispatchTimeout(f"'{key}' admission deadline exhausted")
         except BaseException:                        # unwind anything already taken, in reverse, then re-raise
             try:
+                try:
+                    if rate_attempt is not None:
+                        rate_attempt.finish_metered_rate_attempt()
+                finally:
+                    if got_bucket:
+                        _b.return_unsent_bucket_rate(est_tokens)
+            finally:
                 if g_acquired:
                     g.release()
                 if conn_admitted:
@@ -1277,19 +1369,34 @@ class Governor:
                     xp.release()
                 if got_bucket:
                     _b.release(sla_class=sla_class)
-            finally:
                 if lane_state is not None:
                     self._lane_transition_release(lane_state, sla_class)
             raise
         arguments = (vendor, model, skip_lane, sla_class, est_tokens, explicit_lane)
-        _held().append((xp, _b, key, conn_admitted, g, sla_class, lane_state, arguments))
+        rate_context_token = _execution_accessors.metered_rate_attempt_context.set(
+            getattr(rate_attempt, "admit_prepared_metered_request", lambda: None))
+        _held().append((xp, _b, key, conn_admitted, g, sla_class, lane_state,
+                        rate_attempt, rate_context_token, arguments))
         return time.monotonic() - t0
 
     def release(self, vendor, model, skip_lane=False, sla_class=None, explicit_lane=None):
         held = _pop_held()
         if held is None:                             # disabled admission, or no matching acquire
             return
-        xp, bucket, key, conn_admitted, global_sem, acquired_sla_class, lane_state, _arguments = held
+        xp, bucket, key, conn_admitted, global_sem, acquired_sla_class, lane_state, rate_attempt, rate_context_token, _arguments = held
+        _execution_accessors.metered_rate_attempt_context.reset(rate_context_token)
+        try:
+            if rate_attempt is not None:
+                try:
+                    rate_attempt.finish_metered_rate_attempt()
+                finally:
+                    if not rate_attempt.sent:
+                        bucket.return_unsent_bucket_rate(rate_attempt.est_tokens)
+        except Exception as error:
+            print(f"[spendguard] shared rate reservation return failed "
+                  f"(key={rate_attempt.key if rate_attempt else key}, "
+                  f"reservation_id={rate_attempt.initial.identifier if rate_attempt else None}; "
+                  f"{type(error).__name__}: {error})", file=sys.stderr)
         if xp is not None:
             try:
                 xp.release()
@@ -1340,6 +1447,12 @@ def release(vendor, model, skip_lane=False, sla_class=None):
     """Return the dispatch slot acquired for (vendor, model). Safe to call once per successful acquire. Pass the
     SAME skip_lane AND sla_class the paired acquire() used, so the freed bucket/sub-slot is the one that was taken."""
     _GOV.release(vendor, model, skip_lane=skip_lane, sla_class=sla_class)
+
+
+def release_admissions_after(depth):
+    """Release only admissions opened after a caller's thread-stack snapshot."""
+    while len(_held()) > depth:
+        _GOV.release("", "")
 
 
 def acquire_explicit_lane(lane, deadline_s):
@@ -1402,6 +1515,21 @@ def reacquire_suspended_admission(token, deadline_s):
     return True
 
 
+def reserve_caller_admission_for_fallback():
+    """Detach the caller's stack marker while retaining its physical governor permit."""
+    stack = _held()
+    if not stack or stack[-1] is None:
+        raise RuntimeError("no caller admission to reserve for fallback")
+    return stack.pop()
+
+
+def restore_reserved_caller_admission(token):
+    """Return the still-held permit to the caller's stack without competing to reacquire it."""
+    if token is None:
+        raise RuntimeError("no reserved caller admission to restore")
+    _held().append(token)
+
+
 from . import token_operations_accessors as _dispatch_accessors
 _dispatch_accessors.set_acquire_explicit_lane_resolver(acquire_explicit_lane)
 _dispatch_accessors.set_release_explicit_lane_resolver(release_explicit_lane)
@@ -1462,7 +1590,7 @@ def admit(vendor, model, deadline_s, no_metered_fallback=False, est_tokens=0, sh
     if not deadline_s or float(deadline_s) <= 0:
         return _Admission(True, False, False, vendor, model, False)
     try:
-        rode_lane = (not skip_lane) and bool(_execution_accessors.resolve__lane_for(vendor))   # skip_lane=True (a metered_only call) →
+        rode_lane = (not skip_lane) and bool(_execution_accessors.resolve__lane_for(vendor, include_cooling=True))   # skip_lane=True (a metered_only call) →
     except Exception:                                                      # gate on the metered VENDOR bucket (with
         rode_lane = False                                                  # its RPM/TPM), never the $0 lane bucket
     t0 = time.monotonic()

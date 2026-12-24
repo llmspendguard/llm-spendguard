@@ -8,6 +8,9 @@ from http import HTTPStatus
 import time
 
 bulk_fan_admission_context = contextvars.ContextVar("bulk_fan_admission_context", default=None)
+# A copied context carries the same admission callback into daemon SDK workers.
+# The default callback is inert for subscription calls and ungated provider probes.
+metered_rate_attempt_context = contextvars.ContextVar("metered_rate_attempt_context", default=lambda: None)
 
 
 class ProviderExecutionEvidence(Enum):
@@ -47,6 +50,8 @@ def admit_prepared_provider_call(provider_request, *args, **kwargs):
         refusal = SpendGateRefused("fan admission deadline expired before provider dispatch")
         refusal.reason = "dispatch_saturated"
         raise refusal
+    # Crossing this line makes the request's fate unknown even if the SDK raises.
+    metered_rate_attempt_context.get()()
     return provider_request(*args, **kwargs)
 
 

@@ -44,7 +44,7 @@ _LANE = ("claude-code", object())          # a truthy (lane_name, exec_module) â
 _calls_seen = []                            # every adapters.call the attempt makes, with the metered_only it received
 
 
-def _fake_lane_for(prov):
+def _fake_lane_for(prov, *, include_cooling=False):
     return _LANE if prov == "anthropic" else None
 
 

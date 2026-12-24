@@ -1,0 +1,36 @@
+{
+  "justification": "Owner decision 2026-12-15, function first and complexity iteratively: a detached delegate job keeps its answer through the worker handoff, recovery uses the executor's own result checks, and the answer length limit is one declared setting. Simplifying the capability registry, the execution journal and the configuration schema is queued as follow-up work.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/interface/capability_registry.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 52.07282325449857
+      },
+      "new": {
+        "max_cc": 8,
+        "mi": 51.74938112676613
+      }
+    },
+    "src/spendguard/manage/token_operations/execution_journal.py": {
+      "old": {
+        "max_cc": 28,
+        "mi": 10.574034676460847
+      },
+      "new": {
+        "max_cc": 28,
+        "mi": 9.043908038081726
+      }
+    },
+    "src/spendguard/store/configuration/config_schema.py": {
+      "old": {
+        "max_cc": 4,
+        "mi": 67.62844829937225
+      },
+      "new": {
+        "max_cc": 4,
+        "mi": 66.59202504734594
+      }
+    }
+  }
+}

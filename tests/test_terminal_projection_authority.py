@@ -43,7 +43,8 @@ def test_captured_completion_supersedes_loss_without_terminal_flapping():
         execution_journal.persist_durable_execution_payload(
             authority_execution_id, result=__name__, exit_code=captured_exit_code)
         delegate_jobs.finish_delegate_job(
-            authority_job_id, state="done", result_payload={"status": "executed", "text": __name__})
+            authority_job_id, state="done", result_payload={"status": "executed", "execution": {"text": __name__},
+                                                            "receipt": {"status": "fixture"}})
         execution_journal.terminalize_durable_execution(authority_execution_id, "lost")
         delegate_jobs.finish_delegate_job(authority_job_id, state="lost")
         authority_record = execution_journal.recover_durable_execution(authority_execution_id)
@@ -51,7 +52,7 @@ def test_captured_completion_supersedes_loss_without_terminal_flapping():
         assert authority_record["terminal_authority"] == execution_journal.EXECUTION_CAPTURED_AUTHORITY
         assert authority_record["result"] == __name__
         assert delegate_jobs._delegate_job_row(authority_job_id)["state"] == delegate_jobs.DELEGATE_JOB_DONE_STATE
-        assert delegate_jobs.read_delegate_job_result(authority_job_id)["text"] == __name__
+        assert delegate_jobs.read_delegate_job_result(authority_job_id)["execution"]["text"] == __name__
         authority_directory = execution_journal.durable_execution_payload_paths(authority_execution_id)["result"].parent
         for authority_events_path in (authority_directory / execution_journal.EXECUTION_EVENTS_FILENAME,
                                       Path(authority_record["metadata"]["ledger_path"])):

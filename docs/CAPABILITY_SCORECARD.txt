@@ -1,9 +1,9 @@
 Capabilities: SINGLE 19/302
 Capabilities: ADAPTED 0/302
 Capabilities: DIVERGENT 21/302
-Capabilities: UNREVIEWED_PARTIAL 32/302
+Capabilities: UNREVIEWED_PARTIAL 31/302
 Capabilities: UNREVIEWED_SPLIT 217/302
-Capabilities: UNREVIEWED_NONE 13/302
+Capabilities: UNREVIEWED_NONE 14/302
 Surface cells: core 47/906
 Surface cells: adapter-of-core 0/906
 Surface cells: distinct 55/906
@@ -21,7 +21,8 @@ Unresolved cells: UNREVIEWED: Invalid star expression (<unknown>, line 1) 33/690
 Unresolved cells: UNREVIEWED: call expression requires runtime resolution 497/690
 Unresolved cells: UNREVIEWED: decorated callable requires review: _consumer_aggregate_snapshot 6/690
 Unresolved cells: UNREVIEWED: decorated callable requires review: _protect_durable_execution_io 3/690
-Unresolved cells: UNREVIEWED: decorated callable requires review: _returns_callresult 11/690
+Unresolved cells: UNREVIEWED: decorated callable requires review: _restore_vendor_call_thread 1/690
+Unresolved cells: UNREVIEWED: decorated callable requires review: _returns_callresult, _restore_adapter_call_thread 11/690
 Unresolved cells: UNREVIEWED: decorated callable requires review: bind_ledger_query_deadline, budget_projection_snapshot 3/690
 Unresolved cells: UNREVIEWED: decorated callable requires review: contextlib.contextmanager 1/690
 Unresolved cells: UNREVIEWED: decorated callable requires review: serialize_ledger_function 15/690

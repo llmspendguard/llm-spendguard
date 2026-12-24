@@ -748,8 +748,9 @@ def submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning="mini
         _call_corpus_accessors.resolve_calls_set_context(routing_snapshot=snapshot)
     if intent:
         _call_corpus_accessors.resolve_calls_set_context(intent=intent)
-    fd, tasks_path = _tf.mkstemp(prefix="spendguard-batch-tasks-", suffix=".jsonl")   # FRESH temp — never a caller path
+    tasks_path = None
     try:
+        fd, tasks_path = _tf.mkstemp(prefix="spendguard-batch-tasks-", suffix=".jsonl")   # FRESH temp — never a caller path
         with _os.fdopen(fd, "w") as fh:
             for i, t in enumerate(items):
                 if isinstance(t, dict):
@@ -780,10 +781,11 @@ def submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning="mini
         return {**base, "error": str(e)[:200]}
     finally:
         _call_corpus_accessors._local.ctx = _prev_ctx                # restore the caller's exact context (never leak the submit intent)
-        try:
-            _os.unlink(tasks_path)                   # the request envelope (req_path) is the durable artefact, not this
-        except OSError:
-            pass
+        if tasks_path is not None:
+            try:
+                _os.unlink(tasks_path)               # the request envelope (req_path) is the durable artefact, not this
+            except OSError:
+                pass
 
 
 # The Anthropic Message Batches API limit: 100,000 requests OR 256 MB per batch, whichever is reached first (grounded

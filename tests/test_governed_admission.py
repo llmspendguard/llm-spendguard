@@ -31,7 +31,7 @@ fails = []
 
 
 
-adapters._lane_for = lambda prov: ("claude-code", object()) if prov == "anthropic" else None   # anthropic rides a lane
+adapters._lane_for = lambda prov, include_cooling=False: ("claude-code", object()) if prov == "anthropic" else None   # anthropic rides a lane
 
 print("-- a free $0 lane admits: held, not shed --")
 a = dispatch.admit("anthropic", "m", deadline_s=5)

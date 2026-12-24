@@ -39,6 +39,7 @@ def exercise_distribution_complete_summary_outputs():
         assert result["summary"] == {"converged": 1, "total": SUMMARY_COMPLETENESS_SURFACE_COUNT + 2,
                                      "coverage_denominator": SUMMARY_COMPLETENESS_SURFACE_COUNT + 2,
                                      "stragglers": expected, "retired_dead": 0, "unreviewed": [],
+                                     "already_unarmed_skipped": [],
                                      "declared_non_probeable": 1, "development_checkouts": 0, "hook_free_declared": 0,
                                      "classification_counts": {"api": SUMMARY_COMPLETENESS_SURFACE_COUNT,
                                                                "host": 1, "declared-non-probeable": 1}}
@@ -55,7 +56,8 @@ def exercise_distribution_complete_summary_outputs():
             declared_only = distribution.distribute_fleet(check=True)
             assert declared_only["summary"] == {
                 "converged": 1, "total": 2, "coverage_denominator": 2, "stragglers": [],
-                "retired_dead": 0, "unreviewed": [], "declared_non_probeable": 1, "development_checkouts": 0,
+                "retired_dead": 0, "unreviewed": [], "already_unarmed_skipped": [],
+                "declared_non_probeable": 1, "development_checkouts": 0,
                 "hook_free_declared": 0, "classification_counts": {"host": 1, "declared-non-probeable": 1}}
             assert declared_only["exit_code"] == 0
         development = distribution.distribution_surface_row("development-fixture", "development_checkout", True, True)
