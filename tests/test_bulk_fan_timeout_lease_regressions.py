@@ -14,6 +14,7 @@ from unittest.mock import patch
 from spendguard.generate.execution import adapters
 from spendguard.manage.routing import lane_balance
 from spendguard.manage.token_operations import lane_queue
+from spendguard.store import configuration
 
 FAN_SIZE = 50
 TEST_INTENT = "bulk-cutoff-lease-proof"
@@ -41,7 +42,8 @@ def test_fan_cutoff_preserves_finished_once_and_cancels_unstarted():
         checkpoint = Path(directory) / "checkpoint"
         callbacks = []
         with (patch.object(lane_balance, "_bulk_arms", return_value=[("fake", "fake-model")]),
-              patch.object(concurrent.futures, "ThreadPoolExecutor", CutoffExecutor),
+              # The fan pool comes from the one package pool factory, so the stand-in goes in there.
+              patch.object(configuration, "new_package_exit_bounded_executor", CutoffExecutor),
               patch.object(lane_balance.FanAdmissionClock, "expired", return_value="dispatch_saturated"),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True})):
             signature = lane_balance.lane_bulk_work_signature(
@@ -77,7 +79,7 @@ def test_expired_admitted_fan_is_persisted_as_past_grace():
     with tempfile.TemporaryDirectory() as directory:
         checkpoint = Path(directory) / "checkpoint"
         with (patch.object(lane_balance, "_bulk_arms", return_value=[("fake", "fake-model")]),
-              patch.object(concurrent.futures, "ThreadPoolExecutor", PendingExecutor),
+              patch.object(configuration, "new_package_exit_bounded_executor", PendingExecutor),
               patch.object(lane_balance.FanAdmissionClock, "expired", autospec=True, side_effect=expire_admitted),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True})):
             signature = lane_balance.lane_bulk_work_signature(

@@ -23,7 +23,7 @@ import sys
 import tempfile
 import threading
 import zipfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 
 from .. import config, consumer_audit, fleet, release, setup
 from . import platform_accessors as _platform_accessors
@@ -2349,7 +2349,8 @@ def install_distribution_target_groups(wheel_candidates, editable_candidates, wh
         if not wheel_error and python not in blocked:
             site = candidate_sites.get(python) if item.get("venv") else user_site_plans[python]["site"]
             wheel_groups.setdefault(site, []).append((python, item, install))
-    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+    from spendguard.store.configuration import new_package_exit_bounded_executor
+    with new_package_exit_bounded_executor(max_workers=worker_count) as executor:
         futures = {executor.submit(
             converge_editable_dev_venv_after_live_probe, entries[0][0], entries[0][1], None,
             user_site_plans, selected_wheel, target, policy, checkout) if not entries[0][1].get("venv") else executor.submit(
@@ -2379,7 +2380,7 @@ def install_distribution_target_groups(wheel_candidates, editable_candidates, wh
         if python not in blocked:
             site = candidate_sites.get(python) if item.get("venv") else user_site_plans[python]["site"]
             editable_groups.setdefault(site, []).append((python, item, classification_error))
-    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+    with new_package_exit_bounded_executor(max_workers=worker_count) as executor:
         futures = {executor.submit(
             run_distribution_venv_install_preserving_hooks, entries[0][1].get("venv"),
             converge_editable_dev_venv_after_live_probe, *entries[0],

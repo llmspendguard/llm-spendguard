@@ -1319,7 +1319,8 @@ def fan_out(vendors, prompt, *, deadline_s, purpose="", system=None, schema=None
         record(r)
         return r
 
-    with cf.ThreadPoolExecutor(max_workers=max(1, len(vendors))) as pool:
+    from spendguard.store.configuration import new_package_exit_bounded_executor
+    with new_package_exit_bounded_executor(max_workers=max(1, len(vendors))) as pool:
         futs = {pool.submit(contextvars.copy_context().run, _one, v, m): (v, m) for v, m in vendors}
         results = []
         for fut in cf.as_completed(futs):
@@ -1362,7 +1363,8 @@ def first_ok(vendors, prompt, *, deadline_s, need=1, purpose="", system=None, sc
         record(r)
         return r
 
-    pool = cf.ThreadPoolExecutor(max_workers=max(1, len(vendors)))
+    from spendguard.store.configuration import new_package_exit_bounded_executor
+    pool = new_package_exit_bounded_executor(max_workers=max(1, len(vendors)))
     futs = {pool.submit(contextvars.copy_context().run, _one, v, m): (v, m) for v, m in vendors}
     t0 = time.monotonic()
     try:

@@ -10,6 +10,7 @@ that block a worker do so on the module's stop signal when the code has one
 case is deterministic on both sides of the fix — never a timing race.
 """
 import atexit
+import os
 import sys
 import threading
 
@@ -17,9 +18,13 @@ DOCTOR_STARTUP_GATE_TEST = "tests/test_doctor_startup_gate_verdict.py"
 EXIT_THREAD_PROBE_SENTINEL = "EXIT-THREAD-PROBE-COMPLETE"
 PROBE_PACKAGE_EXIT_GRACE_S = 0.01
 EXIT_GRACE_LAZY_RESOLVED_MARKER = "EXIT-GRACE-LAZY-RESOLVED"
+EXIT_POOL_WORKER_BLOCKED_MARKER = "EXIT-POOL-WORKER-BLOCKED"
+EXIT_POOL_CUTOFF_COUNTED_MARKER = "EXIT-POOL-CUTOFF-COUNTED"
+PROBE_FIRST_OK_STRAGGLER_DEADLINE_S = 0.5
 
 _exit_hooks_drained = False
 _extra_exit_checks = []
+_kept_pool_references = []
 
 
 def report_threads_alive_after_exit_hooks():
@@ -730,6 +735,179 @@ def _scenario_consumer_registration_after_ledger_close():
     assert observed == ["close", "wait"], observed
 
 
+def _write_probe_exit_grace_config():
+    """Declare the tiny probe grace so a cut-off pool is bounded on any machine."""
+    import json
+    from spendguard.store.configuration import config
+    config.CONFIG_JSON.parent.mkdir(parents=True, exist_ok=True)
+    config.CONFIG_JSON.write_text(json.dumps({
+        config.PACKAGE_EXIT_GRACE_CONFIG_SECTION: {
+            config.PACKAGE_EXIT_GRACE_CONFIG_KEY: PROBE_PACKAGE_EXIT_GRACE_S,
+        },
+    }))
+
+
+def _probe_pool_factory():
+    """The post-fix pool factory, or None on pre-fix source (the defect shape)."""
+    try:
+        from spendguard.store.configuration import new_package_exit_bounded_executor
+    except ImportError:
+        return None
+    return new_package_exit_bounded_executor
+
+
+def _expect_pool_cutoff_recorded(factory):
+    """Exit check (post-fix only): the cut-off pool and its still-running call were counted."""
+    if factory is None:
+        return   # pre-fix source has no factory and no record; the exit-bound wait carries the proof
+    from spendguard.store.configuration import package_exit_pool_health
+    health = package_exit_pool_health()
+    assert health["pools_cut_off"] >= 1 and health["calls_abandoned"] >= 1, health
+    print(EXIT_POOL_CUTOFF_COUNTED_MARKER, file=sys.stderr, flush=True)
+
+
+def _scenario_exit_pool_straggler_first_ok():
+    """A first_ok straggler (shutdown(wait=False) site) blocked at exit must not hold the process."""
+    _write_probe_exit_grace_config()
+    from spendguard.generate.execution import vendor_call
+    factory = _probe_pool_factory()
+    blocked_entered = threading.Event()
+
+    def blocked_call(vendor, model, prompt, **kwargs):
+        blocked_entered.set()
+        print(EXIT_POOL_WORKER_BLOCKED_MARKER, flush=True)
+        os.read(0, 1)   # the parent releases the worker (byte or EOF) if the process cannot exit
+        return vendor_call.Result(vendor_call.TRANSPORT_ERROR, vendor, model,
+                                  error="exit-probe-released", purpose="exit-probe")
+
+    vendor_call.call = blocked_call
+    vendor_call.first_ok([("exit-probe-vendor", "exit-probe-model")], "exit-probe",
+                         deadline_s=PROBE_FIRST_OK_STRAGGLER_DEADLINE_S)
+    blocked_entered.wait()   # the straggler worker is blocked before the main thread returns
+    _extra_exit_checks.append(lambda: _expect_pool_cutoff_recorded(factory))
+
+
+def _scenario_exit_pool_with_drain_conv():
+    """A with-block (full-drain) site whose caller is a daemon thread: the pool is still
+    draining a blocked classify worker when the main thread returns."""
+    _write_probe_exit_grace_config()
+    from spendguard.analyze.learning import conv
+    factory = _probe_pool_factory()
+    blocked_entered = threading.Event()
+
+    def blocked_classify(model, body, **kwargs):
+        blocked_entered.set()
+        print(EXIT_POOL_WORKER_BLOCKED_MARKER, flush=True)
+        os.read(0, 1)
+        return {"text": "", "error": "exit-probe-released"}
+
+    conv._execution_accessors.resolve_call = blocked_classify
+    chunks = [{"id": "exit-probe-1", "text": "openai api call spent $0.42 on 1000 tokens"}]
+    caller = threading.Thread(target=lambda: conv.classify_evidence(chunks, run=True),
+                              name="exit-probe-conv-caller", daemon=True)
+    caller.start()
+    blocked_entered.wait()
+    _extra_exit_checks.append(lambda: _expect_pool_cutoff_recorded(factory))
+
+
+def _scenario_exit_pool_owned_storm():
+    """The storm coalescer's long-lived pools: a blocked realtime worker must not hold exit."""
+    _write_probe_exit_grace_config()
+    from spendguard.manage.token_operations.storm_coalescer import StormCoalescer
+    factory = _probe_pool_factory()
+    blocked_entered = threading.Event()
+
+    def blocked_realtime(request):
+        blocked_entered.set()
+        print(EXIT_POOL_WORKER_BLOCKED_MARKER, flush=True)
+        os.read(0, 1)
+        return {"text": "exit-probe-released"}
+
+    coalescer = StormCoalescer(
+        execute_realtime=blocked_realtime,
+        execute_batch=lambda items: {},
+        batch_chunk_planner=lambda count, provider: {"chunks": [count]},
+        sustainable_rate_per_s=1000.0, horizon_s=1.0)
+    _kept_pool_references.append(coalescer)
+    coalescer.submit_request({"prompt": "exit-probe"})
+    blocked_entered.wait()
+    _extra_exit_checks.append(lambda: _expect_pool_cutoff_recorded(factory))
+
+
+def _scenario_exit_pool_queued_cancelled():
+    """Queued work that never started is cancelled at the exit stop; the running one is abandoned."""
+    _write_probe_exit_grace_config()
+    import concurrent.futures
+    factory = _probe_pool_factory() or concurrent.futures.ThreadPoolExecutor   # pre-fix: the defect shape
+    prefixed = factory is not concurrent.futures.ThreadPoolExecutor
+    pool = factory(max_workers=1, thread_name_prefix="exit-probe")
+    blocked_entered = threading.Event()
+
+    def blocked_call():
+        blocked_entered.set()
+        print(EXIT_POOL_WORKER_BLOCKED_MARKER, flush=True)
+        os.read(0, 1)
+        return "finished-after-release"
+
+    running = pool.submit(blocked_call)
+    queued = pool.submit(lambda: "queued-ran")
+    blocked_entered.wait()
+    _kept_pool_references.append(pool)
+
+    def check_queued_cancelled_and_cutoff_counted():
+        if not prefixed:
+            return   # pre-fix source: no factory, no record; the exit-bound wait carries the proof
+        assert queued.cancelled(), "queued work that never started was not cancelled at the exit stop"
+        try:
+            queued.result()
+        except concurrent.futures.CancelledError:
+            pass
+        else:
+            raise AssertionError("a cancelled queued call must surface CancelledError to its waiter")
+        assert not running.done(), "the cut-off running call was recorded as finished"
+        _expect_pool_cutoff_recorded(factory)
+
+    _extra_exit_checks.append(check_queued_cancelled_and_cutoff_counted)
+
+
+def _scenario_exit_pool_fork_child_use():
+    """A forked child creates and uses its own factory pool after the parent used one."""
+    from spendguard.store.configuration import new_package_exit_bounded_executor   # new capability: no fallback
+    from spendguard.platform.package_process_lifecycle_hooks import run_package_exit_stops
+    parent_pool = new_package_exit_bounded_executor(max_workers=1, thread_name_prefix="exit-probe-parent")
+    _kept_pool_references.append(parent_pool)
+    assert parent_pool.submit(lambda: 21).result() * 2 == 42
+    child_pid = os.fork()
+    if child_pid == 0:
+        child_pool = new_package_exit_bounded_executor(max_workers=2, thread_name_prefix="exit-probe-child")
+        _kept_pool_references.append(child_pool)
+        assert child_pool.submit(lambda value: value + 1, 41).result() == 42, \
+            "the forked child could not run work on its own pool"
+        run_package_exit_stops()
+        refused = child_pool.submit(lambda: "never")
+        assert refused.cancelled(), "a submit after the child's exit stop was not refused"
+        child_pool.shutdown(wait=True)
+        return
+    _, status = os.waitpid(child_pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+
+def _scenario_exit_pool_fork_inherited_refused():
+    """A pool inherited across fork refuses the child's submit with the defined outcome:
+    an already-cancelled Future, never a strand on the parent's dead work queue."""
+    from spendguard.store.configuration import new_package_exit_bounded_executor   # new capability: no fallback
+    parent_pool = new_package_exit_bounded_executor(max_workers=1, thread_name_prefix="exit-probe-parent")
+    _kept_pool_references.append(parent_pool)
+    assert parent_pool.submit(lambda: 21).result() * 2 == 42   # the parent pool works and has a worker
+    child_pid = os.fork()
+    if child_pid == 0:
+        refused = parent_pool.submit(lambda: "stranded")
+        assert refused.cancelled(), "an inherited pool accepted the forked child's submit"
+        return
+    _, status = os.waitpid(child_pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+
 _SCENARIO_DISPATCH = {
     "emit-worker": _scenario_emit_worker,
     "ledger-pool-reaper": _scenario_ledger_pool_reaper,
@@ -759,6 +937,12 @@ _SCENARIO_DISPATCH = {
     "fork-consumer-registration": _scenario_fork_consumer_registration_restarts_in_child,
     "fork-settlement": _scenario_fork_settlement_executor_restarts_in_child,
     "grace-without-config-import": _scenario_exit_grace_resolved_without_config_import,
+    "exit-pool-straggler-first-ok": _scenario_exit_pool_straggler_first_ok,
+    "exit-pool-with-drain-conv": _scenario_exit_pool_with_drain_conv,
+    "exit-pool-owned-storm": _scenario_exit_pool_owned_storm,
+    "exit-pool-queued-cancelled": _scenario_exit_pool_queued_cancelled,
+    "exit-pool-fork-child-use": _scenario_exit_pool_fork_child_use,
+    "exit-pool-fork-inherited-refused": _scenario_exit_pool_fork_inherited_refused,
 }
 
 
