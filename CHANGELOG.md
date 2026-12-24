@@ -2,6 +2,30 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.91] — 2026-12-24
+
+### Fixed
+- **A successful delegated job is done whatever the length of its answer.** A job whose execution succeeded was recorded as
+  `failed` with the reason `delegate_execution_result_too_long` when its answer had more lines than the declared setting
+  `delegate.result_max_lines` (default 9), so the caller saw a failure and collect did not return the answer. The line budget
+  is now only what the agent is asked for in its prompt. The job ends `done` and every reader (status, result, collect, the
+  MCP tools and the programmatic interface) returns the complete answer.
+- **The rollout verdict tells the truth.** `spendguard distribute`, `distribute --check` and `deploy` ended with a failure
+  code on every release although every environment that should run the new version did and enforced the gate. One function
+  now decides every row for all three commands. Rows skipped on purpose because of their declared class, rows whose
+  interpreter or process is proven gone, and temporary-root interpreters are each counted on their own and do not fail the
+  run. A row that cannot be determined stays unreviewed and fails the run; a row that should be on the target version or
+  enforce the gate and does not is a straggler and fails the run. The exit code is non-zero exactly when `stragglers` or
+  `unreviewed` is non-zero.
+- **The remaining private exit hooks stop through the one coordinator.** The Kimi warm daemon, the Grok leader pool and the
+  consumer-registration wait registered their own exit hooks, so their order depended on import order and they did not share
+  the exit grace. They now register with the package exit coordinator. Work submitted after the exit stop is refused with a
+  recorded reason; it is never restarted and never run without an owner. State is reset in a forked child.
+- **Tests and the local gate.** A reliability test compared an unresolved temporary path with the resolved path the product
+  returns. The pre-push gate's shadow step raised an error after its verdict when a leg exited before its first progress
+  write; it now prints one named line and records the observation. The Codex worker pool test's waits now outlast the turns
+  they wait for.
+
 ## [0.16.90] — 2026-12-24
 
 ### Fixed
