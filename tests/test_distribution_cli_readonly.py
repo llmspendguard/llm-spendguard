@@ -102,15 +102,15 @@ def exercise_distribution_cli_state_snapshot():
             if command == ("doctor",):
                 assert (root / "probe-trace").exists(), "doctor did not launch the consumer probe"
             after = snapshot_cli_registry_rows(registry)
+            assert after == before, command
+            if "--dry-run" in command:
+                assert str(missing_root / "bin" / "python") in json.loads(result.stdout)["would_retire"]
             if "--check" in command:
+                # --check stays read-only: the dead registration is listed but only a
+                # successful apply run prunes it; even the audit table is not recreated.
                 with sqlite3.connect(registry) as connection:
-                    assert connection.execute("SELECT reason FROM fleet_retirement_audit WHERE identity=?",
-                                              (str(missing_root / "bin" / "python"),)).fetchone()
-                assert after != before
-            else:
-                assert after == before, command
-                if "--dry-run" in command:
-                    assert str(missing_root / "bin" / "python") in json.loads(result.stdout)["would_retire"]
+                    assert not connection.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='fleet_retirement_audit'").fetchone()
         normal = subprocess.run([str(python), "-B", "-c", "import spendguard; spendguard.install()"],
                                 env=environment, capture_output=True, text=True, check=False)
         assert normal.returncode == 0, normal.stderr
@@ -123,4 +123,4 @@ def test_distribution_check_cli_entry_is_zero_mutation():
 
 if __name__ == "__main__":
     test_distribution_check_cli_entry_is_zero_mutation()
-    print("PASS dry-run and doctor preserve registry; check retires missing interpreter")
+    print("PASS dry-run, check and doctor preserve the registry; a successful apply prunes it")

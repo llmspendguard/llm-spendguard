@@ -282,14 +282,19 @@ def test_rollout_rows_probe_every_interpreter_and_name_unarmed_states():
             with patch.object(distribution, "probe_distribution_interpreter", return_value=rows[armed]["probe"]):
                 distribution.refresh_distribution_interpreter_probes_after_audit({armed: recovering}, {}, target)
             recovered_ok = (recovering["probe"]["confirmed"] and recovering["on_version"]
-                            and recovering["healthy"] and recovering["straggler_reason"] is None)
+                            and recovering["healthy"] and recovering["straggler_reason"] == (
+                                distribution.consumer_audit.CONSUMER_AUDIT_ROLL_OUT_CLASS_MOVE_PATHS[
+                                    "temporary_root"]))
             with patch.object(distribution, "probe_distribution_interpreter", return_value={
                     "confirmed": False, "error": PROOF_UNAVAILABLE_ERROR}):
                 distribution.refresh_distribution_interpreter_probes_after_audit({armed: recovering}, {}, target)
             later_unavailable_ok = (not recovering["healthy"] and not recovering["on_version"]
                                     and recovering["straggler_reason"].startswith("UNREVIEWED:"))
             if not (not missing and not unchecked_healthy
-                    and rows[already_unarmed].get("straggler_reason") == "was already unarmed"
+                    and rows[already_unarmed].get("already_unarmed") is True
+                    and rows[already_unarmed].get("straggler_reason") == (
+                        "was already unarmed; "
+                        + distribution.consumer_audit.CONSUMER_AUDIT_ROLL_OUT_CLASS_MOVE_PATHS["scratchpad"])
                     and already_listed and left_named and recovered_ok and later_unavailable_ok
                     and rows[consumer].get("probe", {}).get("version") == PROOF_NEW_VERSION
                     and consumer_truth

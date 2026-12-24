@@ -16,6 +16,7 @@ GUARD_REMOVAL_PID = 693
 GUARD_REMOVAL_CREATED = 263.0
 GUARD_REMOVAL_VERSION = "guard-removal-current"
 GUARD_REMOVAL_SHA = "guard-removal-green"
+GUARD_REMOVAL_STALE_SHA = "guard-removal-stale"
 GUARD_REMOVAL_PYTHON = "/fixture/guard-removal/python"
 GUARD_REMOVAL_OWNER = "fixture.guard-removal.owner"
 GUARD_REMOVAL_ENDPOINT = "http://guard-removal.invalid/mcp"
@@ -126,11 +127,28 @@ def exercise_distribution_api_restart_uses_current_registration():
 
 
 def exercise_distribution_api_restart_confirmed_guard_removal():
-    with distribution_api_guard_fixture() as (state, rejects):
-        state["restart"] = {}
+    """A supervised service is judged on the registration observed after its restart.
+
+    Replaces the removed restart_ok guard: request-ability no longer decides the verdict, so
+    the guarded fact is the post-restart confirmation recorded under FLEET_RESTART_CONFIRMED_KEY.
+    """
+    target = {"version": GUARD_REMOVAL_VERSION, "sha": GUARD_REMOVAL_SHA}
+    with distribution_api_guard_fixture() as (state, _rejects):
+        state["registration"]["served_sha"] = GUARD_REMOVAL_STALE_SHA
+        successor = {**state["registration"], "pid": GUARD_REMOVAL_PID + 1, "served_sha": GUARD_REMOVAL_SHA}
+        state["restart"] = {guard_api.fleet.FLEET_RESTART_REQUESTED_KEY: [{"pid": GUARD_REMOVAL_PID}],
+                            guard_api.fleet.FLEET_RESTART_CONFIRMED_KEY: [
+                                {"launchd_label": GUARD_REMOVAL_OWNER, "registration": successor}]}
+
+        def assert_post_restart_row_is_green():
+            rows = guard_api.attest_distribution_api_consumers(target, settings={})
+            assert len(rows) == 1 and rows[0]["on_version"] and rows[0]["healthy"], rows
+            assert rows[0]["straggler_reason"] is None, rows
+
         mutant = compile_distribution_guard_removal(guard_api.attest_distribution_api_consumers, (
-            ('restart_ok = bool(restarted.get(fleet.FLEET_RESTART_REQUESTED_KEY))', 'restart_ok = True'),))
-        require_distribution_guard_mutant_killed(rejects, guard_api, "attest_distribution_api_consumers", mutant)
+            ("restarted.get(fleet.FLEET_RESTART_CONFIRMED_KEY)", "None"),))
+        require_distribution_guard_mutant_killed(assert_post_restart_row_is_green, guard_api,
+                                               "attest_distribution_api_consumers", mutant)
 
 
 @contextlib.contextmanager

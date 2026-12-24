@@ -66,7 +66,9 @@ def test_distribution_promoted_checkout_registered_consumer():
                 row = next(row for row in result["surfaces"] if row["surface"] == f"api:{pid}")
                 assert row["on_version"], row
                 assert result["summary"]["converged"] and result["exit_code"] == 0, result
-                restart.assert_called_once()
+                # A consumer already running the target code has not converged on nothing:
+                # restart is requested only for a process that has not converged.
+                restart.assert_not_called()
             finally:
                 child.communicate(input="\n", timeout=distribution.DISTRIBUTION_PROBE_TIMEOUT_S)
 
@@ -153,14 +155,16 @@ def test_distribution_mixed_promoted_consumer_and_refusal():
         assert rows[f"api:{consumer_ids[0]}"]["on_version"], result
         assert rows[str(Path(temporary) / "installed" / "bin" / "python")]["action_taken"] == "wheel-installed", result
         assert not rows[f"api:{consumer_ids[1]}"]["on_version"] and RUNTIME_IDENTITY_REFUSAL in rows[f"api:{consumer_ids[1]}"]["straggler_reason"], result
-        assert [call.kwargs["consumer_id"] for call in calls] == consumer_ids[:1] and result["exit_code"] != 0, result
+        # The converged consumer needs no restart and the refused one may not be restarted.
+        assert not calls and result["exit_code"] != 0, result
 
 
 def test_distribution_consumer_interpreter_aliases():
     with tempfile.TemporaryDirectory() as temporary:
         result, rows, calls, consumer_ids = runtime_identity_scenario(Path(temporary), "alias")
         assert all(rows[f"api:{pid}"]["on_version"] for pid in consumer_ids), result
-        assert [call.kwargs["consumer_id"] for call in calls] == consumer_ids, result
+        # Both aliases already run the target code, so neither is restarted.
+        assert not calls, result
 
 
 def test_distribution_distinct_targets_share_base_executable():
@@ -168,7 +172,8 @@ def test_distribution_distinct_targets_share_base_executable():
         result, rows, calls, consumer_ids = runtime_identity_scenario(Path(temporary), "shared")
         assert rows[f"api:{consumer_ids[0]}"]["on_version"] and not rows[f"api:{consumer_ids[1]}"]["on_version"], result
         assert RUNTIME_IDENTITY_REFUSAL in rows[f"api:{consumer_ids[1]}"]["straggler_reason"], result
-        assert [call.kwargs["consumer_id"] for call in calls] == consumer_ids[:1] and result["exit_code"] != 0, result
+        # The converged consumer needs no restart and the refused one may not be restarted.
+        assert not calls and result["exit_code"] != 0, result
 
 
 def test_distribution_foreign_development_checkout_is_unproved():

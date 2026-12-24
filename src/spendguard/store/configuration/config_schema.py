@@ -115,6 +115,10 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
     dict(section="fleet", key="restarts_enabled", store="config.json:fleet.restarts_enabled",
          env=FLEET_RESTARTS_ENABLED_ENV, default=FLEET_RESTARTS_ENABLED_DEFAULT, kind="bool", secret=False,
          desc="Allow the fleet control plane to restart declared launchd-supervised consumers."),
+    dict(section="fleet", key="restart_confirm_timeout_s", store="config.json:fleet.restart_confirm_timeout_s",
+         env=None, default=30.0, kind="float", minimum=0, secret=False,
+         desc="Bounded wait in seconds for a requested supervised restart to be observed running the target "
+              "code before the requesting rollout judges the row; zero judges on the pre-restart observation."),
     # Null derives trusted roots from the current operator and OS; an empty list disables legacy retirement.
     dict(section="fleet", key="retire_legacy_trusted_roots", store="config.json:fleet.retire_legacy_trusted_roots",
          env=None, default=None, kind="json", secret=False,

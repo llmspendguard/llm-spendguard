@@ -975,7 +975,7 @@
     {
       "group": "setup & plumbing",
       "name": "distribute",
-      "description": "converge every local surface and attest the deployed release; --check verifies without mutation"
+      "description": "converge every local surface and attest the deployed release; --check verifies without mutation; a running process is judged by the code it runs and its supervision; an unsupervised process on the earlier version is pending until the process ends and does not fail the run"
     },
     {
       "group": "setup & plumbing",

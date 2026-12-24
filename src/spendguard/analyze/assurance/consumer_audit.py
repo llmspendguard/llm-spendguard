@@ -56,12 +56,40 @@ CONSUMER_AUDIT_ROLL_OUT_VERDICT_DELIBERATE_SKIP = "deliberate_skip"
 CONSUMER_AUDIT_ROLL_OUT_VERDICT_RETIRED_GONE = "retired_gone"
 CONSUMER_AUDIT_ROLL_OUT_VERDICT_UNREVIEWED = "unreviewed"
 CONSUMER_AUDIT_ROLL_OUT_VERDICT_STRAGGLER = "straggler"
+CONSUMER_AUDIT_ROLL_OUT_VERDICT_PENDING = "pending_until_process_ends"
 # Declared classes that rollout never converges on purpose (the registration refusal and the
 # development/service classifiers own each class decision; this list only names the verdict).
 CONSUMER_AUDIT_ROLL_OUT_DELIBERATE_SKIP_KINDS = ("temporary_root", "scratchpad", "linked_worktree",
                                                  "development_checkout", "hook_free_declared",
                                                  "superseded_service_venv")
 CONSUMER_AUDIT_ROLL_OUT_LEFT_UNARMED_REASON = "left unarmed by this run"
+# A running process nothing supervises that still runs the earlier code. The outcome is decided
+# by the single mapping in rollout_row_verdict: pending until the process ends; it never fails
+# the run, because nothing can restart it onto the new version.
+CONSUMER_AUDIT_ROLL_OUT_UNSUPERVISED_STALE_REASON = (
+    "unsupervised process on the earlier version; moves to the new version when the process "
+    "ends; nothing supervises it, so the rollout cannot restart it")
+# The path that moves each non-failing rollout class to the new version, carried by the row
+# reason and the summary's class_paths entry. Keyed by the declared class or verdict, never
+# matched from text.
+CONSUMER_AUDIT_ROLL_OUT_CLASS_MOVE_PATHS = {
+    "temporary_root": ("declared temporary environment; moves when the temporary directory "
+                       "is removed"),
+    "scratchpad": "declared scratchpad environment; moves when the scratchpad is removed",
+    "linked_worktree": ("test environment of a worktree; moves when the worktree is removed "
+                        "or its gate next runs"),
+    "development_checkout": ("development checkout; moves when a distribute apply refreshes "
+                             "its editable install from the target commit"),
+    "hook_free_declared": ("declared hook-free environment; moves when its hook-free "
+                           "declaration is removed"),
+    "superseded_service_venv": "superseded service environment; moves when it is removed",
+    CONSUMER_AUDIT_ROLL_OUT_VERDICT_RETIRED_GONE: (
+        "interpreter absent; a successful distribute run prunes the registration, and a "
+        "re-created environment registers itself again on its next gated run"),
+    CONSUMER_AUDIT_ROLL_OUT_VERDICT_PENDING: (
+        "moves to the new version when the process ends; nothing supervises it, so the "
+        "rollout cannot restart it"),
+}
 CONSUMER_AUDIT_PROBE = r'''import json, sys, importlib.metadata
 result_distributions = sorted({(d.metadata.get("Name") or "", d.version) for d in importlib.metadata.distributions()})
 result_entry_points = sorted((e.group, e.name, e.value) for d in importlib.metadata.distributions() for e in d.entry_points)
@@ -278,10 +306,15 @@ def rollout_row_verdict(row, interpreter_surfaces=()):
 
     A row is exactly one of: converged (proved on target and enforcing), deliberate_skip (its
     declared class excludes it from convergence on purpose), retired_gone (its interpreter path
-    or process was recorded absent), unreviewed (evidence could not be obtained), or straggler
-    (it should carry the target and provably does not). Decisions use the row's declared class
-    and recorded facts, never a reason-string pattern. Consumer-audit rows carry
-    ``final_verdict``; distribution surface rows carry ``kind`` and ``straggler_reason``.
+    or process was recorded absent), unreviewed (evidence could not be obtained), straggler
+    (it should carry the target and provably does not), or pending_until_process_ends (a
+    running process nothing supervises that still runs the earlier code: it moves to the new
+    version when the process ends and never fails the run). Decisions use the row's declared class
+    and recorded facts, never a reason-string pattern. A running process (an api row) is judged
+    on one fact both distribute and distribute --check observe: whether it is running the target
+    version's code, plus whether anything supervises it; a process nothing supervises that still
+    runs the earlier code is the single unsupervised-stale mapping below. Consumer-audit rows
+    carry ``final_verdict``; distribution surface rows carry ``kind`` and ``straggler_reason``.
     """
     if "final_verdict" in row:
         final = row["final_verdict"]
@@ -313,6 +346,10 @@ def rollout_row_verdict(row, interpreter_surfaces=()):
                    row["surface"] in interpreter_surfaces and not (row.get("probe") or {}).get("confirmed") or
                    row.get("probe") is not None and not row["probe"].get("confirmed")):
         return CONSUMER_AUDIT_ROLL_OUT_VERDICT_UNREVIEWED
+    if row.get("unsupervised_stale") is True:
+        # The one mapping for a running process nothing supervises that still runs the earlier
+        # code: pending until the process ends; it never fails the run.
+        return CONSUMER_AUDIT_ROLL_OUT_VERDICT_PENDING
     return CONSUMER_AUDIT_ROLL_OUT_VERDICT_STRAGGLER if reason else CONSUMER_AUDIT_ROLL_OUT_VERDICT_CONVERGED
 
 

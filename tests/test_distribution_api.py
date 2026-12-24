@@ -38,7 +38,10 @@ def exercise_distribution_api_red_green():
              "identity": fleet._FLEET_PID_VERIFIED_LIVE}
 
     def repair_api_fixture_registration(**arguments):
-        assert arguments == {"apply": True, "consumer_id": str(API_FIXTURE_PID), "all_supervised": True}
+        # distribute asks restart_stale to observe the outcome within the declared confirmation
+        # wait; the mock confirms nothing, so the row is judged on the pre-restart observation.
+        assert arguments == {"apply": True, "consumer_id": str(API_FIXTURE_PID),
+                             "all_supervised": True, "confirm": True}
         state.update(consumer=copy.deepcopy(clean), probe=copy.deepcopy(clean_probe), identity=fleet._FLEET_PID_VERIFIED_LIVE)
         return {fleet.FLEET_RESTART_REQUESTED_KEY: [{"pid": API_FIXTURE_PID}]}
 
@@ -72,8 +75,12 @@ def exercise_distribution_api_red_green():
             exec(compile(ast.fix_missing_locations(tree), __file__, "exec"), namespace)
             mutant_rows = namespace["attest_distribution_api_consumers"](target, check=True, settings={})
             assert not mutant_rows[0]["straggler_reason"], "removed check must break the red assertion"
-            repair_api_fixture_registration(apply=True, consumer_id=str(API_FIXTURE_PID), all_supervised=True)
+            repair_api_fixture_registration(apply=True, consumer_id=str(API_FIXTURE_PID),
+                                            all_supervised=True, confirm=True)
         with patch.object(fleet, "restart_stale", return_value={}):
+            # A restart is required only for a non-converged process; an empty restart result
+            # then names the refusal instead of the pre-restart verdict silently converging.
+            state["consumer"]["served_sha"] = API_FIXTURE_OLD
             assert distribution_api.attest_distribution_api_consumers(target, settings={})[0]["straggler_reason"]
         state["consumer"]["liveness"] = fleet._FLEET_PID_GONE
         assert distribution_api.attest_distribution_api_consumers(target, check=True, settings={}) == []
