@@ -172,6 +172,38 @@ def verify_failed_first_leg_observed_after_verdict():
 
 
 @patch.dict(os.environ, {'SPENDGUARD_TEST_SHADOW_DISABLED': ''})
+def verify_missing_leg_progress_records_named_reason():
+    """A leg that exited before the runner's first progress write gets a named reason and a record."""
+    import time
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        missing = root / 'clean.json'
+        run_id = 'missing-leg-progress-test'
+        output = io.StringIO()
+        with (patch.object(shadow, 'shadow_state_directory', return_value=root),
+              redirect_stdout(output)):
+            gate.prepush_observe_results([(shadow.SHADOW_MODES[0], missing)], run_id,
+                                         time.monotonic() + 30)
+        lines = output.getvalue().splitlines()
+        assert len(lines) == 1, lines
+        assert lines[0] == (f'[shadow {shadow.SHADOW_MODES[0]}] no leg progress file at {missing} '
+                            f'(the leg exited before reporting)')
+        assert 'FileNotFoundError' not in output.getvalue()
+        records = [json.loads(line) for line in (root / shadow.SHADOW_LOG_NAME).read_text().splitlines()]
+        assert len(records) == 1, records
+        assert records[0]['run_id'] == run_id
+        assert records[0]['mode'] == shadow.SHADOW_DIAGNOSTIC_MODE
+        assert 'no leg progress file' in records[0]['error']
+        # A second observation of the same missing leg does not duplicate the diagnostic.
+        with (patch.object(shadow, 'shadow_state_directory', return_value=root),
+              redirect_stdout(io.StringIO())):
+            gate.prepush_observe_results([(shadow.SHADOW_MODES[0], missing)], run_id,
+                                         time.monotonic() + 30)
+        records = [json.loads(line) for line in (root / shadow.SHADOW_LOG_NAME).read_text().splitlines()]
+        assert len(records) == 1, records
+
+
+@patch.dict(os.environ, {'SPENDGUARD_TEST_SHADOW_DISABLED': ''})
 def verify_observation_interrupt_preserves_verdict():
     with (patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),
           patch.object(gate, 'prepare_prepush_armed_development_interpreter', return_value=Path(sys.executable)),
@@ -188,5 +220,6 @@ if __name__ == '__main__':
     verify_gate_observation_budget()
     verify_gate_observation_lock_timeout()
     verify_failed_first_leg_observed_after_verdict()
+    verify_missing_leg_progress_records_named_reason()
     verify_observation_interrupt_preserves_verdict()
     print('shadow observation budget pins passed')
