@@ -4,6 +4,7 @@ The SQLite parser supplies operation codes; no SQL text heuristics decide whethe
 a statement writes. Writes retain their transaction ownership and are never
 registered for transport interruption.
 """
+import atexit
 import sqlite3
 import logging
 import math
@@ -127,6 +128,7 @@ class ManagedReadExpiryCoordinator:
         self.condition = threading.Condition()
         self.states = weakref.WeakSet()
         self.worker = None
+        self.stopping = False
 
 
 _DEFAULT_MANAGED_READ_EXPIRY_COORDINATOR = ManagedReadExpiryCoordinator()
@@ -145,6 +147,9 @@ def _sweep_managed_read_deadlines(coordinator):
     """One process worker releases idle snapshots without queuing behind writers."""
     while True:
         with coordinator.condition:
+            if coordinator.stopping:
+                coordinator.worker = None
+                return
             states = tuple(coordinator.states)
             if not states:
                 coordinator.condition.wait()
@@ -160,11 +165,36 @@ def _sweep_managed_read_deadlines(coordinator):
                     with coordinator.condition:
                         coordinator.states.add(state)
         with coordinator.condition:
+            if coordinator.stopping:
+                coordinator.worker = None
+                return
             coordinator.condition.wait(config.LEDGER_REQUEST_DISCONNECT_POLL_S)
+
+
+def stop_managed_read_expiry_worker():
+    """Stop and join the process expiry worker before the interpreter finalizes.
+
+    The worker wakes from its condition wait on the notify (event-bounded, no
+    fixed sleep); the join returns once it has exited its sweep loop.
+    """
+    coordinator = _DEFAULT_MANAGED_READ_EXPIRY_COORDINATOR
+    with coordinator.condition:
+        coordinator.stopping = True
+        worker = coordinator.worker
+        coordinator.condition.notify_all()
+    if worker is not None and worker is not threading.current_thread():
+        worker.join()
+
+
+atexit.register(stop_managed_read_expiry_worker)
 
 
 def _register_managed_read_expiry(state, coordinator):
     with coordinator.condition:
+        if coordinator.stopping:
+            # After the interpreter-exit stop, a late exit hook must not restart
+            # a worker that can no longer be joined before finalization.
+            return
         coordinator.states.add(state)
         if coordinator.worker is None:
             coordinator.worker = threading.Thread(
