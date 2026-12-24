@@ -50,6 +50,14 @@ JSON exposes the same information in `running_source_drift` (or null when no dif
 present, its `running` and `target` objects each contain `version` and `sha`; `promote_command` names the command. Deploy
 promotes the checkout's current HEAD, so run it from the intended checkout after verifying its HEAD.
 
+Distribution leaves existing startup hooks intact in temporary and scratch environments and in spendguard's own
+development worktrees. A venv in another repository's linked worktree is a normal consumer target. Each existing
+interpreter gets a post-run probe, including skipped environments. The report names an unarmed interpreter and its
+observed version; `summary.already_unarmed_skipped` lists skipped environments that were already unarmed. A skipped
+interpreter whose probe cannot run is UNREVIEWED with the probe reason and makes the command exit nonzero, including
+under `--check`. Failed or refused installs retain the previous hook files. Declared hook-free and superseded service
+environments retain their explicit hook-removal behavior.
+
 Distribution stores and selects wheels in a commit-specific cache directory. It only reuses a wheel when its
 recorded build commit matches the target; an unattributed wheel is rebuilt from that commit. The installer receives
 only the selected commit's wheel, and installed content is checked against that wheel. A rollback resolves the
