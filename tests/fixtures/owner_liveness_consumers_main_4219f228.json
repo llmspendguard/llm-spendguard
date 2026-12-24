@@ -10,15 +10,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -52,15 +52,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -94,15 +94,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -115,15 +115,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "running",
       "status_owner_liveness": null,
       "warm": "alive",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Status reports stale live work as failed despite its matching live owner."
+    "label": "KEEP",
+    "reason": "The recorded owner is observed alive at its recorded birth, so an aged running row reports running however old it is."
   },
   {
     "input": {
@@ -136,15 +136,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -178,15 +178,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -220,15 +220,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -262,15 +262,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -304,15 +304,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -346,15 +346,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -367,15 +367,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "The recorded birth is missing, so the observed process cannot be matched to the recorded owner and the row reports indeterminate rather than guessing."
   },
   {
     "input": {
@@ -388,15 +388,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -409,15 +409,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "The recorded birth is missing, so the observed process cannot be matched to the recorded owner and the row reports indeterminate rather than guessing."
   },
   {
     "input": {
@@ -430,15 +430,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -451,15 +451,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "The recorded birth is missing, so the observed process cannot be matched to the recorded owner and the row reports indeterminate rather than guessing."
   },
   {
     "input": {
@@ -472,15 +472,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -493,15 +493,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "The recorded birth is missing, so the observed process cannot be matched to the recorded owner and the row reports indeterminate rather than guessing."
   },
   {
     "input": {
@@ -514,15 +514,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -556,15 +556,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -598,15 +598,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -619,15 +619,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "The recorded birth is malformed, so the observed process cannot be matched to the recorded owner and the row reports indeterminate rather than guessing."
   },
   {
     "input": {
@@ -640,15 +640,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -661,15 +661,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "The recorded birth is malformed, so the observed process cannot be matched to the recorded owner and the row reports indeterminate rather than guessing."
   },
   {
     "input": {
@@ -682,15 +682,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -703,15 +703,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "The recorded birth is malformed, so the observed process cannot be matched to the recorded owner and the row reports indeterminate rather than guessing."
   },
   {
     "input": {
@@ -724,15 +724,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "Process lookup is unavailable, so the recorded owner cannot be verified and an aged running row reports indeterminate instead of a guessed failure."
   },
   {
     "input": {
@@ -745,15 +745,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unknown",
       "claimant": "cancelling",
       "member": "running",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Unverifiable identity is not surfaced by all consumers."
+    "label": "KEEP",
+    "reason": "The recorded birth is malformed, so the observed process cannot be matched to the recorded owner and the row reports indeterminate rather than guessing."
   },
   {
     "input": {
@@ -766,15 +766,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unmarked",
       "claimant": "lost",
       "member": "lost",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Promise B: no recorded owner or child cannot prove the executor died."
+    "label": "KEEP",
+    "reason": "No owner or child identity was recorded, so nothing can prove the executor died and the row reports indeterminate instead of failed."
   },
   {
     "input": {
@@ -787,15 +787,15 @@
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "indeterminate",
       "status_owner_liveness": null,
       "warm": "unmarked",
       "claimant": "lost",
       "member": "lost",
       "maintenance": "skipped"
     },
-    "label": "CHANGE",
-    "reason": "Promise B: no recorded owner or child cannot prove the executor died."
+    "label": "KEEP",
+    "reason": "No owner or child identity was recorded, so nothing can prove the executor died and the row reports indeterminate instead of failed."
   },
   {
     "input": {
@@ -850,12 +850,12 @@
       "lookup_available": true,
       "scenario": "terminal_execution"
     },
-    "label": "CHANGE",
-    "reason": "Promise B: a live owner retains its job even after writing a terminal journal.",
+    "label": "KEEP",
+    "reason": "A terminal journal record with a proven-live owner leaves the row reporting running, because recovery settles a terminal record only once the owner is proven gone.",
     "observed": {
       "warm_action": "preserved",
       "observer_recovery": false,
-      "status": "failed",
+      "status": "running",
       "status_owner_liveness": null,
       "warm": "alive",
       "claimant": "cancelling",
