@@ -2,6 +2,28 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.92] — 2026-12-24
+
+### Fixed
+- **No package worker pool can hold the process open at exit.** Fourteen places created a standard thread pool whose workers
+  the interpreter joins at shutdown, so one slow vendor call could keep a finished program alive for up to a minute. Every
+  package pool now comes from one factory. Its workers are not joined at interpreter exit; the package exit coordinator stops
+  them in the ledger-workers phase inside the shared exit grace (`runtime.package_exit_grace_s`). Waiters of a stopped pool
+  receive a typed error, a call that finishes after the cut-off is counted, and a pool inherited across a fork refuses new
+  work. `spendguard doctor` shows the pool count. A guard fails when package code constructs a thread pool any other way.
+- **Distribute and its check give one verdict, and services are judged after their restart.** `spendguard distribute`
+  reported a long-running service as a straggler because it was judged before the restart it had just requested had taken
+  effect; the restart is now confirmed within the declared setting `fleet.restart_confirm_timeout_s` and only a process that
+  is still on the old version is restarted at all. A successful apply rewrites the surface manifest, so `distribute --check`
+  no longer reports a stale cache as unreviewed. An unsupervised process that started on the old version cannot be restarted
+  by spendguard: it is listed as pending with its process id and what moves it, and does not fail the run. Registrations
+  whose interpreter no longer exists are pruned on a successful apply and counted in the summary. Every class of row that
+  does not fail the run names the step that moves it to the new version.
+- **A home-reclaim test no longer depends on inode reuse.** On a filesystem without a file creation time the replace case
+  expected the refusal reason that only occurs when the filesystem hands a freed inode to the replacement folder. The case
+  now builds the replacement before removing the original, so one outcome is possible on every platform, and both cases also
+  run with the no-creation-time path forced.
+
 ## [0.16.91] — 2026-12-24
 
 ### Fixed
