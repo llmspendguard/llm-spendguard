@@ -2,6 +2,55 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.94] — 2026-12-25
+
+### Fixed
+- **An unfinished call counts as an upper-bound estimate and never refuses other work.** One call with no final cost used
+  to refuse every paid admission and most ledger reads until someone settled it. The daily, intent and family budgets now
+  count such a call at its conservative upper bound, as an estimate in its own column; the per-process limit counts
+  measured spend only. Ledger readers return the measured total and report the unfinished calls beside it instead of
+  raising. `spendguard settle-call` remains the way to replace the estimate with a final amount. `allow_unsettled` is
+  still accepted and has no effect, and `LedgerSettlementIncomplete` is still exported and is no longer raised; both are
+  removed in a later release. Proven on stand-in ledgers; not yet proven on a real run.
+- **A grouped realtime call is sent once and honours its caller's timeout and retries.** A realtime call that joined a
+  group could be sent a second time after its caller's deadline, and the group ignored the caller's `retries`. The group
+  now carries the caller's timeout and retry count, and a billed reply that arrives after the caller's deadline is
+  recorded once with the reason `reply_after_caller_deadline`. Proven on stand-in providers with a fake clock.
+- **A direct call's queue record ends as done or failed, never as queued work.** The bookkeeping record of a direct call
+  could return to the queue with no gate signature, where nothing could run it and the summary offered a recovery command
+  that did not apply. Such a record now settles only as done or failed (`direct_call_failed:<error class>`, or
+  `direct_call_owner_gone` when its lease expires), the summary groups rows by intent and real reason, and recovery is
+  offered only for signed rows. Proven on stand-in queues.
+- **A queue failure reports its original error.** A rollback issued with no open transaction replaced the real error with
+  "cannot rollback - no transaction is active". The rollback is now attempted only when a transaction is open, at all four
+  sites, and `lease` returns the true error text.
+- **A finished receipt refresh is published in its own tick, and failed sections are retried.** The background refresh
+  stopped computing early to leave time for the save, then checked the save against the same shortened deadline, so a
+  finished snapshot was deferred. The save now runs against the full deadline, a failed section is retried instead of
+  reused, and each failed section reports when it failed and its last good value. Proven on stand-in clocks; the real
+  save duration against the reserve is not yet measured.
+- **The estimate banner uses the current standard error stream.** It held the stream that existed at import time and
+  failed with "I/O operation on closed file" after the stream was replaced.
+- **An excluded interpreter copy no longer holds the real interpreter during rollout.** A copied framework interpreter
+  that rollout excludes still claimed the shared user site, so every real interpreter that shares it was held. An excluded
+  interpreter is now never a holder; holds are computed in one function for apply, dry run and check; a held row is
+  reported as `pending_until_hold_clears` with the surface, what holds it and the way forward. Proven on stand-in
+  interpreters.
+- **An expired ledger writer start-up is reported as that, not as an exhausted reservation.** Under load, a caller whose
+  wait for the shared ledger writer ran out was told its reservation deadline was exhausted. The refusal now names the
+  writer start-up.
+
+### Tests
+- Three lane-probe cases and the governance cold-start case are ordered by events on a still clock, so they pass on a
+  loaded machine. The queue saturation-retry case is deterministic.
+
+### Known limits
+- A realtime call with no timeout and `retries` above zero can still be sent twice; a 429 retransmit ignores `retries`.
+- The raw SQL stream omits unfinished calls without a count.
+- A cut stream stays unfinished until `settle-call` is run for it.
+- A venv whose install target cannot be determined still holds every interpreter during rollout.
+- `submit(wait=False, deadline_s=...)` still ignores `deadline_s`.
+
 ## [0.16.93] — 2026-12-25
 
 ### Added
