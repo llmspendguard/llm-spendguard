@@ -1,6 +1,7 @@
 """Provider-reported partial usage reaches the incomplete ledger without spending."""
 import os
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -10,12 +11,13 @@ align_test_startup_home(prefix=__name__)
 os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
 
 from spendguard import calls, gate, pricing, bedrock_adapter, litellm_adapter, vertex_adapter, http_capture, budget
-from spendguard.ledger_read import LedgerSettlementIncomplete
+from spendguard.ledger_read import unfinished_exposure_of
 
 PARTIAL_USAGE_MODEL = "gpt-5-nano"
 PARTIAL_USAGE_INPUT = 100
 PARTIAL_USAGE_CAP_INTENT = "partial-provider-cap-guard"
 PARTIAL_USAGE_CAP_MULTIPLIER = 2
+PARTIAL_USAGE_ROOMY_CAP = 1_000_000.0
 
 
 def test_partial_provider_observation_survives_to_ledger():
@@ -59,25 +61,18 @@ def test_incomplete_provider_floor_cannot_disable_intent_cap():
         try:
             gate._intent_door_gate(PARTIAL_USAGE_CAP_INTENT, 0, "openai", PARTIAL_USAGE_MODEL)
         except gate.SpendGateRefused as refusal:
-            incomplete = refusal.__cause__
-            assert isinstance(incomplete, LedgerSettlementIncomplete)
-            assert incomplete.incomplete_count >= 1
-            assert incomplete.input_cost_floor >= input_floor
+            unfinished = unfinished_exposure_of(calls.intent_spend(PARTIAL_USAGE_CAP_INTENT))
+            assert unfinished.count == 1 and unfinished.estimated_usd > cap_above_known_floor
+            assert unfinished.calls[0]["id"] in str(refusal), "the refusal must name the call it counted"
         else:
             raise AssertionError("partial settlement bypassed the configured monetary cap")
 
 
-def test_partial_settlement_refuses_global_caps_and_sdk_wrappers():
+def test_partial_settlement_counts_in_global_caps_and_sdk_wrappers():
     for monetary_read in (
         budget.spent_today, budget.spent_month, budget.spent_all_time,
-        lambda: budget.spent_by_job(PARTIAL_USAGE_CAP_INTENT), budget.exceeded,
     ):
-        try:
-            monetary_read()
-        except LedgerSettlementIncomplete:
-            pass
-        else:
-            raise AssertionError("global monetary reader returned a floor as a complete total")
+        assert unfinished_exposure_of(monetary_read()).count >= 1, "a floor was returned as a complete total"
     for budget_backend in ("sqlite", "memory"):
         with patch("spendguard.config.budget_backend", return_value=budget_backend), patch.object(
             gate, "_allow", return_value=False
@@ -86,12 +81,16 @@ def test_partial_settlement_refuses_global_caps_and_sdk_wrappers():
                 lambda: gate._budget_check(0, PARTIAL_USAGE_MODEL, "openai", "batch"),
                 lambda: gate._rt_precheck_guard(lambda kw: (PARTIAL_USAGE_MODEL, PARTIAL_USAGE_INPUT, 0), {}),
             ):
-                try:
+                with patch("spendguard.config.daily_cap", return_value=PARTIAL_USAGE_ROOMY_CAP):
                     precheck()
-                except gate.SpendGateRefused as refusal:
-                    assert isinstance(refusal.__cause__, LedgerSettlementIncomplete)
-                else:
-                    raise AssertionError("incomplete settlement escaped a batch/global/SDK precheck")
+                exposed = budget.unfinished_calls_since(datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+                with patch("spendguard.config.daily_cap", return_value=exposed.estimated_usd / 2):
+                    try:
+                        precheck()
+                    except gate.SpendGateRefused as refusal:
+                        assert "unfinished call(s)" in str(refusal) and exposed.calls[0]["id"] in str(refusal)
+                    else:
+                        raise AssertionError("an unfinished call escaped a batch/global/SDK precheck")
 
 
 def test_input_floor_distinguishes_missing_cache_from_measured_zero():
@@ -166,7 +165,7 @@ def test_provider_breadth_recorders_keep_reported_zero_input():
 if __name__ == "__main__":
     test_partial_provider_observation_survives_to_ledger()
     test_incomplete_provider_floor_cannot_disable_intent_cap()
-    test_partial_settlement_refuses_global_caps_and_sdk_wrappers()
+    test_partial_settlement_counts_in_global_caps_and_sdk_wrappers()
     test_input_floor_distinguishes_missing_cache_from_measured_zero()
     test_provider_cache_presence_survives_accounting_to_input_floor()
     test_provider_breadth_recorders_keep_reported_zero_input()

@@ -558,15 +558,15 @@ def render_flow(flow: dict, lvl: str, t: Optional[dict] = None) -> str:
         head += f" · in {_tok(flow.get('in_tok'))} / out {_tok(flow.get('out_tok'))}"
     est, act = flow.get("est"), flow.get("actual")
     incomplete_count = flow.get("incomplete_count") or 0
-    if incomplete_count:
-        act = None
+    if incomplete_count and not act:
+        act = None                                       # nothing measured yet is not a measured zero
     if est is not None:
         head += f" · est {_money(est)} → actual {_money(act)}{_pct(est, act)}"
     else:
         head += f" · actual {_money(act)}"
     if incomplete_count:
-        head += (f" · INCOMPLETE: {incomplete_count} calls; known input-cost floor "
-                 f"{_money(flow.get('input_cost_floor'))}; total cost unknown")
+        head += (f" · INCOMPLETE: {incomplete_count} calls, estimated at no more than "
+                 f"{_money(flow.get('unfinished_estimated_usd'))} (an estimate, not in actual)")
     # `t if t is not None`, NOT `t or tally()`: emit_flow passes a PROJECT-SCOPED tally; when that scope is legitimately
     # empty ({}), `t or tally()` discarded it and showed the UNSCOPED all-project totals instead. None = "no tally passed".
     parts = [head] + [_INDENT + ln for ln in _tally_lines(t if t is not None else tally())]

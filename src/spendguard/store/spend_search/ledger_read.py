@@ -24,6 +24,7 @@ _LEDGER_DATETIME_TYPE = datetime.datetime
 
 from ... import config
 from spendguard.store.call_corpus.call_corpus_accessors import (
+    resolve_contained_call_upper_bounds,
     CALL_OBSERVATION_NANO_COLUMNS, set_bind_ledger_time_bound_resolver as set_corpus_time_binder_resolver,
     set_ledger_nullable_call_time_predicate_resolver as set_corpus_nullable_call_time_predicate_resolver,
     set_normalize_ledger_time_bound_resolver as set_corpus_time_normalizer_resolver,
@@ -38,10 +39,12 @@ from .ledger_read_contracts import (
     SPEND_EVENT_READ_COLUMNS, LedgerQueryDeadline, LedgerReadError,
     LedgerReadOpenError, LedgerReadCorruptDatabaseError, LedgerReadRequest, LedgerReadSchemaError,
     LedgerReadTableAbsent, LedgerReadTimeout, LedgerReadTooLarge,
-    LedgerRequestAbandoned, LedgerSQLReadRequest, LedgerSettlementIncomplete,
-    set_ledger_read_request_default_resolvers, ledger_sqlite_error_is_transient,
+    LedgerRequestAbandoned, LedgerSQLReadRequest, UnfinishedCallExposure,
+    LedgerSettlementIncomplete as LedgerSettlementIncomplete,
+    UNFINISHED_CALL_DISPLAY_ROWS, attach_unfinished_exposure, unfinished_exposure_of,
+    set_ledger_read_request_default_resolvers, set_unfinished_call_bounds_resolver, ledger_sqlite_error_is_transient,
 )
-from ...money_scale import NANO_USD_PER_USD
+from ..reference_data.money_scale import NANO_USD_PER_USD, real_usd_to_nano_usd
 
 
 def _ledger_read_time_boundary_predicate(*args, **kwargs):
@@ -313,7 +316,6 @@ _cc_residency_logger = logging.getLogger(__name__)
 # Long enough for local reporting, bounded independently of connection lock waits.
 
 
-SETTLEMENT_GUARDED_EVIDENCE_TABLES = (LEDGER_CALLS_TABLE, "decisions")
 DEFAULT_LEDGER_READ_ROW_CAP = config.LEDGER_READ_ROW_CAP
 LEDGER_READ_OVERFLOW_PROBE_ROW_COUNT = 1
 
@@ -388,12 +390,10 @@ def consumer_calls_schema_is_uninitialised(connection, call_migration):
 def read_consumer_intent_spend(connection, columns, cut, intent, family, prefer_column, nano_columns, nano_scale,
                                call_migration, *, recheck=True):
     """Read calls spend, recognizing only a proven uninitialized calls schema as empty."""
-    from spendguard.store.call_corpus.call_corpus_accessors import check_family_intent_settlements, query_intent_spend_total
-    from spendguard.store.spend_search.ledger_read_accessors import resolve__read_incomplete_settlement_totals
+    from spendguard.store.call_corpus.call_corpus_accessors import query_intent_spend_total
     try:
-        check_family_intent_settlements(
-            connection, cut, intent, family, resolve__read_incomplete_settlement_totals, LedgerSettlementIncomplete,
-            read_identities=_read_unfinished_call_identities)
+        connection.execute(f"SELECT ts FROM {LEDGER_CALLS_TABLE} LIMIT 0")   # a missing table or time column surfaces
+        unfinished = _read_unfinished_call_exposure(connection, cut, intent=None if family else intent)
     except sqlite3.OperationalError as failure:
         if columns or str(failure) != "no such table: calls" or not _CONSUMER_EMPTY_SPEND_COMPATIBILITY.get():
             raise
@@ -415,7 +415,11 @@ def read_consumer_intent_spend(connection, columns, cut, intent, family, prefer_
         disclosure = replace(disclosure, bounds=tuple(replace(bound, day_resolution_rows=0)
                                                        for bound in disclosure.bounds))
         return attach_call_time_disclosure(0.0, disclosure)
-    return query_intent_spend_total(connection, columns, cut, intent, family, prefer_column, nano_columns, nano_scale)
+    if family:
+        unfinished = unfinished.matching(lambda call: (call["intent"] or "").startswith(intent))
+    return attach_unfinished_exposure(
+        query_intent_spend_total(connection, columns, cut, intent, family, prefer_column, nano_columns, nano_scale),
+        unfinished)
 
 
 def expired_sqlite_read_exception(error, time_budget):
@@ -569,7 +573,9 @@ RECORDED_CALL_NANO_TOTAL_SQL = f"SELECT COALESCE(SUM({CALL_COST_NANO_COLUMN}),0)
 RECORDED_CALL_LEGACY_TOTAL_SQL = f"SELECT COALESCE(SUM({CALL_COST_COLUMN}),0) AS recorded_call_total FROM calls"
 INCOMPLETE_CALL_REQUIRED_SCHEMA_COLUMNS = ("settlement_complete",)
 UNFINISHED_CALL_IDENTITY_COLUMNS = ("id", "ts", "provider", "model", "intent", "kind")
-UNFINISHED_CALL_DISPLAY_ROWS = 3
+UNFINISHED_CALL_EXPOSURE_COLUMNS = UNFINISHED_CALL_IDENTITY_COLUMNS + (
+    "project", "chain", "in_tok", "out_tok", "cache_read_tok", "cache_write_tok", "request_max_tokens",
+    CALL_INPUT_COST_FLOOR_COLUMN, CALL_INPUT_COST_FLOOR_NANO_COLUMN, "rowid")
 INCOMPLETE_CALL_NANO_TOTALS_SQL = """SELECT COUNT(*) AS n,
 SUM(COALESCE({input_floor_nano},0))/{nano}.0 AS input_cost_floor FROM calls WHERE settlement_complete=0""".format(
     input_floor_nano=CALL_INPUT_COST_FLOOR_NANO_COLUMN, nano=NANO_USD_PER_USD)
@@ -914,7 +920,11 @@ class LedgerReadRow(Mapping):
     values: tuple[object, ...]
 
     def __getitem__(self, key):
-        return self.values[key] if isinstance(key, int) else self.values[self.columns.index(key)]
+        if isinstance(key, int):
+            return self.values[key]
+        if key not in self.columns:                                 # so `in` and `.get` work on a row
+            raise KeyError(key)
+        return self.values[self.columns.index(key)]
 
     def __iter__(self) -> Iterator[str]:
         return iter(self.columns)
@@ -1198,12 +1208,25 @@ def _read_unfinished_call_identities(connection, since=None, project=None, inten
         fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
         scope_sql += " AND " + fragment
         scope_parameters.extend(bound_params)
-    identity = ",".join(column if column in available else f"NULL AS {column}" for column in columns)
+    identity = ",".join(column if column in available or column == "rowid" else f"NULL AS {column}"
+                        for column in columns)
     unfinished_calls = _consumer_read_rows(
         connection, f"SELECT {identity} FROM calls WHERE settlement_complete=0{scope_sql} ORDER BY ts, rowid",
         tuple(scope_parameters))[:limit]
     return _attach_ledger_direct_call_time_disclosure(unfinished_calls, connection, "since", ">=", since,
                                                       bind_ledger_time_bound, available_columns=available)
+
+
+def _read_unfinished_call_exposure(connection, since=None, project=None, intent=None):
+    """Read every unfinished call in a scope, ready to be counted at its conservative upper bound."""
+    calls = []
+    for row in _read_unfinished_call_identities(connection, since, project, intent,
+                                                columns=UNFINISHED_CALL_EXPOSURE_COLUMNS, limit=None):
+        call = dict(row)
+        if call[CALL_INPUT_COST_FLOOR_NANO_COLUMN] is None and call[CALL_INPUT_COST_FLOOR_COLUMN] is not None:
+            call[CALL_INPUT_COST_FLOOR_NANO_COLUMN] = real_usd_to_nano_usd(call[CALL_INPUT_COST_FLOOR_COLUMN])
+        calls.append(call)
+    return UnfinishedCallExposure(calls)
 
 
 def _read_incomplete_settlement_totals(connection, since=None, project=None, intent=None):
@@ -1254,6 +1277,13 @@ def read_incomplete_call_settlements(since=None, project=None, path=None, *,
     since = normalize_ledger_time_bound(since, "since")
     with _ledger_read_connection(path, time_budget=time_budget) as incomplete_connection:
         return _read_incomplete_settlement_totals(incomplete_connection, since, project)
+
+
+def read_unfinished_call_exposure(since=None, project=None, path=None, *,
+                                  time_budget=DEFAULT_LEDGER_READ_TIME_BUDGET_S):
+    """Read the unfinished calls in a scope, each with its conservative upper bound as an estimate."""
+    with _ledger_read_connection(path, time_budget=time_budget) as unfinished_connection:
+        return _read_unfinished_call_exposure(unfinished_connection, since, project)
 
 
 @contextmanager
@@ -1316,7 +1346,9 @@ def _ledger_sql_evidence_snapshot(connection):
 
 def read_ledger_sql(request: LedgerSQLReadRequest, path=None) -> tuple[LedgerReadRow, ...]:
     """Execute one complete bounded projected report, or raise without returning rows."""
-    return tuple(_iterate_ledger_sql(request, path, streaming=False))
+    unfinished = []
+    rows = tuple(_iterate_ledger_sql(request, path, streaming=False, unfinished_callback=unfinished.append))
+    return attach_unfinished_exposure(rows, unfinished[0]) if unfinished else rows
 
 
 def stream_ledger_sql(request: LedgerSQLReadRequest, path=None):
@@ -1324,8 +1356,37 @@ def stream_ledger_sql(request: LedgerSQLReadRequest, path=None):
     yield from _iterate_ledger_sql(request, path, streaming=True)
 
 
-def _iterate_ledger_sql(request, path, *, streaming, snapshot_callback=None, request_builder=None):
-    """Share the SQL reader's validation and evidence protections across read modes."""
+def _shadow_evidence_tables(connection, set_aside):
+    """Shadow calls and decisions for this read alone: unknown tokens read as NULL, set-aside calls are absent."""
+    # Normalize explicit telemetry gaps once, before ANY consumer's SQL.
+    # A TEMP view shadows only this disposable reader's calls table; it
+    # neither migrates nor changes the monetary settlement axis. Legacy
+    # schemas without the flag keep their existing NULL markers.
+    telemetry_columns = [column[1] for column in connection.execute("PRAGMA main.table_info(calls)")]
+    if "token_usage_complete" in telemetry_columns and "out_tok" in telemetry_columns:
+        telemetry_projection = ["rowid AS rowid"]
+        for telemetry_column in telemetry_columns:
+            telemetry_identifier = '"' + telemetry_column.replace('"', '""') + '"'
+            telemetry_projection.append(
+                f"CASE WHEN token_usage_complete=0 THEN NULL ELSE {telemetry_identifier} END AS {telemetry_identifier}"
+                if telemetry_column == "out_tok" else telemetry_identifier)
+        connection.execute("CREATE TEMP VIEW calls AS SELECT " + ",".join(telemetry_projection) + " FROM main.calls"
+                           + (" WHERE settlement_complete IS NOT 0" if set_aside else ""))
+    elif set_aside:
+        connection.execute("CREATE TEMP VIEW calls AS SELECT rowid AS rowid, * FROM main.calls "
+                           "WHERE settlement_complete IS NOT 0")
+    if set_aside and "call_id" in [column[1] for column in connection.execute("PRAGMA main.table_info(decisions)")]:
+        connection.execute("CREATE TEMP VIEW decisions AS SELECT rowid AS rowid, * FROM main.decisions WHERE call_id "
+                           "IS NULL OR call_id NOT IN (SELECT id FROM main.calls WHERE settlement_complete=0)")
+
+
+def _iterate_ledger_sql(request, path, *, streaming, snapshot_callback=None, request_builder=None,
+                        unfinished_callback=None):
+    """Share the SQL reader's validation and evidence protections across read modes.
+
+    An unfinished call has no measured cost, so unless the request includes such calls they are set aside from
+    `calls` and `decisions` in this snapshot, and unfinished_callback receives them to report beside the result.
+    """
     from ...ledger_writer import reserved_ledger_bulk_read_connection
     resolved_path = path or config.db_path()
     if request.row_cap <= 0:
@@ -1359,54 +1420,16 @@ def _iterate_ledger_sql(request, path, *, streaming, snapshot_callback=None, req
                     "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
                     (required_table,)).fetchone()[0] == 0:
                 raise LedgerReadTableAbsent(f"Ledger read table absent: {required_table}")
-        incomplete_totals = _read_incomplete_settlement_totals(connection)
-        # Read before the authorizer below denies every further calls read.
-        unfinished_calls = _read_unfinished_call_identities(connection) if incomplete_totals["n"] else ()
-        # Normalize explicit telemetry gaps once, before ANY consumer's SQL.
-        # A TEMP view shadows only this disposable reader's calls table; it
-        # neither migrates nor changes the monetary settlement axis. Legacy
-        # schemas without the flag keep their existing NULL markers.
-        telemetry_columns = [column[1] for column in connection.execute("PRAGMA main.table_info(calls)")]
-        if "token_usage_complete" in telemetry_columns and "out_tok" in telemetry_columns:
-            telemetry_projection = ["rowid AS rowid"]
-            for telemetry_column in telemetry_columns:
-                telemetry_identifier = '"' + telemetry_column.replace('"', '""') + '"'
-                telemetry_projection.append(
-                    f"CASE WHEN token_usage_complete=0 THEN NULL ELSE {telemetry_identifier} END AS {telemetry_identifier}"
-                    if telemetry_column == "out_tok" else telemetry_identifier)
-            connection.execute("CREATE TEMP VIEW calls AS SELECT " + ",".join(telemetry_projection) + " FROM main.calls")
+        unfinished = _read_unfinished_call_exposure(connection)
+        set_aside = bool(unfinished.count) and not request.include_unfinished
+        _shadow_evidence_tables(connection, set_aside)
+        if unfinished.count and unfinished_callback is not None:
+            unfinished_callback(unfinished)
         if request_builder is not None:
             request = request_builder(connection)
-        refused_incomplete_calls = False
-
-        def authorize_complete_call_evidence(action, table, column, database, trigger):
-            """Let SQLite resolve resources; never guess SQL meaning from text.
-
-            Refuse even predicates such as cost>0 that would hide unknown costs
-            before aggregation. Scope is deliberately ledger-wide: arbitrary
-            SQL predicates cannot establish a safe subset without interpreting
-            or rewriting the consumer's SQL contract.
-            """
-            nonlocal refused_incomplete_calls
-            if (action == sqlite3.SQLITE_READ and table in SETTLEMENT_GUARDED_EVIDENCE_TABLES
-                    and incomplete_totals["n"]):
-                refused_incomplete_calls = True
-                return sqlite3.SQLITE_DENY
-            return sqlite3.SQLITE_OK
-
         if reserved is None:
             connection.execute("PRAGMA query_only=ON")
-        connection.set_authorizer(authorize_complete_call_evidence)
-        try:
-            cursor = connection.execute(request.sql, request.parameters)
-        except sqlite3.Error as incomplete_read_failure:
-            if refused_incomplete_calls:
-                raise LedgerSettlementIncomplete(
-                    incomplete_totals["n"], incomplete_totals["input_cost_floor"], unfinished_calls
-                ) from incomplete_read_failure
-            raise
-        finally:
-            connection.set_authorizer(None)
+        cursor = connection.execute(request.sql, request.parameters)
         if snapshot_callback is not None:
             snapshot_callback(connection)
         columns = tuple(item[0] for item in cursor.description)
@@ -1439,26 +1462,25 @@ def read_recorded_call_total(path=None, *, time_budget=DEFAULT_LEDGER_READ_TIME_
 
     Missing/unreadable/locked/corrupt ledgers and missing schema raise
     LedgerReadError. Consumers may explicitly catch that and choose zero or None.
-    By default unsettled calls raise LedgerSettlementIncomplete; allow_unsettled
-    returns the raw sum while leaving that settlement state to the consumer.
+    Unfinished calls have no measured cost, so they are left out of the sum and carried beside it
+    (unfinished_exposure_of). allow_unsettled is accepted for compatibility: such calls no longer refuse the read.
     """
     try:
         with _ledger_read_connection(path, time_budget=time_budget) as recorded_connection:
             available = {column[1] for column in recorded_connection.execute("PRAGMA table_info(calls)")}
-            incomplete_totals = _read_incomplete_settlement_totals(recorded_connection)
-            if incomplete_totals["n"] and not allow_unsettled:
-                raise LedgerSettlementIncomplete(
-                    incomplete_totals["n"], incomplete_totals["input_cost_floor"],
-                    _read_unfinished_call_identities(recorded_connection))
+            unfinished = _read_unfinished_call_exposure(recorded_connection)
             recorded_cost_column = _prefer_nano_else_legacy_column(
                 available, CALL_COST_NANO_COLUMN, CALL_COST_COLUMN)
             recorded_total_sql = (RECORDED_CALL_NANO_TOTAL_SQL
                                   if recorded_cost_column == CALL_COST_NANO_COLUMN
                                   else RECORDED_CALL_LEGACY_TOTAL_SQL)
+            if unfinished.count:
+                recorded_total_sql += " WHERE settlement_complete IS NOT 0"
             recorded_total = recorded_connection.execute(recorded_total_sql).fetchone()[0]
     except config.LedgerConnectionLimitError as exc:
         raise LedgerReadOpenError(f"Recorded-call total connection admission refused: {exc}") from exc
-    return float(recorded_total)
+    recorded_total = float(recorded_total)
+    return attach_unfinished_exposure(recorded_total, unfinished) if unfinished.count else recorded_total
 
 
 INTENT_STAGED_RUN_ROW_LIMIT = 20
@@ -1655,8 +1677,8 @@ def _ledger_request_sql(request):
 
 
 def read_ledger_rows(request: LedgerReadRequest, path=None) -> tuple[LedgerReadRow, ...]:
-    return read_ledger_sql(LedgerSQLReadRequest(_ledger_request_sql(request), request.parameters,
-                                             request.row_cap, request.time_budget), path)
+    return read_ledger_sql(LedgerSQLReadRequest(_ledger_request_sql(request), request.parameters, request.row_cap,
+                                             request.time_budget, include_unfinished=request.include_unfinished), path)
 
 
 def _bind_call_disclosure_bound(bound):
@@ -1671,9 +1693,11 @@ def _read_call_sql_with_disclosure(request, path, bounds, project=tuple, *, boun
     bounds = tuple((item[0], item[1], bound_texts[item[0]] if item[0] in bound_texts
                     else _bind_call_disclosure_bound(item[2]), *item[3:])
                    for item in bounds if item[2] is not None)
-    rows = tuple(_iterate_ledger_sql(request, path, streaming=False,
+    unfinished = []
+    rows = tuple(_iterate_ledger_sql(request, path, streaming=False, unfinished_callback=unfinished.append,
         snapshot_callback=lambda connection: disclosures.append(build_call_time_disclosure(connection, bounds))))
-    return attach_call_time_disclosure(project(rows), disclosures[0])
+    result = attach_call_time_disclosure(project(rows), disclosures[0])
+    return attach_unfinished_exposure(result, unfinished[0]) if unfinished else result
 
 
 def _null_absent_consumption_columns(request, path):
@@ -1689,8 +1713,8 @@ def _null_absent_consumption_columns(request, path):
 
 def _read_call_rows_with_disclosure(request, path, bounds, project=tuple, *, bound_texts=None):
     request = _null_absent_consumption_columns(request, path)
-    sql_request = LedgerSQLReadRequest(_ledger_request_sql(request), request.parameters,
-                                       request.row_cap, request.time_budget)
+    sql_request = LedgerSQLReadRequest(_ledger_request_sql(request), request.parameters, request.row_cap,
+                                       request.time_budget, include_unfinished=request.include_unfinished)
     return _read_call_sql_with_disclosure(sql_request, path, bounds, project, bound_texts=bound_texts)
 
 
@@ -1700,9 +1724,11 @@ def _stream_call_rows_with_disclosure(request, path, bounds):
                    for item in bounds if item[2] is not None)
     sql_request = LedgerSQLReadRequest(_ledger_request_sql(request), request.parameters,
                                        request.row_cap, request.time_budget)
-    return CallTimeDisclosedIterator(lambda attach: _iterate_ledger_sql(
+    disclosed_rows = CallTimeDisclosedIterator(lambda attach: _iterate_ledger_sql(
         sql_request, path, streaming=True,
+        unfinished_callback=lambda left_out: disclosed_rows.set_unfinished_exposure(left_out),
         snapshot_callback=lambda connection: attach(build_call_time_disclosure(connection, bounds))))
+    return disclosed_rows
 
 
 def stream_ledger_rows(request: LedgerReadRequest, path=None):
@@ -1733,11 +1759,13 @@ def stream_decision_aggregate_dicts(since=None, *, columns):
 def read_ledger_count(request: LedgerReadRequest | None = None, path=None, *, call_time_bounds=None) -> int:
     request = request if request is not None else LedgerReadRequest()
     sql = "SELECT COUNT(*) AS total FROM (" + _ledger_request_sql(request) + ")"
+    # An unfinished call is still a call: counting rows needs no cost.
     if call_time_bounds is not None:
         return _read_call_sql_with_disclosure(LedgerSQLReadRequest(sql, request.parameters,
-            time_budget=request.time_budget), path, call_time_bounds, lambda rows: int(rows[0]["total"]))
-    result = read_ledger_sql(LedgerSQLReadRequest(sql, request.parameters,
-                                               time_budget=request.time_budget), path)
+            time_budget=request.time_budget, include_unfinished=True), path, call_time_bounds,
+            lambda rows: int(rows[0]["total"]))
+    result = read_ledger_sql(LedgerSQLReadRequest(sql, request.parameters, time_budget=request.time_budget,
+                                               include_unfinished=True), path)
     return int(result[0]["total"])
 
 
@@ -1764,12 +1792,24 @@ def read_spend_events(since=None, until=None, where=None, category_column=None, 
     return read_ledger_rows(request, path)
 
 
+def _mark_unfinished_call_rows(rows, unfinished):
+    """Mark each unfinished call and give its upper bound as an estimate; its measured cost stays unknown."""
+    marked = {call["id"]: call for call in unfinished.calls}
+    added = ("unfinished", "estimated_usd", "estimate_source")
+    return tuple(LedgerReadRow(row.columns + added, row.values + tuple(marked[row["id"]][name] for name in added))
+                 if row["id"] in marked else row for row in rows)
+
+
 def read_ledger_event(event_id, path=None, table=LEDGER_EVENTS_TABLE):
     if table not in (LEDGER_EVENTS_TABLE, LEDGER_CALLS_TABLE):
         raise ValueError(f"Unsupported event table {table!r}")
     columns = RECENT_CALL_READ_COLUMNS if table == LEDGER_CALLS_TABLE else SPEND_EVENT_READ_COLUMNS
     rows = read_ledger_rows(_null_absent_consumption_columns(
-        LedgerReadRequest(table, columns, where_sql="id = ?", parameters=(event_id,)), path), path)
+        LedgerReadRequest(table, columns, where_sql="id = ?", parameters=(event_id,), include_unfinished=True), path),
+        path)
+    if table == LEDGER_CALLS_TABLE:
+        rows = _mark_unfinished_call_rows(
+            rows, unfinished_exposure_of(rows).matching(lambda call: call["id"] == event_id))
     return rows[0] if rows else None
 
 
@@ -1791,10 +1831,17 @@ def read_recent_calls(since=None, until=None, where=None, limit=None, path=None)
             raise ValueError(f"Unknown call filter column {column!r}")
         predicates.append(f"{column} = ?")
         parameters.append(value)
-    return _read_call_rows_with_disclosure(LedgerReadRequest(LEDGER_CALLS_TABLE, RECENT_CALL_READ_COLUMNS,
+    rows = _read_call_rows_with_disclosure(LedgerReadRequest(LEDGER_CALLS_TABLE, RECENT_CALL_READ_COLUMNS,
         " AND ".join(predicates), tuple(parameters), ("ts DESC", "id"),
-        row_cap=limit if limit is not None else config.LEDGER_READ_ROW_CAP), path,
+        row_cap=limit if limit is not None else config.LEDGER_READ_ROW_CAP, include_unfinished=True), path,
         (("since", ">=", since), ("until", "<=", until if ledger_time_bound_constrains(until) else None)), bound_texts={"since": since_text})
+    returned = {row["id"] for row in rows}
+    unfinished = unfinished_exposure_of(rows).matching(lambda call: call["id"] in returned)
+    if not unfinished.count:
+        return rows
+    marked = type(rows)(_mark_unfinished_call_rows(rows, unfinished))
+    vars(marked).update(vars(rows))                      # keep the evidence the read itself attached
+    return attach_unfinished_exposure(marked, unfinished)
 
 
 def read_spend_aggregates(group_by=("provider", "day"), since=None, until=None, path=None):
@@ -1949,17 +1996,21 @@ def read_cc_conversation_cost(conv, path=None):
 
 
 def read_recorded_call_intents(min_calls, limit, path=None):
-    return read_ledger_sql(LedgerSQLReadRequest(CALL_INTENTS_SQL, (int(min_calls),), row_cap=int(limit)), path)
+    return read_ledger_sql(LedgerSQLReadRequest(CALL_INTENTS_SQL, (int(min_calls),), row_cap=int(limit),
+                                                include_unfinished=True), path)
 
 
 def read_call_max_rowid(path=None):
-    return int(read_ledger_sql(LedgerSQLReadRequest(CALL_MAX_ROWID_SQL), path)[0][0])
+    return int(read_ledger_sql(LedgerSQLReadRequest(CALL_MAX_ROWID_SQL, include_unfinished=True), path)[0][0])
 
 
 def read_call_flow(since_rowid=0, chain=None, path=None):
     where = "rowid > ?" + (" AND chain=?" if chain else "")
     parameters = (int(since_rowid or 0),) + ((chain,) if chain else ())
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, CALL_FLOW_COLUMNS, where, parameters), path)[0]
+    rows = read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, CALL_FLOW_COLUMNS, where, parameters), path)
+    unfinished = unfinished_exposure_of(rows).matching(
+        lambda call: call["rowid"] > parameters[0] and (not chain or call["chain"] == chain))
+    return attach_unfinished_exposure(rows[0], unfinished) if unfinished.count else rows[0]
 
 
 def read_call_intent_cost(intent, since, path=None):
@@ -2004,7 +2055,8 @@ def read_call_lane_outcomes(executor, since=None, call_class=None, path=None, *,
             parameters.extend(bound_params)
     columns = (CALL_MODEL_EXPRESSION + " AS model", CALL_OUTCOME_EXPRESSION + " AS outcome", "COUNT(*) AS n", "MAX(ts) AS last_ts")
     return _read_call_rows_with_disclosure(LedgerReadRequest(LEDGER_CALLS_TABLE, columns, " AND ".join(predicates),
-        tuple(parameters), group_by=(CALL_MODEL_EXPRESSION, CALL_OUTCOME_EXPRESSION)), path, (("since", ">=", since),))
+        tuple(parameters), group_by=(CALL_MODEL_EXPRESSION, CALL_OUTCOME_EXPRESSION), include_unfinished=True),
+        path, (("since", ">=", since),))
 
 
 def read_call_metered_intents(since, path=None):
@@ -2029,7 +2081,8 @@ def count_recent_call_tests(intent, since, kinds, model=None, path=None):
     request = LedgerReadRequest(LEDGER_CALLS_TABLE, COUNT_RECENT_CALL_TESTS_COLUMNS, where, parameters)
     sql = "SELECT COUNT(*) AS total FROM (" + _ledger_request_sql(request) + ")"
     return _read_call_sql_with_disclosure(LedgerSQLReadRequest(sql, request.parameters,
-        time_budget=request.time_budget), path, (("since", ">=", _applied_call_time_bound(since)),), lambda rows: int(rows[0]["total"]))
+        time_budget=request.time_budget, include_unfinished=True), path,
+        (("since", ">=", _applied_call_time_bound(since)),), lambda rows: int(rows[0]["total"]))
 
 
 def read_known_call_intents(include_internal=False, path=None, include_empty=False):
@@ -2039,7 +2092,7 @@ def read_known_call_intents(include_internal=False, path=None, include_empty=Fal
         where += " AND intent NOT LIKE ?"
         parameters = (ADVISOR_INTERNAL_INTENT_PATTERN,)
     return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, CALL_KNOWN_INTENT_COLUMN,
-        where, parameters), path)
+        where, parameters, include_unfinished=True), path)
 
 
 def read_lane_subscription_calls(since, valued, path=None, *, _stream=False):
@@ -2609,6 +2662,7 @@ set_ledger_read_request_default_resolvers(
     lambda: DEFAULT_LEDGER_READ_ROW_CAP,
     lambda: DEFAULT_LEDGER_READ_TIME_BUDGET_S,
 )
+set_unfinished_call_bounds_resolver(resolve_contained_call_upper_bounds)
 
 from . import ledger_read_accessors as _ledger_read_accessors
 
@@ -2648,6 +2702,8 @@ _ledger_read_accessors.set__ledger_read_connection_resolver(lambda *a, **k: _led
 _ledger_read_accessors.set__prefer_nano_else_legacy_column_resolver(lambda *a, **k: _prefer_nano_else_legacy_column(*a, **k))
 _ledger_read_accessors.set__read_incomplete_settlement_totals_resolver(lambda *a, **k: _read_incomplete_settlement_totals(*a, **k))
 _ledger_read_accessors.set__read_unfinished_call_identities_resolver(lambda *a, **k: _read_unfinished_call_identities(*a, **k))
+_ledger_read_accessors.set_read_unfinished_call_exposure_resolver(lambda *a, **k: read_unfinished_call_exposure(*a, **k))
+_ledger_read_accessors.set__read_unfinished_call_exposure_resolver(lambda *a, **k: _read_unfinished_call_exposure(*a, **k))
 _ledger_read_accessors.set_bind_ledger_query_deadline_resolver(lambda *a, **k: bind_ledger_query_deadline(*a, **k))
 _ledger_read_accessors.set_consumer_empty_spend_compatibility_resolver(lambda *a, **k: consumer_empty_spend_compatibility(*a, **k))
 _ledger_read_accessors.set_intent_budget_read_error_boundary_resolver(intent_budget_read_error_boundary)

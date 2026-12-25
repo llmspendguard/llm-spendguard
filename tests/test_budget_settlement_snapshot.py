@@ -1,4 +1,4 @@
-"""A committed input floor cannot slip between coverage and a complete total."""
+"""A committed input floor cannot slip between a measured total and the unfinished calls it carries."""
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +25,7 @@ def test_budget_coverage_and_spend_share_snapshot_during_incomplete_write():
     budget._ledger()
     calls._calls_db()
     snapshot_path = config.db_path()
-    original_snapshot_coverage = ledger_read._read_incomplete_settlement_totals
+    original_unfinished_read = ledger_read._read_unfinished_call_exposure
     for snapshot_scope in BUDGET_SNAPSHOT_SCOPES:
         def commit_incomplete_snapshot_settlement(snapshot_scope=snapshot_scope):
             with sqlite3.connect(snapshot_path) as snapshot_writer:
@@ -35,27 +35,25 @@ def test_budget_coverage_and_spend_share_snapshot_during_incomplete_write():
                                         (snapshot_scope, BUDGET_SNAPSHOT_DAY, snapshot_scope,
                                          str(BUDGET_SNAPSHOT_FLOOR), snapshot_scope, snapshot_scope))
 
-        def insert_floor_after_snapshot_coverage(*args, **kwargs):
-            snapshot_coverage = original_snapshot_coverage(*args, **kwargs)
-            assert snapshot_coverage["n"] == 0
+        def insert_floor_before_unfinished_read(*args, commit=commit_incomplete_snapshot_settlement, **kwargs):
             with ThreadPoolExecutor() as snapshot_pool:
-                snapshot_pool.submit(commit_incomplete_snapshot_settlement).result()
-            return snapshot_coverage
+                snapshot_pool.submit(commit).result()
+            return original_unfinished_read(*args, **kwargs)
 
         snapshot_options = ({"read_only": True} if snapshot_scope == BUDGET_SNAPSHOT_SCOPES[0]
                             else {"conv": snapshot_scope})
-        with patch.object(ledger_read, "_read_incomplete_settlement_totals",
-                          side_effect=insert_floor_after_snapshot_coverage):
+        with patch.object(ledger_read, "_read_unfinished_call_exposure",
+                          side_effect=insert_floor_before_unfinished_read) as unfinished_read:
             snapshot_total = budget.spent_since(BUDGET_SNAPSHOT_DAY, project=snapshot_scope,
                                                 **snapshot_options)
+        unfinished_read.assert_called_once()
         assert snapshot_total == 0, f"input floor reported as complete: {snapshot_total}"
+        assert ledger_read.unfinished_exposure_of(snapshot_total).count == 0, "the two reads saw different snapshots"
         assert ledger_read.read_incomplete_call_settlements(project=snapshot_scope)["n"] == 1
-        try:
-            budget.spent_since(BUDGET_SNAPSHOT_DAY, project=snapshot_scope, **snapshot_options)
-        except ledger_read.LedgerSettlementIncomplete:
-            pass
-        else:
-            raise AssertionError("subsequent snapshot must see committed incomplete settlement")
+        next_total = budget.spent_since(BUDGET_SNAPSHOT_DAY, project=snapshot_scope, **snapshot_options)
+        unfinished = ledger_read.unfinished_exposure_of(next_total)
+        assert unfinished.count == 1, "subsequent snapshot must see committed incomplete settlement"
+        assert next_total + unfinished.estimated_usd > BUDGET_SNAPSHOT_FLOOR
 
 
 def test_meta_cap_compares_and_reports_one_measurement():

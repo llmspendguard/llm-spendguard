@@ -198,7 +198,6 @@ def check_disclosure_connection_readers(path):
         for bound, count in ((BOUNDARY_DAY, 1), (BOUNDARY_EMPTY_DAY, 0), (None, None)):
             if bound is None:
                 for parameter, invoke in (
-                    ("since", lambda bound=bound: call_corpus_accessors.check_family_intent_settlements(connection, bound, DISCLOSURE_INTENT, True, lambda conn, since, intent: {"n": 0}, RuntimeError)),
                     ("cut", lambda bound=bound: call_corpus_accessors.query_intent_spend_total(connection, columns, bound, DISCLOSURE_INTENT, True, ledger_read._prefer_nano_else_legacy_column, {"cost": "cost_nano"}, ledger_read.NANO_USD_PER_USD)),
                 ):
                     try:
@@ -212,9 +211,6 @@ def check_disclosure_connection_readers(path):
             }
             if bound is not None:
                 results.update({
-                "check_family_intent_settlements": (call_corpus_accessors.check_family_intent_settlements(
-                    connection, bound, DISCLOSURE_INTENT, True,
-                    lambda conn, since, intent: {"n": 0}, RuntimeError), "since"),
                 "query_intent_spend_total": (call_corpus_accessors.query_intent_spend_total(
                     connection, columns, bound, DISCLOSURE_INTENT, True,
                     ledger_read._prefer_nano_else_legacy_column, {"cost": "cost_nano"},
@@ -420,7 +416,6 @@ def test_intent_spend_preserves_query_disclosure(tmp_path):
     total = attach_call_time_disclosure(1.5, disclosure)
     with config.open_ledger_connection(path) as connection:
         with (mock.patch.object(admission_accessors, "resolve__ledger", return_value=SimpleNamespace(_conn=connection)),
-              mock.patch.object(call_corpus_accessors, "check_family_intent_settlements"),
               mock.patch.object(call_corpus_accessors, "query_intent_spend_total", return_value=total)):
             result = calls.intent_spend.__wrapped__(DISCLOSURE_INTENT)
     assert result == total

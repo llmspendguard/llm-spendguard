@@ -47,7 +47,7 @@ def run_fresh_intent_budget_case(admit, damaged=False, partial=False, deadline=F
         state = threading.local()
         clock = types.SimpleNamespace(**{name: getattr(time, name) for name in dir(time)})
         clock.monotonic = lambda: time.monotonic() + getattr(state, "elapsed", 0)
-        original_check = call_corpus_accessors.check_family_intent_settlements
+        original_total = call_corpus_accessors.query_intent_spend_total
 
         def expire_on_real_intent_scan(connection, *args, **kwargs):
             def charge_intent_scan(value):
@@ -57,12 +57,12 @@ def run_fresh_intent_budget_case(admit, damaged=False, partial=False, deadline=F
             connection.create_function("charge_intent_scan", 1, charge_intent_scan)
             connection.execute("WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<?) "
                                "SELECT sum(charge_intent_scan(n)) FROM rows", (DEADLINE_SCAN_ROWS,)).fetchone()
-            return original_check(connection, *args, **kwargs)
+            return original_total(connection, *args, **kwargs)
 
         deadline_context = ExitStack()
         for module in (ledger, ledger_read, ledger_connection, budget):
             deadline_context.enter_context(mock.patch.object(module, "time", clock))
-        deadline_context.enter_context(mock.patch.object(call_corpus_accessors, "check_family_intent_settlements",
+        deadline_context.enter_context(mock.patch.object(call_corpus_accessors, "query_intent_spend_total",
                                                         side_effect=expire_on_real_intent_scan))
 
     if damaged:

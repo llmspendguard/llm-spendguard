@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 import tokenize
-from contextlib import closing
+from contextlib import ExitStack, closing
 from decimal import Decimal
 from functools import partial
 from unittest.mock import patch
@@ -91,6 +91,11 @@ def _cut_off_call(intent):
     return row
 
 
+def _counted_today(backend):
+    """What the daily cap already holds: the money ledger, or this process's own spend without one."""
+    return (budget.spent_today() if backend == "sqlite" else realtime_spend_recorder.realtime_spend_total())
+
+
 def _settle(call, **options):
     arguments = {"call_id": call["id"], "provider": PROVIDER, "model": MODEL, "reason": REASON, "actor": OPERATOR}
     return calls.settle_unfinished_call(**{**arguments, **options})
@@ -119,13 +124,24 @@ def _assert_refused(expected, action):
     assert _whole_ledger() == before, "a refusal changed the ledger"
 
 
-def test_paid_calls_are_refused_with_the_command_then_admitted():
+def test_an_exceeded_cap_names_the_command_and_closing_the_call_admits_work():
+    """The cap sits between the closed amount and the open call's estimate, so only the unfinished call exceeds it."""
     for backend in ("sqlite", "memory"):
-        with patch.object(config, "budget_backend", return_value=backend):
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(config, "budget_backend", return_value=backend))
             for source in ("measured", "bound"):
+                stack.enter_context(patch.object(config, "daily_cap", return_value=None))
                 assert _attempt_paid_call() is None
                 intent = f"settle-gate-{backend}-{source}"
+                counted_before = _counted_today(backend)
                 call = _cut_off_call(intent)
+                assert _attempt_paid_call() is None, "an unfinished call stopped work while the cap had room"
+                closing = (pricing.realtime_cost(MODEL, INPUT_TOKENS, FINAL_OUTPUT_TOKENS)
+                           if source == "measured" else _upper_bound(call))
+                estimate = float(calls.conservative_call_upper_bound(call)["upper_bound_usd"])
+                assert closing < estimate
+                stack.enter_context(patch.object(
+                    config, "daily_cap", return_value=counted_before + (closing + estimate) / 2))
                 refusal = _attempt_paid_call()
                 for expected in (call["id"], call["ts"], PROVIDER, MODEL, intent,
                                  f"spendguard {SETTLE_COMMAND} --call-id {call['id']}"):
@@ -265,12 +281,10 @@ def test_wrong_or_closed_rows_and_unclear_sources_are_refused():
 
 def budget_refusal_mentions(call_id):
     """A batch row is named in the refusal without being offered this command."""
-    try:
-        budget.require_complete_metered_settlements()
-    except ledger_read.LedgerSettlementIncomplete as refusal:
-        lines = [line for line in str(refusal).splitlines() if call_id in line]
-        return bool(lines) and all(f"--call-id {call_id}" not in line for line in lines)
-    return False
+    unfinished = ledger_read.unfinished_exposure_of(budget.spent_today())
+    refusal = unfinished.matching(lambda call: call["id"] == call_id).refusal_detail()
+    lines = [line for line in refusal.splitlines() if call_id in line]
+    return bool(lines) and all(f"--call-id {call_id}" not in line for line in lines)
 
 
 def test_twin_calls_close_one_at_a_time_and_mismatches_are_refused():
@@ -442,7 +456,7 @@ if __name__ == "__main__":
     config.save_config(lambda settings: settings.setdefault("budget", {}).update(backend="sqlite"),
                        reason="offline settlement test")
     gate.install(register_interpreter=False)
-    test_paid_calls_are_refused_with_the_command_then_admitted()
+    test_an_exceeded_cap_names_the_command_and_closing_the_call_admits_work()
     test_dry_run_changes_nothing_and_reports_the_change()
     test_measured_close_is_priced_by_the_catalogue_and_counted_once()
     test_measured_cache_reads_are_priced_as_cache_reads()

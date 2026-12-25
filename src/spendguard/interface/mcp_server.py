@@ -115,6 +115,13 @@ def capability_gate_eval_history_rows(intent=None, signature=None, path=None):
     return resolve_read_gate_eval_history(intent=intent, signature=signature, path=path)
 
 
+def unfinished_call_report_fields(result):
+    """The unfinished calls a measured result leaves out: their count and their separate estimate."""
+    from spendguard.store.spend_search import unfinished_exposure_of
+    unfinished = unfinished_exposure_of(result)
+    return unfinished.report_fields() if unfinished.count else {}
+
+
 def capability_ledger_read_operation(args: dict):
     """Read the local ledger through the bounded library; never open or migrate it."""
     from .. import receipt
@@ -126,8 +133,8 @@ def capability_ledger_read_operation(args: dict):
     if operation not in LEDGER_READ_OPERATIONS:
         raise ValueError(f"expected operation in {LEDGER_READ_OPERATIONS}")
     if operation == "recorded-call-total":
-        return {"recorded_call_total": read_recorded_call_total(
-            path=path, allow_unsettled=args.get("allow_unsettled", False))}
+        total = read_recorded_call_total(path=path, allow_unsettled=args.get("allow_unsettled", False))
+        return {"recorded_call_total": total, **unfinished_call_report_fields(total)}
     if operation in ("intent-day-token-costs", "intent-routing-calls",
                      "intent-day-model-billed-split", "intent-staged-run-evidence"):
         if operation == "intent-staged-run-evidence":
@@ -155,8 +162,8 @@ def capability_ledger_read_operation(args: dict):
         if not args.get("conv") or args.get("since") is None:
             raise ValueError("conversation-spend-since requires conv and since")
         deadline_arguments = {} if args.get("deadline_s") is None else {"deadline_s": args["deadline_s"]}
-        return {"conversation_spend_since": read_conversation_spend_since(
-            args["since"], conv=args["conv"], **deadline_arguments)}
+        spend = read_conversation_spend_since(args["since"], conv=args["conv"], **deadline_arguments)
+        return {"conversation_spend_since": spend, **unfinished_call_report_fields(spend)}
     if operation == "metrics":
         return ledger_read_metrics()
     if operation == "count":
@@ -180,7 +187,7 @@ def capability_ledger_read_operation(args: dict):
     envelope = {"complete": True, "returned": len(rendered), "rows": rendered,
                 "note": "Actual money and estimated subscription value are separate fields; never summed."}
     if operation == "calls":
-        return project_legacy_mcp_envelope(read_recent_calls, rows, envelope)
+        return project_legacy_mcp_envelope(read_recent_calls, rows, {**envelope, **unfinished_call_report_fields(rows)})
     return envelope
 
 

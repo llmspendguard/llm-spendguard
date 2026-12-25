@@ -471,8 +471,7 @@ def test_nano_equivalence_canonical_readers_and_filter_cross_product(tmp_path):
         assert database.execute('SELECT SUM(batch_usd_nano) FROM spend_events').fetchone()[0] > (1 << DRIFT_PROOF_BINARY_INTEGER_BITS)
         floor = ledger_read._read_incomplete_settlement_totals(database)
         assert abs(report['incomplete_settlement_floor']['nano_result'] - Decimal(str(floor['input_cost_floor']))) <= Decimal(DRIFT_PROOF_CENT)
-        with pytest.raises(ledger_read.LedgerSettlementIncomplete):
-            ledger_read.read_recorded_call_total(path)
+        assert ledger_read.unfinished_exposure_of(ledger_read.read_recorded_call_total(path)).count > 0
         database.execute('UPDATE calls SET settlement_complete=1,token_usage_complete=1')
         database.commit()
         assert_nano_total_matches(int(report['recorded_call_total']['nano_result'] * NANO_USD_PER_USD),

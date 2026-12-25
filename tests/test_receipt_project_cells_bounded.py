@@ -198,27 +198,23 @@ def test_grouped_tallies_match_scoped_tallies():
 
 def test_grouped_tallies_preserve_incomplete_settlement_gap():
     from spendguard.manage.admission import admission_accessors
-    from spendguard.store.spend_search import ledger_read_accessors
+    from spendguard.store.call_corpus import calls
     from _receipt_rollup_fixture import complete_receipt_fixture_rollup
 
     project = "grouped-incomplete-settlement"
-    today, week, month = receipt_tally._windows()
-    windows = {"today": today, "week": week, "month": month}
+    today, _week, _month = receipt_tally._windows()
+    calls.record_call("fixture", "fixture", "realtime", None, project=project, input_cost_floor=0.25)
     complete_receipt_fixture_rollup()
-    measures = admission.receipt_grouped_project_spend_measures([project], windows)
-    coverage = {"n": 1, "input_cost_floor": 0.25}
-    measures[project]["settlements"] = dict.fromkeys(windows, coverage)
     records = {"fixture": {"asof": today, "by_day": {today: 1.0}, "cells": {
         "one": {"team": project, "project": project, "by_day": {today: 1.0}}}}}
-    failure = spend_search.LedgerSettlementIncomplete(coverage["n"], coverage["input_cost_floor"])
-    with patch.object(receipt_tally, "_receipt_est_records", return_value=records), \
-            patch.object(admission_accessors, "resolve_spent_since", side_effect=failure), \
-            patch.object(ledger_read_accessors, "resolve_read_incomplete_call_settlements", return_value=coverage), \
-            patch.object(admission, "receipt_grouped_project_spend_measures", return_value=measures):
+    with patch.object(receipt_tally, "_receipt_est_records", return_value=records):
         expected = receipt_tally.tally(project=project)
         actual = receipt_tally.receipt_grouped_project_tallies([project])[project]
     assert actual == expected
-    assert any("INCOMPLETE SETTLEMENT" in gap for gap in actual["gaps"])
+    assert actual["api"] == {"today": 0, "week": 0, "month": 0}, "measured totals stay available"
+    gap, = [gap for gap in actual["gaps"] if "INCOMPLETE SETTLEMENT" in gap]
+    assert "1 calls" in gap and "an estimate, not in the measured totals" in gap
+    assert not any("ledger read unavailable" in gap for gap in actual["gaps"])
     with patch.object(receipt_tally, "_receipt_est_records", return_value=records), \
             patch.object(admission_accessors, "resolve_spend_event_retry_paths", side_effect=OSError("retry fixture")):
         expected = receipt_tally.tally(project=project)
@@ -266,6 +262,7 @@ def test_raw_sql_oracle_matches_legacy_mixed_axes():
     from _receipt_rollup_fixture import complete_receipt_fixture_rollup
     from spendguard import budget, config
     from spendguard.store.call_corpus import calls
+    from spendguard.store.spend_search import ledger_read_accessors
 
     projects = ("oracle-mixed-alpha", "oracle-mixed-beta", "oracle-mixed-empty")
     today, week, month = receipt_tally._windows()
@@ -278,11 +275,15 @@ def test_raw_sql_oracle_matches_legacy_mixed_axes():
                                source="fixture", dedup_key="oracle-mixed-external", project=projects[0],
                                occurred_at=today + "T12:00:00+00:00")
     calls.record_call("fixture", "fixture", "realtime", None, project=projects[1], input_cost_floor=0.25)
+    unfinished_estimate = ledger_read_accessors.resolve_read_unfinished_call_exposure(
+        month, project=projects[1]).estimated_usd
+    assert unfinished_estimate >= 0.25
     complete_receipt_fixture_rollup()
     with config.open_ledger_connection(config.db_path()) as connection:
         expected = sql_receipt_fixture_tallies(connection, projects,
                                                {"today": today, "week": week, "month": month},
-                                               plan_usd=12.0, plan_assumed=False)
+                                               plan_usd=12.0, plan_assumed=False,
+                                               unfinished_estimates={projects[1]: unfinished_estimate})
     with patch.object(receipt_tally, "_plan_usd", return_value=(12.0, False)):
         actual = {project: receipt_tally.tally(project=project) for project in projects}
         grouped = receipt_tally.receipt_grouped_project_tallies(projects)

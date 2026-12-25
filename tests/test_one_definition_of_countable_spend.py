@@ -22,6 +22,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-one-definition-of-countable-spend-")
 import pathlib
+import sqlite3
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
@@ -83,6 +84,8 @@ def test_spent_since_uses_the_one_definition():
     delegation_calls = []
 
     class CountableSpendLedgerProbe:
+        _conn = sqlite3.connect(":memory:")      # the same snapshot is asked for unfinished calls; it holds none
+
         def spent_dec(self, *, since=None, where=None, deadline_s=None):
             delegation_calls.append((since, where, deadline_s))
             return "7.25"
