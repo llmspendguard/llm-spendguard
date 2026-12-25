@@ -47,7 +47,7 @@ def _insert_queue_manager_row(state, created_ts, deadline_ts=None, lease_until=N
     with lane_queue._queue_op() as queue_connection:
         cursor = queue_connection.execute(
             "INSERT INTO lane_queue(intent,task,state,attempts,max_attempts,deadline_ts,lease_until,worker,"
-            "created_ts,updated_ts) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "created_ts,updated_ts,gate_sig) VALUES(?,?,?,?,?,?,?,?,?,?,'signed-work')",
             (TEST_INTENT, state, state, attempts, max_attempts, deadline_ts, lease_until, "test-worker",
              created_ts, created_ts))
         return cursor.lastrowid

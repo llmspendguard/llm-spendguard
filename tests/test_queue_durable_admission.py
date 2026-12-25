@@ -10,13 +10,15 @@ from spendguard.manage.token_operations import lane_queue
 from _queue_gated_fixture import install_queue_fixture_gates
 install_queue_fixture_gates(lane_queue)
 
+SATURATION_FIXTURE_DELAY_S = 1.0
+
 
 def test_queue_admitted_lease_reclaims_to_named_failure():
     connection = sqlite3.connect(":memory:")
     connection.execute("CREATE TABLE lane_queue (state TEXT, lease_until TEXT, attempts INTEGER, "
                        "max_attempts INTEGER, terminal_reason TEXT, terminal_ts TEXT, "
-                       "updated_ts TEXT, worker TEXT)")
-    connection.execute("INSERT INTO lane_queue VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?)",
+                       "updated_ts TEXT, worker TEXT, gate_sig TEXT)")
+    connection.execute("INSERT INTO lane_queue VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, NULL)",
                        ("admitted", "2026-01-01T00:00:00+00:00", 1, 3, "worker"))
     lane_queue.reclaim_expired_leases(connection, datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc))
     assert connection.execute("SELECT state, terminal_reason FROM lane_queue").fetchone() == (
@@ -116,16 +118,29 @@ def test_queue_hold_only_admits_at_provider_boundary():
 
 
 def test_queue_hold_retries_saturation_but_stops_after_admission():
+    """A held row retries while dispatch is saturated, and neither waits nor retries once it is admitted.
+
+    Time moves only when the hold waits, by a fixed delay, so host load and backoff jitter cannot end the hold."""
+    import time
     from spendguard.generate.execution import execution_accessors
-    attempts, provider_calls = [], []
+    from spendguard.manage.token_operations import lane_recovery
+    attempts, provider_calls, waits = [], [], []
+    clock = {"now": time.monotonic()}
+    def advance_clock(delay, _end, _sleep):
+        waits.append(delay)
+        clock["now"] += delay
     def invoke():
         attempts.append(True)
         if len(attempts) <= 2:
             return {"error": "busy", "reason": "dispatch_saturated"}
         execution_accessors.admit_prepared_provider_call(lambda: provider_calls.append(True))
         return {"error": "connection lost", "reason": "broker_connection_lost_after_admission"}
-    result = lane_queue.hold_free_recovery("hold-poll-admission", "fixture", invoke, deadline_s=5, poll_s=0)
+    with patch.object(time, "monotonic", side_effect=lambda: clock["now"]), \
+         patch.object(lane_recovery, "lane_retry_delay", return_value=SATURATION_FIXTURE_DELAY_S):
+        result = lane_queue.hold_free_recovery("hold-poll-admission", "fixture", invoke, deadline_s=5, poll_s=0,
+                                               wait_for_poll=advance_clock)
     assert len(attempts) == 3
+    assert waits == [SATURATION_FIXTURE_DELAY_S] * 2
     assert provider_calls == [True]
     assert result["reason"] == "broker_connection_lost_after_admission"
 

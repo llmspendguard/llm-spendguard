@@ -20,7 +20,8 @@ def install_queue_fixture_gates(queue):
 
         @functools.wraps(original)
         def gated_fixture_enqueue(intent, *args, __original=original, **kwargs):
-            if not kwargs.get('gate_sig'):
+            # A direct call's bookkeeping record carries no signature in production, so the fixture adds none.
+            if not kwargs.get('gate_sig') and not kwargs.get('bookkeeping'):
                 signature = hashlib.sha256(intent.encode()).hexdigest()
                 with _fixture_gate_lock:
                     if intent not in bound_intents and not queue.queue_intent_gate_bound(intent, signature):

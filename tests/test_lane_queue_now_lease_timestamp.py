@@ -20,7 +20,7 @@ def lane_queue_lease_reclaim_states(bound):
     try:
         connection.execute("CREATE TABLE lane_queue (state TEXT, lease_until TEXT, attempts INTEGER, "
                            "max_attempts INTEGER, terminal_reason TEXT, terminal_ts TEXT, "
-                           "updated_ts TEXT, worker TEXT)")
+                           "updated_ts TEXT, worker TEXT, gate_sig TEXT DEFAULT 'signed-work')")
         for delta, attempts in ((-1, 1), (-1, 2), (1, 1)):
             expiry = (U05_NOW + datetime.timedelta(seconds=delta)).isoformat(timespec="seconds")
             connection.execute("INSERT INTO lane_queue (state, lease_until, attempts, max_attempts) "
@@ -44,7 +44,7 @@ def test_lane_queue_now_lease_fractional_clock_reclaims_boundary_second():
     try:
         connection.execute("CREATE TABLE lane_queue (state TEXT, lease_until TEXT, attempts INTEGER, "
                            "max_attempts INTEGER, terminal_reason TEXT, terminal_ts TEXT, "
-                           "updated_ts TEXT, worker TEXT)")
+                           "updated_ts TEXT, worker TEXT, gate_sig TEXT DEFAULT 'signed-work')")
         connection.execute("INSERT INTO lane_queue (state, lease_until, attempts, max_attempts) "
                            "VALUES (?, ?, ?, ?)", ("leased", U05_CANONICAL, 1, 2))
         result = lane_queue.reclaim_expired_leases(connection, U05_NOW.replace(microsecond=500000))
