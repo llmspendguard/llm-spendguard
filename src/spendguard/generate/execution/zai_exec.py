@@ -147,8 +147,11 @@ class _ZaiHTTPSHandler(urllib.request.HTTPSHandler):
         self._zai_owner = owner
 
     def open_zai_https(self, request):
+        # Hostname checking travels in the SSL context. The handler's private check-hostname attribute and the
+        # connection's check_hostname argument exist only on Python 3.11; reading or passing either ends every
+        # call on 3.12 and later before a byte is sent.
         return self.do_open(functools.partial(_ZaiHTTPSConnection, owner=self._zai_owner), request,
-                            context=self._context, check_hostname=self._check_hostname)
+                            context=self._context)
 
     https_open = open_zai_https
 
