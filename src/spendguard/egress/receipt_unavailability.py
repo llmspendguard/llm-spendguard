@@ -1,4 +1,6 @@
 """Safe bounded diagnostics for unavailable receipt data."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 RECEIPT_ERROR_DISPLAY_LENGTH = 240
 
@@ -17,7 +19,23 @@ def receipt_error_display(error):
 class ReceiptSectionUnavailable(dict):
     """A receipt read failed; reason is already safe for display."""
 
+    _reason_collector = ContextVar("receipt_unavailable_reason_collector", default=None)
+
+    @classmethod
+    @contextmanager
+    def collect_reasons(cls):
+        """Yield the reasons recorded inside the block, including those a section turned into text."""
+        reasons = []
+        token = cls._reason_collector.set(reasons)
+        try:
+            yield reasons
+        finally:
+            cls._reason_collector.reset(token)
+
     def __init__(self, error):
         self.reason = receipt_error_display(error)
         super().__init__(unavailable=self.reason)
+        collected = self._reason_collector.get()
+        if collected is not None:
+            collected.append(self.reason)
 

@@ -9,15 +9,16 @@ import sys
 
 
 def estimate_only(action="execute the paid step", flag="--run", cost=None,
-                  note="caged by caps.meta — estimate is free", file=sys.stderr):
+                  note="caged by caps.meta — estimate is free", file=None):
     """Print a loud, consistent ESTIMATE-ONLY banner for the dry path of a caged command.
 
     action : what `--run` would actually do (e.g. "judge output quality", "submit the batch").
     flag   : the flag that executes it (default --run; cascade uses --run too).
     cost   : projected USD if it were run (shown when known) — sets expectations before spend.
     note   : the cap/budget context line.
-    file   : stream (stderr by default, so the banner stands out from the command's data on stdout).
+    file   : stream (the current stderr by default, looked up at call time, so the banner stands out from the command's data on stdout).
     """
+    file = sys.stderr if file is None else file
     lines = ["🟡  ESTIMATE ONLY — nothing was spent."]
     if cost is not None:
         try:
