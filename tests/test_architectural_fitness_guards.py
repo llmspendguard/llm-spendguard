@@ -5,13 +5,16 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-architectural-fitness-guards-")
 
 import ast
+import functools
 import json
 from pathlib import Path
 import sys
 import tempfile
+from unittest.mock import patch
 
 import pytest
 
+from spendguard.analyze.assurance import architectural_fitness
 from spendguard.analyze.assurance.architectural_fitness import architectural_complexity_record_path
 from spendguard.analyze.assurance.architectural_fitness import ARCHITECTURAL_FACT_RELATIVE_ROOT
 
@@ -416,6 +419,26 @@ def test_gate_runtime_does_not_import_fleet():
     assert not fleet_imports, f"gate runtime imports fleet: {fleet_imports}"
 
 
+@functools.lru_cache(maxsize=None)
+def run_real_package_gate_once(invariant, measurement_name):
+    """Run the unmodified gate on the real package once; return its verdict and what it measured.
+
+    Scanning the package dominates this file's run time, so cases that judge the same scan share it.
+    """
+    measure = getattr(architectural_fitness, measurement_name)
+    measurements = []
+
+    def keep_gate_measurement(*args, **kwargs):
+        measurements.append(measure(*args, **kwargs))
+        return measurements[-1]
+
+    with patch.object(architectural_fitness, measurement_name, keep_gate_measurement):
+        verdict = run_architectural_fitness_gate(
+            context={"repo_root": Path(__file__).resolve().parents[1]}, invariant=invariant)
+    measurement, = measurements
+    return verdict, measurement
+
+
 def test_real_package_cycle_magnitude_stays_within_recorded_ceilings():
     """The production package cannot silently grow its cyclic import hairball."""
     repository = Path(__file__).resolve().parents[1]
@@ -425,9 +448,7 @@ def test_real_package_cycle_magnitude_stays_within_recorded_ceilings():
         declaration["legacy_module"]: declaration["current_module"]
         for declaration in registry["domain_legacy_path_shims"]
     }
-    edges = collect_architectural_import_edges(
-        collect_architectural_source_units(repository, settings), legacy_modules=shim_map,
-    )
+    _, edges = run_real_package_gate_once("cycles", "collect_architectural_import_edges")
     magnitude = measure_architectural_cycle_magnitude(collapse_architectural_shim_edges(edges, shim_map))
     assert magnitude["largest_scc_size"] <= settings["max_largest_scc_size"]
     assert magnitude["cyclic_edge_count"] <= settings["max_cyclic_edge_count"]
@@ -440,9 +461,7 @@ def test_reclaim_orchestration_has_no_cyclic_import_edges():
     registry = load_architectural_context_registry(repository)
     shim_map = {declaration["legacy_module"]: declaration["current_module"]
                 for declaration in registry["domain_legacy_path_shims"]}
-    edges = collect_architectural_import_edges(
-        collect_architectural_source_units(repository, settings), legacy_modules=shim_map,
-    )
+    _, edges = run_real_package_gate_once("cycles", "collect_architectural_import_edges")
     magnitude = measure_architectural_cycle_magnitude(collapse_architectural_shim_edges(edges, shim_map))
     orchestrator = "spendguard.platform.home_reclaim"
     assert not {edge for edge in magnitude["cyclic_edges"] if orchestrator in edge}
@@ -480,17 +499,13 @@ def test_real_cycle_gate_uses_move_neutral_ratchet_with_exact_recorded_set():
         declaration["legacy_module"]: declaration["current_module"]
         for declaration in registry["domain_legacy_path_shims"]
     }
-    edges = collect_architectural_import_edges(
-        collect_architectural_source_units(repository, settings), legacy_modules=shim_map,
-    )
+    cycle_verdict, edges = run_real_package_gate_once("cycles", "collect_architectural_import_edges")
     ratchet = measure_architectural_cyclic_edge_ratchet(
         edges, {tuple(edge) for edge in settings["recorded_cyclic_edges"]}, shim_map,
     )
     assert ratchet["violations"] == set()
     assert ratchet["magnitude"]["cyclic_edges"] == ratchet["recorded_edges"]
-    assert run_architectural_fitness_gate(
-        context={"repo_root": repository}, invariant="cycles",
-    ).status == "PASS"
+    assert cycle_verdict.status == "PASS", cycle_verdict
 
 
 def test_dynamic_import_identity_survives_line_shift(tmp_path):
@@ -747,15 +762,15 @@ def test_receipt_tally_complexity_stays_within_recorded_ratchet():
     repository = Path(__file__).resolve().parents[1]
     settings = load_architectural_fitness_baseline(repository)
     path = Path("src/spendguard/analyze/spend_reporting/receipt_tally.py").as_posix()
-    current = measure_architectural_complexity(repository, settings)[path]
+    _, measured = run_real_package_gate_once("complexity", "measure_architectural_complexity")
+    current = measured[path]
     recorded = select_architectural_interpreter_baseline(settings)["files"][path]
     assert current["max_cc"] <= recorded["max_cc"] and current["mi"] >= recorded["mi"], (current, recorded)
 
 
 def test_real_package_complexity_stays_within_recorded_ratchet():
     """Exercise the same real-source complexity gate used by readiness."""
-    repository = Path(__file__).resolve().parents[1]
-    result = run_architectural_fitness_gate(context={"repo_root": repository}, invariant="complexity")
+    result, _ = run_real_package_gate_once("complexity", "measure_architectural_complexity")
     assert result.status == "PASS", result
 
 
