@@ -8,7 +8,8 @@ import time
 from types import SimpleNamespace
 
 RECEIPT_PARTIAL_MAX_MAINTENANCE_INTERVALS = 3
-RECEIPT_PARTIAL_KEY = "receipt_render_partial"
+# Partials under the former key recorded some failed sections as good, so they must not be resumed.
+RECEIPT_PARTIAL_KEY = "receipt_render_partial_cells"
 RECEIPT_CHECKPOINT_RESERVE_FRACTION = 0.5
 RECEIPT_BASE_CELL_NAMES = (
     "est_cells", "org", "tally", "intent_by_day", "intent_family_caps", "basis",
@@ -36,8 +37,6 @@ def refresh_receipt_render_snapshot(*, deadline_s=None, maintenance_interval_s=N
     progress = {"cells_done": 0, "cells_total": 0}
     try:
         with ledger_query_work_scope(deadline_s=deadline_s) as scope, require_ready_receipt_rollups():
-            # Checkpoint serialization and durable replacement run after interrupted reads.
-            scope.deadline_at -= scope.deadline_s * RECEIPT_CHECKPOINT_RESERVE_FRACTION
             return _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s)
     except (sqlite3.DatabaseError, LedgerReadSchemaError):
         return {"status": "deferred", "reason": "rollup_generation_unavailable", "cell_seconds": cell_seconds,
@@ -59,9 +58,53 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
             flush[0]()
 
 
-def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s, flush):
-    """Collect receipt projections under one interruptible ledger budget."""
+def _receipt_cell_outcome(operation):
+    """Return a cell value and the distinct reasons any part of it was unavailable."""
+    from ...store.money_ledger import ReceiptRollupNotReady
     from ...store.spend_search import LedgerQueryDeadline, LedgerReadTimeout
+    from .receipt_section_output import ReceiptSectionUnavailable
+    with ReceiptSectionUnavailable.collect_reasons() as reasons:
+        try:
+            result = operation()
+        except (LedgerQueryDeadline, LedgerReadTimeout, ReceiptRollupNotReady):
+            raise
+        except Exception as error:
+            result = receipt_project_failure_payload(error)
+    if isinstance(result, ReceiptSectionUnavailable):
+        reasons.append(result.reason)
+        result = {"error": result.reason}
+    return result, list(dict.fromkeys(reasons))
+
+
+def _describe_failed_receipt_sections(failed_sections):
+    """Date each failure and its last good value, using the snapshot about to be replaced."""
+    if not failed_sections:
+        return []
+    from .receipt_snapshot_reader import read_receipt_render_snapshot
+    previous = read_receipt_render_snapshot(_receipt_aggregate_cache_path()) or {}
+    previous_failed = previous.get("failed_sections")
+    if previous_failed is None:
+        # A snapshot written before failures were kept by section cannot say which sections were good.
+        previous_failed, previous_good_at = {}, None if previous.get("failures") else previous.get("as_of")
+    else:
+        previous_good_at = previous.get("as_of")
+    lines = []
+    for label, failure in failed_sections.items():
+        failure["last_good_at"] = (previous_failed[label].get("last_good_at") if label in previous_failed
+                                   else previous_good_at)
+        lines.append(f"{label}: {failure['reason']} (failed at {failure['failed_at']}; "
+                     f"last good {failure['last_good_at'] or 'not recorded'})")
+    return lines
+
+
+def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interval_s, flush):
+    """Collect receipt projections under one interruptible ledger budget.
+
+    Cells stop at the budget minus the reserve; the save that follows them may use the reserve.
+    """
+    save_deadline_at = scope.deadline_at
+    scope.deadline_at = save_deadline_at - scope.deadline_s * RECEIPT_CHECKPOINT_RESERVE_FRACTION
+    from ...store.spend_search import LedgerQueryDeadline
     from ...store.money_ledger import ReceiptRollupNotReady
     from ...manage.admission import (intent_family_budget_lines, intent_family_budget_statuses,
                                      receipt_snapshot_basis, receipt_snapshot_closed_days_ready,
@@ -69,7 +112,7 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
     from ...manage import token_operations as lane_queue
     from ...analyze.measurement import launchd_receipt_health
     from .receipt_render import _conv_org, _saved_lines, render_line
-    from .receipt_section_output import ReceiptSectionUnavailable, _receipt_tail_components
+    from .receipt_section_output import _receipt_tail_components
     from ...generate.spend_capture import receipt_codex_session_snapshots, receipt_residency_snapshot
     from ...interface import registered_cli_command_name
     from ...store.spend_search import print_lane_failure_visibility
@@ -113,10 +156,10 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
     cached_cells = partial["cells"]
     partial.pop("project_tally_slices", None)
     for label in tuple(cached_cells):
-        if label not in RECEIPT_BASE_CELL_NAMES:
+        if label not in RECEIPT_BASE_CELL_NAMES or cached_cells[label].get("failures"):
             del cached_cells[label]
     dirty_partial = False
-    failures = []
+    failed_sections = {}
     progress["cells_done"] = len(cached_cells)
     progress["cells_total"] = max(len(cached_cells), len(RECEIPT_BASE_CELL_NAMES))
 
@@ -131,39 +174,24 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
 
     flush.append(flush_partial)
 
-    def capture(label, operation):
+    def capture(label, operation, sources=()):
+        """Compute or resume one cell; a cell built from a failed source is not reusable either."""
         nonlocal dirty_partial
         started = time.monotonic()
-        operation_finished = False
         try:
             if label in cached_cells:
-                cached = cached_cells[label]
-                failures.extend(cached.get("failures", []))
-                return cached["value"]
+                return cached_cells[label]["value"]
             if time.monotonic() >= scope.deadline_at:
                 raise LedgerQueryDeadline(scope.deadline_s)
-            result = operation()
-            operation_finished = True
-            cell_failures = []
-            if isinstance(result, ReceiptSectionUnavailable):
-                failures.append(result.reason)
-                cell_failures.append(result.reason)
-                result = {"error": result.reason}
-            cached_cells[label] = {"value": result, "computed_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
-                                   "failures": cell_failures}
-            dirty_partial = True
-            progress["cells_done"] = len(cached_cells)
-            return result
-        except (LedgerQueryDeadline, LedgerReadTimeout, ReceiptRollupNotReady):
-            raise
-        except Exception as error:
-            if operation_finished:
-                raise
-            result = receipt_project_failure_payload(error)
-            reason = result["error"]
-            failures.append(reason)
-            cached_cells[label] = {"value": result, "computed_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
-                                   "failures": [reason]}
+            result, reasons = _receipt_cell_outcome(operation)
+            if reasons and time.monotonic() >= scope.deadline_at:
+                # The section ran out of time: it is unfinished work for the next tick, not a failed section.
+                raise LedgerQueryDeadline(scope.deadline_s)
+            computed_at = _dt.datetime.now(_dt.timezone.utc).isoformat()
+            if reasons:
+                failed_sections[label] = {"reason": "; ".join(reasons), "failed_at": computed_at}
+            cached_cells[label] = {"value": result, "computed_at": computed_at, "failures": reasons + [
+                f"{source} failed" for source in sources if cached_cells[source]["failures"]]}
             dirty_partial = True
             progress["cells_done"] = len(cached_cells)
             return result
@@ -179,9 +207,9 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
     def diagnostics_for_tally(value, label):
         available = isinstance(value, dict) and "error" not in value
         return {"savings": capture(f"{label}.savings", lambda: _saved_lines(value) if available
-                                   else {"error": "tally unavailable"}),
+                                   else {"error": "tally unavailable"}, sources=("tally",)),
                 "estimate_caption": capture(f"{label}.estimate_caption", lambda: _asof_label(value.get("est_value") or {})
-                                             if available else {"error": "tally unavailable"})}
+                                             if available else {"error": "tally unavailable"}, sources=("tally",))}
 
     def lane_failure_lines():
         output = io.StringIO()
@@ -225,14 +253,10 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
     queue_display = SimpleNamespace(
         _queue_receipt_visibility_lines=lane_queue.queue_receipt_visibility_lines,
         queue_overload_warning_lines=lane_queue.queue_overload_warning_lines)
-    tail_failures = []
-    def collect_tail():
-        result = _receipt_tail_components(
-            queue_display, tail_failures, (basis_reader, unpriced_reader, truncated_reader, quarantine_reader))
-        return {"result": result, "failures": [failure.reason for failure in tail_failures]}
-    tail_cell = capture("diagnostics.tail", collect_tail)
-    tail = tail_cell.get("result") if isinstance(tail_cell, dict) and "result" in tail_cell else tail_cell
-    recorded_tail_failures = tail_cell.get("failures", []) if isinstance(tail_cell, dict) else []
+    tail = capture("diagnostics.tail", lambda: _receipt_tail_components(
+        queue_display, [], (basis_reader, unpriced_reader, truncated_reader, quarantine_reader)),
+        sources=("diagnostics.basis_line", "diagnostics.unpriced_lines", "diagnostics.truncated_lines",
+                 "diagnostics.quarantine_lines"))
     snapshot["diagnostics"].update(diagnostics_for_tally(snapshot["tally"], "diagnostics"))
     snapshot["diagnostics"].update({
         "tail": tail[0] if isinstance(tail, (tuple, list)) else tail,
@@ -245,9 +269,12 @@ def _collect_receipt_snapshot(scope, cell_seconds, progress, maintenance_interva
     snapshot["stop_line"] = capture("stop_line", lambda: (
         f"Spend tally unavailable: {tally_value['error']}"
         if isinstance(tally_value, dict) and tally_value.get("error")
-        else render_line(tally_value, reliability_health=health if isinstance(health, str) else "")))
+        else render_line(tally_value, reliability_health=health if isinstance(health, str) else "")),
+        sources=("tally", "diagnostics.reliability_health"))
+    scope.deadline_at = save_deadline_at
     snapshot["cell_seconds"] = cell_seconds
-    snapshot["failures"] = failures + recorded_tail_failures
+    snapshot["failures"] = _describe_failed_receipt_sections(failed_sections)
+    snapshot["failed_sections"] = failed_sections
     snapshot["as_of"] = min(cell["computed_at"] for cell in cached_cells.values())
     if receipt_snapshot_generation() != current_generation:
         dirty_partial = False

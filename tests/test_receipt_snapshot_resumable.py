@@ -214,6 +214,10 @@ def test_receipt_resume_publishes_same_cells_as_uninterrupted():
                                                                 maintenance_interval_s=RESUME_MAINTENANCE_INTERVAL_SECONDS)
         for snapshot in (whole, resumed):
             snapshot.pop("as_of")
+            # This fixture has no ledger tables, so some sections fail; each failure carries its own time.
+            assert len(snapshot.pop("failures")) == len(snapshot["failed_sections"])
+            for failed_section in snapshot["failed_sections"].values():
+                failed_section.pop("failed_at")
         assert resumed == whole
         assert not path.with_name(path.name + ".partial").exists()
 

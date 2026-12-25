@@ -1,0 +1,26 @@
+{
+  "justification": "The receipt refresh now lets its save use the reserved time, recomputes failed sections and names each with its age; the estimate banner looks up stderr when it prints.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/egress/receipt_unavailability.py": {
+      "old": {
+        "max_cc": 4,
+        "mi": 81.5160757677131
+      },
+      "new": {
+        "max_cc": 4,
+        "mi": 67.55617732832144
+      }
+    },
+    "src/spendguard/interface/ui.py": {
+      "old": {
+        "max_cc": 5,
+        "mi": 87.58974875656337
+      },
+      "new": {
+        "max_cc": 6,
+        "mi": 86.838224299478
+      }
+    }
+  }
+}
