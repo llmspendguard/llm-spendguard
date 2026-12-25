@@ -29,7 +29,7 @@ class ZCodeAgenticExecutorContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="sg-zcode-bin-") as directory:
             executable = str(Path(directory) / "zcode")
             completed = subprocess.CompletedProcess(args=[], returncode=0,
-                                                    stdout='{"response":"ok","usage":{}}', stderr="")
+                                                    stdout='{"type":"result","response":"ok","usage":{}}', stderr="")
             captured = {}
 
             def capture_zcode_subprocess(command, **kwargs):

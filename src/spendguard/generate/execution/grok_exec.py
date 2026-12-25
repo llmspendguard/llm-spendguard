@@ -25,6 +25,10 @@ GROK_LEADER_DIRECTORY_PREFIX = "spendguard-grok-leaders-"
 GROK_LEADER_SOCKET_FILENAME_TEMPLATE = "leader-{index}.sock"
 GROK_LEADER_SOCKET_FLAG = "--leader-socket"
 GROK_NON_AGENTIC_FLAGS = ("--disable-web-search", "--no-subagents", "--no-plan")
+GROK_OUTPUT_FORMAT_FLAG = "--output-format"
+GROK_AGENTIC_OUTPUT_FORMAT = "json"
+GROK_PERMISSION_MODE_FLAG = "--permission-mode"
+GROK_SANDBOX_FLAG = "--sandbox"
 GROK_BUILTIN_TOOLS_FLAG = "--tools"
 GROK_DISABLED_BUILTIN_TOOLS = ""
 
@@ -207,6 +211,30 @@ def _finish_grok_completion(completion_context):
     shutil.rmtree(completion_context["neutral_directory"], ignore_errors=True)
 
 
+def _grok_agentic_arguments():
+    """Report the turn's outcome as JSON, and run tools unattended inside the declared sandbox."""
+    from ...store.configuration import declared_setting_value
+    return [GROK_OUTPUT_FORMAT_FLAG, GROK_AGENTIC_OUTPUT_FORMAT,
+            GROK_PERMISSION_MODE_FLAG, declared_setting_value("delegate", "grok_permission_mode"),
+            GROK_SANDBOX_FLAG, declared_setting_value("delegate", "grok_sandbox_profile")]
+
+
+def _grok_run_result(completed, full_prompt, started_at, agentic):
+    """Shape one zero-exit run; an agentic one also says how Grok reported the end of its turn."""
+    from .subscription_cli_results import IN_TOK_SPENDGUARD_ESTIMATE, agent_turn_result, grok_agentic_turn
+    if agentic:
+        response_text, turn_status, turn_detail = grok_agentic_turn(completed.stdout, completed.stderr)
+    else:
+        response_text = completed.stdout.strip()
+    result = {"text": response_text, "in_tok": len(full_prompt) // 4,
+              "in_tok_basis": IN_TOK_SPENDGUARD_ESTIMATE,
+              "out_tok": len(response_text) // 4, "latency": time.monotonic() - started_at,
+              "error": None if response_text else "grok produced no response"}
+    if agentic:
+        return agent_turn_result(result, turn_status, turn_detail)
+    return result if response_text else {"error": result["error"]}
+
+
 def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None,
                *, agentic=False, cwd=None):
     """Run one authenticated headless Grok CLI completion and return the subscription result contract.
@@ -234,6 +262,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         command += ["-m", model_alias]
     command += [GROK_REASONING_FLAG, _grok_effort(reasoning)]   # _grok_effort always yields an effort (low default)
     from ... import config
+    if agentic:
+        command += _grok_agentic_arguments()
     environment = config.lane_exec_env(executable)
     started_at = time.monotonic()
     completion_context = None
@@ -244,7 +274,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             return {"text": None, "error": GROK_EXIT_STOPPED_REFUSAL}
         command, completion_context = begun
         run_directory = completion_context["neutral_directory"]
-    from .subscription_cli_results import IN_TOK_SPENDGUARD_ESTIMATE, decode_lane_completed_output
+    from .subscription_cli_results import decode_lane_completed_output
     try:
         try:
             completed = decode_lane_completed_output(process_runner(
@@ -263,11 +293,6 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             return {"error": str(error)}
         if completed.returncode != 0:
             return {"error": completed.stderr or completed.stdout or "grok exited non-zero"}
-        response_text = completed.stdout.strip()
-        if not response_text:
-            return {"error": "grok produced no response"}
-        return {"text": response_text, "in_tok": len(full_prompt) // 4,
-                "in_tok_basis": IN_TOK_SPENDGUARD_ESTIMATE,
-                "out_tok": len(response_text) // 4, "latency": time.monotonic() - started_at, "error": None}
+        return _grok_run_result(completed, full_prompt, started_at, agentic)
     finally:
         _finish_grok_completion(completion_context)

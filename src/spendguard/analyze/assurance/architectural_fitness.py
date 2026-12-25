@@ -862,12 +862,17 @@ def select_architectural_interpreter_baseline(settings):
     return recorded
 
 
+# Radon derives the maintainability index with logarithms, and two platforms' math libraries can
+# disagree in its last digits for identical source. Any real change moves it by far more than this.
+ARCHITECTURAL_MAINTAINABILITY_ROUNDING_TOLERANCE = 1e-9
+
+
 def architectural_complexity_metrics_regress(current_metrics, stored_metrics):
     """Return whether measured complexity is absent or worse than its reviewed ratchet."""
     return (
         stored_metrics is None
         or current_metrics["max_cc"] > stored_metrics["max_cc"]
-        or current_metrics["mi"] < stored_metrics["mi"]
+        or current_metrics["mi"] < stored_metrics["mi"] - ARCHITECTURAL_MAINTAINABILITY_ROUNDING_TOLERANCE
     )
 
 

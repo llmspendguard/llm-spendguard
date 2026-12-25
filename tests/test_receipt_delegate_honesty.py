@@ -34,7 +34,8 @@ def test_delegate_handoff_preserves_computed_classification():
 
 
 def test_cold_delegate_receipt_identifies_actual_transport():
-    execution = {"text": "done", "execution_started": True, "transport": "codex-exec-mcp"}
+    execution = {"text": "done", "execution_started": True, "turn_completion": "completed",
+                 "transport": "codex-exec-mcp"}
     estimate = {"plan": "codex", "model": "fixture", "input_tokens": 1, "output_tokens": 1}
     classification = {"kind": "agentic", "why": "fixture"}
     with patch.object(delegate_router.lane_registry, "lane_spec", return_value={"exec": "codex_exec", "provider": "codex"}), \

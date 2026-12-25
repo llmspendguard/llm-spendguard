@@ -382,6 +382,15 @@ def test_fitness_composition_reconciles_source_and_deleted_records():
         )
         assert unselected.relative_to(source_tree).as_posix() not in review["records"]
         assert run_architectural_fitness_gate(context={"repo_root": branch}, invariant="complexity").status == "PASS"
+def test_fitness_complexity_ratchet_ignores_platform_rounding():
+    recorded = {"max_cc": 14, "mi": 36.17665434145438}
+    same_source_other_platform = {"max_cc": 14, "mi": 36.17665434145437}
+    assert not fitness.architectural_complexity_metrics_regress(same_source_other_platform, recorded)
+    assert fitness.architectural_complexity_metrics_regress({"max_cc": 14, "mi": recorded["mi"] - 0.01}, recorded)
+    assert fitness.architectural_complexity_metrics_regress({"max_cc": 15, "mi": recorded["mi"]}, recorded)
+    assert fitness.architectural_complexity_metrics_regress(same_source_other_platform, None)
+
+
 def test_fitness_composition_reconciles_divergent_reviews():
     with tempfile.TemporaryDirectory() as directory:
         parent = Path(directory)
@@ -478,6 +487,7 @@ if __name__ == "__main__":
     test_fitness_composition_reconciles_source_and_deleted_records()
     test_fitness_composition_concurrent_reviews_join_without_losing_history()
     test_fitness_composition_reconciles_divergent_reviews()
+    test_fitness_complexity_ratchet_ignores_platform_rounding()
     test_fitness_composition_invalid_numeric_records()
     test_fitness_composition_missing_declared_records()
     test_fitness_abandoned_staging_rejected_then_cleaned()

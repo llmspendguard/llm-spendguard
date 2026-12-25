@@ -138,7 +138,7 @@ def install_detached_lifetime_fixture():
         execution_journal.bind_durable_execution_child(execution_id, process.pid)
         process.wait()
         Path(workspace, DETACHED_TEST_EDIT_FILENAME).write_text(DETACHED_TEST_EDIT_CONTENT)
-        return {"text": "offline detached result", "execution_started": True}
+        return {"text": "offline detached result", "execution_started": True, "turn_completion": "completed"}
 
     delegate_router._route_agentic = lambda plan, prompt, model, timeout, cwd, **kwargs: (
         delegate_router._invoke_recoverable_delegate(

@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-grok-lane-concurrency-")
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 import pathlib
 import subprocess
@@ -28,8 +29,11 @@ def check(label, condition):
     print(f"  [{'OK' if condition else 'FAIL'}] {label}")
 
 
-def successful_grok_process():
-    return subprocess.CompletedProcess([], 0, stdout="ok\n", stderr="")
+def successful_grok_process(command=()):
+    agentic = grok_exec.GROK_OUTPUT_FORMAT_FLAG in command
+    completed_turn = json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                                 "stopReason": "end_turn", "result": "ok"})
+    return subprocess.CompletedProcess([], 0, stdout=completed_turn if agentic else "ok\n", stderr="")
 
 
 print("-- bounded leader sockets are distinct, waiting, and warm-reused --")
@@ -82,7 +86,7 @@ leader_pool = grok_exec._GrokLeaderSocketPool(TEST_POOL_CAPACITY)
 
 def recording_process_runner(command, **_kwargs):
     commands.append(command)
-    return successful_grok_process()
+    return successful_grok_process(command)
 
 
 try:
@@ -100,11 +104,13 @@ try:
     check("non-agentic completion denies all built-in tools",
           non_agentic_command[-2:] == [grok_exec.GROK_BUILTIN_TOOLS_FLAG,
                                        grok_exec.GROK_DISABLED_BUILTIN_TOOLS])
-    check("agentic workspace command keeps its prior tool behavior",
-          grok_exec.GROK_LEADER_SOCKET_FLAG not in agentic_command
+    check("agentic workspace command keeps the agent's tools and may run them",
+          grok_exec.GROK_PERMISSION_MODE_FLAG in agentic_command and grok_exec.GROK_SANDBOX_FLAG in agentic_command
+          and grok_exec.GROK_LEADER_SOCKET_FLAG not in agentic_command
           and all(flag not in agentic_command for flag in grok_exec.GROK_NON_AGENTIC_FLAGS)
           and grok_exec.GROK_BUILTIN_TOOLS_FLAG not in agentic_command)
-    check("both mocked command paths succeed", non_agentic_result["error"] is None and agentic_result["error"] is None)
+    check("both mocked command paths succeed", non_agentic_result["error"] is None and agentic_result["error"] is None
+          and agentic_result["turn_completion"] == "completed")
 finally:
     leader_pool.reap()
 
