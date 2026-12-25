@@ -12,11 +12,14 @@ from unittest.mock import MagicMock, patch
 
 import psutil
 from spendguard import codex_exec, gate, lane_registry, lanes, reliability
+from spendguard.manage import token_operations
 from spendguard.manage.token_operations import process_group_reaper
 
 ISOLATION_FAILURE_REASON = "offline runner unavailable"
 ISOLATION_STOP_REASON = "offline deliberate stop"
 ISOLATION_TEST_TIMEOUT = codex_exec.CODEX_MCP_EXIT_WAIT_S
+# Bounds a failing run only: a passing run continues as soon as the last probe worker enters.
+PROBE_ENTRY_WATCHDOG_S = 60
 
 
 class RootExitAndLaneProbeIsolationTests(unittest.TestCase):
@@ -132,32 +135,62 @@ class RootExitAndLaneProbeIsolationTests(unittest.TestCase):
         self.assertEqual(events, ["metered", "lane"])
 
     def test_lane_probes_overlap_and_deadline_returns_timeout(self):
+        """Every probe is inside its lane at once, and the deadline returns a timed-out row for each.
+
+        The order is fixed by events, not by elapsed time: the clock `lanes` reads stands still until every
+        worker has entered, and only then does the wait the probe asked for run out.
+        """
+        import concurrent.futures
         import time
         from threading import Event, Lock
-        entered = []
+        entered, finished, requested_waits, probe_futures = [], [], [], []
         lock = Lock()
-        release = Event()
+        all_entered, release = Event(), Event()
+        clock = SimpleNamespace(now=0.0)
+        window = ISOLATION_TEST_TIMEOUT / 10
+        real_wait = concurrent.futures.wait
+
         def blocked(*args, **kwargs):
             with lock:
                 entered.append(True)
-            release.wait(ISOLATION_TEST_TIMEOUT)
+                if len(entered) == len(modules):
+                    all_entered.set()
+            release.wait(2 * PROBE_ENTRY_WATCHDOG_S)
+            finished.append(True)
             return {"text": "ok"}
+
+        def expire_wait_after_every_entry(futures, timeout=None, **kwargs):
+            probe_futures.extend(futures)
+            requested_waits.append(timeout)
+            self.assertIsNotNone(timeout, "the probe must bound its wait by the deadline")
+            self.assertTrue(all_entered.wait(PROBE_ENTRY_WATCHDOG_S), "lane probes did not overlap")
+            clock.now += timeout
+            return real_wait(futures, timeout=0, **kwargs)
+
         modules = {name: SimpleNamespace(run_prompt=blocked, run_cold_prompt=blocked)
                    for name in lane_registry.all_lanes()[:2]}
         status = {"lanes": [{"lane": name, "enabled": True} for name in modules]}
-        try:
-            with patch.object(lanes, "_lane_mods", return_value=modules), \
-                    patch.object(lanes, "lanes_status", return_value=status), \
-                    patch.object(lanes, "_lane_probe_scheduling_facts", return_value={"workers": len(modules)}), \
-                    patch.object(lanes, "_record_probe"):
-                started = time.monotonic()
-                rows = lanes.probe(deadline=started + ISOLATION_TEST_TIMEOUT / 10)
+        # Lane admission keeps its own wall clock, so it is replaced here; it is not what this case is about.
+        with patch.object(lanes, "_lane_mods", return_value=modules), \
+                patch.object(lanes, "lanes_status", return_value=status), \
+                patch.object(lanes, "_lane_probe_scheduling_facts", return_value={"workers": len(modules)}), \
+                patch.object(lanes, "_record_probe"), \
+                patch.object(lanes, "time", MagicMock(wraps=time, monotonic=lambda: clock.now)), \
+                patch.object(token_operations, "resolve_acquire_explicit_lane"), \
+                patch.object(token_operations, "resolve_release_explicit_lane"), \
+                patch.object(concurrent.futures, "wait", expire_wait_after_every_entry):
+            try:
+                rows = lanes.probe(deadline=window)
+                self.assertEqual(finished, [], "the probe must return while its workers are still blocked")
                 self.assertEqual(len(entered), len(modules))
-                self.assertLess(time.monotonic() - started, ISOLATION_TEST_TIMEOUT / 2)
+                self.assertEqual(requested_waits, [window])
+                self.assertEqual({row["lane"] for row in rows}, set(modules))
                 self.assertEqual(len(rows), len(modules))
                 self.assertTrue(all(row["timed_out"] and row["latency_s"] > 0 for row in rows))
-        finally:
-            release.set()
+            finally:
+                # The workers leave while the replacements are still in place.
+                release.set()
+                real_wait([future for future in probe_futures if not future.cancelled()])
 
     def test_codex_probe_uses_standard_runner(self):
         cold = MagicMock(side_effect=AssertionError("cold runner must not bypass the standard runner"))
