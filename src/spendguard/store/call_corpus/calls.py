@@ -23,10 +23,15 @@ from ...schema_indexes import ensure_ordered_index_coverage
 from ...ledger_schema_migrations import (own_spend_ledger_schema_reads, nano_schema_migration_completed,
                      record_nano_schema_migration_completion, CALL_NANO_SCHEMA_MIGRATION)
 from spendguard.store.money_ledger import (ensure_ledger_utc_ms_column,
-    LEDGER_TIMESTAMP_UTC_MS_COLUMN, CALLS_TIMESTAMP_UTC_MS_INDEX)
+    LEDGER_TIMESTAMP_UTC_MS_COLUMN, LEDGER_OCCURRED_AT_UTC_MS_COLUMN, CALLS_TIMESTAMP_UTC_MS_INDEX)
 from ...money_scale import NANO_USD_PER_USD, real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches
+from spendguard.store.reference_data.money_scale import usd_to_nano_usd
 from . import call_corpus_accessors as _call_corpus_accessors
 CALL_OBSERVATION_NANO_COLUMNS = _call_corpus_accessors.CALL_OBSERVATION_NANO_COLUMNS
+CALL_UPPER_BOUND_NANO_COLUMN = _call_corpus_accessors.CALL_UPPER_BOUND_NANO_COLUMN
+SETTLE_CALL_AUDIT_PASS = "settle_call"
+UNFINISHED_CALL_LIST_COLUMNS = ("id", "ts", "provider", "model", "kind", "intent", "project", "in_tok", "out_tok",
+                                "request_max_tokens", "input_cost_floor")
 
 def _call_observation_nano_amounts(cost, input_cost_floor):
     # Mirrors are derived: public writers have fixed signatures rejecting nano
@@ -521,6 +526,10 @@ def _initialize_call_observation_nano_schema(c):
                         ("effort_basis", "TEXT"), ("effort_reason", "TEXT"), ("reasoning_tokens", "INTEGER"),
         ("settlement_complete", "INTEGER"), ("input_cost_floor", "REAL"),
         ("token_usage_complete", "INTEGER"),
+        # Set only by settle_unfinished_call. cost_basis uses the spend_events vocabulary: 'billed' for a cost
+        # priced from provider-measured usage, 'estimate' for an operator's upper bound. A bound is stored in its
+        # own column and leaves `cost` NULL, so no reader of measured cost can pick it up.
+        ("cost_basis", "TEXT"), (CALL_UPPER_BOUND_NANO_COLUMN, "INTEGER"),
                         ("outcome", "TEXT"), ("http_status", "INTEGER"), ("provider_error", "TEXT"),
                         ("retry_after", "REAL"), ("attempts", "INTEGER"), ("disposition", "TEXT"),
                         ("disposition_reason", "TEXT"),
@@ -997,6 +1006,298 @@ def reconcile_calls_batch_estimate(provider, model, intent, in_tok, out_tok, cos
                     (*settlement_values, *_call_observation_nano_amounts(settlement_values[2], settlement_values[4]), row[0]))
         con.commit()
     return True
+
+
+def _settlement_row(connection, table, row_id):
+    """Read one whole ledger row by id as a mapping, or None."""
+    cursor = connection.execute(f"SELECT * FROM {table} WHERE id=?", (row_id,))
+    found = cursor.fetchone()
+    return None if found is None else dict(zip((column[0] for column in cursor.description), tuple(found)))
+
+
+def _require_settleable_call(connection, call_id, provider, model):
+    """Return the named unfinished realtime call, or refuse with the mismatch."""
+    from spendguard.store.spend_search.ledger_read_contracts import SETTLEABLE_CALL_KIND
+    call = _settlement_row(connection, "calls", call_id)
+    if call is None:
+        raise ValueError(f"no call {call_id!r} in the calls ledger")
+    for field, stated in (("provider", provider), ("model", model)):
+        if call[field] != stated:
+            raise ValueError(f"call {call_id} has {field} {call[field]!r}, not {stated!r}")
+    if call["kind"] != SETTLEABLE_CALL_KIND:
+        raise ValueError(f"call {call_id} is a {call['kind']} row; only {SETTLEABLE_CALL_KIND} calls are closed here "
+                         "(a batch row is completed when its results are collected)")
+    if call["settlement_complete"] != 0:
+        raise ValueError(f"call {call_id} is not unfinished; nothing to close")
+    return call
+
+
+def conservative_call_upper_bound(call) -> dict:
+    """Return the most one recorded call can have cost: all its input plus the model's maximum possible output.
+
+    `call` is a calls row. Input is the recorded floor, or the undiscounted input price when that is higher (the
+    floor assumes cache discounts when the provider reported no cache split). Output is the catalogue's published
+    ceiling for the model, not the caller's requested limit, because a request limit can be raised before sending.
+    Both are priced by the catalogue at the call's date. A call whose bound cannot be shown is refused.
+    """
+    from spendguard.store.reference_data import model_catalog, pricing
+    ceiling = model_catalog.published_ceiling(call["model"])
+    if ceiling is None:
+        raise ValueError(f"no published output ceiling for {call['model']}; state an upper bound explicitly")
+    if call["in_tok"] is None:
+        raise ValueError(f"call {call['id']} has no recorded input tokens; state an upper bound explicitly")
+    card = pricing.price(call["model"], call["provider"], as_of=str(call["ts"])[:10])
+    full_input, full_output = (real_usd_to_nano_usd(cost) for cost in (
+        pricing.price_card_token_cost(card, call["in_tok"], 0, call["cache_read_tok"] or 0, False,
+                                      call["cache_write_tok"] or 0),
+        pricing.price_card_token_cost(card, 0, ceiling, 0, False)))
+    input_nano = max(call["input_cost_floor_nano"] or 0, full_input)
+    return {"upper_bound_usd": str(nano_usd_to_usd(input_nano + full_output)),
+            "input_usd": str(nano_usd_to_usd(input_nano)), "max_output_usd": str(nano_usd_to_usd(full_output)),
+            "max_output_tokens": ceiling,
+            "max_output_source": f"model catalogue published output ceiling for {call['model']}"}
+
+
+def _final_settlement_nano(call, upper_bound_usd, usage):
+    """Price measured usage, or take the stated bound, and refuse either below the recorded floor."""
+    from spendguard.store.reference_data import pricing
+    if upper_bound_usd is not None:
+        try:
+            stated = Decimal(str(upper_bound_usd))
+        except ArithmeticError as failure:
+            raise ValueError(f"upper_bound_usd {upper_bound_usd!r} is not an amount") from failure
+        if not stated.is_finite() or stated <= 0:
+            raise ValueError(f"upper_bound_usd {upper_bound_usd!r} must be a positive amount")
+        final_nano = usd_to_nano_usd(str(stated))
+        remedy = "state a bound at or above the floor"
+    else:
+        for field in ("in_tok", "out_tok"):
+            if call[field] is not None and usage[field] < call[field]:
+                raise ValueError(f"measured {field} {usage[field]} is below the {call[field]} already recorded "
+                                 "for this call")
+        card = pricing.price(call["model"], call["provider"], as_of=str(call["ts"])[:10])
+        final_nano = real_usd_to_nano_usd(pricing.price_card_token_cost(
+            card, usage["in_tok"], usage["out_tok"], usage["cache_read_tok"], False, usage["cache_write_tok"]))
+        remedy = "check the usage against the provider's record, including cache reads and writes"
+    floor_nano = call["input_cost_floor_nano"]
+    if floor_nano is not None and final_nano < floor_nano:
+        raise ValueError(f"amount ${nano_usd_to_usd(final_nano)} is below the recorded input-cost floor "
+                         f"${nano_usd_to_usd(floor_nano)}; {remedy}")
+    return final_nano
+
+
+def _find_floor_event(connection, call):
+    """Find the one spend_events row that already holds this call's floor, or None when none was booked.
+
+    The recorder writes both rows without a shared id. Calls with the same provider, model, intent and floor are
+    interchangeable, so the open ones pair with the unlinked events in time order. Unequal counts are ambiguous.
+    """
+    from spendguard.store.reference_data import pricing
+    floor_nano = call["input_cost_floor_nano"]
+    has_money_table = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='spend_events'").fetchone()
+    if not floor_nano or not has_money_table:
+        return None
+    twins = [row[0] for row in connection.execute(
+        "SELECT id FROM calls WHERE settlement_complete=0 AND kind=? AND provider=? AND model=? AND intent IS ? "
+        "AND input_cost_floor_nano=? ORDER BY ts, rowid",
+        (call["kind"], call["provider"], call["model"], call["intent"], floor_nano))]
+    events = [row[0] for row in connection.execute(
+        "SELECT id FROM spend_events WHERE source='gate' AND cost_type=? AND provider=? AND model IN (?,?) "
+        "AND COALESCE(intent,'')=? AND realtime_usd_nano=? AND COALESCE(call_id,'')='' "
+        "AND COALESCE(status,'') NOT IN ('void','reversed') "
+        # A closed-month row cannot carry the link itself; its correction does.
+        "AND id NOT IN (SELECT adjusts_id FROM spend_events WHERE adjusts_id IS NOT NULL AND call_id<>'') "
+        f"AND {LEDGER_OCCURRED_AT_UTC_MS_COLUMN}>=(SELECT {LEDGER_TIMESTAMP_UTC_MS_COLUMN} FROM calls WHERE id=?) "
+        "ORDER BY occurred_at, rowid",
+        (call["kind"], call["provider"], call["model"], pricing.normalize(call["model"]),
+         call["intent"] or "", floor_nano, twins[0]))]
+    if not events and config.budget_backend() != "sqlite":
+        return None                                  # this install keeps no money ledger for gate charges
+    if len(events) != len(twins):
+        raise ValueError(f"call {call['id']} cannot be matched to its booked floor: {len(twins)} unfinished call(s) "
+                         f"and {len(events)} money row(s) share this provider, model, intent and floor "
+                         f"${nano_usd_to_usd(floor_nano)}; nothing was changed")
+    return _settlement_row(connection, "spend_events", events[twins.index(call["id"])])
+
+
+def _money_event_is_locked(connection, event):
+    """Whether the money row is closed, so its correction must be a linked delta."""
+    closed = connection.execute("SELECT MAX(period) FROM ledger_locks").fetchone()[0]
+    return bool(event["status"] == "locked" or event["locked"] or (closed and event["period"] <= closed))
+
+
+def _plan_money_settlement(connection, call, final_nano, money_changes):
+    """Describe how the money ledger reaches the final amount: update, adjust, insert or none."""
+    event = _find_floor_event(connection, call)
+    if event is not None:
+        method = "adjust" if _money_event_is_locked(connection, event) else "update"
+    else:
+        method = "insert" if config.budget_backend() == "sqlite" else "none"
+    before = event or {}
+    changes = {} if method == "none" else money_changes
+    added_nano = 0 if method == "none" else final_nano - before.get("realtime_usd_nano", 0)
+    return {"method": method, "event_id": before.get("id"),
+            "changes": {field: {"before": before.get(field), "after": value} for field, value in changes.items()},
+            "total_change_usd": str(nano_usd_to_usd(added_nano))}
+
+
+def _plan_call_settlement(connection, call, upper_bound_usd, usage):
+    """Compute the whole change to both stores without writing anything."""
+    import spendguard.manage.admission.admission_accessors as budget
+    from spendguard.store.spend_search.ledger_read_accessors import (
+        resolve__read_incomplete_settlement_totals, resolve__read_unfinished_call_identities)
+    measured = usage["in_tok"] is not None
+    derived_bound = conservative_call_upper_bound(call) if upper_bound_usd is None and not measured else None
+    final_nano = _final_settlement_nano(
+        call, derived_bound["upper_bound_usd"] if derived_bound else upper_bound_usd, usage)
+    final_usd = str(nano_usd_to_usd(final_nano))
+    basis = budget.BASIS_BILLED if measured else budget.BASIS_ESTIMATE
+    call_changes = {"settlement_complete": 1, "cost_basis": basis}
+    money_changes = {"realtime_usd": final_usd, "cost_basis": basis, "call_id": call["id"]}
+    if measured:
+        call_changes.update(usage, cost=float(final_usd), cost_nano=final_nano, token_usage_complete=1)
+        # spend_events keeps the provider's own input count: Anthropic reports it without cache reads.
+        cached = usage["cache_read_tok"] if call["provider"] == "anthropic" else 0
+        money_changes.update(usage, in_tok=usage["in_tok"] - cached)
+    else:
+        call_changes[CALL_UPPER_BOUND_NANO_COLUMN] = final_nano
+    floor_nano = call["input_cost_floor_nano"]
+    remaining = resolve__read_incomplete_settlement_totals(connection)["n"] - 1
+    return {
+        **{field: call[field] for field in ("ts", "provider", "model", "intent", "project")}, "call_id": call["id"],
+        "source": "measured_usage" if measured else "upper_bound", "cost_basis": basis,
+        "derived_upper_bound": derived_bound,
+        "input_cost_floor_usd": None if floor_nano is None else str(nano_usd_to_usd(floor_nano)),
+        "final_amount_usd": final_usd,
+        "calls": {field: {"before": call.get(field), "after": value} for field, value in call_changes.items()},
+        "spend_events": _plan_money_settlement(connection, call, final_nano, money_changes),
+        "gate_after": {
+            "unfinished_calls_remaining": remaining,
+            "next_unfinished_call_ids": [row["id"] for row in resolve__read_unfinished_call_identities(connection)
+                                         if row["id"] != call["id"]],
+            "paid_calls": ("no longer refused for unfinished calls; spending caps still apply" if not remaining
+                           else "still refused where a cap covers a remaining unfinished call")},
+    }
+
+
+def _apply_money_settlement(ledger, call, plan, actor, reason):
+    """Move the one money row from the floor to the final amount; return the id its audit entries use."""
+    import spendguard.manage.admission.admission_accessors as budget
+    money = plan["spend_events"]
+    changes = {field: change["after"] for field, change in money["changes"].items()}
+    if money["method"] == "update":
+        ledger.update(money["event_id"], changes, actor=actor, reason=reason, pass_=SETTLE_CALL_AUDIT_PASS)
+        return money["event_id"]
+    # New rows are keyed by the call: two equal corrections in one second would otherwise share an evidence id.
+    changes["dedup_key"] = f"{SETTLE_CALL_AUDIT_PASS}:{call['id']}"
+    if money["method"] == "adjust":
+        # The linked row copies counts from the closed one, so post only what this correction adds.
+        for field in ("in_tok", "out_tok", "cache_read_tok", "cache_write_tok"):
+            change = money["changes"].get(field)
+            changes[field] = change["after"] - (change["before"] or 0) if change else 0
+        return ledger.adjust(money["event_id"], {**changes, "num_calls": 0}, actor=actor, reason=reason)
+    if money["method"] == "insert":
+        # The gate books spendguard's own calls on the separate meta axis; keep the same rule here.
+        kind = "meta" if (call["intent"] or "").startswith("spendguard:") else call["kind"]
+        event = budget.resolve_charge_to_event(call["provider"], call["model"], kind, changes["realtime_usd"],
+                                               basis=plan["cost_basis"], intent=call["intent"] or "",
+                                               actor=actor, chain=call["chain"] or "")
+        budget.resolve__attribute(event, call["project"] or "")
+        event.update(changes, occurred_at=call["ts"], ts_utc=call["ts"], source="gate")
+        return ledger.record_event(event)
+    return call["id"]
+
+
+def _write_call_settlement(call_id, provider, model, upper_bound_usd, usage, actor, reason):
+    """Write both stores and the audit entry on the serialized writer's one transaction."""
+    import json
+    import spendguard.manage.admission.admission_accessors as budget
+    with _lock:
+        connection = _calls_db()
+        ledger = budget.resolve__ledger()
+        call = _require_settleable_call(connection, call_id, provider, model)
+        plan = _plan_call_settlement(connection, call, upper_bound_usd, usage)
+        audited_reason = f"{plan['source']}: {reason}"
+        if plan["derived_upper_bound"]:
+            audited_reason += f" [derived: {json.dumps(plan['derived_upper_bound'], sort_keys=True)}]"
+        money_id = _apply_money_settlement(ledger, call, plan, actor, audited_reason)
+        changes = plan["calls"]
+        connection.execute(
+            "UPDATE calls SET settlement_complete=:settlement_complete, token_usage_complete=:token_usage_complete, "
+            "in_tok=:in_tok, out_tok=:out_tok, cache_read_tok=:cache_read_tok, cache_write_tok=:cache_write_tok, "
+            "cost=:cost, cost_nano=:cost_nano, cost_upper_bound_nano=:cost_upper_bound_nano, cost_basis=:cost_basis "
+            "WHERE id=:id", {**call, **{field: change["after"] for field, change in changes.items()}})
+        before, after = (json.dumps({field: change[side] for field, change in changes.items()}, sort_keys=True)
+                         for side in ("before", "after"))
+        ledger.audit(money_id, actor, SETTLE_CALL_AUDIT_PASS, f"calls:{call_id}", before, after, audited_reason)
+        return plan
+
+
+def _validated_settlement_usage(upper_bound_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens):
+    """Require at most one stated source for the final amount and return the usage it states."""
+    measured = input_tokens is not None or output_tokens is not None
+    if measured and upper_bound_usd is not None:
+        raise ValueError("state either upper_bound_usd, or input_tokens with output_tokens, not both")
+    usage = {"in_tok": input_tokens, "out_tok": output_tokens,
+             "cache_read_tok": cache_read_tokens, "cache_write_tok": cache_write_tokens}
+    if not measured:
+        if cache_read_tokens or cache_write_tokens:
+            raise ValueError("cache tokens belong to measured usage, not to an upper bound")
+        return usage
+    if None in usage.values():
+        raise ValueError("measured usage needs both input_tokens and output_tokens")
+    if min(usage.values()) < 0 or cache_read_tokens > input_tokens:
+        raise ValueError("token counts must be non-negative and input_tokens must include cache reads")
+    return usage
+
+
+def settle_unfinished_call(call_id: str, provider: str, model: str, reason: str,
+                           upper_bound_usd: Optional[float] = None, input_tokens: Optional[int] = None,
+                           output_tokens: Optional[int] = None, cache_read_tokens: int = 0,
+                           cache_write_tokens: int = 0, actor: Optional[str] = None, apply: bool = False) -> dict:
+    """Close ONE unfinished realtime call with its final amount, once, in both the calls and money ledgers.
+
+    An unfinished call has a recorded input-cost floor but no final cost, and paid calls are refused while it is
+    open. The final amount has one source: input_tokens and output_tokens from the provider's usage record, priced
+    by the catalogue at the call's date, or an upper bound. Omit both to use the conservative upper bound (all input
+    plus the model's maximum possible output); upper_bound_usd states another. An upper bound stays marked as an
+    estimate and is never stored as measured cost. An amount below the floor is refused. The floor already booked in
+    the money ledger is replaced, not added to.
+
+    Dry run by default: the ledger is opened read-only and the planned change is returned. apply=True writes both
+    ledgers and the audit trail in one transaction. The audit trail names who closed the call: `actor` as given, or
+    the operating-system user as an operator. Code that closes calls without a person passes its own actor.
+    """
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("a written reason is required")
+    usage = _validated_settlement_usage(upper_bound_usd, input_tokens, output_tokens,
+                                        cache_read_tokens, cache_write_tokens)
+    if not apply:
+        from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection
+        with resolve__ledger_read_connection() as connection:
+            call = _require_settleable_call(connection, call_id, provider, model)
+            return {"applied": False, **_plan_call_settlement(connection, call, upper_bound_usd, usage)}
+    import getpass
+    from spendguard.store.money_ledger.ledger_writer import run_ledger_write
+    who = (actor or "").strip() or f"operator:{getpass.getuser()}"
+    plan = run_ledger_write(lambda: _write_call_settlement(
+        call_id, provider, model, upper_bound_usd, usage, who, reason))
+    return {"applied": True, "actor": who, **plan}
+
+
+def list_unfinished_calls() -> list:
+    """List every call whose final cost is still unknown, oldest first, read-only.
+
+    This read works while such calls are open. It reports the recorded floor, known tokens and the request's own
+    output limit, which are what settle_unfinished_call needs.
+    """
+    from spendguard.store.spend_search.ledger_read_accessors import (
+        resolve__ledger_read_connection, resolve__read_unfinished_call_identities)
+    with resolve__ledger_read_connection() as connection:
+        return [dict(row) for row in resolve__read_unfinished_call_identities(
+            connection, columns=UNFINISHED_CALL_LIST_COLUMNS, limit=None)]
 
 
 def _link_used(chain, current_prompt):

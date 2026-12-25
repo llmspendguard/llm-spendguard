@@ -392,7 +392,8 @@ def read_consumer_intent_spend(connection, columns, cut, intent, family, prefer_
     from spendguard.store.spend_search.ledger_read_accessors import resolve__read_incomplete_settlement_totals
     try:
         check_family_intent_settlements(
-            connection, cut, intent, family, resolve__read_incomplete_settlement_totals, LedgerSettlementIncomplete)
+            connection, cut, intent, family, resolve__read_incomplete_settlement_totals, LedgerSettlementIncomplete,
+            read_identities=_read_unfinished_call_identities)
     except sqlite3.OperationalError as failure:
         if columns or str(failure) != "no such table: calls" or not _CONSUMER_EMPTY_SPEND_COMPATIBILITY.get():
             raise
@@ -567,6 +568,8 @@ READ_CALIBRATION_SUMMARY_COLUMNS = ("intent", "model", "kind", "COUNT(*) AS n", 
 RECORDED_CALL_NANO_TOTAL_SQL = f"SELECT COALESCE(SUM({CALL_COST_NANO_COLUMN}),0)/{NANO_USD_PER_USD}.0 AS recorded_call_total FROM calls"
 RECORDED_CALL_LEGACY_TOTAL_SQL = f"SELECT COALESCE(SUM({CALL_COST_COLUMN}),0) AS recorded_call_total FROM calls"
 INCOMPLETE_CALL_REQUIRED_SCHEMA_COLUMNS = ("settlement_complete",)
+UNFINISHED_CALL_IDENTITY_COLUMNS = ("id", "ts", "provider", "model", "intent", "kind")
+UNFINISHED_CALL_DISPLAY_ROWS = 3
 INCOMPLETE_CALL_NANO_TOTALS_SQL = """SELECT COUNT(*) AS n,
 SUM(COALESCE({input_floor_nano},0))/{nano}.0 AS input_cost_floor FROM calls WHERE settlement_complete=0""".format(
     input_floor_nano=CALL_INPUT_COST_FLOOR_NANO_COLUMN, nano=NANO_USD_PER_USD)
@@ -1170,6 +1173,39 @@ def _prefer_nano_else_legacy_column(available_columns, nano_column, legacy_colum
     return None
 
 
+def _incomplete_settlement_scope(project, intent):
+    """Build the project and intent predicate shared by settlement totals and row identities."""
+    scope_sql, scope_parameters = "", []
+    if project is not None:
+        from spendguard.manage.admission.admission_accessors import resolve_normalize_ledger_project_id as normalize_ledger_project_id
+        scope_sql += " AND project=?"
+        scope_parameters.append(normalize_ledger_project_id(project))
+    if intent is not None:
+        scope_sql += " AND intent=?"
+        scope_parameters.append(intent)
+    return scope_sql, scope_parameters
+
+
+def _read_unfinished_call_identities(connection, since=None, project=None, intent=None, *,
+                                     columns=UNFINISHED_CALL_IDENTITY_COLUMNS, limit=UNFINISHED_CALL_DISPLAY_ROWS):
+    """Name the oldest unfinished calls in a scope, up to the display bound (limit=None reads them all)."""
+    since = normalize_ledger_time_bound(since, "since")
+    available = _consumer_calls_columns(connection)
+    if "settlement_complete" not in available:
+        return ()                                    # an older or empty ledger records no unfinished state
+    scope_sql, scope_parameters = _incomplete_settlement_scope(project, intent)
+    if since is not None:
+        fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
+        scope_sql += " AND " + fragment
+        scope_parameters.extend(bound_params)
+    identity = ",".join(column if column in available else f"NULL AS {column}" for column in columns)
+    unfinished_calls = _consumer_read_rows(
+        connection, f"SELECT {identity} FROM calls WHERE settlement_complete=0{scope_sql} ORDER BY ts, rowid",
+        tuple(scope_parameters))[:limit]
+    return _attach_ledger_direct_call_time_disclosure(unfinished_calls, connection, "since", ">=", since,
+                                                      bind_ledger_time_bound, available_columns=available)
+
+
 def _read_incomplete_settlement_totals(connection, since=None, project=None, intent=None):
     """Read explicit completeness metadata, retaining unknown historical state.
 
@@ -1201,18 +1237,12 @@ def _read_incomplete_settlement_totals(connection, since=None, project=None, int
         incomplete_sql = INCOMPLETE_CALL_NANO_TOTALS_SQL
     else:
         incomplete_sql = INCOMPLETE_CALL_LEGACY_TOTALS_SQL
-    incomplete_parameters = []
+    scope_sql, incomplete_parameters = _incomplete_settlement_scope(project, intent)
+    incomplete_sql += scope_sql
     if since is not None:
         fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
         incomplete_sql += " AND " + fragment
         incomplete_parameters.extend(bound_params)
-    if project is not None:
-        from spendguard.manage.admission.admission_accessors import resolve_normalize_ledger_project_id as normalize_ledger_project_id
-        incomplete_sql += " AND project=?"
-        incomplete_parameters.append(normalize_ledger_project_id(project))
-    if intent is not None:
-        incomplete_sql += " AND intent=?"
-        incomplete_parameters.append(intent)
     incomplete_row = connection.execute(incomplete_sql, tuple(incomplete_parameters)).fetchone()
     return _attach_ledger_direct_call_time_disclosure({"n": int(incomplete_row[0]), "input_cost_floor": incomplete_row[1]},
                                               connection, "since", ">=", since, bind_ledger_time_bound)
@@ -1330,6 +1360,8 @@ def _iterate_ledger_sql(request, path, *, streaming, snapshot_callback=None, req
                     (required_table,)).fetchone()[0] == 0:
                 raise LedgerReadTableAbsent(f"Ledger read table absent: {required_table}")
         incomplete_totals = _read_incomplete_settlement_totals(connection)
+        # Read before the authorizer below denies every further calls read.
+        unfinished_calls = _read_unfinished_call_identities(connection) if incomplete_totals["n"] else ()
         # Normalize explicit telemetry gaps once, before ANY consumer's SQL.
         # A TEMP view shadows only this disposable reader's calls table; it
         # neither migrates nor changes the monetary settlement axis. Legacy
@@ -1370,7 +1402,7 @@ def _iterate_ledger_sql(request, path, *, streaming, snapshot_callback=None, req
         except sqlite3.Error as incomplete_read_failure:
             if refused_incomplete_calls:
                 raise LedgerSettlementIncomplete(
-                    incomplete_totals["n"], incomplete_totals["input_cost_floor"]
+                    incomplete_totals["n"], incomplete_totals["input_cost_floor"], unfinished_calls
                 ) from incomplete_read_failure
             raise
         finally:
@@ -1416,7 +1448,8 @@ def read_recorded_call_total(path=None, *, time_budget=DEFAULT_LEDGER_READ_TIME_
             incomplete_totals = _read_incomplete_settlement_totals(recorded_connection)
             if incomplete_totals["n"] and not allow_unsettled:
                 raise LedgerSettlementIncomplete(
-                    incomplete_totals["n"], incomplete_totals["input_cost_floor"])
+                    incomplete_totals["n"], incomplete_totals["input_cost_floor"],
+                    _read_unfinished_call_identities(recorded_connection))
             recorded_cost_column = _prefer_nano_else_legacy_column(
                 available, CALL_COST_NANO_COLUMN, CALL_COST_COLUMN)
             recorded_total_sql = (RECORDED_CALL_NANO_TOTAL_SQL
@@ -2614,6 +2647,7 @@ _ledger_read_accessors.set__consumer_ledger_read_target_resolver(lambda *a, **k:
 _ledger_read_accessors.set__ledger_read_connection_resolver(lambda *a, **k: _ledger_read_connection(*a, **k))
 _ledger_read_accessors.set__prefer_nano_else_legacy_column_resolver(lambda *a, **k: _prefer_nano_else_legacy_column(*a, **k))
 _ledger_read_accessors.set__read_incomplete_settlement_totals_resolver(lambda *a, **k: _read_incomplete_settlement_totals(*a, **k))
+_ledger_read_accessors.set__read_unfinished_call_identities_resolver(lambda *a, **k: _read_unfinished_call_identities(*a, **k))
 _ledger_read_accessors.set_bind_ledger_query_deadline_resolver(lambda *a, **k: bind_ledger_query_deadline(*a, **k))
 _ledger_read_accessors.set_consumer_empty_spend_compatibility_resolver(lambda *a, **k: consumer_empty_spend_compatibility(*a, **k))
 _ledger_read_accessors.set_intent_budget_read_error_boundary_resolver(intent_budget_read_error_boundary)

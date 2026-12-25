@@ -9,7 +9,8 @@ def receipt_error_display(error):
         raise error
     from pathlib import Path
     from .deid import redact
-    message = redact(str(error), engine="regex", drop=[str(Path.home())])
+    # An error that carries operator commands states its own one-line summary, so no command is shown cut short.
+    message = redact(getattr(error, "receipt_summary", None) or str(error), engine="regex", drop=[str(Path.home())])
     return f"{type(error).__name__}: {' '.join(message.split()) or '(no message)'}"[:RECEIPT_ERROR_DISPLAY_LENGTH]
 
 

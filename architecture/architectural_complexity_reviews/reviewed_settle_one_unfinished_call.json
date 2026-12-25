@@ -1,0 +1,46 @@
+{
+  "justification": "One audited operation that settles a single unfinished call, the conservative upper bound it defaults to, and the supported listing of unfinished calls live in the module that owns calls-ledger writes, so the ledger keeps one writer and one data door. The refusal now names the row and the closing command. Maximum complexity is unchanged in the calls module; the added functions lower its maintainability index, which was already near the floor. Splitting the calls module is on the simplification list.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/egress/receipt_unavailability.py": {
+      "old": {
+        "max_cc": 3,
+        "mi": 68.454013396497
+      },
+      "new": {
+        "max_cc": 4,
+        "mi": 81.5160757677131
+      }
+    },
+    "src/spendguard/store/call_corpus/call_corpus_accessors.py": {
+      "old": {
+        "max_cc": 6,
+        "mi": 33.94503803602854
+      },
+      "new": {
+        "max_cc": 6,
+        "mi": 33.792282425522274
+      }
+    },
+    "src/spendguard/store/call_corpus/calls.py": {
+      "old": {
+        "max_cc": 63,
+        "mi": 1.0393818470511587
+      },
+      "new": {
+        "max_cc": 63,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/store/spend_search/ledger_read_contracts.py": {
+      "old": {
+        "max_cc": 3,
+        "mi": 41.159718441773585
+      },
+      "new": {
+        "max_cc": 5,
+        "mi": 36.919691757516624
+      }
+    }
+  }
+}
