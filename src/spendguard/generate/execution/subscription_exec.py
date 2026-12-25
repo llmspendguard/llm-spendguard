@@ -26,9 +26,9 @@ import subprocess
 from ...manage.token_operations.process_group_reaper import run_owned_lane_subprocess
 import tempfile
 import time
-from ...store.configuration.config import cli_resolver
+from ...store.configuration.config import cli_resolver, lane_default_timeout_s
 
-TIMEOUT_S = 300               # meta prompts are small; a hung CLI must not stall the daily report
+TIMEOUT_S = lane_default_timeout_s("claude-code")   # a default for callers that state no timeout, never a cap
 from .lane_work_directories import SUBSCRIPTION_WORK_DIRECTORY_PREFIX
 from .subscription_cli_results import IN_TOK_SPENDGUARD_ESTIMATE, processed_input_tokens, vendor_input_token_basis
 # MINIMAL COLD START — the claude CLI reloads MCP server schemas + settings sources on EVERY `-p` spawn, which the $0

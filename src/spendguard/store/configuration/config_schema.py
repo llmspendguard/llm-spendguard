@@ -919,7 +919,18 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
          desc="Assumed input tokens per second when no lane-specific bulk throughput is declared."),
     dict(section="advisor", key="bulk_deadline_ceiling_s", store="config.json:advisor.bulk_deadline_ceiling_s",
          default=config.BULK_LANE_DEADLINE_CEILING_S, kind="float", secret=False,
-         desc="Maximum seconds for a size-adjusted bulk lane call deadline."),
+         desc="Maximum seconds a lane call deadline may be — the ONE default ceiling for every lane call: a "
+              "size-adjusted bulk deadline and a plan-route caller timeout_s are "
+              "honoured only up to this ceiling. Per-lane overrides: advisor.lane_deadline_ceilings_s."),
+    dict(section="advisor", key="lane_deadline_ceilings_s", store="config.json:advisor.lane_deadline_ceilings_s",
+         default={}, kind="json", secret=False, merge_mapping=True,
+         desc="Per-lane overrides of advisor.bulk_deadline_ceiling_s as a JSON object {lane: seconds}; entries merge "
+              "by lane, with null removing an override. A lane without an entry uses the one default ceiling."),
+    dict(section="advisor", key="lane_default_timeouts_s", store="config.json:advisor.lane_default_timeouts_s",
+         default={}, kind="json", secret=False, merge_mapping=True,
+         desc="The longest a lane call may wait when its caller states no timeout, as a JSON object "
+              f"{{lane: seconds}}; a lane without an entry waits {config.LANE_DEFAULT_TIMEOUT_S}. It never limits a "
+              "timeout the caller stated: advisor.lane_deadline_ceilings_s does. Read when the lane's executor loads."),
     dict(section="advisor", key="reasoning_deadline_floor_s", store="config.json:advisor.reasoning_deadline_floor_s",
          env="SPENDGUARD_ADVISOR_REASONING_DEADLINE_FLOOR_S", default=90, kind="int", secret=False,
          desc="Deadline floor (seconds) for a REASONING model's call-class that has NO latency measurement yet. A "

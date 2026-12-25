@@ -20,6 +20,7 @@ import contextvars
 from collections import Counter, deque
 import errno
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -909,6 +910,12 @@ class _CodexDaemonPool:
         deadline_s = caller_timeout_s or admission_settings["lease_max_s"]
         if deadline_s <= 0:
             deadline_s = admission_settings["lease_max_s"]
+        # A long read-only turn can think in silence, so a deadline stated beyond the lane default is the only bound
+        # on it. Shorter turns, and turns that write files, are still reclaimed when they show no progress.
+        silence_limit_s = admission_settings["lease_idle_s"]
+        if (kwargs.get("sandbox") or "read-only") == "read-only" and caller_timeout_s \
+                and caller_timeout_s > config.lane_default_timeout_s("codex"):
+            silence_limit_s = math.inf
         if task_deadlines is None:
             from spendguard.manage.routing import FanAdmissionClock
             pool_clock = FanAdmissionClock([0], admission_bound=(admission_timeout if admission_timeout is not None
@@ -1014,7 +1021,7 @@ class _CodexDaemonPool:
                             completed.wait(min(admission_settings["lease_idle_s"], remaining_s))
                             if completed.is_set():
                                 break
-                            if worker.seconds_since_last_activity() >= admission_settings["lease_idle_s"]:
+                            if worker.seconds_since_last_activity() >= silence_limit_s:
                                 lease_reads.cancel_ledger_request()
                                 retire = True
                                 result = {"text": None, "thread": kwargs.get("thread"),

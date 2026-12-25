@@ -258,7 +258,8 @@ class AskResult:
                 ({"vendor": r.vendor, "model": r.model, "kind": r.kind, "text": r.text,
                   "cost": r.cost, "latency": round(r.latency, 2), "elapsed_s": r.elapsed_s,
                   "attempts": r.attempts, "run_id": r.run_id, "in_tok": r.in_tok, "out_tok": r.out_tok,
-                  "in_tok_basis": r.in_tok_basis, "prompt_consumption": r.prompt_consumption} if r.ok else
+                  "in_tok_basis": r.in_tok_basis, "prompt_consumption": r.prompt_consumption,
+                  **r.deadline_fields} if r.ok else
                  # FULL failure detail honestreview logs verbatim — http_status separates a 429/529 overload from a
                  # 400 rejection, provider_error carries the vendor's real reason, attempts/finish_reason/text_head
                  # say what happened. A failed vendor still NEVER carries `text` (no false success on the wire).
@@ -267,7 +268,8 @@ class AskResult:
                   "stop_reason": r.stop_reason, "finish_reason": r.finish_reason,
                   "attempts": r.attempts, "text_head": r.text_head, "in_tok": r.in_tok, "out_tok": r.out_tok,
                   "elapsed_s": r.elapsed_s, "latency": round(r.latency, 2), "run_id": r.run_id,
-                  "in_tok_basis": r.in_tok_basis, "prompt_consumption": r.prompt_consumption})
+                  "in_tok_basis": r.in_tok_basis, "prompt_consumption": r.prompt_consumption,
+                  **r.deadline_fields})
                 for r in self._fan["results"]],
         }
 
@@ -288,7 +290,8 @@ def ask(prompt, *, vendors=None, n=None, schema=None, system=None, purpose="ask"
     mode           : "all"  → wait for every vendor (fan_out); complete == everyone answered
                      "first"→ return as soon as `require` (default 1) answer (first_ok); complete == need met
     budget_usd     : if set, REFUSE (BudgetRefused) when the pre-flight metered estimate exceeds it — before spend
-    deadline_s     : per-vendor default; time_budget refines it per model. Defaults to a measured-safe value.
+    deadline_s     : seconds you will wait per vendor. Honoured up to the route's declared ceiling (measurement may
+                     lengthen it, never shorten it). Omit it for the budget measured for each model.
     max_tokens     : omit it — the measured output cap (32K floor, clamped to the model max) is used
     preflight      : HARD GATE (default on) — every named model must be callable AS WRITTEN (served + priced) before
                      any spend; a stale/unpriced/unknown id is refused with its fix (ModelPreflightRefused). Validated
@@ -326,12 +329,12 @@ def ask(prompt, *, vendors=None, n=None, schema=None, system=None, purpose="ask"
         if mode == "first":
             fan = _execution_accessors.resolve_first_ok(vlist, prompt, deadline_s=dl, need=int(require or 1), purpose=purpose,
                                        system=system, schema=schema, max_tokens=max_tokens,
-                                       no_metered_fallback=refuse_billed,
+                                       no_metered_fallback=refuse_billed, requested_deadline_s=deadline_s,
                                        **({"wait_for_inflight": True} if budget_usd is not None else {}))
         elif mode == "all":
             fan = _execution_accessors.resolve_fan_out(vlist, prompt, deadline_s=dl, purpose=purpose, system=system,
                                       schema=schema, max_tokens=max_tokens,
-                                      no_metered_fallback=refuse_billed)
+                                      no_metered_fallback=refuse_billed, requested_deadline_s=deadline_s)
         else:
             raise ValueError(f"mode must be 'all' or 'first', not {mode!r}")
         if budget_usd is not None:

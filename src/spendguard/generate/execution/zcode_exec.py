@@ -7,10 +7,10 @@ import subprocess
 from ...manage.token_operations.process_group_reaper import run_owned_lane_subprocess
 import tempfile
 import time
-from ...store.configuration.config import cli_resolver
+from ...store.configuration.config import cli_resolver, lane_default_timeout_s
 
 
-TIMEOUT_S = 300
+TIMEOUT_S = lane_default_timeout_s("zai-coding")   # a default for callers that state no timeout, never a cap
 ZCODE_BIN_ENV = "SPENDGUARD_ZCODE_BIN"
 ZCODE_CONFIG_PATH = pathlib.Path.home() / ".zcode" / "cli" / "config.json"
 ZCODE_COMPLETION_MODE = "plan"

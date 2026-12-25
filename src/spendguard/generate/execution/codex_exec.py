@@ -34,7 +34,7 @@ import time
 import logging
 import threading
 import contextlib
-from ...store.configuration.config import cli_resolver
+from ...store.configuration.config import cli_resolver, lane_default_timeout_s
 from pathlib import Path
 from ...execution_journal import (
     _protect_durable_execution_io,
@@ -249,7 +249,7 @@ def _run_cold_codex_with_reaper(cmd, timeout, env, cwd):
                 logger.exception("cold codex MCP cleanup failed: failures=1")
                 raise
 
-TIMEOUT_S = 300               # meta prompts are small; a hung CLI must not stall the daily report
+TIMEOUT_S = lane_default_timeout_s("codex")   # a default for callers that state no timeout, never a cap
 CODEX_EXEC_SUBCOMMAND = "exec"
 CODEX_EXEC_RESUME_SUBCOMMAND = "resume"
 CODEX_SANDBOX_FLAG = "--sandbox"
