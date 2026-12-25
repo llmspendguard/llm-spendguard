@@ -1274,8 +1274,19 @@ def verify_distribution_runtime_installed_records(destination, selected_payload)
             raise ValueError(f'selected runtime RECORD mismatch: {name}')
 
 
-def probe_distribution_runtime_imports(python, destination, timeout):
-    """Import the selected runtime and its installed top-level packages in isolation."""
+class DistributionRuntimeImportFailure(ValueError):
+    """An interpreter ran the isolated import of a staged runtime and could not import it."""
+
+    def __init__(self, detail, runtime):
+        self.runtime = Path(runtime)
+        super().__init__(f'isolated runtime import failed: {detail}')
+
+
+def probe_distribution_runtime_imports(python, destination, timeout, *, published=None):
+    """Import the selected runtime and its installed top-level packages in isolation.
+
+    A failure names the runtime by its published path, also while its files are still being staged.
+    """
     probe = """import importlib, importlib.machinery, importlib.metadata, pathlib, sys
 from pip._vendor.packaging.requirements import Requirement
 from pip._vendor.packaging.utils import canonicalize_name
@@ -1317,7 +1328,29 @@ if not pathlib.Path(spendguard.__file__).resolve().is_relative_to(root):
                              USER_SITE_DISTRIBUTION_NAME], capture_output=True, text=True, timeout=timeout,
                             env=distribution_clean_environment())
     if result.returncode:
-        raise ValueError(f'isolated runtime import failed: {result.stderr.strip()}')
+        raise DistributionRuntimeImportFailure(result.stderr.strip(), published or destination)
+
+
+def distribution_interpreter_runtime_path(python, runtime_root, version, wheel_digest, timeout):
+    """Name the staged runtime of an interpreter from its declared build identity."""
+    identity = subprocess.run([str(python), '-I', '-s', '-B', '-c',
+                               'import json,sys,sysconfig; print(json.dumps([sys.implementation.cache_tag, sysconfig.get_platform(), sysconfig.get_config_var("SOABI")]))'],
+                              capture_output=True, text=True, check=True, timeout=timeout,
+                              env=distribution_clean_environment()).stdout
+    return (Path(runtime_root).expanduser().resolve() / version /
+            f'{wheel_digest}-{hashlib.sha256(identity.encode()).hexdigest()}')
+
+
+def probe_staged_distribution_user_runtime(python, runtime_root, version, wheel_digest, timeout):
+    """Import an already staged runtime without staging one; None when none is staged for it."""
+    release_runtimes = Path(runtime_root).expanduser().resolve() / version
+    if next(release_runtimes.glob(f'{wheel_digest}-*'), None) is None:
+        return None
+    runtime = distribution_interpreter_runtime_path(python, runtime_root, version, wheel_digest, timeout)
+    if not runtime.exists():
+        return None
+    probe_distribution_runtime_imports(python, runtime, timeout)
+    return runtime
 
 
 def prepare_selected_distribution_user_runtime(wheel, version, runtime_root, *, python=None, wheel_cache=None, timeout=None, wheel_content=None, wheel_digest=None):
@@ -1330,11 +1363,7 @@ def prepare_selected_distribution_user_runtime(wheel, version, runtime_root, *, 
         wheel_digest = hashlib.sha256(wheel_content).hexdigest()
     destination = Path(runtime_root).expanduser().resolve() / version / wheel_digest
     if python is not None:
-        identity = subprocess.run([str(python), '-I', '-s', '-B', '-c',
-                                   'import json,sys,sysconfig; print(json.dumps([sys.implementation.cache_tag, sysconfig.get_platform(), sysconfig.get_config_var("SOABI")]))'],
-                                  capture_output=True, text=True, check=True, timeout=timeout,
-                                  env=distribution_clean_environment()).stdout
-        destination = destination.with_name(f'{wheel_digest}-{hashlib.sha256(identity.encode()).hexdigest()}')
+        destination = distribution_interpreter_runtime_path(python, runtime_root, version, wheel_digest, timeout)
         if wheel_cache is None:
             raise ValueError('runtime dependency wheel cache is required for target interpreter')
     if any(parent.is_symlink() for parent in (destination, *destination.parents)):
@@ -1362,7 +1391,7 @@ def prepare_selected_distribution_user_runtime(wheel, version, runtime_root, *, 
             if result.returncode:
                 raise ValueError(f'runtime dependency wheel cache cannot satisfy selected distribution: {result.stderr.strip()}')
             verify_distribution_runtime_installed_records(staging, payload)
-            probe_distribution_runtime_imports(python, staging, timeout)
+            probe_distribution_runtime_imports(python, staging, timeout, published=destination)
         for entry in staging.rglob('*'):
             if entry.is_file():
                 entry.chmod(USER_RUNTIME_READ_ONLY_MODE)
