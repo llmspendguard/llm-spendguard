@@ -328,8 +328,10 @@ Each absence below carries the registry's reviewed reason.
 | C300 | Set the version pin on a virtual environment without installing packages. | venv-pin-set | spendguard.platform.setup:set_venv_version_pin | capability_venv_pin_set_platform_setup_set_venv_version_pin | [spendguard.platform.setup:set_venv_version_pin](#core-06e99fbee97ac6eb27b8f5420f372bb93f94b1a21b534e8f2f79b98ac50d1030) |
 | C301 | Show the virtual environment version pin. | venv-pin-show | spendguard.platform.setup:show_venv_version_pin | capability_venv_pin_show_platform_setup_show_venv_version_pin | [spendguard.platform.setup:show_venv_version_pin](#core-2ed0ba9c49e9e6633d65c2155dfa1bd9494a71d8461c74236ddb793052fbd9b2) |
 | C302 | Clear the virtual environment version pin. | venv-pin-clear | spendguard.platform.setup:clear_venv_version_pin | capability_venv_pin_clear_platform_setup_clear_venv_version_pin | [spendguard.platform.setup:clear_venv_version_pin](#core-4193b1cf7625fa21000dc1c66708fd197944549d384a4291589ddae38c159bb6) |
+| C303 | Close one named unfinished call with its measured usage or an upper bound (dry run by default). | settle-call | spendguard.store.call_corpus.calls:settle_unfinished_call | capability_settle_call_store_call_corpus_calls_settle_unfinished_call | [spendguard.store.call_corpus.calls:settle_unfinished_call](#core-cd66de4dfc9f9e58de61dc5a05fd5fded8c41f8a82c9b16d06dd0879126da498) |
+| C304 | List calls whose final cost is still unknown, read-only. | unfinished-calls | spendguard.store.call_corpus.calls:list_unfinished_calls | capability_unfinished_calls_store_call_corpus_calls_list_unfinished_calls | [spendguard.store.call_corpus.calls:list_unfinished_calls](#core-d02cda7307374162aa9f8eb16333ad822ae27463dae92a5a8a7e6eb9844924fb) |
 
-Counts: ABSENT 114; DELIBERATE 114; PRESENT 792
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 798
 
 ## Capability parameter contracts
 
@@ -2281,6 +2283,30 @@ Clear the virtual environment version pin.
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | venv | str | yes | required | Path to the virtual environment whose pin is managed. |
+
+### C303: Close one named unfinished call with its measured usage or an upper bound (dry run by default).
+
+Close one named unfinished call with its measured usage or an upper bound (dry run by default).
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| call_id | str | yes | required | Id of the one unfinished call, as shown by unfinished-calls or by the refusal. |
+| provider | str | yes | required | Provider recorded on that call; a mismatch is refused. |
+| model | str | yes | required | Model recorded on that call; a mismatch is refused. |
+| reason | str | yes | required | Why this amount is right; kept in the audit trail. |
+| upper_bound_usd | Optional[float] | no | None | The most the call can have cost, in dollars, at or above its recorded floor. Stored as an estimate. Omit it, and the token counts, to use the conservative bound: all input plus the model's maximum possible output. |
+| input_tokens | Optional[int] | no | None | Provider-measured input tokens, including cache reads. Needs output_tokens. |
+| output_tokens | Optional[int] | no | None | Provider-measured output tokens. Needs input_tokens. |
+| cache_read_tokens | int | no | 0 | Provider-measured cache-read tokens, already counted in input_tokens. |
+| cache_write_tokens | int | no | 0 | Provider-measured cache-write tokens, counted separately from input_tokens. |
+| actor | Optional[str] | no | None | Who or what is closing the call, for the audit trail. When omitted: operator, with the operating-system user. |
+| apply | bool | no | False | Write the change. Without it this is a read-only dry run. |
+
+### C304: List calls whose final cost is still unknown, read-only.
+
+List calls whose final cost is still unknown, read-only.
+
+Takes no parameters.
 
 ## Programmatic core contracts
 
@@ -8047,6 +8073,56 @@ Never raises on a call failure — a failed replicate is counted (errors) and su
 | reasoning | Any | no | None | Run each prompt `k` times on its normal production path and report run-to-run variance.<br><br>`parse` (str -> hashable) extracts the comparable OUTCOME of each reply — a classification label, a decision — which<br>is PARSING a fixed-shape result, not judging meaning (so it stays on the right side of the agentic-decision rule);<br>the default compares the stripped raw text. For free-text where equivalence is a judgement, the caller passes a<br>`parse` that canonicalises, or scores the returned outcomes with its own agentic judge.<br><br>Returns a dict:<br>  model, k, n_prompts, executor (the path that served — a lane name or 'api', from the first served call)<br>  per_prompt: [{prompt_idx, outcomes:[o_1..o_k], distinct, stable (1 outcome & 0 errors), errors}]<br>  stable_frac: prompts stable across all k runs / n_prompts  (1.0 == fully reproducible at production settings)<br>  flipped:     prompt indices whose outcome was NOT identical across the k runs<br>  label_rate_by_run: {run_idx: {label: count}} — the per-RUN outcome distribution<br>  rate_spread: {label: {min_frac, max_frac, band}} — min..max of the label's per-run rate across runs; `band` is the<br>               nondeterminism amplitude (the 7.7%↔31.8% = 0.246 band the operator measured) to compare against the<br>               between-arm effect an A/B is trying to detect.<br>Never raises on a call failure — a failed replicate is counted (errors) and surfaced, never silently dropped. |
 
 Returns: `Any`
+
+<a id="core-d02cda7307374162aa9f8eb16333ad822ae27463dae92a5a8a7e6eb9844924fb"></a>
+
+### `spendguard.store.call_corpus.calls:list_unfinished_calls`
+
+Source: `src/spendguard/store/call_corpus/calls.py`
+
+List every call whose final cost is still unknown, oldest first, read-only.
+
+This read works while such calls are open. It reports the recorded floor, known tokens and the request's own
+output limit, which are what settle_unfinished_call needs.
+
+Takes no parameters.
+
+Returns: `list`
+
+<a id="core-cd66de4dfc9f9e58de61dc5a05fd5fded8c41f8a82c9b16d06dd0879126da498"></a>
+
+### `spendguard.store.call_corpus.calls:settle_unfinished_call`
+
+Source: `src/spendguard/store/call_corpus/calls.py`
+
+Close ONE unfinished realtime call with its final amount, once, in both the calls and money ledgers.
+
+An unfinished call has a recorded input-cost floor but no final cost, and paid calls are refused while it is
+open. The final amount has one source: input_tokens and output_tokens from the provider's usage record, priced
+by the catalogue at the call's date, or an upper bound. Omit both to use the conservative upper bound (all input
+plus the model's maximum possible output); upper_bound_usd states another. An upper bound stays marked as an
+estimate and is never stored as measured cost. An amount below the floor is refused. The floor already booked in
+the money ledger is replaced, not added to.
+
+Dry run by default: the ledger is opened read-only and the planned change is returned. apply=True writes both
+ledgers and the audit trail in one transaction. The audit trail names who closed the call: `actor` as given, or
+the operating-system user as an operator. Code that closes calls without a person passes its own actor.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| call_id | str | yes | required | Id of the one unfinished call, as shown by unfinished-calls or by the refusal. |
+| provider | str | yes | required | Provider recorded on that call; a mismatch is refused. |
+| model | str | yes | required | Model recorded on that call; a mismatch is refused. |
+| reason | str | yes | required | Why this amount is right; kept in the audit trail. |
+| upper_bound_usd | Optional[float] | no | None | The most the call can have cost, in dollars, at or above its recorded floor. Stored as an estimate. Omit it, and the token counts, to use the conservative bound: all input plus the model's maximum possible output. |
+| input_tokens | Optional[int] | no | None | Provider-measured input tokens, including cache reads. Needs output_tokens. |
+| output_tokens | Optional[int] | no | None | Provider-measured output tokens. Needs input_tokens. |
+| cache_read_tokens | int | no | 0 | Provider-measured cache-read tokens, already counted in input_tokens. |
+| cache_write_tokens | int | no | 0 | Provider-measured cache-write tokens, counted separately from input_tokens. |
+| actor | Optional[str] | no | None | Who or what is closing the call, for the audit trail. When omitted: operator, with the operating-system user. |
+| apply | bool | no | False | Write the change. Without it this is a read-only dry run. |
+
+Returns: `dict`
 
 <a id="core-cb23a002c882dc92e79499dc64be693b5bed7a4edad423d33cc806d620224e73"></a>
 

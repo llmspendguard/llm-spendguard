@@ -432,7 +432,8 @@ def check_successful_long_answer_is_done_and_complete_on_every_reader():
     for label, line_count in (("just over the declared limit", answer_line_limit + 1),
                               ("far over the declared limit", answer_line_limit * 10)):
         answer_text = "\n".join(f"{label} line {index}" for index in range(line_count))
-        answer_job_id = run_delegate_job_with_executor({"text": answer_text, "execution_started": True})
+        answer_job_id = run_delegate_job_with_executor(
+            {"text": answer_text, "execution_started": True, "turn_completion": "completed"})
         answer_status = delegate_jobs.read_delegate_job(answer_job_id)
         answer_result = delegate_jobs.read_delegate_job_result(answer_job_id)
         collect_exit, collected = collect_executor_job_through_cli(answer_job_id, [])

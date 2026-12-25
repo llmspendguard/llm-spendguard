@@ -35,6 +35,9 @@ from spendguard.platform import (
 
 from spendguard.platform.platform_accessors import RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT
 
+GROK_AGENTIC_PERMISSION_MODE_DEFAULT = "bypassPermissions"   # headless Grok cannot ask, so it refuses anything less
+GROK_AGENTIC_SANDBOX_PROFILE_DEFAULT = "workspace"
+ZCODE_AGENTIC_MODE_DEFAULT = "build"
 
 _CONFIG_SCHEMA_BASE_SETTINGS = [
     dict(section="session_facts", key="batch_bytes", store="config.json:session_facts.batch_bytes",
@@ -58,6 +61,19 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
     dict(section="delegate", key="result_max_lines", store="config.json:delegate.result_max_lines",
          env=None, default=9, kind="int", minimum=1, secret=False,
          desc="Maximum lines in a delegated executor's final answer."),
+    dict(section="delegate", key="grok_permission_mode", store="config.json:delegate.grok_permission_mode",
+         env=None, default=GROK_AGENTIC_PERMISSION_MODE_DEFAULT,
+         kind="enum:default,acceptEdits,auto,dontAsk,bypassPermissions,plan", secret=False,
+         desc="Grok CLI --permission-mode for delegated agentic jobs. A headless run cannot ask for approval, so a "
+              "mode that asks makes Grok refuse the tool call."),
+    dict(section="delegate", key="grok_sandbox_profile", store="config.json:delegate.grok_sandbox_profile",
+         env=None, default=GROK_AGENTIC_SANDBOX_PROFILE_DEFAULT, kind="string", secret=False,
+         desc="Grok CLI --sandbox profile for delegated agentic jobs. 'workspace' limits writes to the job's working "
+              "copy, Grok's own folder and temp folders; a profile name from Grok's sandbox.toml also works."),
+    dict(section="delegate", key="zcode_mode", store="config.json:delegate.zcode_mode",
+         env=None, default=ZCODE_AGENTIC_MODE_DEFAULT, kind="enum:build,edit,plan,yolo", secret=False,
+         desc="ZCode CLI --mode for delegated agentic jobs. A headless run cannot ask for approval: ZCode denies a "
+              "tool call the mode would ask about, and the job is recorded as failed."),
     # Operator declarations overlay shipped metered-workload defaults.
     # Validation rejects placeholders before a declaration can be persisted.
     dict(section="tripwire", key="declared_metered", store="config.json:tripwire.declared_metered",

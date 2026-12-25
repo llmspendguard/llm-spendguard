@@ -84,7 +84,7 @@ def fake_lane(prompt, **kwargs):
 def fake_codex(prompt, **kwargs):
     codex_calls.append((prompt, kwargs))
     return {"text": "agentic result", "in_tok": 80, "out_tok": 20, "error": None,
-            "execution_started": True}
+            "execution_started": True, "turn_completion": "completed"}
 
 
 try:

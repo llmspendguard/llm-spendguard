@@ -14,7 +14,8 @@ TIMEOUT_S = lane_default_timeout_s("zai-coding")   # a default for callers that 
 ZCODE_BIN_ENV = "SPENDGUARD_ZCODE_BIN"
 ZCODE_CONFIG_PATH = pathlib.Path.home() / ".zcode" / "cli" / "config.json"
 ZCODE_COMPLETION_MODE = "plan"
-ZCODE_AGENTIC_MODE = "build"
+ZCODE_JSON_ARGUMENTS = ("--json",)
+ZCODE_EVENT_STREAM_ARGUMENTS = ("--output-format", "stream-json")   # accepted by the CLI, absent from its --help
 from .lane_work_directories import ZCODE_WORK_DIRECTORY_PREFIX
 from .subscription_cli_results import vendor_input_token_basis
 
@@ -30,10 +31,38 @@ def auth_status() -> dict:
     return {"authed": bool(_bin()) and ZCODE_CONFIG_PATH.exists()}
 
 
+def _zcode_run_result(completed, started_at, agentic):
+    """Shape one zero-exit run; an agentic one also says how ZCode reported the end of its turn and its model."""
+    from .subscription_cli_results import agent_turn_result, zcode_agentic_turn
+    try:
+        if agentic:
+            document, turn_status, turn_detail, served_model = zcode_agentic_turn(completed.stdout, completed.stderr)
+        else:
+            document = json.loads(completed.stdout)
+        response_text = (document.get("response") or "").strip()
+        usage = document.get("usage") or {}
+        in_tok = int(usage.get("inputTokens") or 0)
+        out_tok = int(usage.get("outputTokens") or 0)
+    except (ValueError, TypeError, AttributeError):
+        return {"error": "zcode produced no parseable response"}
+    result = {"text": response_text, "in_tok": in_tok, "out_tok": out_tok,
+              "in_tok_basis": vendor_input_token_basis(in_tok),
+              "latency": time.monotonic() - started_at,
+              "error": None if response_text else "zcode produced no parseable response"}
+    if agentic:
+        return agent_turn_result({**result, "served_model": served_model}, turn_status, turn_detail)
+    return result if response_text else {"error": result["error"]}
+
+
 def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None,
                *, agentic=False, cwd=None) -> dict:
-    """Run a headless ZCode turn; its coding plan selects the model and output budget."""
-    from ... import execution_journal
+    """Run a headless ZCode turn; its own settings file selects the model.
+
+    The CLI has no model option, so ``model`` cannot be applied. An agentic result names the model that ran, from
+    ZCode's own events, as ``served_model`` (None when ZCode did not name one).
+    """
+    from ... import config, execution_journal
+    from ...store.configuration import declared_setting_value
     from . import execution_accessors
     from spendguard.manage.admission import SpendGateRefused
     durable_id = execution_journal.current_durable_execution_id()
@@ -45,12 +74,12 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         return {"error": "zcode CLI not found"}
 
     full_prompt = f"{system.strip()}\n\n{prompt}" if system else prompt
-    mode = ZCODE_AGENTIC_MODE if agentic else ZCODE_COMPLETION_MODE
-    command = [executable, "--mode", mode, "--json", "--prompt", full_prompt]
+    mode = declared_setting_value("delegate", "zcode_mode") if agentic else ZCODE_COMPLETION_MODE
+    command = [executable, "--mode", mode, *(ZCODE_EVENT_STREAM_ARGUMENTS if agentic else ZCODE_JSON_ARGUMENTS),
+               "--prompt", full_prompt]
     if cwd:
         command += ["--cwd", cwd]
 
-    from ... import config
     environment = config.lane_exec_env(executable)
     started_at = time.monotonic()
     neutral_directory = None
@@ -77,19 +106,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
 
         if completed.returncode != 0:
             return {"error": completed.stderr or completed.stdout or "zcode exited non-zero"}
-        try:
-            document = json.loads(completed.stdout)
-            response_text = (document.get("response") or "").strip()
-            usage = document.get("usage") or {}
-            in_tok = int(usage.get("inputTokens") or 0)
-            out_tok = int(usage.get("outputTokens") or 0)
-        except (ValueError, TypeError, AttributeError):
-            return {"error": "zcode produced no parseable response"}
-        if not response_text:
-            return {"error": "zcode produced no parseable response"}
-        return {"text": response_text, "in_tok": in_tok, "out_tok": out_tok,
-                "in_tok_basis": vendor_input_token_basis(in_tok),
-                "latency": time.monotonic() - started_at, "error": None}
+        return _zcode_run_result(completed, started_at, agentic)
     finally:
         if neutral_directory is not None:
             shutil.rmtree(neutral_directory, ignore_errors=True)

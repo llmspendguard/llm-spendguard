@@ -58,6 +58,8 @@ CODEX_PLUGIN_MCP_FILENAME = ".mcp.json"
 CODEX_MCP_DEFAULT_URL_PORTS = {"http": 80, "https": 443}
 from .execution_accessors import CODEX_APP_SERVER_RATE_LIMITS_METHOD, CODEX_POOL_WORKER_PREFIX
 from .lane_health import _codex_auth_failure
+from .subscription_cli_results import agent_turn_result, codex_agentic_turn, codex_warm_turn_completion
+from ...store.reference_data import AgentTurn
 from .lane_work_directories import CODEX_EXEC_WORK_DIRECTORY_PREFIX
 CODEX_USAGE_UNKNOWN_SAMPLE_COUNT = 0
 CODEX_DELEGATE_OUTPUT_FILENAME = "delegate-final.txt"
@@ -881,6 +883,7 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
             return {"text": _txt, "in_tok": len(_full) // 4, "out_tok": len(_txt) // 4,   # est: the tool returns no usage
                     "in_tok_basis": IN_TOK_SPENDGUARD_ESTIMATE,
                     "execution_started": bool(_r.get("thread") and _r.get("turn") and _r.get("process_pid")),
+                    AgentTurn.COMPLETION_FIELD: codex_warm_turn_completion(_r.get("turn_status")),
                     "thread": _r.get("thread"), "turn": _r.get("turn"), "process_pid": _r.get("process_pid"),
                     "latency": round(time.monotonic() - _t0, 2), "effort": _eff, "error": None,
                     "sandbox": _r.get("sandbox"), "sandbox_policy": _r.get("sandbox_policy")}
@@ -967,11 +970,15 @@ def _run_agentic_codex_exec_inner(prompt, system=None, model=None, timeout=TIMEO
             return {"error": "codex delegated execution produced an empty final message", "execution_started": True,
                     "thread": thread_id}
         input_tokens, output_tokens = _usage_from_events(completed.stdout)
-        return {"text": answer, "in_tok": input_tokens, "out_tok": output_tokens,
+        from ...manage.token_operations import token_operations_accessors
+        result = {"text": answer, "in_tok": input_tokens, "out_tok": output_tokens,
                 "execution_started": True, "thread": thread_id, "transport": "codex-exec-mcp",
                 "approval_mode": CODEX_AGENTIC_APPROVAL_FLAG,
                 "required_mcp_servers": list(config._cfg_get("advisor", CODEX_DELEGATE_MCP_ALLOWLIST_KEY, [])),
                 "latency": round(time.monotonic() - started_at, 2), "effort": effort, "error": None}
+        return agent_turn_result(result, *codex_agentic_turn(
+            token_operations_accessors.resolve_read_codex_child_last_lifecycle_event(completed.stdout),
+            completed.stderr))
 
 
 from . import execution_accessors as _execution_accessors

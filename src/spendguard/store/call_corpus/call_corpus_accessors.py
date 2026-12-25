@@ -83,6 +83,7 @@ class BatchTerminalError(RuntimeError):
 
 
 
+CALL_UPPER_BOUND_NANO_COLUMN = "cost_upper_bound_nano"
 CALL_OBSERVATION_NANO_COLUMNS = {column: f"{column}_nano" for column in ("cost", "input_cost_floor")}
 _CONF = {"explicit": 1.0, "truncation": 1.0, "judge": 0.95, "used": 0.6, "mined": 0.5}
 _local = threading.local()
@@ -396,7 +397,8 @@ def _family_settlement_disclosure_bounds(since, family):
     return (("since", ">=", since),) if family or since is not None else ()
 
 
-def check_family_intent_settlements(connection, since, intent, family, read_totals, settlement_error):
+def check_family_intent_settlements(connection, since, intent, family, read_totals, settlement_error,
+                                    read_identities=None):
     """Reject a partial settlement for every intent included in the requested window."""
     ledger_nullable_call_time_predicate = __getattr__("resolve_ledger_nullable_call_time_predicate")
     bind_ledger_time_bound = __getattr__("resolve_bind_ledger_time_bound")
@@ -414,7 +416,8 @@ def check_family_intent_settlements(connection, since, intent, family, read_tota
     for label in labels:
         incomplete = read_totals(connection, since=since_bound, intent=label)
         if incomplete["n"]:
-            raise settlement_error(incomplete["n"], incomplete["input_cost_floor"])
+            named = (read_identities(connection, since_bound, intent=label),) if read_identities else ()
+            raise settlement_error(incomplete["n"], incomplete["input_cost_floor"], *named)
     return __getattr__("resolve_attach_corpus_call_time_disclosure")(
         None, connection, _family_settlement_disclosure_bounds(since_bound, family))
 
@@ -433,8 +436,10 @@ def query_intent_spend_total(connection, available_columns, cut, intent, family,
     if selected_cost_column is None:
         raise RuntimeError("Calls ledger has no cost column")
     if selected_cost_column == nano_cost_column:
+        # A call closed at an operator's upper bound has no measured cost; the cap counts the bound instead.
+        upper_bound = f", {CALL_UPPER_BOUND_NANO_COLUMN}" if CALL_UPPER_BOUND_NANO_COLUMN in available_columns else ""
         cost_expression = (
-        f"COALESCE({nano_cost_column}, ROUND({legacy_cost_column} * {nano_per_usd}))")
+        f"COALESCE({nano_cost_column}, ROUND({legacy_cost_column} * {nano_per_usd}){upper_bound})")
         total_expression = f"COALESCE(SUM({cost_expression}),0)/{nano_per_usd}.0"
     else:
         total_expression = f"COALESCE(SUM({legacy_cost_column}),0)"

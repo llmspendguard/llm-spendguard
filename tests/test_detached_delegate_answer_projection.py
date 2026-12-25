@@ -38,6 +38,7 @@ def answer_projection_adapter_module(spec):
     return ANSWER_PROJECTION_ADAPTER_MODULES[transport_kind]
 
 ANSWER_PROJECTION_TEXT = "stand-in executor answer"
+ANSWER_PROJECTION_COMPLETED_TURN = {"turn_completion": "completed"}
 ANSWER_PROJECTION_EXECUTED_STATUS = "executed"
 ANSWER_PROJECTION_UNRECOVERABLE_REASON = "executor-exited-before-complete-result-was-stored"
 ANSWER_PROJECTION_OWNER_CODE = "import sys; sys.stdin.read()"
@@ -66,7 +67,7 @@ def create_answer_projection_job(provider=None, owner_pid=None, max_lines=None):
 
 
 def answer_projection_payload(provider=None):
-    return {"status": "executed", "execution": {"text": ANSWER_PROJECTION_TEXT},
+    return {"status": "executed", "execution": {"text": ANSWER_PROJECTION_TEXT, **ANSWER_PROJECTION_COMPLETED_TURN},
             "receipt": {"plan": provider}}
 
 
@@ -251,7 +252,8 @@ def test_dead_owner_journal_envelope_text_is_recovered():
         try:
             job_id, execution_id = create_answer_projection_job(owner_pid=owner.pid)
             execution_journal.persist_durable_execution_payload(
-                execution_id, envelope=json.dumps({"text": ANSWER_PROJECTION_TEXT, "exit_code": 0}))
+                execution_id, envelope=json.dumps(
+                    {"text": ANSWER_PROJECTION_TEXT, "exit_code": 0, **ANSWER_PROJECTION_COMPLETED_TURN}))
             execution_journal.terminalize_durable_execution(execution_id, "success")
         finally:
             owner.kill()
@@ -263,7 +265,11 @@ def test_dead_owner_journal_envelope_text_is_recovered():
 
 
 def test_dead_owner_journal_result_text_is_recovered():
-    for captured in (ANSWER_PROJECTION_TEXT, {"text": ANSWER_PROJECTION_TEXT}):
+    # A captured answer that does not say the agent completed its turn is kept, but its job is not done.
+    for captured, state in (
+            ({"text": ANSWER_PROJECTION_TEXT, **ANSWER_PROJECTION_COMPLETED_TURN}, delegate_jobs.DELEGATE_JOB_DONE_STATE),
+            ({"text": ANSWER_PROJECTION_TEXT}, delegate_jobs.DELEGATE_JOB_FAILED_STATE),
+            (ANSWER_PROJECTION_TEXT, delegate_jobs.DELEGATE_JOB_FAILED_STATE)):
         with subprocess.Popen([sys.executable, "-c", ANSWER_PROJECTION_OWNER_CODE],
                               stdin=subprocess.PIPE) as owner:
             try:
@@ -274,7 +280,7 @@ def test_dead_owner_journal_result_text_is_recovered():
                 owner.kill()
                 owner.wait(ANSWER_PROJECTION_WAIT_S)
         result = delegate_jobs.read_delegate_job_result(job_id)
-        assert result["state"] == delegate_jobs.DELEGATE_JOB_DONE_STATE, result
+        assert result["state"] == state, result
         assert result["execution"]["text"] == ANSWER_PROJECTION_TEXT, result
         assert result["receipt"]["status"] == "unavailable", result
 
@@ -393,7 +399,8 @@ def test_recovery_keeps_over_contract_answer_done_and_complete():
                           stdin=subprocess.PIPE) as owner:
         job_id, execution_id = create_answer_projection_job(owner_pid=owner.pid)
         execution_journal.persist_durable_execution_payload(
-            execution_id, envelope=json.dumps({"text": ANSWER_PROJECTION_LONG_TEXT + "\nextra"}))
+            execution_id, envelope=json.dumps(
+                {"text": ANSWER_PROJECTION_LONG_TEXT + "\nextra", **ANSWER_PROJECTION_COMPLETED_TURN}))
         execution_journal.terminalize_durable_execution(execution_id, "success")
         owner.kill()
         owner.wait(ANSWER_PROJECTION_WAIT_S)
@@ -529,7 +536,7 @@ def test_caller_requested_long_answer_is_accepted_and_reported():
     classification = {"kind": "agentic", "why": __name__}
     estimate = {"plan": plan, "model": plan, "input_tokens": ANSWER_PROJECTION_ESTIMATE_TOKENS,
                 "output_tokens": ANSWER_PROJECTION_ESTIMATE_TOKENS}
-    execution = {"text": ANSWER_PROJECTION_LONG_TEXT, "execution_started": True}
+    execution = {"text": ANSWER_PROJECTION_LONG_TEXT, "execution_started": True, **ANSWER_PROJECTION_COMPLETED_TURN}
     with patch.object(delegate_router, "_measured_claude_overage_ratio", return_value=None), \
             patch.object(delegate_router.pricing, "realtime_cost", return_value=ANSWER_PROJECTION_ZERO_COST), \
             patch.object(delegate_router.guard, "record_decision"), \
@@ -716,7 +723,8 @@ def answer_projection_adapter_execution(spec, invoke=None, answer_text=ANSWER_PR
             def codex_transport(command, timeout, environment, workspace):
                 answer_path = Path(command[command.index("--output-last-message") + 1])
                 answer_path.write_text(answer_text)
-                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(
+                    command, 0, stdout=json.dumps({"type": "turn.completed", "usage": {}}) + "\n", stderr="")
 
             patches.enter_context(patch.object(module, "_run_cold_codex_with_reaper",
                                                side_effect=codex_transport))
@@ -724,11 +732,15 @@ def answer_projection_adapter_execution(spec, invoke=None, answer_text=ANSWER_PR
             if transport_kind == "antigravity_exec":
                 stdout = json.dumps({"status": "SUCCESS", "response": answer_text})
             elif transport_kind == "zcode_exec":
-                stdout = json.dumps({"response": answer_text, "usage": {}})
+                stdout = "\n".join(map(json.dumps, (
+                    {"type": "turn.completed", "turnId": __name__, "payload": {"resultType": "success"}},
+                    {"type": "result", "turnId": __name__, "response": answer_text, "usage": {}})))
             elif transport_kind == "kimi_exec":
-                stdout = json.dumps({"role": "assistant", "content": answer_text})
+                stdout = "\n".join(map(json.dumps, (
+                    {"role": "assistant", "content": answer_text}, {"role": "meta", "type": "session.resume_hint"})))
             elif transport_kind == "grok_exec":
-                stdout = answer_text
+                stdout = json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                                     "stopReason": "end_turn", "result": answer_text})
             else:
                 raise AssertionError(f"unhandled agentic lane adapter: {transport_kind}")
             completed = subprocess.CompletedProcess([sys.executable], 0, stdout=stdout, stderr="")

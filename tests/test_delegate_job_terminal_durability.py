@@ -52,7 +52,8 @@ def reproduce_delegate_job_dead_owner_terminal(journal_completed=False):
             if journal_completed:
                 from spendguard.execution_journal import terminalize_durable_execution
                 terminalize_durable_execution(execution_id,
-                                             "success", result="completed before owner died", exit_code=0)
+                                             "success", exit_code=0, result={
+                                                 "text": "completed before owner died", "turn_completion": "completed"})
         finally:
             owner.kill()
             owner.wait(timeout=JOB_DURABILITY_WAIT_S)

@@ -179,7 +179,8 @@ def defect1_serve_one_sizes_scope_to_call(checks):
 # ───────────────────────── Defect #2: terminal accounting records despite an expired ambient scope ─────────
 
 def _assemble_stubbed(**overrides):
-    execution = {"text": "done", "in_tok": 10, "out_tok": 20, "cost": 0.0, "execution_started": True}
+    execution = {"text": "done", "in_tok": 10, "out_tok": 20, "cost": 0.0, "execution_started": True,
+                 "turn_completion": "completed"}
     kwargs = dict(execution=execution, result={"status": "pending"},
                   classification={"kind": "oneshot", "why": "independent answer"},
                   estimate={"plan": "codex", "model": "test-model", "input_tokens": 10, "output_tokens": 20},

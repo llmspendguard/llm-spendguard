@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from contextvars import ContextVar
 
+import shlex
 import sqlite3
 
 
@@ -53,15 +54,38 @@ class LedgerReadError(RuntimeError):
     """A ledger consumer could not obtain a complete answer."""
 
 
+SETTLE_CALL_COMMAND = "settle-call"
+SETTLEABLE_CALL_KIND = "realtime"
+
+
+def describe_unfinished_call(call):
+    """Name one unfinished call and the exact command that closes it."""
+    identity = (f"unfinished call {call['id']} at {call['ts']}, provider {call['provider']}, "
+                f"model {call['model']}, intent {call['intent'] or '(none)'}")
+    if call["kind"] != SETTLEABLE_CALL_KIND:
+        return f"{identity}: a {call['kind']} row, completed when its results are collected"
+    return (f"{identity}: close it with `spendguard {SETTLE_CALL_COMMAND} --call-id {shlex.quote(str(call['id']))} "
+            f"--provider {shlex.quote(str(call['provider']))} --model {shlex.quote(str(call['model']))} "
+            "--reason '<why>'` (uses the most the call can have cost; add --input-tokens and --output-tokens when the "
+            "provider's usage record is known). This is a dry run until --apply is added")
+
+
 class LedgerSettlementIncomplete(LedgerReadError):
     """Recorded input spend exists but the complete settlement is unknown."""
 
-    def __init__(self, incomplete_count, input_cost_floor):
+    def __init__(self, incomplete_count, input_cost_floor, unfinished_calls=()):
         self.incomplete_count = incomplete_count
         self.input_cost_floor = input_cost_floor
-        super().__init__(
+        self.unfinished_calls = tuple(unfinished_calls)
+        self.receipt_summary = (
             f"Calls ledger has {incomplete_count} incomplete settlements; "
             f"known input-cost floor {input_cost_floor!r}; total spend and output tokens are unknown")
+        lines = [self.receipt_summary]
+        lines.extend(describe_unfinished_call(call) for call in self.unfinished_calls)
+        unnamed = incomplete_count - len(self.unfinished_calls)
+        if self.unfinished_calls and unnamed > 0:
+            lines.append(f"and {unnamed} more unfinished")
+        super().__init__("\n  ".join(lines))
 
 
 class LedgerReadTooLarge(LedgerReadError):

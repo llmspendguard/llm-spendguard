@@ -121,7 +121,7 @@ def test_delegate_self_narrated_sanctioned_equivalent_is_warning_not_failure(tmp
     narrated_result = {
         "text": (f"{delegate_router.DELEGATE_TOOL_DEGRADED_MARKER}: {SUBSTRATE_TEST_TOOL} MCP unavailable; "
                  "sanctioned CLI equivalent succeeded."),
-        "execution_started": True,
+        "execution_started": True, "turn_completion": "completed",
         "worktree": {"changed_files": [SUBSTRATE_CHANGED_FILE]},
     }
     with patch.object(delegate_router, "classify_task", return_value=classification), \
@@ -151,7 +151,7 @@ def test_delegate_structured_required_tool_degradation_with_partial_edit_fails_l
                 "input_tokens": 1, "output_tokens": 1, "real_api_usd": 0.0}
     degraded_result = {"text": (f"{delegate_router.DELEGATE_TOOL_DEGRADED_MARKER}: "
                                 f"{SUBSTRATE_TEST_TOOL}: unavailable"),
-                       "execution_started": True}
+                       "execution_started": True, "turn_completion": "completed"}
     with patch.object(delegate_router, "classify_task", return_value=classification), \
             patch.object(delegate_router, "delegation_lanes_ready",
                          return_value={"ready": [SUBSTRATE_TEST_PLAN], "unavailable": []}), \
@@ -179,7 +179,7 @@ def test_delegate_structured_required_tool_degradation_without_work_fails_loud(t
                 "input_tokens": 1, "output_tokens": 1, "real_api_usd": 0.0}
     degraded_result = {"text": (f"{delegate_router.DELEGATE_TOOL_DEGRADED_MARKER}: "
                                 f"{SUBSTRATE_TEST_TOOL}: approval denied"),
-                       "execution_started": True}
+                       "execution_started": True, "turn_completion": "completed"}
     with patch.object(delegate_router, "classify_task", return_value=classification), \
             patch.object(delegate_router, "delegation_lanes_ready",
                          return_value={"ready": [SUBSTRATE_TEST_PLAN], "unavailable": []}), \
@@ -200,7 +200,7 @@ def test_delegate_degradation_with_non_completion_prose_without_work_fails_loud(
     degraded_result = {
         "text": (f"{delegate_router.DELEGATE_TOOL_DEGRADED_MARKER}: "
                  f"{SUBSTRATE_TEST_TOOL}: unavailable\n{SUBSTRATE_NON_COMPLETION_RESULT}"),
-        "execution_started": True,
+        "execution_started": True, "turn_completion": "completed",
     }
     with patch.object(delegate_router, "classify_task", return_value=classification), \
             patch.object(delegate_router, "delegation_lanes_ready",
@@ -231,7 +231,7 @@ def test_delegate_ordinary_success_without_degradation_stays_successful(tmp_path
                          return_value={"ready": [SUBSTRATE_TEST_PLAN], "unavailable": []}), \
             patch.object(delegate_router, "_estimate_route", return_value=estimate), \
             patch.object(delegate_router, "_route_agentic",
-                         return_value={"text": "completed result", "execution_started": True}), \
+                         return_value={"text": "completed result", "execution_started": True, "turn_completion": "completed"}), \
             patch.object(delegate_router.lane_registry, "lane_spec",
                          return_value={"exec": "codex_exec", "provider": SUBSTRATE_TEST_PROVIDER}), \
             patch.object(delegate_router.pricing, "realtime_cost", return_value=0.0), \
@@ -257,7 +257,7 @@ def test_delegate_overlong_result_stays_executed_with_complete_answer(tmp_path):
                          return_value={"ready": [SUBSTRATE_TEST_PLAN], "unavailable": []}), \
             patch.object(delegate_router, "_estimate_route", return_value=estimate), \
             patch.object(delegate_router, "_route_agentic",
-                         return_value={"text": complete_text, "execution_started": True}), \
+                         return_value={"text": complete_text, "execution_started": True, "turn_completion": "completed"}), \
             patch.object(delegate_router.lane_registry, "lane_spec",
                          return_value={"exec": "codex_exec", "provider": SUBSTRATE_TEST_PROVIDER}), \
             patch.object(delegate_router.pricing, "realtime_cost", return_value=0.0), \
@@ -322,7 +322,7 @@ def test_delegate_cwd_provider_and_timeout_are_applied(tmp_path):
             patch.object(delegate_worktrees, "run_isolated_delegate",
                          side_effect=lambda executor, cwd, **isolation_dependencies: executor(cwd)), \
             patch.object(codex_exec, "run_prompt",
-                         return_value={"text": "done", "execution_started": True}) as runner:
+                         return_value={"text": "done", "execution_started": True, "turn_completion": "completed"}) as runner:
         delegate_router._route_agentic(SUBSTRATE_TEST_PLAN, SUBSTRATE_TEST_TASK,
                                        SUBSTRATE_TEST_MODEL, SUBSTRATE_TEST_TIMEOUT_SECONDS, tmp_path)
     arguments = runner.call_args.kwargs

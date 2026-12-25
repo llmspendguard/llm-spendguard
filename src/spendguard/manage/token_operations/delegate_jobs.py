@@ -28,7 +28,7 @@ import uuid
 from pathlib import Path
 
 from ... import config
-from ...store.reference_data import lane_spec
+from ...store.reference_data import AgentTurn, lane_spec
 from ...store.money_ledger import append_locked_spend_deadletter_event, locked_spend_deadletter_path
 from ...store.spend_search import ledger_evidence_persistence_scope
 from .process_group_reaper import (observed_process_group_id, owned_process_group_alive,
@@ -50,6 +50,11 @@ DELEGATE_EXECUTION_DEGRADED_TOOL_ENVELOPE = "delegate_execution_degraded_tool_en
 DELEGATE_EXECUTION_NO_RESULT = "delegate_execution_no_result"
 DELEGATE_EXECUTION_REFUSED = "delegate_execution_refused"
 DELEGATE_EXECUTION_NOT_STARTED = "delegate_execution_not_started"
+DELEGATE_EXECUTION_TURN_REJECTIONS = {
+    AgentTurn.CANCELLED: "delegate_execution_turn_cancelled",
+    AgentTurn.PERMISSION_DENIED: "delegate_execution_permission_denied",
+    AgentTurn.NOT_REPORTED: "delegate_execution_turn_completion_not_reported"}
+DELEGATE_EXECUTOR_UNKNOWN_NAME = "an unknown executor"
 DELEGATE_TOOL_DEGRADED_MARKER = "DEGRADED_TOOL_ENVELOPE"
 DELEGATE_TOOL_DEGRADED_PREFIX = f"{DELEGATE_TOOL_DEGRADED_MARKER}:"
 DELEGATE_JOB_WORKTREE_RECOVERY_LOCK_SUFFIX = ".recovery.lock"
@@ -82,6 +87,20 @@ def extract_delegate_degraded_tool_lines(execution_text):
     return signalled_lines, structured_payloads
 
 
+def _reject_incomplete_agent_turn(execution, executor_name):
+    """Reject an agentic result unless its executor says the vendor reported a completed turn."""
+    status = execution.get(AgentTurn.COMPLETION_FIELD)
+    if status == AgentTurn.COMPLETED:
+        return None
+    detail = execution.get(AgentTurn.DETAIL_FIELD)
+    if status in AgentTurn.REFUSED:
+        return {"reason": DELEGATE_EXECUTION_TURN_REJECTIONS[status],
+                "why": str(detail or execution.get("error") or f"{executor_name} reported the turn as {status}")}
+    return {"reason": DELEGATE_EXECUTION_TURN_REJECTIONS[AgentTurn.NOT_REPORTED],
+            "why": f"{executor_name} did not report whether its agent completed the turn"
+                   + (f"; its stderr: {detail}" if detail else "")}
+
+
 def validate_delegate_execution_result(execution, *, classification, estimate):
     """Apply the same answer contract to live and recovered transport evidence.
 
@@ -92,6 +111,14 @@ def validate_delegate_execution_result(execution, *, classification, estimate):
     if not isinstance(execution, dict):
         return {"reason": DELEGATE_EXECUTION_INVALID_RESULT,
                 "why": "executor returned no structured execution result"}
+    executor_spec = lane_spec(estimate["plan"]) if estimate.get("plan") else None
+    turn_rejection = None
+    if classification.get("kind") == "agentic":
+        executor_name = ((executor_spec or {}).get("agentic_exec") or (executor_spec or {}).get("exec")
+                         or DELEGATE_EXECUTOR_UNKNOWN_NAME)
+        turn_rejection = _reject_incomplete_agent_turn(execution, executor_name)
+        if execution.get(AgentTurn.COMPLETION_FIELD) in AgentTurn.REFUSED:
+            return turn_rejection
     execution_error = execution.get("error")
     execution_text = execution.get("text")
     if execution_error or not isinstance(execution_text, str) or not execution_text.strip():
@@ -103,12 +130,11 @@ def validate_delegate_execution_result(execution, *, classification, estimate):
                 "why": ("delegated execution reported an unavailable required capability; "
                         "the task could not be confirmed complete"),
                 "degraded_tools": degraded_tool_payloads}
-    executor_spec = lane_spec(estimate["plan"]) if estimate.get("plan") else None
     if (classification.get("kind") == "agentic" and executor_spec and executor_spec["exec"] == "codex_exec"
             and execution.get("execution_started") is not True):
         return {"reason": DELEGATE_EXECUTION_NOT_STARTED,
                 "why": "Codex executor supplied no confirmed agent process/thread/turn start"}
-    return None
+    return turn_rejection
 # A codex child writes its own completion evidence, so it can outlive the owner that would have recorded it.
 DELEGATE_JOB_CHILD_COMPLETION_PROVIDER = "codex"
 DELEGATE_JOB_CHILD_COMPLETION_REASON = "owner-lost-child-completed-turn"
@@ -502,7 +528,12 @@ def _project_recovered_delegate_job_result(recovered):
 
 
 def read_codex_child_turn_completion(stdout):
-    """Whether codex's own `--json` event stream ends its last turn in `turn.completed`.
+    """Whether codex's own `--json` event stream ends its last turn in `turn.completed`."""
+    return (read_codex_child_last_lifecycle_event(stdout) or {}).get("type") == DELEGATE_JOB_CODEX_TURN_COMPLETED_EVENT
+
+
+def read_codex_child_last_lifecycle_event(stdout):
+    """The last turn lifecycle event of codex's `--json` stream, or None when it cannot be told.
 
     Parsing of a fixed event format, not a judgement. Fails closed: a later turn start, a failed turn, an
     error event, or an unparseable line after the last lifecycle event all mean the turn is not proven complete.
@@ -517,8 +548,8 @@ def read_codex_child_turn_completion(stdout):
             last_lifecycle_event = None
             continue
         if isinstance(event, dict) and event.get("type") in DELEGATE_JOB_CODEX_TURN_LIFECYCLE_EVENTS:
-            last_lifecycle_event = event["type"]
-    return last_lifecycle_event == DELEGATE_JOB_CODEX_TURN_COMPLETED_EVENT
+            last_lifecycle_event = event
+    return last_lifecycle_event
 
 
 def parse_codex_warm_child_notification(event):
@@ -712,6 +743,7 @@ def promote_lost_delegate_job_from_child_completion(row, recovered):
                "execution": {"text": result_text,
                              "thread": warm["thread"] if warm else parse_execution_codex_thread(recovered["stdout"]),
                              "in_tok": input_tokens, "out_tok": output_tokens, "exit_code": None,
+                             AgentTurn.COMPLETION_FIELD: AgentTurn.COMPLETED,
                              "worktree": worktree},
                "changed_files": worktree.get("changed_files"),
                "receipt": {"status": DELEGATE_JOB_RECEIPT_UNAVAILABLE_STATUS,
@@ -1550,6 +1582,7 @@ from . import token_operations_accessors as _token_operations_accessors
 _token_operations_accessors.set_record_delegate_codex_thread_resolver(record_delegate_codex_thread)
 _token_operations_accessors.set_register_codex_session_lease_resolver(register_codex_session_lease)
 _token_operations_accessors.set_settle_codex_session_lease_resolver(settle_codex_session_lease)
+_token_operations_accessors.set_read_codex_child_last_lifecycle_event_resolver(read_codex_child_last_lifecycle_event)
 _token_operations_accessors.set_reap_terminal_codex_sessions_resolver(reap_terminal_codex_sessions)
 _token_operations_accessors.set__delegate_job_row_resolver(_delegate_job_row)
 _token_operations_accessors.set_recover_delegate_job_execution_resolver(recover_delegate_job_execution)

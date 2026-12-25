@@ -38,7 +38,8 @@ def test_delegate_reap_recovers_terminal_result_before_reclaim():
             execution_id = execution_journal.begin_durable_execution(
                 metadata={"owner_pid": owner.pid})
             execution_journal.terminalize_durable_execution(
-                execution_id, "success", result=DELEGATE_REAP_RECOVERY_RESULT, exit_code=0)
+                execution_id, "success", exit_code=0,
+                result={"text": DELEGATE_REAP_RECOVERY_RESULT, "turn_completion": "completed"})
         finally:
             owner.kill()
             owner.wait(timeout=DELEGATE_REAP_RECOVERY_OWNER_WAIT_S)

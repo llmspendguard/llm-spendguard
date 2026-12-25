@@ -56,6 +56,7 @@ DELEGATE_ROUTE_MAIN_THREAD = "main-thread"
 DELEGATE_CLASSIFIER_CACHE_FILENAME = "delegate-route-verdicts.json"
 DELEGATE_CLASSIFIER_PLAN_VERSION = "delegate-route-v2"
 DELEGATE_INCREMENTAL_SUBSCRIPTION_USD = 0.0
+DELEGATE_MODEL_NOT_REPORTED = "not-reported"
 DELEGATE_WORKER_REQUEST_FILENAME = "delegate-request.json"
 DELEGATE_WORKER_MODULE = "spendguard.manage.token_operations.delegate_worker"
 DELEGATE_UNGOVERNED_CODEX_FALLBACK = "raw `codex exec`"
@@ -519,6 +520,26 @@ def _route_agentic(plan, prompt, model, timeout, cwd, warm=False, max_lines=None
                                         plan=plan, model=model, cwd=cwd)
 
 
+def _served_delegate_model_value(execution, estimate, provider, input_tokens, output_tokens):
+    """Name the model that ran and value its tokens, as (model, value, basis note).
+
+    An executor that reports its model does so as ``served_model``; None there means its CLI did not name one.
+    """
+    requested_model = estimate["model"]
+    served_model = execution.get("served_model", requested_model)
+    note = ""
+    if served_model != requested_model:
+        note = f"; requested {requested_model}, which the executor did not run"
+    try:
+        value = pricing.realtime_cost(served_model or requested_model, input_tokens, output_tokens, provider=provider)
+    except pricing.PriceUnknownError:
+        if served_model == requested_model:
+            raise
+        value = pricing.realtime_cost(requested_model, input_tokens, output_tokens, provider=provider)
+        note += f"; {served_model} has no known price, valued at the {requested_model} price"
+    return served_model or DELEGATE_MODEL_NOT_REPORTED, float(value or 0), note
+
+
 def _assemble_delegate_execution_result(execution, *, result, classification, estimate, intent, changed_files,
                                         max_lines=None):
     """Validate one execution and assemble the established inline delegate result shape."""
@@ -533,8 +554,8 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
     actual_in = int(execution.get("in_tok") or estimate["input_tokens"])
     actual_out = int(execution.get("out_tok") or estimate["output_tokens"])
     spec = lane_registry.lane_spec(estimate["plan"])
-    actual_value = float(pricing.realtime_cost(estimate["model"], actual_in, actual_out,
-                                               provider=spec["provider"]) or 0)
+    served_model, actual_value, model_note = _served_delegate_model_value(
+        execution, estimate, spec["provider"], actual_in, actual_out)
     actual_api = float(execution.get("cost") or 0)
     # Mandatory terminal success-accounting for an already-COMPLETED delegation. The ENTIRE ledger-touching
     # region here — READING the measured overage ratio (a ledger query) and WRITING the decision/saving — must
@@ -549,7 +570,7 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
     with ledger_evidence_persistence_scope():
         ratio = _measured_claude_overage_ratio()
         avoided = actual_value * ratio if ratio is not None else None
-        guard.record_decision(intent=intent, requested_model="claude-overage", chosen_model=estimate["model"],
+        guard.record_decision(intent=intent, requested_model="claude-overage", chosen_model=served_model,
                               counterfactual_usd=avoided or 0, actual_usd=actual_api,
                               saved_usd=max(0, (avoided or 0) - actual_api),
                               basis="delegate", why=classification["why"])
@@ -559,11 +580,11 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
     else:
         path = "cold execution" if execution.get("transport") else "warm daemon" if execution.get("turn") else "execution path unknown"
         est_value_basis = f"token estimate ({path}); reconcile plan value via `spendguard codex sync`"
-    receipt = {"plan": estimate["plan"], "model": estimate["model"], "real_api_usd": actual_api,
+    receipt = {"plan": estimate["plan"], "model": served_model, "real_api_usd": actual_api,
                "subscription_usd": DELEGATE_INCREMENTAL_SUBSCRIPTION_USD,
                "est_value_usd": actual_value, "saved_overage_usd": avoided,
                "saved_overage_basis": "ledger counterfactual" if ratio is not None else "unavailable",
-               "est_value_basis": est_value_basis}
+               "est_value_basis": est_value_basis + model_note}
     if execution.get("sandbox_policy") is not None:
         receipt["sandbox"] = execution.get("sandbox")
         receipt["sandbox_policy"] = execution["sandbox_policy"]

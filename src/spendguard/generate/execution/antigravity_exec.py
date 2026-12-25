@@ -327,8 +327,13 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     finally:
         if neutral_cwd:
             shutil.rmtree(neutral_cwd, ignore_errors=True)
-    from .subscription_cli_results import antigravity_completed_response, decode_lane_completed_output
-    return antigravity_completed_response(decode_lane_completed_output(r), t0, _result_obj, _usage_from_result, _error_result)
+    from .subscription_cli_results import (agent_turn_result, antigravity_agentic_turn,
+                                           antigravity_completed_response, decode_lane_completed_output)
+    completed = decode_lane_completed_output(r)
+    result = antigravity_completed_response(completed, t0, _result_obj, _usage_from_result, _error_result)
+    if agentic and not result["error"]:
+        return agent_turn_result(result, *antigravity_agentic_turn(_result_obj(completed.stdout)))
+    return result
 
 
 from . import execution_accessors as _execution_accessors

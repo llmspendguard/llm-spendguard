@@ -522,14 +522,21 @@ def require_complete_metered_settlements(since=None, project=None, *, time_budge
     if not pathlib.Path(config.db_path()).exists():
         return
     from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_incomplete_call_settlements as read_incomplete_call_settlements, resolve__read_incomplete_settlement_totals as _read_incomplete_settlement_totals
+    from spendguard.store.spend_search.ledger_read_accessors import (
+        resolve_read_incomplete_call_settlements as read_incomplete_call_settlements,
+        resolve__read_incomplete_settlement_totals as _read_incomplete_settlement_totals,
+        resolve__read_unfinished_call_identities as _read_unfinished_call_identities,
+        resolve__ledger_read_connection as _ledger_read_connection)
+    coverage_options = {} if time_budget is None else {"time_budget": time_budget}
     if connection is not None:
         coverage = _read_incomplete_settlement_totals(connection, since, project)
     else:
-        coverage_options = {} if time_budget is None else {"time_budget": time_budget}
         coverage = read_incomplete_call_settlements(since=since, project=project, **coverage_options)
     if coverage["n"]:
-        raise LedgerSettlementIncomplete(coverage["n"], coverage["input_cost_floor"])
+        with (contextlib.nullcontext(connection) if connection is not None
+              else _ledger_read_connection(**coverage_options)) as identity_connection:
+            unfinished_calls = _read_unfinished_call_identities(identity_connection, since, project)
+        raise LedgerSettlementIncomplete(coverage["n"], coverage["input_cost_floor"], unfinished_calls)
 
 
 def _require_budget_settlement_within_deadline(started, deadline_s, since=None, project=None):

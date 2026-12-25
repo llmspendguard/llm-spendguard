@@ -85,6 +85,18 @@ LANES = [
 _BY_LANE = {r["lane"]: r for r in LANES}
 
 
+class AgentTurn:
+    """How an agentic executor's result says the vendor's agent ended its turn, from what the vendor CLI reports."""
+
+    COMPLETION_FIELD = "turn_completion"
+    DETAIL_FIELD = "turn_completion_detail"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"                  # the CLI reports a turn that stopped before its normal end
+    PERMISSION_DENIED = "permission_denied"  # the turn ended, but the CLI reports tool calls it refused to run
+    NOT_REPORTED = "not_reported"            # the CLI output says nothing about how the turn ended
+    REFUSED = (CANCELLED, PERMISSION_DENIED)
+
+
 def all_lanes():
     """Every lane name, sorted — the ONE list to iterate (never a hardcoded set)."""
     return sorted(_BY_LANE)
