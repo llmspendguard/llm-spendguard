@@ -63,7 +63,7 @@ def test_distribution_running_api_disabled_is_straggler():
 
 
 def test_distribution_running_api_guard_removal_is_red():
-    original = distribution.attest_distribution_api_consumers
+    original = distribution.observe_distribution_api_consumer
     guard = ' and candidate.get("gate_enforcing") is True'
     source = inspect.getsource(original)
     assert source.count(guard) == 1

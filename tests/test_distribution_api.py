@@ -40,8 +40,8 @@ def exercise_distribution_api_red_green():
     def repair_api_fixture_registration(**arguments):
         # distribute asks restart_stale to observe the outcome within the declared confirmation
         # wait; the mock confirms nothing, so the row is judged on the pre-restart observation.
-        assert arguments == {"apply": True, "consumer_id": str(API_FIXTURE_PID),
-                             "all_supervised": True, "confirm": True}
+        assert arguments == {"apply": True, "consumer_id": [str(API_FIXTURE_PID)],
+                             "all_supervised": True, "confirm": True, "target_version": API_FIXTURE_VERSION}
         state.update(consumer=copy.deepcopy(clean), probe=copy.deepcopy(clean_probe), identity=fleet._FLEET_PID_VERIFIED_LIVE)
         return {fleet.FLEET_RESTART_REQUESTED_KEY: [{"pid": API_FIXTURE_PID}]}
 
@@ -66,17 +66,19 @@ def exercise_distribution_api_red_green():
             assert not green[0]["straggler_reason"]
             restart.reset_mock()
             mutate()
-            tree = ast.parse(inspect.getsource(distribution_api.attest_distribution_api_consumers))
+            tree = ast.parse(inspect.getsource(distribution_api.observe_distribution_api_consumer))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Assign) and any(isinstance(name, ast.Name) and name.id == axis for name in node.targets):
                     node.value = ast.Constant(True)
             namespace = dict(vars(distribution_api))
             namespace["__name__"] = distribution_api.__name__
             exec(compile(ast.fix_missing_locations(tree), __file__, "exec"), namespace)
-            mutant_rows = namespace["attest_distribution_api_consumers"](target, check=True, settings={})
+            with patch.object(distribution_api, "observe_distribution_api_consumer",
+                              namespace["observe_distribution_api_consumer"]):
+                mutant_rows = distribution_api.attest_distribution_api_consumers(target, check=True, settings={})
             assert not mutant_rows[0]["straggler_reason"], "removed check must break the red assertion"
-            repair_api_fixture_registration(apply=True, consumer_id=str(API_FIXTURE_PID),
-                                            all_supervised=True, confirm=True)
+            repair_api_fixture_registration(apply=True, consumer_id=[str(API_FIXTURE_PID)],
+                                            all_supervised=True, confirm=True, target_version=API_FIXTURE_VERSION)
         with patch.object(fleet, "restart_stale", return_value={}):
             # A restart is required only for a non-converged process; an empty restart result
             # then names the refusal instead of the pre-restart verdict silently converging.

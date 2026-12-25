@@ -1003,12 +1003,39 @@ def fleet_restart_confirm_timeout_s():
     return float(config._cfg_get("fleet", "restart_confirm_timeout_s", FLEET_RESTART_CONFIRM_TIMEOUT_DEFAULT_S))
 
 
-def confirm_fleet_restarts(requested, green_sha, *, clock=time.monotonic, sleep=time.sleep):
-    """Observe requested supervised restarts until each runs the green commit, bounded by the declared wait.
+def fleet_registration_predates_restart(registration, pre_restart_inventory):
+    """Return whether this registration is a process already registered before the restart request.
 
-    Only launchd-supervised rows can confirm: the restarted process re-registers under the same
-    label with its newly frozen served SHA. Rows still pending when the declared wait expires are
-    reported by the caller as not observed converged; uncertainty never confirms."""
+    A process is its pid plus its create time: a reused pid with another create time is a new
+    process. With either create time missing the two cannot be told apart, so they count as the
+    same process and the registration proves nothing about the restart."""
+    created = registration.get("pid_create_time")
+    return any(registration.get("pid") == process["pid"]
+               and (created is None or process.get("pid_create_time") is None
+                    or created == process["pid_create_time"])
+               for process in pre_restart_inventory)
+
+
+def fleet_registration_on_target(registration, green_sha, target_version):
+    """Return whether a registration's own frozen identity is the rollout target.
+
+    An editable install registers the commit it imported, and that commit alone decides. A wheel
+    install registers no commit by design (``release.served_sha``), so its version decides."""
+    served_sha = registration.get("served_sha")
+    if served_sha is None:
+        return bool(target_version) and registration.get("version") == target_version
+    return bool(green_sha) and served_sha == green_sha
+
+
+def confirm_fleet_restarts(requested, green_sha, target_version, pre_restart_inventory, *,
+                           clock=time.monotonic, sleep=time.sleep):
+    """Observe every requested supervised restart within ONE declared wait shared by all of them.
+
+    Only launchd-supervised rows can confirm: a process that did not exist before the request
+    registers under the same label, proven live, with an identity on the target. This observes
+    that the restart happened; the caller still proves the installation behind the registration.
+    Rows still pending when the declared wait expires are reported by the caller as not observed
+    converged; uncertainty never confirms."""
     pending = {entry["launchd_label"] for entry in requested if entry.get("launchd_label")}
     confirmed = []
     deadline = clock() + max(0.0, fleet_restart_confirm_timeout_s())
@@ -1019,13 +1046,29 @@ def confirm_fleet_restarts(requested, green_sha, *, clock=time.monotonic, sleep=
             label = row.get("supervision_ref") if row.get("supervision_mode") == SUPERVISION_LAUNCHD else None
             if (label in pending and row.get("identity_verified")
                     and row.get("liveness") == _FLEET_PID_VERIFIED_LIVE
-                    and green_sha and row.get("served_sha") == green_sha):
+                    and not fleet_registration_predates_restart(row, pre_restart_inventory)
+                    and fleet_registration_on_target(row, green_sha, target_version)):
                 confirmed.append({"pid": row["pid"], "launchd_label": label,
-                                  "target_sha": green_sha, "registration": row})
+                                  "target_sha": green_sha, "target_version": target_version,
+                                  "registration": row})
                 pending.discard(label)
         if pending:
             sleep(min(FLEET_RESTART_CONFIRM_POLL_INTERVAL_S, max(0.0, deadline - clock())))
     return confirmed
+
+
+def fleet_restart_outcome_for_consumer(outcome, consumer):
+    """Narrow one ``restart_stale`` result to the entries about one pre-restart registration.
+
+    Entries that name no process (an inventory gap that refused the whole request) concern every
+    consumer and are kept; a confirmation names the successor, so it is matched by label."""
+    def concerns_consumer(key, entry):
+        if key == FLEET_RESTART_CONFIRMED_KEY:
+            return entry.get("launchd_label") == consumer.get("supervision_ref")
+        return entry.get("pid") in (None, consumer["pid"])
+
+    return {key: [entry for entry in value if concerns_consumer(key, entry)] if isinstance(value, list) else value
+            for key, value in outcome.items()}
 
 
 def kickstart_declared_launchd_consumer(label):
@@ -1060,14 +1103,16 @@ def fleet_restart_inventory_failures(inventory):
             for row in inventory if row.get("classification") == "UNREVIEWED"]
 
 
-def restart_stale(apply=False, consumer_id=None, all_supervised=False, confirm=False):
+def restart_stale(apply=False, consumer_id=None, all_supervised=False, confirm=False, target_version=None):
     """Bring the fleet onto the green commit. For each STALE live consumer, resolve its launchd label; a
     launchd-MANAGED one is kickstarted (`launchctl kickstart -k` → it respawns onto the latest code). An unsupervised
     stale process is NEVER killed (we could not bring it back) — daemons are returned in `warn` for the operator to
     restart, while ephemeral one-shots are returned in `transient` because they will exit on their own. `apply=False`
-    (default) is a DRY RUN: it reports what it WOULD do without touching anything. With `confirm=True` an applied
-    request is then observed within the declared `fleet.restart_confirm_timeout_s` wait and each label proven back
-    on the green commit is appended to `confirmed` with its post-restart registration. Returns
+    (default) is a DRY RUN: it reports what it WOULD do without touching anything. `consumer_id` selects one
+    consumer pid, or several when given a collection. With `confirm=True` every restart is requested first and all of
+    them are then observed within ONE declared `fleet.restart_confirm_timeout_s` wait; each label whose new process
+    registers on the target is appended to `confirmed` with that registration. The target is the green commit, or
+    `target_version` for a wheel install, which registers no commit. Returns
     {restarted:[...], confirmed:[...], warn:[...], transient:[...], dry_run:bool}. $0, never raises — a restart
     hiccup is reported, not thrown."""
     restarted, requested, confirmed, failed, warn, transient = [], [], [], [], [], []
@@ -1084,14 +1129,19 @@ def restart_stale(apply=False, consumer_id=None, all_supervised=False, confirm=F
                 FLEET_RESTART_REQUESTED_KEY: requested, FLEET_RESTART_FAILURE_KEY: failed,
                 "warn": warn, FLEET_RESTART_TRANSIENT_KEY: transient, "dry_run": not apply,
                 "disabled": apply and not enabled}
+    selected_ids = (None if consumer_id is None else {str(consumer_id)} if isinstance(consumer_id, (str, int))
+                    else {str(selected) for selected in consumer_id})
+    # One kickstart restarts everything launchd runs under a label: asking again for a second
+    # registration of that label would kill the process the first request just started.
+    label_actions = {}
     for c in inventory:
-        if consumer_id is not None and str(c["pid"]) != str(consumer_id):
+        if selected_ids is not None and str(c["pid"]) not in selected_ids:
             continue
         if not c.get("identity_verified"):
             warn.append({"pid": c["pid"], "cmdline": c["cmdline"],
                          "why": "stale but pid identity could not be verified — not kickstarting"})
             continue
-        if not all_supervised and consumer_id is None and not c.get("stale"):
+        if not all_supervised and selected_ids is None and not c.get("stale"):
             if c.get("stale") is None:
                 warn.append({"pid": c["pid"], "cmdline": c["cmdline"], "why": "version unknown vs green (pinned install?)"})
             continue
@@ -1122,10 +1172,12 @@ def restart_stale(apply=False, consumer_id=None, all_supervised=False, confirm=F
             warn.append({"pid": c["pid"], "cmdline": c["cmdline"],
                          "why": "control-plane restarts disabled by kill switch"})
             continue
-        try:
-            action = kickstart_declared_launchd_consumer(label)
-        except Exception as exc:
-            action = {"ok": False, "detail": "%s: %s" % (type(exc).__name__, exc)}
+        if label not in label_actions:
+            try:
+                label_actions[label] = kickstart_declared_launchd_consumer(label)
+            except Exception as exc:
+                label_actions[label] = {"ok": False, "detail": "%s: %s" % (type(exc).__name__, exc)}
+        action = label_actions[label]
         restarted.append({"pid": c["pid"], "launchd_label": label,
                           "action": "kickstarted" if action.get("ok") else "kickstart FAILED",
                           "detail": action.get("detail")})
@@ -1135,7 +1187,7 @@ def restart_stale(apply=False, consumer_id=None, all_supervised=False, confirm=F
         else:
             requested.append({"pid": c["pid"], "launchd_label": label, "target_sha": green_sha})
     if apply and confirm and requested:
-        confirmed.extend(confirm_fleet_restarts(requested, green_sha))
+        confirmed.extend(confirm_fleet_restarts(requested, green_sha, target_version, inventory))
     return {"restarted": restarted, FLEET_RESTART_CONFIRMED_KEY: confirmed,
             FLEET_RESTART_REQUESTED_KEY: requested,
             FLEET_RESTART_FAILURE_KEY: failed, "warn": warn,

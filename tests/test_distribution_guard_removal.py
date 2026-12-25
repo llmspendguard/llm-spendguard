@@ -89,13 +89,13 @@ def distribution_api_guard_fixture():
 
 def exercise_distribution_api_enforcement_guard_removal():
     with distribution_api_guard_fixture() as (state, rejects):
-        mutant = compile_distribution_guard_removal(guard_api.attest_distribution_api_consumers, (
+        mutant = compile_distribution_guard_removal(guard_api.observe_distribution_api_consumer, (
             ('candidate.get("gate_enforcing") is True', 'True'),))
         for unproven in (False, None, "true"):
             state["registration"]["gate_enforcing"] = unproven
-            require_distribution_guard_mutant_killed(rejects, guard_api, "attest_distribution_api_consumers", mutant)
+            require_distribution_guard_mutant_killed(rejects, guard_api, "observe_distribution_api_consumer", mutant)
         del state["registration"]["gate_enforcing"]
-        require_distribution_guard_mutant_killed(rejects, guard_api, "attest_distribution_api_consumers", mutant)
+        require_distribution_guard_mutant_killed(rejects, guard_api, "observe_distribution_api_consumer", mutant)
 
 
 def exercise_distribution_api_probe_confirmation_guard_removal():
@@ -103,17 +103,17 @@ def exercise_distribution_api_probe_confirmation_guard_removal():
         state["probe"]["confirmed"] = False
         # Remove only the API health guard. The separate version proof must
         # remain unchanged; the rejection assertion also requires unhealthy.
-        api_mutant = compile_distribution_guard_removal(guard_api.attest_distribution_api_consumers, (
+        api_mutant = compile_distribution_guard_removal(guard_api.observe_distribution_api_consumer, (
             ('probe.get("confirmed")', 'True'),))
-        require_distribution_guard_mutant_killed(rejects, guard_api, "attest_distribution_api_consumers", api_mutant)
+        require_distribution_guard_mutant_killed(rejects, guard_api, "observe_distribution_api_consumer", api_mutant)
 
 
 def exercise_distribution_api_probe_enforcement_guard_removal():
     with distribution_api_guard_fixture() as (state, rejects):
         state["probe"]["gate_enforcing"] = False
-        mutant = compile_distribution_guard_removal(guard_api.attest_distribution_api_consumers, (
+        mutant = compile_distribution_guard_removal(guard_api.observe_distribution_api_consumer, (
             ('probe.get("gate_enforcing")', 'True'),))
-        require_distribution_guard_mutant_killed(rejects, guard_api, "attest_distribution_api_consumers", mutant)
+        require_distribution_guard_mutant_killed(rejects, guard_api, "observe_distribution_api_consumer", mutant)
 
 
 def exercise_distribution_api_restart_uses_current_registration():
@@ -145,10 +145,10 @@ def exercise_distribution_api_restart_confirmed_guard_removal():
             assert len(rows) == 1 and rows[0]["on_version"] and rows[0]["healthy"], rows
             assert rows[0]["straggler_reason"] is None, rows
 
-        mutant = compile_distribution_guard_removal(guard_api.attest_distribution_api_consumers, (
-            ("restarted.get(fleet.FLEET_RESTART_CONFIRMED_KEY)", "None"),))
+        mutant = compile_distribution_guard_removal(guard_api.restart_unconverged_distribution_api_consumers, (
+            ("outcome.get(fleet.FLEET_RESTART_CONFIRMED_KEY)", "None"),))
         require_distribution_guard_mutant_killed(assert_post_restart_row_is_green, guard_api,
-                                               "attest_distribution_api_consumers", mutant)
+                                               "restart_unconverged_distribution_api_consumers", mutant)
 
 
 @contextlib.contextmanager

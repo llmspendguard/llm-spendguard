@@ -270,7 +270,9 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
             for fixture_patch in patches:
                 stack.enter_context(fixture_patch)
             refresh = stack.enter_context(patch.object(distribution.setup, 'refresh_consumer_wheel_package', wraps=original_refresh))
-            restarts = stack.enter_context(patch.object(fleet, 'restart_stale', return_value={fleet.FLEET_RESTART_REQUESTED_KEY: True}))
+            restarts = stack.enter_context(patch.object(
+                fleet, 'restart_stale', side_effect=lambda **arguments: {fleet.FLEET_RESTART_REQUESTED_KEY: [
+                    {'pid': int(consumer_id)} for consumer_id in arguments['consumer_id']]}))
             distribution.release.promote_release(sha, allow_dirty=True)
             with patch.object(sys, 'executable', str(consumers[0][1])), patch.object(sys, 'prefix', str(consumers[0][0])):
                 assert fleet.register_enforcing_interpreter(), fleet._registration_failure

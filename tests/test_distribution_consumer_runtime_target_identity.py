@@ -61,7 +61,7 @@ def test_distribution_promoted_checkout_registered_consumer():
                     stack.enter_context(patch.object(distribution, "probe_distribution_interpreter", return_value=probe))
                     stack.enter_context(patch.object(distribution, "attest_distribution_daemons", return_value=[]))
                     stack.enter_context(patch.object(distribution, "attest_distribution_host", return_value=distribution.distribution_surface_row("host", "host", True, True, probe=probe)))
-                    restart = stack.enter_context(patch.object(fleet, "restart_stale", return_value={fleet.FLEET_RESTART_REQUESTED_KEY: True}))
+                    restart = stack.enter_context(patch.object(fleet, "restart_stale", return_value={fleet.FLEET_RESTART_REQUESTED_KEY: []}))
                     result = distribution.distribute_fleet()
                 row = next(row for row in result["surfaces"] if row["surface"] == f"api:{pid}")
                 assert row["on_version"], row
@@ -144,7 +144,7 @@ def runtime_identity_scenario(root, scenario):
         stack.enter_context(patch.object(distribution, "attest_distribution_host", return_value=distribution.distribution_surface_row("host", "host", True, True, probe=probe)))
         stack.enter_context(patch.object(fleet, "running_consumers", return_value=consumers))
         stack.enter_context(patch.object(fleet, "_classify_fleet_pid_identity", return_value=fleet._FLEET_PID_VERIFIED_LIVE))
-        restart = stack.enter_context(patch.object(fleet, "restart_stale", return_value={fleet.FLEET_RESTART_REQUESTED_KEY: True}))
+        restart = stack.enter_context(patch.object(fleet, "restart_stale", return_value={fleet.FLEET_RESTART_REQUESTED_KEY: []}))
         result = distribution.distribute_fleet()
     return result, {row["surface"]: row for row in result["surfaces"]}, restart.call_args_list, [str(consumer["pid"]) for consumer in consumers]
 

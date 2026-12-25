@@ -84,7 +84,7 @@ def test_distribution_api_uses_pin():
               patch.object(fleet, "_classify_fleet_pid_identity", return_value=fleet._FLEET_PID_VERIFIED_LIVE),
               patch.object(distribution, "probe_distribution_interpreter", return_value=probe),
               patch.object(distribution, "inspect_distribution_install", return_value={}),
-              patch.object(fleet, "restart_stale", return_value={fleet.FLEET_RESTART_REQUESTED_KEY: True}) as restart):
+              patch.object(fleet, "restart_stale", return_value={fleet.FLEET_RESTART_REQUESTED_KEY: [{"pid": 123}]}) as restart):
             target = {"version": OTHER, "sha": "release"}
             row = distribution.attest_distribution_api_consumers(target, check=True, settings={})[0]
             assert row["on_version"] and row["healthy"] and row["pinned_version"] == PIN, row
@@ -107,8 +107,8 @@ def test_distribution_api_uses_pin():
             assert row["action_taken"] != "would-restart", row
             (root / setup.VENV_VERSION_PIN_MARKER).unlink()
             distribution.attest_distribution_api_consumers(target, settings={})
-            restart.assert_called_once_with(apply=True, consumer_id=str(consumer["pid"]),
-                                            all_supervised=True, confirm=True)
+            restart.assert_called_once_with(apply=True, consumer_id=[str(consumer["pid"])],
+                                            all_supervised=True, confirm=True, target_version=OTHER)
 
 
 def test_fleet_pin_mismatch_is_visible_failure():
