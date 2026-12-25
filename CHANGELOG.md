@@ -43,6 +43,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 ### Tests
 - Three lane-probe cases and the governance cold-start case are ordered by events on a still clock, so they pass on a
   loaded machine. The queue saturation-retry case is deterministic.
+- The rate-limit retry cases record only the retry wait of the call under test, not every thread's sleep, and the
+  architecture guard test scans the real package once per gate instead of once per case.
 
 ### Known limits
 - A realtime call with no timeout and `retries` above zero can still be sent twice; a 429 retransmit ignores `retries`.
