@@ -23,7 +23,7 @@ def test_distribution_refused_consumer_is_not_restarted():
     result, rows, pythons, _, _, _, restarts = distribution_fleet_real_venv_case(
         [{0, 1}, {0}], consumer_restarts=True)
     requested = [call.kwargs['consumer_id'] for call in restarts]
-    assert requested == ['1'], (requested, result)
+    assert requested == [['1']], (requested, result)
     assert rows['api:2']['straggler_reason'] == rows[pythons[1]]['straggler_reason']
     assert rows[pythons[1]]['straggler_reason']
 

@@ -25,7 +25,7 @@ PRUNE_TARGET = {"version": "prune-fixture-version", "sha": "prune-fixture-sha"}
 PRUNE_PENDING_PID = 907
 
 
-def prune_distribution_stack(inventory):
+def prune_distribution_stack(inventory, api_rows=()):
     """Patch distribute_fleet's external seams; the registration store stays real."""
     stack = contextlib.ExitStack()
     for owner, attribute, value in (
@@ -39,7 +39,7 @@ def prune_distribution_stack(inventory):
         (distribution.fleet, "running_consumers", []),
         (distribution, "prepare_distribution_checkout", "prune-fixture-checkout"),
         (distribution, "ensure_distribution_wheel", "prune-fixture-wheel"),
-        (distribution, "attest_distribution_api_consumers", []),
+        (distribution, "attest_distribution_api_consumers", list(api_rows)),
         (distribution, "attest_distribution_daemons", []),
         (distribution, "attest_distribution_host",
          distribution.distribution_surface_row("host", "host", True, True)),
@@ -143,6 +143,30 @@ def test_rollout_successful_apply_prunes_absent_registrations():
     print("OK successful apply prunes proven-absent registrations; check stays read-only")
 
 
+def test_rollout_apply_with_straggler_still_prunes_absent_registrations():
+    """Another row's verdict never decides whether a proven-absent registration is retired."""
+    absent = Path(config.HOME) / "prune-fixture-absent-beside-straggler"
+    present = Path(config.HOME) / "prune-fixture-present-beside-straggler"
+    (present / "bin").mkdir(parents=True)
+    (present / "bin" / "python").touch()
+    fleet._fleet_db().close()
+    with sqlite3.connect(Path(config.HOME) / "fleet.db") as connection:
+        connection.executemany(
+            "INSERT INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen) VALUES(?,?,?,?)",
+            [(str(root / "bin" / "python"), str(root), "prune-fixture", "prune-fixture")
+             for root in (absent, present)])
+    straggler = distribution.distribution_surface_row("prune-fixture-straggler", "api")
+    with prune_distribution_stack({"interpreters": [], "gaps": []}, api_rows=[straggler]):
+        result = distribution.distribute_fleet()
+    assert result["exit_code"] == 1, result["summary"]
+    assert result["summary"]["stragglers"] == ["prune-fixture-straggler"], result["summary"]
+    assert result["summary"]["absent_registrations_pruned"] == 1, result["summary"]
+    registered = {row["python_executable"] for row in fleet.registered_interpreters()}
+    assert str(present / "bin" / "python") in registered, registered
+    assert str(absent / "bin" / "python") not in registered, registered
+    print("OK an apply with a straggler still prunes proven-absent registrations only")
+
+
 def test_rollout_non_failing_classes_carry_move_paths():
     """Every class that is neither converged nor straggler nor unreviewed names its move path."""
     probe = {"confirmed": True, "version": PRUNE_TARGET["version"],
@@ -178,5 +202,6 @@ def test_rollout_non_failing_classes_carry_move_paths():
 if __name__ == "__main__":
     test_rollout_pending_processes_listed_without_arguments()
     test_rollout_successful_apply_prunes_absent_registrations()
+    test_rollout_apply_with_straggler_still_prunes_absent_registrations()
     test_rollout_non_failing_classes_carry_move_paths()
     print("OK rollout pending verdict and absent registration prune")
