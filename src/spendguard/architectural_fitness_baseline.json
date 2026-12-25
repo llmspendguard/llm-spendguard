@@ -144,6 +144,12 @@
       "reason": "Compatibility parameter retained by _fan_budget_tracker; existing callers pass vendor count but shared-budget reservation now operates on token allocation.",
       "qualified_name": "_fan_budget_tracker.n_vendors",
       "kind": "unused variable"
+    },
+    {
+      "path": "src/spendguard/store/spend_search/ledger_read.py",
+      "reason": "read_recorded_call_total keeps allow_unsettled on the API and MCP surfaces so existing callers that pass it keep working; an unfinished call no longer refuses the read, so the argument has no effect. Remove it together with LedgerSettlementIncomplete once callers are checked.",
+      "qualified_name": "read_recorded_call_total.allow_unsettled",
+      "kind": "unused variable"
     }
   ],
   "dead_confidence": 100,
