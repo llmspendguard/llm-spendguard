@@ -120,6 +120,10 @@ class LedgerWriteOutcomeUnknown(LedgerReadTimeout):
 class LedgerStartupDeadline(LedgerQueryDeadline):
     """The ledger writer or its schema exceeded the startup budget."""
 
+    def __init__(self, budget):
+        self.budget = budget
+        LedgerReadError.__init__(self, f"Ledger writer or schema startup exceeded its budget of {budget} seconds")
+
 
 class LedgerRequestAbandoned(LedgerReadError):
     """The serving transport abandoned its request; no complete answer exists."""

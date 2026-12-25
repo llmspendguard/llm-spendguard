@@ -670,6 +670,15 @@ def enqueue_ledger_write(callback, on_failure, path=None):
         _ledger_writer_registry_lock.release()
 
 
+def request_deadline_precedes_writer_startup(parent_scope, startup_scope, deadline_at):
+    """Whether the request's own limit, not the startup budget, bounds the wait for a starting writer."""
+    if deadline_at is not None and deadline_at <= startup_scope.deadline_at:
+        return True
+    return parent_scope is not None and (
+        parent_scope.deadline_s < config.LEDGER_STARTUP_BUDGET_S
+        or (parent_scope.ledger_operation_budget and parent_scope.deadline_at <= startup_scope.deadline_at))
+
+
 def _run_admitted_ledger_write(callback, path=None, *, deadline_at=None):
     """Synchronously apply one callback on the sole connection for this ledger."""
     from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline, LedgerStartupDeadline
@@ -711,19 +720,20 @@ def _run_admitted_ledger_write(callback, path=None, *, deadline_at=None):
                         startup_deadline = min(startup_deadline, deadline_at)
                     ready_started = time.monotonic()
                     ready = owner.ready.wait(timeout=max(0, startup_deadline - ready_started))
+                    startup_expiry = (
+                        LedgerQueryDeadline(write_scope.deadline_s)
+                        if request_deadline_precedes_writer_startup(parent_scope, startup_scope, deadline_at)
+                        else LedgerStartupDeadline(startup_budget))
                     if not ready:
-                        if ((deadline_at is not None and deadline_at <= startup_scope.deadline_at) or
-                                (parent_scope is not None and
-                                 (parent_scope.deadline_s < config.LEDGER_STARTUP_BUDGET_S or
-                                  (parent_scope.ledger_operation_budget and
-                                   parent_scope.deadline_at <= startup_scope.deadline_at)))):
-                            raise LedgerQueryDeadline(write_scope.deadline_s)
-                        raise LedgerStartupDeadline(startup_budget)
+                        raise startup_expiry
                     write_scope.deadline_at += time.monotonic() - ready_started
                     if parent_scope is not None and parent_scope.ledger_operation_budget:
                         write_scope.deadline_at = min(write_scope.deadline_at, parent_scope.deadline_at)
                     if deadline_at is not None:
                         write_scope.deadline_at = min(write_scope.deadline_at, deadline_at)
+                if isinstance(owner.failure, LedgerQueryDeadline):
+                    # The writer's own startup clock can expire before this wait does.
+                    raise startup_expiry from owner.failure
                 if owner.failure is not None:
                     raise owner.failure
                 if not owner.thread.is_alive():

@@ -1,0 +1,26 @@
+{
+  "justification": "A ledger writer start-up that runs out of budget is reported as governor unavailable with the start-up named, on both the caller side and the writer side, instead of as an exhausted reservation deadline. Maximum complexity is unchanged; only the maintainability index moved.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/xp_rate_window.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 57.85048776830442
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 57.49982363981798
+      }
+    },
+    "src/spendguard/store/spend_search/ledger_read_contracts.py": {
+      "old": {
+        "max_cc": 5,
+        "mi": 36.919691757516624
+      },
+      "new": {
+        "max_cc": 5,
+        "mi": 36.553168643987746
+      }
+    }
+  }
+}
