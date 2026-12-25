@@ -2,6 +2,29 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.95] — 2026-12-25
+
+### Fixed
+- **A launcher that cannot load its runtime no longer holds its siblings during rollout.** On a user site shared by
+  several launchers of one Python install, one launcher that failed the isolated runtime import held every launcher on
+  that site. A launcher that cannot stage or import its own runtime is now reported as its own row
+  (`preflight-refused`, with the real error and a way forward), is never chosen to install the site, and holds no
+  sibling whose own runtime passed. An unidentified interpreter and a bad release wheel still hold.
+- **Each launcher of a shared user site starts from its own runtime.** A universal build declares one platform for all
+  its architectures, so launchers running different architectures resolved the same runtime folder and one of them
+  could not load its compiled extensions. The runtime folder identity now includes the architecture the interpreter is
+  running as, evaluated by one expression that the rollout and the installed user hook both use. If no own runtime is
+  staged for an interpreter, the hook starts from the runtime it was installed with, as before. Proven on stand-in
+  launchers; not yet proven on a real host.
+
+### Tests
+- The coordinator callback-deadline cases are ordered by events with a private clock instead of short wall-clock
+  windows, so they pass on a loaded machine.
+
+### Known limits
+- Old user-runtime folders are not retired by any code; they accumulate until removed.
+- Rollout check and dry run never stage a runtime; before the first apply they report `runtime_import: undetermined`.
+
 ## [0.16.94] — 2026-12-25
 
 ### Fixed
