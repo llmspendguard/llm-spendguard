@@ -99,14 +99,20 @@ class RootExitAndLaneProbeIsolationTests(unittest.TestCase):
         self.exercise_lane_isolation_fixture(failure_type(ISOLATION_STOP_REASON))
 
     def test_lane_probes_start_before_either_finishes(self):
-        from threading import Barrier, BrokenBarrierError
-        barrier = Barrier(2, timeout=ISOLATION_TEST_TIMEOUT / 10)
+        """No probe finishes until every probe has started, however late a worker thread starts."""
+        from threading import Event, Lock
+        order = []
+        lock = Lock()
+        all_started = Event()
         def simultaneous(*args, **kwargs):
-            try:
-                barrier.wait()
-            except BrokenBarrierError:
-                return {"error": "lane probes did not overlap"}
-            return {"text": "ok"}
+            with lock:
+                order.append("started")
+                if order.count("started") == len(modules):
+                    all_started.set()
+            overlapped = all_started.wait(PROBE_ENTRY_WATCHDOG_S)
+            with lock:
+                order.append("finished")
+            return {"text": "ok"} if overlapped else {"error": "lane probes did not overlap"}
         modules = {name: SimpleNamespace(run_prompt=simultaneous, run_cold_prompt=simultaneous)
                    for name in lane_registry.all_lanes()[:2]}
         status = {"lanes": [{"lane": name, "enabled": True} for name in modules]}
@@ -114,7 +120,10 @@ class RootExitAndLaneProbeIsolationTests(unittest.TestCase):
                 patch.object(lanes, "lanes_status", return_value=status), \
                 patch.object(lanes, "_lane_probe_scheduling_facts", return_value={"workers": len(modules)}), \
                 patch.object(lanes, "_record_probe"):
-            self.assertTrue(all(row["ok"] for row in lanes.probe()))
+            rows = lanes.probe()
+        self.assertEqual(order, ["started"] * len(modules) + ["finished"] * len(modules))
+        self.assertEqual(len(rows), len(modules))
+        self.assertTrue(all(row["ok"] for row in rows))
 
     def test_lane_probes_follow_metered_completion(self):
         from spendguard.platform import platform_accessors
@@ -193,12 +202,17 @@ class RootExitAndLaneProbeIsolationTests(unittest.TestCase):
                 real_wait([future for future in probe_futures if not future.cancelled()])
 
     def test_codex_probe_uses_standard_runner(self):
+        import time
         cold = MagicMock(side_effect=AssertionError("cold runner must not bypass the standard runner"))
         standard = MagicMock(return_value={"text": "ok"})
         module = SimpleNamespace(run_prompt=standard, run_cold_prompt=cold)
         status = {"lanes": [{"lane": "codex", "enabled": True}]}
+        # The clock stands still and admission is replaced, so a slow start cannot use up the probe's budget.
         with patch.object(lanes, "_lane_mods", return_value={"codex": module}), \
                 patch.object(lanes, "lanes_status", return_value=status), \
+                patch.object(lanes, "time", MagicMock(wraps=time, monotonic=lambda: 0.0)), \
+                patch.object(token_operations, "resolve_acquire_explicit_lane"), \
+                patch.object(token_operations, "resolve_release_explicit_lane"), \
                 patch.object(lanes, "_record_probe"):
             rows = lanes.probe(timeout_s=ISOLATION_TEST_TIMEOUT)
         self.assertTrue(rows[0]["ok"])
