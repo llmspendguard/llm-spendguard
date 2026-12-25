@@ -471,10 +471,13 @@ def _baked_failclosed_finder_source(gated_modules):
     }
 
 
-def _sitecustomize_hook_source(inject_src=None, gated_modules=None, prefer_installed=False):
+def _sitecustomize_hook_source(inject_src=None, gated_modules=None, prefer_installed=False, own_runtime=False):
     injected_source_line = ""
     installed_import_line = "        import spendguard\n"
-    if inject_src is not None:
+    if own_runtime:
+        from .distribution_user_site import own_runtime_hook_lookup_source
+        injected_source_line = own_runtime_hook_lookup_source(inject_src)
+    elif inject_src is not None:
         if prefer_installed:
             installed_import_line = ""
             injected_source_line = f'''        try:
@@ -1184,8 +1187,13 @@ def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, pytho
 
 
 def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
-                              python=None, prefer_installed=False, probe_timeout=None, expected_version=None):
-    """Serialize user-site hook writes with distribution transactions."""
+                              python=None, prefer_installed=False, probe_timeout=None, expected_version=None,
+                              own_runtime=False):
+    """Serialize user-site hook writes with distribution transactions.
+
+    ``own_runtime``: ``inject_src`` is a staged runtime, and each interpreter starting from this
+    user site looks up its own one.
+    """
     if not (user or python):
         return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout, expected_version=expected_version)
     import subprocess
@@ -1211,7 +1219,7 @@ def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pk
         return 1
     try:
         with lock_distribution_user_site_processes(site):
-            return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout, expected_version=expected_version)
+            return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout, expected_version=expected_version, own_runtime=own_runtime)
     except TimeoutError as exc:
         print(f"  ✗ {exc}")
         return 1
@@ -1264,7 +1272,8 @@ def _preferred_consumer_package_version(target, probe_timeout=None):
 
 
 def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
-                                     python=None, prefer_installed=False, probe_timeout=None, expected_version=None):
+                                     python=None, prefer_installed=False, probe_timeout=None, expected_version=None,
+                                     own_runtime=False):
     """Install and verify the gate using an explicitly selected source path."""
     from pathlib import Path
     cross = user or python                          # user/python mode = path-injected usercustomize (no pip)
@@ -1341,7 +1350,8 @@ def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, ins
         return 1
 
     if cross:                                       # path-injected — no pip (PEP668-safe)
-        body = _sitecustomize_hook_source(inject_src=inject_src, prefer_installed=prefer_installed)
+        body = _sitecustomize_hook_source(inject_src=inject_src, prefer_installed=prefer_installed,
+                                          own_runtime=own_runtime)
         from .distribution_user_site import publish_distribution_private_text
         publish_distribution_private_text(Path(hook), body)
     else:

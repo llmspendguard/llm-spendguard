@@ -1094,6 +1094,10 @@ def distribution_consumer_arm_allowed(venv, target, policy):
 
 
 DISTRIBUTION_PREFLIGHT_HELD_ACTION = "preflight-held"
+DISTRIBUTION_UNIMPORTABLE_RUNTIME_MOVE_PATH = (
+    "the shared user site moves with the interpreters that proved their own runtime, and until this one has "
+    "its own it starts from theirs; it converges when dependency wheels it can load are in the wheel cache, or "
+    "when this launcher is removed, and spendguard distribute runs again")
 
 
 def distribution_contain_consumer_arm_refusal(venv, target, policy, rows, interpreter_rows=None, target_sites=None):
@@ -1605,6 +1609,9 @@ def refresh_distribution_interpreter_probes_after_audit(interpreter_rows, policy
         prior_probe = row.get("probe") or {}
         probe = distribution_interpreter_probe_or_unreviewed(python, policy)
         row["probe"] = probe
+        if row.get("own_runtime_error"):
+            # Importing spendguard is less than importing its own whole runtime: the recorded failure stands.
+            continue
         if row["kind"] in ("temporary_root", "scratchpad", "linked_worktree", "development_checkout",
                            "hook_free_declared", "superseded_service_venv"):
             updated = distribution_skipped_interpreter_row(
@@ -2162,6 +2169,67 @@ def distribution_preflight_allows_install(check, dry_run, checkout, refused):
     return not check and not dry_run and bool(checkout) and not refused
 
 
+def record_distribution_runtime_import(outcome, python, selected_wheel, target, policy, wheel_cache, read_only):
+    """Record which staged runtime the interpreter imported, or which one it could not import.
+
+    A read-only run probes a runtime that is already staged and never stages one; without one the
+    import stays undetermined, and the outcome says so.
+    """
+    runtime_root = distribution_config_value(distribution_user_site.USER_SITE_RUNTIME_SETTING)
+    selected = distribution_selected_wheel_memory(target, selected_wheel)
+    try:
+        if read_only:
+            runtime = distribution_user_site.probe_staged_distribution_user_runtime(
+                python, runtime_root, target["version"],
+                selected.get("wheel_digest") or hashlib.sha256(Path(selected_wheel).read_bytes()).hexdigest(),
+                policy.get("install_timeout_s", DISTRIBUTION_INSTALL_TIMEOUT_S))
+        else:
+            runtime = distribution_user_site.prepare_selected_distribution_user_runtime(
+                selected_wheel, target["version"], runtime_root, python=python, wheel_cache=wheel_cache,
+                timeout=policy["install_timeout_s"], **selected)
+    except distribution_user_site.DistributionRuntimeImportFailure as exc:
+        outcome.update(error=str(exc), unimportable_runtime=str(exc.runtime))
+        return
+    if runtime is None:
+        outcome["runtime_import"] = "undetermined: no runtime is staged for this interpreter"
+    else:
+        outcome["imported_runtime"] = outcome["own_runtime"] = str(runtime)
+
+
+def record_distribution_own_runtime(outcome, python, selected_wheel, target, policy):
+    """Name the runtime this interpreter would start from, for one that did not import it."""
+    selected = distribution_selected_wheel_memory(target, selected_wheel)
+    try:
+        outcome["own_runtime"] = str(distribution_user_site.distribution_interpreter_runtime_path(
+            python, distribution_config_value(distribution_user_site.USER_SITE_RUNTIME_SETTING), target["version"],
+            selected.get("wheel_digest") or hashlib.sha256(Path(selected_wheel).read_bytes()).hexdigest(),
+            policy.get("install_timeout_s", DISTRIBUTION_INSTALL_TIMEOUT_S)))
+    except (OSError, subprocess.SubprocessError) as exc:
+        outcome["own_runtime_unknown"] = f"{type(exc).__name__}: {exc}"
+
+
+def distribution_runtime_order(preflight):
+    """Rank interpreters for installing a shared user site: proved runtime, undetermined, failed."""
+    failed = {failure["surface"] for failure in preflight["failures"]}
+    return {outcome["surface"]: 2 if outcome["surface"] in failed else 0 if outcome.get("imported_runtime") else 1
+            for outcome in preflight.get("surfaces", ())}
+
+
+def distribution_borrowed_runtime_owner(row, preflight):
+    """Return the interpreter whose runtime this row was observed running instead of its own."""
+    owned = {outcome["surface"]: outcome["own_runtime"] for outcome in preflight.get("surfaces", ())
+             if outcome.get("own_runtime")}
+    own = owned.get(row["surface"])
+    imported = (row.get("probe") or {}).get("import_path")
+    if not own or not imported:
+        return None
+    loaded = Path(imported).resolve()
+    if loaded.is_relative_to(Path(own).resolve()):
+        return None
+    return next((name for name, runtime in sorted(owned.items())
+                 if loaded.is_relative_to(Path(runtime).resolve())), None)
+
+
 def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, policy, wheel_candidates,
                                     editable_candidates=(), checkout=None, user_site_plans=None, host_pip_prefix=None,
                                     candidate_sites=None):
@@ -2261,12 +2329,9 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
                         missing = ", ".join(outcome["unprovidable_requirements"])
                         outcome["error"] = (f"{DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON}: {missing}"
                                             if missing else DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON)
-                    elif outcome.get("evaluated") and not outcome.get("consumer_pip_failed") and not check and not dry_run:
-                        distribution_user_site.prepare_selected_distribution_user_runtime(
-                            selected_wheel, target["version"], distribution_config_value(
-                                distribution_user_site.USER_SITE_RUNTIME_SETTING), python=python,
-                            wheel_cache=wheel_cache, timeout=policy["install_timeout_s"],
-                            **distribution_selected_wheel_memory(target, selected_wheel))
+                    elif outcome.get("evaluated") and not outcome.get("consumer_pip_failed"):
+                        record_distribution_runtime_import(
+                            outcome, python, selected_wheel, target, policy, wheel_cache, check or dry_run)
                 else:
                     wheel_options = setup.consumer_wheel_install_options(selected_wheel.parent)
                     wheel_requirement = str(selected_wheel)
@@ -2277,6 +2342,8 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
             except Exception as exc:
                 outcome = {"surface": python, "unprovidable_requirements": [], "evaluated": False,
                            "error": f"{type(exc).__name__}: {exc}"}
+            if external and not outcome.get("imported_runtime"):
+                record_distribution_own_runtime(outcome, python, selected_wheel, target, policy)
         preflight["surfaces"].append(outcome)
         if outcome.get("consumer_pip_failed"):
             preflight["failures"].append(outcome)
@@ -2284,7 +2351,8 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
             outcome["status"] = "not_evaluated"
             if not (check or dry_run) and not outcome.get("consumer_pip_failed"):
                 preflight["failures"].append(outcome)
-        elif not outcome.get("consumer_pip_failed") and (outcome.get("pip", {}).get("returncode") or outcome.get("build_failed") or outcome.get("unprovidable_requirements")):
+        elif not outcome.get("consumer_pip_failed") and (outcome.get("pip", {}).get("returncode") or outcome.get("build_failed") or outcome.get("unprovidable_requirements")
+                                                         or outcome.get("unimportable_runtime")):
             preflight["failures"].append(outcome)
     preflight["evaluated"] = all(outcome.get("evaluated") for outcome in preflight["surfaces"])
     preflight["passed"] = preflight["evaluated"] and not preflight["failures"]
@@ -2298,7 +2366,9 @@ def prepare_distribution_preflight_refusal(preflight, wheel_candidates, editable
                                             unproved=()):
     """Refuse failed consumers and hold other consumers sharing their install target.
 
-    Each blocked consumer maps to its action, its reason and the interpreters holding it.
+    Each blocked consumer maps to its action, its reason and the interpreters holding it. A
+    framework interpreter starts from its own runtime, so one that cannot stage or import its own
+    holds no sibling whose own runtime passed. Any other failure holds the whole target.
     """
     if not preflight["failures"] and not unproved:
         return {}
@@ -2311,17 +2381,29 @@ def prepare_distribution_preflight_refusal(preflight, wheel_candidates, editable
     def target_for(entry):
         python, item, _ = entry
         return candidate_sites.get(python) if item.get("venv") else user_site_plans[python]["site"]
-    failed_targets = {}
-    for python, site, reason in unproved:
-        failed_targets.setdefault(site, []).append((python, reason))
-    for entry in candidates:
-        if entry[0] in failures:
-            failed_targets.setdefault(target_for(entry), []).append((entry[0], "refused by preflight"))
+    own_runtime_passed = {outcome["surface"] for outcome in preflight.get("surfaces", ())
+                          if outcome["surface"] not in failures
+                          and (outcome.get("imported_runtime") or outcome.get("runtime_import"))}
+    possible_holders = [(site, python, reason, False) for python, site, reason in unproved]
+    possible_holders.extend(
+        (target_for(entry), entry[0], "refused by preflight", entry[0] in user_site_plans)
+        for entry in candidates if entry[0] in failures)
+    def holders_of(entry):
+        site = target_for(entry)
+        return sorted({(name, why) for holder_site, name, why, own_runtime_only in possible_holders
+                       if (site is None or holder_site is None or holder_site == site)
+                       and not (own_runtime_only and entry[0] in own_runtime_passed)})
     blocked = {}
     for entry in candidates:
         python = entry[0]
         failure = failures.get(python) or global_failure
         if failure:
+            if failure.get("unimportable_runtime"):
+                # The probe's last line is the exception; the preflight outcome and the row keep all of it.
+                blocked[python] = ("preflight-refused",
+                                   "refused by preflight: cannot import its staged runtime: "
+                                   f"{failure['error'].splitlines()[-1]}; {DISTRIBUTION_UNIMPORTABLE_RUNTIME_MOVE_PATH}", [])
+                continue
             names = sorted(failure["unprovidable_requirements"])
             remedy = (DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON
                       if failure.get("error") == DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON
@@ -2329,11 +2411,8 @@ def prepare_distribution_preflight_refusal(preflight, wheel_candidates, editable
                       else failure.get("error") or f"place a compatible wheel in {distribution_wheel_cache_path()}")
             reason = "refused by preflight: " + (", ".join(names) if names else "resolution failed") + "; " + remedy
             blocked[python] = ("preflight-refused", reason, [])
-        elif target_for(entry) in failed_targets or None in failed_targets or target_for(entry) is None:
-            related = failed_targets.get(target_for(entry), []) + failed_targets.get(None, [])
-            if target_for(entry) is None:
-                related = [holder for holders in failed_targets.values() for holder in holders]
-            holders = ", ".join(sorted({f"{name}: {why}" for name, why in related}))
+        elif related := holders_of(entry):
+            holders = ", ".join(f"{name}: {why}" for name, why in related)
             move_path = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_CLASS_MOVE_PATHS[DISTRIBUTION_ROLL_OUT_VERDICT_HELD]
             blocked[python] = (DISTRIBUTION_PREFLIGHT_HELD_ACTION,
                                f"held by shared or unproven target: {holders}; {move_path}",
@@ -2409,6 +2488,10 @@ def distribution_consumer_restart_refusal(consumer, interpreter_rows, target_sit
     if not python:
         return "consumer runtime target unknown: interpreter unavailable"
     matches, site = distribution_consumer_target_rows(python, interpreter_rows, target_sites)
+    # A sibling without a runtime of its own decides only for its own services.
+    path = str(Path(python).absolute())
+    matches = [name for name in matches
+               if name == path or not interpreter_rows[name].get("own_runtime_error")] or matches
     if len({target_sites.get(name) for name in matches}) > 1:
         return "consumer runtime target unknown: interpreter rows disagree"
     for name in matches:
@@ -2436,32 +2519,48 @@ def distribution_consumer_restart_refusal(consumer, interpreter_rows, target_sit
     return "consumer runtime target unknown"
 
 
-def annotate_distribution_preflight_rows(rows, pip_failures, preflight, blocked, wheel_candidates, editable_candidates):
+def annotate_distribution_preflight_rows(rows, pip_failures, preflight, blocked, wheel_candidates, editable_candidates,
+                                         user_site_plans=None):
     """Attach unabridged pip evidence and refusal status to affected surfaces.
 
-    An interpreter observed converged waits for nothing, so its row keeps its proof.
+    An interpreter observed converged waits for nothing, so its row keeps its proof. One that
+    cannot import its own runtime, or was observed running a sibling's, is never converged,
+    whatever its own probe reports.
     """
     candidate_surfaces = {entry[0] for entry in wheel_candidates + editable_candidates}
     for row in rows:
         if row["surface"] in pip_failures:
             row["pip"] = pip_failures[row["surface"]]
-        if row["surface"] in blocked and row["surface"] in candidate_surfaces:
-            if row["on_version"] and row["healthy"] and not row["straggler_reason"]:
+        owner = distribution_borrowed_runtime_owner(row, preflight)
+        failure = next((f for f in preflight["failures"] if f["surface"] == row["surface"]), None)
+        if owner and (row["surface"] not in blocked or not failure):
+            error = f"runs the runtime staged for {owner}, not its own"
+            row.update(action_taken="preflight-refused", on_version=False, healthy=False, own_runtime_error=error,
+                       straggler_reason=f"{error}; {DISTRIBUTION_UNIMPORTABLE_RUNTIME_MOVE_PATH}")
+        elif row["surface"] in blocked and row["surface"] in candidate_surfaces:
+            converged = row["on_version"] and row["healthy"] and not row["straggler_reason"] and not owner
+            if converged and not (failure and failure.get("unimportable_runtime")):
                 continue
+            if failure and row["surface"] in (user_site_plans or {}):
+                row["own_runtime_error"] = failure.get("error") or blocked[row["surface"]][1]
             action, reason, held_by = blocked[row["surface"]]
             row.update(action_taken=action, straggler_reason=reason, on_version=False, healthy=False)
             if held_by:
                 row["held_by"] = held_by
-            failure = next((f for f in preflight["failures"] if f["surface"] == row["surface"]), None)
             if failure and "pip" in failure:
                 row["pip"] = failure["pip"]
 
 
-def deduplicate_distribution_user_site_targets(planned, user_site_plans):
-    """Select the first proved framework interpreter for each canonical user site."""
+def deduplicate_distribution_user_site_targets(planned, user_site_plans, runtime_order=None):
+    """Select the first proved framework interpreter for each canonical user site.
+
+    ``runtime_order`` ranks the interpreters by the proof of their own runtime, so one without that
+    proof never installs the site in place of a sibling that has it.
+    """
+    runtime_order = runtime_order or {}
     selected = {}
     result = []
-    for python, item, install, status, error in planned:
+    for python, item, install, status, error in sorted(planned, key=lambda entry: runtime_order.get(entry[0], 0)):
         plan = user_site_plans.get(python)
         if item.get("kind") != "venv" and plan and not error and isinstance(status, bool):
             site = str(Path(plan["site"]).resolve())
@@ -2760,14 +2859,18 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         unproved_classifications = tuple(unproved)
         mark_distribution_unproved_candidate_targets(wheel_candidates, editable_candidates, user_site_plans, candidate_sites, unproved)
         # Every mode computes the same holds. A read-only run lists refusals in its preflight
-        # section and refuses nothing, so its rows keep their observed reasons.
+        # section and refuses nothing, so its rows keep their observed reasons; a failed import of
+        # the staged runtime is itself an observation, so every mode reports it on the row.
+        unimportable = {failure["surface"] for failure in preflight["failures"] if failure.get("unimportable_runtime")}
         blocked = prepare_distribution_preflight_refusal(
             preflight, wheel_candidates, editable_candidates, install_results, editable_results,
             [] if check or dry_run else rows, user_site_plans, candidate_sites, unproved)
         if check or dry_run:
-            blocked = {python: block for python, block in blocked.items() if block[0] == DISTRIBUTION_PREFLIGHT_HELD_ACTION}
+            blocked = {python: block for python, block in blocked.items()
+                       if block[0] == DISTRIBUTION_PREFLIGHT_HELD_ACTION or python in unimportable}
         # Each interpreter needs its own dependency proof, even when it shares a user site.
-        planned = deduplicate_distribution_user_site_targets(planned, user_site_plans)
+        planned = deduplicate_distribution_user_site_targets(
+            planned, user_site_plans, distribution_runtime_order(preflight))
         install_wheels, install_editables = select_distribution_install_candidates(planned)
         if distribution_preflight_allows_install(check, dry_run, checkout, False):
             install_distribution_target_groups(install_wheels, install_editables, wheel_error, blocked, candidate_sites, user_site_plans, policy, target, selected_wheel, checkout, install_results, editable_results, pip_failures)
@@ -2779,7 +2882,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                                              policy, target, rows)
         annotate_distribution_undetermined_target_rows(rows, unproved_classifications)
         annotate_distribution_preflight_rows(rows, pip_failures, preflight, blocked,
-                                             wheel_candidates, editable_candidates)
+                                             wheel_candidates, editable_candidates, user_site_plans)
         interpreter_rows = {row["surface"]: row for row in rows if row["surface"] in interpreters}
         target_sites = {python: (candidate_sites.get(python) if item.get("venv")
                                  else user_site_plans.get(python, {}).get("site"))
