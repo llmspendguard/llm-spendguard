@@ -88,16 +88,23 @@ remove its holder. An interpreter already converged is not reported as held. A f
 from installation (for example a copy of one inside a development checkout) never holds the user site it shares
 with installable interpreters; an excluded venv still protects its own site.
 
-One install can have launchers that cannot all load the same compiled files, for example when a launcher runs
-another architecture than the one the dependency wheels were built for. Such a launcher shares the staged runtime
-and the user site with its siblings. When its isolated import of that runtime fails, it does not hold a sibling
-that imported the same runtime: the site moves with the siblings, and their services may restart. The deciding
-facts are the two recorded imports of one runtime path, never the launcher's name. The failing launcher keeps its
-own row with action `preflight-refused`, the import error (`runtime_import_error` holds all of it) and the way
-forward. It is a straggler, so the exit code stays nonzero, even when its own probe can import spendguard from the
-moved site. Every other preflight failure (no pip, a missing dependency wheel, a damaged runtime) still holds the
-whole target. `--dry-run` and `--check` import a runtime that is already staged and never stage one. Before the
-first apply of a release there is none, and the preflight entry says `runtime_import: undetermined`.
+One install can have launchers that run different architectures and share one user site. Each launcher has its own
+staged runtime. The folder name ends in a key that the interpreter itself reports: its cache tag, declared
+platform, SOABI and running machine (`platform.machine()`). A universal build declares one platform for all its
+architectures, so the running machine is the fact that separates them. The user hook holds no single runtime path.
+At start-up it computes the same key in the running interpreter and starts from that interpreter's own folder. When
+none is staged there, it starts from the runtime the hook was installed with, as hooks of earlier releases always
+did. A hook written by an earlier release keeps its fixed path until the next apply rewrites it, and no automatic
+step deletes the old folder: home reclamation only counts runtime folders.
+
+A launcher that cannot stage or import its own runtime (no loadable dependency wheel, no pip, a failed import) does
+not hold a sibling whose own runtime passed. The site moves with the siblings, and their services may restart. The
+failing launcher keeps its own row with action `preflight-refused`, the failure (`own_runtime_error`) and the way
+forward. It is a straggler, so the exit code stays nonzero. A launcher observed running a sibling's runtime is
+reported the same way in every mode, even when its own probe imports the target version. An interpreter that could
+not be identified, or a refused release wheel, still holds the whole target. `--dry-run` and `--check` import a
+runtime that is already staged and never stage one. Before the first apply of a release there is none, and the
+preflight entry says `runtime_import: undetermined`.
 
 Every other class that is neither converged nor a
 straggler nor unreviewed carries the path that moves it to the new version in its row reason and in

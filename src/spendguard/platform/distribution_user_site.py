@@ -1274,6 +1274,28 @@ def verify_distribution_runtime_installed_records(destination, selected_payload)
             raise ValueError(f'selected runtime RECORD mismatch: {name}')
 
 
+# The one expression that names an interpreter's own runtime. The rollout evaluates it inside each
+# interpreter and the installed user hook evaluates it at start-up, so both find the same folder. A
+# universal build declares one platform for all its architectures; platform.machine() is the running one.
+USER_RUNTIME_INTERPRETER_KEY_MODULES = 'hashlib, json, platform, sys, sysconfig'
+USER_RUNTIME_INTERPRETER_KEY_EXPRESSION = (
+    'hashlib.sha256(json.dumps([sys.implementation.cache_tag, sysconfig.get_platform(), '
+    'sysconfig.get_config_var("SOABI"), platform.machine()]).encode()).hexdigest()')
+
+
+def own_runtime_hook_lookup_source(runtime):
+    """Write the hook lines that find the running interpreter's own runtime of the installed release.
+
+    An interpreter for which none is staged starts from ``runtime``, the one the hook was installed with.
+    """
+    runtime = Path(runtime)
+    release_prefix = str(runtime.with_name(runtime.name.rpartition('-')[0] + '-'))
+    return f"""        import {USER_RUNTIME_INTERPRETER_KEY_MODULES}
+        _own_runtime = {release_prefix!r} + {USER_RUNTIME_INTERPRETER_KEY_EXPRESSION}
+        sys.path.insert(0, _own_runtime if os.path.isdir(_own_runtime) else {str(runtime)!r})
+"""
+
+
 class DistributionRuntimeImportFailure(ValueError):
     """An interpreter ran the isolated import of a staged runtime and could not import it."""
 
@@ -1332,13 +1354,13 @@ if not pathlib.Path(spendguard.__file__).resolve().is_relative_to(root):
 
 
 def distribution_interpreter_runtime_path(python, runtime_root, version, wheel_digest, timeout):
-    """Name the staged runtime of an interpreter from its declared build identity."""
-    identity = subprocess.run([str(python), '-I', '-s', '-B', '-c',
-                               'import json,sys,sysconfig; print(json.dumps([sys.implementation.cache_tag, sysconfig.get_platform(), sysconfig.get_config_var("SOABI")]))'],
-                              capture_output=True, text=True, check=True, timeout=timeout,
-                              env=distribution_clean_environment()).stdout
-    return (Path(runtime_root).expanduser().resolve() / version /
-            f'{wheel_digest}-{hashlib.sha256(identity.encode()).hexdigest()}')
+    """Name an interpreter's own runtime from the build and running architecture it reports."""
+    key = subprocess.run([str(python), '-I', '-s', '-B', '-c',
+                          f'import {USER_RUNTIME_INTERPRETER_KEY_MODULES}; '
+                          f'print({USER_RUNTIME_INTERPRETER_KEY_EXPRESSION})'],
+                         capture_output=True, text=True, check=True, timeout=timeout,
+                         env=distribution_clean_environment()).stdout.strip()
+    return Path(runtime_root).expanduser().resolve() / version / f'{wheel_digest}-{key}'
 
 
 def probe_staged_distribution_user_runtime(python, runtime_root, version, wheel_digest, timeout):
@@ -1423,7 +1445,8 @@ def install_selected_distribution_user_hook(python, wheel, version, runtime_root
     runtime = prepare_selected_distribution_user_runtime(
         wheel, version, runtime_root, python=python if wheel_cache is not None else None,
         wheel_cache=wheel_cache, timeout=timeout, wheel_content=wheel_content, wheel_digest=wheel_digest)
-    code = installer(str(runtime), user=True, python=python, install_pkg=False, probe_timeout=timeout)
+    code = installer(str(runtime), user=True, python=python, install_pkg=False, probe_timeout=timeout,
+                     own_runtime=wheel_cache is not None)
     if code:
         return code
     probe = """import json,sys,spendguard
