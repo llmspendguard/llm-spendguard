@@ -792,6 +792,21 @@ def dedup_pending_against_done(chunk=5000):
     return {"fingerprinted": fingerprinted, "settled": settled}
 
 
+def _roll_back_open_queue_transaction(connection):
+    """Undo a failed queue write without hiding the error that broke it.
+
+    SQLite ends the transaction itself on some failures (a full disk, an I/O error), and a second rollback then
+    raises. The caller re-raises its own error, so a rollback that fails is only reported here; `_queue_op` drops
+    the connection after any error."""
+    if not connection.in_transaction:
+        return
+    try:
+        connection.execute("ROLLBACK")
+    except sqlite3.Error as rollback_error:
+        print(f"[spendguard] lane_queue: rollback failed too ({type(rollback_error).__name__}: {rollback_error})",
+              file=sys.stderr)
+
+
 def reclaim_expired_leases(connection=None, now=None):
     """Reclaim every expired lease using the queue's single retry-budget rule.
 
@@ -835,7 +850,7 @@ def reclaim_expired_leases(connection=None, now=None):
                 queue_connection.execute("COMMIT")
                 return result
             except Exception:
-                queue_connection.execute("ROLLBACK")
+                _roll_back_open_queue_transaction(queue_connection)
                 raise
     except Exception as error:
         return {"reclaimed_to_pending": 0, "failed_exhausted": 0, "error": str(error)[:120]}
@@ -957,7 +972,7 @@ def lease(n, worker=None, lease_s=None, row_ids=None):
                 return [{"id": QueueOwnedRowId(r[0], worker, until), "intent": r[1], "task": r[2], "system": r[3], "reasoning": r[4],
                          "sla_class": r[5], "gate_sig": r[7], "worker": worker, "lease_until": until} for r in rows]
             except Exception:
-                c.execute("ROLLBACK")
+                _roll_back_open_queue_transaction(c)
                 raise
     except Exception as error:
         _degrade_transient_lane_queue_write_error("lease", error)
@@ -2332,7 +2347,7 @@ def _archive_then_delete_queue_pass(where_sql, where_parameters, archive_path, c
                 queue_connection.executemany("DELETE FROM lane_queue WHERE id=?", [(row[0],) for row in rows])
                 queue_connection.execute("COMMIT")
             except Exception:
-                queue_connection.execute("ROLLBACK")
+                _roll_back_open_queue_transaction(queue_connection)
                 raise
         archived += len(rows)
         deleted += len(rows)
@@ -2435,7 +2450,7 @@ def _archive_then_retire_stale_queue_pass(where_sql, where_parameters, archive_p
                     "WHERE id=?", updates)
                 queue_connection.execute("COMMIT")
             except Exception:
-                queue_connection.execute("ROLLBACK")
+                _roll_back_open_queue_transaction(queue_connection)
                 raise
         archived += len(rows)
         retired += len(rows)
