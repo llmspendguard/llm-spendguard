@@ -16,7 +16,7 @@ def test_adapter_queue_admits_before_provider_and_refuses_second_write(routed):
         worker = "fixture-worker"
         lease_until = "fixture-lease"
     row = QueueRow(1)
-    def admit(owned):
+    def admit(owned, execution_s=None):
         events.append("admit")
         return events.count("admit") == 1
     def guarded(*args, **kwargs):

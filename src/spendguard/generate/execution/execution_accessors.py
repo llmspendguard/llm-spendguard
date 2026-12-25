@@ -8,6 +8,8 @@ from http import HTTPStatus
 import time
 
 bulk_fan_admission_context = contextvars.ContextVar("bulk_fan_admission_context", default=None)
+# True while spendguard itself sized the timeout it passes on, because its caller stated none.
+measured_deadline_context = contextvars.ContextVar("measured_deadline_context", default=False)
 # A copied context carries the same admission callback into daemon SDK workers.
 # The default callback is inert for subscription calls and ungated provider probes.
 metered_rate_attempt_context = contextvars.ContextVar("metered_rate_attempt_context", default=lambda: None)
@@ -123,12 +125,14 @@ class Result:
     __slots__ = ("kind", "_text", "vendor", "model", "stop_reason", "in_tok", "out_tok", "cost",
                  "latency", "error", "prompt_sha", "run_id", "ts", "purpose", "payload",
                  "http_status", "provider_error", "attempts", "text_head",
-                 "in_tok_basis", "prompt_consumption")
+                 "in_tok_basis", "prompt_consumption",
+                 "requested_deadline_s", "applied_deadline_s", "deadline_basis", "deadline_ceiling_s")
 
     def __init__(self, kind, vendor, model, text=None, stop_reason=None, in_tok=None, out_tok=None, cost=None,
                  latency=0.0, error=None, prompt_sha="", purpose="", payload=None,
                  http_status=None, provider_error=None, attempts=1, text_head=None,
-                 in_tok_basis=None, prompt_consumption=None):
+                 in_tok_basis=None, prompt_consumption=None,
+                 requested_deadline_s=None, applied_deadline_s=None, deadline_basis=None, deadline_ceiling_s=None):
         if kind not in KINDS:
             raise ValueError(f"unknown result kind {kind!r} — one of {KINDS}")
         self.kind, self._text = kind, (text if kind == OK else None)
@@ -140,6 +144,10 @@ class Result:
         # whole prompt (verified_whole | not_consumed_whole | not_verifiable).
         self.in_tok_basis, self.prompt_consumption = in_tok_basis, prompt_consumption
         self.text_head = (text_head if text_head is not None else (text or ""))[:200]
+        # Deadline truth the adapter reported: what the caller asked, what was applied, why, and the declared
+        # ceiling when it reduced the ask — so a fan/ask caller is told the same way adapters.call tells its own.
+        self.requested_deadline_s, self.applied_deadline_s = requested_deadline_s, applied_deadline_s
+        self.deadline_basis, self.deadline_ceiling_s = deadline_basis, deadline_ceiling_s
         # This result timestamp is recorded for later readers.
         self.run_id, self.ts = run_id(), time.time()
 
@@ -163,6 +171,12 @@ class Result:
                         f"A {self.kind} response is a FAILURE; treating it as content is the bug this prevents.")
         return self._text
 
+    @property
+    def deadline_fields(self):
+        """What the caller asked to wait, what was applied and why; the same names on every surface."""
+        return {"requested_deadline_s": self.requested_deadline_s, "applied_deadline_s": self.applied_deadline_s,
+                "deadline_basis": self.deadline_basis, "deadline_ceiling_s": self.deadline_ceiling_s}
+
     def as_row(self):
         return {"run_id": self.run_id, "ts": self.ts, "vendor": self.vendor, "model": self.model,
                 "purpose": self.purpose, "kind": self.kind, "stop_reason": self.stop_reason,
@@ -171,7 +185,8 @@ class Result:
                 "latency": round(self.latency, 3), "elapsed_s": round(self.latency, 3), "error": self.error,
                 "http_status": self.http_status, "provider_error": self.provider_error,
                 "attempts": self.attempts, "text_head": self.text_head,
-                "in_tok_basis": self.in_tok_basis, "prompt_consumption": self.prompt_consumption}
+                "in_tok_basis": self.in_tok_basis, "prompt_consumption": self.prompt_consumption,
+                **self.deadline_fields}
 
     def __repr__(self):
         return f"<Result {self.kind} {self.vendor}/{self.model} out={self.out_tok} {self.latency:.1f}s>"

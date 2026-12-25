@@ -218,23 +218,15 @@ def submit_coalesced_queue_results(lane_queue, intent, tasks, system, reasoning,
         print("[spendguard] durable queue unavailable; refusing duplicate execution", file=sys.stderr)
         results = [{"error": "durable queue unavailable", "served_via": "queue_unavailable"} for _ in tasks]
         return ids, results, False, []
-    import threading
     lease_seconds = float(lane_queue._qcfg("queue_lease_s", lane_queue.LEASE_S_DEFAULT))
-    heartbeat_stop = threading.Event()
-    heartbeat = threading.Thread(target=heartbeat_submission_queue_claims,
-                                 args=(lane_queue, claims, lease_seconds, heartbeat_stop), daemon=True)
-    heartbeat.start()
     try:
-        results = lane_queue.routing_accessors.resolve_bulk_delegate(tasks, intent, system=system,
-            reasoning=reasoning, deadline_s=max(0, stop_at-time.monotonic()), record_route=False,
-            admission_callback=lambda index: lane_queue.admit_queue_owned_row(claims[index]), **bulk_kwargs)
+        with lane_queue.keep_queue_claims_owned(claims, lease_seconds):
+            results = lane_queue.routing_accessors.resolve_bulk_delegate(tasks, intent, system=system,
+                reasoning=reasoning, deadline_s=max(0, stop_at-time.monotonic()), record_route=False,
+                admission_callback=lambda index: lane_queue.admit_queue_owned_row(claims[index]), **bulk_kwargs)
     except BaseException:
-        heartbeat_stop.set()
-        heartbeat.join()
         release_submission_queue_claims(lane_queue, claims, [])
         raise
-    heartbeat_stop.set()
-    heartbeat.join()
     release_submission_queue_claims(lane_queue, claims, results)
     for index, (claim, result) in enumerate(zip(claims, results)):
         response = lane_queue.acknowledge_collected_results([claim], include_results=True)[0]

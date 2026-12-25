@@ -31,9 +31,9 @@ import subprocess
 from ...manage.token_operations.process_group_reaper import run_owned_lane_subprocess
 import tempfile
 import time
-from ...store.configuration.config import cli_resolver
+from ...store.configuration.config import cli_resolver, lane_default_timeout_s
 
-TIMEOUT_S = 300               # meta prompts are small; a hung CLI must not stall the daily report
+TIMEOUT_S = lane_default_timeout_s("gemini")   # a default for callers that state no timeout, never a cap
 MIN_TIMEOUT_S = 30            # agy's real working latency is ~5s (no big cold-start), and its plan quota OSCILLATES
 from .lane_work_directories import ANTIGRAVITY_WORK_DIRECTORY_PREFIX
 ANTIGRAVITY_AGENT_EXECUTION_MODE = "auto"

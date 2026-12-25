@@ -29,6 +29,8 @@ import urllib.error
 import urllib.request
 from .subscription_cli_results import processed_input_tokens, vendor_input_token_basis
 
+from ...store.configuration.config import lane_default_timeout_s
+
 # 429 BACKOFF (the z.ai plan's concurrency is DYNAMIC + burst-sensitive — measured Max ~12 concurrent, 429 beyond).
 # A burst 429 is transient: retry the SAME request with exponential backoff + jitter and it clears, instead of a
 # hard lane miss spilling every over-cap call to the metered API. Operational tunables (like the timeouts), named
@@ -45,7 +47,7 @@ _ZAI_BACKOFF_JITTER_S = 0.4
 DEFAULT_BASE_URL = "https://api.z.ai/api/anthropic"
 _ANTHROPIC_VERSION = "2023-06-01"
 KEY_ENV = "ZAI_CODING_API_KEY"          # the coding-PLAN token; falls back to the account's ZAI_API_KEY
-TIMEOUT_S = 300
+TIMEOUT_S = lane_default_timeout_s("zai-coding")   # a default for callers that state no timeout, never a cap
 _USAGE_TTL_S = 300
 _usage_cache = {"at": 0.0, "val": None}
 

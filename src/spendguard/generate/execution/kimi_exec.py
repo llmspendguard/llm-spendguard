@@ -26,9 +26,9 @@ from ...manage.token_operations.process_group_reaper import run_owned_lane_subpr
 import tempfile
 import time
 import urllib.parse
-from ...store.configuration.config import cli_resolver
+from ...store.configuration.config import cli_resolver, lane_default_timeout_s
 
-TIMEOUT_S = 300
+TIMEOUT_S = lane_default_timeout_s("kimi-code")   # a default for callers that state no timeout, never a cap
 _USAGE_TTL_S = 300
 _usage_cache = {"at": 0.0, "val": None}
 KIMI_CODE_HOME_ENV = "KIMI_CODE_HOME"

@@ -9,9 +9,9 @@ from ...manage.token_operations.process_group_reaper import run_owned_lane_subpr
 import tempfile
 import threading
 import time
-from ...store.configuration.config import cli_resolver
+from ...store.configuration.config import cli_resolver, lane_default_timeout_s
 
-TIMEOUT_S = 300
+TIMEOUT_S = lane_default_timeout_s("grok")   # a default for callers that state no timeout, never a cap
 GROK_HOME_ENV = "GROK_HOME"
 GROK_HOME_DIRNAME = ".grok"
 GROK_MODELS_CACHE_FILENAME = "models_cache.json"

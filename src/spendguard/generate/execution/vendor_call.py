@@ -273,13 +273,13 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
         _need = (float(_lat.get("p95") or 0)
                  if _lat and (_lat.get("n") or 0) >= MIN_BOUND_OBS else 0.0)
         # THE GUARD MAY NOT DEMAND MORE THAN THE ADVISOR IS ALLOWED TO PROPOSE. `time_budget` clamps every
-        # proposal to DEADLINE_CEIL_S, so a class whose p95 exceeds the ceiling could satisfy neither: the advisor
+        # proposal to the ceiling, so a class whose p95 exceeds the ceiling could satisfy neither: the advisor
         # returned the ceiling and this check rejected the ceiling, making the class permanently unservable with
         # ZERO attempts — which surfaces to the caller as a transport error, not as the arithmetic it is. A p95
         # above the hard ceiling is a statement that this class cannot be completed within the bound we are willing
         # to wait; the honest response is to run it AT the bound and let a genuinely slow call hit the deadline
         # (where it is recorded, censored from the percentiles, and sets a floor), not to refuse to try.
-        _need = min(_need, DEADLINE_CEIL_S)
+        _need = min(_need, _measured_deadline_bounds(vendor)[1])
         if _need and float(deadline_s) < _need:
             raise BadBound(
                 f"{vendor}/{model}: deadline_s={float(deadline_s):.0f}s is below the measured p95 of "
@@ -357,7 +357,8 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
             _adm.release()
             _close_vendor_call_attribution(_ctx)
             return Result(_adm.refusal_kind, vendor, model, prompt_sha=_sha(prompt), purpose=purpose,
-                          latency=time.monotonic() - started, error=_adm.error)
+                          latency=time.monotonic() - started, error=_adm.error,
+                          requested_deadline_s=deadline_s)
         _shed_metered = _adm.shed                      # a saturated $0 lane shed to metered → run this attempt metered_only
         sha = _sha(prompt)
     except BaseException:
@@ -379,7 +380,9 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
             if remaining <= 0:
                 _res = Result(DEADLINE_EXCEEDED, vendor, model, prompt_sha=sha, purpose=purpose,
                               latency=time.monotonic() - started, attempts=attempt - 1,
-                              error=f"total deadline {deadline_s}s exhausted after {attempt - 1} attempt(s)")
+                              error=f"total deadline {deadline_s}s exhausted after {attempt - 1} attempt(s)",
+                              requested_deadline_s=deadline_s, applied_deadline_s=deadline_s,
+                              deadline_basis="caller_timeout")
                 _emit_exhausted(_res, attempt - 1, deadline_s)   # LOUD: the deadline stopped the retry loop (Ash #6) —
                 _call_corpus_accessors.resolve_calls_clear_retry_context()                        # not a silent status return; also cleared before exit
                 return _res
@@ -397,7 +400,12 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
                           latency=time.monotonic() - started, error=r.get("error"), prompt_sha=sha, purpose=purpose,
                           http_status=r.get("status_code"), provider_error=r.get("provider_error"),
                           attempts=attempt,
-                          in_tok_basis=r.get("in_tok_basis"), prompt_consumption=r.get("prompt_consumption"))
+                          in_tok_basis=r.get("in_tok_basis"), prompt_consumption=r.get("prompt_consumption"),
+                          # The adapter saw only what was LEFT of the deadline; the caller asked for deadline_s.
+                          requested_deadline_s=deadline_s,
+                          applied_deadline_s=r.get("applied_deadline_s"),
+                          deadline_basis=r.get("deadline_basis"),
+                          deadline_ceiling_s=r.get("deadline_ceiling_s"))
             # Retry only the TRANSIENT classes (a broken connection, or a 429/529 overload). A truncation, empty
             # body, refusal, PAYLOAD_REJECTED (a 400 on an oversized prompt), unfunded account, or blown deadline
             # is deterministic — repeating it just burns the deadline and the money for the same answer.
@@ -516,7 +524,9 @@ def _attempt(vendor, model, prompt, system, max_tokens, budget_s, schema=None, r
                 box["stop"] = e
                 return
             box["r"] = {"error": f"{type(e).__name__}: {e}", "text": None,
-                        "error_type": type(e).__name__, "deliberate_stop": False}
+                        "error_type": type(e).__name__, "deliberate_stop": False,
+                        **{name: getattr(e, name, None) for name in     # a typed lane refusal carries them
+                           ("applied_deadline_s", "deadline_basis", "deadline_ceiling_s")}}
 
     attempt_context = contextvars.copy_context()
     t = threading.Thread(target=lambda: attempt_context.run(_run), daemon=True)
@@ -531,7 +541,8 @@ def _attempt(vendor, model, prompt, system, max_tokens, budget_s, schema=None, r
         # deadline=True: this is the ABANDON the module was named for — the call ran the whole budget without
         # returning. _classify maps it to DEADLINE_EXCEEDED, not transport_error, and call() does not retry it.
         return {"error": f"no response within {budget_s:.0f}s (abandoned)", "text": None,
-                "finish_reason": None, "deadline": True}
+                "finish_reason": None, "deadline": True, "applied_deadline_s": budget_s,
+                "deadline_basis": "caller_timeout"}
     if "stop" in box:
         raise box["stop"]
     return box.get("r") or {"error": "adapter returned nothing", "text": None}
@@ -546,7 +557,8 @@ def _apply_schema(res, schema):
         return res
     bad = Result(SCHEMA_VIOLATION, res.vendor, res.model, stop_reason=res.stop_reason, in_tok=res.in_tok,
                  out_tok=res.out_tok, cost=res.cost, latency=res.latency, error=why,
-                 prompt_sha=res.prompt_sha, purpose=res.purpose, payload=res._text)
+                 prompt_sha=res.prompt_sha, purpose=res.purpose, payload=res._text,
+                 **res.deadline_fields)
     return bad
 
 
@@ -1201,6 +1213,21 @@ DEADLINE_CEIL_S = 1800.0
 REASONING_DEADLINE_FLOOR_S = 90.0
 
 
+def _measured_deadline_bounds(vendor):
+    """(floor, ceiling) in seconds for a measured deadline: the active plan lane's own bounds, else the metered ones.
+    time_budget (which proposes) and call (which refuses a short deadline) both read this, so they cannot disagree."""
+    from . import execution_accessors
+    try:
+        lane = execution_accessors.resolve__lane_for(vendor)
+    except config.ConfigurationReadError:
+        raise
+    except Exception:
+        lane = None
+    if not lane:
+        return 0.0, DEADLINE_CEIL_S
+    return float(execution_accessors.LANE_MIN_TIMEOUT_S), config.lane_deadline_ceiling_s(lane[0])
+
+
 def time_budget(vendor, model, sig=None, default_s=None, in_chars=None):
     """(seconds, basis) — how long this (vendor, model[, class]) is ALLOWED to take, sized from measurement.
 
@@ -1221,14 +1248,9 @@ def time_budget(vendor, model, sig=None, default_s=None, in_chars=None):
     # live lane call. MEASURED on a real panel: opus/gpt on the Claude Code / Codex lanes hit deadline_exceeded
     # at 40s/60s reviewing a bigger file, while zai's HTTP lane and metered kimi finished. When a lane is ACTIVE
     # for this vendor, floor the deadline at the lane minimum (mirrors adapters' lane subprocess/HTTP floor); the
-    # lane is $0, so the extra wait costs latency, not money, and a hung lane is still bounded by its TIMEOUT_S.
-    lane_floor = 0.0
-    try:
-        from . import execution_accessors
-        if execution_accessors.resolve__lane_for(vendor):
-            lane_floor = float(execution_accessors.LANE_MIN_TIMEOUT_S)
-    except Exception:
-        pass
+    # lane is $0, so the extra wait costs latency, not money, and a hung lane is still bounded by the declared
+    # lane deadline ceiling (config.lane_deadline_ceiling_s), not the executor's TIMEOUT_S default.
+    lane_floor, ceiling = _measured_deadline_bounds(vendor)
     for scope, kwargs in (("class", {"sig": sig, "model": model}), ("model", {"model": model})):
         if scope == "class" and not sig:
             continue
@@ -1244,7 +1266,7 @@ def time_budget(vendor, model, sig=None, default_s=None, in_chars=None):
                 # Calls already died at this budget: the work is demonstrably slower than anything we
                 # completed, so the proposal can never sit below the budget that killed them.
                 want = max(want, float(d["floor"]) * DEADLINE_SLACK)
-            return max(DEADLINE_FLOOR_S, lane_floor, min(DEADLINE_CEIL_S, want)), f"measured:{scope}(n={d['n']})"
+            return max(DEADLINE_FLOOR_S, lane_floor, min(ceiling, want)), f"measured:{scope}(n={d['n']})"
     # #2: no measurement yet — for a REASONING model, floor the deadline so a fresh class isn't cut MID-thought by a
     # tight caller default (the deadline-cancel waste). Only lifts UP (never shortens a generous default); clamped to
     # the ceiling; replaced by the measured p99 as soon as observations land.
@@ -1254,7 +1276,7 @@ def time_budget(vendor, model, sig=None, default_s=None, in_chars=None):
         if _m.reasons_by_default(model):
             import os as _os
             from ... import config as _cfg
-            reason_floor = min(DEADLINE_CEIL_S, float(
+            reason_floor = min(ceiling, float(
                 _os.getenv("SPENDGUARD_ADVISOR_REASONING_DEADLINE_FLOOR_S")
                 or _cfg._cfg_get("advisor", "reasoning_deadline_floor_s", REASONING_DEADLINE_FLOOR_S)
                 or REASONING_DEADLINE_FLOOR_S))
@@ -1296,8 +1318,36 @@ def _fan_budget_tracker(budget_usd, n_vendors=None):
     return _fan_spend_allow, _fan_spend_record
 
 
+_BUDGET_BASIS_NAMES = {"reasoning-floor": "reasoning_floor", "lane-floor": "lane_floor", "caller": "fan_default"}
+
+
+def _ask_fan_member(prompt, vendor, model, *, allow, record, deadline_s, requested_deadline_s, purpose, **call_options):
+    """Run one fan member under the running spend ceiling, bounded by its own measured budget.
+
+    `deadline_s` is only the default for a class with no measurement. `requested_deadline_s` is a deadline the END
+    caller stated: measurement may lengthen it and never shortens it. With none stated the result says so
+    (requested None) and names the budget's own basis, instead of calling the fan's number the caller's."""
+    if not allow():                                       # cumulative fan ceiling reached → skip, do not spend
+        return Result(GATE_REFUSED, vendor, model, error="fan cumulative budget reached", purpose=purpose,
+                      requested_deadline_s=requested_deadline_s)
+    budget, basis = time_budget(vendor, model, sig=class_sig(model, purpose), default_s=deadline_s,
+                                in_chars=len(prompt or ""))
+    budget = max(budget or deadline_s, float(requested_deadline_s or 0.0))
+    from . import execution_accessors
+    measured = execution_accessors.measured_deadline_context.set(requested_deadline_s is None)
+    try:
+        r = call(vendor, model, prompt, deadline_s=budget, purpose=purpose, **call_options)
+    finally:
+        execution_accessors.measured_deadline_context.reset(measured)
+    r.requested_deadline_s = requested_deadline_s
+    if r.deadline_basis == "caller_timeout" and budget != requested_deadline_s:
+        r.deadline_basis = _BUDGET_BASIS_NAMES.get(basis, "measured_latency")
+    record(r)
+    return r
+
+
 def fan_out(vendors, prompt, *, deadline_s, purpose="", system=None, schema=None, max_tokens=None,
-            no_metered_fallback=False, budget_usd=None):
+            no_metered_fallback=False, budget_usd=None, requested_deadline_s=None):
     """Ask N vendors the same question. Returns {"results": [...], "ok": [...], "failed": [...], "n": N,
     "n_ok": k, "complete": k == N, "run_id": ...}.
 
@@ -1314,14 +1364,9 @@ def fan_out(vendors, prompt, *, deadline_s, purpose="", system=None, schema=None
     # the fast vendor and marginal for the slow one at the same time.
     allow, record = _fan_budget_tracker(budget_usd)
 
-    def _one(v, m):
-        if not allow():                                   # cumulative fan ceiling reached → skip, do not spend
-            return Result(GATE_REFUSED, v, m, error="fan cumulative budget reached", purpose=purpose)
-        budget, _basis = time_budget(v, m, sig=class_sig(m, purpose), default_s=deadline_s, in_chars=len(prompt or ""))
-        r = call(v, m, prompt, deadline_s=budget or deadline_s, purpose=purpose, system=system,
-                 schema=schema, max_tokens=max_tokens, no_metered_fallback=no_metered_fallback)
-        record(r)
-        return r
+    _one = functools.partial(_ask_fan_member, prompt, allow=allow, record=record, deadline_s=deadline_s,
+                             requested_deadline_s=requested_deadline_s, purpose=purpose, system=system,
+                             schema=schema, max_tokens=max_tokens, no_metered_fallback=no_metered_fallback)
 
     from spendguard.store.configuration import new_package_exit_bounded_executor
     with new_package_exit_bounded_executor(max_workers=max(1, len(vendors))) as pool:
@@ -1343,7 +1388,7 @@ def fan_out(vendors, prompt, *, deadline_s, purpose="", system=None, schema=None
 
 
 def first_ok(vendors, prompt, *, deadline_s, need=1, purpose="", system=None, schema=None, max_tokens=None,
-             no_metered_fallback=False, budget_usd=None, wait_for_inflight=False):
+             no_metered_fallback=False, budget_usd=None, wait_for_inflight=False, requested_deadline_s=None):
     """Ask all vendors at once; return as soon as `need` of them have ANSWERED. For timeliness, not agreement.
 
     fan_out waits for everybody, so its latency is the SLOWEST vendor's — and one vendor timing out at 180s
@@ -1358,14 +1403,9 @@ def first_ok(vendors, prompt, *, deadline_s, need=1, purpose="", system=None, sc
     got, results = [], []
     allow, record = _fan_budget_tracker(budget_usd)
 
-    def _one(v, m):
-        if not allow():                                   # cumulative fan ceiling reached → skip, do not spend
-            return Result(GATE_REFUSED, v, m, error="fan cumulative budget reached", purpose=purpose)
-        budget, _b = time_budget(v, m, sig=class_sig(m, purpose), default_s=deadline_s, in_chars=len(prompt or ""))
-        r = call(v, m, prompt, deadline_s=budget or deadline_s, purpose=purpose, system=system,
-                 schema=schema, max_tokens=max_tokens, no_metered_fallback=no_metered_fallback)
-        record(r)
-        return r
+    _one = functools.partial(_ask_fan_member, prompt, allow=allow, record=record, deadline_s=deadline_s,
+                             requested_deadline_s=requested_deadline_s, purpose=purpose, system=system,
+                             schema=schema, max_tokens=max_tokens, no_metered_fallback=no_metered_fallback)
 
     from spendguard.store.configuration import new_package_exit_bounded_executor
     pool = new_package_exit_bounded_executor(max_workers=max(1, len(vendors)))

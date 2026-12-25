@@ -43,6 +43,7 @@ import os
 import pathlib
 import sqlite3
 import sys
+import threading
 import time
 import traceback
 import uuid
@@ -778,13 +779,18 @@ def reclaim_expired_leases(connection=None, now=None):
         return {"reclaimed_to_pending": 0, "failed_exhausted": 0, "error": str(error)[:120]}
 
 
+# A lease token is written to the database and then to the claim that carries it; both writers hold this lock so
+# an admission never presents a token the heartbeat has just replaced.
+_queue_lease_token_lock = threading.Lock()
+
+
 def renew_queue_claim_leases(claims, lease_s=None):
     """Extend owned leases atomically, updating the tokens used for settlement."""
     duration = float(lease_s if lease_s is not None else _qcfg("queue_lease_s", LEASE_S_DEFAULT))
     now_dt = _utcnow()
     now = _iso(now_dt)
     until = _iso(now_dt + datetime.timedelta(seconds=duration))
-    with _queue_op() as connection:
+    with _queue_lease_token_lock, _queue_op() as connection:
         connection.execute("BEGIN IMMEDIATE")
         try:
             renewed = []
@@ -805,6 +811,21 @@ def renew_queue_claim_leases(claims, lease_s=None):
         except BaseException:
             connection.rollback()
             raise
+
+
+@contextlib.contextmanager
+def keep_queue_claims_owned(claims, lease_s):
+    """Renew these claims in the background while the body runs; on exit every token is final and can be settled."""
+    from .lane_queue_collection import heartbeat_submission_queue_claims
+    stop = threading.Event()
+    heartbeat = threading.Thread(target=heartbeat_submission_queue_claims,
+                                 args=(sys.modules[__name__], claims, lease_s, stop), daemon=True)
+    heartbeat.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        heartbeat.join()
 
 
 def lease(n, worker=None, lease_s=None, row_ids=None):
@@ -884,15 +905,25 @@ def lease(n, worker=None, lease_s=None, row_ids=None):
 QUEUE_AMBIGUOUS_ADMISSION = "broker_connection_lost_after_admission"
 
 
-def admit_queue_owned_row(row):
-    """Durably admit an owned lease once, before its provider write."""
-    now = _iso(_utcnow())
-    with _queue_op() as connection:
+def admit_queue_owned_row(row, execution_s=None):
+    """Durably admit an owned lease once, before its provider write.
+
+    `execution_s` is how long the admitted call may run. The lease then lasts that long plus one ordinary lease for
+    settlement, so reclaim cannot fail the row of a call that is still inside its deadline."""
+    now_dt = _utcnow()
+    now = _iso(now_dt)
+    with _queue_lease_token_lock, _queue_op() as connection:
+        held = until = row["lease_until"]
+        if execution_s is not None:
+            settle_s = float(_qcfg("queue_lease_s", LEASE_S_DEFAULT))
+            until = max(held, _iso(now_dt + datetime.timedelta(seconds=float(execution_s) + settle_s)))
         cursor = connection.execute(
-            "UPDATE lane_queue SET state='admitted',updated_ts=? WHERE id=? AND state='leased' "
+            "UPDATE lane_queue SET state='admitted',lease_until=?,updated_ts=? WHERE id=? AND state='leased' "
             "AND worker=? AND lease_utc_ms=" + QUEUE_BOUND_INSTANT_SQL + " AND lease_until>?",
-            (now, row["id"], row["worker"], row["lease_until"], row["lease_until"], now))
+            (until, now, row["id"], row["worker"], held, held, now))
         connection.commit()
+        if cursor.rowcount == 1 and until != held:
+            row["lease_until"] = row["id"].lease_until = until
         return cursor.rowcount == 1
 
 
@@ -1522,7 +1553,9 @@ def hold_free_recovery(intent, task, invoke, *, deadline_s, poll_s, deadline_at=
                 if prior is not None and not prior[1]():
                     return False
                 admitted = True
-                return admit_queue_owned_row(owned)
+                longest = max(0.0, max(end, deadline_at or end) - time.monotonic())
+                return admit_queue_owned_row(owned, execution_s=current[2].graced_budget(longest)
+                                             if len(current) > 2 else longest)
             if prior is None:
                 from spendguard.manage.routing import FanAdmissionClock
                 bound = max(0.0, end - time.monotonic())
@@ -3119,7 +3152,10 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
         groups = {}
         for r in rows:
             groups.setdefault((r.get("system"), r.get("reasoning"), r.get("sla_class"), r.get("gate_sig")), []).append(r)
+        unsettled = list(rows)                       # groups run one after another, so a later group's rows wait leased
         for (sys_, rea, sla_, gate_sig), grp in groups.items():
+            live_claims = list(unsettled)
+            unsettled = [row for row in unsettled if row not in grp]
             try:
                 _require_queue_gate(intent, gate_sig, len(grp))
             except _queue_gate_exception():
@@ -3127,10 +3163,11 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
                 s["gate_blocked"] = s.get("gate_blocked", 0) + blocked
                 s["lost_lease"] = s.get("lost_lease", 0) + len(grp) - blocked
                 continue
-            results = routing_accessors.resolve_bulk_delegate([g["task"] for g in grp], intent, system=sys_, reasoning=rea,
-                                                              deadline_s=lease_s, sla_class=sla_, record_route=False,
-                                                              gate_sig=gate_sig, refuse_billed=True, on_miss="error",
-                                                              admission_callback=lambda index, owned=grp: admit_queue_owned_row(owned[index]))  # these ARE
+            with keep_queue_claims_owned(live_claims, lease_s):
+                results = routing_accessors.resolve_bulk_delegate([g["task"] for g in grp], intent, system=sys_, reasoning=rea,
+                                                                  deadline_s=lease_s, sla_class=sla_, record_route=False,
+                                                                  gate_sig=gate_sig, refuse_billed=True, on_miss="error",
+                                                                  admission_callback=lambda index, owned=grp: admit_queue_owned_row(owned[index]))  # these ARE
             #                                       the queue rows — don't let each per-task _execution_accessors.resolve_call open a 2nd row
             for g, res in zip(grp, results):
                 res = res if isinstance(res, dict) else {"error": "no result"}

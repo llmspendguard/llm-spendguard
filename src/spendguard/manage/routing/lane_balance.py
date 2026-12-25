@@ -262,9 +262,11 @@ def _bulk_sized_lane_deadline(lane, model, prompt, intent, base_s):
     rates = config._cfg_get("advisor", "bulk_lane_tokens_per_second", {}) or {}
     rate = float(rates.get(lane, config._cfg_get("advisor", "bulk_default_tokens_per_second",
                                                  config.BULK_LANE_DEFAULT_TOKENS_PER_SECOND)))
-    ceiling = float(config._cfg_get("advisor", "bulk_deadline_ceiling_s", config.BULK_LANE_DEADLINE_CEILING_S))
-    if rate <= 0 or ceiling <= 0:
-        raise ValueError("bulk lane throughput and deadline ceiling must be positive")
+    # The ceiling is the ONE lane-deadline-ceiling concept, resolved where the plan route resolves it
+    # (config.lane_deadline_ceiling_s): per-lane override, else the bulk_deadline_ceiling_s default.
+    ceiling = config.lane_deadline_ceiling_s(lane)
+    if rate <= 0:
+        raise ValueError("bulk lane throughput must be positive")
     tokens = _execution_accessors.resolve__count_tokens(prompt, model)
     measured, _basis = _execution_accessors.resolve_deadline_for(
         model, intent=intent, in_chars=len(prompt), default_s=base_s)
@@ -1471,6 +1473,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
 
         _admission_token = _execution_accessors.bulk_fan_admission_context.set(
             (_fan_clock.task_deadlines(i).admission_deadline, _record_leg_admission, _fan_clock.task_deadlines(i)))
+        _measured_token = _execution_accessors.measured_deadline_context.set(deadline_s == BULK_DELEGATE_DEFAULT_DEADLINE_S)
         try:
             _call_corpus_accessors.resolve_calls_set_context(intent=intent, who=_bulk_who)   # tag this worker thread's calls: intent + ORIGINATING caller
             # COST-AWARE: an EXPENSIVE arm's lane miss does not bill its pricey metered model unless the caller opted
@@ -1520,6 +1523,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
                        "reason": "call_raised", "error": str(e)[:80]}
         finally:
+            _execution_accessors.measured_deadline_context.reset(_measured_token)
             _execution_accessors.bulk_fan_admission_context.reset(_admission_token)
             dispatch.release(prov, use_name, sla_class=sla_class)
         r = r if isinstance(r, dict) else {}

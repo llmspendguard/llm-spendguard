@@ -47,7 +47,7 @@ class FailureQueueObservation:
         self.states[QUEUE_OBSERVATION_ROW] = {"state": "leased"}
         return QUEUE_OBSERVATION_ROW
 
-    def admit_owned_row(self, row):
+    def admit_owned_row(self, row, execution_s=None):
         state = self.states.get(row["id"])
         if not state or state["state"] != "leased":
             return False

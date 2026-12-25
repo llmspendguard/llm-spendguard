@@ -191,6 +191,8 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             return avoid_lane
         if invalid_recovery and (section, name) == ("lane_recovery", "attempts"):
             return LANE_GRID_INVALID_RECOVERY_ATTEMPTS
+        if caller_timeout is not None and (section, name) == ("advisor", "bulk_deadline_ceiling_s"):
+            return max(caller_timeout, default or 0)       # a stated deadline is limited by this setting alone
         return default
 
     def record_auth_down(lane, command):

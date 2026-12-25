@@ -63,8 +63,30 @@ _applied_deadline_context = contextvars.ContextVar("applied_deadline_context", d
 
 def _applied_deadline_fields(state):
     """Build the same public deadline fields for results and lane refusals."""
-    return {"applied_deadline_s": state["seconds"], "deadline_basis": state["basis"],
-            "deadline_attempts": [dict(attempt) for attempt in state["attempts"]]}
+    fields = {"applied_deadline_s": state["seconds"], "deadline_basis": state["basis"],
+              "requested_deadline_s": state.get("requested_seconds"),
+              "deadline_attempts": [dict(attempt) for attempt in state["attempts"]]}
+    if state.get("ceiling_s") is not None:
+        fields["deadline_ceiling_s"] = state["ceiling_s"]
+    return fields
+
+
+def _selected_lane_deadline_s(state):
+    """The deadline a selected lane resolved for this call, or None while no lane has been selected."""
+    return state["seconds"] if state is not None and state["lane_selected"] else None
+
+
+def _lane_deadline_limit(lane_name, lane_mod, timeout_s, state):
+    """(seconds, basis) — the most one lane call may be given. This is the one place that limit is decided.
+
+    A timeout the caller stated is limited by the route's declared ceiling. A caller that stated none waits no longer
+    than the executor's own default, however long the measured or sized budget is."""
+    ceiling = config.lane_deadline_ceiling_s(lane_name)
+    if timeout_s is not None and (state["caller_stated"] if state is not None
+                                  else not _execution_accessors.measured_deadline_context.get()):
+        return ceiling, "lane_ceiling_clamped"
+    default = getattr(lane_mod, "TIMEOUT_S", None) or config.lane_default_timeout_s(lane_name)
+    return min(ceiling, float(default)), "lane_cap_clamped"
 
 
 @contextlib.contextmanager
@@ -417,10 +439,12 @@ def _returns_callresult(fn):
             timeout = kwargs.get("timeout_s", args[6] if len(args) > 6 else None)
             seconds = float(timeout) if timeout is not None else None
             started_at = time.monotonic()
+            stated = seconds is not None and not _execution_accessors.measured_deadline_context.get()
             state = {"seconds": seconds, "basis": "caller_timeout" if seconds is not None else
                      "provider_default_unknown", "attempts": [],
                      "started_at": started_at, "deadline_at": started_at + seconds if seconds is not None else None,
-                     "lane_selected": False}
+                     "lane_selected": False, "caller_stated": stated,
+                     "requested_seconds": seconds if stated else None, "ceiling_s": None}
             token = _applied_deadline_context.set(state)
         elif state["deadline_at"] is not None and not (kwargs.get("_no_guard") and kwargs.get("images")):
             remaining = max(0.0, state["deadline_at"] - time.monotonic())
@@ -748,6 +772,10 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
       substituted_from  present when a lane miss was served by a DIFFERENT lane/model (provenance)
       applied_deadline_s, deadline_basis, deadline_attempts  applied whole-call deadline, its selection basis,
                     and per-attempt lane/provider, timeout_s and elapsed_s; an unknown provider default is None.
+      requested_deadline_s  the caller's own timeout_s (None when none was given). When the applied deadline is
+                    LOWER than requested because the declared per-route ceiling reduced it, deadline_basis is
+                    'lane_ceiling_clamped' and deadline_ceiling_s names the ceiling that was applied
+                    (advisor.lane_deadline_ceilings_s[lane], else advisor.bulk_deadline_ceiling_s).
       on FAILURE (error is non-None): error (one-line message), error_type (the exception CLASS — e.g.
                     APITimeoutError [deadline] vs APIConnectionError [transport] vs NotFoundError [bad model]),
                     status_code (HTTP status if any), provider_error (the real response BODY, not the one-line
@@ -1283,14 +1311,25 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         if _execution_accessors.bulk_fan_admission_context.get() is None:
             from ...manage.routing import FanAdmissionClock
             _queue_bound = float(timeout_s or LANE_MIN_TIMEOUT_S)
+            # _queue_bound limits the wait for admission. Warm daemons then wait on this clock and not on the
+            # executor's `timeout`, so a stated timeout becomes, at admission, the deadline the selected lane applied.
+            _call_deadline = _applied_deadline_context.get()
             _queue_row = ({"id": _qrid, "worker": _qrid.worker, "lease_until": _qrid.lease_until}
                           if _qrid is not None else None)
+
+            def _admit_routed_row(_index):
+                # The lease lasts as long as the call may run, so no reclaim can take the row from a live call.
+                _longest = max(_queue_bound, _selected_lane_deadline_s(_call_deadline) or 0.0)
+                return _route_lq.admit_queue_owned_row(
+                    _queue_row, execution_s=_queue_clock.task_deadlines(_qrid).graced_budget(_longest))
+
             _queue_clock = FanAdmissionClock([_qrid], admission_bound=_queue_bound,
                 execution_bound=_queue_bound, monotonic=time.monotonic,
-                admission_callback=(lambda _index: _route_lq.admit_queue_owned_row(_queue_row))
-                if _queue_row is not None else None)
+                admission_callback=_admit_routed_row if _queue_row is not None else None)
             _queue_admission_token = _execution_accessors.bulk_fan_admission_context.set(
-                (_queue_clock.admission_deadline, lambda: _queue_clock.record_fan_admission(_qrid),
+                (_queue_clock.admission_deadline, lambda: _queue_clock.record_fan_admission(
+                    _qrid, execution_bound=(_selected_lane_deadline_s(_call_deadline)
+                                            if _call_deadline is not None and _call_deadline["caller_stated"] else None)),
                  _queue_clock.task_deadlines(_qrid), bool(_routed)))
         try:
             # Preserve the metered transport timeout contract when no lane can run.
@@ -2030,28 +2069,29 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             if _shape:
                 _lane_sys = ((system + "\n\n") if system else "") + _shape
         # Floor the lane deadline so a slow CLI/plan call is not timed out by a metered call's tight budget and
-        # churned to the paid API; cap it at the lane's own TIMEOUT_S so a hung lane is still bounded. The floor is
+        # churned to the paid API. The upper limit is _lane_deadline_limit: the declared per-route ceiling for a
+        # timeout the caller stated, the executor's own default for a call that stated none. The floor is
         # PER-LANE (lane_mod.MIN_TIMEOUT_S, else the global): a codex COLD start needs ~75s+ (keep the generous
         # global floor), but a lane whose real latency is a few seconds (agy ~5s) declares a SHORT floor so a FLAKY
         # lane fails fast and degrades to the metered API in seconds, not 150s — the user gets a timely answer, and
         # the miss then cools the lane so subsequent calls skip it. The lane is $0, so the wait costs latency, not money.
-        _lane_cap = int(getattr(lane_mod, "TIMEOUT_S", 300))
+        _deadline_state = _applied_deadline_context.get()
+        _lane_limit, _lane_limit_basis = _lane_deadline_limit(lane_name, lane_mod, timeout_s, _deadline_state)
         _lane_floor = int(getattr(lane_mod, "MIN_TIMEOUT_S", LANE_MIN_TIMEOUT_S))
         if timeout_s is not None:
-            _lane_timeout, _lane_budget_basis = min(_lane_cap, float(timeout_s)), "caller"
+            _lane_timeout, _lane_budget_basis = min(_lane_limit, float(timeout_s)), "caller"
         else:
             from . import vendor_call as _lane_budget_vendor
             _sized_timeout, _lane_budget_basis = _lane_budget_vendor.time_budget(
                 prov, raw, sig=_lane_budget_vendor.class_sig(raw, intent),
                 in_chars=len(prompt or "") + len(system or ""))
-            _lane_timeout = min(_lane_cap, max(_lane_floor, _sized_timeout or _lane_floor))
+            _lane_timeout = min(_lane_limit, max(_lane_floor, _sized_timeout or _lane_floor))
         _lane_deadline = time.monotonic() + _lane_timeout
-        _deadline_state = _applied_deadline_context.get()
         if _deadline_state is not None and not _deadline_state["lane_selected"]:
             if timeout_s is not None:
-                _public_basis = "lane_cap_clamped" if float(timeout_s) > _lane_cap else "caller_timeout"
-            elif (_sized_timeout or _lane_floor) > _lane_cap:
-                _public_basis = "lane_cap_clamped"
+                _public_basis = _lane_limit_basis if float(timeout_s) > _lane_limit else "caller_timeout"
+            elif (_sized_timeout or _lane_floor) > _lane_limit:
+                _public_basis = _lane_limit_basis
             elif not _sized_timeout or _sized_timeout < _lane_floor or _lane_budget_basis == "lane-floor":
                 _public_basis = "lane_floor"
             elif _lane_budget_basis == "reasoning-floor":
@@ -2062,6 +2102,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 _deadline_state.update(seconds=_lane_timeout,
                                        deadline_at=_deadline_state["started_at"] + _lane_timeout,
                                        basis=_public_basis)
+            _deadline_state["ceiling_s"] = _lane_limit if _public_basis == _lane_limit_basis else None
             _lane_deadline = min(_lane_deadline, _deadline_state["deadline_at"])
             _deadline_state["lane_selected"] = True
         if _lane_timeout <= 0:

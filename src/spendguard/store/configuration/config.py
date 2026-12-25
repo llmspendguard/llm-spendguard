@@ -12,6 +12,7 @@ SESSION_FACT_LOCK_WAIT_SECONDS_CONFIG_DEFAULT = 1.0
 POOL_SIZING_RESTART_NOTICE = "Restart the pool owner for sizing changes to take effect."
 BULK_LANE_DEFAULT_TOKENS_PER_SECOND = 20.0
 BULK_LANE_DEADLINE_CEILING_S = 1800.0
+LANE_DEFAULT_TIMEOUT_S = 300       # wait for a direct executor call that states no timeout
 LEDGER_SPACE_INTERVAL_SECONDS_DEFAULT = 24.0 * 60.0 * 60.0
 
 from spendguard.store.configuration.config_store import (  # absolute so runpy.run_path(config.__file__) can re-exec this module
@@ -460,6 +461,36 @@ def read_billed_scope_violations(scope_id, *, stats=None):
     if stats is not None:
         stats["unreadable_violation_rows"] = unreadable
     return sorted(events, key=lambda event: event.get("sequence") if isinstance(event.get("sequence"), int) else 0)
+
+
+def _declared_lane_seconds(setting, declared, lane, default):
+    """One lane's entry in a {lane: seconds} advisor setting, else `default`; an unusable value is refused by name.
+
+    ConfigurationReadError, not ValueError: lane lookup treats any other import failure as "no lane", which would
+    send plan work to the metered API because of a typing mistake in a settings file."""
+    import math
+    value = declared.get(lane) if isinstance(declared, dict) else declared
+    value = default if value is None else value
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise ConfigurationReadError(f"{setting} for lane {lane!r} must be a positive number of seconds, got {value!r}")
+    return value
+
+
+def lane_default_timeout_s(lane):
+    """Seconds a lane call may wait when its caller states no timeout (advisor.lane_default_timeouts_s).
+
+    It never limits a timeout the caller stated; lane_deadline_ceiling_s does."""
+    return _declared_lane_seconds("lane_default_timeouts_s", _cfg_get("advisor", "lane_default_timeouts_s", None) or {},
+                                  lane, LANE_DEFAULT_TIMEOUT_S)
+
+
+def lane_deadline_ceiling_s(lane):
+    """The longest deadline any call on `lane` may be given, whether the caller asked for it or it was sized.
+
+    advisor.lane_deadline_ceilings_s[lane], else the one default advisor.bulk_deadline_ceiling_s."""
+    return float(_declared_lane_seconds(
+        "lane_deadline_ceilings_s", _cfg_get("advisor", "lane_deadline_ceilings_s", None) or {}, lane,
+        _cfg_get("advisor", "bulk_deadline_ceiling_s", BULK_LANE_DEADLINE_CEILING_S)))
 
 
 def resolve_config_schema_lazy_export(name, base_settings, config):
