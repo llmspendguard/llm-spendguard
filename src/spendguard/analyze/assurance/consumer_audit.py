@@ -57,6 +57,7 @@ CONSUMER_AUDIT_ROLL_OUT_VERDICT_RETIRED_GONE = "retired_gone"
 CONSUMER_AUDIT_ROLL_OUT_VERDICT_UNREVIEWED = "unreviewed"
 CONSUMER_AUDIT_ROLL_OUT_VERDICT_STRAGGLER = "straggler"
 CONSUMER_AUDIT_ROLL_OUT_VERDICT_PENDING = "pending_until_process_ends"
+CONSUMER_AUDIT_ROLL_OUT_VERDICT_HELD = "pending_until_hold_clears"
 # Declared classes that rollout never converges on purpose (the registration refusal and the
 # development/service classifiers own each class decision; this list only names the verdict).
 CONSUMER_AUDIT_ROLL_OUT_DELIBERATE_SKIP_KINDS = ("temporary_root", "scratchpad", "linked_worktree",
@@ -89,6 +90,9 @@ CONSUMER_AUDIT_ROLL_OUT_CLASS_MOVE_PATHS = {
     CONSUMER_AUDIT_ROLL_OUT_VERDICT_PENDING: (
         "moves to the new version when the process ends; nothing supervises it, so the "
         "rollout cannot restart it"),
+    CONSUMER_AUDIT_ROLL_OUT_VERDICT_HELD: (
+        "moves to the new version when each interpreter named as its holder is repaired or "
+        "removed and spendguard distribute runs again"),
 }
 CONSUMER_AUDIT_PROBE = r'''import json, sys, importlib.metadata
 result_distributions = sorted({(d.metadata.get("Name") or "", d.version) for d in importlib.metadata.distributions()})
@@ -307,9 +311,11 @@ def rollout_row_verdict(row, interpreter_surfaces=()):
     A row is exactly one of: converged (proved on target and enforcing), deliberate_skip (its
     declared class excludes it from convergence on purpose), retired_gone (its interpreter path
     or process was recorded absent), unreviewed (evidence could not be obtained), straggler
-    (it should carry the target and provably does not), or pending_until_process_ends (a
+    (it should carry the target and provably does not), pending_until_process_ends (a
     running process nothing supervises that still runs the earlier code: it moves to the new
-    version when the process ends and never fails the run). Decisions use the row's declared class
+    version when the process ends and never fails the run), or pending_until_hold_clears (an
+    interpreter not installed because the holders recorded in ``held_by`` share, or may share,
+    its install target). Decisions use the row's declared class
     and recorded facts, never a reason-string pattern. A running process (an api row) is judged
     on one fact both distribute and distribute --check observe: whether it is running the target
     version's code, plus whether anything supervises it; a process nothing supervises that still
@@ -350,6 +356,8 @@ def rollout_row_verdict(row, interpreter_surfaces=()):
         # The one mapping for a running process nothing supervises that still runs the earlier
         # code: pending until the process ends; it never fails the run.
         return CONSUMER_AUDIT_ROLL_OUT_VERDICT_PENDING
+    if reason and row.get("held_by"):
+        return CONSUMER_AUDIT_ROLL_OUT_VERDICT_HELD
     return CONSUMER_AUDIT_ROLL_OUT_VERDICT_STRAGGLER if reason else CONSUMER_AUDIT_ROLL_OUT_VERDICT_CONVERGED
 
 

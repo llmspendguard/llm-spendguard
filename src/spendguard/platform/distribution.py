@@ -1093,12 +1093,16 @@ def distribution_consumer_arm_allowed(venv, target, policy):
     return status != "development_checkout"
 
 
+DISTRIBUTION_PREFLIGHT_HELD_ACTION = "preflight-held"
+
+
 def distribution_contain_consumer_arm_refusal(venv, target, policy, rows, interpreter_rows=None, target_sites=None):
     """Keep refused targets untouched and continue auditing other venvs."""
     executable = Path(venv).joinpath(*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS[0])
     interpreter_rows = interpreter_rows or {}
     matches, _site = distribution_consumer_target_rows(executable, interpreter_rows, target_sites or {})
-    if any(interpreter_rows[name].get("straggler_reason") for name in matches):
+    if any(interpreter_rows[name].get("straggler_reason")
+           or interpreter_rows[name].get("action_taken") == DISTRIBUTION_PREFLIGHT_HELD_ACTION for name in matches):
         return False
     try:
         return distribution_consumer_arm_allowed(venv, target, policy)
@@ -1661,6 +1665,7 @@ DISTRIBUTION_ROLL_OUT_VERDICT_RETIRED_GONE = consumer_audit.CONSUMER_AUDIT_ROLL_
 DISTRIBUTION_ROLL_OUT_VERDICT_UNREVIEWED = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_VERDICT_UNREVIEWED
 DISTRIBUTION_ROLL_OUT_VERDICT_STRAGGLER = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_VERDICT_STRAGGLER
 DISTRIBUTION_ROLL_OUT_VERDICT_PENDING = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_VERDICT_PENDING
+DISTRIBUTION_ROLL_OUT_VERDICT_HELD = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_VERDICT_HELD
 DISTRIBUTION_ROLL_OUT_DELIBERATE_SKIP_KINDS = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_DELIBERATE_SKIP_KINDS
 DISTRIBUTION_ROLL_OUT_LEFT_UNARMED_REASON = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_LEFT_UNARMED_REASON
 distribution_rollout_row_verdict = consumer_audit.rollout_row_verdict
@@ -1679,12 +1684,19 @@ def distribution_pending_process_entry(row):
             "command": Path(cmdline[0]).name if cmdline else None}
 
 
+def distribution_pending_hold_entry(row):
+    """List a held interpreter with what holds it and how it moves to the new version."""
+    return {"surface": row["surface"], "held_by": row["held_by"],
+            "way_forward": consumer_audit.CONSUMER_AUDIT_ROLL_OUT_CLASS_MOVE_PATHS[DISTRIBUTION_ROLL_OUT_VERDICT_HELD]}
+
+
 def summarize_distribution_rollout(rows, planned, retired_dead):
     """Aggregate the shared per-row verdicts into the rollout summary and its exit code.
 
-    Exit 0 exactly when no row is a straggler and no row is unreviewed; deliberately skipped,
-    proven-gone and pending rows are reported in their own counts and never decide the exit
-    code. Every class that is neither converged nor straggler nor unreviewed names, in
+    Exit 0 exactly when no row is a straggler, unreviewed or held; deliberately skipped,
+    proven-gone and pending-process rows are reported in their own counts and never decide the
+    exit code. A held row is listed as pending, and keeps the run nonzero because someone must
+    act on its holder. Every class that is neither converged nor straggler nor unreviewed names, in
     class_paths, the path that moves it to the new version.
     """
     interpreter_surfaces = {python for python, *_rest in planned}
@@ -1695,6 +1707,8 @@ def summarize_distribution_rollout(rows, planned, retired_dead):
                   if verdict == DISTRIBUTION_ROLL_OUT_VERDICT_STRAGGLER]
     pending = [distribution_pending_process_entry(row) for row, verdict in zip(rows, verdicts)
                if verdict == DISTRIBUTION_ROLL_OUT_VERDICT_PENDING]
+    held = [distribution_pending_hold_entry(row) for row, verdict in zip(rows, verdicts)
+            if verdict == DISTRIBUTION_ROLL_OUT_VERDICT_HELD]
     deliberate_kinds = {kind: 0 for kind in DISTRIBUTION_ROLL_OUT_DELIBERATE_SKIP_KINDS}
     retired_gone = 0
     converged = 0
@@ -1715,7 +1729,7 @@ def summarize_distribution_rollout(rows, planned, retired_dead):
                                  for row in rows)
     summary = {"converged": converged, "total": len(rows), "coverage_denominator": len(rows),
                "stragglers": stragglers, "retired_dead": retired_dead, "retired_gone": retired_gone,
-               "pending": pending,
+               "pending": pending + held,
                "unreviewed": unreviewed, "already_unarmed_skipped": already_unarmed_skipped,
                "declared_non_probeable": declared_non_probeable,
                "absent_registrations_pruned": 0,
@@ -1725,7 +1739,7 @@ def summarize_distribution_rollout(rows, planned, retired_dead):
                "temporary_roots": deliberate_kinds["temporary_root"],
                "class_paths": dict(consumer_audit.CONSUMER_AUDIT_ROLL_OUT_CLASS_MOVE_PATHS),
                "classification_counts": annotate_distribution_target_classes(rows, planned)}
-    return summary, int(bool(stragglers or unreviewed))
+    return summary, int(bool(stragglers or unreviewed or held))
 
 
 def append_distribution_interpreter_rows(planned, check, dry_run, checkout, editable_results,
@@ -1790,6 +1804,9 @@ def append_distribution_interpreter_rows(planned, check, dry_run, checkout, edit
                           "would-reinstall-editable" if dev_status is True else "would-install-wheel")
             elif not check and not dry_run and dev_status is False and not error:
                 action, error = install_results.get(python, ("wheel-install-failed", wheel_error or checkout_error))
+            if action == DISTRIBUTION_PREFLIGHT_HELD_ACTION:
+                # Nothing was installed: report the observed state; the hold is attached afterwards.
+                error = None
             probe = probe_distribution_interpreter(python, policy)
             refreshed_install = (inspect_distribution_install(python, policy)
                 if not check and not dry_run and error is None else install)
@@ -2279,7 +2296,10 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
 def prepare_distribution_preflight_refusal(preflight, wheel_candidates, editable_candidates,
                                             install_results, editable_results, rows, user_site_plans, candidate_sites,
                                             unproved=()):
-    """Refuse failed consumers and hold other consumers sharing their install target."""
+    """Refuse failed consumers and hold other consumers sharing their install target.
+
+    Each blocked consumer maps to its action, its reason and the interpreters holding it.
+    """
     if not preflight["failures"] and not unproved:
         return {}
     failures = {failure["surface"]: failure for failure in preflight["failures"]}
@@ -2293,10 +2313,10 @@ def prepare_distribution_preflight_refusal(preflight, wheel_candidates, editable
         return candidate_sites.get(python) if item.get("venv") else user_site_plans[python]["site"]
     failed_targets = {}
     for python, site, reason in unproved:
-        failed_targets.setdefault(site, []).append(f"{python}: {reason}")
+        failed_targets.setdefault(site, []).append((python, reason))
     for entry in candidates:
         if entry[0] in failures:
-            failed_targets.setdefault(target_for(entry), []).append(entry[0])
+            failed_targets.setdefault(target_for(entry), []).append((entry[0], "refused by preflight"))
     blocked = {}
     for entry in candidates:
         python = entry[0]
@@ -2308,25 +2328,36 @@ def prepare_distribution_preflight_refusal(preflight, wheel_candidates, editable
                       else DISTRIBUTION_CONSUMER_PIP_MISSING_REASON if failure.get("consumer_pip_failed")
                       else failure.get("error") or f"place a compatible wheel in {distribution_wheel_cache_path()}")
             reason = "refused by preflight: " + (", ".join(names) if names else "resolution failed") + "; " + remedy
-            blocked[python] = ("preflight-refused", reason)
+            blocked[python] = ("preflight-refused", reason, [])
         elif target_for(entry) in failed_targets or None in failed_targets or target_for(entry) is None:
             related = failed_targets.get(target_for(entry), []) + failed_targets.get(None, [])
             if target_for(entry) is None:
-                related = [name for names in failed_targets.values() for name in names]
-            blocked[python] = ("preflight-held", "held by shared or unproven target: " + ", ".join(sorted(set(related))))
+                related = [holder for holders in failed_targets.values() for holder in holders]
+            holders = ", ".join(sorted({f"{name}: {why}" for name, why in related}))
+            move_path = consumer_audit.CONSUMER_AUDIT_ROLL_OUT_CLASS_MOVE_PATHS[DISTRIBUTION_ROLL_OUT_VERDICT_HELD]
+            blocked[python] = (DISTRIBUTION_PREFLIGHT_HELD_ACTION,
+                               f"held by shared or unproven target: {holders}; {move_path}",
+                               sorted({name for name, _why in related}))
     for python, _item, _install in wheel_candidates:
         if python in blocked:
-            install_results[python] = blocked[python]
+            install_results[python] = blocked[python][:2]
     for python, _item, _error in editable_candidates:
         if python in blocked:
-            editable_results[python] = (*blocked[python], None, [])
+            editable_results[python] = (*blocked[python][:2], None, [])
     return blocked
 
 
 def distribution_unproved_target_identities(planned, user_site_plans, candidate_sites, policy):
-    """Resolve even refused interpreters; unknown sites may alias any target."""
+    """Resolve even refused interpreters; unknown sites may alias any target.
+
+    A framework interpreter whose class excludes it from installation is no holder: its user
+    site belongs to every interpreter of that version, so it cannot hold it for the others.
+    A venv owns its site, so an excluded venv still protects it.
+    """
     unproved = []
     for python, item, _install, status, error in planned:
+        if isinstance(status, str) and item.get("kind") != "venv":
+            continue
         if status == "development_checkout" and not error:
             error = "development checkout excluded from installation"
         if not error:
@@ -2382,7 +2413,7 @@ def distribution_consumer_restart_refusal(consumer, interpreter_rows, target_sit
         return "consumer runtime target unknown: interpreter rows disagree"
     for name in matches:
         row = interpreter_rows[name]
-        if row.get("action_taken") in ("preflight-refused", "preflight-held"):
+        if row.get("action_taken") in ("preflight-refused", DISTRIBUTION_PREFLIGHT_HELD_ACTION):
             return row.get("straggler_reason") or f"consumer runtime target {row['action_taken']}"
     checkout = target.get("checkout")
     if ((not matches or any(interpreter_rows[name].get("action_taken") == "development_checkout" for name in matches))
@@ -2406,14 +2437,21 @@ def distribution_consumer_restart_refusal(consumer, interpreter_rows, target_sit
 
 
 def annotate_distribution_preflight_rows(rows, pip_failures, preflight, blocked, wheel_candidates, editable_candidates):
-    """Attach unabridged pip evidence and refusal status to affected surfaces."""
+    """Attach unabridged pip evidence and refusal status to affected surfaces.
+
+    An interpreter observed converged waits for nothing, so its row keeps its proof.
+    """
     candidate_surfaces = {entry[0] for entry in wheel_candidates + editable_candidates}
     for row in rows:
         if row["surface"] in pip_failures:
             row["pip"] = pip_failures[row["surface"]]
         if row["surface"] in blocked and row["surface"] in candidate_surfaces:
-            action, reason = blocked[row["surface"]]
+            if row["on_version"] and row["healthy"] and not row["straggler_reason"]:
+                continue
+            action, reason, held_by = blocked[row["surface"]]
             row.update(action_taken=action, straggler_reason=reason, on_version=False, healthy=False)
+            if held_by:
+                row["held_by"] = held_by
             failure = next((f for f in preflight["failures"] if f["surface"] == row["surface"]), None)
             if failure and "pip" in failure:
                 row["pip"] = failure["pip"]
@@ -2693,7 +2731,9 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         user_site_plans = {}
         user_site_errors = {}
         for python, item, _install, _dev_status, _classification_error in planned:
-            if item.get("kind") == "venv" or _dev_status in ("temporary_root", "scratchpad", "linked_worktree"):
+            if item.get("kind") == "venv" or _dev_status in (
+                    "temporary_root", "scratchpad", "linked_worktree", "development_checkout"):
+                # An excluded interpreter claims no user site; the installable ones sharing it do.
                 continue
             try:
                 paths = distribution_user_site.probe_distribution_user_site(python, policy["probe_timeout_s"])
@@ -2719,9 +2759,13 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             distribution_consumer_restart_refusal({"python_executable": entry[0]}, {}, {}, target, host_row) is None)]
         unproved_classifications = tuple(unproved)
         mark_distribution_unproved_candidate_targets(wheel_candidates, editable_candidates, user_site_plans, candidate_sites, unproved)
-        blocked = ({} if check or dry_run else prepare_distribution_preflight_refusal(
-            preflight, wheel_candidates, editable_candidates, install_results, editable_results, rows, user_site_plans,
-            candidate_sites, unproved))
+        # Every mode computes the same holds. A read-only run lists refusals in its preflight
+        # section and refuses nothing, so its rows keep their observed reasons.
+        blocked = prepare_distribution_preflight_refusal(
+            preflight, wheel_candidates, editable_candidates, install_results, editable_results,
+            [] if check or dry_run else rows, user_site_plans, candidate_sites, unproved)
+        if check or dry_run:
+            blocked = {python: block for python, block in blocked.items() if block[0] == DISTRIBUTION_PREFLIGHT_HELD_ACTION}
         # Each interpreter needs its own dependency proof, even when it shares a user site.
         planned = deduplicate_distribution_user_site_targets(planned, user_site_plans)
         install_wheels, install_editables = select_distribution_install_candidates(planned)
