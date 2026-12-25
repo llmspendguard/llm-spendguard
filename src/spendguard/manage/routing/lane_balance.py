@@ -524,7 +524,8 @@ def delegate(task, system=None, lanes=None, reasoning="low", max_tokens=None, in
                 print(f"[spendguard] 🎰 bandit → {r['lane']} · {r.get('use_name')} ({r.get('why')}) — $0 on-plan",
                       file=_sb.stderr)
                 result = {"text": r["text"], "lane": r["lane"], "model": r.get("model") or r.get("use_name"), "cost": 0.0,
-                          "billed": False, "executor": r["lane"], "tried": [r["lane"]], "bandit": True}
+                          "billed": False, "executor": r["lane"], "tried": [r["lane"]], "bandit": True,
+                          "in_tok_basis": r.get("in_tok_basis"), "prompt_consumption": r.get("prompt_consumption")}
                 if r.get("substitution_notice"):
                     result["substitution_notice"] = r["substitution_notice"]
                 return result
@@ -541,7 +542,7 @@ def delegate(task, system=None, lanes=None, reasoning="low", max_tokens=None, in
                    key=lambda l: util.get(l, 0.0))
     # TIER by reasoning: a one-shot delegate at low/minimal effort takes the lane's CHEAP model, else its STRONG one.
     _tier = "cheap" if str(reasoning or "").strip().lower() in ("low", "minimal", "none", "") else "strong"
-    tried = []
+    tried, failures = [], []                         # failures: why each tried lane gave no answer
     unresolved = []                                  # configured lanes whose model id could NOT be resolved — RECORDED
     #                                                  (named, not silently skipped) so a vanished lane is visible
     for lane in order:
@@ -570,22 +571,26 @@ def delegate(task, system=None, lanes=None, reasoning="low", max_tokens=None, in
         if txt and not r.get("error"):
             result = {"text": txt, "lane": lane, "model": r.get("model") or model, "cost": r.get("cost"),
                       "billed": bool(r.get("cost")), "executor": r.get("executor"), "tried": tried,
-                      "fell_from": r.get("fell_from"), "fallback_notice": r.get("fallback_notice")}
+                      "fell_from": r.get("fell_from"), "fallback_notice": r.get("fallback_notice"),
+                      "in_tok_basis": r.get("in_tok_basis"), "prompt_consumption": r.get("prompt_consumption")}
             if "substitution_notice" in r:
                 result["substitution_notice"] = r["substitution_notice"]
             return result
+        failures.append({"model": model, "error": r.get("error") or "no answer text",
+                         "in_tok_basis": r.get("in_tok_basis"), "prompt_consumption": r.get("prompt_consumption")})
     # ABSENCE WITH COVERAGE (not a bare zero): `order` is every viable lane that HAD a configured model+provider and
     # was therefore attempted in the loop above; `tried` records the concrete model dispatched per attempt. A viable
     # lane that was DROPPED before the loop (no configured model / unknown provider) is a NAMED GAP, not a silent skip
     # — it is reported in `skipped_unconfigured` so "no lane answered" is distinguishable from "no lane was eligible".
     skipped_unconfigured = [l for l in viable if l not in order]
-    return {"text": None, "lane": None, "model": None, "tried": tried,
+    return {"text": None, "lane": None, "model": None, "tried": tried, "failures": failures,
             "coverage": {"viable": list(viable), "attempted": list(order),
                          "skipped_unconfigured": skipped_unconfigured, "unresolved_model": unresolved},
             "error": (f"no viable delegation lane answered — attempted {len(tried)}/{len(order)} eligible lane(s) "
                       f"(tried {tried or 'none'}); unresolved model (lane configured but no base id): "
                       f"{unresolved or 'none'}; skipped as unconfigured (no model+provider): "
-                      f"{skipped_unconfigured or 'none — set advisor.lane_models {lane: model}'}")}
+                      f"{skipped_unconfigured or 'none — set advisor.lane_models {lane: model}'}"
+                      + "".join(f"; {failure['model']}: {failure['error']}" for failure in failures))}
 
 
 def _bulk_arms(intent, lanes=None):

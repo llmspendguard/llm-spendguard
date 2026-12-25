@@ -299,7 +299,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             if kimi_exec_durable_dispatch_id:
                 raise
             return {"error": str(e)}
-        from .subscription_cli_results import decode_lane_completed_output
+        from .subscription_cli_results import IN_TOK_SPENDGUARD_ESTIMATE, decode_lane_completed_output
         r = decode_lane_completed_output(r)
         if r.returncode != 0:
             return {"error": r.stderr or r.stdout or "kimi exited non-zero", "stderr": r.stderr,
@@ -309,6 +309,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             return {"error": "kimi produced no assistant message", "stdout": r.stdout, "stderr": r.stderr,
                     "exit_status": r.returncode}
         return {"text": text, "in_tok": len(full) // 4, "out_tok": len(text) // 4,   # est: the CLI returns no usage
+                "in_tok_basis": IN_TOK_SPENDGUARD_ESTIMATE,
                 "latency": time.monotonic() - t0, "error": None}
     finally:
         if tmpdir:

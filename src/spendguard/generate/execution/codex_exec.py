@@ -877,7 +877,9 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
                 return {"error": "codex execution start unconfirmed: broker supplied no thread/turn/process evidence",
                         "thread": _r.get("thread")}
             _txt = _r["text"]
+            from .subscription_cli_results import IN_TOK_SPENDGUARD_ESTIMATE
             return {"text": _txt, "in_tok": len(_full) // 4, "out_tok": len(_txt) // 4,   # est: the tool returns no usage
+                    "in_tok_basis": IN_TOK_SPENDGUARD_ESTIMATE,
                     "execution_started": bool(_r.get("thread") and _r.get("turn") and _r.get("process_pid")),
                     "thread": _r.get("thread"), "turn": _r.get("turn"), "process_pid": _r.get("process_pid"),
                     "latency": round(time.monotonic() - _t0, 2), "effort": _eff, "error": None,

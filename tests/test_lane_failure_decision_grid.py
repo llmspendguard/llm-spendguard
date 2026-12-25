@@ -43,6 +43,7 @@ LANE_GRID_QUOTA_CAP = 1.0
 LANE_GRID_QUOTA_OVER_COST = 2.0
 LANE_GRID_INVALID_SHAPE = "lane-grid invalid JSON"
 LANE_GRID_TRANSIENT_STATUS = 429
+LANE_GRID_CUT_PROMPT_TOKENS = 1
 LANE_GRID_TRANSIENT_ERROR = "connection reset"
 LANE_GRID_INVALID_RECOVERY_ATTEMPTS = -1
 LANE_GRID_PROACTIVE_REASON = "fixture confirmed alternative"
@@ -154,6 +155,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
     from spendguard.generate.execution import adapters, vendor_call, lane_health
     from spendguard import models
     from spendguard.analyze.treasury import lane_quota_cost
+    from spendguard.analyze.cost_estimation import provider_tokens
     from spendguard.manage.admission.spend_refusal_error import SpendGateRefused
     from spendguard.analyze import measurement as measurement_recording
     from spendguard.analyze.measurement import guard as guard_recording
@@ -222,6 +224,8 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                 return {"text": LANE_GRID_INVALID_SHAPE}
             if failure == "quota":
                 return {**LANE_GRID_FAILURE, "retry_after_s": LANE_GRID_QUOTA_RETRY_AFTER_S}
+            if failure == "prompt_cut":
+                return {"text": LANE_GRID_ANSWER, "in_tok": LANE_GRID_CUT_PROMPT_TOKENS, "in_tok_basis": "reported"}
             if failure == "http_transient":
                 return {**LANE_GRID_FAILURE, "status_code": LANE_GRID_TRANSIENT_STATUS}
             if failure == "transient_error":
@@ -387,6 +391,9 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             (adapters, "_lane_cool", lambda *a, **k: None),
             (adapters, "_learn_from_fallback", lambda *a, **k: "down"),
             (adapters, "_lane_chatter", lambda *a: None),
+            # The tokenizer's vocabulary is a file outside the fixture; one token per character keeps the check real.
+            (provider_tokens, "count_text_with_tokenizer", lambda text, provider=None, model=None: len(text)),
+            (lane_health.resource_state, "set_size_ceiling", lambda *a: None),
             (adapters, "_call_once", record_once),
             (content_retention, "enqueue_governed_call_content", record_lane_grid_content),
             (bulkgate, "_rt_window", {}), (bulkgate, "_rt_warned", {}),

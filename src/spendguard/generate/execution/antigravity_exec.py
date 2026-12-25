@@ -131,7 +131,11 @@ def _usage_from_result(obj):
     def _int(k):
         v = u.get(k)
         return int(v) if isinstance(v, (int, float)) else 0
-    return _int("input_tokens"), _int("output_tokens")
+    # `total_tokens` is input + output + thinking. Take the input it implies when that is larger, so tokens the
+    # vendor served from its cache are counted whether or not `input_tokens` already includes them.
+    output_tokens = _int("output_tokens")
+    implied_input_tokens = _int("total_tokens") - output_tokens - _int("thinking_tokens")
+    return max(_int("input_tokens"), implied_input_tokens), output_tokens
 
 
 def _reset_window_s(text):

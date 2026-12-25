@@ -1,0 +1,86 @@
+{
+  "justification": "The whole-prompt consumption check adds the verdict, the reported-or-estimated flag and the typed cut failure to the shared lane result path and each executor's result builder. Maximum cyclomatic complexity is unchanged in every file; maintainability moved by 0.02 to 2.60 points. Function first: simplification of these files is tracked as follow-up.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/cost_estimation/provider_tokens.py": {
+      "old": {
+        "max_cc": 23,
+        "mi": 34.760252479635994
+      },
+      "new": {
+        "max_cc": 23,
+        "mi": 34.2122095980233
+      }
+    },
+    "src/spendguard/analyze/learning/lane_bandit.py": {
+      "old": {
+        "max_cc": 21,
+        "mi": 32.339822510975885
+      },
+      "new": {
+        "max_cc": 21,
+        "mi": 32.32485649746304
+      }
+    },
+    "src/spendguard/generate/execution/codex_exec.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 6.942196968630436
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 6.907761139457965
+      }
+    },
+    "src/spendguard/generate/execution/grok_exec.py": {
+      "old": {
+        "max_cc": 22,
+        "mi": 40.525256810367516
+      },
+      "new": {
+        "max_cc": 22,
+        "mi": 40.48763119859216
+      }
+    },
+    "src/spendguard/generate/execution/lane_health.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 55.39467795843193
+      },
+      "new": {
+        "max_cc": 8,
+        "mi": 52.79470543109128
+      }
+    },
+    "src/spendguard/generate/execution/subscription_cli_results.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 55.10123460817988
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 54.73645230319844
+      }
+    },
+    "src/spendguard/generate/execution/zcode_exec.py": {
+      "old": {
+        "max_cc": 24,
+        "mi": 37.37099303420417
+      },
+      "new": {
+        "max_cc": 24,
+        "mi": 37.25887711965361
+      }
+    },
+    "src/spendguard/interface/crossllm.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 37.56752447580054
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 37.54813413014868
+      }
+    }
+  }
+}

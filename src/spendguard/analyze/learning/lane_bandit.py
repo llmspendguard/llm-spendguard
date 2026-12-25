@@ -320,7 +320,8 @@ def _run_arm(arm, task, system, reasoning, timeout_s, intent, *, max_tokens=None
             return "", 0
         out_tok = int(r.get("out_tok") or 0)
         if details is not None:
-            details.update(model=r.get("model") or model)
+            details.update(model=r.get("model") or model, in_tok_basis=r.get("in_tok_basis"),
+                           prompt_consumption=r.get("prompt_consumption"))
             if r.get("substitution_notice"):
                 details["substitution_notice"] = r["substitution_notice"]
         return (r.get("text") or ""), out_tok

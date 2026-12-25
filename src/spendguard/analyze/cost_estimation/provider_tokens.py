@@ -189,6 +189,13 @@ def count_text(text, provider=None, model=None):
     text = text or ""
     if not text:
         return 0
+    counted = count_text_with_tokenizer(text, provider, model)
+    return counted if counted is not None else max(1, int(round(len(text) / _char_ratio(provider))))
+
+
+def count_text_with_tokenizer(text, provider=None, model=None):
+    """count_text's tokenizer count, or None when no tokenizer could count the text. For callers that must not
+    mistake the character-ratio fallback for a count."""
     try:
         enc, exact = _encoder_for(provider, model)
         if enc is not None:
@@ -199,8 +206,17 @@ def count_text(text, provider=None, model=None):
     except Exception as e:
         if _stop_or_locked(e):
             raise                            # a refusal surfaced while loading factors must not be hidden as an estimate
-        # any other tokenizer hiccup → the measured char-ratio fallback below
-    return max(1, int(round(len(text) / _char_ratio(provider))))
+    return None
+
+
+def smallest_tokenizer_count(text, provider):
+    """The fewest tokens this text can be expected to be, or None when no tokenizer could count it.
+
+    The provider's calibrated factor is a central estimate, so here it may lower the plain tokenizer count but
+    never raise it: the caller's tolerance was measured against that plain count.
+    """
+    counts = [count_text_with_tokenizer(text, provider=counted_as) for counted_as in (None, provider)]
+    return None if None in counts else min(counts)
 
 
 def count_exact_model_text_tokens(text, provider=None, model=None):

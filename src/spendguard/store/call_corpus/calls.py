@@ -529,6 +529,7 @@ def _initialize_call_observation_nano_schema(c):
                         ("requested_model", "TEXT"), ("served_model", "TEXT"),
                         ("resolved_lane", "TEXT"), ("redirect_reason", "TEXT"),
                         ("cache_read_tok", "INTEGER"), ("cache_write_tok", "INTEGER"),
+                        ("in_tok_basis", "TEXT"), ("prompt_consumption", "TEXT"),
                         ("rate_in", "REAL"), ("rate_out", "REAL"),
                         ("cache_read_rate", "REAL"), ("cache_write_rate", "REAL"),
                         ("pid", "INTEGER"), ("python_executable", "TEXT"),
@@ -729,7 +730,8 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
            requested_model=None, served_model=None, resolved_lane=None, redirect_reason=None,
            cache_read_tok=None, cache_write_tok=None, routing_snapshot=None, request_schema=None,
            request_max_tokens=None, request_decomposition=None, input_cost_floor=None, partial_usage=False,
-           effort_sent=None, effort_applied=None, effort_basis=None, effort_reason=None, reasoning_tokens=None):
+           effort_sent=None, effort_applied=None, effort_basis=None, effort_reason=None, reasoning_tokens=None,
+           in_tok_basis=None, prompt_consumption=None):
     """Record one call's full outcome, success OR failure, and return call_id.
 
     Outcome failures never raise merely because the provider call failed;
@@ -760,6 +762,10 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
                        read from the thread-local context (set by calls.fell_from_context) for the success recorder.
       fell_reason    — the lane's OWN classified miss reason; separate from the metered twin's provider_error, which
                        is NULL when that fallback succeeds. Read from the same scoped context when not explicit.
+      in_tok_basis   — for a plan-lane call, 'reported' when in_tok is the vendor's own count and 'estimated'
+                       when it is spendguard's. NULL on a metered row, an older row, or when there is no figure.
+      prompt_consumption — for a plan-lane reply: verified_whole | not_consumed_whole | not_verifiable (the
+                       figure is an estimate or absent, so nothing was proved). NULL on a metered or older row.
 
     `executor` names the SUBSCRIPTION LANE that served the call (claude-code / codex / gemini / zai-coding) when it
     rode a flat-fee plan instead of the metered API. Storing it makes "which lane worked" a recorded fact the receipt
@@ -843,8 +849,9 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
                 "call_class,origin_session,requested_model,served_model,resolved_lane,redirect_reason,cache_read_tok,cache_write_tok,"
                 "routing_snapshot_json,request_schema_json,request_max_tokens,request_decomposition_json,"
                 "settlement_complete,input_cost_floor,token_usage_complete,cost_nano,input_cost_floor_nano,"
-                "effort_sent,effort_applied,effort_basis,effort_reason,reasoning_tokens) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "effort_sent,effort_applied,effort_basis,effort_reason,reasoning_tokens,"
+                "in_tok_basis,prompt_consumption) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (cid, ts, chain, intent, who or ctx.get("who") or caller(), provider, model, kind,
                  *settlement_values[:3], latency, ph, psnip, osnip, finish,
                  executor, proj, (effort or None), suspect,
@@ -867,7 +874,8 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
                  (int(request_max_tokens) if request_max_tokens is not None else None),
                  routing_audit.encode_audit_json(request_decomposition), *settlement_values[3:],
                  *_call_observation_nano_amounts(settlement_values[2], settlement_values[4]),
-                 effort_sent, effort_applied, effort_basis, effort_reason, reasoning_tokens))
+                 effort_sent, effort_applied, effort_basis, effort_reason, reasoning_tokens,
+                 in_tok_basis, prompt_consumption))
             _stamp_call_process_provenance(audit_connection, cid)
             _stamp_call_price_rates(audit_connection, cid, model, kind, ts)
             routing_audit.insert_linked_decision(

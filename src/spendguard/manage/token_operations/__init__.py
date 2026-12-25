@@ -18,6 +18,8 @@ install_domain_context_surface(globals(), {
     "resolve_acquire_explicit_lane": "spendguard.manage.token_operations.token_operations_accessors:resolve_acquire_explicit_lane",
     "resolve_release_explicit_lane": "spendguard.manage.token_operations.token_operations_accessors:resolve_release_explicit_lane",
     "classify_lane_failure": "spendguard.manage.token_operations.lane_recovery:classify_lane_failure",
+    "prompt_consumption_tolerance": "spendguard.manage.token_operations.lane_recovery:prompt_consumption_tolerance",
+    "LANE_PROMPT_NOT_CONSUMED_WHOLE": "spendguard.manage.token_operations.lane_recovery:LANE_PROMPT_NOT_CONSUMED_WHOLE",
     "cool_until": "spendguard.manage.token_operations.resource_state:cool_until",
     "lane_key": "spendguard.manage.token_operations.resource_state:lane_key",
     "lane_model_key": "spendguard.manage.token_operations.resource_state:lane_model_key",

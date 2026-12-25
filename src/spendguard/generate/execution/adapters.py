@@ -42,7 +42,7 @@ from .lane_health import (  # noqa: F401  (compatibility re-exports remain publi
     _pool_cooldown_s, _max_quota_cool_s,
     _lane_cooling, _lane_cool,
     _lane_model_cooling, _lane_model_cool,
-    _lane_note_ok, _lane_too_big, _learn_from_fallback,
+    _lane_note_ok, _lane_too_big, _learn_from_fallback, check_lane_consumed_whole_prompt,
     _LaneAnnounceThrottle, _lane_announce,
     _surface_lane_down, _lane_chatter, _surface_lane_auth,
     _authoritative_lane_auth_status, _surface_confirmed_lane_logout,
@@ -2115,6 +2115,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 disposition_reason=_failure_recovery.classify_lane_failure(result),
                 http_status=result.get("status_code"),
                 retry_after=result.get("retry_after_s"),
+                in_tok=result.get("in_tok", 0), out_tok=result.get("out_tok", 0),
+                in_tok_basis=result.get("in_tok_basis"), prompt_consumption=result.get("prompt_consumption"),
                 provider_error=json.dumps(failure, ensure_ascii=True, default=str))
             return {**result, "_lane_failure_recorded": True}
 
@@ -2171,6 +2173,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     _attempt_concurrency = _inflight_count()
                 if not isinstance(_s, dict):               # a non-dict is also a broken contract → treat it as an error
                     _s = {"error": f"{lane_name} lane returned {type(_s).__name__}, not a result dict"}
+                _s = check_lane_consumed_whole_prompt(_s, lane_name, prov, _corrected_sys, prompt)
                 _reask_shape = False
                 if not _s.get("error") and schema is not None:
                     from ... import output_contract as _recovery_contract
@@ -2276,11 +2279,13 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                          finish=s.get("finish_reason"),
                          executor=lane_name, effort=_applied_eff,
                          outcome=_vc.OK, disposition="served",
-                         disposition_reason="listing_unverified" if _listing_unverified else None)
+                         disposition_reason="listing_unverified" if _listing_unverified else None,
+                         in_tok_basis=s.get("in_tok_basis"), prompt_consumption=s.get("prompt_consumption"))
             _recovery.recovery_event("served", executor=lane_name)
             return {**base, "lane_recovery": _recovery.events, "text": s["text"], "in_tok": s.get("in_tok", 0), "out_tok": s.get("out_tok", 0),
                     "latency": s.get("latency", 0.0), "cost": 0.0, "executor": lane_name,
                     "effort": _applied_eff, "finish_reason": s.get("finish_reason"), "error": None,
+                    "in_tok_basis": s.get("in_tok_basis"), "prompt_consumption": s.get("prompt_consumption"),
                     "listing_unverified": _listing_unverified}
         # STRUCTURED miss reason — a CODE, not the free-form error string — so a consumer splits shed vs shape vs
         # empty vs quota without parsing prose (the lane twin of the vision runner's reason codes). The branch below
@@ -2459,7 +2464,9 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             _recovery.recovery_event("served", executor=lane_name)
             _call_corpus_accessors.resolve_calls_record_call(prov, raw, "subscription", 0.0,
                                         in_tok=_held.get("in_tok", 0), out_tok=_held.get("out_tok"),
-                                        executor=lane_name, outcome="ok", disposition="served")
+                                        executor=lane_name, outcome="ok", disposition="served",
+                                        in_tok_basis=_held.get("in_tok_basis"),
+                                        prompt_consumption=_held.get("prompt_consumption"))
             return {**base, **_held, "cost": 0.0, "executor": lane_name, "lane_recovery": _recovery.events}
         _initial_lane_error = s.get("error")
         _final_lane_error = _held.get("error")

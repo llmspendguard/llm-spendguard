@@ -122,11 +122,13 @@ class Result:
 
     __slots__ = ("kind", "_text", "vendor", "model", "stop_reason", "in_tok", "out_tok", "cost",
                  "latency", "error", "prompt_sha", "run_id", "ts", "purpose", "payload",
-                 "http_status", "provider_error", "attempts", "text_head")
+                 "http_status", "provider_error", "attempts", "text_head",
+                 "in_tok_basis", "prompt_consumption")
 
     def __init__(self, kind, vendor, model, text=None, stop_reason=None, in_tok=None, out_tok=None, cost=None,
                  latency=0.0, error=None, prompt_sha="", purpose="", payload=None,
-                 http_status=None, provider_error=None, attempts=1, text_head=None):
+                 http_status=None, provider_error=None, attempts=1, text_head=None,
+                 in_tok_basis=None, prompt_consumption=None):
         if kind not in KINDS:
             raise ValueError(f"unknown result kind {kind!r} — one of {KINDS}")
         self.kind, self._text = kind, (text if kind == OK else None)
@@ -134,6 +136,9 @@ class Result:
         self.in_tok, self.out_tok, self.cost, self.latency = in_tok, out_tok, cost, latency
         self.error, self.prompt_sha, self.purpose, self.payload = error, prompt_sha, purpose, payload
         self.http_status, self.provider_error, self.attempts = http_status, provider_error, int(attempts or 1)
+        # Set on plan-lane calls: whether in_tok is reported or estimated, and whether the vendor consumed the
+        # whole prompt (verified_whole | not_consumed_whole | not_verifiable).
+        self.in_tok_basis, self.prompt_consumption = in_tok_basis, prompt_consumption
         self.text_head = (text_head if text_head is not None else (text or ""))[:200]
         # This result timestamp is recorded for later readers.
         self.run_id, self.ts = run_id(), time.time()
@@ -165,7 +170,8 @@ class Result:
                 "in_tok": self.in_tok, "out_tok": self.out_tok, "cost": self.cost,
                 "latency": round(self.latency, 3), "elapsed_s": round(self.latency, 3), "error": self.error,
                 "http_status": self.http_status, "provider_error": self.provider_error,
-                "attempts": self.attempts, "text_head": self.text_head}
+                "attempts": self.attempts, "text_head": self.text_head,
+                "in_tok_basis": self.in_tok_basis, "prompt_consumption": self.prompt_consumption}
 
     def __repr__(self):
         return f"<Result {self.kind} {self.vendor}/{self.model} out={self.out_tok} {self.latency:.1f}s>"

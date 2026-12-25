@@ -178,6 +178,9 @@ def _classify(r, want_text=True):
         # This reads the provider's own structured error fields (an HTTP status and a documented error
         # identifier), which is FORMAT parsing on a fixed contract. It is deliberately conservative: an
         # unrecognised 400 stays a transport error rather than being talked into a category.
+        from .subscription_cli_results import CONSUMPTION_NOT_CONSUMED_WHOLE
+        if r.get("prompt_consumption") == CONSUMPTION_NOT_CONSUMED_WHOLE:
+            return PAYLOAD_REJECTED, r.get("reason")      # the lane's program cut an oversized prompt
         if _is_unfunded(r.get("error")):
             # Checked FIRST: it arrives on a 429, which the transport path would otherwise retry forever.
             return UNFUNDED, "account_cannot_pay"
@@ -393,7 +396,8 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
                           cost=(billed if billed else r.get("cost")),
                           latency=time.monotonic() - started, error=r.get("error"), prompt_sha=sha, purpose=purpose,
                           http_status=r.get("status_code"), provider_error=r.get("provider_error"),
-                          attempts=attempt)
+                          attempts=attempt,
+                          in_tok_basis=r.get("in_tok_basis"), prompt_consumption=r.get("prompt_consumption"))
             # Retry only the TRANSIENT classes (a broken connection, or a 429/529 overload). A truncation, empty
             # body, refusal, PAYLOAD_REJECTED (a 400 on an oversized prompt), unfunded account, or blown deadline
             # is deterministic — repeating it just burns the deadline and the money for the same answer.
