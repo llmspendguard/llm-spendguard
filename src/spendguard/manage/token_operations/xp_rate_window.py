@@ -149,9 +149,13 @@ def _commit_rate_window_reservation(key, limits, est_tokens, clock, reservation=
 
 
 def raise_rate_window_ledger_failure(key, error):
-    """Preserve the distinction between expired requests and other ledger failures."""
-    from spendguard.store.spend_search.ledger_read_contracts import LedgerReadTimeout
-    if isinstance(error, LedgerReadTimeout):
+    """Preserve the distinction between expired requests and other ledger failures.
+
+    A writer that exhausts its startup budget is an unavailable store: the reservation
+    still had time left, so calling it an exhausted reservation hides the real cause.
+    """
+    from spendguard.store.spend_search.ledger_read_contracts import LedgerReadTimeout, LedgerStartupDeadline
+    if isinstance(error, LedgerReadTimeout) and not isinstance(error, LedgerStartupDeadline):
         raise RateDeadline(f"'{key}' shared rate reservation deadline exhausted") from error
     raise RateWindowStoreFailure(f"xp_rate_window.reserve: '{key}' shared rate store failed "
                                  f"({type(error).__name__}: {error})") from error
