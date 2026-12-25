@@ -59,7 +59,7 @@ under `--check` — except a declared temporary-root interpreter, whose attritio
 expected: it is counted in `summary.temporary_roots` and does not fail the run. Deliberately skipped classes
 (`summary.development_checkouts`, `summary.hook_free_declared`, `summary.superseded_service_venvs`,
 `summary.temporary_roots`) and proven-gone rows (`summary.retired_gone`) are counted in the summary and never make
-the exit code nonzero; only `summary.stragglers` and `summary.unreviewed` do. Failed or refused installs retain the
+the exit code nonzero; stragglers, unreviewed rows and held interpreters do. Failed or refused installs retain the
 previous hook files. Declared hook-free and superseded service
 environments retain their explicit hook-removal behavior.
 
@@ -78,8 +78,17 @@ the named reason. A running process nothing supervises that still runs the earli
 killed: its verdict is `pending_until_process_ends` — it moves to the new version when the process
 ends, and nothing supervises it, so the rollout cannot restart it — decided by the single mapping in
 `rollout_row_verdict`. Both commands list each such process in `summary.pending` by pid and command
-name only (never arguments); pending rows never make the exit code nonzero — only
-`summary.stragglers` and `summary.unreviewed` do. Every other class that is neither converged nor a
+name only (never arguments); a pending process never makes the exit code nonzero.
+
+An interpreter that is not on the target because another one shares, or may share, its install target is
+held: its verdict is `pending_until_hold_clears`. `distribute`, `--dry-run` and `--check` compute the hold with
+one function, name the holders and the way forward in the row reason, and list the row in `summary.pending`
+with `held_by` and `way_forward`. A held interpreter keeps the exit code nonzero, because someone must repair or
+remove its holder. An interpreter already converged is not reported as held. A framework interpreter excluded
+from installation (for example a copy of one inside a development checkout) never holds the user site it shares
+with installable interpreters; an excluded venv still protects its own site.
+
+Every other class that is neither converged nor a
 straggler nor unreviewed carries the path that moves it to the new version in its row reason and in
 `summary.class_paths`. Every apply run that reached attestation, whatever its exit code (never `--check`
 or `--dry-run`, which stay read-only), rebuilds the surface manifest cache through its one writer,

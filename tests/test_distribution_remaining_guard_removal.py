@@ -46,7 +46,7 @@ def test_distribution_aggregation_unhealthy_guard_removal():
             distribution, "attest_distribution_host", return_value=distribution.distribution_surface_row(
                 "host", "host", True, False)):
         mutant = compile_distribution_guard_removal(distribution.summarize_distribution_rollout, (
-            ('int(bool(stragglers or unreviewed))', 'int(False)'),))
+            ('int(bool(stragglers or unreviewed or held))', 'int(False)'),))
         require_distribution_guard_mutant_killed(
             lambda: assert_remaining_capstone_gap("host", settings), distribution, "summarize_distribution_rollout", mutant)
 
