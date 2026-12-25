@@ -2,6 +2,42 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.93] — 2026-12-25
+
+### Added
+- **Settle one unfinished call, and list unfinished calls.** A realtime call cut off mid-reply is recorded with its
+  input-cost floor and no final cost, and until now nothing could complete it. `spendguard settle-call` closes one named
+  call from provider-measured usage (stored as billed) or from a conservative upper bound (kept as an estimate, in its own
+  column; the cost stays empty). It is a dry run unless `--apply` is given, needs a written reason, refuses an amount below
+  the recorded floor, raises the floor already booked in spend events so the call is counted once, and writes the audit row
+  in the same transaction. `spendguard unfinished-calls` lists the calls with no final cost. The refusal caused by an
+  unfinished call now names the call and the command that closes it. Both operations are on the CLI, the API and MCP.
+- **One declared default model.** Built-in defaults no longer name superseded models; the adjudicator's built-in default is
+  the advisor reasoning default.
+
+### Fixed
+- **A plan-route call honours the caller's timeout up to the route's ceiling, on every path.** Every plan route cut a call
+  at 300 seconds whatever `timeout_s` the caller passed, and said nothing. A stated timeout is now honoured up to a declared
+  ceiling per route, and every result and ledger row reports `requested_deadline_s`, `applied_deadline_s`, `deadline_basis`
+  and `deadline_ceiling_s`, so a reduced limit is never silent. The warm daemon clocks, the silence watchdog for read-only
+  turns, the lane queue lease and the drain heartbeat all derive from the applied deadline, so a slow call is not cut,
+  reclaimed or run twice before it. A call that states no timeout keeps the 300 second default. Proven on stand-in routes
+  with a fake clock; not yet proven on a real vendor call.
+- **A plan-lane reply whose prompt was cut is a typed failure, never ok.** A route that consumed less of the prompt than
+  was sent returned success. The result now carries a prompt-consumption verdict and a cut prompt fails with its reason.
+- **An agent run that did not complete its turn is a failed job, never done.** A delegated agent job was recorded as done
+  when the vendor's agent stopped without completing its turn. Each executor now reports the turn's status, the job
+  validator requires a completed turn, and the agent modes for two routes are declared settings.
+- **The Z.ai HTTPS handler works on Python 3.12 and later.**
+- **Restarted wheel-installed services are confirmed, and the surface manifest is rebuilt after every attested apply.**
+- **The complexity ratchet ignores last-digit platform rounding.** The maintainability index is derived with logarithms and
+  two platforms can disagree in its last digits for identical source; a difference below 1e-9 is no longer a regression.
+
+### Known limits
+- An unfinished call still refuses other paid calls until it is settled. The next release counts it as an upper-bound
+  estimate so that it never refuses unrelated calls.
+- `submit(wait=False, deadline_s=...)` still ignores `deadline_s`, and a queue drain uses its lease as the lane deadline.
+
 ## [0.16.92] — 2026-12-24
 
 ### Fixed
