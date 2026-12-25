@@ -6,6 +6,8 @@ from unittest.mock import patch
 import io
 import json
 import os
+import threading
+import time
 import urllib.error
 from types import SimpleNamespace
 
@@ -17,6 +19,19 @@ from spendguard.manage.admission.spend_refusal_error import LaneRetryableRefusal
 from spendguard import adapters, dispatch, lane_balance, lane_queue
 from spendguard.manage.admission import admission_accessors
 from spendguard.store.call_corpus import call_corpus_accessors
+
+
+def adapter_clock_with_recorded_retry_wait(record_wait):
+    """Replace the retry wait alone: `time.sleep` itself is shared by every thread in the process."""
+    clock = {name: getattr(time, name) for name in dir(time) if not name.startswith("_")}
+    return SimpleNamespace(**{**clock, "sleep": record_wait})
+
+
+def sleep_on_unrelated_thread():
+    """Stand in for a loaded host, where the ledger writer sleeps on its own thread mid-call."""
+    unrelated = threading.Thread(target=lambda: time.sleep(0))
+    unrelated.start()
+    unrelated.join()
 
 
 def test_rate_limit_rejection_excludes_provider_work():
@@ -58,15 +73,22 @@ def test_zai_error_envelope_preserves_work_evidence():
 def test_admitted_rejection_releases_and_reacquires_before_retry():
     calls = []
     admissions = []
+    retry_delays = []
+    retry_after_s = 0.1
+    def record_retry_wait(delay):
+        calls.append("wait")
+        retry_delays.append(delay)
     def run_lane(*args, **kwargs):
         def send():
+            sleep_on_unrelated_thread()
             calls.append("send")
-            return ({"error": "limited", "status_code": 429, "error_code": "1302", "retry_after_s": 0.1}
+            return ({"error": "limited", "status_code": 429, "error_code": "1302", "retry_after_s": retry_after_s}
                     if len(calls) == 1 else {"text": "served"})
         return execution_accessors.admit_prepared_provider_call(send)
     lane = SimpleNamespace(TIMEOUT_S=300, run_prompt=run_lane)
     def suspend():
         calls.append("release")
+        sleep_on_unrelated_thread()
         return "slot"
     def reacquire(token, remaining):
         assert token == "slot" and remaining > 0
@@ -82,13 +104,14 @@ def test_admitted_rejection_releases_and_reacquires_before_retry():
               patch.object(dispatch, "holding", return_value=True),
               patch.object(dispatch, "shrink_connection_window"),
               patch.object(adapters, "_lane_cool"),
-              patch.object(lane_recovery.time, "sleep", side_effect=lambda delay: calls.append("wait")),
+              patch.object(adapters, "time", adapter_clock_with_recorded_retry_wait(record_retry_wait)),
               patch.object(call_corpus_accessors, "resolve_calls_record_call") as rows):
             result = adapters._call_once("zai:glm-5.2", "fixture", max_tokens=300, _no_sub=True, timeout_s=30)
     finally:
         execution_accessors.bulk_fan_admission_context.reset(fan)
     assert result["text"] == "served"
     assert calls == ["send", "release", "wait", "acquire", "send"]
+    assert retry_delays == [retry_after_s]
     assert admissions == ["admit"]
     assert [row.kwargs.get("disposition_reason") for row in rows.call_args_list if row.kwargs.get("outcome") == "lane_failure"] == ["rate_limited"]
     assert [row.kwargs.get("outcome") for row in rows.call_args_list] == ["lane_failure", "ok"]
@@ -185,13 +208,18 @@ def test_substitute_timeout_accounts_for_rate_limit_retry():
 def test_queue_poll_rejection_does_not_authorize_later_server_failure():
     from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
 
-    calls, waits, admissions = [], [], []
+    calls, retry_waits, poll_waits, admissions = [], [], [], []
     held = [True]
     class QueueRow(int):
         worker = "fixture-worker"
         lease_until = "fixture-lease"
     row = QueueRow(1)
+    hold_free_recovery = lane_queue.hold_free_recovery
+    def hold_with_recorded_poll_wait(*args, wait_for_poll, **kwargs):
+        return hold_free_recovery(*args, **kwargs, wait_for_poll=lambda delay, end, _sleep: wait_for_poll(
+            delay, end, lambda _delay: poll_waits.append(held[0])))
     def run_lane(*args, **kwargs):
+        sleep_on_unrelated_thread()
         calls.append(len(calls) + 1)
         if len(calls) in (1, 4, 5):
             return execution_accessors.admit_prepared_provider_call(
@@ -225,14 +253,16 @@ def test_queue_poll_rejection_does_not_authorize_later_server_failure():
               patch.object(lane_queue, "record_close"),
               patch.object(lane_queue, "admit_queue_owned_row", return_value=True),
               patch.object(lane_queue, "row_results", return_value={row: {"state": "failed"}}),
-              patch.object(lane_recovery.time, "sleep", side_effect=lambda delay: waits.append(held[0]))):
+              patch.object(lane_queue, "hold_free_recovery", side_effect=hold_with_recorded_poll_wait),
+              patch.object(adapters, "time", adapter_clock_with_recorded_retry_wait(
+                  lambda _delay: retry_waits.append(held[0])))):
             with pytest.raises(MeteredCallRefused):
                 adapters._call_once("zai:glm-5.2", "fixture", max_tokens=300, timeout_s=30)
     finally:
         execution_accessors.bulk_fan_admission_context.reset(fan)
     assert calls == [1, 2, 3, 4]
     assert len(admissions) == 2
-    assert waits and not any(waits)
+    assert retry_waits and poll_waits and not any(retry_waits + poll_waits)
 
 
 def test_direct_zai_retries_only_after_releasing_and_reacquiring():
