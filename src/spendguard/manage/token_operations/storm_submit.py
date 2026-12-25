@@ -26,10 +26,14 @@ from .storm_coalescer import StormCoalescer
 
 @dataclass(frozen=True)
 class StormRequestContract:
-    """A raw call's whole output contract and absolute caller deadline, never cohort defaults."""
+    """A raw call's whole output contract, absolute caller deadline and retry allowance, never cohort defaults.
+
+    `retries` is how many further sends the caller allows after a send that ended without a usable reply (0 = never);
+    None means the caller stated no allowance."""
     prompt: str
     schema: object = None
     deadline_at: float | None = None
+    retries: int | None = None
 
 
 def sustainable_rate_per_s(provider, model):
@@ -66,6 +70,7 @@ def governed_realtime_executor(model, system, reasoning, intent, timeout_s):
             if remaining <= 0:
                 return {"text": None, "error": "storm caller deadline exhausted before dispatch",
                         "error_type": "StormDeadlineExceeded", "status_code": None}
+        _allowance = {} if contract.retries is None else {"retries": contract.retries}
         _before_worker_call = dict(_call_corpus_accessors.resolve_calls_current() or {})
         try:
             if _who:
@@ -73,7 +78,7 @@ def governed_realtime_executor(model, system, reasoning, intent, timeout_s):
             return _execution_accessors.resolve_call(model, contract.prompt, system=system, reasoning=reasoning, sig=intent,
                                  metered_only=True, governed=True, no_substitution=True,
                                  _route=False, _coalesce_eligible=False, timeout_s=remaining,
-                                 schema=contract.schema, _storm_deadline_at=contract.deadline_at)
+                                 schema=contract.schema, _storm_deadline_at=contract.deadline_at, **_allowance)
         finally:
             _call_corpus_accessors._local.ctx = _before_worker_call
     return _run_governed_realtime

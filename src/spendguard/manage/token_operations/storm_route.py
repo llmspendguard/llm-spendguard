@@ -119,7 +119,9 @@ def _coalescer_key(vendor, model, intent, reasoning, system):
 
 
 def storm_realtime_callback_budget(request, model, intent):
-    """Size coordinator callback time with the same measured deadline as governed admission."""
+    """Size coordinator callback time with the same measured deadline as governed admission.
+
+    Used only for a request whose caller stated no timeout: a stated one is itself the attempt's budget."""
     prompt = request.prompt if isinstance(request, StormRequestContract) else request
     return _execution_accessors.resolve_deadline_for(model, intent=intent, in_chars=len(prompt or ""),
                                  default_s=_execution_accessors.LANE_MIN_TIMEOUT_S)[0] or _execution_accessors.LANE_MIN_TIMEOUT_S
@@ -157,7 +159,7 @@ def get_coalescer(vendor, model, intent, system=None, reasoning="minimal", horiz
         return c
 
 
-def route(model, prompt, intent, system=None, reasoning="minimal", schema=None, timeout_s=None):
+def route(model, prompt, intent, system=None, reasoning="minimal", schema=None, timeout_s=None, retries=None):
     """Submit one labelled call into the shared coalescer for its exact shape and BLOCK on the result. Returns the
     result dict (success OR a coalescer error result — authoritative once the request entered the coalescer, so the
     caller never re-runs it and cannot double-spend), or None when routing is NOT ATTEMPTED — disabled, no known rate,
@@ -165,7 +167,10 @@ def route(model, prompt, intent, system=None, reasoning="minimal", schema=None, 
     is best-effort on top of it, so any pre-submit failure (a malformed model id → provider_for raising, a closed-
     coalescer race → submit_request raising) falls back to None and the caller runs its normal DIRECT governed path
     (itself fully paced by the xp_rate + connection windows). 4b can therefore never make a call worse than not
-    routing — the worst case is it declines and the direct path runs."""
+    routing — the worst case is it declines and the direct path runs.
+
+    `timeout_s` bounds the whole call and is the only time limit on its send; `retries` is how many further sends the
+    caller allows after one that ended without a usable reply."""
     deadline_at = time.monotonic() + float(timeout_s) if timeout_s is not None else None
     if not coalescing_enabled():
         return None
@@ -176,7 +181,7 @@ def route(model, prompt, intent, system=None, reasoning="minimal", schema=None, 
         c = get_coalescer(vendor, model, intent, system=system, reasoning=reasoning, horizon_s=_horizon_s())
         if c is None:
             return None
-        fut = c.submit_request(StormRequestContract(prompt, schema=schema, deadline_at=deadline_at))
+        fut = c.submit_request(StormRequestContract(prompt, schema=schema, deadline_at=deadline_at, retries=retries))
     except Exception:
         return None                             # setup failed → decline, caller takes the direct path (no double-spend:
     #                                             the request never entered the coalescer)
@@ -184,6 +189,8 @@ def route(model, prompt, intent, system=None, reasoning="minimal", schema=None, 
         remaining = None if deadline_at is None else max(0.0, deadline_at - time.monotonic())
         return fut.result(timeout=remaining)
     except TimeoutError:
+        if fut.done():                          # the reply landed as the wait ended: it is billed, so deliver it
+            return fut.result()
         return {"text": None, "error": "storm caller deadline exhausted while waiting",
                 "error_type": "StormDeadlineExceeded", "status_code": None}
     # An admitted coalescer result is authoritative, including a timeout: never retry it directly.

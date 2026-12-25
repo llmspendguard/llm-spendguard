@@ -425,6 +425,7 @@
         "is_model_not_found_result",
         "json_schema_request",
         "judge_lane_prompt_fits",
+        "late_reply_disposition",
         "provider_default_api_roots",
         "provider_for",
         "resolve_output_budget",

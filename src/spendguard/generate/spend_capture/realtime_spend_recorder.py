@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 
+from .. import execution as _execution
 from ... import pricing
 from ...config import RT_LOG
 from ...manage.admission import admission_accessors as _admission_accessors
@@ -163,7 +164,7 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
     The nullable cache_*_tok observations are separate from estimator defaults: only measured usage with a
     known write tier can support exact integrity reconstruction. Absent evidence stays a coverage gap."""
     prov = provider or _provider_of(model)
-    effort_observation = _realtime_effort_observation(model, kw)
+    row_observation = {**_realtime_effort_observation(model, kw), **_execution.late_reply_disposition()}
     _call_corpus_accessors.resolve_calls_check_output(output)      # output contracts are independent of monetary/token completeness
     # Normalize NEW split observations only; preserve raw legacy semantics on unmeasured rows. Anthropic
     # reports fresh input, OpenAI reports input inclusive of reads; writes are separate for both.
@@ -183,7 +184,7 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
                            latency=latency, finish=finish, executor="api",
                            cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
                            input_cost_floor=input_floor, partial_usage=partial_usage,
-                           reasoning_tokens=reasoning_tokens, **effort_observation)
+                           reasoning_tokens=reasoning_tokens, **row_observation)
         if input_floor is not None:
             if _meta_intent():
                 _admission_accessors.resolve_budget_record_meta(prov, model, input_floor)
@@ -235,7 +236,7 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
             pass
     # THE EFFORT TIER ACTUALLY SENT — read off the request body (a fixed field, not a judgement), so the calls
     # corpus can slice cost×quality per (intent, model, effort). None when no reasoning_effort rode the request.
-    _effort = effort_observation["effort_sent"]
+    _effort = row_observation["effort_sent"]
     if _effort is None:
         # A MEASUREMENT call that sent NO reasoning_effort (a non-reasoning model has none to send) must not record an
         # ambiguous NULL — a replicate then can't be told from an effort change. Record the EXPLICIT sentinel: the
@@ -253,7 +254,7 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
         _admission_accessors.resolve_record_metered_success_for_intent_caps(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
                       **_content, finish=finish, effort=_effort, executor="api",
                       cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
-                      reasoning_tokens=reasoning_tokens, **effort_observation)
+                      reasoning_tokens=reasoning_tokens, **row_observation)
         return
     _rt_record(prov, model, cost, in_tok=in_tok, out_tok=out_tok, cached=cached, basis=basis, per_item_max=per_item_max, reasoning_tokens=reasoning_tokens)
     call_id = None
@@ -264,7 +265,7 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
                           # EXPLICIT 'api' (not NULL): this is the metered realtime path. A lane call records via the
                           # adapters subscription path with executor=<lane>, so stamping 'api' here makes EVERY row
                           # classify $0-lane vs cash-metered with no guessing (legacy NULL rows read as metered too).
-                          executor="api", reasoning_tokens=reasoning_tokens, **effort_observation)
+                          executor="api", reasoning_tokens=reasoning_tokens, **row_observation)
     try:                                              # max_tokens TRUNCATION detection (a fact) + per-sig telemetry
         _intent = (_call_corpus_accessors.resolve_calls_current().get("intent") or "").strip()
         if not _intent.startswith("spendguard:"):

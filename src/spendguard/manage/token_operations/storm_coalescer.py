@@ -61,21 +61,33 @@ def _is_rate_limited(r):
     return (r.get("status_code") or r.get("http_status")) in (429, 529)
 
 
+def _request_deadline(req):
+    """The caller's absolute deadline carried by a request, or infinity when the caller stated none."""
+    stated = getattr(req, "deadline_at", None)
+    return math.inf if stated is None else stated
+
+
+def _ended_without_reply(r):
+    """True when an attempt ended with a rate limit or an error instead of a usable reply. PARSES known fields."""
+    return _is_rate_limited(r) or (isinstance(r, dict) and bool(r.get("error")))
+
+
 class _Pending:
-    """One submitted request and its future; `seq` preserves demux and ordering.
+    """One submitted request and its future; `seq` preserves demux and ordering, `sends` counts its executor calls.
 
     Capture each submitter separately because one cohort can contain unrelated
     ceiling scopes. Workers use a copy so retry and concurrent paths do not
     attempt to enter the same Context simultaneously. The planner itself has
     no single submitter's context and must never choose one for a whole cohort.
     """
-    __slots__ = ("req", "future", "seq", "context")
+    __slots__ = ("req", "future", "seq", "context", "sends")
 
     def __init__(self, req, seq):
         self.req = req
         self.future = Future()
         self.seq = seq
         self.context = contextvars.copy_context()
+        self.sends = 0
 
 
 class _Pacer:
@@ -159,6 +171,7 @@ class StormCoalescer:
         self.realtime_served = 0
         self.realtime_429_rerouted = 0
         self.realtime_timeout_rerouted = 0
+        self.realtime_late_replies = 0  # billed replies that arrived after their caller's deadline
         self.batch_served = 0
         self.batch_jobs = 0
         self.close_abandoned = 0        # futures close() stopped waiting on at its drain deadline — SURFACED, never silent
@@ -275,11 +288,7 @@ class StormCoalescer:
                 if cohort is None:
                     return
                 fut = self._route_pool.submit(self._route_cohort, cohort)
-                fut.add_done_callback(lambda f, pends=cohort: self._resolve_cancelled_pool_work(
-                    f, pends, "route job cancelled at pool stop"))
-                fut.add_done_callback(self._drop_inflight)
-                with self._lock:
-                    self._inflight.append(fut)
+                self._track_pool_work(fut, cohort, "route job cancelled at pool stop")
             except BaseException:
                 # the planner must NEVER die silently and strand pending futures (e.g. route pool shut down in a close
                 # race, or a drain-loop fault). Resolve whatever it just drained AND anything still queued (an exception
@@ -293,6 +302,13 @@ class StormCoalescer:
                 if stranded:
                     self._resolve_error(stranded, "planner stopped")
                 return
+
+    def _track_pool_work(self, fut, pends, cancelled_msg):
+        """Keep a pool future visible to is_idle/close until it is done; a cancelled one resolves the requests it carried."""
+        with self._lock:
+            self._inflight.append(fut)
+        fut.add_done_callback(lambda f: self._resolve_cancelled_pool_work(f, pends, cancelled_msg))
+        fut.add_done_callback(self._drop_inflight)
 
     def _drop_inflight(self, fut):
         """Remove a completed route/batch future from _inflight (a done-callback) so a long-running coalescer does not
@@ -351,22 +367,91 @@ class StormCoalescer:
             rt_reroute = []
         overflow.extend(rt_reroute)
         if overflow:
-            try:
-                fut = self._batch_pool.submit(self._run_batch_overflow, overflow, 0)   # batch may block minutes → own pool
-                fut.add_done_callback(lambda f, pends=overflow: self._resolve_cancelled_pool_work(
-                    f, pends, "batch job cancelled at pool stop"))
-                fut.add_done_callback(self._drop_inflight)
+            self._submit_overflow(overflow)
+
+    def _submit_overflow(self, pends):
+        """Hand requests to the batch pool (a batch may block for minutes, so it has its own pool)."""
+        try:
+            fut = self._batch_pool.submit(self._run_batch_overflow, pends, 0)
+        except RuntimeError as e:                               # batch pool already shut down → resolve, never hang overflow
+            self._resolve_error(pends, "batch pool closed: %s" % (str(e)[:80]))
+            return
+        self._track_pool_work(fut, pends, "batch job cancelled at pool stop")
+
+    def _may_send_again(self, p):
+        """After an ENDED attempt: may this request be sent once more? The caller's retry allowance and deadline decide;
+        a request that states neither is bounded only by batch_refill_depth."""
+        allowance = getattr(p.req, "retries", None)
+        return (allowance is None or p.sends <= allowance) and time.monotonic() < _request_deadline(p.req)
+
+    def _worker_settles(self, p):
+        """True when only the attempt itself may end this request: its caller stated the deadline that bounds the send,
+        or allows no second send. The coordinator then never gives up on it while it is in flight, because the provider
+        bills a send that completes and a second one beside it would be billed too."""
+        return _request_deadline(p.req) < math.inf or getattr(p.req, "retries", None) == 0
+
+    def _send_realtime_once(self, p):
+        """One realtime send. Returns its result; a refusal comes back as the exception, any other raise as an error."""
+        p.sends += 1
+        try:
+            return p.context.copy().run(self._execute_realtime, p.req)
+        except SpendGateRefused as e:
+            return e
+        except BaseException as e:                              # a worker exception is THIS item's failure, not the cohort's
+            return {"text": None, "error": "realtime: %s" % (str(e)[:120]), "status_code": None}
+
+    def _start_worker_settled(self, pend):
+        """Start every request its worker settles, without waiting; return the ones the coordinator must watch."""
+        watched = []
+        for p in pend:
+            if self._worker_settles(p):
+                self._track_pool_work(self._rt_pool.submit(self._serve_worker_settled_realtime, p), [p],
+                                      "realtime call cancelled at pool stop")
+            else:
+                watched.append(p)
+        return watched
+
+    def _serve_worker_settled_realtime(self, p):
+        """Send once, then deliver the reply whenever it arrives, or hand a failed attempt on if the caller allows it."""
+        self._pacer.wait()
+        deadline = _request_deadline(p.req)
+        if time.monotonic() >= deadline:
+            self._set(p, {"text": None, "error": "storm caller deadline exhausted before dispatch",
+                          "error_type": "StormDeadlineExceeded", "provider": self.provider, "status_code": None}, "error")
+            return
+        r = self._send_realtime_once(p)
+        if isinstance(r, SpendGateRefused):
+            self._set(p, r, "refused")                          # terminal, see _run_realtime_paced
+            return
+        if _ended_without_reply(r):
+            if self._may_send_again(p):
                 with self._lock:
-                    self._inflight.append(fut)
-            except RuntimeError as e:                               # batch pool already shut down → resolve, never hang overflow
-                self._resolve_error(overflow, "batch pool closed: %s" % (str(e)[:80]))
+                    self.realtime_429_rerouted += 1
+                self._submit_overflow([p])
+            else:
+                self._set(p, r, "realtime")
+            return
+        late_s = time.monotonic() - deadline
+        with self._lock:
+            self.realtime_served += 1
+            self.realtime_late_replies += late_s >= 0
+        if late_s >= 0:
+            _STORM_FAILURE_LOGGER.warning(
+                "storm realtime reply from provider %s arrived %.1fs after its caller's deadline: billed and recorded "
+                "once, not sent again", self.provider, late_s)
+        self._set(p, r, "realtime")
 
     def _run_realtime_paced(self, pend):
         """Release each realtime call through the SHARED pacer (≤ sustainable rate across all cohorts), execute on the
         realtime pool, resolve served ones; RETURN the _Pending items to RE-ROUTE to batch — a 429/529 OR an error
         result (so no 429 ever surfaces AND a failed realtime call is retried via batch rather than silently resolved
         as a success, I4). Each worker handles its OWN outcome and NEVER raises out, so one failing call can neither
-        abort the others nor lose a sibling's reroute (the single-exception-aborts-the-loop defect)."""
+        abort the others nor lose a sibling's reroute (the single-exception-aborts-the-loop defect).
+
+        A request whose caller stated a deadline or allows no retry is not waited on here: its worker settles it
+        (_worker_settles), so a slow reply is delivered instead of being sent again, and it holds up neither this
+        cohort's overflow nor the next cohort. The callback budget and queue allowance bound only the others."""
+        pend = self._start_worker_settled(pend)
         if not pend:
             return []
         reroute = []
@@ -381,28 +466,21 @@ class StormCoalescer:
         budgets_by_sequence = {p.seq: budget for p, budget in zip(pend, callback_budgets)}
 
         def _serve_one_realtime(p):
-            try:
-                self._pacer.wait()
-                with rl_lock:
-                    if p.seq in coordinator_timed_out_sequences:
-                        return
-                    request_deadline = getattr(p.req, "deadline_at", None) or math.inf
-                    attempt_deadlines[p.seq] = min(time.monotonic() + budgets_by_sequence[p.seq], request_deadline)
-                    if time.monotonic() >= request_deadline:
-                        reroute.append(p)
-                        return
-                r = p.context.copy().run(self._execute_realtime, p.req)
+            self._pacer.wait()
+            with rl_lock:
+                if p.seq in coordinator_timed_out_sequences:
+                    return
+                attempt_deadlines[p.seq] = time.monotonic() + budgets_by_sequence[p.seq]
+            r = self._send_realtime_once(p)
             # Refusals are terminal: rerouting them could spend through a
             # different door and hide a billed ceiling or bound violation.
-            except SpendGateRefused as e:
-                self._set(p, e, "refused")
+            if isinstance(r, SpendGateRefused):
+                self._set(p, r, "refused")
                 return
-            except BaseException as e:                              # a worker exception is THIS item's failure, not the cohort's
-                r = {"text": None, "error": "realtime: %s" % (str(e)[:120]), "status_code": None}
             with rl_lock:
                 if p.seq in coordinator_timed_out_sequences:
                     return                                            # coordinator handed this item to batch; never double-resolve
-                if _is_rate_limited(r) or (isinstance(r, dict) and r.get("error")):
+                if _ended_without_reply(r):
                     reroute.append(p)                              # 429 or error → batch (never surface, never silent success)
                     return
                 with self._lock:
@@ -422,10 +500,8 @@ class StormCoalescer:
                 # than wait out a queue allowance for an attempt that can never start.
                 pool_cancelled.append(p)
                 continue
-            request_deadline = getattr(p.req, "deadline_at", None) or math.inf
-            queue_deadline = min(submitted_at + pacing_budget_s
-                                 + (index // self._realtime_concurrency + 1) * max(callback_budgets),
-                                 request_deadline)
+            queue_deadline = (submitted_at + pacing_budget_s
+                              + (index // self._realtime_concurrency + 1) * max(callback_budgets))
             # No separate attempt_started wait: the future wait inside await_realtime_attempt
             # already bounds a never-started attempt at queue_deadline (an attempt that begins
             # mid-wait is re-read under rl_lock), and unlike the event wait it wakes the MOMENT
@@ -470,6 +546,7 @@ class StormCoalescer:
             if not group:
                 continue
             by_id = {str(p.seq): p for p in group}           # seq is the stable custom_id for demux
+            group[0].sends += 1
             try:
                 out = group[0].context.copy().run(self._execute_batch, [(str(p.seq), p.req) for p in group])
             except SpendGateRefused as e:
@@ -486,8 +563,8 @@ class StormCoalescer:
             served = 0
             for cid, p in by_id.items():                     # demux BY ID — a missing/errored id is isolated, not zipped
                 r = out.get(cid)
-                if r is None or _is_rate_limited(r) or (isinstance(r, dict) and r.get("error")):
-                    failed.append(p)
+                if r is None or _ended_without_reply(r):
+                    failed.extend(self._unsettled_after_failed_send(p, r, depth))
                 else:
                     self._set(p, r, "batch")
                     served += 1
@@ -498,6 +575,14 @@ class StormCoalescer:
                 self._run_batch_overflow(failed, depth + 1)           # refill ONLY the failed ids (same custom_id → idempotent-ready)
             else:
                 self._resolve_error(failed, "batch item unresolved after %d refill(s)" % self.batch_refill_depth)
+
+    def _unsettled_after_failed_send(self, p, r, depth):
+        """[p] when the refill bound still decides; [] once its caller allows no further send and its own outcome is set."""
+        if depth >= self.batch_refill_depth or self._may_send_again(p):
+            return [p]
+        self._set(p, r or {"text": None, "error": "coalescer: batch item missing from the output",
+                           "provider": self.provider, "status_code": None}, "batch")
+        return []
 
     def _slice_by_chunks(self, pend):
         """Split `pend` into Batch-API-sized groups using the canonical planner (int COUNTS). Covers [0,len) exactly —
