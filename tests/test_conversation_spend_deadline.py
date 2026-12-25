@@ -128,14 +128,14 @@ def test_unscoped_consumer_snapshot_while_writer_transaction_is_open():
                 assert budget.spent_all_time(deadline_s=CONVERSATION_FAULT_FAST_S) == automatic
                 assert sum(budget.by_day().values()) == automatic
                 assert budget.input_cache_split()["input_tok"] == 0
-                original_coverage = budget.require_complete_metered_settlements
+                original_unfinished_read = ledger_read._read_unfinished_call_exposure
 
                 def expire_snapshot_during_coverage(*args, **kwargs):
-                    result = original_coverage(*args, **kwargs)
+                    result = original_unfinished_read(*args, **kwargs)
                     clock.monotonic.return_value += CONVERSATION_FAULT_BOUND_S
                     return result
 
-                with patch.object(budget, "require_complete_metered_settlements",
+                with patch.object(ledger_read, "_read_unfinished_call_exposure",
                                   side_effect=expire_snapshot_during_coverage):
                     try:
                         budget.spent_since(CONVERSATION_FAULT_DAY,
@@ -212,9 +212,10 @@ def test_conversation_settlement_coverage_shares_spend_deadline():
 
     def delay_conversation_settlement_coverage(*args, **kwargs):
         time.sleep(CONVERSATION_FAULT_DEADLINE_S * CONVERSATION_COVERAGE_DELAY_MULTIPLIER)
-        return {"n": 0, "input_cost_floor": None}
+        return original_unfinished_read(*args, **kwargs)
 
-    with patch.object(ledger_read, "_read_incomplete_settlement_totals",
+    original_unfinished_read = ledger_read._read_unfinished_call_exposure
+    with patch.object(ledger_read, "_read_unfinished_call_exposure",
                       side_effect=delay_conversation_settlement_coverage):
         try:
             budget.spent_since(CONVERSATION_FAULT_DAY, conv=CONVERSATION_FAULT_ID,

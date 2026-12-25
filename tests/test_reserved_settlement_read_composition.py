@@ -91,9 +91,10 @@ class ReservedSettlementCompositionGuards(unittest.TestCase):
                             self.assertEqual(reserved_connection.execute(RESERVED_SETTLEMENT_TEMP_SQL).fetchone()[0], 0)
                         reserved_connection.execute(RESERVED_SETTLEMENT_INSERT_SQL, RESERVED_SETTLEMENT_UNKNOWN_ROW)
                         for _ in range(RESERVED_SETTLEMENT_REPETITIONS):
-                            with self.assertRaises(ledger_read.LedgerSettlementIncomplete):
-                                ledger_read.read_ledger_sql(
-                                    ledger_read.LedgerSQLReadRequest(RESERVED_SETTLEMENT_REPORT_SQL), reserved_path)
+                            reserved_result = ledger_read.read_ledger_sql(
+                                ledger_read.LedgerSQLReadRequest(RESERVED_SETTLEMENT_REPORT_SQL), reserved_path)
+                            self.assertEqual(reserved_result[0][1], RESERVED_SETTLEMENT_COMPLETE_ROW[-1])
+                            self.assertEqual(ledger_read.unfinished_exposure_of(reserved_result).count, 1)
                             self.assertTrue(reserved_connection.in_transaction)
                             self.assertEqual(reserved_connection.execute(RESERVED_SETTLEMENT_TEMP_SQL).fetchone()[0], 0)
                             self.assertEqual(reserved_connection.execute(RESERVED_SETTLEMENT_COUNT_SQL).fetchone()[0],

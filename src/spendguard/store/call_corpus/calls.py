@@ -12,7 +12,7 @@ hold it and call _calls_db() which re-acquires).
 """
 
 from ...capability_cli_parsing import add_registered_cli_argument
-import os, datetime, threading, hashlib, inspect, contextlib, uuid, sys
+import os, datetime, threading, hashlib, inspect, contextlib, functools, uuid, sys
 import logging
 from decimal import Decimal, localcontext
 from typing import Optional
@@ -31,7 +31,7 @@ CALL_OBSERVATION_NANO_COLUMNS = _call_corpus_accessors.CALL_OBSERVATION_NANO_COL
 CALL_UPPER_BOUND_NANO_COLUMN = _call_corpus_accessors.CALL_UPPER_BOUND_NANO_COLUMN
 SETTLE_CALL_AUDIT_PASS = "settle_call"
 UNFINISHED_CALL_LIST_COLUMNS = ("id", "ts", "provider", "model", "kind", "intent", "project", "in_tok", "out_tok",
-                                "request_max_tokens", "input_cost_floor")
+                                "request_max_tokens", "input_cost_floor", "estimated_usd", "estimate_source")
 
 def _call_observation_nano_amounts(cost, input_cost_floor):
     # Mirrors are derived: public writers have fixed signatures rejecting nano
@@ -399,23 +399,24 @@ def _max_rowid() -> int:
 
 def flow_agg(since_rowid: int = 0, chain: Optional[str] = None):
     """Aggregate the calls logged since `since_rowid` (a flow window) → {n, in_tok, out_tok, cost, caller}, or None
-    when per-call logging is off/unavailable (the receipt then falls back to the always-on budget-$ delta)."""
+    when per-call logging is off/unavailable (the receipt then falls back to the always-on budget-$ delta).
+
+    Unfinished calls are not in those measured numbers; incomplete_count and unfinished_estimated_usd report them."""
     if not call_recording_consent_enabled():
         return None
     try:
-        from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
+        from spendguard.store.spend_search.ledger_read_contracts import unfinished_exposure_of
         from spendguard.store.spend_search.ledger_read_accessors import resolve_read_call_flow as read_call_flow
         row = read_call_flow(since_rowid, chain)
-        if not row or not row[0]:
+        unfinished = unfinished_exposure_of(row)
+        if not row or not (row[0] or unfinished.count):
             return None
-        return {"n": int(row[0]), "in_tok": None if row[1] is None else int(row[1]),
+        return {**({"incomplete_count": unfinished.count, "unfinished_estimated_usd": unfinished.estimated_usd}
+                   if unfinished.count else {}),
+                "n": int(row[0]), "in_tok": None if row[1] is None else int(row[1]),
                 "out_tok": None if row[2] is None else int(row[2]),
                 "token_usage_complete": row[1] is not None and row[2] is not None,
                 "cost": float(row[3] or 0.0), "caller": row[4]}
-    except LedgerSettlementIncomplete as incomplete_flow:
-        return {"n": None, "in_tok": None, "out_tok": None, "cost": None, "caller": None,
-                "incomplete_count": incomplete_flow.incomplete_count,
-                "input_cost_floor": incomplete_flow.input_cost_floor}
     except Exception:
         return None
 
@@ -1047,15 +1048,82 @@ def conservative_call_upper_bound(call) -> dict:
     if call["in_tok"] is None:
         raise ValueError(f"call {call['id']} has no recorded input tokens; state an upper bound explicitly")
     card = pricing.price(call["model"], call["provider"], as_of=str(call["ts"])[:10])
-    full_input, full_output = (real_usd_to_nano_usd(cost) for cost in (
-        pricing.price_card_token_cost(card, call["in_tok"], 0, call["cache_read_tok"] or 0, False,
-                                      call["cache_write_tok"] or 0),
-        pricing.price_card_token_cost(card, 0, ceiling, 0, False)))
-    input_nano = max(call["input_cost_floor_nano"] or 0, full_input)
+    input_nano, full_output = _upper_bound_nano(call, card, call["in_tok"], ceiling)
     return {"upper_bound_usd": str(nano_usd_to_usd(input_nano + full_output)),
             "input_usd": str(nano_usd_to_usd(input_nano)), "max_output_usd": str(nano_usd_to_usd(full_output)),
             "max_output_tokens": ceiling,
             "max_output_source": f"model catalogue published output ceiling for {call['model']}"}
+
+
+def _upper_bound_nano(call, card, in_tok, ceiling):
+    """Price all of a call's input, never below its recorded floor, and its maximum possible output."""
+    from spendguard.store.reference_data import pricing
+    full_input, full_output = (real_usd_to_nano_usd(cost) for cost in (
+        pricing.price_card_token_cost(card, in_tok, 0, call["cache_read_tok"] or 0, False,
+                                      call["cache_write_tok"] or 0),
+        pricing.price_card_token_cost(card, 0, ceiling, 0, False)))
+    return max(call["input_cost_floor_nano"] or 0, full_input), full_output
+
+
+def _highest_catalog_limits(provider):
+    """The highest rates, output ceiling and context window the catalogue holds for a provider.
+
+    Anything the provider's own records leave out, and everything for an unknown provider, comes from the whole
+    catalogue, so a missing fact can only raise the bound.
+    """
+    from spendguard.store.reference_data import model_catalog, pricing
+    records = model_catalog.all_records()
+    limits = {}
+    for scope, own in ((f"{provider}'s catalogue entries", provider), ("the whole catalogue", None)):
+        cards = [card for card in pricing.PRICING.values() if own is None or card.get("provider") == own]
+        models = [model for model, record in records.items() if own is None or record.get("provider") == own]
+        for name, values in (("in_", [card.get("in_") for card in cards]), ("out", [card.get("out") for card in cards]),
+                             ("ceiling", map(model_catalog.published_ceiling, models)),
+                             ("window", map(model_catalog.context_window, models))):
+            highest = max((value for value in values if value), default=None)
+            if highest is not None:
+                limits.setdefault(name, (highest, scope))
+    return limits
+
+
+def _contained_call_upper_bound(call, highest_limits):
+    """Bound one unfinished call without ever refusing, stating how the bound was chosen."""
+    from spendguard.store.reference_data import model_catalog, pricing
+    try:
+        bound = conservative_call_upper_bound(call)
+        return {"estimated_usd": float(bound["upper_bound_usd"]),
+                "estimate_source": f"all input plus the {bound['max_output_source']}"}
+    except (KeyError, TypeError, ValueError):
+        limits = highest_limits(call["provider"])
+    substituted = []
+
+    def highest(name, label):
+        value, scope = limits[name]
+        substituted.append(f"{label} is the highest in {scope}")
+        return value
+
+    try:
+        card = pricing.price(call["model"], call["provider"], as_of=str(call["ts"])[:10])
+    except (KeyError, TypeError, ValueError):
+        card = {"in_": highest("in_", "input price"), "out": highest("out", "output price"), "cached_in": None}
+    ceiling = model_catalog.published_ceiling(call["model"]) or highest("ceiling", "output ceiling")
+    in_tok = call["in_tok"]
+    if in_tok is None:
+        in_tok = model_catalog.context_window(call["model"]) or highest("window", "input size")
+        substituted.append("input tokens were not recorded, so a full context window is counted")
+    return {"estimated_usd": float(nano_usd_to_usd(sum(_upper_bound_nano(call, card, in_tok, ceiling)))),
+            "estimate_source": f"no complete catalogue bound for {call['model']}: " + "; ".join(substituted)}
+
+
+def contained_call_upper_bounds(calls_rows) -> list:
+    """Bound each unfinished call at the most it can have cost, in order; every row gets a bound.
+
+    A plan-lane call bills no money whatever its size, so it adds nothing to a spend budget.
+    """
+    highest_limits = functools.lru_cache(maxsize=None)(_highest_catalog_limits)
+    return [{"estimated_usd": 0.0, "estimate_source": "served by a subscription plan, which bills nothing per call"}
+            if call["kind"] == "subscription" else _contained_call_upper_bound(call, highest_limits)
+            for call in calls_rows]
 
 
 def _final_settlement_nano(call, upper_bound_usd, usage):
@@ -1176,8 +1244,8 @@ def _plan_call_settlement(connection, call, upper_bound_usd, usage):
             "unfinished_calls_remaining": remaining,
             "next_unfinished_call_ids": [row["id"] for row in resolve__read_unfinished_call_identities(connection)
                                          if row["id"] != call["id"]],
-            "paid_calls": ("no longer refused for unfinished calls; spending caps still apply" if not remaining
-                           else "still refused where a cap covers a remaining unfinished call")},
+            "paid_calls": ("no unfinished call is counted against a cap any more" if not remaining else
+                           "admitted while a cap has room; each remaining unfinished call counts at its estimate")},
     }
 
 
@@ -1258,10 +1326,11 @@ def settle_unfinished_call(call_id: str, provider: str, model: str, reason: str,
                            cache_write_tokens: int = 0, actor: Optional[str] = None, apply: bool = False) -> dict:
     """Close ONE unfinished realtime call with its final amount, once, in both the calls and money ledgers.
 
-    An unfinished call has a recorded input-cost floor but no final cost, and paid calls are refused while it is
-    open. The final amount has one source: input_tokens and output_tokens from the provider's usage record, priced
-    by the catalogue at the call's date, or an upper bound. Omit both to use the conservative upper bound (all input
-    plus the model's maximum possible output); upper_bound_usd states another. An upper bound stays marked as an
+    An unfinished call has a recorded input-cost floor but no final cost. While it is open, budgets count it at its
+    conservative upper bound; closing it replaces that estimate with the final amount. The final amount has one
+    source: input_tokens and output_tokens from the provider's usage record, priced by the catalogue at the call's
+    date, or an upper bound. Omit both to use the conservative upper bound (all input plus the model's maximum
+    possible output); upper_bound_usd states another. An upper bound stays marked as an
     estimate and is never stored as measured cost. An amount below the floor is refused. The floor already booked in
     the money ledger is replaced, not added to.
 
@@ -1291,13 +1360,14 @@ def list_unfinished_calls() -> list:
     """List every call whose final cost is still unknown, oldest first, read-only.
 
     This read works while such calls are open. It reports the recorded floor, known tokens and the request's own
-    output limit, which are what settle_unfinished_call needs.
+    output limit, which are what settle_unfinished_call needs, and the estimate that budgets count for the call
+    until it is closed, with how that estimate was chosen.
     """
     from spendguard.store.spend_search.ledger_read_accessors import (
-        resolve__ledger_read_connection, resolve__read_unfinished_call_identities)
+        resolve__ledger_read_connection, resolve__read_unfinished_call_exposure)
     with resolve__ledger_read_connection() as connection:
-        return [dict(row) for row in resolve__read_unfinished_call_identities(
-            connection, columns=UNFINISHED_CALL_LIST_COLUMNS, limit=None)]
+        return [{column: call[column] for column in UNFINISHED_CALL_LIST_COLUMNS}
+                for call in resolve__read_unfinished_call_exposure(connection).calls]
 
 
 def _link_used(chain, current_prompt):
@@ -1322,7 +1392,8 @@ def intent_spend(intent, window_s=86400, family=False):
     """The ACTUAL metered $ recorded for `intent` in the last `window_s` seconds — what guardrail D's per-intent
     running cap (enforced at the call door, gate._rt_precheck_usd) sums to decide whether the next call would cross the
     ceiling. Rolling window; ts is ISO-8601 UTC so a lexical `>=` is chronological. Returns 0.0 on empty;
-    errors and incomplete settlements refuse rather than disable the cap. This is the path-independent twin of
+    errors refuse rather than disable the cap. Unfinished calls are not in the number: they travel beside it
+    (unfinished_exposure_of) and the door adds their estimate. This is the path-independent twin of
     bulk_delegate's in-fan budget_usd: every metered call reaches the door, however it was issued."""
 
     if not intent:
@@ -1331,7 +1402,8 @@ def intent_spend(intent, window_s=86400, family=False):
     cut = (datetime.datetime.now(datetime.timezone.utc)
            - datetime.timedelta(seconds=max(1, int(window_s)))).isoformat(timespec="seconds")
     try:
-        from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
+        from spendguard.store.spend_search.ledger_read_contracts import (
+            attach_unfinished_exposure, unfinished_exposure_of)
         from spendguard.store.spend_search.ledger_read_accessors import resolve__prefer_nano_else_legacy_column as _prefer_nano_else_legacy_column
         from spendguard.store.spend_search.ledger_read_accessors import resolve_read_consumer_intent_spend
         import spendguard.manage.admission.admission_accessors as budget
@@ -1341,9 +1413,8 @@ def intent_spend(intent, window_s=86400, family=False):
             connection, available_columns, cut, intent, family, _prefer_nano_else_legacy_column,
             CALL_OBSERVATION_NANO_COLUMNS, NANO_USD_PER_USD, CALL_NANO_SCHEMA_MIGRATION)
         from spendguard.store.spend_search.ledger_read_accessors import resolve__reattach_corpus_call_time_disclosure
-        return resolve__reattach_corpus_call_time_disclosure(float(total), total)
-    except LedgerSettlementIncomplete:
-        raise
+        return attach_unfinished_exposure(
+            resolve__reattach_corpus_call_time_disclosure(float(total), total), unfinished_exposure_of(total))
     except Exception:
         raise  # an unknown settlement must not disable the running monetary cap
 
@@ -1520,6 +1591,7 @@ _call_corpus_accessors.set_calls_recorded_intents_resolver(lambda *a, **k: recor
 _call_corpus_accessors.set_calls_redirect_context_resolver(lambda *a, **k: redirect_context(*a, **k))
 _call_corpus_accessors.set_calls_set_context_resolver(lambda *a, **k: set_context(*a, **k))
 _call_corpus_accessors.set_calls_tested_recently_resolver(lambda *a, **k: tested_recently(*a, **k))
+_call_corpus_accessors.set_contained_call_upper_bounds_resolver(contained_call_upper_bounds)
 _call_corpus_accessors.set_calls_module_contract(sys.modules[__name__])
 
 

@@ -21,8 +21,10 @@ SETTLEMENT_GUARD_LEGACY_DATABASE_NAME = "legacy-read.sqlite"
 SETTLEMENT_GUARD_INPUT_FLOOR = 0.25
 SETTLEMENT_GUARD_INPUT_FLOOR_NANO = int(
     SETTLEMENT_GUARD_INPUT_FLOOR * ledger_read.NANO_USD_PER_USD)
+SETTLEMENT_GUARD_MEASURED_COST, SETTLEMENT_GUARD_OUTPUT = 0.5, 7
 SETTLEMENT_GUARD_SELECTED_TIME = "2026-01-01"
 SETTLEMENT_GUARD_PROJECT = "settlement-guard"
+SETTLEMENT_GUARD_FINISHED, SETTLEMENT_GUARD_UNFINISHED = "finished-call", "unfinished-call"
 SETTLEMENT_GUARD_SCHEMA = """CREATE TABLE calls (
 cost REAL, out_tok INTEGER, settlement_complete INTEGER,
 input_cost_floor REAL, ts TEXT, project TEXT)"""
@@ -30,14 +32,15 @@ SETTLEMENT_GUARD_NANO_SCHEMA = f"""CREATE TABLE calls (
 cost REAL, out_tok INTEGER, settlement_complete INTEGER,
 {ledger_read.CALL_INPUT_COST_FLOOR_NANO_COLUMN} INTEGER, ts TEXT, project TEXT)"""
 SETTLEMENT_GUARD_QUERIES = (
-    "SELECT SUM(cost) FROM calls",
-    "SELECT COUNT(*) FROM calls",
-    "SELECT AVG(out_tok) FROM calls WHERE out_tok>0",
-    "SELECT SUM(cost) FROM calls WHERE cost>0",
-    "WITH paid AS (SELECT cost FROM calls WHERE cost>0) SELECT SUM(cost) FROM paid",
-    "SELECT cost FROM calls WHERE settlement_complete=1",
-    "SELECT SUM(saved_usd) FROM decisions",
-    "SELECT actual_usd FROM decisions WHERE actual_usd>0",
+    # Each names a finished call's measured value only: the unfinished one is set aside and reported beside it.
+    ("SELECT SUM(cost) FROM calls", "measured"),
+    ("SELECT COUNT(*) FROM calls", 1),
+    ("SELECT AVG(out_tok) FROM calls WHERE out_tok>0", SETTLEMENT_GUARD_OUTPUT),
+    ("SELECT SUM(cost) FROM calls WHERE cost>0", "measured"),
+    ("WITH paid AS (SELECT cost FROM calls WHERE cost>0) SELECT SUM(cost) FROM paid", "measured"),
+    ("SELECT cost FROM calls WHERE settlement_complete=1", "measured"),
+    ("SELECT SUM(saved_usd) FROM decisions", "measured"),
+    ("SELECT actual_usd FROM decisions WHERE actual_usd>0", "measured"),
 )
 
 
@@ -46,21 +49,27 @@ def test_incomplete_settlement_sql_cannot_hide_unknowns():
         settlement_guard_path = Path(settlement_guard_directory) / SETTLEMENT_GUARD_DATABASE_NAME
         with sqlite3.connect(settlement_guard_path) as settlement_guard_writer:
             settlement_guard_writer.execute(SETTLEMENT_GUARD_SCHEMA)
-            settlement_guard_writer.execute("CREATE TABLE decisions(actual_usd REAL,saved_usd REAL)")
-            settlement_guard_writer.execute("INSERT INTO decisions VALUES (NULL,NULL)")
+            settlement_guard_writer.execute("ALTER TABLE calls ADD COLUMN id TEXT")
+            settlement_guard_writer.execute("CREATE TABLE decisions(call_id TEXT,actual_usd REAL,saved_usd REAL)")
+            settlement_guard_writer.executemany("INSERT INTO decisions VALUES (?,?,?)", (
+                (SETTLEMENT_GUARD_FINISHED, SETTLEMENT_GUARD_MEASURED_COST, SETTLEMENT_GUARD_MEASURED_COST),
+                (SETTLEMENT_GUARD_UNFINISHED, SETTLEMENT_GUARD_INPUT_FLOOR, SETTLEMENT_GUARD_INPUT_FLOOR)))
             settlement_guard_writer.execute(
-                "INSERT INTO calls VALUES (NULL,NULL,0,?,?,?)",
+                "INSERT INTO calls VALUES (?,?,1,NULL,?,?,?)",
+                (SETTLEMENT_GUARD_MEASURED_COST, SETTLEMENT_GUARD_OUTPUT, SETTLEMENT_GUARD_SELECTED_TIME,
+                 SETTLEMENT_GUARD_PROJECT, SETTLEMENT_GUARD_FINISHED))
+            settlement_guard_writer.execute(
+                "INSERT INTO calls VALUES (NULL,NULL,0,?,?,?,?)",
                 (SETTLEMENT_GUARD_INPUT_FLOOR, SETTLEMENT_GUARD_SELECTED_TIME,
-                 SETTLEMENT_GUARD_PROJECT))
-        for settlement_guard_query in SETTLEMENT_GUARD_QUERIES:
-            try:
-                ledger_read.read_ledger_sql(
-                    ledger_read.LedgerSQLReadRequest(settlement_guard_query), settlement_guard_path)
-            except ledger_read.LedgerSettlementIncomplete as settlement_guard_error:
-                assert settlement_guard_error.incomplete_count == 1
-                assert settlement_guard_error.input_cost_floor == SETTLEMENT_GUARD_INPUT_FLOOR
-            else:
-                raise AssertionError(f"Incomplete evidence accepted: {settlement_guard_query}")
+                 SETTLEMENT_GUARD_PROJECT, SETTLEMENT_GUARD_UNFINISHED))
+        for settlement_guard_query, expected in SETTLEMENT_GUARD_QUERIES:
+            settlement_guard_rows = ledger_read.read_ledger_sql(
+                ledger_read.LedgerSQLReadRequest(settlement_guard_query), settlement_guard_path)
+            expected = SETTLEMENT_GUARD_MEASURED_COST if expected == "measured" else expected
+            assert [row[0] for row in settlement_guard_rows] == [expected], settlement_guard_query
+            unfinished = ledger_read.unfinished_exposure_of(settlement_guard_rows)
+            assert unfinished.count == 1, f"Unfinished evidence not reported: {settlement_guard_query}"
+            assert unfinished.estimated_usd > SETTLEMENT_GUARD_INPUT_FLOOR
         settlement_guard_metadata = ledger_read.read_incomplete_call_settlements(
             SETTLEMENT_GUARD_SELECTED_TIME, SETTLEMENT_GUARD_PROJECT, settlement_guard_path)
         assert settlement_guard_metadata == {"n": 1, "input_cost_floor": SETTLEMENT_GUARD_INPUT_FLOOR}
@@ -77,15 +86,12 @@ def test_incomplete_settlement_nano_floor_cannot_hide_unknowns():
                 "INSERT INTO calls VALUES (NULL,NULL,0,?,?,?)",
                 (SETTLEMENT_GUARD_INPUT_FLOOR_NANO, SETTLEMENT_GUARD_SELECTED_TIME,
                  SETTLEMENT_GUARD_PROJECT))
-        try:
-            ledger_read.read_ledger_sql(
-                ledger_read.LedgerSQLReadRequest("SELECT SUM(cost) FROM calls"),
-                settlement_nano_path)
-        except ledger_read.LedgerSettlementIncomplete as settlement_nano_error:
-            assert settlement_nano_error.incomplete_count == 1
-            assert settlement_nano_error.input_cost_floor == SETTLEMENT_GUARD_INPUT_FLOOR
-        else:
-            raise AssertionError("Incomplete nano evidence accepted")
+        settlement_nano_rows = ledger_read.read_ledger_sql(
+            ledger_read.LedgerSQLReadRequest("SELECT SUM(cost) FROM calls"), settlement_nano_path)
+        assert settlement_nano_rows[0][0] is None, "an unfinished call was read as measured cost"
+        settlement_nano_unfinished = ledger_read.unfinished_exposure_of(settlement_nano_rows)
+        assert settlement_nano_unfinished.count == 1
+        assert settlement_nano_unfinished.estimated_usd >= SETTLEMENT_GUARD_INPUT_FLOOR
         settlement_nano_metadata = ledger_read.read_incomplete_call_settlements(
             SETTLEMENT_GUARD_SELECTED_TIME, SETTLEMENT_GUARD_PROJECT, settlement_nano_path)
         assert settlement_nano_metadata == {

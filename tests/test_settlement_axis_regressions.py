@@ -36,12 +36,11 @@ def test_project_settlement_gap_normalizes_scope():
                       project=AXIS_REGRESSION_PROJECT, intent=AXIS_REGRESSION_INTENT)
     assert ledger_read.read_incomplete_call_settlements(
         project=f" {AXIS_REGRESSION_PROJECT.upper()} ")["n"] == 1
-    try:
-        budget.spent_since("", project=f" {AXIS_REGRESSION_PROJECT.upper()} ")
-    except ledger_read.LedgerSettlementIncomplete:
-        pass
-    else:
-        raise AssertionError("project-scoped total concealed incomplete monetary settlement")
+    project_total = budget.spent_since("", project=f" {AXIS_REGRESSION_PROJECT.upper()} ")
+    unfinished = ledger_read.unfinished_exposure_of(project_total)
+    assert project_total == 0 and unfinished.count == 1, "project-scoped total concealed an unfinished call"
+    assert unfinished.estimated_usd > pricing.input_cost_lower_bound(AXIS_REGRESSION_MODEL, AXIS_REGRESSION_INPUT)
+    assert ledger_read.unfinished_exposure_of(budget.spent_since("", project="another-project")).count == 0
 
 
 def test_partial_meta_usage_uses_meta_accounting():

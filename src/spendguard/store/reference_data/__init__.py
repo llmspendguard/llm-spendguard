@@ -11,6 +11,7 @@ install_domain_context_surface(globals(), {
     "route_live_model_ids": "spendguard.store.reference_data.catalog:live_model_ids",
     "maintain_requested_lane_listing": "spendguard.store.reference_data.catalog:maintain_requested_lane_listing",
     "route_model_price": "spendguard.store.reference_data.pricing:price",
+    "normalized_price_model_id": "spendguard.store.reference_data.pricing:normalize",
     "route_lane_base": "spendguard.store.reference_data.lane_catalog:configured_base",
     "route_lanes": "spendguard.store.reference_data.lane_catalog:lanes",
     "route_lane_provider": "spendguard.store.reference_data.lane_catalog:lane_provider",

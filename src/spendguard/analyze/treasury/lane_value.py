@@ -66,13 +66,12 @@ def stamp_from_ledger(window_days: int = _WINDOW_DAYS) -> dict:
     """Price active lanes' subscription calls at API rates and replace the routed-value cache.
 
     Returns {executor: month_value_usd}, with None when a lane has current-month activity containing an unpriceable
-    call. This store is deliberately separate from the miners' transcript-value cache. Best-effort; never raises.
+    call. An unfinished call has no known tokens to value yet and is left out until it is closed. This store is deliberately separate from the miners' transcript-value cache. Best-effort; never raises.
 
     Within one stamp, each (use-name, lane) pair uses the card that first priced a row successfully.
     Later price, alias, or date changes do not change that card during the stamp. An unsuccessful resolution
     or cost is retried on the next row. Replaced dispatch links take effect on the next row.
     """
-    from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
     out = {}
     try:
         from ..spend_reporting import spend_reporting_accessors
@@ -106,8 +105,6 @@ def stamp_from_ledger(window_days: int = _WINDOW_DAYS) -> dict:
         config.update_json(p, lambda d: d.update({"routed_lane_value": by_lane}), reason="lane-value",
                            first_line_key="render_snapshot")
         return out                                        # SUCCESS (out may be {} = no valued lanes / no rows)
-    except LedgerSettlementIncomplete:
-        raise
     except Exception:
         return None                                       # ERROR — a distinct signal so refresh_lane_value_if_stale
         #                                                   does NOT reset the freshness timer on a failed stamp

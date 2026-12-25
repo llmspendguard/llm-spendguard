@@ -6133,7 +6133,7 @@ LedgerReadError. Consumers may explicitly catch that and choose zero or None.
 | --- | --- | --- | --- | --- |
 | path | Any | no | None | Return raw SUM(calls.cost), never countable billed spend or an unknown zero.<br><br>Missing/unreadable/locked/corrupt ledgers and missing schema raise<br>LedgerReadError. Consumers may explicitly catch that and choose zero or None. |
 | time_budget | Any | no | DEFAULT_LEDGER_READ_TIME_BUDGET_S | Return raw SUM(calls.cost), never countable billed spend or an unknown zero.<br><br>Missing/unreadable/locked/corrupt ledgers and missing schema raise<br>LedgerReadError. Consumers may explicitly catch that and choose zero or None. |
-| allow_unsettled | Any | no | False | Return raw total even when settlement is incomplete. |
+| allow_unsettled | Any | no | False | Accepted for compatibility; unfinished calls no longer refuse this read. |
 
 Returns: `Any`
 
@@ -8083,7 +8083,8 @@ Source: `src/spendguard/store/call_corpus/calls.py`
 List every call whose final cost is still unknown, oldest first, read-only.
 
 This read works while such calls are open. It reports the recorded floor, known tokens and the request's own
-output limit, which are what settle_unfinished_call needs.
+output limit, which are what settle_unfinished_call needs, and the estimate that budgets count for the call
+until it is closed, with how that estimate was chosen.
 
 Takes no parameters.
 
@@ -8097,10 +8098,11 @@ Source: `src/spendguard/store/call_corpus/calls.py`
 
 Close ONE unfinished realtime call with its final amount, once, in both the calls and money ledgers.
 
-An unfinished call has a recorded input-cost floor but no final cost, and paid calls are refused while it is
-open. The final amount has one source: input_tokens and output_tokens from the provider's usage record, priced
-by the catalogue at the call's date, or an upper bound. Omit both to use the conservative upper bound (all input
-plus the model's maximum possible output); upper_bound_usd states another. An upper bound stays marked as an
+An unfinished call has a recorded input-cost floor but no final cost. While it is open, budgets count it at its
+conservative upper bound; closing it replaces that estimate with the final amount. The final amount has one
+source: input_tokens and output_tokens from the provider's usage record, priced by the catalogue at the call's
+date, or an upper bound. Omit both to use the conservative upper bound (all input plus the model's maximum
+possible output); upper_bound_usd states another. An upper bound stays marked as an
 estimate and is never stored as measured cost. An amount below the floor is refused. The floor already booked in
 the money ledger is replaced, not added to.
 

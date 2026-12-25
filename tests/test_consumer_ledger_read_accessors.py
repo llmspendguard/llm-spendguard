@@ -5,8 +5,6 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-consumer-ledger-read-accessors-", enabled=__name__ == "__main__")
 import sqlite3
 
-import pytest
-
 from spendguard.store.spend_search.ledger_read import (
     read_intent_day_token_costs,
     read_intent_routing_calls,
@@ -14,7 +12,7 @@ from spendguard.store.spend_search.ledger_read import (
     read_intent_staged_run_evidence,
     read_recorded_call_total,
 )
-from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
+from spendguard.store.spend_search.ledger_read_contracts import unfinished_exposure_of
 
 TEST_INTENT = "consumer:review"
 TEST_PREFIX = "consumer:%"
@@ -94,9 +92,9 @@ def test_absent_cost_and_routing_columns_are_unknown(tmp_path):
 
 def test_recorded_total_unsettled_opt_in(tmp_path):
     path = _seed_consumer_ledger(tmp_path)
-    with pytest.raises(LedgerSettlementIncomplete):
-        read_recorded_call_total(path)
-    assert read_recorded_call_total(path, allow_unsettled=True) == 2.5
+    for total in (read_recorded_call_total(path), read_recorded_call_total(path, allow_unsettled=True)):
+        assert total == 2.5
+        assert unfinished_exposure_of(total).count == 1
 
 
 def test_cli_and_mcp_share_consumer_operations(tmp_path, capsys):

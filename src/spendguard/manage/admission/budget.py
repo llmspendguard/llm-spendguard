@@ -5,7 +5,7 @@ spend across ALL processes before allowing more. Default `backend = memory` keep
 real-time cap only (this module is then never touched). Per-call SQLite I/O is fine for moderate
 real-time volume; very high-volume loops should stay on the in-process cap.
 """
-import contextlib, datetime, threading
+import collections, contextlib, datetime, threading
 import pathlib
 import sys
 import time
@@ -16,7 +16,7 @@ from .budget_ledger_access import (
     LIVE_GATE_SOURCE as LIVE_GATE_SOURCE,
     UNATTRIBUTED_PROJECT as UNATTRIBUTED_PROJECT,
     _CONV as _CONV,
-    _LEDGER_TL,
+    _LEDGER_TL as _LEDGER_TL,
     _PROJECT as _PROJECT,
     _attribute,
     _budget_snapshot_generation_observer as _budget_snapshot_generation_observer,
@@ -513,46 +513,119 @@ def charge_to_event(provider, model, kind, cost, conv_id="", basis="", intent=""
     return ev
 
 
-def require_complete_metered_settlements(since=None, project=None, *, time_budget=None, connection=None):
-    """Refuse monetary totals while a recorded call's complete settlement is unknown.
+UNFINISHED_FLOOR_EVENT_COLUMNS = frozenset((
+    "source", "cost_type", "cost_basis", "provider", "model", "intent", "realtime_usd_nano", "call_id", "status", "day"))
 
-    This leaves authoritative invoice events untouched. Calls without recoverable
-    completeness metadata cannot be guessed; an absent ledger has no recorded gap.
+
+def _booked_unfinished_floor_usd(ledger, calls, since=None):
+    """Sum the input floors of these unfinished calls that the money ledger already holds.
+
+    The recorder books a floor without the call's id, so open calls and unlinked events pair by provider, model,
+    intent and floor from the first call's day on. More events than calls is ambiguous, and a ledger without these
+    columns holds no such pairing; nothing is subtracted then: an estimate may be too high, never too low.
+    """
+    from ...store.reference_data import NANO_USD_PER_USD, normalized_price_model_id
+    if not UNFINISHED_FLOOR_EVENT_COLUMNS <= {
+            row[1] for row in ledger._conn.execute("PRAGMA table_info(spend_events)")}:
+        return 0.0
+    twins = collections.Counter()
+    first_day = {}
+    for call in calls:
+        if call["input_cost_floor_nano"] and call["model"]:
+            key = (call["provider"], call["model"], call["intent"] or "", call["input_cost_floor_nano"])
+            twins[key] += 1
+            first_day.setdefault(key, str(call["ts"] or "")[:len("YYYY-MM-DD")])
+    booked_nano = 0
+    for key, open_calls in twins.items():
+        provider, model, intent, floor_nano = key
+        booked = ledger._conn.execute(
+            "SELECT COUNT(*) FROM spend_events WHERE source=? AND cost_type='realtime' AND cost_basis IN (?,'') "
+            "AND provider=? AND model IN (?,?) AND intent=? AND realtime_usd_nano=? AND COALESCE(call_id,'')='' "
+            "AND COALESCE(status,'') NOT IN ('void','reversed') AND day>=?",
+            (LIVE_GATE_SOURCE, _admission_accessors.resolve_budget_basis_estimate(), provider, model,
+             normalized_price_model_id(model), intent, floor_nano, max(str(since or ""), first_day[key]))).fetchone()[0]
+        if booked <= open_calls:
+            booked_nano += booked * floor_nano
+    return booked_nano / NANO_USD_PER_USD
+
+
+def _is_meta_call(call):
+    """spendguard's own calls sit on the separate meta cap."""
+    return (call["intent"] or "").startswith("spendguard:")
+
+
+def _with_unfinished_calls(ledger, measured, since=None, project=None, selects=lambda call: not _is_meta_call(call)):
+    """Carry the scope's unfinished calls beside a measured total, from the same snapshot.
+
+    The total stays measured. A budget adds the exposure's estimate; a report shows it on its own line. A call row
+    does not record its conversation, so a conversation total carries the unfinished calls of its wider scope.
+    """
+    from spendguard.store.spend_search.ledger_read_contracts import UnfinishedCallExposure, attach_unfinished_exposure
+    from spendguard.store.spend_search.ledger_read_accessors import resolve__read_unfinished_call_exposure
+    unfinished = resolve__read_unfinished_call_exposure(ledger._conn, since, project).matching(selects)
+    if not unfinished.count:
+        return measured
+    return attach_unfinished_exposure(measured, UnfinishedCallExposure(
+        unfinished.rows, _booked_unfinished_floor_usd(ledger, unfinished.rows, since)))
+
+
+@budget_projection_snapshot
+def unfinished_calls_since(day):
+    """The workload's unfinished calls since `day`, for an install that keeps no money ledger."""
+    from spendguard.store.spend_search.ledger_read_accessors import resolve__read_unfinished_call_exposure
+    return resolve__read_unfinished_call_exposure(_ledger()._conn, day).matching(lambda call: not _is_meta_call(call))
+
+
+@finite_budget_projection
+def unfinished_calls_exceeded(process_spend, pending):
+    """The daily or monthly cap exceeded once unfinished calls are counted, or None when there are none.
+
+    Without a money ledger nothing else is known across processes, so the caps see this process's spend and the
+    unfinished calls recorded in the calls ledger. An input floor this process already counted stays in both, so the
+    projection can be too high by that floor, never too low.
     """
     if not pathlib.Path(config.db_path()).exists():
-        return
-    from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
-    from spendguard.store.spend_search.ledger_read_accessors import (
-        resolve_read_incomplete_call_settlements as read_incomplete_call_settlements,
-        resolve__read_incomplete_settlement_totals as _read_incomplete_settlement_totals,
-        resolve__read_unfinished_call_identities as _read_unfinished_call_identities,
-        resolve__ledger_read_connection as _ledger_read_connection)
-    coverage_options = {} if time_budget is None else {"time_budget": time_budget}
-    if connection is not None:
-        coverage = _read_incomplete_settlement_totals(connection, since, project)
-    else:
-        coverage = read_incomplete_call_settlements(since=since, project=project, **coverage_options)
-    if coverage["n"]:
-        with (contextlib.nullcontext(connection) if connection is not None
-              else _ledger_read_connection(**coverage_options)) as identity_connection:
-            unfinished_calls = _read_unfinished_call_identities(identity_connection, since, project)
-        raise LedgerSettlementIncomplete(coverage["n"], coverage["input_cost_floor"], unfinished_calls)
+        return None
+    from spendguard.store.spend_search.ledger_read_contracts import attach_unfinished_exposure
+    daily, monthly = (unfinished_calls_since(_utc().strftime(window)) for window in ("%Y-%m-%d", "%Y-%m-01"))
+    if not (daily.count or monthly.count):
+        return None
+    return _first_budget_breach(attach_unfinished_exposure(float(process_spend), daily),
+                                attach_unfinished_exposure(float(process_spend), monthly), pending)
 
 
-def _require_budget_settlement_within_deadline(started, deadline_s, since=None, project=None):
-    from spendguard.store.spend_search.ledger_read_contracts import LedgerReadTimeout, LedgerQueryDeadline
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_default_ledger_read_time_budget_s
-    remaining = (deadline_s - (time.monotonic() - started) if deadline_s is not None
-                 else resolve_default_ledger_read_time_budget_s())
-    if remaining <= 0:
-        raise LedgerQueryDeadline(deadline_s)
-    try:
-        projection_reader = getattr(_LEDGER_TL, "read_ledger", None)
-        require_complete_metered_settlements(
-            since, project, time_budget=remaining,
-            connection=projection_reader._conn if projection_reader is not None else None)
-    except LedgerReadTimeout as coverage_timeout:
-        raise LedgerQueryDeadline(deadline_s) from coverage_timeout
+class BudgetBreach(tuple):
+    """(scope, cap, projected) of an exceeded budget, carrying the unfinished calls counted in the projection."""
+
+    unfinished_exposure = None
+
+
+def _first_budget_breach(daily, monthly, pending, kind="llm"):
+    """The first cap that measured spend, unfinished-call estimates and the pending cost together exceed."""
+    from spendguard.store.spend_search.ledger_read_contracts import unfinished_exposure_of
+    checks = []
+    if kind in ("llm", "compute"):
+        checks.append((f"{kind}-daily", config.class_cap(kind, "daily"), daily))
+        checks.append((f"{kind}-monthly", config.class_cap(kind, "monthly"), monthly))
+    # Through the NAMED accessors, so `config.daily_cap`/`config.monthly_cap` are the one place each ceiling
+    # is defined rather than two spellings of the same lookup. The unwired-capability scan flagged
+    # monthly_cap as an unenforced control — it was wrong about the impact (the ceiling IS checked, right
+    # here, via class_cap) but right that the accessor had no caller, which is how a reader grepping for
+    # `monthly_cap` concludes nothing enforces it and writes a second one.
+    checks.append(("total-daily", config.daily_cap(), daily))
+    checks.append(("total-monthly", config.monthly_cap(), monthly))
+    for scope, capv, measured in checks:
+        require_finite_budget_value((capv, measured, measured + pending))
+        if capv is None:
+            continue
+        unfinished = unfinished_exposure_of(measured)
+        projected = measured + unfinished.estimated_usd + pending
+        require_finite_budget_value(projected)
+        if projected > capv:
+            breach = BudgetBreach((scope, capv, projected))
+            breach.unfinished_exposure = unfinished
+            return breach
+    return None
 
 
 @bind_ledger_query_deadline
@@ -567,20 +640,20 @@ def spent_since(day, project=None, conv=None, *, deadline_s=config.LEDGER_QUERY_
     A cold consumer automatically uses a bounded read-only snapshot, without
     initializing or migrating the writer. Every projection uses the same
     committed snapshot seam, including reads initiated by deferred writers.
+    Unfinished calls are not in the number: it carries them with their estimate (unfinished_exposure_of).
     ``read_only`` remains accepted for compatibility with snapshot consumers.
 
     Repointed onto spend_events (the money-of-record). This is LLM-only by construction: GPU/remote spend has
     its OWN cap (resources.compute_exceeded) and is no longer lumped into the LLM total as the old
     countable_charges view did (charges carried no remote rows, so the live number is unchanged)."""
-    spend_started = time.monotonic()
     where = {}
     if project is not None:
         where["project_primary"] = normalize_ledger_project_id(project)
     if conv is not None:
         where["conv_id"] = str(conv)
-    spend_total = float(_ledger().spent_dec(since=day, where=where or None, deadline_s=deadline_s))
-    _require_budget_settlement_within_deadline(spend_started, deadline_s, day, project)
-    return spend_total
+    spend_ledger = _ledger()
+    spend_total = float(spend_ledger.spent_dec(since=day, where=where or None, deadline_s=deadline_s))
+    return _with_unfinished_calls(spend_ledger, spend_total, day, project)
 
 
 @_consumer_aggregate_snapshot
@@ -731,10 +804,10 @@ def spent_by_job(job, since=None, *, deadline_s=config.LEDGER_QUERY_DEADLINE_S):
     voided / reconstructed). $0, read-only; 0.0 for an empty job. `since` optionally bounds it to an accounting day on."""
     if not job:
         return 0.0
-    job_spend_started = time.monotonic()
-    job_spend_total = float(_ledger().spent_dec(since=since, where={"chain": str(job)}, deadline_s=deadline_s))
-    _require_budget_settlement_within_deadline(job_spend_started, deadline_s, since)
-    return job_spend_total
+    job_ledger = _ledger()
+    job_spend_total = float(job_ledger.spent_dec(since=since, where={"chain": str(job)}, deadline_s=deadline_s))
+    return _with_unfinished_calls(job_ledger, job_spend_total, since,
+                                  selects=lambda call: call["chain"] == str(job) and not _is_meta_call(call))
 
 
 @bind_ledger_query_deadline
@@ -745,10 +818,8 @@ def spent_all_time(*, deadline_s=config.LEDGER_QUERY_DEADLINE_S):
     on a ledger-freshness token (SpendLedger.running_llm_total_dec), so opening many flow contexts no longer
     re-sums the whole 356k-row ledger each time. Same number as the old spent_since('1970-01-01') idiom — which
     forced a full SCAN of spend_events on every context enter — without the scan."""
-    all_spend_started = time.monotonic()
-    all_spend_total = float(_ledger().running_llm_total_dec(deadline_s=deadline_s))
-    _require_budget_settlement_within_deadline(all_spend_started, deadline_s)
-    return all_spend_total
+    total_ledger = _ledger()
+    return _with_unfinished_calls(total_ledger, float(total_ledger.running_llm_total_dec(deadline_s=deadline_s)))
 
 
 @_consumer_aggregate_snapshot
@@ -903,7 +974,8 @@ def external_exceeded(pending=0.0):
 def meta_spent_since(day):
     """spendguard's OWN (meta) spend since `day` — the is_meta rows, on their own cap line. Read from
     spend_events via meta_dec (excludes voided/reversed; a meta row is never quarantine/unpriced)."""
-    return float(_ledger().meta_dec(since=day))
+    meta_ledger = _ledger()
+    return _with_unfinished_calls(meta_ledger, float(meta_ledger.meta_dec(since=day)), day, selects=_is_meta_call)
 
 
 def meta_spent_today():
@@ -916,10 +988,18 @@ def meta_exceeded(pending=0.0):
     # ONE READ. Called twice, the value compared against the cap and the value REPORTED to the user were
     # two different measurements with a concurrent write possible between them — so the message could name
     # a total that does not breach the cap it says was breached, which reads as a bug in the cap itself.
-    spent = meta_spent_today() + pending
-    require_finite_budget_value((cap, spent))
-    if cap is not None and spent > cap:
-        return ("meta", cap, spent)
+    from spendguard.store.spend_search.ledger_read_contracts import unfinished_exposure_of
+    measured = meta_spent_today()
+    require_finite_budget_value((cap, measured + pending))
+    if cap is None:
+        return None
+    unfinished = unfinished_exposure_of(measured)
+    spent = measured + unfinished.estimated_usd + pending
+    require_finite_budget_value(spent)
+    if spent > cap:
+        breach = BudgetBreach(("meta", cap, spent))
+        breach.unfinished_exposure = unfinished
+        return breach
     return None
 
 
@@ -1061,29 +1141,15 @@ def exceeded(pending=0.0, kind="llm", *, deadline_s=config.LEDGER_QUERY_DEADLINE
     The gate governs LLM calls, so it passes kind='llm'; remote-compute caps are checked in resources.py
     (vast.ai launches don't hit the gate). meta is separate (meta_exceeded). NOTE: this local ledger holds LLM
     spend, so the total ceiling here is evaluated against LLM spend — the true LLM+compute total is composed on
-    the dashboard/report; the compute portion is enforced/alerted via resources.compute_exceeded()."""
+    the dashboard/report; the compute portion is enforced/alerted via resources.compute_exceeded().
+    An unfinished call counts at its conservative upper bound; it never refuses a call by itself."""
     if deadline_s is None:
         sd, sm = spent_today(), spent_month()
     else:
         expires = time.monotonic() + deadline_s
         sd = spent_since(_utc().strftime("%Y-%m-%d"), deadline_s=expires - time.monotonic())
         sm = spent_since(_utc().strftime("%Y-%m-01"), deadline_s=expires - time.monotonic())
-    checks = []
-    if kind in ("llm", "compute"):
-        checks.append((f"{kind}-daily", config.class_cap(kind, "daily"), sd))
-        checks.append((f"{kind}-monthly", config.class_cap(kind, "monthly"), sm))
-    # Through the NAMED accessors, so `config.daily_cap`/`config.monthly_cap` are the one place each ceiling
-    # is defined rather than two spellings of the same lookup. The unwired-capability scan flagged
-    # monthly_cap as an unenforced control — it was wrong about the impact (the ceiling IS checked, right
-    # here, via class_cap) but right that the accessor had no caller, which is how a reader grepping for
-    # `monthly_cap` concludes nothing enforces it and writes a second one.
-    checks.append(("total-daily", config.daily_cap(), sd))
-    checks.append(("total-monthly", config.monthly_cap(), sm))
-    for scope, capv, sp in checks:
-        require_finite_budget_value((capv, sp, sp + pending))
-        if capv is not None and sp + pending > capv:
-            return (scope, capv, sp + pending)
-    return None
+    return _first_budget_breach(sd, sm, pending, kind)
 
 
 from spendguard.manage.admission import budget_accessors

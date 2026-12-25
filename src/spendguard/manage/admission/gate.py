@@ -627,20 +627,19 @@ def _budget_check(cost, model, provider, kind):
         # Re-reading an already-billed batch is not spending, so a cap must not fire on it. Without this the
         # gate refused every call for the rest of the day over $359.63 of charges that never happened.
         return
-    from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
     try:
         if config.budget_backend() != "sqlite":
-            budget.require_complete_metered_settlements()
-            return
-        ex = budget.exceeded(cost, kind="llm")  # daily/monthly cap and process-cap coverage share this door
+            # No money ledger here: this process's spend plus the unfinished calls the calls ledger holds.
+            ex = budget.unfinished_calls_exceeded(_admission_accessors.resolve_realtime_spend_total(), cost)
+        else:
+            ex = budget.exceeded(cost, kind="llm")  # daily/monthly cap and process-cap coverage share this door
     except SpendGateRefused:
         raise
-    except LedgerSettlementIncomplete as partial_settlement:
-        raise SpendGateRefused(str(partial_settlement)) from partial_settlement
     except Exception as budget_read_error:
         raise SpendGateRefused(f"Budget ledger read failed: {budget_read_error}") from budget_read_error
     if not ex:
         return
+    from spendguard.store.spend_search.ledger_read_contracts import unfinished_exposure_of
     w, capv, proj = ex
     print(f"\n*** SPEND GATE: this call would push {w} spend to ${proj:.2f}, over the ${capv:.0f} {w} cap. ***",
           file=sys.stderr)
@@ -662,7 +661,8 @@ def _budget_check(cost, model, provider, kind):
     except Exception:
         pass
     raise SpendGateRefused(f"{w} budget ${capv:.0f} would be exceeded (projected ${proj:.2f}). "
-                           f"Raise caps.{w.replace('-', '.')}, or set GATE_ALLOW=1.{hint}")
+                           f"Raise caps.{w.replace('-', '.')}, or set GATE_ALLOW=1.{hint}"
+                           f"{unfinished_exposure_of(ex).refusal_detail()}")
 
 
 def _budget_record(cost, model, provider, kind, quarantine=False, basis=None, in_tok=None, out_tok=None,
@@ -691,17 +691,25 @@ def _record_prompt_cache_saving(source, amount):
     return guard.record_saving(source, amount)
 
 
+def _meta_budget_refusal(breach):
+    """Word the refusal of spendguard's own calls, naming any unfinished calls counted in it."""
+    from ... import config
+    from spendguard.store.spend_search.ledger_read_contracts import unfinished_exposure_of
+    return SpendGateRefused(f"spendguard meta budget ${config.meta_cap():.0f}/day would be exceeded "
+                            f"(projected ${breach[2]:.2f}). Raise caps.meta or set GATE_ALLOW=1."
+                            f"{unfinished_exposure_of(breach).refusal_detail()}")
+
+
 def _meta_gate(cost, model, provider):
     """Enforce the SEPARATE meta cap + record to the meta ledger. Returns True if handled (meta)."""
     if not _meta_intent():
         return False
-    from ... import budget, config
+    from ... import budget
     if not _allow():
         ex = budget.meta_exceeded(cost)
         if ex:
             _emit({"kind": "meta", "provider": provider, "model": model, "cost": cost, "decision": "refused_meta"})
-            raise SpendGateRefused(f"spendguard meta budget ${config.meta_cap():.0f}/day would be exceeded "
-                                   f"(projected ${ex[2]:.2f}). Raise caps.meta or set GATE_ALLOW=1.")
+            raise _meta_budget_refusal(ex)
     budget.record_meta(provider, model, cost)
     return True
 
@@ -1070,6 +1078,15 @@ def refuse_opted_out_capped_intent(intent):
             "unset SPENDGUARD_NO_LEDGER or remove the cap.")
 
 
+def _counted_intent_spend(label, **scope):
+    """An intent's measured spend plus the estimate for its unfinished calls, and those calls."""
+    from ... import config
+    from spendguard.store.spend_search.ledger_read_contracts import unfinished_exposure_of
+    measured = _call_corpus_accessors.resolve_calls_intent_spend(label, config.intent_cap_window_s(), **scope)
+    unfinished = unfinished_exposure_of(measured)
+    return measured + unfinished.estimated_usd, unfinished
+
+
 def _intent_door_gate(intent, est, provider, model):
     """Guardrail D at the door for a WORKLOAD intent: (1) flag a raw high-velocity same-intent fan (telemetry, never
     raises); (2) enforce the per-intent running cap — sum this intent's ACTUAL windowed spend and REFUSE (a typed
@@ -1097,17 +1114,15 @@ def _intent_door_gate(intent, est, provider, model):
     refuse_opted_out_capped_intent(intent)
     if not _calls_cap_applies(intent, cap, families) or _allow():
         return
-    from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
+    from spendguard.store.spend_search.ledger_read_contracts import UnfinishedCallExposure
     from .budget import require_finite_budget_value
     try:
-        from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-        spent = _call_corpus_accessors.resolve_calls_intent_spend(intent, config.intent_cap_window_s()) if cap is not None else 0
+        spent, unfinished = _counted_intent_spend(intent) if cap is not None else (0, UnfinishedCallExposure())
         require_finite_budget_value((spent, est, spent + est))
         if cap is not None:
             require_finite_budget_value((cap,))
         for family, family_cap in families.items():
-            family_spent = _call_corpus_accessors.resolve_calls_intent_spend(
-                family[:-1], config.intent_cap_window_s(), family=True)
+            family_spent, family_unfinished = _counted_intent_spend(family[:-1], family=True)
             require_finite_budget_value((family_spent, family_cap, family_spent + est))
             if family_spent + est > family_cap:
                 import json
@@ -1123,24 +1138,24 @@ def _intent_door_gate(intent, est, provider, model):
                 raise SpendGateRefused(
                     f"intent family {family!r}: window spend ${family_spent:.6f} + next ${est:.6f} "
                     f"exceeds cap ${family_cap:.6f} in {config.intent_cap_window_s()}s. "
-                    f"Raise the family value in: {command}")
+                    f"Raise the family value in: {command}{family_unfinished.refusal_detail()}")
     except SpendGateRefused:
         raise
-    except LedgerSettlementIncomplete as partial_settlement:
-        raise SpendGateRefused(str(partial_settlement)) from partial_settlement
     except Exception as intent_read_error:
         raise SpendGateRefused(f"Intent budget ledger read failed: {intent_read_error}") from intent_read_error
     authorization_note = ""
     exceeded = cap is not None and spent + est > float(cap)
     for effective, authorized, phase_intents in config.scoped_intent_authorizations(intent):
         try:
-            cumulative = sum(_call_corpus_accessors.resolve_calls_intent_spend(label, config.intent_cap_window_s()) for label in phase_intents)
+            phases = [_counted_intent_spend(label) for label in phase_intents]
+            cumulative = sum(phase_spent for phase_spent, _ in phases)
             require_finite_budget_value((cumulative, authorized, cumulative + est))
         except Exception as cumulative_read_error:
             raise SpendGateRefused(
                 f"Cumulative intent budget ledger read failed: {cumulative_read_error}") from cumulative_read_error
         if cumulative + est > authorized:
             exceeded = True
+            unfinished = UnfinishedCallExposure(call for _, phase in phases for call in phase.calls)
         if exceeded:
             authorization_note = (f" Authorized budget_usd=${authorized:g}; cumulative spend ${cumulative:.6f}. "
                                   "Raise budget_usd or re-approve the run to continue.")
@@ -1153,7 +1168,8 @@ def _intent_door_gate(intent, est, provider, model):
         raise SpendGateRefused(
             f"per-intent running cap for {intent!r}: spent ${spent:.2f} + next ~${est:.2f} would exceed "
             f"${float(cap):.2f} in the last {max(1, config.intent_cap_window_s() // 3600)}h "
-            f"(caps.intent_caps / GATE_INTENT_CAP_*). Raise the cap or set GATE_ALLOW=1.{authorization_note}")
+            f"(caps.intent_caps / GATE_INTENT_CAP_*). Raise the cap or set GATE_ALLOW=1.{authorization_note}"
+            f"{unfinished.refusal_detail()}")
 
 
 _now_day = _admission_accessors.resolve__now_day
@@ -1191,12 +1207,11 @@ def _rt_precheck_usd(provider, model, est):
             _intent_door_gate(_scoped_label, est, provider, model)
     if _meta_intent():                                # spendguard's own use → separate meta cap, skip workload
         if not _allow():
-            from ... import budget, config
+            from ... import budget
             ex = budget.meta_exceeded(est)
             if ex:
                 _emit({"kind": "meta", "provider": provider, "model": model, "cost": est, "decision": "refused_meta"})
-                raise SpendGateRefused(f"spendguard meta budget ${config.meta_cap():.0f}/day would be exceeded "
-                                       f"(projected ${ex[2]:.2f}). Raise caps.meta or set GATE_ALLOW=1.")
+                raise _meta_budget_refusal(ex)
         return
     intent = _call_corpus_accessors.resolve_calls_current().get("intent")
     intent = intent.strip() if isinstance(intent, str) else ""
@@ -1211,7 +1226,7 @@ def _rt_precheck_usd(provider, model, est):
     except bulkgate.GateBlocked:
         raise                                         # untested burst in block mode → stop the loop
     _budget_check(est, model, provider, "realtime")   # cross-process daily/monthly cap (sqlite backend)
-    spent = _admission_accessors.resolve_realtime_spend_total()
+    spent = _admission_accessors.resolve_realtime_spend_total()   # measured only; unfinished-call estimates stay out
     projected = spent + est
     budget = _rt_budget()
     if projected <= budget or _allow() or _rt_bypass:

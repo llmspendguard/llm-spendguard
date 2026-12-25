@@ -102,8 +102,6 @@ def _door_ledger(rowid_before):
         cost = ledger_read.read_ledger_sql(ledger_read.LedgerSQLReadRequest(
             "SELECT COALESCE(SUM(cost),0) FROM calls WHERE " + where, args), _ledger_db())[0][0]
         return rows, n429, float(cost or 0.0)
-    except ledger_read.LedgerSettlementIncomplete:
-        raise
     except Exception:
         return None, None, None
     finally:

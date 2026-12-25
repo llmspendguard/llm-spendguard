@@ -165,12 +165,9 @@ def run_recorded_total_metrics_guards():
                 (incomplete_cost, incomplete_cost, RECORDED_GUARD_INCOMPLETE_SETTLEMENT),
             )
             settlement_writer.commit()
-            try:
-                ledger_read.read_recorded_call_total(settlement_database)
-            except ledger_read.LedgerSettlementIncomplete:
-                pass
-            else:
-                raise AssertionError("incomplete settlement must refuse a raw recorded-call total")
+            total_beside_unfinished = ledger_read.read_recorded_call_total(settlement_database)
+            assert total_beside_unfinished == sum(RECORDED_GUARD_COSTS), "an unfinished call entered the measured total"
+            assert ledger_read.unfinished_exposure_of(total_beside_unfinished).count == 1
         finally:
             settlement_writer.close()
         assert_recorded_admission_deadline(database)

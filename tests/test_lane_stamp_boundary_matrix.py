@@ -195,6 +195,11 @@ def run_lane_stamp_boundary_matrix():
     for case in MATRIX_CASES:
         expected = matrix_run_case(origin, case)
         actual = matrix_run_case(lane_value, case)
+        if case == "settlement incomplete":
+            # The origin let one unfinished call stop the whole refresh; now such a read is one more unreadable ledger.
+            assert expected[0] is None and expected[1][0] is LedgerSettlementIncomplete and not expected[2], expected
+            assert actual == (None, None, []), actual
+            continue
         assert expected == actual, f"{case}: origin={expected!r}; branch={actual!r}"
         if case in {"catalog replacement", "resolver setter", "callable setter", "accessor replacement", "realtime replacement", "cost replacement", "string token replacement"}:
             assert expected[0] == {MATRIX_LANE: MATRIX_PRICE}, (case, expected)
@@ -202,8 +207,6 @@ def run_lane_stamp_boundary_matrix():
             assert expected == (None, None, []), (case, expected)
         if case in {"unknown model", "missing tokens", "noncallable catalog"}:
             assert expected[0] == {MATRIX_LANE: None}, (case, expected)
-        if case == "settlement incomplete":
-            assert expected[0] is None and expected[1][0] is LedgerSettlementIncomplete and not expected[2], expected
         if case == "refresh success":
             assert [tuple(json.loads(write)) for write in expected[2]] == [("routed_lane_value",), ("lane_value_asof",)]
         print(f"PASS {case}: return, exception type and message, aggregate write bytes and order agree")

@@ -26,6 +26,7 @@
         "maintain_requested_lane_listing",
         "model_default_effort_fact",
         "model_record",
+        "normalized_price_model_id",
         "price_for_date_from_record",
         "realtime_cost",
         "resolve_lane_unserved_ids",
@@ -268,6 +269,7 @@
         "ManagedReadExpiryCoordinator",
         "ManagedRequestCursorState",
         "ManagedStatementParserFactsCoordinator",
+        "UnfinishedCallExposure",
         "admit_managed_cursor_step_lock",
         "attach_call_time_disclosure",
         "attach_direct_call_time_disclosure",
@@ -341,7 +343,8 @@
         "read_spend_aggregates",
         "read_spend_events",
         "read_spend_since",
-        "resolve__ledger_read_connection"
+        "resolve__ledger_read_connection",
+        "unfinished_exposure_of"
       ]
     },
     {

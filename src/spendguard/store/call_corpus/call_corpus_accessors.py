@@ -393,36 +393,6 @@ def resolve_calls_tested_recently(*args, **kwargs):
 # Callers supply the schema and conversion factor from the owning corpus so
 # this module remains independent of ledger and configuration imports.
 
-def _family_settlement_disclosure_bounds(since, family):
-    return (("since", ">=", since),) if family or since is not None else ()
-
-
-def check_family_intent_settlements(connection, since, intent, family, read_totals, settlement_error,
-                                    read_identities=None):
-    """Reject a partial settlement for every intent included in the requested window."""
-    ledger_nullable_call_time_predicate = __getattr__("resolve_ledger_nullable_call_time_predicate")
-    bind_ledger_time_bound = __getattr__("resolve_bind_ledger_time_bound")
-    normalize_ledger_time_bound = __getattr__("resolve_normalize_ledger_time_bound")
-    require_ledger_time_bound = __getattr__("resolve_require_ledger_time_bound")
-    since = normalize_ledger_time_bound(since, "since")
-    require_ledger_time_bound(since, "since")
-    since_bound = bind_ledger_time_bound(since)
-    time_predicate, time_parameters = ledger_nullable_call_time_predicate("ts", since, bound_text=since_bound)
-    labels = [intent]
-    if family:
-        labels = [row[0] for row in connection.execute(
-            f"SELECT DISTINCT intent FROM calls WHERE substr(intent, 1, length(?)) = ? AND {time_predicate}",
-            (intent, intent, *time_parameters))]
-    for label in labels:
-        incomplete = read_totals(connection, since=since_bound, intent=label)
-        if incomplete["n"]:
-            named = (read_identities(connection, since_bound, intent=label),) if read_identities else ()
-            raise settlement_error(incomplete["n"], incomplete["input_cost_floor"], *named)
-    return __getattr__("resolve_attach_corpus_call_time_disclosure")(
-        None, connection, _family_settlement_disclosure_bounds(since_bound, family))
-
-
-
 def query_intent_spend_total(connection, available_columns, cut, intent, family, _prefer_nano_else_legacy_column, nano_columns, nano_per_usd):
     ledger_nullable_call_time_predicate = __getattr__("resolve_ledger_nullable_call_time_predicate")
     normalize_ledger_time_bound = __getattr__("resolve_normalize_ledger_time_bound")

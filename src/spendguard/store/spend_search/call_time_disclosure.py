@@ -52,7 +52,7 @@ class CallTimeDisclosedIterator:
     """Keep snapshot evidence alongside the existing lazy row iterator."""
 
     def __init__(self, factory):
-        self._disclosure = None
+        self._disclosure = self._unfinished_exposure = None
         self._iterator = factory(self._set_call_time_stream_disclosure)
 
     def _set_call_time_stream_disclosure(self, disclosure):
@@ -63,6 +63,14 @@ class CallTimeDisclosedIterator:
         if self._disclosure is None:
             raise CallTimeStreamNotStarted("stream not started")
         return self._disclosure
+
+    def set_unfinished_exposure(self, exposure):
+        self._unfinished_exposure = exposure
+
+    @property
+    def unfinished_exposure(self):
+        """The unfinished calls this stream leaves out, or None; unknown until its snapshot is open."""
+        return self._unfinished_exposure if self.call_time_disclosure else None
 
     def __iter__(self):
         return self

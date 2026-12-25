@@ -1,0 +1,16 @@
+{
+  "justification": "A streamed calls read now carries the unfinished calls it left out, and says so only once its snapshot is open; this adds one small setter and one property to the disclosure iterator.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/spend_search/call_time_disclosure.py": {
+      "old": {
+        "max_cc": 5,
+        "mi": 42.014140314987124
+      },
+      "new": {
+        "max_cc": 5,
+        "mi": 41.04080507743351
+      }
+    }
+  }
+}

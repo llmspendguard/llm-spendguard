@@ -98,11 +98,12 @@ def check_boundary_consumer_accessors(path):
                 connection, available, bound, "boundary", True, ledger_read._prefer_nano_else_legacy_column,
                 {"cost": "cost_nano"}, ledger_read.NANO_USD_PER_USD)
             assert total == expected_count
-            observed = []
-            call_corpus_accessors.check_family_intent_settlements(
-                connection, bound, "boundary", True,
-                lambda conn, since, intent, observed=observed: observed.append(intent) or {"n": 0}, RuntimeError)
-            assert observed == ["boundary"]
+            connection.execute("SAVEPOINT unfinished_boundary")
+            connection.execute("UPDATE calls SET settlement_complete=0 WHERE intent=?", ("boundary",))
+            unfinished = ledger_read._read_unfinished_call_exposure(connection, bound, intent="boundary")
+            assert unfinished.count == expected_count
+            connection.execute("ROLLBACK TO unfinished_boundary")
+            connection.execute("RELEASE unfinished_boundary")
     assert {row["ts"] for row in ledger_read.read_calibration_actuals(intent="boundary", since=BOUNDARY_START, until=BOUNDARY_NEXT_DAY, path=path)} == expected_times
     assert {row["ts"] for row in ledger_read.read_calibration_calls("internal%", as_of=BOUNDARY_START, path=path)} == {BOUNDARY_PREVIOUS_DAY, BOUNDARY_DAY, BOUNDARY_START}
     for bound, expected in ((BOUNDARY_START, (1.0, 1, 1.0, 4)),
@@ -121,11 +122,13 @@ def check_boundary_consumer_accessors(path):
     with config.open_ledger_connection(path) as connection:
         assert {row[0] for row in connection.execute("SELECT ts FROM calls WHERE " + clause, parameters)} == expected_times
         connection.execute("UPDATE calls SET intent=? WHERE ts=?", ("boundary:day", BOUNDARY_DAY))
-        observed = []
-        call_corpus_accessors.check_family_intent_settlements(
-            connection, BOUNDARY_START, "boundary", True,
-            lambda conn, since, intent: observed.append(intent) or {"n": 0}, RuntimeError)
-        assert set(observed) == {"boundary", "boundary:day"}
+        connection.execute("SAVEPOINT unfinished_family")
+        connection.execute("UPDATE calls SET settlement_complete=0")
+        family = ledger_read._read_unfinished_call_exposure(connection, BOUNDARY_START).matching(
+            lambda call: call["intent"].startswith("boundary"))
+        assert {call["intent"] for call in family.rows} == {"boundary", "boundary:day"}
+        connection.execute("ROLLBACK TO unfinished_family")
+        connection.execute("RELEASE unfinished_family")
         connection.execute("UPDATE calls SET intent=? WHERE ts=?", ("boundary", BOUNDARY_DAY))
         connection.execute("UPDATE calls SET kind='subscription'")
         connection.commit()

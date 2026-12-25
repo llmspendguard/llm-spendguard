@@ -27,6 +27,8 @@ install_domain_context_surface(globals(), {
     "LedgerRequestReadScope": "spendguard.store.spend_search.ledger_read:LedgerRequestReadScope",
     "LedgerSQLReadRequest": "spendguard.store.spend_search.ledger_read:LedgerSQLReadRequest",
     "LedgerSettlementIncomplete": "spendguard.store.spend_search.ledger_read:LedgerSettlementIncomplete",
+    "UnfinishedCallExposure": "spendguard.store.spend_search.ledger_read:UnfinishedCallExposure",
+    "unfinished_exposure_of": "spendguard.store.spend_search.ledger_read:unfinished_exposure_of",
     "ManagedReadExpiryCoordinator": "spendguard.store.spend_search.ledger_request_cursor:ManagedReadExpiryCoordinator",
     "ManagedRequestCursorState": "spendguard.store.spend_search.ledger_request_cursor:ManagedRequestCursorState",
     "ManagedStatementParserFactsCoordinator": "spendguard.store.spend_search.ledger_request_cursor:ManagedStatementParserFactsCoordinator",

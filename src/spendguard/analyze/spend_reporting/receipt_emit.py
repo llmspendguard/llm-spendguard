@@ -95,7 +95,7 @@ def emit_flow(intent, chain, start, contract=None) -> None:
                 "actual": actual if actual is not None else (agg or {}).get("cost"),
                 "est": (agg or {}).get("est"),
                 "incomplete_count": (agg or {}).get("incomplete_count"),
-                "input_cost_floor": (agg or {}).get("input_cost_floor"),
+                "unfinished_estimated_usd": (agg or {}).get("unfinished_estimated_usd"),
                 "caller": (agg or {}).get("caller")}
         proj, unavailable = read_flow_project_scope()
         if unavailable is not None:

@@ -6,7 +6,8 @@ ORACLE_MANAGED_SOURCE_FAMILIES = frozenset({'codex', 'claude-code', 'claude-ai'}
 ORACLE_PROVIDER_RECONCILIATION_MARKER = '(provider-batch)'
 
 
-def sql_receipt_fixture_tallies(connection, projects, windows, *, plan_usd=0.0, plan_assumed=True, estimate_source_family="other", estimate_source_families=None):
+def sql_receipt_fixture_tallies(connection, projects, windows, *, plan_usd=0.0, plan_assumed=True, estimate_source_family="other", estimate_source_families=None,
+                                unfinished_estimates=None):
     """Compute all project receipt axes from the fixture's raw events and calls."""
     estimate_source_families = estimate_source_families or {}
     api_rows, external, estimates, global_estimates = {}, {}, {}, {}
@@ -60,22 +61,15 @@ def sql_receipt_fixture_tallies(connection, projects, windows, *, plan_usd=0.0, 
                     "WHERE ts>=? AND settlement_complete=0 GROUP BY project", (since,))}
     result = {}
     for project in projects:
-        coverage = next((settlements.get(name, {}).get(project) for name in windows
-                         if settlements.get(name, {}).get(project)), None)
         api = {name: float(Decimal(rows.get(project, 0)) / NANODOLLARS_PER_DOLLAR)
                for name, rows in api_rows.items()}
         gaps = []
-        if coverage:
-            count, floor = coverage
-            reason = (f"LedgerSettlementIncomplete: Calls ledger has {count} incomplete settlements; "
-                      f"known input-cost floor {floor!r}; total spend and output tokens are unknown")
-            gaps.append(f"CAPTURE GAP: ledger read unavailable: {reason}")
-            api = dict.fromkeys(windows)
         month_coverage = settlements.get('month', {}).get(project)
         if month_coverage:
             count, floor = month_coverage
             gaps.append(f"INCOMPLETE SETTLEMENT: {count} calls have unreported output usage; "
-                        f"known input-cost floor ${floor:,.2f}; total cost remains unknown (excluded from settled totals)")
+                        f"known input-cost floor ${floor:,.2f}; estimated at no more than "
+                        f"${(unfinished_estimates or {})[project]:,.2f} (an estimate, not in the measured totals)")
         ev = None
         if sources:
             without_writer = sorted(sources - ORACLE_MANAGED_SOURCE_FAMILIES)
@@ -100,7 +94,7 @@ def sql_receipt_fixture_tallies(connection, projects, windows, *, plan_usd=0.0, 
                 'real_month': (api['month'] or 0) + sub + ((ext or {}).get('month') or 0)}
         if api['month'] is None:
             cell['real_month_excludes'] = ['API (unavailable)']
-        if not coverage and any(project in reconciliation[name] for name in windows):
+        if any(project in reconciliation[name] for name in windows):
             provenance = {}
             for name in windows:
                 positive, negative, count = reconciliation[name].get(project, (0, 0, 0))

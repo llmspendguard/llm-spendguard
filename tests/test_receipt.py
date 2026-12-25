@@ -95,11 +95,11 @@ ck("render_tally: cache read and write are explicit named axes", "cache split" i
 
 # ── render_flow: est → actual variance + the tally underneath ────────────────
 incomplete_receipt_fixture = {"n": 1, "in_tok": 1, "out_tok": None, "actual": 0,
-                              "incomplete_count": 1, "input_cost_floor": None}
+                              "incomplete_count": 1, "unfinished_estimated_usd": None}
 incomplete_receipt_text = receipt.render_flow(incomplete_receipt_fixture, "flow", {})
 ck("render_flow: incomplete usage never renders a complete zero-cost settlement",
    "out unknown" in incomplete_receipt_text and "INCOMPLETE" in incomplete_receipt_text
-   and "total cost unknown" in incomplete_receipt_text and "actual $0.00" not in incomplete_receipt_text)
+   and "an estimate, not in actual" in incomplete_receipt_text and "actual $0.00" not in incomplete_receipt_text)
 flow = {"intent": "loinc-typing", "n": 42, "in_tok": 1_200_000, "out_tok": 300_000, "est": 2.10, "actual": 1.87}
 rf = receipt.render_flow(flow, "flow", t)
 ck("render_flow: what + calls + tokens", "loinc-typing" in rf and "42 calls" in rf and "in 1.2M / out 300.0K" in rf)
@@ -151,7 +151,7 @@ start_usd = budget.spent_since("1970-01-01")    # snapshot consistently, as call
 ck("emit_flow: nothing happened since marker → silent", _emit_capture("idle", "none", (mark, start_usd), "flow") == "")
 incomplete_emit_original_aggregate = calls.flow_agg
 calls.flow_agg = lambda *args, **kwargs: {"n": None, "cost": None, "incomplete_count": 1,
-                                        "input_cost_floor": None}
+                                        "unfinished_estimated_usd": None}
 try:
     incomplete_emit_capture = _emit_capture("partial", "none", (mark, start_usd), "flow")
     ck("emit_flow: incomplete-only evidence is never suppressed", "INCOMPLETE" in incomplete_emit_capture)

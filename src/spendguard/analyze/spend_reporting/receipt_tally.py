@@ -754,11 +754,7 @@ def _receipt_tally_with_project_batch(project, conv, project_batch):
             provenance = budget.resolve_receipt_reconciliation(
                 {"today": today, "week": week, "month": month}, api, gaps, project=project, conv=conv)
         else:
-            from ...store.spend_search import LedgerSettlementIncomplete
             measures = project_batch["measures"][project]
-            for coverage in measures["settlements"].values():
-                if coverage["n"]:
-                    raise LedgerSettlementIncomplete(coverage["n"], coverage["input_cost_floor"])
             api = measures["api"]
             provenance = measures["provenance"]
     except ReceiptRollupNotReady:
@@ -767,13 +763,17 @@ def _receipt_tally_with_project_batch(project, conv, project_batch):
         unavailable = ReceiptSectionUnavailable(error)
         gaps.append(f"CAPTURE GAP: ledger read unavailable: {unavailable.reason}")
     try:
-        from spendguard.store.spend_search.ledger_read_accessors import resolve_read_incomplete_call_settlements as read_incomplete_call_settlements
+        from spendguard.store.spend_search.ledger_read_accessors import (
+            resolve_read_incomplete_call_settlements as read_incomplete_call_settlements,
+            resolve_read_unfinished_call_exposure as read_unfinished_call_exposure)
         pending_settlements = (read_incomplete_call_settlements(month, project=project) if project_batch is None
                                else project_batch["measures"][project]["settlements"]["month"])
         if pending_settlements["n"]:
+            unfinished = read_unfinished_call_exposure(month, project=project).report_fields()
             gaps.append(f"INCOMPLETE SETTLEMENT: {pending_settlements['n']} calls have unreported output usage; "
                         f"known input-cost floor {_money(pending_settlements['input_cost_floor'])}; "
-                        "total cost remains unknown (excluded from settled totals)")
+                        f"estimated at no more than {_money(unfinished['unfinished_estimated_usd'])} "
+                        "(an estimate, not in the measured totals)")
     except ReceiptRollupNotReady:
         raise
     except Exception as error:

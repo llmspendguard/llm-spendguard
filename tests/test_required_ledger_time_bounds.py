@@ -122,29 +122,20 @@ def check_corpus_required_bounds(path):
             return self.wrapped.execute(*args)
     recorded = RecordingConnection(connection)
     columns = {row[1] for row in connection.execute("PRAGMA table_info(calls)")}
-    totals = ledger._read_incomplete_settlement_totals
     def invoke_total(bound, family):
         return corpus.query_intent_spend_total(recorded, columns, bound, INTENT, family,
             ledger._prefer_nano_else_legacy_column, {"cost": ledger.CALL_COST_NANO_COLUMN}, ledger.NANO_USD_PER_USD)
-    def invoke_settlement(bound, family):
-        return corpus.check_family_intent_settlements(recorded, bound, INTENT, family, totals, ledger.LedgerSettlementIncomplete)
     for family in (False, True):
-        for action, parameter in ((invoke_total, "cut"), (invoke_settlement, "since")):
-            recorded.executions.clear()
-            assert_required_bound(parameter, action, None, family)
-            assert not recorded.executions, (parameter, family)
-            assert action(EARLY, family) == action("", family)
-        assert invoke_total(EARLY, family) > 0
+        recorded.executions.clear()
+        assert_required_bound("cut", invoke_total, None, family)
+        assert not recorded.executions, family
+        assert invoke_total(EARLY, family) == invoke_total("", family) > 0
     connection.execute("UPDATE calls SET settlement_complete=0 WHERE id=?", ("0",))
     connection.commit()
-    for family in (False, True):
+    for intent in (INTENT, None):
         for bound in (EARLY, ""):
-            try:
-                invoke_settlement(bound, family)
-            except ledger.LedgerSettlementIncomplete:
-                pass
-            else:
-                raise AssertionError(("incomplete settlement hidden", family, bound))
+            unfinished = ledger._read_unfinished_call_exposure(recorded, bound, intent=intent)
+            assert [call["id"] for call in unfinished.rows] == ["0"], ("unfinished call hidden", intent, bound)
     connection.close()
 
 
