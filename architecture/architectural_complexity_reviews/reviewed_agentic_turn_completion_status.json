@@ -1,0 +1,56 @@
+{
+  "justification": "Agent runs now report whether the turn completed, was cancelled or was denied a permission; each vendor program's structured output gets one small reader in the shared results module and each executor attaches the status to its result. Maximum complexity is unchanged in every file; maintainability moved because the readers and status constants add lines. Simplification of these executors is on the follow-up list.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/antigravity_exec.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 50.48267079784406
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 50.23134111758437
+      }
+    },
+    "src/spendguard/generate/execution/codex_exec.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 6.907761139457965
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 6.781475527105121
+      }
+    },
+    "src/spendguard/generate/execution/grok_exec.py": {
+      "old": {
+        "max_cc": 22,
+        "mi": 40.48763119859216
+      },
+      "new": {
+        "max_cc": 22,
+        "mi": 38.46232961048286
+      }
+    },
+    "src/spendguard/generate/execution/subscription_cli_results.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 54.73645230319844
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 36.17665434145438
+      }
+    },
+    "src/spendguard/store/reference_data/lane_registry.py": {
+      "old": {
+        "max_cc": 2,
+        "mi": 88.58
+      },
+      "new": {
+        "max_cc": 2,
+        "mi": 85.883804524213
+      }
+    }
+  }
+}

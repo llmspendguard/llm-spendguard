@@ -25,6 +25,7 @@ CROSSPROVIDER_OFFLINE_TASK = "Perform the supplied workspace task"
 CROSSPROVIDER_EDIT_FILENAME = "delegate-output"
 CROSSPROVIDER_OFFLINE_EXECUTABLE = "offline-agent"
 CROSSPROVIDER_OFFLINE_RESULT = "completed"
+KIMI_RUN_ENDED_RECORD = {"role": "meta", "type": "session.resume_hint", "session_id": "offline-session"}
 CROSSPROVIDER_CREDENTIAL_SUFFIX = "-credential"
 
 
@@ -46,7 +47,10 @@ def test_crossprovider_agentic_dispatch_edits_supplied_workspace(plan, module_na
         payload = ({"status": "SUCCESS", "response": CROSSPROVIDER_OFFLINE_RESULT}
                    if module_name == "antigravity_exec" else
                    {"role": "assistant", "content": CROSSPROVIDER_OFFLINE_RESULT})
-        return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+        stdout = json.dumps(payload)
+        if module_name == "kimi_exec":
+            stdout += "\n" + json.dumps(KIMI_RUN_ENDED_RECORD)
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
 
     monkeypatch.setattr(module, "_bin", lambda: CROSSPROVIDER_OFFLINE_EXECUTABLE)
     monkeypatch.setattr(module, "run_owned_lane_subprocess", crossprovider_offline_transport)
@@ -154,9 +158,9 @@ def test_zai_http_completion_executor_never_dispatched_agentic(tmp_path, monkeyp
         dispatched_commands.append(command)
         assert kwargs["cwd"] == str(workspace)
         (Path(kwargs["cwd"]) / CROSSPROVIDER_EDIT_FILENAME).write_text(plan)
-        return SimpleNamespace(returncode=0,
-                               stdout=json.dumps({"response": CROSSPROVIDER_OFFLINE_RESULT, "usage": {}}),
-                               stderr="")
+        events = ({"type": "turn.completed", "turnId": "offline-turn", "payload": {"resultType": "success"}},
+                  {"type": "result", "turnId": "offline-turn", "response": CROSSPROVIDER_OFFLINE_RESULT, "usage": {}})
+        return SimpleNamespace(returncode=0, stdout="\n".join(map(json.dumps, events)), stderr="")
 
     monkeypatch.setattr(zcode_exec, "_bin", lambda: CROSSPROVIDER_OFFLINE_EXECUTABLE)
     monkeypatch.setattr(zcode_exec, "run_owned_lane_subprocess", zcode_offline_transport)
@@ -170,7 +174,8 @@ def test_zai_http_completion_executor_never_dispatched_agentic(tmp_path, monkeyp
                                                CROSSPROVIDER_OFFLINE_MODEL, None, str(workspace))
     assert not execution.get("error"), execution
     assert dispatched_commands
-    assert all(flag in dispatched_commands[0] for flag in ("--mode", "--json"))
+    # `--json` prints only the final answer; the event stream also reports how the turn ended.
+    assert all(flag in dispatched_commands[0] for flag in ("--mode", "--output-format", "stream-json"))
     assert (workspace / CROSSPROVIDER_EDIT_FILENAME).read_text() == plan
 
 

@@ -8,6 +8,7 @@
       "surface_module": "spendguard.store.reference_data",
       "layer": "L0",
       "published_names": [
+        "AgentTurn",
         "CatalogRecoveryNeeded",
         "NANO_USD_PER_USD",
         "UnboundedRequestCost",

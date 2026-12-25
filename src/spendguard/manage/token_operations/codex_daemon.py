@@ -581,6 +581,7 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                 text = "".join(turn_waiter["texts"]).strip()
                 return {"text": text or None, "thread": new_thread,
                         "turn": turn_waiter.get("turn_id"), "process_pid": getattr(p, "pid", None),
+                        "turn_status": status,
                         "error": None if text else "empty codex reply", **policy_receipt}
         finally:
             try:
