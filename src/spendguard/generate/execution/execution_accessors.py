@@ -10,6 +10,19 @@ import time
 bulk_fan_admission_context = contextvars.ContextVar("bulk_fan_admission_context", default=None)
 # True while spendguard itself sized the timeout it passes on, because its caller stated none.
 measured_deadline_context = contextvars.ContextVar("measured_deadline_context", default=False)
+# The whole-call deadline state of the current adapter call; it follows the call onto its worker threads.
+applied_deadline_context = contextvars.ContextVar("applied_deadline_context", default=None)
+REPLY_AFTER_CALLER_DEADLINE = "reply_after_caller_deadline"
+
+
+def late_reply_disposition():
+    """The ledger reason for a reply recorded after its call's deadline passed; empty while the call is in time."""
+    state = applied_deadline_context.get()
+    if state is None or state["deadline_at"] is None or time.monotonic() < state["deadline_at"]:
+        return {}
+    return {"disposition_reason": REPLY_AFTER_CALLER_DEADLINE}
+
+
 # A copied context carries the same admission callback into daemon SDK workers.
 # The default callback is inert for subscription calls and ungated provider probes.
 metered_rate_attempt_context = contextvars.ContextVar("metered_rate_attempt_context", default=lambda: None)

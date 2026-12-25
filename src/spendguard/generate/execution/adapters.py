@@ -21,6 +21,7 @@ from spendguard.store.reference_data import reference_data_accessors as _referen
 from .execution_accessors import (  # noqa: F401  (public home re-exports include constants unused internally)
     LANE_MIN_TIMEOUT_S, MAX_TOKEN_CEILING, PROVIDERS, SCHEMA_STRICT,
     SPENDGUARD_IMPORT_NAME, TOKEN_FLOOR,
+    applied_deadline_context as _applied_deadline_context,
 )
 from .schema import (  # noqa: F401  (compatibility re-exports remain public from adapters)
     SchemaNotStrictExpressible,
@@ -58,7 +59,6 @@ from .providers import (  # noqa: F401  (compatibility re-exports remain public 
 LANE_MIN_REMAINING_TIMEOUT_S = 0.001
 _LANE_INFLIGHT_LOCK = threading.Lock()
 _LANE_INFLIGHT_COUNTS = {}
-_applied_deadline_context = contextvars.ContextVar("applied_deadline_context", default=None)
 
 
 def _applied_deadline_fields(state):
@@ -1226,7 +1226,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         #                            reproducible A/B is controlling for. The knobs force the exact metered call below.
         from ... import storm_route as _sr
         _routed_result = _sr.route(model, prompt, intent or sig, system=system, reasoning=reasoning,
-                                   schema=schema, timeout_s=timeout_s)
+                                   schema=schema, timeout_s=timeout_s, retries=retries)
         if _routed_result is not None:
             _call_corpus_accessors._local.ctx = _ctx_before            # returning early — restore the caller's context exactly
             _routed_result["call_id"] = _routed_result.get("call_id") or _retained_call_id
@@ -1254,8 +1254,8 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                                      http_status=_routed_result.get("status_code"),
                                      provider_error=_routed_result.get("provider_error"),
                                      retry_after=_routed_result.get("retry_after"), attempts=_routed_result.get("attempts"),
-                                     disposition="failed", fell_from=_routed_result.get("fell_from"),
-                                     call_id=_routed_result.get("call_id"))
+                                     disposition="failed", disposition_reason=_routed_result.get("error_type"),
+                                     fell_from=_routed_result.get("fell_from"), call_id=_routed_result.get("call_id"))
                 except Exception:
                     pass
             return _routed_result                        # the error is now RECORDED + surfaced — never a silent completed call
