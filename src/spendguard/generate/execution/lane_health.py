@@ -1,6 +1,7 @@
 """Manage lane and (lane, model) cooling windows, size-watermark servability and fallback learning, and operator-facing lane down, authentication, and logout surfacing."""
 
 import errno
+import math
 import threading as _threading
 import time as _time_surface
 
@@ -213,6 +214,32 @@ def _lane_too_big(lane, prompt):
     lane forever and a real limit is not re-learned from scratch each process (the old in-memory ceiling was)."""
     ceil = resource_state.size_ceiling(resource_state.lane_key(lane))
     return ceil is not None and len(prompt or "") >= ceil
+
+
+def check_lane_consumed_whole_prompt(result, lane, provider, system, prompt):
+    """The ONE check every lane reply passes: did the vendor consume all the text it was sent?
+
+    Returns the reply with its `prompt_consumption` verdict. A reply the vendor's own usage proves partial becomes
+    a typed failure without its text, and the consumed size becomes the lane's learned size ceiling.
+    """
+    from spendguard.analyze.cost_estimation import smallest_tokenizer_count
+    from spendguard.manage.token_operations import LANE_PROMPT_NOT_CONSUMED_WHOLE, prompt_consumption_tolerance
+    from . import subscription_cli_results as consumption
+    if result.get("error") or not (result.get("text") or "").strip():
+        return result
+    reported, basis = result.get("in_tok"), result.get("in_tok_basis")
+    sent = "".join(filter(None, (system, prompt)))
+    tolerance = prompt_consumption_tolerance()
+    counted = smallest_tokenizer_count(sent, provider) if basis == consumption.IN_TOK_VENDOR_REPORTED else None
+    verdict = consumption.prompt_consumption_verdict(reported, basis, counted, tolerance)
+    if verdict != consumption.CONSUMPTION_NOT_CONSUMED_WHOLE:
+        return {**result, "prompt_consumption": verdict}
+    consumed_chars = int(len(sent) * reported / counted)   # scaffold included, so never an understatement
+    resource_state.set_size_ceiling(resource_state.lane_key(lane), min(consumed_chars, len(prompt)))
+    return {**result, "text": None, "prompt_consumption": verdict, "reason": LANE_PROMPT_NOT_CONSUMED_WHOLE,
+            "_admitted_no_retry": True,   # reported usage proves the vendor ran it: the at-most-once rule applies
+            "error": (f"{lane} did not consume the whole prompt: {len(sent)} characters sent, {reported} input "
+                      f"tokens reported by the vendor, at least {math.ceil(counted * (1 - tolerance))} expected")}
 
 
 def judge_lane_prompt_fits(model, prompt):

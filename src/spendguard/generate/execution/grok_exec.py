@@ -244,7 +244,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             return {"text": None, "error": GROK_EXIT_STOPPED_REFUSAL}
         command, completion_context = begun
         run_directory = completion_context["neutral_directory"]
-    from .subscription_cli_results import decode_lane_completed_output
+    from .subscription_cli_results import IN_TOK_SPENDGUARD_ESTIMATE, decode_lane_completed_output
     try:
         try:
             completed = decode_lane_completed_output(process_runner(
@@ -267,6 +267,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         if not response_text:
             return {"error": "grok produced no response"}
         return {"text": response_text, "in_tok": len(full_prompt) // 4,
+                "in_tok_basis": IN_TOK_SPENDGUARD_ESTIMATE,
                 "out_tok": len(response_text) // 4, "latency": time.monotonic() - started_at, "error": None}
     finally:
         _finish_grok_completion(completion_context)

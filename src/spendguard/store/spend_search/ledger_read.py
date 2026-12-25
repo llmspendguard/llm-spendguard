@@ -2,7 +2,7 @@
 from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from decimal import Decimal
 from fractions import Fraction
@@ -409,7 +409,6 @@ def read_consumer_intent_spend(connection, columns, cut, intent, family, prefer_
                 return read_consumer_intent_spend(
                     fresh_connection, fresh_columns, cut, intent, family, prefer_column, nano_columns, nano_scale,
                     call_migration, recheck=False)
-        from dataclasses import replace
         from .call_time_disclosure import attach_call_time_disclosure, build_call_time_disclosure
         disclosure = build_call_time_disclosure(None, (("cut", ">=", cut),))
         disclosure = replace(disclosure, bounds=tuple(replace(bound, day_resolution_rows=0)
@@ -463,7 +462,8 @@ def _consumer_ledger_read_target(ledger_path):
     return ledger_path.as_uri() + "?mode=ro"
 
 
-RECENT_CALL_READ_COLUMNS = tuple("id ts chain intent caller provider model kind in_tok out_tok cost latency finish quality executor project effort outcome disposition disposition_reason provider_error retry_after http_status attempts".split())
+RECENT_CALL_READ_COLUMNS = tuple("id ts chain intent caller provider model kind in_tok out_tok cost latency finish quality executor project effort outcome disposition disposition_reason provider_error retry_after http_status attempts in_tok_basis prompt_consumption".split())
+PROMPT_CONSUMPTION_CALL_COLUMNS = ("in_tok_basis", "prompt_consumption")
 LEDGER_READ_ALLOWED_TABLES = (LEDGER_EVENTS_TABLE, LEDGER_CALLS_TABLE, LEDGER_INSIGHTS_TABLE)
 LEDGER_READ_AGGREGATE_DIMENSIONS = (("provider", "day"), ("intent",), ("model",))
 ADVISOR_EVIDENCE_COLUMNS = tuple("provider model intent cost in_tok out_tok quality quality_conf effort".split())
@@ -1643,7 +1643,19 @@ def _read_call_sql_with_disclosure(request, path, bounds, project=tuple, *, boun
     return attach_call_time_disclosure(project(rows), disclosures[0])
 
 
+def _null_absent_consumption_columns(request, path):
+    """The same request, readable on a ledger that no call has been written to since the upgrade. A read never
+    migrates the ledger, so the whole-prompt consumption columns it does not have yet read as NULL."""
+    if not set(PROMPT_CONSUMPTION_CALL_COLUMNS) & set(request.columns):
+        return request
+    schema = read_ledger_sql(LedgerSQLReadRequest(COST_INTEGRITY_SCHEMA_SQL, (request.table,)), path)
+    absent = set(PROMPT_CONSUMPTION_CALL_COLUMNS) - {row["name"] for row in schema}
+    return replace(request, columns=tuple(
+        f"NULL AS {column}" if column in absent else column for column in request.columns))
+
+
 def _read_call_rows_with_disclosure(request, path, bounds, project=tuple, *, bound_texts=None):
+    request = _null_absent_consumption_columns(request, path)
     sql_request = LedgerSQLReadRequest(_ledger_request_sql(request), request.parameters,
                                        request.row_cap, request.time_budget)
     return _read_call_sql_with_disclosure(sql_request, path, bounds, project, bound_texts=bound_texts)
@@ -1723,7 +1735,8 @@ def read_ledger_event(event_id, path=None, table=LEDGER_EVENTS_TABLE):
     if table not in (LEDGER_EVENTS_TABLE, LEDGER_CALLS_TABLE):
         raise ValueError(f"Unsupported event table {table!r}")
     columns = RECENT_CALL_READ_COLUMNS if table == LEDGER_CALLS_TABLE else SPEND_EVENT_READ_COLUMNS
-    rows = read_ledger_rows(LedgerReadRequest(table, columns, where_sql="id = ?", parameters=(event_id,)), path)
+    rows = read_ledger_rows(_null_absent_consumption_columns(
+        LedgerReadRequest(table, columns, where_sql="id = ?", parameters=(event_id,)), path), path)
     return rows[0] if rows else None
 
 

@@ -27,6 +27,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from .subscription_cli_results import processed_input_tokens, vendor_input_token_basis
 
 # 429 BACKOFF (the z.ai plan's concurrency is DYNAMIC + burst-sensitive — measured Max ~12 concurrent, 429 beyond).
 # A burst 429 is transient: retry the SAME request with exponential backoff + jitter and it clears, instead of a
@@ -527,8 +528,9 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
         dispatch.grow_connection_window("lane:zai-coding")
     text = "".join(b.get("text", "") for b in (d.get("content") or []) if b.get("type") == "text")
     u = d.get("usage") or {}
-    observed_input_tokens = u.get("input_tokens")
+    observed_input_tokens = processed_input_tokens(u)
     observed_output_tokens = u.get("output_tokens")
-    return {"text": text, "in_tok": int(observed_input_tokens) if observed_input_tokens is not None else None,
+    return {"text": text, "in_tok": observed_input_tokens,
             "out_tok": int(observed_output_tokens) if observed_output_tokens is not None else None,
+            "in_tok_basis": vendor_input_token_basis(observed_input_tokens),
             "latency": time.monotonic() - t0, "error": None}

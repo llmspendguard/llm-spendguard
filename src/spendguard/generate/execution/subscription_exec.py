@@ -30,6 +30,7 @@ from ...store.configuration.config import cli_resolver
 
 TIMEOUT_S = 300               # meta prompts are small; a hung CLI must not stall the daily report
 from .lane_work_directories import SUBSCRIPTION_WORK_DIRECTORY_PREFIX
+from .subscription_cli_results import IN_TOK_SPENDGUARD_ESTIMATE, processed_input_tokens, vendor_input_token_basis
 # MINIMAL COLD START — the claude CLI reloads MCP server schemas + settings sources on EVERY `-p` spawn, which the $0
 # plan pays for. Suppressing them is a MEASURED ~58% cut of the per-call cache-WRITE (2026-10-08 A/B: 18,874 → 7,866
 # tok; total in 48,655 → 37,647) with the OAuth plan login INTACT and the reply unchanged. EXCLUDED on purpose, with
@@ -254,8 +255,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     # plan-equivalent est-value of this $0 lane call — deliberately NOT surfaced here yet: wiring it needs a ledger
     # column + a decision on whether claude-code est-value moves off transcript-mining onto this ground truth.
     # Tracked as a P0 follow-up.)
-    _in_cli = (int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
-               + int(u.get("cache_read_input_tokens") or 0))
+    _in_cli = processed_input_tokens(u) or 0
     _out_cli = int(u.get("output_tokens") or 0)
     _estimated = False
     if _in_cli > 0:
@@ -270,7 +270,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         from ... import content_tokens as _ct
         _out = _ct.count_tokens(text, provider="anthropic", model=alias)
         _estimated = True
-    res = {"text": text, "in_tok": _in, "out_tok": _out, "latency": time.monotonic() - t0, "error": None}
+    res = {"text": text, "in_tok": _in, "out_tok": _out, "latency": time.monotonic() - t0, "error": None,
+           "in_tok_basis": vendor_input_token_basis(_in_cli) or IN_TOK_SPENDGUARD_ESTIMATE}
     if _estimated:
         res["tok_estimated"] = True
     return res

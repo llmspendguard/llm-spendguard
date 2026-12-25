@@ -16,6 +16,7 @@ ZCODE_CONFIG_PATH = pathlib.Path.home() / ".zcode" / "cli" / "config.json"
 ZCODE_COMPLETION_MODE = "plan"
 ZCODE_AGENTIC_MODE = "build"
 from .lane_work_directories import ZCODE_WORK_DIRECTORY_PREFIX
+from .subscription_cli_results import vendor_input_token_basis
 
 
 _bin = cli_resolver("zcode", ZCODE_BIN_ENV)
@@ -87,6 +88,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         if not response_text:
             return {"error": "zcode produced no parseable response"}
         return {"text": response_text, "in_tok": in_tok, "out_tok": out_tok,
+                "in_tok_basis": vendor_input_token_basis(in_tok),
                 "latency": time.monotonic() - started_at, "error": None}
     finally:
         if neutral_directory is not None:

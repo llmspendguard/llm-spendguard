@@ -16,6 +16,11 @@ import spendguard.manage.admission.admission_accessors as gate
 
 
 QUEUE_HOLD_DEADLINE_DEFAULT_S = 15.0
+LANE_PROMPT_NOT_CONSUMED_WHOLE = "prompt_not_consumed_whole"
+# How far below spendguard's token estimate a real count can fall. Measured 2026-12-24 against the o200k estimate:
+# five other tokenizers over 389 source and document files gave at least 0.93 of it, and a 250k-word multilingual
+# tokenizer over 44 texts in about 40 languages gave at least 0.77. 0.25 is that largest shortfall (0.23) rounded up.
+PROMPT_CONSUMPTION_TOLERANCE_DEFAULT = 0.25
 LANE_RATE_LIMIT_STATUS = 429
 LANE_PAYLOAD_TOO_LARGE_STATUS = 413
 LANE_TRANSIENT_STATUS_MIN = 500
@@ -38,8 +43,18 @@ def recovery_setting(key, default):
     return value
 
 
+def prompt_consumption_tolerance():
+    """How far below spendguard's own count a vendor's reported input may fall and still prove the whole prompt."""
+    tolerance = recovery_setting("prompt_consumption_tolerance", PROMPT_CONSUMPTION_TOLERANCE_DEFAULT)
+    if tolerance >= 1:
+        raise LaneRecoveryViolation(f"invalid lane_recovery.prompt_consumption_tolerance: {tolerance}")
+    return tolerance
+
+
 def classify_lane_failure(result):
     """Classify only typed or structured provider evidence; prose remains unknown."""
+    if result.get("reason") == LANE_PROMPT_NOT_CONSUMED_WHOLE:   # set from the vendor's own reported usage
+        return LANE_PROMPT_NOT_CONSUMED_WHOLE
     status = result.get("status_code")
     if result.get("deadline_expired") or result.get("timeout_expired") or result.get("timed_out"):
         return "deadline_expired"

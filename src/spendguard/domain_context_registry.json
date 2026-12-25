@@ -558,6 +558,7 @@
         "EXECUTION_STATE_FILENAME",
         "EXECUTION_STORE_DIRECTORY",
         "EXECUTION_TERMINAL_STATES",
+        "LANE_PROMPT_NOT_CONSUMED_WHOLE",
         "RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT",
         "acquire_explicit_lane",
         "apply_codex_session_lease_event",
@@ -581,6 +582,7 @@
         "lane_window_ceiling",
         "lane_window_current",
         "maintain_delegate_archive_index_batch",
+        "prompt_consumption_tolerance",
         "queue_depth",
         "queue_gate_blocked_summary",
         "queue_overload_warning_lines",
@@ -609,6 +611,7 @@
         "ImageTokenRuleMissing",
         "expected_output_tokens",
         "provider_char_ratio",
+        "smallest_tokenizer_count",
         "stop_or_locked"
       ]
     },

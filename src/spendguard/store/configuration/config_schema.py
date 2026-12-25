@@ -154,6 +154,9 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
           ("backoff_s", 1.2, "float", "Initial free lane retry delay in seconds."),
           ("backoff_multiplier", 2.0, "float", "Multiplier between bounded retry delays."),
           ("queue_deadline_s", 15.0, "float", "Free recovery hold deadline; never cancels in-flight work."),
+          ("prompt_consumption_tolerance", 0.25, "float",
+           "Fraction, at least 0 and below 1, by which a vendor's reported input tokens may fall below spendguard's "
+           "own token estimate of the prompt before the reply is refused as answering only part of the prompt."),
           ("queue_poll_s", 1.0, "float", "Delay between queued free recovery probes."),
           ("chaos_callers", 2, "int", "Concurrent callers for the explicitly approved live-fidelity probe."),
       )],
