@@ -650,6 +650,14 @@ def _resolve_lane_drop_preflight(model, no_substitution, measurement, metered_on
     return model, metered_only, resolved_from, resolution
 
 
+def _raised_call_result():
+    """Describe the error now leaving a direct call, so its durable record names the error class."""
+    error = sys.exc_info()[1]
+    if error is None:
+        return {"error": "call produced no result"}
+    return {"text": None, "error": str(error), "error_type": type(error).__name__}
+
+
 @_returns_callresult
 @_restore_adapter_call_thread
 def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=None, timeout_s=None,
@@ -1342,8 +1350,9 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                 _storm_remaining = _storm_deadline_at - time.monotonic()
                 timeout_s = min(timeout_s, _storm_remaining) if timeout_s is not None else _storm_remaining
                 if timeout_s <= 0:
-                    return {"text": None, "error": "storm caller deadline exhausted during admission",
-                            "error_type": "StormDeadlineExceeded", "status_code": None}
+                    r = {"text": None, "error": "storm caller deadline exhausted during admission",
+                         "error_type": "StormDeadlineExceeded", "status_code": None}
+                    return r
             if not _no_guard:
                 r = _call_guarded(model, prompt, max_tokens=max_tokens, system=system, reasoning=reasoning,
                                   schema=schema, timeout_s=timeout_s, sig=sig, retries=retries,
@@ -1374,7 +1383,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             _route_guard.on = False             # always clear the re-entry guard (even if record_open raised a stop)
             if _qrid is not None:
                 from ... import lane_queue as _route_lq2
-                _route_lq2.record_close(_qrid, r if isinstance(r, dict) else {"error": "call produced no result"})
+                _route_lq2.record_close(_qrid, r if isinstance(r, dict) else _raised_call_result())
     if not _no_guard and not _probe and isinstance(r, dict):
         from . import vendor_call as _successor_vendor
         if _successor_vendor.is_model_not_found_result(r):

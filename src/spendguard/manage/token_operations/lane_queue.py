@@ -552,9 +552,67 @@ def _record_blocked_queue_rows(rows):
     return changed
 
 
-def queue_gate_blocked_summary():
-    """Return ungated live and quarantined work grouped by intent and oldest timestamp."""
+# A row with no gate signature records a call its own process makes: enqueueing work always requires a signature.
+# Nothing else may run such a row, so it only ever ends as done or failed, never as pending.
+QUEUE_UNSIGNED_ROW_SQL = "(gate_sig IS NULL OR gate_sig='')"
+QUEUE_DIRECT_CALL_BLOCK_REASON = "no gate signature: direct-call record"
+QUEUE_DIRECT_CALL_OWNER_GONE = "direct_call_owner_gone"
+QUEUE_GATE_REFUSED_EARLIER_REASON = "refused by the gate when it was drained; its signature is fresh now"
+
+
+def _direct_call_failure_reason(result):
+    """Name why a direct call's record failed: the recorded error class, else the runner's reason or outcome."""
+    if result.get("_free_hold_owner_finished"):
+        return "free_hold_finished:" + str(result.get("outcome") or result.get("reason") or "unknown")
+    if result.get("reason") == QUEUE_AMBIGUOUS_ADMISSION:
+        return QUEUE_AMBIGUOUS_ADMISSION
+    return "direct_call_failed:" + str(result.get("error_type") or result.get("reason")
+                                       or result.get("outcome") or "unclassified")
+
+
+def _failed_queue_row_reason(result, *, direct_call, admitted, saturated, hold_owner_finished, retryable):
+    """Name the terminal reason of a row that settles as failed."""
+    if direct_call:
+        return _direct_call_failure_reason(result)
+    if admitted:
+        return result.get("reason") or QUEUE_AMBIGUOUS_ADMISSION
+    if result.get("reason") == QUEUE_AMBIGUOUS_ADMISSION:
+        return QUEUE_AMBIGUOUS_ADMISSION
+    if saturated:
+        return "parking_limit_or_deadline"
+    if result.get("shape_miss") or result.get("reason") == "shape_miss":
+        return "shape_miss"
+    if (result.get("status_code") == 400
+            and result.get("error_code") in _execution_accessors.UNSERVABLE_MODEL_ERROR_CODES):
+        return "unservable_model"
+    if hold_owner_finished:
+        return "free_hold_finished:" + str(result.get("outcome") or result.get("reason") or "unknown")
+    if result.get("outcome") is None or retryable:
+        return "retry_budget_exhausted"
+    return "non_retryable:" + str(result.get("outcome"))
+
+
+def _queue_row_gate_refusal(intent, signature, state, status_by_signature, bindings):
+    """Return why the gate holds this row back, or None when nothing does. Reads each signature once per caller."""
     from ..admission import admission_accessors as bulkgate
+    if not signature:
+        return None if state == "leased" else QUEUE_DIRECT_CALL_BLOCK_REASON   # leased: its caller is making the call
+    if signature not in status_by_signature:
+        status_by_signature[signature] = bulkgate.resolve_gate_status(signature, readonly=True)
+    status = status_by_signature[signature]
+    if not status["fresh"]:
+        return status.get("reason") or "gate refused this signature"
+    if signature not in bindings:
+        bindings[signature] = _queue_bound_intents_for_signature(signature)
+    if intent not in bindings[signature]:
+        return "signature is not bound to this intent"
+    return QUEUE_GATE_REFUSED_EARLIER_REASON if state == "gate_blocked" else None
+
+
+def queue_gate_blocked_summary():
+    """Return blocked live and quarantined work grouped by intent and reason, with the oldest timestamp.
+
+    `reauthorizable` is false for direct-call records: no caller waits for them, so no signature may make them run."""
     with contextlib.closing(_queue_readonly_preview_connection()) as connection:
         rows = connection.execute("SELECT intent,gate_sig,state,COUNT(*),MIN(created_ts), defer_until FROM lane_queue "
                                   "WHERE state IN ('pending','leased','gate_blocked') "
@@ -564,15 +622,11 @@ def queue_gate_blocked_summary():
     bindings = {}
     now = _iso(_utcnow())
     for intent, signature, state, count, oldest, defer_until in rows:
-        if state != "gate_blocked" and signature:
-            if signature not in status_by_signature:
-                status_by_signature[signature] = bulkgate.resolve_gate_status(signature, readonly=True)["fresh"]
-            if status_by_signature[signature] and signature not in bindings:
-                bindings[signature] = _queue_bound_intents_for_signature(signature)
-        if (state != "gate_blocked" and signature and status_by_signature[signature]
-                and intent in bindings[signature]):
+        reason = _queue_row_gate_refusal(intent, signature, state, status_by_signature, bindings)
+        if reason is None:
             continue
-        entry = grouped.setdefault(intent, {"intent": intent, "count": 0, "oldest_ts": oldest})
+        entry = grouped.setdefault((intent, reason), {"intent": intent, "count": 0, "oldest_ts": oldest,
+                                                      "reason": reason, "reauthorizable": bool(signature)})
         entry["count"] += count
         entry[state] = entry.get(state, 0) + count
         entry["parked_pending"] = entry.get("parked_pending", 0) + (count if state == "pending" and defer_until and defer_until > now else 0)
@@ -582,13 +636,16 @@ def queue_gate_blocked_summary():
 
 
 def reauthorize_queue_intent(intent, gate_sig):
-    """Attach a freshly proved call-class signature and requeue quarantined work for an intent."""
+    """Attach a freshly proved call-class signature and requeue quarantined work for an intent.
+
+    Only signed rows are queued work; a direct-call record stays quarantined because nobody waits for its answer."""
     _require_queue_gate(intent, gate_sig, 1)
     with _queue_op() as connection:
         expired = connection.execute("SELECT COUNT(*) FROM lane_queue WHERE intent=? AND state='prompt_expired'", (intent,)).fetchone()[0]
         cursor = connection.execute("UPDATE lane_queue SET gate_sig=?,state='pending',terminal_reason=NULL, "
                                     "attempts=MAX(0,attempts-1),updated_ts=? "
-                                    "WHERE intent=? AND state='gate_blocked'", (gate_sig, _iso(_utcnow()), intent))
+                                    "WHERE intent=? AND state='gate_blocked' AND NOT " + QUEUE_UNSIGNED_ROW_SQL,
+                                    (gate_sig, _iso(_utcnow()), intent))
         connection.commit()
         released = cursor.rowcount
     if expired:
@@ -738,6 +795,9 @@ def dedup_pending_against_done(chunk=5000):
 def reclaim_expired_leases(connection=None, now=None):
     """Reclaim every expired lease using the queue's single retry-budget rule.
 
+    A direct-call record (no gate signature) has no owner left once its lease expires, so it fails at once
+    (it has no attempt left to spend, so `failed_exhausted` counts it; its row states the owner-gone reason).
+
     When ``connection`` is supplied, its caller already owns the write transaction (the claim path uses this form),
     so reclaim and claim remain atomic.  Otherwise this function takes the same queue write lock itself.  Returns
     counts by outcome; failures are named rather than raised into a queue caller.
@@ -753,8 +813,10 @@ def reclaim_expired_leases(connection=None, now=None):
             "WHERE state='admitted' AND lease_until<?",
             (QUEUE_AMBIGUOUS_ADMISSION, now, now, bind_ledger_time_bound(lease_cutoff))).rowcount
         failed = active_connection.execute(
-            "UPDATE lane_queue SET state='failed', terminal_reason='retry_budget_exhausted',terminal_ts=?,updated_ts=? "
-            "WHERE state='leased' AND lease_until<? AND attempts>=max_attempts", (now, now, bind_ledger_time_bound(lease_cutoff))).rowcount
+            "UPDATE lane_queue SET state='failed', terminal_ts=?,updated_ts=?,terminal_reason=CASE WHEN " + QUEUE_UNSIGNED_ROW_SQL
+            + " THEN ? ELSE 'retry_budget_exhausted' END "
+            "WHERE state='leased' AND lease_until<? AND (attempts>=max_attempts OR " + QUEUE_UNSIGNED_ROW_SQL + ")",
+            (now, now, QUEUE_DIRECT_CALL_OWNER_GONE, bind_ledger_time_bound(lease_cutoff))).rowcount
         pending = active_connection.execute(
             "UPDATE lane_queue SET state='pending', worker=NULL, updated_ts=? "
             "WHERE state='leased' AND lease_until<? AND attempts<max_attempts", (now, bind_ledger_time_bound(lease_cutoff))).rowcount
@@ -979,7 +1041,8 @@ def _settle_queue_once(row_id, result, *, worker=None, lease_until=None, owner_f
     capacity frees, WITHOUT burning a failure-attempt (the lease's attempt is refunded), bounded by MAX_PARKS AND by the
     row's own SLA deadline_ts (a park never pushes a call past the deadline it promised). Any OTHER failure is settled
     CLASS-AWARE: a TRANSIENT outcome (_execution_accessors.RETRYABLE) retries (→ `pending`, counting an attempt) while attempts
-    remain, else `failed`; a DETERMINISTIC outcome fails FAST (no wasted retries). A spend refusal / ledger LOCK
+    remain, else `failed`; a DETERMINISTIC outcome fails FAST (no wasted retries). A direct-call record (no gate
+    signature) is never parked or retried: its caller already has the outcome, so it is done or failed. A spend refusal / ledger LOCK
     propagates; any other hiccup is best-effort (the lease reclaims the row)."""
     worker = worker if worker is not None else getattr(row_id, "worker", None)
     lease_until = lease_until if lease_until is not None else getattr(row_id, "lease_until", None)
@@ -1006,7 +1069,7 @@ def _settle_queue_once(row_id, result, *, worker=None, lease_until=None, owner_f
     now = _iso(now_dt)
     try:
         with _queue_op() as c:
-            row = c.execute("SELECT attempts, max_attempts, parks, deadline_ts, fingerprint, state FROM lane_queue WHERE id=?",
+            row = c.execute("SELECT attempts, max_attempts, parks, deadline_ts, fingerprint, state, gate_sig FROM lane_queue WHERE id=?",
                             (row_id,)).fetchone()
             if not row:
                 if worker is not None:
@@ -1014,11 +1077,12 @@ def _settle_queue_once(row_id, result, *, worker=None, lease_until=None, owner_f
                 return False
             attempts, maxa, parks, deadline_ts, fp = row[0], row[1], (row[2] or 0), row[3], row[4]
             admitted = row[5] in ("admitted", "queued_batch")
+            direct_call = not row[6]
+            hold_owner_finished, retryable = False, False
             if ok:
                 state, defer_until, new_attempts, new_parks = "done", None, attempts, parks
-            elif admitted and not batched_has_handle:
+            elif (admitted or direct_call) and not batched_has_handle:
                 state, defer_until, new_attempts, new_parks = "failed", None, attempts, parks
-                hold_owner_finished, retryable = False, False
             elif saturated:
                 backoff = float(_qcfg("queue_park_backoff_s", PARK_BACKOFF_S_DEFAULT))
                 defer = _iso(now_dt + datetime.timedelta(seconds=backoff))
@@ -1068,26 +1132,8 @@ def _settle_queue_once(row_id, result, *, worker=None, lease_until=None, owner_f
             if state == "done":
                 terminal_reason = "completed"
             elif state == "failed":
-                if admitted:
-                    terminal_reason = result.get("reason") or QUEUE_AMBIGUOUS_ADMISSION
-                elif result.get("reason") == QUEUE_AMBIGUOUS_ADMISSION:
-                    terminal_reason = QUEUE_AMBIGUOUS_ADMISSION
-                elif saturated:
-                    terminal_reason = "parking_limit_or_deadline"
-                elif result.get("shape_miss") or result.get("reason") == "shape_miss":
-                    terminal_reason = "shape_miss"
-                elif (result.get("status_code") == 400
-                      and result.get("error_code") in _execution_accessors.UNSERVABLE_MODEL_ERROR_CODES):
-                    terminal_reason = "unservable_model"
-                elif hold_owner_finished:
-                    terminal_reason = "free_hold_finished:" + str(
-                        result.get("outcome") or result.get("reason") or "unknown")
-                elif result.get("outcome") in (None,):
-                    terminal_reason = "retry_budget_exhausted"
-                elif retryable:
-                    terminal_reason = "retry_budget_exhausted"
-                else:
-                    terminal_reason = "non_retryable:" + str(result.get("outcome"))
+                terminal_reason = _failed_queue_row_reason(result, direct_call=direct_call, admitted=admitted, saturated=saturated,
+                                                           hold_owner_finished=hold_owner_finished, retryable=retryable)
             # F2: STATE-GUARD the write — only a row still leased (realtime path) or queued_batch (collect path) may be
             # settled. Without the guard a late collect_batched result could overwrite a row realtime already settled
             # `done` (or vice-versa) — a cross-path double-settle/double-deliver. rowcount==0 means another path already
@@ -1406,7 +1452,8 @@ def _enqueue_leased(intent, tasks, *, system=None, reasoning=None, priority=PRIO
     enqueue the SYNC submit() fast-path needs so the drain daemon never races it for the just-added rows. Returns the
     ids in task order. A DELIBERATE stop (spend refusal / ledger LOCK) PROPAGATES — never swallowed to a [] that reads
     as 'nothing queued'; any OTHER hiccup returns [] LOUDLY (stderr) so the caller sees < len(tasks) rows and degrades
-    honestly. If this worker dies before settle, the lease expires and the daemon reclaims the rows to 'pending'."""
+    honestly. If this worker dies before settle, the lease expires and the daemon reclaims the rows to 'pending'
+    (a `bookkeeping` row carries no gate signature and fails instead: only its caller may make that call)."""
     tasks = [t for t in (tasks or []) if t is not None]
     if not intent or not tasks:
         return []
@@ -1502,7 +1549,7 @@ def record_open(intent, task, *, priority=PRIORITY_INTERACTIVE, sla_class="realt
 
 
 def record_close(rid, result):
-    """Settle a record_open() row with the call's outcome (done / failed / retryable, via settle's own contract).
+    """Settle a record_open() row with the call's outcome: done, or failed with the error class (never retried).
     No-op when rid is None (the open was unavailable). PROPAGATES a deliberate spend-refusal / ledger-LOCK (settle
     re-raises those, and the queue contract — see queue_depth — requires they halt), but SWALLOWS any other settle
     hiccup: a cleanup-time settle of an already-completed call must not crash the caller on a transient DB error."""
@@ -1516,7 +1563,7 @@ def record_close(rid, result):
             raise                                         # spend refusal / ledger lock → propagate (queue contract)
         import sys as _sys
         print(f"[spendguard] record_close: settle({rid}) hiccup swallowed ({type(e).__name__}: {str(e)[:60]}) — the "
-              "row stays open for a later lease, never crashing this caller.", file=_sys.stderr)
+              "record fails when its lease expires, never crashing this caller.", file=_sys.stderr)
 
 
 def hold_free_recovery(intent, task, invoke, *, deadline_s, poll_s, deadline_at=None, wait_for_poll=None):
@@ -3241,6 +3288,10 @@ def _queue_gate_warning_lines_for_groups(groups) -> list:
             age = "unknown"
         lines.append(f"🔴 lane queue ungated: {group['intent']} · {group['count']} rows · "
                      f"oldest age {age} (since {oldest}); {group.get('reason', 'gate unavailable')}")
+        if not group.get("reauthorizable", True):
+            lines.append("  Nothing to recover: these record calls their own process made, no caller is waiting, and "
+                         "nothing will run them. Blocked prompts are cleared by the queue's retention rule.")
+            continue
         lines.append("  Establish this producer's signature with bulkgate.gated_batch: estimate → test → eval; "
                      "no CLI command is available to establish it.")
         recovery = ("import sys; "

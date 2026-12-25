@@ -15,8 +15,8 @@ def test_queue_admitted_lease_reclaims_to_named_failure():
     connection = sqlite3.connect(":memory:")
     connection.execute("CREATE TABLE lane_queue (state TEXT, lease_until TEXT, attempts INTEGER, "
                        "max_attempts INTEGER, terminal_reason TEXT, terminal_ts TEXT, "
-                       "updated_ts TEXT, worker TEXT)")
-    connection.execute("INSERT INTO lane_queue VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?)",
+                       "updated_ts TEXT, worker TEXT, gate_sig TEXT)")
+    connection.execute("INSERT INTO lane_queue VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, NULL)",
                        ("admitted", "2026-01-01T00:00:00+00:00", 1, 3, "worker"))
     lane_queue.reclaim_expired_leases(connection, datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc))
     assert connection.execute("SELECT state, terminal_reason FROM lane_queue").fetchone() == (

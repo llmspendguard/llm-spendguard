@@ -47,9 +47,10 @@ def test_queue_gate_consistency():
             states = dict(connection.execute('SELECT task,state FROM lane_queue'))
         assert states == {'valid': 'done', 'legacy': 'gate_blocked'}, states
         assert lane_queue.queue_gate_blocked_summary()[0]['count'] == 1
-        assert lane_queue.reauthorize_queue_intent('intent', 'verified') == 1
+        # An unsigned row is a direct call's record, so re-authorizing the intent never makes it runnable.
+        assert lane_queue.reauthorize_queue_intent('intent', 'verified') == 0
         with lane_queue._queue_op() as connection:
-            assert connection.execute("SELECT state,gate_sig FROM lane_queue WHERE task='legacy'").fetchone() == ('pending', 'verified')
+            assert connection.execute("SELECT state,gate_sig FROM lane_queue WHERE task='legacy'").fetchone() == ('gate_blocked', None)
         assert row_id
 
 
@@ -68,5 +69,5 @@ if __name__ == '__main__':
          mock.patch.object(lane_queue, '_qcfg', side_effect=lambda name, default: 0 if name in ('queue_planner_tick', 'queue_planner_poll') else default):
         lane_queue.drain(batch=10, idle_rounds=1, idle_sleep=0, max_iters=5)
     with lane_queue._queue_op() as connection:
-        assert connection.execute('SELECT state FROM lane_queue WHERE id=?', (realtime_id,)).fetchone()[0] == 'gate_blocked'
+        assert connection.execute('SELECT state FROM lane_queue WHERE id=?', (realtime_id,)).fetchone()[0] == 'failed'
     print('queue gate consistency: PASS')

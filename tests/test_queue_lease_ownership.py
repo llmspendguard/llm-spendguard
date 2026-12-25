@@ -11,6 +11,7 @@ from spendguard import lane_queue
 
 OWNERSHIP_TEST_INTENT = "lease-ownership-proof"
 OWNERSHIP_TEST_TASK = "lease-ownership-task"
+OWNERSHIP_TEST_SIGNATURE = "lease-ownership-signature"      # queued work is always signed
 OWNERSHIP_EXPIRED_SECONDS = -10
 OWNERSHIP_CURRENT_SECONDS = 60
 OWNERSHIP_OLD_DAYS = 30
@@ -19,7 +20,8 @@ OWNERSHIP_BATCH = "ownership-batch"
 
 def make_reclaimed_queue_lease():
     with patch.object(lane_queue, "_require_queue_gate"):
-        row_id = lane_queue.enqueue_many(OWNERSHIP_TEST_INTENT, [OWNERSHIP_TEST_TASK])[0]
+        row_id = lane_queue.enqueue_many(OWNERSHIP_TEST_INTENT, [OWNERSHIP_TEST_TASK],
+                                         gate_sig=OWNERSHIP_TEST_SIGNATURE, dedup=False)[0]
     stale = lane_queue.lease(1, worker="former", lease_s=OWNERSHIP_EXPIRED_SECONDS, row_ids=[row_id])[0]
     current = lane_queue.lease(1, worker="current", lease_s=OWNERSHIP_CURRENT_SECONDS, row_ids=[row_id])[0]
     return stale, current
@@ -62,7 +64,8 @@ def test_reclaimed_queue_lease_rejects_stale_batch_mark():
 
 def test_same_worker_reacquisition_has_distinct_ownership():
     with patch.object(lane_queue, "_require_queue_gate"):
-        row_id = lane_queue.enqueue_many(OWNERSHIP_TEST_INTENT, [OWNERSHIP_TEST_TASK])[0]
+        row_id = lane_queue.enqueue_many(OWNERSHIP_TEST_INTENT, [OWNERSHIP_TEST_TASK],
+                                         gate_sig=OWNERSHIP_TEST_SIGNATURE, dedup=False)[0]
     now = lane_queue._utcnow()
     with patch.object(lane_queue, "_utcnow", return_value=now):
         stale = lane_queue.lease(1, worker=OWNERSHIP_TEST_INTENT, lease_s=OWNERSHIP_EXPIRED_SECONDS, row_ids=[row_id])[0]
