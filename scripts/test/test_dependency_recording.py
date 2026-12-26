@@ -21,6 +21,21 @@ try:
 except ImportError:
     _posixsubprocess = None
 
+
+def load_dependency_recorder_part(name):
+    """Load a sibling by path: a recorded child has neither this package nor its folder."""
+    qualified = 'spendguard_test_' + name
+    if qualified not in sys.modules:
+        spec = importlib.util.spec_from_file_location(qualified, Path(__file__).with_name(name + '.py'))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[qualified] = module
+        spec.loader.exec_module(module)
+    return sys.modules[qualified]
+
+
+dependency_process_journal = load_dependency_recorder_part('dependency_process_journal')
+dependency_child_observation = load_dependency_recorder_part('dependency_child_observation')
+
 DEPENDENCY_BYTECODE_ENV = "PYTHONDONTWRITEBYTECODE"
 DEPENDENCY_BYTECODE_DISABLED = "1"
 DEPENDENCY_RECORD_ENV = "SPENDGUARD_TEST_DEPENDENCY_MAP"
@@ -33,6 +48,14 @@ DEPENDENCY_IMPORT_LISTING_MODULES = frozenset({
     'importlib._bootstrap_external', '_frozen_importlib_external', 'importlib.metadata',
 })
 DEPENDENCY_FORKPTY_LAUNCH = "forkpty"
+# A module's source is executed when the import system reads it to compile it.
+DEPENDENCY_IMPORT_LOADER_MODULES = frozenset({'importlib._bootstrap_external', '_frozen_importlib_external'})
+DEPENDENCY_IMPORT_COMPILER = 'get_code'
+DEPENDENCY_PROGRAM_RUNNER_MODULE = 'runpy'
+DEPENDENCY_TEXT_LIST_FIELDS = frozenset({'paths', 'opened_paths', 'listed_directories', 'gaps', 'executed_files'})
+# The start-up shim names its own directory here, so a child started without the
+# recorder's environment variables still writes to the right place.
+DEPENDENCY_ACTIVE_RECORD = {'directory': None}
 DEPENDENCY_DESCRIPTOR_BUFFER_SIZE = 1024  # fcntl.fcntl's maximum byte-buffer size
 DEPENDENCY_LINUX_DESCRIPTOR_DIR = "/proc/self/fd"
 DEPENDENCY_REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -200,8 +223,11 @@ def dependency_launch_flags(argv):
 def dependency_valid_launch_record(item):
     if isinstance(item, str):
         return True
-    if not isinstance(item, dict) or set(item) != {'kind', 'executable', 'argv',
-                                                   'pythonpath_shim', 'recorder_environment'}:
+    child_pid_key = dependency_process_journal.DEPENDENCY_CHILD_PID_KEY
+    if not isinstance(item, dict) or set(item) - {child_pid_key} != {'kind', 'executable', 'argv',
+                                                                    'pythonpath_shim', 'recorder_environment'}:
+        return False
+    if type(item.get(child_pid_key, 0)) is not int:
         return False
     return (isinstance(item['kind'], str)
             and (item['executable'] is None or isinstance(item['executable'], str))
@@ -269,18 +295,23 @@ def dependency_recording_environment(env, record_dir):
         f" identity['flags'] = {{name: _identity_flag(name) for name in {DEPENDENCY_IDENTITY_FLAGS!r}}}\n"
         " return identity\n"
         "try:\n"
-        f" if os.environ.get({DEPENDENCY_PROCESS_DIR_ENV!r}):\n"
-        "  import fcntl, tempfile\n"
-        f"  _writer_fd, _writer_path = tempfile.mkstemp(prefix={DEPENDENCY_WRITER_LIVENESS_PREFIX!r} + str(os.getpid()) + '-', dir=os.path.dirname(__file__))\n"
-        "  fcntl.flock(_writer_fd, fcntl.LOCK_EX)\n"
-        "  import coverage\n"
-        "  _tracer = coverage.Coverage.current()\n"
-        "  _startup_gap = _tracer is None or __name__ != 'sitecustomize'\n"
-        f"  _spec = importlib.util.spec_from_file_location({DEPENDENCY_MODULE_NAME!r}, {__file__!r})\n"
-        "  _recorder = importlib.util.module_from_spec(_spec)\n"
-        f"  sys.modules[{DEPENDENCY_MODULE_NAME!r}] = _recorder\n"
-        "  _spec.loader.exec_module(_recorder)\n"
-        "  _recorder.start_dependency_process_record(_tracer, _startup_gap)\n"
+        " import fcntl, tempfile\n"
+        f" _writer_fd, _writer_path = tempfile.mkstemp(prefix={DEPENDENCY_WRITER_LIVENESS_PREFIX!r} + str(os.getpid()) + '-', dir=os.path.dirname(__file__))\n"
+        " fcntl.flock(_writer_fd, fcntl.LOCK_EX)\n"
+        " _startup_gap = __name__ != 'sitecustomize'\n"
+        " try: import coverage\n"
+        " except ImportError:\n"
+        "  if _startup_gap: raise\n"
+        "  _tracer = None\n"
+        " else: _tracer = coverage.Coverage.current()\n"
+        f" _spec = importlib.util.spec_from_file_location({DEPENDENCY_MODULE_NAME!r}, {__file__!r})\n"
+        " _recorder = importlib.util.module_from_spec(_spec)\n"
+        f" sys.modules[{DEPENDENCY_MODULE_NAME!r}] = _recorder\n"
+        " _spec.loader.exec_module(_recorder)\n"
+        " _directory = os.path.dirname(os.path.abspath(__file__))\n"
+        " _recorder.dependency_child_observation.restore_original_python_path(_directory)\n"
+        " _recorder.DEPENDENCY_ACTIVE_RECORD['directory'] = _directory\n"
+        " _recorder.start_dependency_process_record(_tracer, _startup_gap)\n"
         "except BaseException as _error:\n"
         " try:\n"
         "  import json\n"
@@ -397,10 +428,36 @@ def dependency_listed_directory(value):
     return (None, False) if directory is None else (dependency_repository_path(directory), True)
 
 
+def dependency_module_source_path(filename):
+    """Return the repository path of a module's source, also for cached bytecode."""
+    if not isinstance(filename, (str, bytes, os.PathLike)) or not filename:
+        return None
+    filename = os.fsdecode(filename)
+    if filename.endswith((".pyc", ".pyo")):
+        try:
+            filename = importlib.util.source_from_cache(filename)
+        except ValueError:
+            pass
+    return dependency_repository_path(filename)
+
+
+def dependency_open_reads_program():
+    """Report whether the audited open reads source in order to run it."""
+    try:
+        reader = sys._getframe(2)
+    except ValueError:
+        return True  # The interpreter itself opens its main script, outside any Python code.
+    if (reader.f_globals.get('__name__') == DEPENDENCY_PROGRAM_RUNNER_MODULE
+            or reader.f_code.co_filename == dependency_child_observation.DEPENDENCY_CHILD_BOOTSTRAP):
+        return True
+    return (reader.f_globals.get('__name__') in DEPENDENCY_IMPORT_LOADER_MODULES
+            and reader.f_back is not None and reader.f_back.f_code.co_name == DEPENDENCY_IMPORT_COMPILER)
+
+
 def start_dependency_process_record(tracer, startup_gap):
     """Write START, install the audit hook, and dump this process's evidence at exit."""
-    directory = Path(os.environ[DEPENDENCY_PROCESS_DIR_ENV])
-    state = {"opened": set(), "listed": set(), "launches": [], "non_python_launches": [], "gaps": set(), "active": True}
+    directory = Path(DEPENDENCY_ACTIVE_RECORD['directory'] or os.environ[DEPENDENCY_PROCESS_DIR_ENV])
+    state = {"active": False, "pid": None}
     open_context = threading.local()
     original_open = os.open
 
@@ -415,16 +472,32 @@ def start_dependency_process_record(tracer, startup_gap):
         os.supports_dir_fd.add(dependency_open_with_descriptor)
     os.open = dependency_open_with_descriptor
 
+    def note_dependency(kind, value):
+        """Keep one piece of evidence and write it to the journal the first time."""
+        if value not in state[kind]:
+            state[kind].add(value)
+            state['journal'].note(kind, value)
+
+    def note_dependency_launch(kind, detail):
+        state[kind].append(detail)
+        state['journal'].note(kind, detail)
+        # Popen audits its launch before it creates the process; the pid comes later.
+        launch_context.pending = detail if kind == 'launches' else None
+
+    launch_context = threading.local()
     if _posixsubprocess is not None:
         original_fork_exec = _posixsubprocess.fork_exec
 
         def dependency_fork_exec_with_launch_record(*arguments):
-            child_pid = original_fork_exec(*arguments)
-            if state["active"] and sys._getframe(1).f_globals.get("__name__") != DEPENDENCY_SUBPROCESS_MODULE_NAME:
+            if not state["active"]:
+                return original_fork_exec(*arguments)
+            caller = sys._getframe(1)
+            while caller.f_code.co_filename == __file__:
+                caller = caller.f_back  # A second recorder in this process wraps the first one.
+            if caller.f_globals.get("__name__") != DEPENDENCY_SUBPROCESS_MODULE_NAME:
                 candidates = arguments[1]
-                target = (state["launches"] if any(dependency_is_python_executable(candidate)
-                                                    for candidate in candidates)
-                          else state["non_python_launches"])
+                target = ("launches" if any(dependency_is_python_executable(candidate)
+                                            for candidate in candidates) else "non_python_launches")
                 try:
                     encoded_env = arguments[5]
                     if encoded_env is None:
@@ -438,34 +511,69 @@ def start_dependency_process_record(tracer, startup_gap):
                 except BaseException as error:
                     detail = dependency_launch_details('_posixsubprocess.fork_exec')
                     detail['argv'] = f'unavailable: launch: {type(error).__name__}'
-                target.append(detail)
+                note_dependency_launch(target, detail)
+            launch, launch_context.pending = getattr(launch_context, 'pending', None), None
+            if launch is None:
+                return original_fork_exec(*arguments)
+            try:
+                arguments = dependency_child_observation.observable_dependency_launch(
+                    arguments, dependency_launch_flags(launch['argv']), directory)
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass  # The launch stays as the caller wrote it and its child stays unobserved.
+            child_pid = original_fork_exec(*arguments)
+            launch[dependency_process_journal.DEPENDENCY_CHILD_PID_KEY] = child_pid
+            state['journal'].note(dependency_process_journal.DEPENDENCY_CHILD_PID_KEY, child_pid)
             return child_pid
 
         _posixsubprocess.fork_exec = dependency_fork_exec_with_launch_record
+        # A copy of the function that subprocess already took would bypass the record.
+        loaded_subprocess = sys.modules.get(DEPENDENCY_SUBPROCESS_MODULE_NAME)
+        if getattr(loaded_subprocess, '_fork_exec', None) is original_fork_exec:
+            loaded_subprocess._fork_exec = dependency_fork_exec_with_launch_record
 
-    def begin_dependency_process_record():
+    def begin_dependency_process_record(forked=False):
+        state['active'] = False
+        # The parent may already be gone; the inherited state still names it.
+        parent_pid = state['pid'] if forked else os.getppid()
+        state['pid'] = os.getpid()
         if not directory.is_dir():
             state['active'] = False
             return
         token = f"{os.getpid()}-{uuid.uuid4().hex}"
         state["exit_path"] = directory / (token + DEPENDENCY_EXIT_SUFFIX)
         state["opened"] = set()
+        state["executed"] = set()
         state["listed"] = set()
         state["launches"] = []
         state["non_python_launches"] = []
         state["gaps"] = set()
+        launch_context.pending = None
+        # Opening the journal is itself audited, so recording starts after it exists.
+        state['journal'] = dependency_process_journal.DependencyProcessJournal(
+            directory / (token + dependency_process_journal.DEPENDENCY_JOURNAL_SUFFIX), open_file=original_open)
         state["active"] = True
         start_path = directory / (token + DEPENDENCY_START_SUFFIX)
         try:
-            start_path.write_text(json.dumps({"pid": os.getpid(), "parent_pid": os.getppid(),
-                                              'identity': dependency_interpreter_identity()}) + "\n")
+            start_path.write_text(json.dumps({"pid": os.getpid(), "parent_pid": parent_pid,
+                                              'forked': forked, 'identity': dependency_interpreter_identity()}) + "\n")
         except FileNotFoundError:
             state['active'] = False
+        if not forked:
+            for path in loaded_dependency_modules():
+                note_dependency('executed', path)
+
+    def loaded_dependency_modules():
+        modules = set()
+        for module in tuple(sys.modules.values()):
+            path = dependency_module_source_path(getattr(module, "__file__", None))
+            if path:
+                modules.add(path)
+        return modules
 
     begin_dependency_process_record()
 
     def dependency_process_audit(event, args):
-        if not state["active"]:
+        if not state["active"] or (event == "open" and args and args[0] == state['journal'].path):
             return
         if event == "open" and args:
             value = args[0]
@@ -476,71 +584,71 @@ def start_dependency_process_record(tracer, startup_gap):
                 except OSError:
                     base = None
                 if base is None:
-                    state['gaps'].add('relative open not resolvable')
+                    note_dependency('gaps', 'relative open not resolvable')
                     return
                 value = os.path.join(base, os.fsdecode(value))
             path = dependency_repository_path(value)
             if path:
-                state["opened"].add(path)
+                note_dependency('opened', path)
+                source = dependency_module_source_path(value) if dependency_open_reads_program() else None
+                if source:
+                    note_dependency('executed', source)
         elif event in DEPENDENCY_LISTING_EVENTS and args:
             if sys._getframe(1).f_globals.get('__name__') in DEPENDENCY_IMPORT_LISTING_MODULES:
                 return
             listed, resolvable = dependency_listed_directory(args[0])
             if not resolvable:
-                state['gaps'].add('directory listing not resolvable')
+                note_dependency('gaps', 'directory listing not resolvable')
             elif listed:
-                state['listed'].add(listed)
+                note_dependency('listed', listed)
         elif event == "subprocess.Popen" and args:
-            target = state["launches"] if dependency_is_python_executable(args[0]) else state["non_python_launches"]
-            target.append(dependency_launch_details(event, args[0], args[1], args[3], shim_directory=directory))
-        elif event == "os.fork":
-            state["launches"].append(dependency_launch_details(event, shim_directory=directory))
-        elif event == "os.forkpty":
-            state["launches"].append(dependency_launch_details(event, shim_directory=directory))
+            target = "launches" if dependency_is_python_executable(args[0]) else "non_python_launches"
+            note_dependency_launch(target, dependency_launch_details(event, args[0], args[1], args[3],
+                                                                     shim_directory=directory))
+            # Both ways of creating the process are equivalent; only fork_exec can be observed.
+            launcher = sys.modules.get(DEPENDENCY_SUBPROCESS_MODULE_NAME)
+            if launcher is not None:
+                launcher._USE_POSIX_SPAWN = False
+        elif event in dependency_process_journal.DEPENDENCY_FORK_KINDS:
+            note_dependency_launch("launches", dependency_launch_details(event, shim_directory=directory))
+            launch_context.pending = None
         elif event == "os.system" and args:
-            state["non_python_launches"].append(dependency_launch_details(event, args[0], shim_directory=directory))
+            note_dependency_launch("non_python_launches", dependency_launch_details(event, args[0], shim_directory=directory))
         elif event in ("os.exec", "os.posix_spawn") and args:
             # subprocess emits its own Popen audit before calling os.posix_spawn.
             frame = sys._getframe(1)
             if event != "os.posix_spawn" or frame.f_globals.get("__name__") != DEPENDENCY_SUBPROCESS_MODULE_NAME:
-                target = state["launches"] if dependency_is_python_executable(args[0]) else state["non_python_launches"]
-                target.append(dependency_launch_details(event, args[0], args[1], args[2], shim_directory=directory))
+                target = "launches" if dependency_is_python_executable(args[0]) else "non_python_launches"
+                note_dependency_launch(target, dependency_launch_details(event, args[0], args[1], args[2],
+                                                                         shim_directory=directory))
+                launch_context.pending = None
 
     def dump_dependency_process_record():
         if not state['active'] or not directory.is_dir():
             return
         state["active"] = False
-        modules = set()
-        for module in tuple(sys.modules.values()):
-            filename = getattr(module, "__file__", None)
-            if filename:
-                if filename.endswith((".pyc", ".pyo")):
-                    try:
-                        filename = importlib.util.source_from_cache(filename)
-                    except ValueError:
-                        pass
-                path = dependency_repository_path(filename)
-                if path:
-                    modules.add(path)
+        modules = loaded_dependency_modules()
         executed_lines = {}
         data = tracer.get_data() if tracer is not None else None
         for filename in data.measured_files() if data is not None else ():
             path = dependency_repository_path(filename)
             if path:
                 executed_lines[path] = sorted(data.lines(filename) or [])
+        # Without a tracer the executed lines are unknown, the executed files are not.
+        executed_files = sorted(modules | state['executed']) if tracer is None else []
         try:
             state["exit_path"].write_text(json.dumps(
                 {"pid": os.getpid(), "paths": sorted(modules | state["opened"]),
                  "opened_paths": sorted(state["opened"]),
                  "listed_directories": sorted(state["listed"]), "launches": state["launches"],
                  "non_python_launches": state["non_python_launches"], "gaps": sorted(state["gaps"]),
-                 "executed_lines": executed_lines, "startup_execution_gap": startup_gap}) + "\n")
+                 "executed_lines": executed_lines, "executed_files": executed_files, "startup_execution_gap": startup_gap}) + "\n")
         except FileNotFoundError:
             pass
 
     sys.addaudithook(dependency_process_audit)
     if hasattr(os, "register_at_fork"):
-        os.register_at_fork(after_in_child=begin_dependency_process_record)
+        os.register_at_fork(after_in_child=lambda: begin_dependency_process_record(forked=True))
     atexit.register(dump_dependency_process_record)
 
 
@@ -554,6 +662,42 @@ def dependency_add_reason(reasons, structured, kind, leading, detail=None):
 def dependency_structured_reasons(evidence):
     """Return the structured reasons captured while merging one test's records."""
     return evidence['reason_details']
+
+
+def finished_dependency_journal(directory, token, pid):
+    """Return the journal of a process that ended without an exit record, or None."""
+    try:
+        if dependency_process_journal.dependency_process_may_still_run(
+                directory, DEPENDENCY_WRITER_LIVENESS_PREFIX, pid):
+            return None
+        journal = dependency_process_journal.read_dependency_journal(
+            directory / (token + dependency_process_journal.DEPENDENCY_JOURNAL_SUFFIX), pid)
+        valid = all(dependency_valid_launch_record(launch)
+                    for launch in journal['launches'] + journal['non_python_launches'])
+    except (OSError, ValueError, TypeError, AttributeError, LookupError, ImportError):
+        return None
+    return journal if valid else None
+
+
+def dependency_is_removed_test_output(path, source_scope_cache):
+    """Report whether a missing file was never part of the repository.
+
+    A test wrote it, ran it and removed it. Its path stays in the evidence; only its
+    scopes cannot be named. A missing file that git tracks is still a gap.
+    """
+    if __package__:
+        from .test_dependency_map_reader import dependency_tracked_source_paths
+    else:
+        from test_dependency_map_reader import dependency_tracked_source_paths
+    import subprocess
+
+    cache = {} if source_scope_cache is None else source_scope_cache
+    if 'tracked_paths' not in cache:
+        try:
+            cache['tracked_paths'] = dependency_tracked_source_paths()
+        except (OSError, subprocess.CalledProcessError):
+            return False
+    return path not in cache['tracked_paths']
 
 
 def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_cache=None):
@@ -581,7 +725,8 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
         try:
             start = json.loads(path.read_text())
             if (not isinstance(start, dict)
-                    or set(start) not in ({'pid', 'parent_pid'}, {'pid', 'parent_pid', 'identity'})
+                    or set(start) - {'identity', 'forked'} != {'pid', 'parent_pid'}
+                    or type(start.get('forked', False)) is not bool
                     or any(type(start[key]) is not int for key in ('pid', 'parent_pid'))
                     or ('identity' in start and not isinstance(start['identity'], dict))):
                 raise ValueError('invalid START shape')
@@ -593,28 +738,29 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
     elif root_pid is not None and not any(start["pid"] == root_pid for start in starts.values()):
         dependency_add_reason(reasons, structured, "test process has no START record",
                               f"test process {root_pid} has no START record")
-    child_counts = {}
     pid_counts = {}
     for start in starts.values():
-        parent = start["parent_pid"]
-        child_counts[parent] = child_counts.get(parent, 0) + 1
         pid_counts[start['pid']] = pid_counts.get(start['pid'], 0) + 1
+    launches_by_pid = {}
+    unmeasured_files = set()
+    executed_by_pid, unmeasured_forks = {}, []
     for token, start in starts.items():
         exit_path = directory / (token + DEPENDENCY_EXIT_SUFFIX)
         try:
             record = json.loads(exit_path.read_text())
             expected = {'pid', 'paths', 'opened_paths', 'listed_directories', 'launches', 'non_python_launches',
-                        'gaps', 'executed_lines', 'startup_execution_gap'}
-            if (not isinstance(record, dict) or set(record) != expected
+                        'gaps', 'executed_lines', 'executed_files', 'startup_execution_gap'}
+            if (not isinstance(record, dict) or set(record) | {'executed_files'} != expected
                     or type(record['pid']) is not int or record['pid'] != start['pid']
                     or type(record['startup_execution_gap']) is not bool
                     or any(not isinstance(record[key], list)
                            or any(not isinstance(item, str) for item in record[key])
-                           for key in ('paths', 'opened_paths', 'listed_directories', 'gaps'))
+                           for key in expected & set(record) & DEPENDENCY_TEXT_LIST_FIELDS)
                     or any(not isinstance(record[key], list)
                            or any(not dependency_valid_launch_record(item) for item in record[key])
                            for key in ('launches', 'non_python_launches'))):
                 raise ValueError('invalid exit shape or missing execution data')
+            record.setdefault('executed_files', [])
             execution = record['executed_lines']
             if not isinstance(execution, dict) or any(
                 not isinstance(name, str) or not isinstance(numbers, list)
@@ -625,6 +771,7 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
             opened.update(record["opened_paths"])
             listed.update(record["listed_directories"])
             non_python_launches += len(record['non_python_launches'])
+            unmeasured_files.update(record['executed_files'])
             for gap in record['gaps']:
                 dependency_add_reason(reasons, structured, gap, gap)
             if record.get("startup_execution_gap") is not False:
@@ -640,16 +787,32 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
             else:
                 for path, lines in execution.items():
                     lines_by_path.setdefault(path, set()).update(lines)
-            if len(record["launches"]) > child_counts.get(start["pid"], 0):
-                details = [dict(item, flags=dependency_launch_flags(item.get('argv')))
-                           if isinstance(item, dict) else item for item in record['launches']]
-                dependency_add_reason(reasons, structured, "Python launch without START",
-                                      f"Python launch without START from pid {start['pid']}", {"launches": details})
+                executed_by_pid.setdefault(start['pid'], set()).update(execution, record['executed_files'])
+            launches_by_pid.setdefault(start['pid'], []).extend(record['launches'])
         except (OSError, ValueError, KeyError, TypeError) as error:
+            journal = None if exit_path.exists() else finished_dependency_journal(directory, token, start['pid'])
+            if journal is not None:
+                paths.update(journal['executed'] | journal['opened'])
+                opened.update(journal['opened'])
+                listed.update(journal['listed'])
+                non_python_launches += len(journal['non_python_launches'])
+                unmeasured_files.update(journal['executed'])
+                executed_by_pid.setdefault(start['pid'], set()).update(journal['executed'])
+                if start.get('forked'):
+                    unmeasured_forks.append(start['parent_pid'])
+                launches_by_pid.setdefault(start['pid'], []).extend(journal['launches'])
+                for gap in sorted(journal['gaps']):
+                    dependency_add_reason(reasons, structured, gap, gap)
+                continue
             count = pid_counts[start['pid']]
             dependency_add_reason(reasons, structured, "START without readable exit record",
                                   f"START without readable exit record {exit_path.name}: {error}",
                                   {'identity': start.get('identity', 'unknown'), 'pid_start_count': count})
+    for pid, launches in dependency_process_journal.unstarted_dependency_launches(starts, launches_by_pid).items():
+        details = [dict(item, flags=dependency_launch_flags(item.get('argv')))
+                   if isinstance(item, dict) else item for item in launches]
+        dependency_add_reason(reasons, structured, "Python launch without START",
+                              f"Python launch without START from pid {pid}", {"launches": details})
     if __package__:
         from .test_dependency_map_reader import all_execution_units_for_source, execution_units_for_lines
     else:
@@ -691,6 +854,21 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
         except (OSError, UnicodeError, SyntaxError, ValueError, ImportError) as error:
             dependency_add_reason(reasons, structured, 'unreadable capability catalog inputs',
                                   f'unreadable capability catalog inputs: {error}')
+    # Which lines ran is unknown in a process without a tracer or an exit record, so
+    # every scope of each file it executed counts as executed.
+    # A fork can also run any code that its parent had loaded.
+    forking = {start['pid']: start['parent_pid'] for start in starts.values() if start.get('forked')}
+    visited = set()
+    while unmeasured_forks:
+        pid = unmeasured_forks.pop()
+        if pid not in visited:
+            visited.add(pid)
+            unmeasured_files.update(executed_by_pid.get(pid, ()))
+            if pid in forking:
+                unmeasured_forks.append(forking[pid])
+    for path in unmeasured_files:
+        if path.endswith('.py'):
+            lines_by_path.setdefault(path, set())
     units = {}
     for path, lines in lines_by_path.items():
         try:
@@ -703,7 +881,7 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
                 if path not in sources:
                     sources[path] = (DEPENDENCY_REPO_ROOT / path).read_text()
                 source = sources[path]
-            if path in DEPENDENCY_UNSTABLE_EXECUTION_FILES:
+            if path in DEPENDENCY_UNSTABLE_EXECUTION_FILES or path in unmeasured_files:
                 conservative_scopes = (None if source_scope_cache is None
                                        else source_scope_cache.setdefault('conservative_scopes', {}))
                 observed_units = all_execution_units_for_source(source, scope_cache=conservative_scopes)
@@ -711,6 +889,8 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
                 observed_units = execution_units_for_lines(source, lines, scope_cache=scopes)
             units[path] = sorted(observed_units)
         except (OSError, UnicodeError, SyntaxError, ValueError) as error:
+            if isinstance(error, FileNotFoundError) and dependency_is_removed_test_output(path, source_scope_cache):
+                continue
             dependency_add_reason(reasons, structured, "unreadable execution source",
                                   f"unreadable execution source {path}: {error}")
     return {"paths": sorted(paths), "opened_paths": sorted(opened),

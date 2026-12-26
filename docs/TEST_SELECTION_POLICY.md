@@ -55,6 +55,40 @@ built on them: `os.walk`, `glob` and `pathlib` globbing). Rules for listings:
 A test that only passes a directory name to a non-Python program, and neither
 lists the directory nor opens the files itself, is still not observed.
 
+A test whose record is incomplete is always selected, so every process a test
+starts must leave its own evidence. A record is complete only when each Python
+launch has a START record made by that same process, and each START has either an
+exit record or a journal:
+
+- *Journal.* A process appends each loaded module, opened file, listed directory
+  and launch to its journal when it happens. A process that is killed, calls
+  `os._exit` or replaces its image has no exit record, and its journal is then
+  its evidence. The journal does not say which lines ran, so every scope of each
+  file the process executed counts as executed. The journal is used only after
+  the process has ended. A journal that could not be written is removed, and a
+  missing or damaged journal leaves the record incomplete.
+- *Changed environment.* The start-up shim knows its own directory, so a child
+  without the recorder's variables is recorded. When a launch replaces
+  `PYTHONPATH`, or puts another start-up module first, the recorder adds its
+  directory in front; the child restores the caller's value before its own code
+  runs. An interpreter without coverage is recorded without lines, as above.
+- *Options that ignore the environment* (`-S`, `-I`, `-E`). The same interpreter
+  and options run `dependency_isolated_child_bootstrap.py`, which starts the
+  recorder and then runs the caller's `-c`, `-m` or script as `__main__` with the
+  caller's command line, import path and traceback. The child does have the
+  recorder's standard-library imports in `sys.modules`.
+- *Files that a test wrote, ran and removed.* The path stays in the evidence and
+  is not a gap. A missing file that git tracks is still a gap.
+
+These stay incomplete: a child that ended before its recorder started (nothing
+shows what it ran), a process still running when the record is made, a launch
+through `os.posix_spawn` or `os.exec*` that also hides the recorder, an isolated
+interpreter that reads its program from standard input or a directory, and a
+listing or relative open whose directory could not be resolved.
+
+A process killed earlier in the recorded run than in a later run has recorded
+less than the later run loads. The full run on `main` covers that case.
+
 Every test imports the package version file, so execution cannot tell which
 tests use its value. When only the version string changes, the selection takes
 the tests that read the file as data and the tests whose own files name the
@@ -82,7 +116,7 @@ The always-full paths and their reasons are:
 | --- | --- |
 | `tests/conftest.py`, `tests/test_runner.py`, `tests/_gate_shard_plan.py`, `tests/_real_registry_guard.py`, `tests/_runner_budget_calibration.py` | Shared test setup and runner imports affect suite execution globally. |
 | `scripts/test/chunked_suite.py`, `scripts/test/prepush_ci_parity_gate.py` | These run the suite and its pre-push run. |
-| `scripts/test/shadow_test_selection.py`, `scripts/test/test_selection_plan.py`, `scripts/test/test_selection_policy.py`, `scripts/test/test_dependency_recording.py`, `scripts/test/test_dependency_map_reader.py`, `scripts/test/dependency_execution_coverage.ini` | These select tests or define and interpret dependency evidence. |
+| `scripts/test/shadow_test_selection.py`, `scripts/test/test_selection_plan.py`, `scripts/test/test_selection_policy.py`, `scripts/test/test_dependency_recording.py`, `scripts/test/test_dependency_map_reader.py`, `scripts/test/dependency_execution_coverage.ini`, `scripts/test/dependency_process_journal.py`, `scripts/test/dependency_child_observation.py`, `scripts/test/dependency_isolated_child_bootstrap.py` | These select tests or define and interpret dependency evidence. |
 
 Ordinary shared helpers, including `tests/_*.py` outside the named gate set,
 are selected through their recorded dependencies. An unobserved helper still
