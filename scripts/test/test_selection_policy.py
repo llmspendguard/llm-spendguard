@@ -2,6 +2,7 @@
 
 import ast
 from fnmatch import fnmatchcase
+from pathlib import PurePosixPath
 
 if __package__:
     from .test_dependency_map_reader import intersecting_dependency_evidence
@@ -59,6 +60,48 @@ def tests_reading_record_siblings(dependency_map, path):
     return {test_file for test_file, record in dependency_map['tests'].items()
             if any(recorded.startswith(directory) or recorded == directory.rstrip('/')
                    for recorded in record['paths'])}
+
+
+def tests_listing_changed_directories(dependency_map, changed_paths):
+    """Return the tests that listed, or may have listed, the directory of a change.
+
+    An added file may sit in a new directory nobody could list; it then belongs to
+    its nearest listed ancestor, where the new directory itself appeared.
+    """
+    listers = {}
+    # Without listing evidence nobody can say which directories the test scans.
+    selected = {test_file for test_file, record in dependency_map['tests'].items()
+                if 'listed_directories' not in record}
+    for test_file, record in dependency_map['tests'].items():
+        for directory in record.get('listed_directories', ()):
+            listers.setdefault(directory, set()).add(test_file)
+    for path, status in changed_paths.items():
+        parents = [str(parent) for parent in PurePosixPath(path).parents]
+        candidates = parents if status == 'A' else parents[:1]
+        selected |= next((listers[directory] for directory in candidates if directory in listers), set())
+    return selected
+
+
+def tests_reading_siblings_named_elsewhere(dependency_map, changed_paths):
+    """Return tests that may have taken an added file's siblings from an unseen listing.
+
+    A program such as git can hand a test the file names; the recorder then sees the
+    launch and the reads but no listing. Reading means opened without being executed.
+    """
+    kinds = {(PurePosixPath(path).parent, PurePosixPath(path).suffix)
+             for path, status in changed_paths.items() if status == 'A'}
+    return {test_file for test_file, record in dependency_map['tests'].items()
+            if record.get('non_python_launches')
+            and any((PurePosixPath(path).parent, PurePosixPath(path).suffix) in kinds
+                    for path in record.get('opened_paths', ())
+                    if path != test_file and path not in record.get('units', {}))}
+
+
+def valid_dependency_record(record):
+    """Report whether one test's record has the shape selection relies on."""
+    return (isinstance(record, dict) and isinstance(record.get('complete'), bool)
+            and all(isinstance(paths, list) and all(isinstance(path, str) for path in paths)
+                    for paths in (record.get('paths'), record.get('listed_directories', []))))
 
 
 def only_version_value_changed(old_source, new_source):
@@ -129,23 +172,24 @@ def choose_test_selection(dependency_map, suite, changed_paths, recorded_commit,
         return full('current inventory changes are not accounted for by changed tests')
     if not set(CORE_TEST_REASONS) <= suite:
         return full('core test missing from current inventory')
-    for record in records.values():
-        if (not isinstance(record, dict) or not isinstance(record.get('paths'), list)
-                or not all(isinstance(path, str) for path in record['paths'])
-                or not isinstance(record.get('complete'), bool)):
-            return full('invalid dependency record')
+    if not all(valid_dependency_record(record) for record in records.values()):
+        return full('invalid dependency record')
+    if records and not any('listed_directories' in record for record in records.values()):
+        return full('dependency map was recorded before directory listings were')
     changed_tests = set(changed_paths) & suite
-    other_paths = set(changed_paths) - changed_tests
+    # A changed test is also data: another test may read it, so it is looked up too.
+    evidence_paths = dict(changed_paths)
     version_readers = set()
     if (changed_paths.get(SELECTION_VERSION_DECLARATION) == 'M' and read_recorded and read_current
             and only_version_value_changed(read_recorded(SELECTION_VERSION_DECLARATION),
                                            read_current(SELECTION_VERSION_DECLARATION))):
-        other_paths.remove(SELECTION_VERSION_DECLARATION)
+        del evidence_paths[SELECTION_VERSION_DECLARATION]
         version_readers = tests_naming_package_version(dependency_map, read_current)
-    selected, incomplete, unobserved = intersecting_dependency_evidence(dependency_map, other_paths)
-    selected |= version_readers
+    selected, incomplete, unobserved = intersecting_dependency_evidence(dependency_map, evidence_paths)
+    selected |= version_readers | tests_listing_changed_directories(dependency_map, evidence_paths)
+    selected |= tests_reading_siblings_named_elsewhere(dependency_map, evidence_paths)
     unmapped = set()
-    for path in unobserved:
+    for path in set(unobserved) - changed_tests:
         if changed_paths[path] != 'A':
             unmapped.add(path)
         elif not (path.startswith(SELECTION_SOURCE_PREFIX) or path.endswith(SELECTION_SOURCE_SUFFIXES)):

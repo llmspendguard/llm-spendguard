@@ -18,10 +18,10 @@ inventory. Missing, stale, incomplete or malformed map evidence
 must never silently narrow a run.
 
 The selected inventory is the explicitly justified invariant core, all tests
-whose recorded paths intersect the changes, all tests whose dependency evidence
-is incomplete, and every changed or added test. A changed executable test is
-selected directly even when no record lists it as a dependency: the test itself
-is the coverage. An unmapped added source has no base dependents; its consumers
+whose recorded paths intersect the changes, all tests that listed a directory
+holding a change, all tests whose dependency evidence is incomplete, and every
+changed or added test. A changed executable test is selected directly even when
+no record lists it as a dependency: the test itself is the coverage. An unmapped added source has no base dependents; its consumers
 must be reached through changed importing files and their recorded dependencies.
 This assumes consumers change in the same diff; dynamic discovery by unchanged
 code is not established by that argument. The exception covers files under
@@ -30,6 +30,30 @@ code is not established by that argument. The exception covers files under
 assignments, docs, test fixtures) selects every test that read a file in that
 directory, because those are the tests that read the directory as a whole. Other
 unobserved additions still force FULL.
+
+A changed file selects the tests that read it, whatever kind of file it is.
+Whole-tree guards read test files, sources and records as data without importing
+them, so a changed test file is looked up in the recorded evidence like any other
+path, as well as being selected itself. The recorder stores three things for a
+test: the modules it loaded, the files it opened, and the repository directories
+it listed (`listed_directories`, covering `os.listdir`, `os.scandir` and what is
+built on them: `os.walk`, `glob` and `pathlib` globbing). Rules for listings:
+
+- A changed or added file selects every test that listed the file's directory. A
+  file added in a new directory selects the tests that listed its nearest listed
+  ancestor, because that is where the new directory appeared.
+- Listings made by Python's import machinery to find modules and distributions
+  are not recorded; they would tie every test to every import directory.
+- A test can also get file names from another program, such as `git ls-files`,
+  which the recorder cannot see into. An added file therefore also selects each
+  test that launched a non-Python program and opened, without executing, a file
+  with the same suffix in the same directory.
+- A test whose record has no listing evidence counts as incomplete and is
+  selected. A map in which no record has it was made by an older recorder and
+  forces the full suite.
+
+A test that only passes a directory name to a non-Python program, and neither
+lists the directory nor opens the files itself, is still not observed.
 
 Every test imports the package version file, so execution cannot tell which
 tests use its value. When only the version string changes, the selection takes

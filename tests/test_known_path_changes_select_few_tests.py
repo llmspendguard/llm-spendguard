@@ -82,6 +82,7 @@ class ScratchSelectionRepository:
         if publish_map:
             self.maps[commit] = {'commit': commit, 'dirty': False, 'tests': {
                 test: {'paths': paths, 'opened_paths': [path for path in paths if path != VERSION_FILE],
+                       'listed_directories': [],
                        'complete': test != INCOMPLETE_TEST} for test, paths in self.paths.items()}}
         return commit
 

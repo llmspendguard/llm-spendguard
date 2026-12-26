@@ -19,7 +19,7 @@ SUITE = set(CORE_TEST_REASONS) | {MAPPED, INCOMPLETE, UNRELATED}
 
 
 def selection_fixture():
-    records = {path: {'paths': [], 'complete': True} for path in SUITE}
+    records = {path: {'paths': [], 'listed_directories': [], 'complete': True} for path in SUITE}
     records[MAPPED]['paths'] = [SOURCE]
     records[INCOMPLETE]['complete'] = False
     return {'commit': BASE, 'dirty': False, 'tests': records}
@@ -37,6 +37,10 @@ def check_selection_policy_contract():
     assert choose({SOURCE: 'M'}, {**evidence, 'commit': 'older'})['full']
     assert choose({SOURCE: 'M'}, {**evidence, 'dirty': True})['full']
     assert choose({SOURCE: 'M'}, {**evidence, 'tests': {}})['full']
+    before_listings = choose({SOURCE: 'M'}, {**evidence, 'tests': {
+        test: {key: value for key, value in record.items() if key != 'listed_directories'}
+        for test, record in evidence['tests'].items()}})
+    assert before_listings['full'] and before_listings['gap'], before_listings
     assert choose({SOURCE: 'M'}, suite=SUITE | {ADDED})['full']
     added_source = choose({'src/example/new.py': 'A', SOURCE: 'M'})
     assert not added_source['full'] and MAPPED in added_source['tests']
