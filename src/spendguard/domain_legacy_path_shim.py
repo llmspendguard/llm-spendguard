@@ -102,7 +102,8 @@ def install_domain_legacy_path_shim(legacy_dotted, current_dotted):
     if not separator:
         raise ValueError(f"legacy module path must have a parent package: {legacy_dotted!r}")
     legacy_parent = importlib.import_module(legacy_parent_dotted)
-    live_parent_attribute = getattr(legacy_parent, legacy_leaf, None)
+    # Read what is bound, not what the package's __getattr__ would load: that hook calls this function.
+    live_parent_attribute = vars(legacy_parent).get(legacy_leaf)
     if live_parent_attribute is not None and live_parent_attribute is not current_module:
         raise RuntimeError(
             f"refusing to shadow live legacy package attribute {legacy_dotted!r}"
