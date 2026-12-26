@@ -121,6 +121,12 @@ def gate_duration_expected_nodes(durations, test_directory):
     return active.intersection(durations)
 
 
+def gate_duration_recent_median(samples):
+    """Return the median of the most recent dated observations."""
+    ordered = sorted(samples, key=lambda sample: sample[0], reverse=True)
+    return statistics.median(seconds for _, seconds in ordered[:GATE_DURATION_RECENT_OBSERVATIONS])
+
+
 def regenerate_gate_duration_manifest(manifest, observations, expected):
     grouped = defaultdict(list)
     for nodeid, seconds, observed_at in observations:
@@ -135,9 +141,7 @@ def regenerate_gate_duration_manifest(manifest, observations, expected):
     updated = dict(manifest)
     updated["durations"] = dict(manifest["durations"])
     for nodeid, samples in grouped.items():
-        samples.sort(key=lambda sample: sample[0], reverse=True)
-        updated["durations"][nodeid] = statistics.median(seconds for _, seconds in
-                                                       samples[:GATE_DURATION_RECENT_OBSERVATIONS])
+        updated["durations"][nodeid] = gate_duration_recent_median(samples)
     updated["updated_at"] = min(max(time for time, _ in grouped[nodeid]) for nodeid in expected).isoformat()
     return updated
 

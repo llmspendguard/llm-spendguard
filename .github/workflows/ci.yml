@@ -33,6 +33,36 @@ env:
   TIKTOKEN_CACHE_DIR: ${{ github.workspace }}/.tiktoken-cache
 
 jobs:
+  pricing-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        id: python
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+      - name: Cache resolved environment and tiktoken vocabulary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.CI_TEST_VENV }}
+            ${{ env.TIKTOKEN_CACHE_DIR }}
+          key: ${{ env.CI_TEST_CACHE_REVISION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', '.github/workflows/ci.yml') }}
+      - name: Install the pricing verification environment
+        run: |
+          if [ ! -x "${CI_TEST_VENV}/bin/python" ]; then
+            uv venv --python "$CI_PYTHON_PATH" "$CI_TEST_VENV"
+          fi
+          echo "${PWD}/${CI_TEST_VENV}/bin" >> "$GITHUB_PATH"
+          uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"
+        env:
+          CI_PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+      - name: Pricing self-check
+        run: spendguard pricing
   gate-plan:
     runs-on: ubuntu-latest
     outputs:
@@ -128,8 +158,6 @@ jobs:
           uv pip install --python "${{ steps.python.outputs.python-path }}" "${declared_build_requirements[@]}"
       - name: Lint (ruff — pyflakes + bugbear correctness rules)
         run: ruff check src tests
-      - name: Pricing self-check
-        run: spendguard pricing
       - name: Price freshness (warns if stale; non-fatal here)
         run: spendguard check-prices || true
       - name: Allocate a shared catalogue for this runner job
@@ -149,12 +177,17 @@ jobs:
           # -n auto: every test file is an isolated subprocess with its own temp home, so they are
           # embarrassingly parallel (one live-billing hog once made the serial suite read as 24 min).
           SPENDGUARD_TEST_SELECTION_FILE="$RUNNER_TEMP/selection-plan/selection.json" SPENDGUARD_GATE_TIMINGS="$RUNNER_TEMP/selection-plan/timings.json" SPENDGUARD_COVERAGE=1 pytest -n auto --junitxml="${CI_GATE_REPORT_PREFIX}-${{ matrix.shard-index }}.xml"
+      - name: Stage the complete case report with dependency evidence
+        if: needs.gate-plan.outputs.complete == 'true'
+        run: cp "${CI_GATE_REPORT_PREFIX}-${SPENDGUARD_GATE_SHARD_INDEX}.xml" "$RUNNER_TEMP/"
       - name: Upload shard dependency map
         if: needs.gate-plan.outputs.complete == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dependency-map-${{ matrix.shard-index }}
-          path: ${{ runner.temp }}/dependency-map.json
+          path: |
+            ${{ runner.temp }}/dependency-map.json
+            ${{ runner.temp }}/${{ env.CI_GATE_REPORT_PREFIX }}-${{ matrix.shard-index }}.xml
           if-no-files-found: error
       - name: Snapshot every coverage input before transport
         run: python tests/_gate_shard_plan.py snapshot-coverage --directory "$GITHUB_WORKSPACE" --inventory-name "$CI_GATE_COVERAGE_INVENTORY"
@@ -231,7 +264,7 @@ jobs:
           fi
   tests-passed:
     if: always()
-    needs: [gate-plan, test, coverage, dependency-map]
+    needs: [gate-plan, test, coverage, dependency-map, pricing-check]
     runs-on: ubuntu-latest
     steps:
       - name: Require test, coverage, and complete-run dependency map success
@@ -239,10 +272,12 @@ jobs:
           TEST_RESULT: ${{ needs.test.result }}
           COVERAGE_RESULT: ${{ needs.coverage.result }}
           DEPENDENCY_MAP_RESULT: ${{ needs.dependency-map.result }}
+          PRICING_RESULT: ${{ needs.pricing-check.result }}
           CI_COMPLETE_RUN: ${{ needs.gate-plan.outputs.complete }}
         run: |
           test "$TEST_RESULT" = success
           test "$COVERAGE_RESULT" = success
+          test "$PRICING_RESULT" = success
           if [ "$CI_COMPLETE_RUN" = true ]; then
             test "$DEPENDENCY_MAP_RESULT" = success
           else
@@ -270,7 +305,7 @@ jobs:
           path: ${{ runner.temp }}/selection-plan
       - name: Merge and verify the complete dependency map
         run: |
-          python -m scripts.test.dependency_shard_aggregation --timings "$RUNNER_TEMP/selection-plan/timings.json" --artifacts "$RUNNER_TEMP/dependency-map-artifacts" --prefix dependency-map --map-name dependency-map.json --output "$RUNNER_TEMP/dependency-map.json"
+          python -m scripts.test.dependency_shard_aggregation --timings "$RUNNER_TEMP/selection-plan/timings.json" --artifacts "$RUNNER_TEMP/dependency-map-artifacts" --prefix dependency-map --map-name dependency-map.json --output "$RUNNER_TEMP/dependency-map.json" --reports "$RUNNER_TEMP/dependency-map-artifacts" --report-pattern "dependency-map-{index}/${CI_GATE_REPORT_PREFIX}-{index}.xml"
           python -m scripts.test.test_selection_plan --verify-map "$RUNNER_TEMP/dependency-map.json"
       - name: Publish exact-commit dependency map
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
