@@ -8,6 +8,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from _private_module_time import private_module_time
+
 import _xp_rate_worker as worker
 
 _ADMISSION_TIME = 1000.0
@@ -20,7 +22,7 @@ _TEST_CAP = 1
 def test_rate_worker_captures_locked_admission_before_delayed_return(monkeypatch, tmp_path):
     clock_state = {"now": _ADMISSION_TIME}
     output = tmp_path / "admissions.json"
-    monkeypatch.setattr(worker.time, "time", lambda: clock_state["now"])
+    monkeypatch.setattr(worker, "time", private_module_time(worker, time=lambda: clock_state["now"]))
 
     def delayed_rate_reservation(key, limits, deadline_s, clock=None):
         assert key == _TEST_KEY

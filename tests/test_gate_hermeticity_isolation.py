@@ -9,7 +9,9 @@ import sqlite3
 import sys
 import tempfile
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 if __name__ == "__main__" and os.environ.get("SPENDGUARD_TEST_ISOLATED") != "1":
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -160,7 +162,8 @@ def verify_gate_hermeticity_isolation_contract():
                 patch.object(hermeticity_pytest_runner, "COVERAGE", True), \
                 patch.object(hermeticity_pytest_runner.tempfile, "mkdtemp",
                           side_effect=[scratch_home, scratch_tmpdir]), \
-                patch.object(hermeticity_pytest_runner.time, "monotonic", return_value=HERMETICITY_CLOCK_ORIGIN), \
+                patch.object(hermeticity_pytest_runner, "time", private_module_time(
+                        hermeticity_pytest_runner, monotonic=Mock(return_value=HERMETICITY_CLOCK_ORIGIN))), \
                 patch.object(hermeticity_pytest_runner, "run_runner_subprocess", return_value=(SimpleNamespace(
                     returncode=HERMETICITY_SUCCESS_RETURN_CODE, stdout="", stderr=""), os.getpid())) as runner_child:
             hermeticity_pytest_runner.test_script(__file__, hermeticity_pytest_runner.MIN_RUNNER_SCALE)
@@ -242,7 +245,8 @@ def verify_runner_preserves_verified_outer_dependency_coverage():
                 hermeticity_dependency_recording.DEPENDENCY_MODULE_NAME: hermeticity_dependency_recording,
                 "coverage": coverage_module,
         }), patch.object(hermeticity_pytest_runner, "COVERAGE", True), \
-                patch.object(hermeticity_pytest_runner.time, "monotonic", return_value=HERMETICITY_CLOCK_ORIGIN), \
+                patch.object(hermeticity_pytest_runner, "time", private_module_time(
+                        hermeticity_pytest_runner, monotonic=Mock(return_value=HERMETICITY_CLOCK_ORIGIN))), \
                 patch.object(hermeticity_pytest_runner, "run_runner_subprocess", return_value=(SimpleNamespace(
                     returncode=HERMETICITY_SUCCESS_RETURN_CODE, stdout="", stderr=""), os.getpid())) as runner_child:
             hermeticity_pytest_runner.test_script(__file__, hermeticity_pytest_runner.MIN_RUNNER_SCALE)

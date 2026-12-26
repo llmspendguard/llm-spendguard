@@ -5,7 +5,9 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-saas-reconciliation-phase-timing-")
 import ast
 import inspect
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 from spendguard.egress import saas
 
@@ -13,13 +15,13 @@ from spendguard.egress import saas
 def check_saas_reconciliation_phase_timing():
     measured = {}
     phase = saas.SAAS_SYNC_RECONCILIATION_PHASES[0]
-    with patch.object(saas.time, "monotonic", side_effect=(3.0, 5.0)):
+    with patch.object(saas, "time", private_module_time(saas, monotonic=Mock(side_effect=(3.0, 5.0)))):
         assert saas.measure_saas_reconciliation_phase(measured, phase, lambda: "ok") == "ok"
     assert measured == {phase: 2.0}
     failed_phase = saas.SAAS_SYNC_RECONCILIATION_PHASES[1]
     def fail_saas_timed_operation():
         raise ValueError("phase failed")
-    with patch.object(saas.time, "monotonic", side_effect=(6.0, 9.0)):
+    with patch.object(saas, "time", private_module_time(saas, monotonic=Mock(side_effect=(6.0, 9.0)))):
         try:
             saas.measure_saas_reconciliation_phase(measured, failed_phase, fail_saas_timed_operation)
         except ValueError:
