@@ -200,6 +200,18 @@ def test_child_recorded_by_the_test_itself_is_recorded_twice():
         case.require_child_observed()
 
 
+def test_recorder_started_twice_in_one_process_observes_an_isolated_child():
+    """A start-up module that runs the next one can run the recorder's start-up again."""
+    with HiddenChildCase() as case:
+        case.run_parent(f"""
+            startup = os.path.join(os.environ['PYTHONPATH'].split(os.pathsep)[0], 'sitecustomize.py')
+            with open(startup) as stream:
+                exec(compile(stream.read(), startup, 'exec'), {{'__file__': startup, '__name__': 'sitecustomize'}})
+            subprocess.run([sys.executable, '-I', '-S', '-c', {case.load!r}], check=True)""")
+        evidence = case.evidence()
+        assert case.module_path in evidence['paths'], evidence['reasons']
+
+
 def test_program_that_the_test_removed_is_not_a_gap():
     with HiddenChildCase() as case:
         case.run_parent(f"subprocess.run([sys.executable, '-c', {case.load!r}], check=True)")
@@ -297,6 +309,7 @@ HIDDEN_CHILD_CASES = (
     test_observed_child_sees_the_launch_its_caller_wrote,
     test_interpreter_without_coverage_is_observed,
     test_child_recorded_by_the_test_itself_is_recorded_twice,
+    test_recorder_started_twice_in_one_process_observes_an_isolated_child,
     test_program_that_the_test_removed_is_not_a_gap,
     test_lost_or_unusable_journal_stays_incomplete,
     test_journal_that_cannot_be_written_is_removed,

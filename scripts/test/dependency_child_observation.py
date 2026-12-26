@@ -76,7 +76,8 @@ def observable_dependency_launch(arguments, flags, shim_directory):
             return arguments
         words = [os.fsdecode(item) for item in command]
         position = dependency_program_position(words)
-        if position is None:
+        # A recorder that started twice in one process adjusts the launch only once.
+        if position is None or words[position:position + 2] == [DEPENDENCY_CHILD_BOOTSTRAP, os.fspath(shim_directory)]:
             return arguments
         changed[0] = [*words[:position], DEPENDENCY_CHILD_BOOTSTRAP, os.fspath(shim_directory),
                       str(position), *words[1:]]

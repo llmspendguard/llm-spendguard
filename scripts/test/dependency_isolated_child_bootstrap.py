@@ -13,16 +13,18 @@ def record_isolated_child(directory):
     import importlib.util
     try:
         import fcntl
+        import uuid
         location = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'test_dependency_recording.py')
         name = 'spendguard_test_dependency_startup'
         spec = importlib.util.spec_from_file_location(name, location)
         recorder = importlib.util.module_from_spec(spec)
         sys.modules[name] = recorder
         spec.loader.exec_module(recorder)
-        # The descriptor stays open so that the lock lasts as long as the process.
-        writer = os.open(os.path.join(directory, f'{recorder.DEPENDENCY_WRITER_LIVENESS_PREFIX}{os.getpid()}-isolated'),
-                         os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(writer, fcntl.LOCK_EX)
+        # The descriptor stays open so that the lock lasts as long as the process. The name is
+        # new and the lock does not wait, so a second recorder in the process cannot block.
+        liveness = f'{recorder.DEPENDENCY_WRITER_LIVENESS_PREFIX}{os.getpid()}-{uuid.uuid4().hex}'
+        writer = os.open(os.path.join(directory, liveness), os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
         coverage = sys.modules.get('coverage')
         tracer = None if coverage is None else coverage.Coverage.current()
         recorder.DEPENDENCY_ACTIVE_RECORD['directory'] = directory
