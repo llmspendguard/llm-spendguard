@@ -533,6 +533,8 @@ def start_dependency_process_record(tracer, startup_gap):
 
     def begin_dependency_process_record(forked=False):
         state['active'] = False
+        if forked and 'journal' in state:
+            state['journal'].close()
         # The parent may already be gone; the inherited state still names it.
         parent_pid = state['pid'] if forked else os.getppid()
         state['pid'] = os.getpid()
@@ -627,6 +629,7 @@ def start_dependency_process_record(tracer, startup_gap):
         if not state['active'] or not directory.is_dir():
             return
         state["active"] = False
+        state['journal'].close()
         modules = loaded_dependency_modules()
         executed_lines = {}
         data = tracer.get_data() if tracer is not None else None

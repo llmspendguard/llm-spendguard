@@ -238,6 +238,28 @@ def test_lost_or_unusable_journal_stays_incomplete():
         assert not case.evidence()['complete']
 
 
+def test_recorded_launch_does_not_access_evidence_files():
+    with HiddenChildCase() as case:
+        case.run_parent(f"""
+            events = []
+            root = os.path.realpath({str(case.records)!r})
+            def audit_launch_evidence(event, args):
+                if event in ('open', 'os.listdir', 'os.scandir', 'os.rename', 'os.remove'):
+                    for value in args:
+                        if isinstance(value, (str, bytes, os.PathLike)):
+                            path = os.path.realpath(os.fsdecode(value))
+                            if os.path.commonpath((root, path)) == root:
+                                events.append((event, path))
+            sys.addaudithook(audit_launch_evidence)
+            subprocess.run([sys.executable, '-c', 'pass'], check=True)
+            assert not events, events
+        """)
+        journals = hidden_child_recorder.dependency_process_journal
+        entries = [journals.read_dependency_journal(path, int(path.name.split('-')[0]))
+                   for path in case.records.glob(HIDDEN_CHILD_JOURNALS)]
+        assert any(entry['launches'] for entry in entries), entries
+
+
 def test_journal_that_cannot_be_written_is_removed():
     journals = hidden_child_recorder.dependency_process_journal
     with tempfile.TemporaryDirectory() as directory:
@@ -312,6 +334,7 @@ HIDDEN_CHILD_CASES = (
     test_recorder_started_twice_in_one_process_observes_an_isolated_child,
     test_program_that_the_test_removed_is_not_a_gap,
     test_lost_or_unusable_journal_stays_incomplete,
+    test_recorded_launch_does_not_access_evidence_files,
     test_journal_that_cannot_be_written_is_removed,
     test_child_that_still_runs_stays_incomplete,
     test_child_that_never_started_the_recorder_stays_incomplete,

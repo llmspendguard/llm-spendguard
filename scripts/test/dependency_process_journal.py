@@ -18,35 +18,41 @@ DEPENDENCY_PROGRAMLESS_OPTIONS = frozenset({'-V', '-VV', '--version', '-h', '--h
 
 
 class DependencyProcessJournal:
-    """Append one process's evidence without keeping a descriptor the process could close.
+    """Append complete evidence lines using the descriptor opened at process start.
 
-    The original ``os`` functions are kept because a test may replace them. A failed
-    append removes the journal: a missing journal means the evidence is incomplete.
+    A failed append removes the journal: a missing journal means evidence is incomplete.
     """
 
     def __init__(self, path, *, open_file=os.open, write=os.write, close=os.close, unlink=os.unlink):
         self.path = os.fspath(path)
-        self._functions = open_file, write, close, unlink
-        self._lost = False
-        self._append({'journal': os.getpid()}, os.O_CREAT | os.O_EXCL)
-
-    def _append(self, entry, extra_mode=0):
-        if self._lost:
+        self._write, self._close, self._unlink = write, close, unlink
+        self._descriptor = None
+        try:
+            self._descriptor = open_file(self.path, DEPENDENCY_JOURNAL_MODES | os.O_CREAT | os.O_EXCL, 0o600)
+        except OSError:
             return
-        open_file, write, close, unlink = self._functions
+        self._append({'journal': os.getpid()})
+
+    def _append(self, entry):
+        if self._descriptor is None:
+            return
         line = json.dumps(entry).encode() + b'\n'
         try:
-            descriptor = open_file(self.path, DEPENDENCY_JOURNAL_MODES | extra_mode, 0o600)
-            try:
-                complete = write(descriptor, line) == len(line)
-            finally:
-                close(descriptor)
+            complete = self._write(self._descriptor, line) == len(line)
         except OSError:
             complete = False
         if not complete:
-            self._lost = True
+            self.close()
             try:
-                unlink(self.path)
+                self._unlink(self.path)
+            except OSError:
+                pass
+
+    def close(self):
+        if self._descriptor is not None:
+            descriptor, self._descriptor = self._descriptor, None
+            try:
+                self._close(descriptor)
             except OSError:
                 pass
 
