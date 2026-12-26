@@ -62,6 +62,18 @@ print(json.dumps({"declared": sorted(platform_accessors._platform_resolver_provi
                   "deferred": sorted(set(registered) - wired_at_start_up),
                   "names": names, "stable": stable}))
 """
+DECLARED_SETTING_REPORT = """
+import json, sys
+import spendguard
+from spendguard.store.configuration import config_store
+schema = "spendguard.store.configuration.config_schema"
+before = schema in sys.modules
+value = config_store.declared_setting_value("advisor", "default_model")
+from spendguard.store.configuration import config_schema
+declared = [entry["default"] for entry in config_schema.SETTINGS
+            if (entry["section"], entry["key"]) == ("advisor", "default_model")]
+print(json.dumps({"schema_loaded_at_start_up": before, "value": value, "declared": declared}))
+"""
 
 
 def run_start_up_probe(source, *, with_gate_hook=False):
@@ -103,7 +115,14 @@ def test_deferred_platform_homes_are_declared_and_deprecated_names_still_resolve
     assert report["stable"] == report["names"]
 
 
+def test_declared_setting_reads_load_the_deferred_schema_on_first_use():
+    report = run_start_up_probe(DECLARED_SETTING_REPORT)
+    assert not report["schema_loaded_at_start_up"]
+    assert [report["value"]] == report["declared"]
+
+
 if __name__ == "__main__":
     test_start_up_source_file_counts_only_go_down_with_the_gate_armed()
     test_deferred_platform_homes_are_declared_and_deprecated_names_still_resolve()
+    test_declared_setting_reads_load_the_deferred_schema_on_first_use()
     print("start-up module count: within ceilings, deferred homes declared")

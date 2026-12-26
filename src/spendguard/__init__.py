@@ -95,6 +95,7 @@ def _wire_every_domain_accessor_resolver():
     """
     _wire_execution_accessor_resolvers()
     _wire_admission_accessor_resolvers()
+    _wire_declared_settings_registry()
     _wire_reference_data_accessor_resolvers()
     _wire_egress_accessor_resolvers()
     _wire_call_corpus_accessor_resolvers()
@@ -140,6 +141,17 @@ def _wire_admission_accessor_resolvers():
         admission_resolver_bootstrap.wire_admission_accessor_resolvers()
     except Exception:
         pass
+
+
+def _wire_declared_settings_registry():
+    """Let config_store read declared settings: the first read imports the schema, which config_store may not import."""
+    from .store.configuration import config_store
+    config_store.set_declared_settings_registry(_declared_settings_from_schema)
+
+
+def _declared_settings_from_schema():
+    from .store.configuration import config_schema
+    return config_schema.SETTINGS
 
 
 def _wire_reference_data_accessor_resolvers():
