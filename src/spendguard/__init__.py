@@ -6,9 +6,9 @@ one canonical, verifiable price table.
 
     import spendguard; spendguard.install(cap=75)   # gate every batch in this process
 """
-from .domain_legacy_path_shim import install_packaged_domain_legacy_path_finder
+from . import domain_legacy_path_shim as _domain_legacy_path_shim
 
-install_packaged_domain_legacy_path_finder()
+_domain_legacy_path_shim.install_packaged_domain_legacy_path_finder()
 
 # `estimate` is EXPORTED AS estimate_cost, deliberately. This package contains a MODULE named
 # spendguard.estimate (the measure-a-sample-then-project path), and re-exporting pricing's function under
@@ -95,7 +95,6 @@ def _wire_every_domain_accessor_resolver():
     """
     _wire_execution_accessor_resolvers()
     _wire_admission_accessor_resolvers()
-    _wire_platform_accessor_resolvers()
     _wire_reference_data_accessor_resolvers()
     _wire_egress_accessor_resolvers()
     _wire_call_corpus_accessor_resolvers()
@@ -139,15 +138,6 @@ def _wire_admission_accessor_resolvers():
     try:
         from .manage.admission import admission_resolver_bootstrap
         admission_resolver_bootstrap.wire_admission_accessor_resolvers()
-    except Exception:
-        pass
-
-
-def _wire_platform_accessor_resolvers():
-    """Trigger lazy platform-home resolver registration through its bootstrap."""
-    try:
-        from .platform import platform_resolver_bootstrap
-        platform_resolver_bootstrap.wire_platform_accessor_resolvers()
     except Exception:
         pass
 
@@ -270,7 +260,22 @@ from .interface.capability_surface_generation import build_capability_api_export
 __all__.extend(["CallTimeDisclosure", "get_call_time_disclosure"])
 
 
+# Deprecated module names that start-up used to bind as a side effect of loading the platform homes. The first
+# attribute access imports the declared current module and binds it under the deprecated name.
+_START_UP_DEFERRED_MODULES = {
+    "config_schema": "spendguard.store.configuration.config_schema",
+    "consumer_audit": "spendguard.analyze.assurance.consumer_audit",
+    "fleet": "spendguard.platform.fleet",
+    "mcp_fd_lifecycle": "spendguard.interface.mcp_fd_lifecycle",
+    "release": "spendguard.platform.release",
+    "setup": "spendguard.platform.setup",
+}
+
+
 def __getattr__(name):
+    if name in _START_UP_DEFERRED_MODULES:
+        return _domain_legacy_path_shim.install_domain_legacy_path_shim(
+            f"{__name__}.{name}", _START_UP_DEFERRED_MODULES[name])
     if name in ("CallTimeDisclosure", "get_call_time_disclosure"):
         from . import store
         return getattr(store.spend_search, name)

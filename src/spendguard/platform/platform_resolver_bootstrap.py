@@ -1,9 +1,8 @@
-"""Eagerly import lazy platform homes so their accessor resolvers register, and wire the
-configuration-declared exit grace into the leaf package-exit coordinator."""
+"""Wire the configuration-declared exit grace into the leaf package-exit coordinator.
 
-
-def wire_platform_accessor_resolvers() -> None:
-    from . import distribution, distribution_daemon, release, setup  # noqa: F401
+The platform homes need no start-up wiring: ``platform_accessors._platform_resolver_providers`` declares the
+home of every platform symbol, and the first ``resolve_<symbol>`` call imports that home.
+"""
 
 
 def register_configured_package_exit_stop(name, phase, stop, *, persistent=False):

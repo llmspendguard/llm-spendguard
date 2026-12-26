@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15: ship working behaviour and simplify iteratively. The package root now resolves six deprecated module names on first access, so that start-up no longer loads the platform homes.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/__init__.py": {
+      "old": {
+        "max_cc": 7,
+        "mi": 60.24115013397566
+      },
+      "new": {
+        "max_cc": 7,
+        "mi": 60.03158516547771
+      }
+    }
+  }
+}

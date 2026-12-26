@@ -101,18 +101,32 @@ def installed_interpreter_distribution_records():
 
 _platform_accessor_lock = threading.Lock()
 _platform_resolvers = {}
+# Declared home of each platform symbol. A home absent from start-up is imported by the first call of its
+# ``resolve_<symbol>``; the home's module end then registers the resolver, so the package import stays light.
 _platform_resolver_providers = {"plan_quota_refusal": "spendguard.manage.admission.gate",
                                 "plan_quota_exhausted_refusal": "spendguard.manage.admission.gate",
                                 "interpreter_retirement_candidate": "spendguard.platform.fleet",
-                                "distribution_config_value": "spendguard.platform.distribution",
-                                "review_distribution_pending_restores": "spendguard.platform.distribution",
                                 "launchd_host_health": "spendguard.platform.fleet",
                                 "missing_leak_cache_refresh_job": "spendguard.platform.fleet",
                                 "launchd_receipt_health": "spendguard.platform.fleet",
-                                "distribution_probe_environment": "spendguard.platform.distribution",
-                                "served_sha": "spendguard.platform.release",
                                 "consumer_registered_here": "spendguard.platform.fleet",
                                 "register_consumer": "spendguard.platform.fleet",
+                                "distribution_config_value": "spendguard.platform.distribution",
+                                "distribution_probe_environment": "spendguard.platform.distribution",
+                                "mark_distribution_ephemeral_dir": "spendguard.platform.distribution",
+                                "review_distribution_pending_restores": "spendguard.platform.distribution",
+                                "attest_distribution_daemons": "spendguard.platform.distribution_daemon",
+                                "is_distribution_mcp_consumer": "spendguard.platform.distribution_daemon",
+                                "_tracked_dirty": "spendguard.platform.release",
+                                "exit_if_stale": "spendguard.platform.release",
+                                "green_pointer": "spendguard.platform.release",
+                                "release_status": "spendguard.platform.release",
+                                "served_sha": "spendguard.platform.release",
+                                "should_respawn": "spendguard.platform.release",
+                                "_probe": "spendguard.platform.setup",
+                                "_startup_gate_active": "spendguard.platform.setup",
+                                "gate_pth_hidden_diagnosis": "spendguard.platform.setup",
+                                "install_hook": "spendguard.platform.setup",
                                 "lock_distribution_user_site_processes": "spendguard.platform.setup"}
 
 
