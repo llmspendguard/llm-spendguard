@@ -15,6 +15,9 @@ SELECTION_MAIN_REF = 'origin/main'
 SELECTION_WORKFLOW = 'ci.yml'
 SELECTION_ARTIFACT_PREFIX = 'test-dependencies-'
 SELECTION_MAP_FILENAME = 'dependency-map.json'
+# A main run publishes its map only when it finishes, so the newest main commits
+# may have none yet. Look this many first-parent commits back for a finished one.
+SELECTION_MAP_ANCESTOR_LIMIT = 12
 SELECTION_TEST_DIRECTORY = 'tests'
 SELECTION_RUNNER_FILENAME = 'test_runner.py'
 
@@ -48,23 +51,59 @@ def selection_download_map(repo, base):
     return None
 
 
+def selection_nearest_recorded_map(repo, base):
+    """Return ``(commit, map)`` for the merge base or its nearest recorded main ancestor.
+
+    A test whose recorded dependencies are untouched since any recorded commit is
+    unaffected, so an older map is safe when the changes are counted from it.
+    """
+    commits = selection_git(repo, 'rev-list', '--first-parent', f'--max-count={SELECTION_MAP_ANCESTOR_LIMIT}', base)
+    for commit in dict.fromkeys((base, *commits.splitlines())):
+        dependency_map = selection_download_map(repo, commit)
+        if dependency_map is not None:
+            return commit, dependency_map
+    return base, None
+
+
+def selection_source_readers(repo, commit):
+    """Return readers for a file's text at ``commit`` and in the working tree."""
+    def read_recorded(path):
+        try:
+            return selection_git(repo, 'show', f'{commit}:{path}')
+        except (subprocess.SubprocessError, UnicodeError):
+            return None
+
+    def read_current(path):
+        try:
+            return (repo / path).read_text()
+        except (OSError, UnicodeError):
+            return None
+
+    return read_recorded, read_current
+
+
 def get_merge_base_selection(repo, force_full=False):
     """Select against origin/main; unavailable evidence always selects the full inventory."""
     repo = Path(repo)
     suite = selection_test_inventory(str(path.relative_to(repo)) for path in (repo / SELECTION_TEST_DIRECTORY).glob('test_*.py'))
     try:
         base = selection_git(repo, 'merge-base', 'HEAD', SELECTION_MAIN_REF)
-        base_suite = selection_test_inventory(selection_git(repo, 'ls-tree', '-r', '--name-only', base, '--', SELECTION_TEST_DIRECTORY).splitlines())
+        recorded, dependency_map = (base, None) if force_full else selection_nearest_recorded_map(repo, base)
+        base_suite = selection_test_inventory(selection_git(repo, 'ls-tree', '-r', '--name-only', recorded, '--', SELECTION_TEST_DIRECTORY).splitlines())
         changes = {}
-        for line in selection_git(repo, 'diff', '--name-status', '--no-renames', base, '--').splitlines():
+        for line in selection_git(repo, 'diff', '--name-status', '--no-renames', recorded, '--').splitlines():
             status, path = line.split('\t', 1)
             changes[path] = status
         for path in selection_git(repo, 'ls-files', '--others', '--exclude-standard').splitlines():
             changes[path] = 'A'
-        dependency_map = None if force_full else selection_download_map(repo, base)
-        return choose_test_selection(dependency_map, suite, changes, base, base_suite=base_suite, force_full=force_full)
+        read_recorded, read_current = selection_source_readers(repo, recorded)
+        selection = choose_test_selection(dependency_map, suite, changes, recorded, base_suite=base_suite,
+                                          force_full=force_full, read_recorded=read_recorded, read_current=read_current)
+        if recorded != base and not selection['full']:
+            selection['reason'] += f' since {recorded}, the nearest main commit with a published map'
+        return selection
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-        return {'tests': suite, 'reason': f'merge-base or dependency artifact unavailable: {error}', 'full': True}
+        return {'tests': suite, 'reason': f'merge-base or dependency artifact unavailable: {error}', 'full': True, 'gap': True}
 
 
 def selection_plan_cli():
@@ -98,6 +137,8 @@ def selection_plan_cli():
     total = len(selection_test_inventory(str(path.relative_to(repo)) for path in (repo / SELECTION_TEST_DIRECTORY).glob('test_*.py')))
     message = f"selected {len(plan['tests'])} of {total} tests; reason {plan['reason']}"
     print(message)
+    if plan['gap']:
+        print(f"::error title=Test selection fell back to the full suite::{plan['reason']}")
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
             summary.write(message + '\n')

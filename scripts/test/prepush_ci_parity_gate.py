@@ -304,6 +304,8 @@ def prepush_parity_main(force_full=False):
                                          if path.name != 'test_runner.py'),
                          'full': True, 'reason': f'selection unavailable: {type(error).__name__}: {error}'}
         print(f"[selection] selected {len(selection['tests'])} tests; reason: {selection['reason']}", flush=True)
+        if selection.get('gap', selection['full']):
+            print('[selection] WARNING: full suite because selection evidence is missing; fix the reason above', flush=True)
         selection_path = Path(scratch) / 'selection.json'
         selection_path.write_text(json.dumps(selection))
         try:
