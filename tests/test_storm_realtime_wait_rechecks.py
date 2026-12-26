@@ -5,8 +5,11 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-storm-realtime-wait-rechecks-")
 import threading
 from concurrent.futures import TimeoutError as FutureTimeoutError
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from _private_module_time import private_module_time
+
+from spendguard.manage.token_operations import storm_realtime_wait
 from spendguard.manage.token_operations.storm_realtime_wait import await_realtime_attempt
 
 
@@ -33,7 +36,8 @@ def verify_realtime_wait_rechecks():
     future = RecheckingRealtimeFuture()
     timed_out = set()
     sequence = object()
-    with patch("spendguard.manage.token_operations.storm_realtime_wait.time.monotonic", return_value=_RECHECK_CLOCK_NOW):
+    with patch.object(storm_realtime_wait, "time", private_module_time(
+            storm_realtime_wait, monotonic=Mock(return_value=_RECHECK_CLOCK_NOW))):
         reroute = await_realtime_attempt(future, threading.Lock(), {}, _RECHECK_QUEUE_DEADLINE, sequence, timed_out)
     assert not reroute
     assert not timed_out

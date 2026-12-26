@@ -17,7 +17,9 @@ align_test_startup_home(prefix="sg-test-dispatch-no-429-storm-")
 import os
 import sys
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
@@ -60,7 +62,7 @@ def _reset_governor():
 _reset_governor()
 # Freeze refill so scheduler delays cannot change the three decisions. Obtain the actual cold metered bucket through
 # the governor; no other admission gate or wall-clock deadline can mask its catalog-derived TPM decision.
-with patch.object(dispatch.time, "monotonic", return_value=0.0):
+with patch.object(dispatch, "time", private_module_time(dispatch, monotonic=Mock(return_value=0.0))):
     _cold_bucket = dispatch._GOV._bucket(VENDOR, MODEL, skip_lane=True)
     _wait1 = _cold_bucket._tpm_wait_s(900_000)
     _wait2 = _cold_bucket._tpm_wait_s(900_000)

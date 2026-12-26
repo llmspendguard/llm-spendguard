@@ -2,7 +2,10 @@
 from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-lane-deadline-cache-")
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
+
 from concurrent import futures
 import threading
 import time
@@ -33,7 +36,7 @@ def test_clipped_lane_timeout_records_probe_cause_before_deadline():
     reasons = []
     row = {"lane": "fixture", "ok": False, "error": LANE_FAILURE, "timed_out": True}
     with patch.object(lanes, "_run_lane_probe", return_value=row), \
-         patch.object(lanes.time, "monotonic", side_effect=[0.0, 2.0]):
+         patch.object(lanes, "time", private_module_time(lanes, monotonic=Mock(side_effect=[0.0, 2.0]))):
         result = lanes._scheduled_lane_probe("fixture", object(), 10, 1, record_reason=reasons.append)
     assert result["error"] == LANE_DEADLINE_REASON
     assert reasons == [LANE_FAILURE, LANE_DEADLINE_REASON]

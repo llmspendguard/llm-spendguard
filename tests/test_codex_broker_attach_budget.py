@@ -6,6 +6,9 @@ import socket
 import threading
 import time
 from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
+
 from spendguard import codex_daemon_broker
 from spendguard.manage.token_operations import codex_broker_owner
 
@@ -37,7 +40,8 @@ def test_broker_absent_owner_has_independent_start_budget():
     with patch.object(broker, "_become_owner_if_available", return_value=False), \
          patch.object(broker, "_call_owner", side_effect=[None, {"text": "served"}]), \
          patch.object(codex_daemon_broker.config, "single_instance_lock", side_effect=lambda _: attach_test_owner_lock(True)), \
-         patch.object(codex_daemon_broker.time, "monotonic", return_value=ATTACH_TEST_TIME), \
+         patch.object(codex_daemon_broker, "time", private_module_time(
+                 codex_daemon_broker, monotonic=Mock(return_value=ATTACH_TEST_TIME))), \
          patch.object(codex_daemon_broker, "_OWNER_START_TIMEOUT_S", ATTACH_TEST_START_BUDGET, create=True), \
          patch.object(codex_broker_owner, "ensure_codex_broker_owner_running") as start:
         assert broker.broker_run_warm("fixture")["text"] == "served"
@@ -135,7 +139,8 @@ def test_broker_client_refuses_expired_deadline_after_connection():
     def delayed_connect(*args):
         now[0] = admission_deadline
     version = codex_daemon_broker._PROTOCOL_VERSION
-    with patch.object(codex_daemon_broker.time, "monotonic", side_effect=lambda: now[0]), \
+    with patch.object(codex_daemon_broker, "time", private_module_time(
+            codex_daemon_broker, monotonic=lambda: now[0])), \
             patch.object(codex_daemon_broker.socket, "socket", return_value=Mock()), \
             patch.object(codex_daemon_broker, "_connect_broker_with_missing_cache", side_effect=delayed_connect), \
             patch.object(codex_daemon_broker, "_send_frame") as send, \
@@ -185,7 +190,8 @@ def test_broker_client_omits_budget_for_legacy_admission_owner():
     def delayed_connect(*args):
         now[0] += ATTACH_TEST_START_BUDGET
     version = codex_daemon_broker._PROTOCOL_VERSION
-    with patch.object(codex_daemon_broker.time, "monotonic", side_effect=lambda: now[0]), \
+    with patch.object(codex_daemon_broker, "time", private_module_time(
+            codex_daemon_broker, monotonic=lambda: now[0])), \
             patch.object(codex_daemon_broker.socket, "socket", return_value=Mock()), \
             patch.object(codex_daemon_broker, "_connect_broker_with_missing_cache", side_effect=delayed_connect), \
             patch.object(codex_daemon_broker, "_send_frame") as send, \
@@ -206,7 +212,8 @@ def test_broker_client_sends_absolute_deadline_to_supporting_owner():
         Mock(CALL_TIMEOUT_S=ATTACH_TEST_START_BUDGET, STARTUP_TIMEOUT_S=ATTACH_TEST_START_BUDGET))
     deadline = ATTACH_TEST_TIME + ATTACH_TEST_ADMISSION_BUDGET
     version = codex_daemon_broker._PROTOCOL_VERSION
-    with patch.object(codex_daemon_broker.time, "monotonic", return_value=ATTACH_TEST_TIME), \
+    with patch.object(codex_daemon_broker, "time", private_module_time(
+            codex_daemon_broker, monotonic=Mock(return_value=ATTACH_TEST_TIME))), \
             patch.object(codex_daemon_broker.socket, "socket", return_value=Mock()), \
             patch.object(codex_daemon_broker, "_connect_broker_with_missing_cache"), \
             patch.object(codex_daemon_broker, "_send_frame") as send, \
@@ -229,7 +236,8 @@ def test_broker_startup_expiry_refuses_before_reattach():
     deadline = ATTACH_TEST_TIME + ATTACH_TEST_ADMISSION_BUDGET
     def delayed_start(**kwargs):
         now[0] = deadline
-    with patch.object(codex_daemon_broker.time, "monotonic", side_effect=lambda: now[0]), \
+    with patch.object(codex_daemon_broker, "time", private_module_time(
+            codex_daemon_broker, monotonic=lambda: now[0])), \
             patch.object(broker, "_call_owner", side_effect=[None, {"text": "unexpected"}]) as call, \
             patch.object(broker, "_broker_owner_lock_available", return_value=True), \
             patch.object(codex_broker_owner, "ensure_codex_broker_owner_running", side_effect=delayed_start):
@@ -245,7 +253,8 @@ def test_broker_nested_divert_rechecks_after_warning():
         now[0] += ATTACH_TEST_ADMISSION_BUDGET
     callback = Mock()
     with patch.dict(codex_daemon_broker.os.environ, {codex_daemon_broker.config.CODEX_LEASE_ACTIVE_ENV: "1"}), \
-            patch.object(codex_daemon_broker.time, "monotonic", side_effect=lambda: now[0]), \
+            patch.object(codex_daemon_broker, "time", private_module_time(
+                    codex_daemon_broker, monotonic=lambda: now[0])), \
             patch.object(codex_daemon_broker.config, "warn_once", side_effect=delayed_warning), \
             patch.object(codex_daemon_broker._execution_accessors, "resolve_run_cold_prompt") as cold:
         result = broker.broker_run_warm("fixture", admission_timeout=ATTACH_TEST_ADMISSION_BUDGET,
@@ -326,7 +335,8 @@ def test_broker_timeout_only_two_phase_sends_absolute_deadline():
     broker = codex_daemon_broker._CodexDaemonBroker(
         Mock(CALL_TIMEOUT_S=ATTACH_TEST_START_BUDGET, STARTUP_TIMEOUT_S=ATTACH_TEST_START_BUDGET))
     version = codex_daemon_broker._PROTOCOL_VERSION
-    with patch.object(codex_daemon_broker.time, "monotonic", return_value=ATTACH_TEST_TIME), \
+    with patch.object(codex_daemon_broker, "time", private_module_time(
+            codex_daemon_broker, monotonic=Mock(return_value=ATTACH_TEST_TIME))), \
             patch.object(codex_daemon_broker.socket, "socket", return_value=Mock()), \
             patch.object(codex_daemon_broker, "_connect_broker_with_missing_cache"), \
             patch.object(codex_daemon_broker, "_send_frame") as send, \
@@ -398,7 +408,8 @@ def test_broker_client_does_not_commit_after_reservation_deadline():
         now[0] = deadline
         return {"version": version, "admission_reserved": True}
     callback = Mock(return_value=True)
-    with patch.object(codex_daemon_broker.time, "monotonic", side_effect=lambda: now[0]), \
+    with patch.object(codex_daemon_broker, "time", private_module_time(
+            codex_daemon_broker, monotonic=lambda: now[0])), \
             patch.object(codex_daemon_broker.socket, "socket", return_value=Mock()), \
             patch.object(codex_daemon_broker, "_connect_broker_with_missing_cache"), \
             patch.object(codex_daemon_broker, "_send_frame") as send, \
@@ -449,7 +460,8 @@ def test_broker_commit_expiring_inside_callback_is_admitted_failure():
     def commit():
         now[0] = deadline
         return True
-    with patch.object(codex_daemon_broker.time, "monotonic", side_effect=lambda: now[0]), \
+    with patch.object(codex_daemon_broker, "time", private_module_time(
+            codex_daemon_broker, monotonic=lambda: now[0])), \
             patch.object(codex_daemon_broker.socket, "socket", return_value=Mock()), \
             patch.object(codex_daemon_broker, "_connect_broker_with_missing_cache"), \
             patch.object(codex_daemon_broker, "_send_frame") as send, \

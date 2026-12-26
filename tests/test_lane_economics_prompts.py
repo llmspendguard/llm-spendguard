@@ -11,7 +11,11 @@ stops-dead prompt budget. These lock the properties that make #2 correct:
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-lane-economics-prompts-")
+
+from _private_module_time import private_module_time
+
 from spendguard import lane_economics as le
+from spendguard.platform import lanes
 
 
 def _cfg(monkeypatch, budget=None, selfuse=0.25, fee=80.0):
@@ -24,6 +28,12 @@ def _cfg(monkeypatch, budget=None, selfuse=0.25, fee=80.0):
             return selfuse
         return default
     monkeypatch.setattr(le.config, "_cfg_get", fake)
+
+
+def _fix_economics_clock(monkeypatch, now):
+    """The economics decision and the headroom snapshot it reads must agree on the time."""
+    for module in (le, lanes):
+        monkeypatch.setattr(module, "time", private_module_time(module, time=lambda: now))
 
 
 def test_prompt_metered_lane_detected_only_via_budget(monkeypatch):
@@ -87,7 +97,7 @@ def test_fresh_provider_headroom_overrides_declared_count(monkeypatch):
 def test_provider_reading_usable_until_maximum_age(monkeypatch):
     _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
     now = 200000.0
-    monkeypatch.setattr(le.time, "time", lambda: now)
+    _fix_economics_clock(monkeypatch, now)
     monkeypatch.setattr(le, "_prompts_consumed", lambda lane, wd: 2500)
     for age in (31 * 60, 59 * 60, 2 * 3600):
         snapshot = {"asof": now - age, "rows": [{"lane": "zai-coding", "known": True,
@@ -99,7 +109,7 @@ def test_provider_reading_usable_until_maximum_age(monkeypatch):
 def test_provider_reading_too_old_explains_declared_fallback(monkeypatch):
     _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
     now = 200000.0
-    monkeypatch.setattr(le.time, "time", lambda: now)
+    _fix_economics_clock(monkeypatch, now)
     monkeypatch.setattr(le, "_prompts_consumed", lambda lane, wd: 2500)
     snapshot = {"asof": now - 4 * 3600, "rows": [{"lane": "zai-coding", "known": True,
                 "remaining_pct": 92, "reset_ts": now + 3600}]}
@@ -112,7 +122,7 @@ def test_provider_reading_too_old_explains_declared_fallback(monkeypatch):
 def test_expired_provider_reset_is_never_used(monkeypatch):
     _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
     now = 200000.0
-    monkeypatch.setattr(le.time, "time", lambda: now)
+    _fix_economics_clock(monkeypatch, now)
     monkeypatch.setattr(le, "_prompts_consumed", lambda lane, wd: 2500)
     for age in (0, 31 * 60, 2 * 3600, 4 * 3600):
         snapshot = {"asof": now - age, "rows": [{"lane": "zai-coding", "known": True,
@@ -125,7 +135,7 @@ def test_invalid_provider_maximum_age_uses_default(monkeypatch):
     _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
     original_get = le.config._cfg_get
     now = 200000.0
-    monkeypatch.setattr(le.time, "time", lambda: now)
+    _fix_economics_clock(monkeypatch, now)
     monkeypatch.setattr(le, "_prompts_consumed", lambda lane, wd: 2500)
     snapshot = {"asof": now - 2 * 3600, "rows": [{"lane": "zai-coding", "known": True,
                 "remaining_pct": 92, "reset_ts": now + 3600}]}
@@ -268,7 +278,7 @@ def test_reservation_keeps_unexpired_quota_windows(monkeypatch):
     from spendguard.platform import lanes
     _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
     now = 200000.0
-    monkeypatch.setattr(le.time, "time", lambda: now)
+    _fix_economics_clock(monkeypatch, now)
     monkeypatch.setattr(le, "_prompts_consumed", lambda lane, wd: 1)
     buckets = [{"bucket": "short", "remaining_pct": 1, "reset_ts": now - 1},
                {"bucket": "long", "remaining_pct": 5, "reset_ts": now + 3600},
@@ -284,7 +294,7 @@ def test_reservation_keeps_unexpired_quota_windows(monkeypatch):
 def test_malformed_provider_values_use_declared_count_and_explain(monkeypatch):
     _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
     now = 200000.0
-    monkeypatch.setattr(le.time, "time", lambda: now)
+    _fix_economics_clock(monkeypatch, now)
     monkeypatch.setattr(le, "_prompts_consumed", lambda lane, wd: 2000)
     failures = []
     for field, value in (("remaining_pct", 10 ** 1000), ("remaining_pct", True),
@@ -318,7 +328,7 @@ def test_snapshot_max_age_boundary_shared_with_cached_headroom(monkeypatch):
     from spendguard.platform import lanes
     _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
     now = 200000.0
-    monkeypatch.setattr(le.time, "time", lambda: now)
+    _fix_economics_clock(monkeypatch, now)
     monkeypatch.setattr(le, "_prompts_consumed", lambda lane, wd: 2000)
     original_get = le.config._cfg_get
     max_hours = 2
@@ -338,7 +348,7 @@ def test_snapshot_max_age_boundary_shared_with_cached_headroom(monkeypatch):
 def test_future_snapshot_triggers_refresh(monkeypatch):
     from spendguard.platform import lanes
     now = 200000.0
-    monkeypatch.setattr(lanes.time, "time", lambda: now)
+    monkeypatch.setattr(lanes, "time", private_module_time(lanes, time=lambda: now))
     monkeypatch.setattr(lanes.config, "load_state", lambda name, default=None:
                         {"asof": now + 1, "rows": [{"lane": "zai-coding"}]})
     monkeypatch.setattr(lanes, "headroom_refresh_hours", lambda: 1)
@@ -352,7 +362,7 @@ def test_admission_ignores_stale_and_expired_headroom(monkeypatch):
     from spendguard.manage.admission import plan_admission
     _cfg(monkeypatch, budget={"prompts": 2000, "window_days": 7}, selfuse=0.9)
     now = 200000.0
-    monkeypatch.setattr(le.time, "time", lambda: now)
+    _fix_economics_clock(monkeypatch, now)
     monkeypatch.setattr(plan_admission, "_shed_set", lambda: set())
     snapshot = {"asof": now, "rows": [{"lane": "codex", "known": True,
                 "remaining_pct": 0, "reset_ts": now + 3600}]}
