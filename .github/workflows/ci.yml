@@ -292,6 +292,13 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Cache resolved environment and tiktoken vocabulary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.CI_TEST_VENV }}
+            ${{ env.TIKTOKEN_CACHE_DIR }}
+          key: ${{ env.CI_TEST_CACHE_REVISION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', '.github/workflows/ci.yml') }}
       - name: Create a clean readiness environment
         run: |
           uv venv --clear --python "${{ steps.python.outputs.python-path }}" "$CI_TEST_VENV"
@@ -317,9 +324,12 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
-  readiness:
-    needs: readiness-evidence
+  readiness-partition:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [architecture_scans, architecture_tools, capability_surfaces, operational_correctness, packaging_standards, interface_standards]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -334,7 +344,7 @@ jobs:
             ${{ env.CI_TEST_VENV }}
             ${{ env.TIKTOKEN_CACHE_DIR }}
           key: ${{ env.CI_TEST_CACHE_REVISION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', '.github/workflows/ci.yml') }}
-      - name: Install the same gated verification environment
+      - name: Install the gated readiness environment
         run: |
           if [ ! -x "${CI_TEST_VENV}/bin/python" ]; then
             uv venv --python "${{ steps.python.outputs.python-path }}" "$CI_TEST_VENV"
@@ -344,6 +354,52 @@ jobs:
           "${CI_TEST_VENV}/bin/spendguard" install-hook --venv "$CI_TEST_VENV"
       - name: Prepare the tiktoken cache for offline readiness gates
         run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache
+      - name: Run blocking independent readiness gates offline
+        env:
+          READINESS_GATE_GROUP: ${{ matrix.group }}
+        run: |
+          export HTTP_PROXY="$CI_OFFLINE_PROXY" HTTPS_PROXY="$CI_OFFLINE_PROXY" ALL_PROXY="$CI_OFFLINE_PROXY"
+          export http_proxy="$CI_OFFLINE_PROXY" https_proxy="$CI_OFFLINE_PROXY" all_proxy="$CI_OFFLINE_PROXY"
+          export NO_PROXY= no_proxy= PIP_NO_INDEX=1
+          python scripts/test/readiness_gate_partition_flags.py --configuration scripts/test/readiness_gate_partitions.json --group "$READINESS_GATE_GROUP" --output "$RUNNER_TEMP/readiness-flags"
+          mapfile -d '' -t readiness_flags < "$RUNNER_TEMP/readiness-flags"
+          spendguard selfcheck "${readiness_flags[@]}"
+
+  readiness:
+    if: always()
+    needs: [readiness-evidence, readiness-partition]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful readiness evidence and every gate partition
+        env:
+          EVIDENCE_RESULT: ${{ needs.readiness-evidence.result }}
+          PARTITION_RESULT: ${{ needs.readiness-partition.result }}
+        run: |
+          test "$EVIDENCE_RESULT" = success
+          test "$PARTITION_RESULT" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        id: python
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Cache resolved environment and tiktoken vocabulary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.CI_TEST_VENV }}
+            ${{ env.TIKTOKEN_CACHE_DIR }}
+          key: ${{ env.CI_TEST_CACHE_REVISION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', '.github/workflows/ci.yml') }}
+      - name: Install the gated evidence verification environment
+        run: |
+          if [ ! -x "${CI_TEST_VENV}/bin/python" ]; then
+            uv venv --python "${{ steps.python.outputs.python-path }}" "$CI_TEST_VENV"
+          fi
+          echo "${PWD}/${CI_TEST_VENV}/bin" >> "$GITHUB_PATH"
+          uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"
+          "${CI_TEST_VENV}/bin/spendguard" install-hook --venv "$CI_TEST_VENV"
+      - name: Prepare the tiktoken cache for offline evidence verification
+        run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache
       - name: Download every Python environment and complete evidence
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -352,27 +408,11 @@ jobs:
           merge-multiple: false
       - name: Verify artifact integrity and merge environment evidence
         run: python scripts/test/readiness_environment_evidence.py merge --input "$CI_READINESS_EVIDENCE_ROOT" --output "$CI_READINESS_ENVIRONMENT_REPORT"
-      - name: Blocking offline capability and architectural readiness gates
+      - name: Verify blocking clean-environment readiness gate offline
         run: |
-          # The manifest includes ambient-scope-never-refuses-ledger-ops; selfcheck
-          # executes its complete regression under the isolated offline harness.
-          # Two gates are UNREVIEWED under this offline harness (never FAIL), each because an
-          # input it needs is absent here but present where the real check runs:
-          #   - wheel-source-module-conformance needs pip/setuptools/wheel to build a real wheel;
-          #     this readiness env is created by `uv venv` without them. The real wheel build +
-          #     bidirectional module-set equality runs on this same commit in the sharded `test`
-          #     job (which provisions the declared build backend).
-          #   - docs-present's doc-currency check makes an agentic deprecated-import judgement that
-          #     needs a reachable LLM lane; this runner is network-isolated, so that leg cannot run
-          #     and the gate reports UNREVIEWED. The judgement runs on operator machines where a
-          #     lane is present; a real doc-currency regression there FAILs and is never tolerated.
-          #   - mcp-serves-current-source needs a live MCP HTTP daemon to query over its transport;
-          #     no such server runs in CI, so the live status is unreachable and the gate reports
-          #     UNREVIEWED. The real served==current-source check runs at deploy time (cli_core_deploy's
-          #     restart_and_verify_live_mcp hard-fails) and on operator hosts, where a served!=source
-          #     or not-package-owned state FAILs and is never tolerated.
-          # These UNREVIEWEDs are tolerated here while every FAIL and every other UNREVIEWED blocks.
           export HTTP_PROXY="$CI_OFFLINE_PROXY" HTTPS_PROXY="$CI_OFFLINE_PROXY" ALL_PROXY="$CI_OFFLINE_PROXY"
           export http_proxy="$CI_OFFLINE_PROXY" https_proxy="$CI_OFFLINE_PROXY" all_proxy="$CI_OFFLINE_PROXY"
           export NO_PROXY= no_proxy= PIP_NO_INDEX=1
-          spendguard selfcheck --environment-report "$CI_READINESS_ENVIRONMENT_REPORT" --tolerate-unreviewed wheel-source-module-conformance --tolerate-unreviewed docs-present --tolerate-unreviewed mcp-serves-current-source
+          python scripts/test/readiness_gate_partition_flags.py --configuration scripts/test/readiness_gate_partitions.json --group environment_evidence --output "$RUNNER_TEMP/readiness-flags"
+          mapfile -d '' -t readiness_flags < "$RUNNER_TEMP/readiness-flags"
+          spendguard selfcheck "${readiness_flags[@]}" --environment-report "$CI_READINESS_ENVIRONMENT_REPORT"

@@ -1,0 +1,16 @@
+{
+  "justification": "selfcheck accepts a gate filter so CI runs gate groups in parallel",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/assurance/capability_readiness.py": {
+      "old": {
+        "max_cc": 9,
+        "mi": 35.90648219829539
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 32.71711082958466
+      }
+    }
+  }
+}

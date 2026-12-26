@@ -2118,6 +2118,7 @@ New readiness capability; CLI exit status is declared on its callable variant. A
 | --- | --- | --- | --- | --- |
 | repo_root | str \| None | no | None | Repository checkout whose deterministic readiness gates and source fingerprint are assessed; omitted uses the current working directory. |
 | environment_report | str \| None | no | None | Path to independently produced clean-environment verification evidence; absent evidence remains UNREVIEWED. |
+| gate_filter | tuple[str, ...] \| None {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": "tuple[str, ...] \| None", "type": "array"} | no | None | Optional repeatable manifest gate identifier; selected gates run with provenance and the report remains explicitly partial. |
 | tolerate_unreviewed | tuple[str, ...] {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": "tuple[str, ...]", "type": "array"} | no | () | Repeatable readiness check identifier whose UNREVIEWED result does not make the process exit nonzero; rendering is unchanged and FAIL is never tolerated. |
 | json_output | bool | no | False | Print the complete structured readiness report instead of the human-readable checklist; does not alter readiness or exit status. |
 | expect_commit | str \| None | no | None | Require the assessed checkout HEAD to equal this full commit SHA; a mismatch fails readiness. |
@@ -3631,6 +3632,7 @@ Run every declared readiness gate and return revision, coverage, ready and item 
 | --- | --- | --- | --- | --- |
 | repo_root | str \| None | no | None | Repository checkout whose deterministic readiness gates and source fingerprint are assessed; omitted uses the current working directory. |
 | environment_report | str \| None | no | None | Path to independently produced clean-environment verification evidence; absent evidence remains UNREVIEWED. |
+| gate_filter | tuple[str, ...] \| None {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": "tuple[str, ...] \| None", "type": "array"} | no | None | Optional repeatable manifest gate identifier; selected gates run with provenance and the report remains explicitly partial. |
 | expect_commit | str \| None | no | None | Require the assessed checkout HEAD to equal this full commit SHA; a mismatch fails readiness. |
 
 Returns: `dict`
@@ -3647,6 +3649,7 @@ Print every readiness outcome and coverage. Return zero only when every item pas
 | --- | --- | --- | --- | --- |
 | repo_root | str \| None | no | None | Repository checkout whose deterministic readiness gates and source fingerprint are assessed; omitted uses the current working directory. |
 | environment_report | str \| None | no | None | Path to independently produced clean-environment verification evidence; absent evidence remains UNREVIEWED. |
+| gate_filter | tuple[str, ...] \| None {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": "tuple[str, ...] \| None", "type": "array"} | no | None | Optional repeatable manifest gate identifier; selected gates run with provenance and the report remains explicitly partial. |
 | tolerate_unreviewed | tuple[str, ...] {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": "tuple[str, ...]", "type": "array"} | no | () | Repeatable readiness check identifier whose UNREVIEWED result does not make the process exit nonzero; rendering is unchanged and FAIL is never tolerated. |
 | json_output | bool | no | False | Print the complete structured readiness report instead of the human-readable checklist; does not alter readiness or exit status. |
 | expect_commit | str \| None | no | None | Require the assessed checkout HEAD to equal this full commit SHA; a mismatch fails readiness. |
