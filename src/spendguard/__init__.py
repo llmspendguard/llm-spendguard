@@ -41,16 +41,7 @@ def _load_public_api_and_install_gate():
 
     if "install" in globals():
         return
-    # These domain homes are intentionally eager: importing them preserves the root's historical public
-    # bootstrap order and registers their dependency-inverted accessor forwarders before consumers import.
-    from .store.spend_search import ledger_read as _spend_search_ledger_read  # noqa: F401
-    from .store.spend_search import ledger_request_cursor as _spend_search_ledger_request_cursor  # noqa: F401
-    from .manage.admission import budget as _admission_budget  # noqa: F401
-    from .manage.admission import bulkgate as _admission_bulkgate  # noqa: F401
-    from .manage.admission import gate as _admission_gate  # noqa: F401
-    from .generate.spend_capture import realtime_spend_recorder as _realtime_spend_recorder  # noqa: F401
-    from .platform import fleet as _platform_fleet  # noqa: F401
-    from .platform import lanes as _platform_lanes  # noqa: F401
+    _import_start_up_domain_homes()
     from .pricing import (batch_cost, realtime_cost, estimate as estimate_cost, price, normalize,
                           PRICING, PRICING_VERIFIED, PRICING_SOURCE)
     from spendguard.manage.admission.admission_accessors import resolve_install as install, resolve_require as require, resolve_register as register, resolve_gate_external as gate_external, resolve_refuse_metered as refuse_metered, resolve__record_rt as _record_rt
@@ -85,6 +76,22 @@ def _load_public_api_and_install_gate():
     _wire_every_domain_accessor_resolver()
 
 
+def _import_start_up_domain_homes():
+    """Import the homes both start-up paths need; importing them registers their accessor forwarders.
+
+    The eager path calls this first, which preserves the root's historical bootstrap order. The lazy CLI path
+    reaches it through `_wire_every_domain_accessor_resolver`. Importing the gate module does not install the gate.
+    """
+    from .store.spend_search import ledger_read as _spend_search_ledger_read  # noqa: F401
+    from .store.spend_search import ledger_request_cursor as _spend_search_ledger_request_cursor  # noqa: F401
+    from .manage.admission import budget as _admission_budget  # noqa: F401
+    from .manage.admission import bulkgate as _admission_bulkgate  # noqa: F401
+    from .manage.admission import gate as _admission_gate  # noqa: F401
+    from .generate.spend_capture import realtime_spend_recorder as _realtime_spend_recorder  # noqa: F401
+    from .platform import fleet as _platform_fleet  # noqa: F401
+    from .platform import lanes as _platform_lanes  # noqa: F401
+
+
 def _wire_every_domain_accessor_resolver():
     """Register every lazy domain home's accessor resolvers, best-effort, WITHOUT installing the gate.
 
@@ -95,6 +102,10 @@ def _wire_every_domain_accessor_resolver():
     """
     _wire_execution_accessor_resolvers()
     _wire_admission_accessor_resolvers()
+    try:
+        _import_start_up_domain_homes()
+    except Exception:
+        pass
     _wire_declared_settings_registry()
     _wire_reference_data_accessor_resolvers()
     _wire_egress_accessor_resolvers()
