@@ -8,6 +8,9 @@ import time
 import pytest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
+
 from spendguard.store.money_ledger import ledger_daily_rollup
 from spendguard.manage.token_operations import lane_queue
 from spendguard.analyze import spend_reporting
@@ -161,7 +164,8 @@ def test_frontier_survives_backfill_deadline_and_summary_contention():
         clock[0] = 100.0
         return False
     with tempfile.NamedTemporaryFile() as ledger_file, \
-         patch.object(ledger_daily_rollup.time, 'monotonic', side_effect=lambda: clock[0]), \
+         patch.object(ledger_daily_rollup, "time", private_module_time(
+                 ledger_daily_rollup, monotonic=lambda: clock[0])), \
          patch.object(ledger_daily_rollup, 'summarize_closed_day_projection_frontiers', return_value=frontier), \
          patch.object(ledger_receipt_est_rollup, 'maintain_receipt_est_rollup', side_effect=exhaust_budget):
         result = ledger_daily_rollup.advance_closed_day_rollup_maintenance(
@@ -189,7 +193,8 @@ def test_frontier_read_failure_does_not_starve_backfill():
         clock[0] += 1.0
         progress.update({'reason': 'deadline'})
     with tempfile.NamedTemporaryFile() as ledger_file, \
-         patch.object(ledger_daily_rollup.time, 'monotonic', side_effect=lambda: clock[0]), \
+         patch.object(ledger_daily_rollup, "time", private_module_time(
+                 ledger_daily_rollup, monotonic=lambda: clock[0])), \
          patch.object(ledger_daily_rollup, 'capture_closed_day_frontier', side_effect=interrupted_status), \
          patch.object(ledger_receipt_est_rollup, 'maintain_receipt_est_rollup', return_value=False) as maintain:
         ledger_daily_rollup.advance_closed_day_rollup_maintenance(

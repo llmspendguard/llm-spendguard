@@ -6,6 +6,7 @@ import importlib.util
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from _private_module_time import private_module_time
 
 def test_receipt_scale_probe_enforces_every_attempt_and_requires_publication():
     import pytest
@@ -14,14 +15,14 @@ def test_receipt_scale_probe_enforces_every_attempt_and_requires_publication():
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)
     budget = 5.0
-    with patch.object(probe.time, 'monotonic', side_effect=[0.0, budget + 1.0]):
+    with patch.object(probe, "time", private_module_time(probe, monotonic=Mock(side_effect=[0.0, budget + 1.0]))):
         with pytest.raises(AssertionError, match='receipt attempt took'):
             probe.measure_receipt_publication_attempts(lambda **_: {'status': 'deferred'}, budget)
-    with patch.object(probe.time, 'monotonic', side_effect=[0.0, 1.0]):
+    with patch.object(probe, "time", private_module_time(probe, monotonic=Mock(side_effect=[0.0, 1.0]))):
         with pytest.raises(AssertionError, match='did not publish'):
             probe.measure_receipt_publication_attempts(lambda **_: {}, budget)
     results = iter(({'status': 'deferred'}, {'as_of': 'published'}))
-    with patch.object(probe.time, 'monotonic', side_effect=[0.0, 1.0, 1.0, 3.0]):
+    with patch.object(probe, "time", private_module_time(probe, monotonic=Mock(side_effect=[0.0, 1.0, 1.0, 3.0]))):
         snapshot, attempts = probe.measure_receipt_publication_attempts(lambda **_: next(results), budget)
     assert snapshot['as_of'] == 'published'
     assert attempts == [1.0, 2.0]
@@ -89,7 +90,7 @@ def test_receipt_scale_measures_each_render_cell_and_percentiles():
     spec.loader.exec_module(probe)
     snapshot = {'as_of': 'published'}
     render = Mock(side_effect=lambda snapshot, project: {'project': project, 'snapshot': snapshot})
-    with patch.object(probe.time, 'monotonic', side_effect=[0, 1, 2, 5, 6, 8]):
+    with patch.object(probe, "time", private_module_time(probe, monotonic=Mock(side_effect=[0, 1, 2, 5, 6, 8]))):
         cells, samples = probe.measure_receipt_render_project_cells(snapshot, ['a', 'b', 'c'], render)
     assert cells == {name: {'project': name, 'snapshot': snapshot} for name in ('a', 'b', 'c')}
     assert samples == [1, 3, 2]
@@ -103,7 +104,7 @@ def test_receipt_scale_single_tick_rejects_deferred_publication():
     spec = importlib.util.spec_from_file_location('receipt_scale_probe', script)
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)
-    with patch.object(probe.time, 'monotonic', side_effect=[0, 1]):
+    with patch.object(probe, "time", private_module_time(probe, monotonic=Mock(side_effect=[0, 1]))):
         with pytest.raises(AssertionError, match='did not publish'):
             probe.measure_receipt_single_tick(lambda **_: {'status': 'deferred'}, 5)
 

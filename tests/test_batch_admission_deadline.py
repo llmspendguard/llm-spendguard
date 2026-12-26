@@ -10,6 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from _private_module_time import ledger_budget_clock
+
 from spendguard import submit as admission, gate
 
 ADMISSION_CLOCK_START = 100.0
@@ -53,7 +55,7 @@ def exercise_batch_admission_contract():
         request = Path(directory) / 'requests.jsonl'
         request.write_text(json.dumps({'body': {'model': ADMISSION_MODEL, 'messages': []}}) + '\n')
         with patch.dict(sys.modules, {'openai': SimpleNamespace(OpenAI=lambda **kw: client)}), \
-             patch.object(admission.time, 'monotonic', side_effect=lambda: clock[0]), \
+             ledger_budget_clock(lambda: clock[0], admission), \
              patch.object(admission, '_api_key', return_value=None), \
              patch.object(admission, 'AUDIT_DIR', directory), \
              patch.object(admission, 'estimate_submission_jsonl_cost', return_value=ADMISSION_ESTIMATE), \

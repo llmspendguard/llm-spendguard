@@ -11,6 +11,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+from _private_module_time import private_module_time
+
 from spendguard.manage.admission import true_down_restore_point_index as restore_index
 from spendguard.manage.token_operations import delegate_archive_membership_index as delegate_index
 from spendguard.manage.token_operations import lane_queue
@@ -48,7 +50,7 @@ def check_delegate_rebuild_budget_and_resume():
             clock.finish_unit()
             return result
 
-        with patch.object(delegate_index.time, "monotonic", side_effect=clock.monotonic), \
+        with patch.object(lane_queue, "time", private_module_time(lane_queue, monotonic=clock.monotonic)), \
              patch.object(delegate_index, "_rebuild_delegate_archive_index", side_effect=rebuild_and_advance), \
              patch.object(Path, "glob", side_effect=AssertionError("unbounded glob")):
             for name in ("a.tar.gz", "b.tar.gz", "c.tar.gz"):
@@ -87,7 +89,7 @@ def check_restore_rebuild_budget_and_resume():
             return result
 
         with patch.object(configuration, "active_spendguard_home", return_value=home), \
-             patch("time.monotonic", side_effect=clock.monotonic), \
+             patch.object(lane_queue, "time", private_module_time(lane_queue, monotonic=clock.monotonic)), \
              patch.object(restore_index, "_advance_true_down_index", side_effect=advance_and_measure), \
              patch.object(Path, "glob", side_effect=AssertionError("unbounded glob")):
             for name in ("a.json.gz", "b.json.gz", "c.json.gz"):
@@ -121,7 +123,7 @@ def check_gate_rebuild_budget_and_resume():
             clock.finish_unit()
             return result
 
-        with patch("time.monotonic", side_effect=clock.monotonic), \
+        with patch.object(lane_queue, "time", private_module_time(lane_queue, monotonic=clock.monotonic)), \
              patch.object(gate_index, "_gate_segment_catalog_entry", side_effect=read_and_advance), \
              patch.object(Path, "iterdir", side_effect=AssertionError("unbounded directory collection")):
             for suffix in ("1.gz", "2.gz", "3.gz"):
@@ -162,7 +164,7 @@ def check_queue_rebuild_budget_and_resume():
             return result
 
         with patch.object(lane_queue.config, "HOME", home), \
-             patch("time.monotonic", side_effect=clock.monotonic), \
+             patch.object(lane_queue, "time", private_module_time(lane_queue, monotonic=clock.monotonic)), \
              patch.object(lane_queue, "_queue_archive_index_insert", side_effect=insert_and_advance), \
              patch.object(lane_queue, "_queue_archive_segment_paths", side_effect=AssertionError("whole directory scan")):
             for number in (1, 2, 3):
@@ -199,7 +201,7 @@ def check_rebuild_error_preserves_recorded_progress():
                 raise OSError("unit failed") from None
 
         with patch.object(configuration, "home_dir", return_value=home), \
-             patch("time.monotonic", side_effect=clock.monotonic):
+             patch.object(lane_queue, "time", private_module_time(lane_queue, monotonic=clock.monotonic)):
             try:
                 lane_queue.run_recorded_background_maintenance(
                     "rebuild-error-test", lambda: lane_queue.run_archive_index_maintenance_batches(

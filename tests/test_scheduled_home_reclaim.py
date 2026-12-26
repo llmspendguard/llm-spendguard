@@ -6,7 +6,9 @@ align_test_startup_home(prefix="sg-scheduled-reclaim-")
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 from spendguard.generate.execution.submit import SUBMISSION_AUDIT_DIRECTORY, SUBMISSION_AUDIT_SUFFIX
 from spendguard.platform import home_reclaim, home_reclaim_allocation_ownership, home_reclaim_scan
@@ -81,7 +83,8 @@ def test_scheduled_audit_migration_stops_at_deadline():
     clock_values = (0.0, 0.0, 0.4, 0.8, 1.2, 1.2)
     clock = iter(clock_values)
     with TemporaryDirectory() as directory, \
-            patch.object(home_reclaim.time, "monotonic", side_effect=lambda: next(clock, clock_values[-1])), \
+            patch.object(home_reclaim, "time", private_module_time(
+                    home_reclaim, monotonic=Mock(side_effect=lambda: next(clock, clock_values[-1])))), \
             patch.object(home_reclaim, "RECLAIM_AUDIT_BUDGET_SECONDS", 1.0), \
             patch.object(home_reclaim_scan, "migrate_legacy_submission_audits", return_value=10) as move, \
             patch.object(home_reclaim_allocation_ownership, "capture_reclaim_open_paths", return_value=set()):
