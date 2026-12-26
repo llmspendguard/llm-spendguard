@@ -355,11 +355,13 @@ jobs:
       - name: Prepare the tiktoken cache for offline readiness gates
         run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache
       - name: Run blocking independent readiness gates offline
+        env:
+          READINESS_GATE_GROUP: ${{ matrix.group }}
         run: |
           export HTTP_PROXY="$CI_OFFLINE_PROXY" HTTPS_PROXY="$CI_OFFLINE_PROXY" ALL_PROXY="$CI_OFFLINE_PROXY"
           export http_proxy="$CI_OFFLINE_PROXY" https_proxy="$CI_OFFLINE_PROXY" all_proxy="$CI_OFFLINE_PROXY"
           export NO_PROXY= no_proxy= PIP_NO_INDEX=1
-          python scripts/test/readiness_gate_partition_flags.py --configuration scripts/test/readiness_gate_partitions.json --group "${{ matrix.group }}" --output "$RUNNER_TEMP/readiness-flags"
+          python scripts/test/readiness_gate_partition_flags.py --configuration scripts/test/readiness_gate_partitions.json --group "$READINESS_GATE_GROUP" --output "$RUNNER_TEMP/readiness-flags"
           mapfile -d '' -t readiness_flags < "$RUNNER_TEMP/readiness-flags"
           spendguard selfcheck "${readiness_flags[@]}"
 

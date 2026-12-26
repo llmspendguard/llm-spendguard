@@ -22,7 +22,8 @@ READINESS_COVERAGE_FINAL_JOB = "readiness"
 READINESS_COVERAGE_EVIDENCE_JOB = "readiness-evidence"
 READINESS_COVERAGE_PRE_COMMAND = ('python scripts/test/readiness_gate_partition_flags.py '
                                   '--configuration scripts/test/readiness_gate_partitions.json '
-                                  '--group "${{ matrix.group }}" --output "$RUNNER_TEMP/readiness-flags"')
+                                  '--group "$READINESS_GATE_GROUP" --output "$RUNNER_TEMP/readiness-flags"')
+READINESS_COVERAGE_GROUP_ENVIRONMENT = {"READINESS_GATE_GROUP": "${{ matrix.group }}"}
 READINESS_COVERAGE_EVIDENCE_COMMAND = ('python scripts/test/readiness_gate_partition_flags.py '
                                        '--configuration scripts/test/readiness_gate_partitions.json '
                                        '--group environment_evidence --output "$RUNNER_TEMP/readiness-flags"')
@@ -62,6 +63,13 @@ def verify_readiness_gate_partition_workflow(workflow, configuration, manifest):
             assert "if" not in step
     pre_runs = [step["run"].splitlines() for step in pre_job["steps"] if "run" in step]
     final_runs = [step["run"].splitlines() for step in final_job["steps"] if "run" in step]
+    group_steps = [step for step in pre_job["steps"]
+                   if READINESS_COVERAGE_PRE_COMMAND in [line.strip() for line in step.get("run", "").splitlines()]]
+    assert len(group_steps) == 1
+    assert group_steps[0]["env"] == READINESS_COVERAGE_GROUP_ENVIRONMENT, (
+        "the group name reaches the shell through the environment, never inline")
+    assert not any("${{ matrix." in line for step in pre_job["steps"] + final_job["steps"]
+                   for line in step.get("run", "").splitlines())
     for command, runs in ((READINESS_COVERAGE_PRE_COMMAND, pre_runs),
                           (READINESS_COVERAGE_EVIDENCE_COMMAND, final_runs)):
         matching = [lines for lines in runs if command in [line.strip() for line in lines]]
