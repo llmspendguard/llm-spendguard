@@ -155,14 +155,9 @@ def _wire_admission_accessor_resolvers():
 
 
 def _wire_declared_settings_registry():
-    """Let config_store read declared settings: the first read imports the schema, which config_store may not import."""
-    from .store.configuration import config_store
-    config_store.set_declared_settings_registry(_declared_settings_from_schema)
-
-
-def _declared_settings_from_schema():
-    from .store.configuration import config_schema
-    return config_schema.SETTINGS
+    """Let declared settings be read: the first read resolves the surface entry, which imports the schema."""
+    from .store import configuration
+    configuration.set_declared_settings_registry(lambda: configuration.declared_setting_entries())
 
 
 def _wire_reference_data_accessor_resolvers():

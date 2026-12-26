@@ -1158,8 +1158,12 @@ def __getattr__(name):
 # spendguard.store.configuration surface) to this registry: the reader lives in config_store (its complexity
 # record has the headroom) and may not import this module, so this module — the importer — registers its
 # SETTINGS provider instead.
-set_declared_settings_registry(
-    lambda: config.resolve_config_schema_lazy_export("SETTINGS", _CONFIG_SCHEMA_BASE_SETTINGS, config))
+def declared_setting_entries():
+    """Return every declared setting; published on the context surface so start-up can defer loading this module."""
+    return config.resolve_config_schema_lazy_export("SETTINGS", _CONFIG_SCHEMA_BASE_SETTINGS, config)
+
+
+set_declared_settings_registry(declared_setting_entries)
 
 
 # Where to GET each provider / compute key — public console URLs. STABLE REFERENCE DATA (the same for every user, not

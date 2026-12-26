@@ -9,7 +9,17 @@
       },
       "new": {
         "max_cc": 7,
-        "mi": 59.0522167513975
+        "mi": 59.2040457020048
+      }
+    },
+    "src/spendguard/store/configuration/config_schema.py": {
+      "old": {
+        "max_cc": 4,
+        "mi": 66.59202504734594
+      },
+      "new": {
+        "max_cc": 2,
+        "mi": 66.57069473726214
       }
     }
   }
