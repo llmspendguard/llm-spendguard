@@ -11,15 +11,17 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr
+from contextlib import ExitStack, redirect_stderr
 from types import SimpleNamespace
 from unittest.mock import patch
+
+from _private_module_time import private_module_time
 
 import spendguard
 spendguard.require()
 
 from spendguard.generate.execution import adapters
-from spendguard.generate.execution import execution_accessors
+from spendguard.generate.execution import execution_accessors, vendor_call
 from spendguard.manage.token_operations import dispatch, lane_queue, lane_recovery, xp_rate_window
 from spendguard.store.configuration import config
 from spendguard.store.money_ledger import ledger_writer
@@ -109,7 +111,10 @@ def verify_unsent_return(attempt):
         first = attempt()
         assert first.get("error"), first
         assert reserved_tokens() == before
-        with patch.object(time, "sleep", side_effect=reject_rate_wait):
+        with ExitStack() as no_wait:
+            for module in (adapters, dispatch, lane_queue, vendor_call, xp_rate_window):
+                no_wait.enter_context(patch.object(
+                    module, "time", private_module_time(module, sleep=reject_rate_wait)))
             second = attempt()
         assert second.get("error"), second
         assert reserved_tokens() == before

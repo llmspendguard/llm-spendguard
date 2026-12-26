@@ -11,6 +11,9 @@ import atexit
 import json
 import os
 from unittest.mock import patch
+
+from _private_module_time import private_module_time
+
 import sys
 import tempfile
 import shutil
@@ -50,10 +53,11 @@ def ck(name, ok):
 # --- (A) token-exp is authoritative: a non-zero status with a VALID token is NOT a logout ----------------------
 with patch.dict(os.environ):
     os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
-    _orig_run, _orig_bin, _orig_sleep = codex_exec.subprocess.run, codex_exec._bin, codex_exec.time.sleep
+    _orig_run, _orig_bin, _orig_time = codex_exec.subprocess.run, codex_exec._bin, codex_exec.time
     _orig_tok = codex_exec._token_unexpired
     codex_exec._bin = lambda: "/usr/bin/true"              # a resolvable exe so auth_status runs the (patched) subprocess
-    codex_exec.time.sleep = lambda *_: None                # don't actually wait the re-check backoff in a test
+    codex_exec.time = private_module_time(
+            codex_exec, sleep=lambda *_: None)  # don't actually wait the re-check backoff in a test
     try:
         run_ok, _ = scripted_process_results([SimpleNamespace(returncode=0, stdout="", stderr="")])
         codex_exec.subprocess.run = run_ok
@@ -110,7 +114,7 @@ with patch.dict(os.environ):
             else:
                 os.environ["CODEX_HOME"] = _prev_ch
     finally:
-        codex_exec.subprocess.run, codex_exec._bin, codex_exec.time.sleep = _orig_run, _orig_bin, _orig_sleep
+        codex_exec.subprocess.run, codex_exec._bin, codex_exec.time = _orig_run, _orig_bin, _orig_time
         codex_exec._token_unexpired = _orig_tok
 
 

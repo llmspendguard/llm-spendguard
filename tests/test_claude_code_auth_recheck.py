@@ -10,6 +10,9 @@ align_test_startup_home(prefix="sg-test-claude-code-auth-recheck-")
 import json
 import os
 from unittest.mock import patch
+
+from _private_module_time import private_module_time
+
 import sys
 import tempfile
 from _script_checks import scripted_process_results
@@ -32,7 +35,7 @@ class _P:
     def __init__(self, stdout): self.stdout = stdout; self.stderr = ""; self.returncode = 0
 
 se._bin = lambda: "/usr/bin/true"
-se.time.sleep = lambda *_: None                      # no real re-check backoff in-test
+se.time = private_module_time(se, sleep=lambda *_: None)                    # no real re-check backoff in-test
 
 _T = json.dumps({"loggedIn": True})
 _F = json.dumps({"loggedIn": False})

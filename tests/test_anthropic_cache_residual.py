@@ -9,7 +9,9 @@ import ssl
 import tempfile
 import os
 from functools import partial
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import only_on_this_thread
 
 from spendguard import backfill, budget, conv, ledger_sync, reconcile_anthropic
 from spendguard.analyze.reconciliation import reconcile_openai
@@ -124,7 +126,7 @@ def run_anthropic_transport_recovery(fail_listing):
          patch.object(reconcile_anthropic, "CACHE_PATH", os.path.join(scratch, "cache.json")), \
          patch.object(reconcile_anthropic, "_anthropic_key", return_value="fixture"), \
          patch.object(config_store, "provider_get_open", side_effect=fake_provider_open), \
-         patch("time.sleep"), \
+         patch("time.sleep", only_on_this_thread("sleep", Mock())), \
          patch.object(reconcile_openai, "load_key", return_value=None), \
          patch.object(reconcile_openai, "fetch_batches", return_value=[]), \
          patch.object(spend_reporting_accessors, "resolve_openai_by_day", return_value=({}, 0)), \

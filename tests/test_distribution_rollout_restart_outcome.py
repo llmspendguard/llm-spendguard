@@ -20,7 +20,10 @@ import hashlib
 import io
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time, run_on_unrelated_thread
+
 
 from spendguard.analyze.assurance import consumer_audit
 from spendguard.platform import distribution, fleet, manifest
@@ -540,8 +543,10 @@ def test_fleet_restart_confirms_supervised_consumer_within_declared_wait():
     stale = {**outcome_fixture_consumer(supervised=True, served_sha=OUTCOME_OLD_SHA), "stale": True}
     converged = {**outcome_fixture_consumer(supervised=True, pid=OUTCOME_PID + 1), "stale": False}
     inventories = [[stale], [converged]]
+    confirm_wait = Mock()
 
     def next_inventory(**_kwargs):
+        run_on_unrelated_thread("sleep", 0)
         return inventories.pop(0) if inventories else [converged]
 
     with patch.object(fleet.platform_accessors, "resolve_green_pointer", return_value={"sha": OUTCOME_SHA}), \
@@ -551,12 +556,12 @@ def test_fleet_restart_confirms_supervised_consumer_within_declared_wait():
                       return_value={"ok": True, "detail": "fixture kickstarted"}), \
          patch.object(fleet, "fleet_control_restarts_enabled", return_value=True), \
          patch.object(fleet, "fleet_restart_confirm_timeout_s", return_value=30.0), \
-         patch.object(fleet.time, "sleep") as sleep_mock:
+         patch.object(fleet, "time", private_module_time(fleet, sleep=confirm_wait)):
         result = fleet.restart_stale(apply=True, confirm=True)
     assert result[fleet.FLEET_RESTART_REQUESTED_KEY], result
     confirmed = result[fleet.FLEET_RESTART_CONFIRMED_KEY]
     assert len(confirmed) == 1 and confirmed[0]["registration"] is converged, result
-    assert not sleep_mock.called
+    confirm_wait.assert_not_called()
 
     inventories[:] = [[stale]]
     with patch.object(fleet.platform_accessors, "resolve_green_pointer", return_value={"sha": OUTCOME_SHA}), \
@@ -566,11 +571,11 @@ def test_fleet_restart_confirms_supervised_consumer_within_declared_wait():
                       return_value={"ok": True, "detail": "fixture kickstarted"}), \
          patch.object(fleet, "fleet_control_restarts_enabled", return_value=True), \
          patch.object(fleet, "fleet_restart_confirm_timeout_s", return_value=0.0), \
-         patch.object(fleet.time, "sleep") as sleep_mock:
+         patch.object(fleet, "time", private_module_time(fleet, sleep=confirm_wait)):
         expired = fleet.restart_stale(apply=True, confirm=True)
     assert expired[fleet.FLEET_RESTART_REQUESTED_KEY], expired
     assert expired[fleet.FLEET_RESTART_CONFIRMED_KEY] == [], expired
-    assert not sleep_mock.called
+    confirm_wait.assert_not_called()
     print("OK restart confirmation observes the registry within the declared wait")
 
 

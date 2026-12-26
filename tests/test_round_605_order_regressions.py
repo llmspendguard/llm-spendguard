@@ -10,7 +10,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 from spendguard.manage.token_operations import lane_queue
 from spendguard.platform import fleet, BackgroundOwnerLockError
@@ -20,9 +22,8 @@ from spendguard.platform.full_snapshot_retention import publish_snapshot_mainten
 def test_round605_snapshot_clock_reversal_keeps_latest():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / 'status.json'
-        with patch('time.time_ns', side_effect=[200, 100]):
-            publish_snapshot_maintenance_outcome(path, {'timestamp': time.time_ns(), 'result': {'status': 'complete'}})
-            publish_snapshot_maintenance_outcome(path, {'timestamp': time.time_ns(), 'error': {'message': 'new failure'}})
+        publish_snapshot_maintenance_outcome(path, {'timestamp': 200, 'result': {'status': 'complete'}})
+        publish_snapshot_maintenance_outcome(path, {'timestamp': 100, 'error': {'message': 'new failure'}})
         latest = read_snapshot_maintenance_status(path)['latest']['full_snapshot_retention']
         assert latest.get('error', {}).get('message') == 'new failure'
         assert latest['sequence'] == 2
@@ -105,8 +106,8 @@ def test_round605_status_lock_contention_defers_at_deadline():
 def test_round605_status_lock_does_not_retry_after_deadline():
     with tempfile.TemporaryDirectory() as directory, patch('spendguard.store.configuration.home_dir', return_value=Path(directory)), \
             patch.object(fcntl, 'flock', side_effect=BlockingIOError(errno.EAGAIN, 'held')) as acquire, \
-            patch.object(lane_queue.time, 'monotonic', side_effect=[0, 2]), \
-            patch.object(lane_queue.time, 'sleep'):
+            patch.object(lane_queue, "time", private_module_time(lane_queue, monotonic=Mock(side_effect=[0, 2]))), \
+            patch.object(lane_queue, "time", private_module_time(lane_queue, sleep=Mock())):
         lane_queue.record_background_maintenance_outcome('fixture', {}, 0, deadline_at=1)
         assert acquire.call_count == 1
         assert not (Path(directory) / lane_queue.MAINTENANCE_STATUS_FILENAME).exists()

@@ -6,10 +6,21 @@ import io
 import socket
 import ssl
 import urllib.error
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import only_on_this_thread, run_on_unrelated_thread
 
 from spendguard.store.configuration import config_store
 from spendguard.analyze.reconciliation import reconcile_anthropic, reconcile_openai
+
+
+# config_store imports `time` inside its functions, so only the calling thread gets the stand-ins.
+def provider_test_sleep(sleep):
+    return patch("time.sleep", only_on_this_thread("sleep", sleep))
+
+
+def provider_test_monotonic(monotonic):
+    return patch("time.monotonic", only_on_this_thread("monotonic", monotonic))
 
 
 class ProviderRetryResponse(io.BytesIO):
@@ -22,20 +33,20 @@ class ProviderRetryResponse(io.BytesIO):
 
 def test_provider_retry_timeout_then_success():
     attempts = [TimeoutError(), ProviderRetryResponse(b'{}')]
-    with patch.object(config_store, 'provider_get_open', side_effect=attempts) as request, patch('time.sleep'):
+    with patch.object(config_store, 'provider_get_open', side_effect=attempts) as request, provider_test_sleep(Mock()):
         assert config_store.api_get(reconcile_anthropic.ANTHROPIC_BATCH_ENDPOINT, {}) == {}
     assert request.call_count == 2
 
 
 def test_provider_retry_ssl_eof_then_success():
     attempts = [ssl.SSLEOFError(), ProviderRetryResponse(b'{"data": [], "has_more": false}')]
-    with patch.object(config_store, 'provider_get_open', side_effect=attempts) as request, patch('time.sleep'):
+    with patch.object(config_store, 'provider_get_open', side_effect=attempts) as request, provider_test_sleep(Mock()):
         assert reconcile_anthropic.list_batches('') == []
     assert request.call_count == 2
 
 
 def test_provider_retry_persistent_failure():
-    with patch.object(config_store, 'provider_get_open', side_effect=TimeoutError()) as request, patch('time.sleep'):
+    with patch.object(config_store, 'provider_get_open', side_effect=TimeoutError()) as request, provider_test_sleep(Mock()):
         try:
             reconcile_openai.fetch_batches('')
         except reconcile_openai.BatchFetchError as exc:
@@ -47,7 +58,7 @@ def test_provider_retry_persistent_failure():
 
 def test_provider_retry_unauthorized_once():
     error = urllib.error.HTTPError(reconcile_anthropic.ANTHROPIC_BATCH_ENDPOINT, 401, 'Unauthorized', {}, io.BytesIO())
-    with patch.object(config_store, 'provider_get_open', side_effect=error) as request, patch('time.sleep'):
+    with patch.object(config_store, 'provider_get_open', side_effect=error) as request, provider_test_sleep(Mock()):
         try:
             config_store.api_get_text(reconcile_anthropic.ANTHROPIC_BATCH_ENDPOINT, {})
         except urllib.error.HTTPError:
@@ -86,7 +97,7 @@ def test_provider_retry_body_deadline():
     clock = Clock()
     deadline = 9.0
     with patch.object(config_store, 'provider_get_open', side_effect=lambda *a, **kw: StalledResponse()) as request, \
-         patch('time.monotonic', clock.monotonic), patch('time.sleep', clock.sleep), \
+         provider_test_monotonic(clock.monotonic), provider_test_sleep(clock.sleep), \
          patch('random.uniform', return_value=0):
         try:
             config_store.api_get_text(reconcile_anthropic.ANTHROPIC_BATCH_ENDPOINT, {}, timeout=deadline)
@@ -100,12 +111,23 @@ def test_provider_retry_body_deadline():
 
 def test_provider_retry_honors_retry_after():
     delay = 4
+    retry_wait = Mock()
     error = urllib.error.HTTPError(reconcile_anthropic.ANTHROPIC_BATCH_ENDPOINT, 429, 'rate limited',
                                    {'Retry-After': str(delay)}, io.BytesIO())
-    with patch.object(config_store, 'provider_get_open', side_effect=[error, ProviderRetryResponse(b'{}')]), \
-         patch('time.sleep') as sleep, patch('random.uniform', return_value=0):
+    replies = iter([error, ProviderRetryResponse(b'{}')])
+
+    def reply_on_loaded_host(*_args, **_kwargs):
+        run_on_unrelated_thread('sleep', 0)
+        reply = next(replies)
+        if reply is error:
+            raise error
+        return reply
+
+    with patch.object(config_store, 'provider_get_open', side_effect=reply_on_loaded_host), \
+         provider_test_sleep(retry_wait), \
+         patch('random.uniform', return_value=0):
         assert config_store.api_get(reconcile_anthropic.ANTHROPIC_BATCH_ENDPOINT, {}) == {}
-    sleep.assert_called_once_with(delay)
+    retry_wait.assert_called_once_with(delay)
 
 
 def test_provider_retry_honors_retry_after_date():
@@ -113,18 +135,20 @@ def test_provider_retry_honors_retry_after_date():
     from email.utils import format_datetime
 
     delay = 10
+    retry_wait = Mock()
     retry_date = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=delay), usegmt=True)
     error = urllib.error.HTTPError(reconcile_anthropic.ANTHROPIC_BATCH_ENDPOINT, 429, 'rate limited',
                                    {'Retry-After': retry_date}, io.BytesIO())
     with patch.object(config_store, 'provider_get_open', side_effect=[error, ProviderRetryResponse(b'{}')]), \
-         patch('time.sleep') as sleep, patch('random.uniform', return_value=0):
+         provider_test_sleep(retry_wait), \
+         patch('random.uniform', return_value=0):
         assert config_store.api_get(reconcile_anthropic.ANTHROPIC_BATCH_ENDPOINT, {}) == {}
-    assert 0 < sleep.call_args.args[0] <= delay
+    assert 0 < retry_wait.call_args.args[0] <= delay
 
 
 def test_provider_retry_non_transport_url_error_once():
     error = urllib.error.URLError(ValueError('invalid configuration'))
-    with patch.object(config_store, 'provider_get_open', side_effect=error) as request, patch('time.sleep'):
+    with patch.object(config_store, 'provider_get_open', side_effect=error) as request, provider_test_sleep(Mock()):
         try:
             config_store.api_get_text(reconcile_anthropic.ANTHROPIC_BATCH_ENDPOINT, {})
         except urllib.error.URLError:
@@ -163,7 +187,7 @@ def test_provider_retry_resolver_deadline():
     host = 'offline-resolver.invalid'
     pending = {host: {'done': PendingResolution()}}
     with patch.object(config_store, '_PROVIDER_RESOLUTIONS', pending), \
-         patch('time.monotonic', clock.monotonic), patch('time.sleep', clock.advance), \
+         provider_test_monotonic(clock.monotonic), provider_test_sleep(clock.advance), \
          patch('random.uniform', return_value=0):
         try:
             config_store.provider_get_resolve_host(host, PROVIDER_DEADLINE_TEST_SECONDS,
@@ -200,7 +224,7 @@ def test_provider_retry_connect_deadline():
             pass
 
     with patch.object(config_store, 'provider_get_resolve_host', side_effect=delayed_resolution), \
-         patch('time.monotonic', clock.monotonic), patch('time.sleep', clock.advance), \
+         provider_test_monotonic(clock.monotonic), provider_test_sleep(clock.advance), \
          patch('socket.socket', DeadlineTestSocket), \
          patch('urllib.request.getproxies', return_value={}), \
          patch('random.uniform', return_value=0):

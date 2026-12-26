@@ -10,7 +10,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 from spendguard import codex_daemon_broker, fleet, lane_queue, mcp_fd_lifecycle, mcp_server, release, serve
 from spendguard import manifest
@@ -265,7 +267,7 @@ def test_b2b_restart_request_never_polls_or_sleeps():
          patch.object(fleet, "launchd_consumer_label_loaded", return_value=True), \
          patch.object(fleet, "kickstart_declared_launchd_consumer", return_value={"ok": True, "detail": ""}), \
          patch.object(release, "green_pointer", return_value={"sha": B2B_GREEN_SHA}), \
-         patch("time.sleep", side_effect=AssertionError("blocked")):
+         patch.object(fleet, "time", private_module_time(fleet, sleep=Mock(side_effect=AssertionError("blocked")))):
         result = fleet.restart_stale(apply=True)
     assert result[fleet.FLEET_RESTART_REQUESTED_KEY] == [
         {"pid": B2B_PID, "launchd_label": B2B_LABEL, "target_sha": B2B_GREEN_SHA}

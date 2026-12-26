@@ -1,7 +1,10 @@
 """Realtime queue admission occurs immediately before the provider write."""
 from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-adapter-queue-admission-")
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
+
 import pytest
 from spendguard import adapters, lane_queue
 from spendguard.generate.execution import execution_accessors
@@ -43,7 +46,7 @@ def test_adapter_recovery_preserves_admitted_failure_without_retry():
         return {"error": "connection lost", "reason": "provider_failed_after_admission",
                 "_admitted_no_retry": True}
     with patch.object(lane_recovery, "recovery_setting", return_value=2), \
-         patch.object(lane_recovery.time, "sleep"):
+         patch.object(lane_recovery, "time", private_module_time(lane_recovery, sleep=Mock())):
         result = lane_recovery.retry_free_lane(invoke, lane_recovery.LaneRecoveryProof("fixture"))
     assert len(calls) == 1
     assert result["error"] == "connection lost"
