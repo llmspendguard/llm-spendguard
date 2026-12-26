@@ -1587,7 +1587,6 @@ def hold_free_recovery(intent, task, invoke, *, deadline_s, poll_s, deadline_at=
     The active caller owns its lease; the drainer must not duplicate in-flight work. A deadline bounds
     admission of another attempt, never cancels an attempt already running.
     """
-    import time
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_request_scope as ledger_request_scope
     from ...ledger_writer import require_ledger_writer_request_live
     if deadline_s <= 0:
@@ -2316,12 +2315,11 @@ def purge_due(min_interval_s=None):
     run EVERY drain (every 300s), scanning the whole terminal set under the ledger write lock; it only needs to run
     periodically. Tracks the last run in durable queue metadata across processes and restarts. Config
     advisor.queue_purge_min_interval_s; default 1h."""
-    import time as _t
     iv = float(min_interval_s if min_interval_s is not None else _qcfg("queue_purge_min_interval_s", PURGE_MIN_INTERVAL_S_DEFAULT))
     try:
         stamp = float(_queue_meta_get(QUEUE_PURGE_STAMP_KEY, 0.0))
         # This measures the age of the purge stamp persisted across processes.
-        return not (_t.time() - stamp < max(0.0, iv))
+        return not (time.time() - stamp < max(0.0, iv))
     except (TypeError, ValueError, OverflowError):
         return True
 
@@ -2472,7 +2470,6 @@ def purge(retain_days=None, archive_path=None, chunk=None, stale_days=None):
     whole match-set into memory — the (state, updated_ts) index makes the per-chunk SELECT a bounded range scan. At
     worst a crash between a chunk's archive-append and its delete-commit re-logs that chunk next run (a harmless dup in
     an append-only audit); it can never DELETE before its archive copy is fsynced and verified."""
-    import time as _t
     retain_days = float(retain_days if retain_days is not None else _qcfg("queue_retain_days", RETAIN_DAYS_DEFAULT))
     stale_days = float(stale_days if stale_days is not None else _qcfg("queue_stale_days", QUEUE_STALE_DAYS_DEFAULT))
     now = _iso(_utcnow())
@@ -2495,7 +2492,7 @@ def purge(retain_days=None, archive_path=None, chunk=None, stale_days=None):
         purge_queue_collection_outcomes(sys.modules[__name__], terminal_cutoff, chunk)
         reclaim_result = _reclaim_queue_freelist()
         # This queue metadata instant is persisted.
-        if not _queue_meta_set(QUEUE_PURGE_STAMP_KEY, _t.time()):
+        if not _queue_meta_set(QUEUE_PURGE_STAMP_KEY, time.time()):
             return {"stale": stale_result, "terminal": terminal_result,
                     "archived": stale_result["archived"] + terminal_result["archived"],
                     "deleted": stale_result["deleted"] + terminal_result["deleted"],

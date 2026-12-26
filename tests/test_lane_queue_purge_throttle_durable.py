@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from _private_module_time import only_on_this_thread
+from _private_module_time import private_module_time
 
 from _pytest_fixture_bridge import run_pytest_style
 
@@ -25,16 +25,18 @@ THROTTLE_REOPEN_OFFSET_S = THROTTLE_INTERVAL_S / 2
 
 def test_purge_throttle_survives_connection_restart():
     assert not hasattr(lane_queue, "_last_purge_ts")
-    with patch("time.time", only_on_this_thread("time", Mock(return_value=THROTTLE_CLOCK_START))):
+    with patch.object(lane_queue, "time", private_module_time(lane_queue, time=Mock(return_value=THROTTLE_CLOCK_START))):
         result = lane_queue.purge()
     assert "error" not in result, result
     original_connection = lane_queue._queue_conn()
     lane_queue._reset_queue_conn()
     assert lane_queue._queue_conn() is not original_connection
-    with patch("time.time", only_on_this_thread("time", Mock(return_value=THROTTLE_CLOCK_START + THROTTLE_REOPEN_OFFSET_S))):
+    with patch.object(lane_queue, "time", private_module_time(
+            lane_queue, time=Mock(return_value=THROTTLE_CLOCK_START + THROTTLE_REOPEN_OFFSET_S))):
         assert lane_queue.purge_due(min_interval_s=THROTTLE_INTERVAL_S) is False
     lane_queue._reset_queue_conn()
-    with patch("time.time", only_on_this_thread("time", Mock(return_value=THROTTLE_CLOCK_START + THROTTLE_INTERVAL_S))):
+    with patch.object(lane_queue, "time", private_module_time(
+            lane_queue, time=Mock(return_value=THROTTLE_CLOCK_START + THROTTLE_INTERVAL_S))):
         assert lane_queue.purge_due(min_interval_s=THROTTLE_INTERVAL_S) is True
 
 

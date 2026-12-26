@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from _private_module_time import only_on_this_thread
+from _private_module_time import private_module_time
 
 from spendguard import budget, config
 from spendguard.store.configuration.config_store import update_json
@@ -36,8 +36,8 @@ def test_snapshot_throttles_true_down_hourly():
         for hour in range(1, HOURS_PER_DAY):
             clock.now.return_value = now + datetime.timedelta(hours=hour)
             budget._SNAPPED.discard("clear-true-down")
-            with patch("time.time", only_on_this_thread(
-                    "time", Mock(return_value=start + hour * SECONDS_PER_HOUR))):
+            with patch.object(budget, "time", private_module_time(
+                    budget, time=Mock(return_value=start + hour * SECONDS_PER_HOUR))):
                 observed.add(budget.snapshot_once("clear-true-down"))
         assert observed == {first}, observed
 

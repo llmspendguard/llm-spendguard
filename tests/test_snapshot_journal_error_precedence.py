@@ -7,9 +7,10 @@ import tempfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from _private_module_time import only_on_this_thread
+from _private_module_time import private_module_time
 
 from spendguard.manage.token_operations import lane_queue
+from spendguard.platform import full_snapshot_retention as retention
 from spendguard.platform.full_snapshot_retention import snapshot_retention_deferral_health
 from spendguard.platform.full_snapshot_retention import publish_snapshot_maintenance_outcome, read_snapshot_maintenance_status
 
@@ -50,8 +51,8 @@ def test_snapshot_integrity_error_survives_budget_deferral():
 def test_snapshot_last_write_replaces_clock_order():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / lane_queue.MAINTENANCE_STATUS_FILENAME
-        with patch("time.time_ns", only_on_this_thread(
-                "time_ns", Mock(side_effect=[FIRST_SEQUENCE, OLDER_SEQUENCE, NEWER_SEQUENCE]))):
+        with patch.object(retention, "time", private_module_time(
+                retention, time_ns=Mock(side_effect=[FIRST_SEQUENCE, OLDER_SEQUENCE, NEWER_SEQUENCE]))):
             for label in ("first", "older", "newer"):
                 publish_snapshot_maintenance_outcome(path, {"result": {"label": label}})
                 latest = read_snapshot_maintenance_status(path)["latest"][SNAPSHOT_OWNER]
