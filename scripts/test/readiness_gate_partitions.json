@@ -1,0 +1,64 @@
+{
+  "pre_evidence_groups": {
+    "architecture_scans": [
+      "architecture-import-cycles",
+      "architecture-context-boundaries",
+      "architecture-no-new-flat-module",
+      "architecture-layer-boundaries",
+      "architecture-legacy-name-imports",
+      "architecture-wrong-way-layer-imports",
+      "architecture-package-source-files"
+    ],
+    "architecture_tools": [
+      "architecture-complexity-ratchet",
+      "architecture-duplication-ratchet",
+      "architecture-dead-code",
+      "architecture-type-integrity"
+    ],
+    "capability_surfaces": [
+      "architecture-name-uniqueness",
+      "architecture-surface-parity",
+      "surface-parity",
+      "help-non-trivial",
+      "docs-present",
+      "no-release-on-red-ci"
+    ],
+    "operational_correctness": [
+      "mcp-serves-current-source",
+      "lane-leak-tripwire",
+      "lane-queue-maintenance",
+      "catalog-gateway-integrity",
+      "money-correctness",
+      "effort-learn-loop",
+      "budget-projection-snapshot-seam",
+      "spend-daily-rollup-reconciles-to-heap",
+      "ledger-read-never-spurious-refuse",
+      "ledger-write-never-refused-on-expired-ambient-scope",
+      "ambient-scope-never-refuses-ledger-ops"
+    ],
+    "packaging_standards": [
+      "wheel-source-module-conformance",
+      "pypa-packaging"
+    ],
+    "interface_standards": [
+      "clig-guidelines",
+      "diataxis",
+      "openssf-scorecard",
+      "openssf-best-practices"
+    ]
+  },
+  "evidence_group": {
+    "name": "environment_evidence",
+    "gates": ["env-parity-in-verification"]
+  },
+  "tolerate_unreviewed": [
+    "wheel-source-module-conformance",
+    "docs-present",
+    "mcp-serves-current-source"
+  ],
+  "tolerate_unreviewed_reasons": {
+    "wheel-source-module-conformance": "The offline wheel build can lack its declared build tooling in a partition environment; missing tooling yields UNREVIEWED.",
+    "docs-present": "Mechanical documentation checks still run; semantic claim review requires a reachable lane, so offline CI may report UNREVIEWED.",
+    "mcp-serves-current-source": "A CI partition has no live package-owned MCP service to inspect; unavailable live transport evidence yields UNREVIEWED."
+  }
+}

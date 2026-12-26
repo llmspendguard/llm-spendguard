@@ -116,9 +116,14 @@ def evaluate_readiness_manifest_item(item, context):
     return result
 
 
-def assess_capability_readiness(*, repo_root=None, environment_report=None, expect_commit=None):
-    """Run every declared gate; unavailable evidence remains explicitly UNREVIEWED."""
+def assess_capability_readiness(*, repo_root=None, environment_report=None, expect_commit=None, gate_filter=None):
+    """Run declared gates, optionally selecting manifest ids, with full provenance."""
     revision, items = load_capability_readiness_manifest()
+    selected_gates = None if gate_filter is None else frozenset(gate_filter)
+    if selected_gates is not None:
+        unknown_gates = selected_gates - {item.id for item in items}
+        if unknown_gates:
+            raise ValueError(f"Unknown readiness gate ids: {', '.join(sorted(unknown_gates))}")
     context = {
         "repo_root": Path.cwd() if repo_root is None else Path(repo_root),
         "environment_report": environment_report,
@@ -127,17 +132,23 @@ def assess_capability_readiness(*, repo_root=None, environment_report=None, expe
     provenance_outcome = readiness_provenance_outcome(provenance, expect_commit)
     outcomes = [provenance_outcome] if provenance_outcome else []
     for item in items:
+        if selected_gates is not None and item.id not in selected_gates:
+            continue
         result = evaluate_readiness_manifest_item(item, context)
         outcomes.append(CapabilityReadinessOutcome(item.id, item.description, result.status, result.detail, result.evidence))
     covered = sum(outcome.status != "UNREVIEWED" for outcome in outcomes)
     passed = sum(outcome.status == "PASS" for outcome in outcomes)
-    return {
+    report = {
         "provenance": provenance,
         "revision": revision,
-        "coverage": {"covered": covered, "total": len(outcomes), "passed": passed},
-        "ready": passed == len(outcomes),
+        "coverage": {"covered": covered, "total": len(items) + bool(provenance_outcome), "passed": passed},
+        "ready": selected_gates is None and passed == len(outcomes),
         "items": [asdict(outcome) for outcome in outcomes],
     }
+    if selected_gates is not None:
+        report["gate_filter"] = sorted(selected_gates)
+        report["partial"] = True
+    return report
 
 
 def render_capability_readiness_report(report):
@@ -148,6 +159,8 @@ def render_capability_readiness_report(report):
         lines.append(f"{item['status']} {item['id']}: {item['detail']}")
     coverage = report["coverage"]
     lines.append(f"Coverage {coverage['covered']}/{coverage['total']}; passing {coverage['passed']}/{coverage['total']}")
+    if report.get("partial"):
+        lines.append(f"Partial gate run; filter: {', '.join(report['gate_filter'])}")
     return "\n".join(lines)
 
 
@@ -196,10 +209,11 @@ def render_capability_readiness_definition():
     return "\n".join(lines)
 
 
-def run_capability_selfcheck(*, repo_root=None, environment_report=None, json_output=False, tolerate_unreviewed=(), expect_commit=None):
+def run_capability_selfcheck(*, repo_root=None, environment_report=None, json_output=False, tolerate_unreviewed=(), expect_commit=None, gate_filter=None):
     """Print readiness; explicit named UNREVIEWED tolerances affect only the process exit."""
     try:
-        report = assess_capability_readiness(repo_root=repo_root, environment_report=environment_report, expect_commit=expect_commit)
+        report = assess_capability_readiness(repo_root=repo_root, environment_report=environment_report,
+                                             expect_commit=expect_commit, gate_filter=gate_filter)
     except Exception as error:
         report = {
             "provenance": collect_readiness_provenance(repo_root or Path.cwd()),
