@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 import errno
 import os
 import threading
+import time
 from pathlib import Path
 from sqlite3 import connect as _connect_snapshot_state
 
@@ -143,7 +144,6 @@ def _full_snapshot_attempt_budget(attempts, identity, initial_budget, *, complet
 def _check_full_snapshot(path, deadline):
     """Run the entire SQLite check, interrupted only at its own deadline."""
     import sqlite3
-    import time
 
     with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True,
                          timeout=max(0.0, deadline - time.monotonic())) as connection:
@@ -181,7 +181,6 @@ def _full_snapshot_writer_exclusion(path):
 def _execute_full_snapshot_attempt(state_path, *, checker=None, monotonic=None):
     """Complete the already-recorded attempt while its caller holds the lease."""
     import sqlite3
-    import time
 
     checker = checker or _check_full_snapshot
     monotonic = monotonic or time.monotonic
@@ -284,7 +283,6 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
     Pruning requires an unchanged verified successor under the verification lease.
     """
     import os
-    import time
 
     from spendguard.store.configuration import advisor_float, home_dir
 
@@ -382,7 +380,6 @@ def retain_verified_full_snapshots(directory=None, *, deadline_at=None, budget_s
 
 
 def _prune_verified_full_snapshot_candidates(candidates, newest, identity, deadline):
-    import time
     from spendguard.store.configuration import advisor_num
 
     removed = 0
@@ -413,7 +410,6 @@ def _prune_verified_full_snapshot_candidates(candidates, newest, identity, deadl
 
 def collect_full_snapshot_candidates(directory, deadline):
     """Find eligible full snapshots within the shared verification deadline."""
-    import time
 
     candidates = []
     for entry in directory.iterdir():

@@ -289,7 +289,6 @@ def snapshot(reason="", keep=None, force=False, *, compact_source=None, compact_
         return str(compact_target)
     import datetime as _dt
     import sqlite3 as _sq
-    import time as _time
     try:
         src = config.db_path()
         from spendguard.platform import platform_accessors as _platform_accessors
@@ -306,7 +305,7 @@ def snapshot(reason="", keep=None, force=False, *, compact_source=None, compact_
                 _recent = max((f.stat().st_mtime for f in d.glob("spend-*.db")), default=0.0)
                 _min_h = float(config._cfg_get("safety", "snapshot_min_interval_hours", 24))
                 # This measures age from a snapshot file's modification time.
-                if _recent and (_time.time() - _recent) < max(0.0, _min_h) * 3600.0:
+                if _recent and (time.time() - _recent) < max(0.0, _min_h) * 3600.0:
                     _newest = max(d.glob("spend-*.db"), key=lambda f: f.stat().st_mtime)
                     return str(_newest)                  # a recent snapshot already protects this mutation — reuse it
             except Exception:

@@ -7,6 +7,7 @@ import math
 import os
 import pathlib as _pathlib
 import threading
+import time
 from pathlib import Path
 
 from spendguard.store.configuration import new_fork_reset_ledger_state
@@ -1115,7 +1116,6 @@ _PROVIDER_RESOLUTIONS = new_fork_reset_ledger_state(globals(), "_PROVIDER_RESOLU
 
 def provider_get_remaining_timeout(deadline, per_operation):
     """Return a socket timeout that cannot extend the request deadline."""
-    import time
     remaining = deadline - time.monotonic()
     if remaining < PROVIDER_GET_MIN_REMAINING_S:
         raise TimeoutError("provider GET deadline exhausted")
@@ -1250,7 +1250,6 @@ def api_get_text(url, headers, timeout=90):
     import socket
     import ssl
     import sys
-    import time
     import urllib.error
     import urllib.parse
     import urllib.request

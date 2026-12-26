@@ -8,19 +8,18 @@ import ssl
 import urllib.error
 from unittest.mock import Mock, patch
 
-from _private_module_time import only_on_this_thread, run_on_unrelated_thread
+from _private_module_time import private_module_time, run_on_unrelated_thread
 
 from spendguard.store.configuration import config_store
 from spendguard.analyze.reconciliation import reconcile_anthropic, reconcile_openai
 
 
-# config_store imports `time` inside its functions, so only the calling thread gets the stand-ins.
 def provider_test_sleep(sleep):
-    return patch("time.sleep", only_on_this_thread("sleep", sleep))
+    return patch.object(config_store, "time", private_module_time(config_store, sleep=sleep))
 
 
 def provider_test_monotonic(monotonic):
-    return patch("time.monotonic", only_on_this_thread("monotonic", monotonic))
+    return patch.object(config_store, "time", private_module_time(config_store, monotonic=monotonic))
 
 
 class ProviderRetryResponse(io.BytesIO):

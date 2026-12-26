@@ -29,28 +29,17 @@ TIMING_RATCHET_ALLOWLIST = {
     "test_lane_hedging.py": "Provider lane hedge promptness; separate dispatch/vendor family, not yet migrated.",
     "test_storm_coalescer.py": "Dispatch coalescing and drain deadlines; separate dispatch family, not yet migrated.",
 }
-SHARED_TIME_FUNCTION_IMPORT_REASON = (
-    "{} imports `time` inside its functions, so there is no module name to replace; "
-    "only the calling thread gets the stand-in.")
 # Baseline debt for writes to the shared `time` module: this may ONLY shrink, and a fixed file must leave it.
 SHARED_TIME_PATCH_ALLOWLIST = {
-    "test_anthropic_cache_residual.py": SHARED_TIME_FUNCTION_IMPORT_REASON.format("config_store"),
     "test_grouped_realtime_call_is_sent_once.py": "One moved clock must reach every module and worker thread of the grouped send; it only runs forward from real time.",
-    "test_lane_queue_purge_throttle_durable.py": SHARED_TIME_FUNCTION_IMPORT_REASON.format("lane_queue.purge_due"),
     "test_ledger_daily_rollup.py": "Freezes the process clock on purpose, to prove the rollup's own clock ignores it.",
     "test_ledger_query_deadline.py": "Moves the process clock on purpose, to prove the scan clock ignores it.",
-    "test_provider_get_retry.py": SHARED_TIME_FUNCTION_IMPORT_REASON.format("config_store"),
-    "test_queue_durable_admission.py": SHARED_TIME_FUNCTION_IMPORT_REASON.format("lane_queue.hold_free_recovery"),
     "test_queue_shared_maintenance_deadline.py": "One frozen tick is shared by the queue, snapshot, reclaim and ledger modules; no single module owns the clock.",
     "test_reclaim_confirmed_manifest_removal.py": "The fake tick spans four reclaim modules and the test's own stopwatch.",
     "test_reclaim_manifest_tick_budget.py": "The fake tick spans six reclaim and queue modules and the test's own stopwatch.",
     "test_rollup_owner_tick.py": "Freezes the process clock on purpose, to prove the owner tick's own clock ignores it.",
-    "test_scheduled_snapshot_retention.py": SHARED_TIME_FUNCTION_IMPORT_REASON.format("full_snapshot_retention"),
     "test_slow_plan_route_call_finishes_once.py": "One moved clock must reach every lane adapter and the queue; it only runs forward from real time.",
-    "test_snapshot_journal_error_precedence.py": SHARED_TIME_FUNCTION_IMPORT_REASON.format("full_snapshot_retention"),
-    "test_snapshot_retry_backlog_rereview.py": SHARED_TIME_FUNCTION_IMPORT_REASON.format("full_snapshot_retention"),
     "test_storm_contract_fault_isolation.py": "Freezes the process clock on purpose, to prove the contract's own clock ignores it.",
-    "test_true_down_snapshot_write_reduction.py": SHARED_TIME_FUNCTION_IMPORT_REASON.format("budget.snapshot_once"),
 }
 SHARED_TIME_ATTRIBUTES = frozenset(name for name in vars(time) if not name.startswith("_"))
 SHARED_TIME_READERS = frozenset({"getattr", "hasattr"})
