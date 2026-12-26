@@ -87,7 +87,7 @@ SHARD_GUARD_CONFIG_PATHS = {
     ("env", "CI_GATE_ARTIFACT_PREFIX"): "coverage",
     ("env", "CI_GATE_ARTIFACT_ROOT"): "coverage-artifacts",
     ("env", "CI_GATE_COVERAGE_INVENTORY"): "gate-coverage-manifest.json",
-    ("jobs", "gate-plan", "outputs"): {"shards": "${{ steps.plan.outputs.shards }}", "full": "${{ steps.plan.outputs.full }}", "complete": SHARD_GUARD_COMPLETE_EVENTS},
+    ("jobs", "gate-plan", "outputs"): {"shards": "${{ steps.plan.outputs.shards }}", "full": "${{ steps.plan.outputs.full }}", "gap": "${{ steps.plan.outputs.gap }}", "complete": SHARD_GUARD_COMPLETE_EVENTS},
     ("jobs", "test", "needs"): "gate-plan",
     ("jobs", "coverage", "needs"): ["gate-plan", "test"],
 }

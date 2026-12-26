@@ -1,5 +1,6 @@
 """Fail-safe selection from complete dependency evidence for a merge base."""
 
+import ast
 from fnmatch import fnmatchcase
 
 if __package__:
@@ -32,29 +33,94 @@ SELECTION_ALWAYS_FULL_PATTERNS = (
 
 SELECTION_SOURCE_PREFIX = 'src/'
 SELECTION_SOURCE_SUFFIXES = ('.py',)
+SELECTION_TEST_PREFIX = 'tests/'
+
+# Committed records that repository checks read as a whole directory. A file added
+# here has no record of its own, but its readers are the tests that read its siblings.
+SELECTION_RECORD_DIRECTORIES = (
+    'architecture/architectural_complexity_reviews/',
+    'architecture/architectural_complexity_records/',
+    'architecture/domain_context_assignments/',
+    'docs/',
+    'tests/fixtures/',
+)
+
+# Every test imports this file, so execution cannot tell which tests use its value.
+SELECTION_VERSION_DECLARATION = 'src/spendguard/platform/_version.py'
+SELECTION_VERSION_SYMBOL = '__version__'
+SELECTION_VERSION_REFERENCES = (SELECTION_VERSION_SYMBOL, '_version.py', 'platform._version', 'import _version')
 
 
-def choose_test_selection(dependency_map, suite, changed_paths, merge_base, *, base_suite=None, force_full=False):
-    """Return test paths and a reason; trust only a clean exact-base inventory map.
+def tests_reading_record_siblings(dependency_map, path):
+    """Return the tests that read files beside an added record, or an empty set."""
+    directory = next((prefix for prefix in SELECTION_RECORD_DIRECTORIES if path.startswith(prefix)), None)
+    if directory is None:
+        return set()
+    return {test_file for test_file, record in dependency_map['tests'].items()
+            if any(recorded.startswith(directory) or recorded == directory.rstrip('/')
+                   for recorded in record['paths'])}
 
-    ``changed_paths`` maps repository-relative paths to git status letters. The
-    caller obtains both inventories and the exact merge base independently.
+
+def only_version_value_changed(old_source, new_source):
+    """Report whether two version files differ in nothing but the version string."""
+    shapes = []
+    for source in (old_source, new_source):
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError, TypeError):
+            return False
+        declared = [node.value for node in tree.body
+                    if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                    and isinstance(node.value.value, str)
+                    and [getattr(target, 'id', None) for target in node.targets] == [SELECTION_VERSION_SYMBOL]]
+        if len(declared) != 1:
+            return False
+        declared[0].value = ''
+        shapes.append(ast.dump(tree))
+    return shapes[0] == shapes[1]
+
+
+def tests_naming_package_version(dependency_map, read_current):
+    """Return tests that read the version file, or whose own files name the version."""
+    names_version = {}
+
+    def file_names_version(path):
+        if path not in names_version:
+            text = read_current(path)
+            names_version[path] = text is None or any(name in text for name in SELECTION_VERSION_REFERENCES)
+        return names_version[path]
+
+    return {test_file for test_file, record in dependency_map['tests'].items()
+            if SELECTION_VERSION_DECLARATION in record.get('opened_paths', record['paths'])
+            or any(file_names_version(path) for path in {test_file, *record['paths']}
+                   if path.startswith(SELECTION_TEST_PREFIX) and path.endswith(SELECTION_SOURCE_SUFFIXES))}
+
+
+def choose_test_selection(dependency_map, suite, changed_paths, recorded_commit, *, base_suite=None, force_full=False,
+                          read_recorded=None, read_current=None):
+    """Return test paths and a reason; trust only a clean inventory map for ``recorded_commit``.
+
+    ``changed_paths`` maps repository-relative paths to git status letters since
+    ``recorded_commit``. The caller obtains both inventories independently. The two
+    readers return a file's text at the recorded commit and now, or None; without
+    them a version bump selects every test that loads the version file. ``gap``
+    marks a full run caused by missing evidence rather than by the change itself.
     """
     suite = set(suite)
 
-    def full(reason):
-        return {'tests': sorted(suite), 'reason': reason, 'full': True}
+    def full(reason, gap=True):
+        return {'tests': sorted(suite), 'reason': reason, 'full': True, 'gap': gap}
 
     if force_full:
-        return full('full suite explicitly requested')
+        return full('full suite explicitly requested', gap=False)
     for path, status in sorted(changed_paths.items()):
         if any(fnmatchcase(path, pattern) for pattern in SELECTION_ALWAYS_FULL_PATTERNS):
-            return full(f'always-full path: {path}')
+            return full(f'always-full path: {path}', gap=False)
         if status not in ('A', 'M'):
-            return full(f'unsupported or deleted path: {path} ({status})')
-    if not isinstance(dependency_map, dict) or not merge_base:
+            return full(f'unsupported or deleted path: {path} ({status})', gap=False)
+    if not isinstance(dependency_map, dict) or not recorded_commit:
         return full('dependency map or merge base missing')
-    if dependency_map.get('commit') != merge_base or dependency_map.get('dirty') is not False:
+    if dependency_map.get('commit') != recorded_commit or dependency_map.get('dirty') is not False:
         return full('dependency map is stale or was recorded from a dirty tree')
     records = dependency_map.get('tests')
     if base_suite is None or not isinstance(records, dict) or set(records) != set(base_suite):
@@ -70,11 +136,24 @@ def choose_test_selection(dependency_map, suite, changed_paths, merge_base, *, b
             return full('invalid dependency record')
     changed_tests = set(changed_paths) & suite
     other_paths = set(changed_paths) - changed_tests
+    version_readers = set()
+    if (changed_paths.get(SELECTION_VERSION_DECLARATION) == 'M' and read_recorded and read_current
+            and only_version_value_changed(read_recorded(SELECTION_VERSION_DECLARATION),
+                                           read_current(SELECTION_VERSION_DECLARATION))):
+        other_paths.remove(SELECTION_VERSION_DECLARATION)
+        version_readers = tests_naming_package_version(dependency_map, read_current)
     selected, incomplete, unobserved = intersecting_dependency_evidence(dependency_map, other_paths)
-    unobserved = {path: evidence for path, evidence in unobserved.items()
-                  if changed_paths[path] != 'A' or not (path.startswith(SELECTION_SOURCE_PREFIX)
-                                                         or path.endswith(SELECTION_SOURCE_SUFFIXES))}
-    if unobserved:
-        return full('unmapped paths: ' + ', '.join(sorted(unobserved)))
+    selected |= version_readers
+    unmapped = set()
+    for path in unobserved:
+        if changed_paths[path] != 'A':
+            unmapped.add(path)
+        elif not (path.startswith(SELECTION_SOURCE_PREFIX) or path.endswith(SELECTION_SOURCE_SUFFIXES)):
+            readers = tests_reading_record_siblings(dependency_map, path)
+            selected |= readers
+            if not readers:
+                unmapped.add(path)
+    if unmapped:
+        return full('unmapped paths: ' + ', '.join(sorted(unmapped)))
     result = (set(CORE_TEST_REASONS) | selected | incomplete | changed_tests) & suite
-    return {'tests': sorted(result), 'reason': 'core, mapped, incomplete and changed tests', 'full': False}
+    return {'tests': sorted(result), 'reason': 'core, mapped, incomplete and changed tests', 'full': False, 'gap': False}

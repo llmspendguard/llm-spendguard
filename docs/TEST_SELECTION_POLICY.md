@@ -7,10 +7,14 @@ fast enough to stay within the time bounds.
 
 Selection is computed against the merge base with `origin/main`, using the
 dependency map published for that exact commit. A full main run records and
-publishes a commit-keyed map; nightly runs record one as well. A pull request
-with no usable merge-base map runs the full suite. A map is usable only when it
-was recorded from a clean tree at that commit and its test inventory matches
-the merge-base inventory. Missing, stale, incomplete or malformed map evidence
+publishes a commit-keyed map; nightly runs record one as well. That run takes
+minutes, so a pull request opened soon after a merge finds no map for its merge
+base. It then uses the nearest recorded first-parent ancestor and counts every
+change since that commit, including the merges in between: a test whose recorded
+dependencies are untouched since then is unaffected. With no usable map among
+those ancestors the full suite runs. A map is usable only when it was recorded
+from a clean tree at its commit and its test inventory matches that commit's
+inventory. Missing, stale, incomplete or malformed map evidence
 must never silently narrow a run.
 
 The selected inventory is the explicitly justified invariant core, all tests
@@ -21,7 +25,25 @@ is the coverage. An unmapped added source has no base dependents; its consumers
 must be reached through changed importing files and their recorded dependencies.
 This assumes consumers change in the same diff; dynamic discovery by unchanged
 code is not established by that argument. The exception covers files under
-`src/` and Python files elsewhere; other unobserved additions still force FULL.
+`src/` and Python files elsewhere. A file added under a declared record directory
+(`SELECTION_RECORD_DIRECTORIES`: complexity reviews and records, context
+assignments, docs, test fixtures) selects every test that read a file in that
+directory, because those are the tests that read the directory as a whole. Other
+unobserved additions still force FULL.
+
+Every test imports the package version file, so execution cannot tell which
+tests use its value. When only the version string changes, the selection takes
+the tests that read the file as data and the tests whose own files name the
+version. Any other edit to that file selects every test that loads it. A test
+that depends on the value only through product code, without naming it, is left
+to the full run on `main`, which a release requires for its exact commit.
+
+A full run is either caused by the change (an always-full path, a deletion, an
+explicit request) or by missing evidence (no map, a stale map, an unmapped
+path). The second kind is a gap: the suite still runs in full, the plan prints
+an error, and the `selection-evidence` check fails on the pull request until
+the gap is fixed. Pre-push prints a warning for it.
+
 Any unmapped changed existing path,
 unaccounted inventory change, deleted or unsupported path status, or path in
 the policy's named always-full set forces the full suite. The set covers shared
@@ -160,7 +182,8 @@ inventory. This preserves fail-safe validation for each runner while following
 the owner directions of 2026-12-15 13:02 (ship working behavior and simplify)
 and 15:06 (keep tests within their time bounds).
 
-The selection contract is exercised by `tests/test_selection_policy.py`;
+The selection contract is exercised by `tests/test_selection_policy.py` and, against
+a scratch repository, `tests/test_known_path_changes_select_few_tests.py`;
 workflow and runner integration require their own end-to-end proofs.
 
 ## Partial recording after aggregation change (2026-12-17)
