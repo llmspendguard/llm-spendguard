@@ -27,15 +27,20 @@ def compare_dependency_map_safety(baseline, candidate, changed_paths, candidate_
         new_paths = dependency_install_source_paths(new['paths'], tracked_paths)
         missing_paths = sorted(path for path in old_paths - new_paths - changed_paths
                                if not dependency_is_reviewed_test_artifact(path, tracked_paths))
+        missing_directories = sorted(
+            path for path in set(old.get('listed_directories', ())) - set(new.get('listed_directories', ()))
+            if not dependency_is_reviewed_test_artifact(path, tracked_paths))
         missing_units = {}
         for path, names in old['units'].items():
             if path not in changed_paths and not dependency_is_reviewed_test_artifact(path, tracked_paths):
                 missing = sorted(set(names) - set(new['units'].get(path, [])))
                 if missing:
                     missing_units[path] = missing
-        if missing_paths or missing_units:
+        if missing_paths or missing_units or missing_directories:
             losses[test] = {'missing_paths': missing_paths, 'missing_units': missing_units,
                             'candidate_complete': new['complete']}
+            if missing_directories:
+                losses[test]['missing_directories'] = missing_directories
     return losses
 
 

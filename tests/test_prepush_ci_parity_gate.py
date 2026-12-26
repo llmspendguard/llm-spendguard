@@ -244,7 +244,8 @@ def verify_prepush_script_uses_real_merge_base_policy():
     changed_path = 'src/selection_fixture.py'
     base = 'fixture-base'
     dependency_map = {'commit': base, 'dirty': False,
-                      'tests': {name: {'paths': [changed_path] if name == mapped else [], 'complete': True}
+                      'tests': {name: {'paths': [changed_path] if name == mapped else [],
+                                       'listed_directories': [], 'complete': True}
                                 for name in suite}}
     def fixture_git(_repo, *args):
         if args[0] == 'merge-base':

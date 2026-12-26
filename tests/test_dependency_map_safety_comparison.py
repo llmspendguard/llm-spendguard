@@ -124,7 +124,7 @@ def test_dependency_recording_keeps_state_dependent_scopes():
 
     source = 'scripts/test/test_selection_plan.py'
     start = {'pid': 1, 'parent_pid': 0}
-    exit_record = {'pid': 1, 'paths': [source], 'opened_paths': [], 'launches': [],
+    exit_record = {'pid': 1, 'paths': [source], 'opened_paths': [], 'listed_directories': [], 'launches': [],
                    'non_python_launches': [], 'gaps': [], 'executed_lines': {source: []},
                    'startup_execution_gap': False}
     with tempfile.TemporaryDirectory() as directory:
@@ -180,6 +180,9 @@ def test_generated_install_metadata_maps_to_always_full_configuration():
     baseline = {'tests': {'test': {'paths': metadata, 'units': {}, 'complete': True}}}
     candidate = {'tests': {'test': dict(result, complete=True)}}
     assert compare_dependency_map_safety(baseline, candidate, set(), candidate['tests']) == {}
+    baseline['tests']['test']['listed_directories'] = ['docs']
+    losses = compare_dependency_map_safety(baseline, candidate, set(), candidate['tests'])
+    assert losses['test']['missing_directories'] == ['docs'], losses
 
 
 if __name__ == '__main__':

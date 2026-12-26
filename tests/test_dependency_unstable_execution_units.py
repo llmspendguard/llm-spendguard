@@ -35,7 +35,7 @@ def check_recording_retains_state_dependent_execution_units():
             directory = Path(temporary)
             (directory / 'process.start.json').write_text(json.dumps({'pid': 1, 'parent_pid': 0}))
             (directory / 'process.exit.json').write_text(json.dumps({
-                'pid': 1, 'paths': [source], 'opened_paths': [], 'launches': [],
+                'pid': 1, 'paths': [source], 'opened_paths': [], 'listed_directories': [], 'launches': [],
                 'non_python_launches': [], 'gaps': [], 'executed_lines': {source: []},
                 'startup_execution_gap': False,
             }))
@@ -52,7 +52,7 @@ def check_recording_retains_cache_and_cleanup_units():
         directory = Path(temporary)
         (directory / 'process.start.json').write_text(json.dumps({'pid': 1, 'parent_pid': 0}))
         (directory / 'process.exit.json').write_text(json.dumps({
-            'pid': 1, 'paths': [next(iter(UNSTABLE_UNIT_CASES))], 'opened_paths': [], 'launches': [],
+            'pid': 1, 'paths': [next(iter(UNSTABLE_UNIT_CASES))], 'opened_paths': [], 'listed_directories': [], 'launches': [],
             'non_python_launches': [], 'gaps': [],
             'executed_lines': {next(iter(UNSTABLE_UNIT_CASES)): [1]},
             'startup_execution_gap': False,
@@ -74,7 +74,7 @@ def check_recording_retains_cold_catalog_inputs_after_warm_open():
         directory = Path(temporary)
         (directory / 'process.start.json').write_text(json.dumps({'pid': 1, 'parent_pid': 0}))
         (directory / 'process.exit.json').write_text(json.dumps({
-            'pid': 1, 'paths': [catalog], 'opened_paths': [], 'launches': [],
+            'pid': 1, 'paths': [catalog], 'opened_paths': [], 'listed_directories': [], 'launches': [],
             'non_python_launches': [], 'gaps': [],
             'executed_lines': {catalog: [opening.body[0].lineno]},
             'startup_execution_gap': False,
@@ -92,7 +92,7 @@ def check_recording_retains_cleanup_without_observation():
         directory = Path(temporary)
         (directory / 'process.start.json').write_text(json.dumps({'pid': 1, 'parent_pid': 0}))
         (directory / 'process.exit.json').write_text(json.dumps({
-            'pid': 1, 'paths': [], 'opened_paths': [], 'launches': [],
+            'pid': 1, 'paths': [], 'opened_paths': [], 'listed_directories': [], 'launches': [],
             'non_python_launches': [], 'gaps': [], 'executed_lines': {},
             'startup_execution_gap': False,
         }))

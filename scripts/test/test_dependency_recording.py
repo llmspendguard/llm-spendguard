@@ -26,6 +26,12 @@ DEPENDENCY_BYTECODE_DISABLED = "1"
 DEPENDENCY_RECORD_ENV = "SPENDGUARD_TEST_DEPENDENCY_MAP"
 DEPENDENCY_PROCESS_DIR_ENV = "SPENDGUARD_TEST_DEPENDENCY_PROCESS_DIR"
 DEPENDENCY_SUBPROCESS_MODULE_NAME = "subprocess"
+DEPENDENCY_LISTING_EVENTS = frozenset({'os.listdir', 'os.scandir'})
+# Import machinery lists every sys.path entry to find modules and distributions;
+# that says nothing about what a test reads, and it would tie every test to tests/.
+DEPENDENCY_IMPORT_LISTING_MODULES = frozenset({
+    'importlib._bootstrap_external', '_frozen_importlib_external', 'importlib.metadata',
+})
 DEPENDENCY_FORKPTY_LAUNCH = "forkpty"
 DEPENDENCY_DESCRIPTOR_BUFFER_SIZE = 1024  # fcntl.fcntl's maximum byte-buffer size
 DEPENDENCY_LINUX_DESCRIPTOR_DIR = "/proc/self/fd"
@@ -379,10 +385,22 @@ def dependency_descriptor_path(descriptor):
         return None
 
 
+def dependency_listed_directory(value):
+    """Return ``(repository directory or None, resolvable)`` for one listing's argument."""
+    try:
+        if isinstance(value, int):
+            directory = dependency_descriptor_path(value)
+        else:
+            directory = os.path.join(os.getcwd(), os.fsdecode(os.curdir if value is None else value))
+    except OSError:
+        directory = None
+    return (None, False) if directory is None else (dependency_repository_path(directory), True)
+
+
 def start_dependency_process_record(tracer, startup_gap):
     """Write START, install the audit hook, and dump this process's evidence at exit."""
     directory = Path(os.environ[DEPENDENCY_PROCESS_DIR_ENV])
-    state = {"opened": set(), "launches": [], "non_python_launches": [], "gaps": set(), "active": True}
+    state = {"opened": set(), "listed": set(), "launches": [], "non_python_launches": [], "gaps": set(), "active": True}
     open_context = threading.local()
     original_open = os.open
 
@@ -432,6 +450,7 @@ def start_dependency_process_record(tracer, startup_gap):
         token = f"{os.getpid()}-{uuid.uuid4().hex}"
         state["exit_path"] = directory / (token + DEPENDENCY_EXIT_SUFFIX)
         state["opened"] = set()
+        state["listed"] = set()
         state["launches"] = []
         state["non_python_launches"] = []
         state["gaps"] = set()
@@ -463,6 +482,14 @@ def start_dependency_process_record(tracer, startup_gap):
             path = dependency_repository_path(value)
             if path:
                 state["opened"].add(path)
+        elif event in DEPENDENCY_LISTING_EVENTS and args:
+            if sys._getframe(1).f_globals.get('__name__') in DEPENDENCY_IMPORT_LISTING_MODULES:
+                return
+            listed, resolvable = dependency_listed_directory(args[0])
+            if not resolvable:
+                state['gaps'].add('directory listing not resolvable')
+            elif listed:
+                state['listed'].add(listed)
         elif event == "subprocess.Popen" and args:
             target = state["launches"] if dependency_is_python_executable(args[0]) else state["non_python_launches"]
             target.append(dependency_launch_details(event, args[0], args[1], args[3], shim_directory=directory))
@@ -504,7 +531,8 @@ def start_dependency_process_record(tracer, startup_gap):
         try:
             state["exit_path"].write_text(json.dumps(
                 {"pid": os.getpid(), "paths": sorted(modules | state["opened"]),
-                 "opened_paths": sorted(state["opened"]), "launches": state["launches"],
+                 "opened_paths": sorted(state["opened"]),
+                 "listed_directories": sorted(state["listed"]), "launches": state["launches"],
                  "non_python_launches": state["non_python_launches"], "gaps": sorted(state["gaps"]),
                  "executed_lines": executed_lines, "startup_execution_gap": startup_gap}) + "\n")
         except FileNotFoundError:
@@ -531,7 +559,7 @@ def dependency_structured_reasons(evidence):
 def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_cache=None):
     """Merge process evidence and mark missing dumps or Python starts incomplete."""
     directory = Path(record_dir)
-    paths, opened, reasons = set(), set(), []
+    paths, opened, listed, reasons = set(), set(), set(), []
     structured = []
     lines_by_path = {}
     starts = {}
@@ -575,14 +603,14 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
         exit_path = directory / (token + DEPENDENCY_EXIT_SUFFIX)
         try:
             record = json.loads(exit_path.read_text())
-            expected = {'pid', 'paths', 'opened_paths', 'launches', 'non_python_launches',
+            expected = {'pid', 'paths', 'opened_paths', 'listed_directories', 'launches', 'non_python_launches',
                         'gaps', 'executed_lines', 'startup_execution_gap'}
             if (not isinstance(record, dict) or set(record) != expected
                     or type(record['pid']) is not int or record['pid'] != start['pid']
                     or type(record['startup_execution_gap']) is not bool
                     or any(not isinstance(record[key], list)
                            or any(not isinstance(item, str) for item in record[key])
-                           for key in ('paths', 'opened_paths', 'gaps'))
+                           for key in ('paths', 'opened_paths', 'listed_directories', 'gaps'))
                     or any(not isinstance(record[key], list)
                            or any(not dependency_valid_launch_record(item) for item in record[key])
                            for key in ('launches', 'non_python_launches'))):
@@ -595,6 +623,7 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
                 raise ValueError('invalid execution data')
             paths.update(record["paths"])
             opened.update(record["opened_paths"])
+            listed.update(record["listed_directories"])
             non_python_launches += len(record['non_python_launches'])
             for gap in record['gaps']:
                 dependency_add_reason(reasons, structured, gap, gap)
@@ -654,6 +683,8 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
                     if source_scope_cache is not None:
                         source_scope_cache['catalog_inputs'] = catalog_inputs
                 paths.update(catalog_inputs)
+                # A warm catalog skips the directory walk that a new source file would change.
+                listed.update(os.path.dirname(path) for path in catalog_inputs)
                 for path in DEPENDENCY_CATALOG_COMPILER_FILES:
                     paths.add(path)
                     lines_by_path.setdefault(path, set())
@@ -682,6 +713,7 @@ def merge_dependency_process_records(record_dir, root_pid=None, *, source_scope_
         except (OSError, UnicodeError, SyntaxError, ValueError) as error:
             dependency_add_reason(reasons, structured, "unreadable execution source",
                                   f"unreadable execution source {path}: {error}")
-    return {"paths": sorted(paths), "opened_paths": sorted(opened), "units": units,
+    return {"paths": sorted(paths), "opened_paths": sorted(opened),
+            "listed_directories": sorted(listed), "units": units,
             "complete": not reasons, "reasons": reasons, "reason_details": structured,
             "non_python_launches": non_python_launches}

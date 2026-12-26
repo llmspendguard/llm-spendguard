@@ -74,7 +74,7 @@ def check_recording_aggregation_reuses_source_scopes():
         source.write_text('def invoked():\n    return 1\n\ndef other():\n    return 2\n')
         relative = str(source.relative_to(RECORDING_REPO_ROOT))
         start = {'pid': 1, 'parent_pid': 0}
-        exit_record = {'pid': 1, 'paths': [relative], 'opened_paths': [], 'launches': [],
+        exit_record = {'pid': 1, 'paths': [relative], 'opened_paths': [], 'listed_directories': [], 'launches': [],
                        'non_python_launches': [], 'gaps': [], 'executed_lines': {relative: [1, 2]},
                        'startup_execution_gap': False}
         directory = Path(records)
@@ -119,7 +119,7 @@ def check_recording_aggregation_full_suite_scale():
             pid = index + 1
             (directory / 'process.start.json').write_text(json.dumps({'pid': pid, 'parent_pid': 0}))
             (directory / 'process.exit.json').write_text(json.dumps({
-                'pid': pid, 'paths': paths, 'opened_paths': [], 'launches': [], 'non_python_launches': [],
+                'pid': pid, 'paths': paths, 'opened_paths': [], 'listed_directories': [], 'launches': [], 'non_python_launches': [],
                 'gaps': [], 'executed_lines': execution, 'startup_execution_gap': False,
             }))
             directories.append(directory)
