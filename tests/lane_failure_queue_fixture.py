@@ -1,6 +1,5 @@
 """Observe the real free-recovery hold with virtual time and recorded storage."""
 import contextlib
-import sys
 import time
 from unittest.mock import patch
 
@@ -69,18 +68,11 @@ def observe_failure_queue(write_error=None):
     """Inject virtual sleep/clock while retaining queue logic and partition proof.
 
     A nonpositive poll interval fails instead of spinning on a stationary clock.
-    This fixture is sequential: the temporary time-module replacement is process-wide.
+    This fixture is sequential: the queue module uses this private clock during the observation.
     """
     observation = FailureQueueObservation(write_error)
-    real_hold = lane_queue.hold_free_recovery
-
-    def virtual_hold(*args, **kwargs):
-        # The queue imports time locally, so patch its import only during the hold.
-        with patch.dict(sys.modules, {"time": observation}):
-            return real_hold(*args, **kwargs)
-
     with contextlib.ExitStack() as stack:
-        stack.enter_context(patch.object(lane_queue, "hold_free_recovery", virtual_hold))
+        stack.enter_context(patch.object(lane_queue, "time", observation))
         stack.enter_context(patch.object(lane_queue, "record_open", observation.record_open))
         stack.enter_context(patch.object(lane_queue, "record_close", observation.record_close))
         stack.enter_context(patch.object(lane_queue, "admit_queue_owned_row", observation.admit_owned_row))
