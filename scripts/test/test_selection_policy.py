@@ -30,6 +30,8 @@ SELECTION_ALWAYS_FULL_PATTERNS = (
     'scripts/test/shadow_test_selection.py', 'scripts/test/test_selection_plan.py',
     'scripts/test/test_selection_policy.py', 'scripts/test/test_dependency_recording.py',
     'scripts/test/test_dependency_map_reader.py', 'scripts/test/dependency_execution_coverage.ini',
+    'scripts/test/dependency_process_journal.py', 'scripts/test/dependency_child_observation.py',
+    'scripts/test/dependency_isolated_child_bootstrap.py',
 )
 
 SELECTION_SOURCE_PREFIX = 'src/'

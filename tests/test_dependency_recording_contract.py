@@ -273,12 +273,28 @@ def check_missing_execution_record_is_incomplete():
         assert not evidence["complete"] and any("execution" in reason for reason in evidence["reasons"]), evidence
 
 
-def check_recorded_abrupt_exit_is_incomplete():
+def discard_recorded_journals(records):
+    """Leave only START records, as a process does whose journal could not be written."""
+    from scripts.test.dependency_process_journal import DEPENDENCY_JOURNAL_SUFFIX
+    journals = list(Path(records).glob('*' + DEPENDENCY_JOURNAL_SUFFIX))
+    assert journals
+    for journal in journals:
+        journal.unlink()
+
+
+def assert_unfinished_process_needs_its_journal(program, records):
+    """A process without an exit record is complete with its journal and incomplete without it."""
+    invoke_recording_probe(program, records)
+    assert_recording_probe_has_no_unexpected_gaps(collect_recording_probe(records))
+    discard_recorded_journals(records)
+    evidence = collect_recording_probe(records)
+    assert not evidence["complete"] and evidence["reasons"], evidence
+
+
+def check_recorded_abrupt_exit_needs_its_journal():
     with tempfile.TemporaryDirectory() as records:
-        program = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'import os; os._exit(0)'], check=True)"
-        invoke_recording_probe(program, records)
-        evidence = collect_recording_probe(records)
-        assert not evidence["complete"] and evidence["reasons"], evidence
+        assert_unfinished_process_needs_its_journal(
+            "import subprocess, sys; subprocess.run([sys.executable, '-c', 'import os; os._exit(0)'], check=True)", records)
 
 
 def check_recorded_fork_descendant_dependencies():
@@ -298,7 +314,7 @@ def check_recorded_fork_descendant_dependencies():
         assert_recording_probe_has_no_unexpected_gaps(evidence)
 
 
-def check_uninstrumented_multiprocessing_child_is_incomplete():
+def check_multiprocessing_child_without_recorder_environment_is_recorded():
     from scripts.test.test_dependency_recording import DEPENDENCY_PROCESS_DIR_ENV
     for method in RECORDING_MULTIPROCESSING_METHODS:
         with tempfile.TemporaryDirectory() as records:
@@ -308,8 +324,7 @@ def check_uninstrumented_multiprocessing_child_is_incomplete():
                        "child.start()\nchild.join()\nassert child.exitcode == 0\n")
             invoke_recording_probe(program, records)
             evidence = collect_recording_probe(records)
-            assert not evidence["complete"], (method, evidence)
-            assert any("Python launch" in reason for reason in evidence["reasons"]), (method, evidence)
+            assert_recording_probe_has_no_unexpected_gaps(evidence)
 
 
 def check_recorded_multiprocessing_spawn_descendant_dependencies():
@@ -360,12 +375,10 @@ def check_parent_launch_entries_match_started_children():
             assert len(parent["non_python_launches"]) == expected_non_python, (name, parent["non_python_launches"])
 
 
-def check_recorded_abrupt_fork_is_incomplete():
+def check_recorded_abrupt_fork_needs_its_journal():
     with tempfile.TemporaryDirectory() as records:
-        program = "import os\npid = os.fork()\nif not pid: os._exit(0)\nos.waitpid(pid, 0)\n"
-        invoke_recording_probe(program, records)
-        evidence = collect_recording_probe(records)
-        assert not evidence["complete"] and evidence["reasons"], evidence
+        assert_unfinished_process_needs_its_journal(
+            "import os\npid = os.fork()\nif not pid: os._exit(0)\nos.waitpid(pid, 0)\n", records)
 
 
 def check_uninstrumented_posix_spawn_is_incomplete():
@@ -392,28 +405,28 @@ def check_missing_process_record_is_incomplete():
         assert not evidence["complete"] and evidence["reasons"], evidence
 
 
-def check_killed_python_child_is_incomplete():
+def check_killed_python_child_needs_its_journal():
     with tempfile.TemporaryDirectory() as records:
         child = "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"
-        program = ("import signal, subprocess, sys\n"
-                   f"child = subprocess.run([sys.executable, '-c', {child!r}])\n"
-                   "assert child.returncode == -signal.SIGKILL\n")
-        invoke_recording_probe(program, records)
-        evidence = collect_recording_probe(records)
-        assert not evidence["complete"] and evidence["reasons"], evidence
+        assert_unfinished_process_needs_its_journal(
+            "import signal, subprocess, sys\n"
+            f"child = subprocess.run([sys.executable, '-c', {child!r}])\n"
+            "assert child.returncode == -signal.SIGKILL\n", records)
 
 
 def check_recorded_uninstrumented_python_is_incomplete():
+    # A program read from standard input is one of the launches that stay unobserved.
     with tempfile.TemporaryDirectory() as records:
-        program = "import subprocess, sys; subprocess.run([sys.executable, '-S', '-c', 'pass'], check=True)"
+        program = "import subprocess, sys; subprocess.run([sys.executable, '-S', '-'], stdin=subprocess.DEVNULL, check=True)"
         invoke_recording_probe(program, records)
         evidence = collect_recording_probe(records)
         assert not evidence["complete"] and evidence["reasons"], evidence
 
 
 def check_isolated_launch_reason_identifies_invocation():
+    # A program read from standard input is one of the launches that stay unobserved.
     with tempfile.TemporaryDirectory() as records:
-        program = "import subprocess, sys; subprocess.run([sys.executable, '-I', '-S', '-c', 'pass'], check=True)"
+        program = "import subprocess, sys; subprocess.run([sys.executable, '-I', '-S', '-'], stdin=subprocess.DEVNULL, check=True)"
         invoke_recording_probe(program, records)
         evidence = collect_recording_probe(records)
         reason = next(reason for reason in evidence['reasons'] if reason.startswith('Python launch without START'))
@@ -423,7 +436,7 @@ def check_isolated_launch_reason_identifies_invocation():
         exits = [json.loads(path.read_text()) for path in Path(records).glob('*' + DEPENDENCY_EXIT_SUFFIX)]
         launch = next(item for record in exits for item in record['launches']
                       if isinstance(item, dict) and item['kind'] == 'subprocess.Popen')
-        assert launch['argv'] == [sys.executable, '-I', '-S', '-c', 'pass'], launch
+        assert launch['argv'] == [sys.executable, '-I', '-S', '-'], launch
         assert launch['pythonpath_shim'] is True and launch['recorder_environment'] is True, launch
         assert '"isolated": true' in reason and '"no_site": true' in reason, reason
 
@@ -459,10 +472,11 @@ def check_legacy_written_map_preserves_selection():
 
 
 def check_indistinguishable_launches_remain_unattributed():
+    # A program read from standard input is one of the launches that stay unobserved.
     from scripts.test.test_dependency_recording import dependency_structured_reasons
     program = ("import subprocess, sys; "
-               "subprocess.run([sys.executable, '-I', '-c', 'pass', 'first'], check=True); "
-               "subprocess.run([sys.executable, '-I', '-c', 'pass', 'second'], check=True)")
+               "subprocess.run([sys.executable, '-I', '-', 'first'], stdin=subprocess.DEVNULL, check=True); "
+               "subprocess.run([sys.executable, '-I', '-', 'second'], stdin=subprocess.DEVNULL, check=True)")
     with tempfile.TemporaryDirectory() as records:
         invoke_recording_probe(program, records)
         reasons = dependency_structured_reasons(collect_recording_probe(records))
@@ -522,6 +536,7 @@ print(json.dumps(results))
 
 
 def check_recorded_interpreter_option_grammar():
+    # A program read from standard input is one of the launches that stay unobserved.
     from scripts.test.test_dependency_recording import dependency_launch_flags
     forms = (
         (['python', '-X', 'dev', '-I', '-c', 'pass'], True),
@@ -536,7 +551,8 @@ def check_recorded_interpreter_option_grammar():
         assert dependency_launch_flags(argv)['isolated'] is isolated, argv
     assert dependency_launch_flags(['python', '--unsupported-option']) == 'unknown'
     with tempfile.TemporaryDirectory() as records:
-        program = "import subprocess, sys; subprocess.run([sys.executable, '-X', 'dev', '-I', '-c', 'pass'], check=True)"
+        program = ("import subprocess, sys; "
+                   "subprocess.run([sys.executable, '-X', 'dev', '-I', '-'], stdin=subprocess.DEVNULL, check=True)")
         invoke_recording_probe(program, records)
         evidence = collect_recording_probe(records)
         reason = next(item for item in evidence['reasons'] if item.startswith('Python launch without START'))
@@ -548,17 +564,19 @@ def check_killed_start_reason_identifies_interpreter():
         child = 'import os, signal; os.kill(os.getpid(), signal.SIGKILL)'
         program = f'import subprocess, sys; subprocess.run([sys.executable, "-c", {child!r}])'
         invoke_recording_probe(program, records)
+        discard_recorded_journals(records)
         evidence = collect_recording_probe(records)
         reason = next(reason for reason in evidence['reasons'] if reason.startswith('START without readable exit record'))
         assert sys.executable in reason and child in reason, reason
 
 
 def check_launch_environment_presence_is_reported_without_values():
+    # A program read from standard input is one of the launches that stay unobserved.
     from unittest.mock import patch
     with tempfile.TemporaryDirectory() as records:
         program = ("import os, subprocess, sys; env = dict(os.environ); "
                    "env.pop('PYTHONPATH', None); env.pop('SPENDGUARD_TEST_DEPENDENCY_PROCESS_DIR', None); "
-                   "subprocess.run([sys.executable, '-S', '-c', 'pass'], env=env, check=True)")
+                   "subprocess.run([sys.executable, '-S', '-'], env=env, stdin=subprocess.DEVNULL, check=True)")
         with patch.dict(os.environ, {RECORDING_ENV_SENTINEL_KEY: RECORDING_ENV_SENTINEL_VALUE}):
             invoke_recording_probe(program, records)
         evidence = collect_recording_probe(records)
@@ -571,6 +589,7 @@ def check_launch_environment_presence_is_reported_without_values():
 def check_exec_start_reason_identifies_replaced_image():
     with tempfile.TemporaryDirectory() as records:
         invoke_recording_probe("import os, sys; os.execv(sys.executable, [sys.executable, '-c', 'pass'])", records)
+        discard_recorded_journals(records)
         evidence = collect_recording_probe(records)
         reason = next(reason for reason in evidence['reasons'] if reason.startswith('START without readable exit record'))
         assert f'"pid_start_count": {RECORDING_EXEC_START_COUNT}' in reason, reason
@@ -579,6 +598,7 @@ def check_exec_start_reason_identifies_replaced_image():
 def check_recorded_pid_start_count_states_observation():
     with tempfile.TemporaryDirectory() as records:
         invoke_recording_probe("import os, sys; os.execv(sys.executable, [sys.executable, '-c', 'pass'])", records)
+        discard_recorded_journals(records)
         evidence = collect_recording_probe(records)
         reason = next(item for item in evidence['reasons'] if item.startswith('START without readable exit record'))
         assert json.loads(reason.split(' :: ', 1)[1])['pid_start_count'] == RECORDING_EXEC_START_COUNT, reason
@@ -586,10 +606,12 @@ def check_recorded_pid_start_count_states_observation():
 
 
 def check_recorded_reason_detail_json_round_trip():
+    # A program read from standard input is one of the launches that stay unobserved.
     from scripts.test.test_dependency_recording import dependency_structured_reasons, DEPENDENCY_DETAIL_SEPARATOR
     argument = "quote '] [\" mixed"
     with tempfile.TemporaryDirectory() as records:
-        program = f"import subprocess, sys; subprocess.run([sys.executable, '-I', '-c', 'pass', {argument!r}], check=True)"
+        program = ("import subprocess, sys; "
+                   f"subprocess.run([sys.executable, '-I', '-', {argument!r}], stdin=subprocess.DEVNULL, check=True)")
         invoke_recording_probe(program, records)
         evidence = collect_recording_probe(records)
         reason = next(item for item in evidence['reasons'] if item.startswith('Python launch without START'))
@@ -628,12 +650,13 @@ def check_python_named_noninterpreter_is_not_a_descendant_gap():
 
 
 def check_path_resolved_interpreter_is_accounted():
+    # A program read from standard input is one of the launches that stay unobserved.
     with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as records:
         executable = Path(fixture) / "interpreter_alias"
         executable.symlink_to(sys.executable)
         program = ("import os, subprocess\n"
                    f"os.environ['PATH'] = {fixture!r} + os.pathsep + os.environ.get('PATH', '')\n"
-                   f"subprocess.run([{executable.name!r}, '-S', '-c', 'pass'], check=True)\n")
+                   f"subprocess.run([{executable.name!r}, '-S', '-'], stdin=subprocess.DEVNULL, check=True)\n")
         invoke_recording_probe(program, records)
         evidence = collect_recording_probe(records)
         assert not evidence["complete"] and evidence["reasons"], evidence
@@ -745,9 +768,10 @@ def check_existing_directory_is_rejected_as_map_output():
 
 
 def check_alternate_python_and_non_python_launches():
+    # A program read from standard input is one of the launches that stay unobserved.
     with tempfile.TemporaryDirectory() as records:
         executable = shutil.which('python3')
-        program = (f"import subprocess; subprocess.run([{executable!r}, '-S', '-c', 'pass'], check=True); "
+        program = (f"import subprocess; subprocess.run([{executable!r}, '-S', '-'], stdin=subprocess.DEVNULL, check=True); "
                    f"subprocess.run([{shutil.which('true')!r}], check=True)")
         invoke_recording_probe(program, records)
         evidence = collect_recording_probe(records)
@@ -1106,8 +1130,8 @@ RECORDING_CONTRACT_CHECKS = (
     check_recording_overrides_inherited_coverage_config,
     check_dependency_paths_reuse_interpreter_roots,
     check_missing_execution_record_is_incomplete,
-    check_recorded_abrupt_exit_is_incomplete,
-    check_killed_python_child_is_incomplete,
+    check_recorded_abrupt_exit_needs_its_journal,
+    check_killed_python_child_needs_its_journal,
     check_recorded_uninstrumented_python_is_incomplete,
     check_isolated_launch_reason_identifies_invocation,
     check_recorded_interpreter_option_grammar,
@@ -1127,9 +1151,9 @@ RECORDING_CONTRACT_CHECKS = (
     check_missing_process_record_is_incomplete,
     check_recorded_fork_descendant_dependencies,
     check_parent_launch_entries_match_started_children,
-    check_uninstrumented_multiprocessing_child_is_incomplete,
+    check_multiprocessing_child_without_recorder_environment_is_recorded,
     check_recorded_multiprocessing_spawn_descendant_dependencies,
-    check_recorded_abrupt_fork_is_incomplete,
+    check_recorded_abrupt_fork_needs_its_journal,
     check_uninstrumented_posix_spawn_is_incomplete,
     check_exec_without_exit_is_incomplete,
     check_recording_preserves_interpreter_mode,
