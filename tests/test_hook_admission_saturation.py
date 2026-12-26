@@ -8,11 +8,11 @@ import time
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from _private_module_time import private_module_time
-
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix=__name__)
+
+from _private_module_time import private_module_time
 
 from spendguard import config, dispatch
 

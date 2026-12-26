@@ -17,11 +17,11 @@ import sys
 import tempfile
 from unittest.mock import Mock, patch
 
-from _private_module_time import private_module_time
-
 from _pytest_fixture_bridge import align_test_startup_home
 
 OWNER_TABLE_HOME = align_test_startup_home(prefix="spendguard-agent-owner-home-")
+
+from _private_module_time import private_module_time
 
 import psutil
 
