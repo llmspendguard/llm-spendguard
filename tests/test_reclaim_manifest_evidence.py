@@ -6,8 +6,11 @@ align_test_startup_home(prefix="sg-test-reclaim-evidence-")
 from pathlib import Path
 from itertools import repeat
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from _private_module_time import private_module_time
+
+from spendguard.platform import home_reclaim_manifest_evidence
 from spendguard.platform.home_reclaim import HomeReclaimRefusal, RECLAIM_DEFAULT_PROTECTION, _contained_tree_size
 from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_tree_under_age
 from spendguard.platform.home_reclaim_allocation_ownership import check_reclaim_open_paths
@@ -67,7 +70,8 @@ def test_reclaim_evidence_resumes_and_reports_refusals():
         while True:
             try:
                 clock = repeat(0) if deferred >= 3 else [0, 1]
-                with patch("spendguard.platform.home_reclaim_manifest_evidence.time.monotonic", side_effect=clock):
+                with patch.object(home_reclaim_manifest_evidence, "time", private_module_time(
+                        home_reclaim_manifest_evidence, monotonic=Mock(side_effect=clock))):
                     actual = reclaim_manifest_evidence(manifest, home, RECLAIM_DEFAULT_PROTECTION, True, 0, set(), 1)
                 break
             except ReclaimTickDeferred:
@@ -130,7 +134,8 @@ def test_reclaim_resumed_evidence_rejects_nested_directory_changes():
         while manifest.list_next_directory():
             pass
         try:
-            with patch("spendguard.platform.home_reclaim_manifest_evidence.time.monotonic", side_effect=[0, 1]):
+            with patch.object(home_reclaim_manifest_evidence, "time", private_module_time(
+                    home_reclaim_manifest_evidence, monotonic=Mock(side_effect=[0, 1]))):
                 reclaim_manifest_evidence(manifest, home, RECLAIM_DEFAULT_PROTECTION, True, 0, set(), 1)
         except ReclaimTickDeferred:
             pass

@@ -8,6 +8,8 @@ import threading
 import time
 from unittest.mock import Mock, patch
 
+from _private_module_time import private_module_time
+
 from spendguard import codex_daemon, config
 from spendguard.manage.token_operations.dispatch import DispatchTimeout
 from spendguard.manage.token_operations import lane_recovery
@@ -118,7 +120,7 @@ def test_pool_fan_execution_budget_begins_after_admission():
         assert timeout == _TEST_ADMISSION_BUDGET_S
         now[0] += _TEST_WAIT_S
     with patch.object(config, "codex_daemon_admission_settings", return_value=admission), \
-            patch.object(codex_daemon.time, "monotonic", side_effect=lambda: now[0]), \
+            patch.object(codex_daemon, "time", private_module_time(codex_daemon, monotonic=lambda: now[0])), \
             patch.object(pool, "_slots", Mock(acquire=Mock(side_effect=acquire_after_wait))), \
             patch.object(worker, "run_warm", wraps=worker.run_warm) as run:
         result = pool.pool_run_warm(_TEST_PROMPT, timeout=_TEST_EXECUTION_BUDGET_S,
@@ -148,7 +150,8 @@ def test_pool_expired_admission_never_acquires_idle_worker():
     admitted = Mock()
     slots = Mock()
     with patch.object(config, "codex_daemon_admission_settings", return_value=admission), \
-            patch.object(codex_daemon.time, "monotonic", return_value=_TEST_WAIT_S), \
+            patch.object(codex_daemon, "time", private_module_time(
+                    codex_daemon, monotonic=Mock(return_value=_TEST_WAIT_S))), \
             patch.object(pool, "_slots", slots), \
             patch.object(worker, "run_warm", wraps=worker.run_warm) as run:
         result = pool.pool_run_warm(_TEST_PROMPT, admission_timeout=0.0,

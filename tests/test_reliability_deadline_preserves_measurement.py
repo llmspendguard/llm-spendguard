@@ -1,6 +1,9 @@
 """A deadline records an attempt without replacing actual health evidence."""
 from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-deadline-preserves-")
+from unittest.mock import Mock
+
+from _private_module_time import private_module_time
 
 from spendguard import reliability
 
@@ -136,7 +139,8 @@ def test_scheduled_lane_timeout_classifies_actual_deadline_exhaustion():
     row = {"lane": "fixture-lane", "ok": False, "timed_out": True, "error": "probe timed out"}
     with patch.object(lanes.config, "_cfg_get", return_value={}), \
          patch.object(lanes, "_run_lane_probe", side_effect=lambda *args: dict(row)), \
-         patch.object(lanes.time, "monotonic", side_effect=[0, deadline - 1, 0, deadline]):
+         patch.object(lanes, "time", private_module_time(
+                 lanes, monotonic=Mock(side_effect=[0, deadline - 1, 0, deadline]))):
         early = lanes._scheduled_lane_probe(row["lane"], None, CLIPPED_PROBE_TIMEOUT_S, deadline)
         exhausted = lanes._scheduled_lane_probe(row["lane"], None, CLIPPED_PROBE_TIMEOUT_S, deadline)
     assert early["error"] == "probe timed out"

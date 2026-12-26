@@ -18,7 +18,9 @@ from _script_checks import record_script_check
 from spendguard import lanes, subscription_exec, codex_exec, antigravity_exec, zai_exec, kimi_exec, grok_exec
 from spendguard import lane_registry   # the ONE lane data table (a submodule import, like lane_catalog elsewhere)
 from spendguard import config          # re-exports CLI_TEST_OFFLINE_ENVIRONMENT_KEY, the offline-guard SSOT
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 fails = []
 
@@ -182,7 +184,7 @@ _max_age_seconds = _max_age_hours * lanes._HEADROOM_SECONDS_PER_HOUR
 _reset = _now + _max_age_seconds
 _exhausted = {"lane": "claude-code", "provider": "anthropic", "remaining_pct": 0,
               "buckets": [{"remaining_pct": 0, "reset_ts": _reset}], "known": True}
-with patch.object(lanes.time, "time", return_value=_now):
+with patch.object(lanes, "time", private_module_time(lanes, time=Mock(return_value=_now))):
     _snap([{"lane": "codex", "provider": "openai", "remaining_pct": None, "buckets": None, "known": False}], _now)
     record_script_check(fails, "unknown-quota lane never nudges", lanes.overage_nudge_line(do_fetch=False) is None)
     # a KNOWN lane comfortably above the warn level → silent

@@ -9,6 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from _private_module_time import private_module_time
+
 from spendguard.generate.execution import adapters
 from spendguard import vendor_call
 
@@ -45,8 +47,8 @@ def adapter_timing_fake_sdk_import(name, *args, **kwargs):
 
 
 with (patch("builtins.__import__", side_effect=adapter_timing_fake_sdk_import),
-      patch.object(adapters.time, "time", side_effect=lambda: clock[0]),
-      patch.object(adapters.time, "monotonic", side_effect=lambda: clock[0]),
+      patch.object(adapters, "time", private_module_time(
+          adapters, time=lambda: clock[0], monotonic=lambda: clock[0])),
       patch.object(adapters.config, "api_key", return_value=TEST_KEY),
       patch.object(vendor_call, "served_check", return_value="served")):
     result = adapters._call_once(TEST_MODEL, TEST_PROMPT, max_tokens=TEST_OUTPUT_TOKENS, _skip_lane=True)

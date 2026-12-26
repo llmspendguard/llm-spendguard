@@ -4,7 +4,9 @@ align_test_startup_home(prefix="sg-lane-window-")
 
 import os
 import threading
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 from spendguard import dispatch
 
@@ -29,7 +31,8 @@ def test_lane_admission_uses_configured_poll_interval():
         try:
             for adaptive in (False, True):
                 try:
-                    with patch.object(dispatch.time, "sleep", side_effect=observe_poll):
+                    with patch.object(dispatch, "time", private_module_time(
+                            dispatch, sleep=Mock(side_effect=observe_poll))):
                         dispatch._acquire_xp(KEY, 1, POLL_TEST_DEADLINE_S, adaptive=adaptive)
                 except PollObserved:
                     pass

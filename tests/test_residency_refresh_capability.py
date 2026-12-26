@@ -7,7 +7,9 @@ import contextlib
 import io
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 import spendguard
 from spendguard import claudecode, config
@@ -48,7 +50,8 @@ def exercise_residency_refresh_capability():
     assert 'unknown' not in claudecode.residency_summary_lines(refresh_command=command)[0]
     cache_path = Path(config.db_path()).parent / claudecode.RESIDENCY_SUMMARY_CACHE_NAME
     cached = json.loads(cache_path.read_text())
-    with patch.object(claudecode.time, 'time', return_value=cached['ts'] + claudecode.RESIDENCY_SUMMARY_FRESHNESS_SECONDS):
+    with patch.object(claudecode, "time", private_module_time(
+            claudecode, time=Mock(return_value=cached['ts'] + claudecode.RESIDENCY_SUMMARY_FRESHNESS_SECONDS))):
         stale = claudecode.residency_summary_lines(refresh_command=command)[0]
     assert f'age {claudecode.RESIDENCY_SUMMARY_FRESHNESS_SECONDS:g}s' in stale
     assert f'limit {claudecode.RESIDENCY_SUMMARY_FRESHNESS_SECONDS:g}s' in stale

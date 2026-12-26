@@ -12,6 +12,9 @@ import atexit
 import os
 import shutil
 from unittest.mock import patch
+
+from _private_module_time import private_module_time
+
 import sys
 import tempfile
 
@@ -40,7 +43,7 @@ def ck(label, cond):
 
 # no real backoff wait in-test (design does ONE confirming re-check on an unreadable token)
 codex_exec._AUTH_RECHECK_BACKOFF_S = 0.0
-codex_exec.time.sleep = lambda *_: None
+codex_exec.time = private_module_time(codex_exec, sleep=lambda *_: None)
 codex_exec._bin = lambda: "/fake/codex"
 
 class _R:

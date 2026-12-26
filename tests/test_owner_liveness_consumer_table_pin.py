@@ -15,7 +15,9 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -118,7 +120,8 @@ def run_owner_table_cell(case, root):
          patch.object(psutil, "process_iter", return_value=[server]), \
          patch.object(journal, "durable_execution_store_root", return_value=root), \
          patch.object(journal, "owned_process_group_alive", return_value=False), \
-         patch.object(journal.os, "fsync"), patch.object(journal.time, "sleep", side_effect=OwnerTableStopPolling), \
+         patch.object(journal.os, "fsync"), patch.object(journal, "time", private_module_time(
+                 journal, sleep=Mock(side_effect=OwnerTableStopPolling))), \
          patch.object(jobs, "_open_delegate_jobs_connection", side_effect=table_connection), \
          patch.object(jobs, "_open_delegate_jobs_readonly_connection", side_effect=table_connection), \
          patch.object(jobs.datetime, "datetime", OwnerTableClock), \

@@ -15,6 +15,8 @@ import sys
 import tempfile
 from unittest.mock import Mock, patch
 
+from _private_module_time import private_module_time
+
 import psutil
 
 
@@ -198,7 +200,8 @@ def assert_cancel_group_timeout_warns_and_returns():
                              PROCESS_GROUP_TEST_TERM_GRACE_S,
                              PROCESS_GROUP_TEST_TERM_GRACE_S + PROCESS_GROUP_TEST_KILL_GRACE_S))
     with patch.object(process_group_reaper.os, "killpg", return_value=None), \
-            patch.object(process_group_reaper.time, "monotonic", side_effect=monotonic_values):
+            patch.object(process_group_reaper, "time", private_module_time(
+                    process_group_reaper, monotonic=Mock(side_effect=monotonic_values))):
         reaped = process_group_reaper.reap_process_group_bounded(
             os.getpid(), terminate_grace_s=PROCESS_GROUP_TEST_TERM_GRACE_S,
             force_kill_grace_s=PROCESS_GROUP_TEST_KILL_GRACE_S,

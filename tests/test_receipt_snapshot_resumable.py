@@ -10,7 +10,9 @@ import threading  # noqa: E402
 from contextlib import ExitStack, nullcontext  # noqa: E402
 from pathlib import Path  # noqa: E402
 from tempfile import TemporaryDirectory  # noqa: E402
-from unittest.mock import patch  # noqa: E402
+from unittest.mock import Mock, patch  # noqa: E402
+
+from _private_module_time import ledger_budget_clock
 
 from spendguard.analyze.spend_reporting import receipt_snapshot_materializer as materializer, receipt_render  # noqa: E402
 from spendguard.manage import admission  # noqa: E402
@@ -52,7 +54,8 @@ def exercise_receipt_resume_invalidation(change):
     estimate_calls = []
     with TemporaryDirectory() as directory, ExitStack() as stack:
         path = Path(directory) / "receipt.json"
-        stack.enter_context(patch.object(materializer.time, "monotonic", return_value=RESUME_MONOTONIC_START))
+        stack.enter_context(ledger_budget_clock(
+            Mock(return_value=RESUME_MONOTONIC_START), materializer))
         stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
         stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
         stack.enter_context(patch.object(materializer, "_est_cells", side_effect=lambda: estimate_calls.append(True) or []))
@@ -120,7 +123,8 @@ def test_receipt_discards_generation_when_midnight_arrives_at_publication():
         path = Path(directory) / "receipt.json"
         previous_snapshot = json.dumps({"render_snapshot": {"as_of": PUBLICATION_CLOCK_START.isoformat()}})
         path.write_text(previous_snapshot)
-        stack.enter_context(patch.object(materializer.time, "monotonic", return_value=RESUME_MONOTONIC_START))
+        stack.enter_context(ledger_budget_clock(
+            Mock(return_value=RESUME_MONOTONIC_START), materializer))
         stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
         stack.enter_context(patch.object(materializer._dt, "datetime", PublicationClock))
         stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
@@ -160,7 +164,8 @@ def test_receipt_resume_publishes_same_cells_as_uninterrupted():
     with TemporaryDirectory() as directory, ExitStack() as stack:
         path = Path(directory) / "receipt.json"
         stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
-        stack.enter_context(patch.object(materializer.time, "monotonic", return_value=RESUME_MONOTONIC_START))
+        stack.enter_context(ledger_budget_clock(
+            Mock(return_value=RESUME_MONOTONIC_START), materializer))
         stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
         stack.enter_context(patch.object(admission, "receipt_flow_project", return_value=None))
         stack.enter_context(patch.object(admission, "receipt_snapshot_projects", return_value=[]))
@@ -226,7 +231,8 @@ def test_receipt_checkpoint_batches_completed_cells_on_deferral():
     with TemporaryDirectory() as directory, ExitStack() as stack:
         path = Path(directory) / "receipt.json"
         stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
-        stack.enter_context(patch.object(materializer.time, "monotonic", return_value=RESUME_MONOTONIC_START))
+        stack.enter_context(ledger_budget_clock(
+            Mock(return_value=RESUME_MONOTONIC_START), materializer))
         stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
         stack.enter_context(patch.object(admission, "receipt_flow_project", return_value=None))
         stack.enter_context(patch.object(materializer, "_est_cells", return_value=[]))

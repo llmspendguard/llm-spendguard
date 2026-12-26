@@ -10,6 +10,9 @@ import time
 import threading
 from contextlib import contextmanager, ExitStack
 from unittest.mock import patch
+
+from _private_module_time import ledger_budget_clock
+
 from types import SimpleNamespace
 
 from _pytest_fixture_bridge import run_pytest_style
@@ -93,18 +96,18 @@ def test_wal_checkpoint_reports_pin_then_retries_after_release(tmp_path, monkeyp
         writer.execute(WAL_GUARD_SQL_INSERT, (bytes(WAL_GUARD_PAYLOAD_BYTES),))
         writer.commit()
         clock = [WAL_GUARD_CLOCK_START_S]
-        monkeypatch.setattr(maintenance.time, "monotonic", lambda: clock[0])
         monkeypatch.setattr(maintenance.ledger_connection_accessors,
                             "read_wal_checkpoint_interval_seconds", lambda: WAL_GUARD_INTERVAL_S)
-        first = maintenance.maintain_ledger_wal_if_due(ledger_path)
-        assert first.status == maintenance.WAL_CHECKPOINT_BUSY, first
-        assert warnings and warnings[-1][-1].status == maintenance.WAL_CHECKPOINT_BUSY
-        assert maintenance.maintain_ledger_wal_if_due(ledger_path).status == maintenance.WAL_CHECKPOINT_SKIPPED
-        reader.rollback()
-        clock[0] += WAL_GUARD_INTERVAL_S
-        retry = maintenance.maintain_ledger_wal_if_due(ledger_path)
-        assert retry.status == maintenance.WAL_CHECKPOINT_SUCCESS, retry
-        assert pathlib.Path(str(ledger_path) + "-wal").stat().st_size == 0
+        with ledger_budget_clock(lambda: clock[0], maintenance):
+            first = maintenance.maintain_ledger_wal_if_due(ledger_path)
+            assert first.status == maintenance.WAL_CHECKPOINT_BUSY, first
+            assert warnings and warnings[-1][-1].status == maintenance.WAL_CHECKPOINT_BUSY
+            assert maintenance.maintain_ledger_wal_if_due(ledger_path).status == maintenance.WAL_CHECKPOINT_SKIPPED
+            reader.rollback()
+            clock[0] += WAL_GUARD_INTERVAL_S
+            retry = maintenance.maintain_ledger_wal_if_due(ledger_path)
+            assert retry.status == maintenance.WAL_CHECKPOINT_SUCCESS, retry
+            assert pathlib.Path(str(ledger_path) + "-wal").stat().st_size == 0
     finally:
         reader.close()
         writer.close()

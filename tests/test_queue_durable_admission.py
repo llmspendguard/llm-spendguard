@@ -5,6 +5,9 @@ import contextlib
 import datetime
 import sqlite3
 from unittest.mock import patch
+
+from _private_module_time import only_on_this_thread
+
 import pytest
 from spendguard.manage.token_operations import lane_queue
 from _queue_gated_fixture import install_queue_fixture_gates
@@ -135,7 +138,7 @@ def test_queue_hold_retries_saturation_but_stops_after_admission():
             return {"error": "busy", "reason": "dispatch_saturated"}
         execution_accessors.admit_prepared_provider_call(lambda: provider_calls.append(True))
         return {"error": "connection lost", "reason": "broker_connection_lost_after_admission"}
-    with patch.object(time, "monotonic", side_effect=lambda: clock["now"]), \
+    with patch("time.monotonic", only_on_this_thread("monotonic", lambda: clock["now"])), \
          patch.object(lane_recovery, "lane_retry_delay", return_value=SATURATION_FIXTURE_DELAY_S):
         result = lane_queue.hold_free_recovery("hold-poll-admission", "fixture", invoke, deadline_s=5, poll_s=0,
                                                wait_for_poll=advance_clock)

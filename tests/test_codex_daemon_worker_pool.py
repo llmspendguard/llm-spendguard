@@ -15,6 +15,8 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from _private_module_time import private_module_time
+
 os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp(prefix="sg-codex-pool-"))
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
@@ -202,7 +204,7 @@ def test_pool_handshake_timeouts_back_off_and_reach_lane_health():
         # The health consumer has a freshness deadline; own its clock so scheduler
         # delays cannot turn this propagation test into a stale-snapshot test.
         with patch.object(lanes.config, "load_state", return_value=health), \
-                patch.object(lanes.time, "time", return_value=health["asof"]):
+                patch.object(lanes, "time", private_module_time(lanes, time=Mock(return_value=health["asof"]))):
             row = lanes._merge_codex_pool_health_snapshot([{"lane": "codex"}])[0]
         assert row["pool_degraded_count"] == POOL_HANDSHAKE_SLOT_COUNT
         assert row["pool_effective_size"] == POOL_HANDSHAKE_SLOT_COUNT
@@ -217,7 +219,8 @@ def test_pool_monitor_publishes_bounded_degraded_health():
         with patch.object(pool._pool_stopping, "wait", side_effect=[False, True]), \
                 patch.object(config, "save_state") as save, \
                 patch.object(config, "CODEX_POOL_HEALTH_STATE_NAME", "pool-health-fixture", create=True), \
-                patch.object(codex_daemon.time, "time", return_value=POOL_EVENT_TIMEOUT_S), \
+                patch.object(codex_daemon, "time", private_module_time(
+                        codex_daemon, time=Mock(return_value=POOL_EVENT_TIMEOUT_S))), \
                 patch.object(codex_daemon, "_reap_codex_orphans"), \
                 patch.object(codex_daemon._execution_accessors, "resolve_reap_execution_codex_sessions",
                              return_value={"errors": []}):

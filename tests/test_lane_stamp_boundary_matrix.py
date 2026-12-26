@@ -12,7 +12,9 @@ import subprocess
 import sys
 import tempfile
 import types
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 ISOLATION_ARGUMENT = "--owned-temp-home"
 ISOLATION_PREFIX = "spendguard-agent-stamp-matrix-"
@@ -33,7 +35,7 @@ os.environ["SPENDGUARD_HOME"] = str(owned_home)
 from spendguard import config
 from spendguard.analyze.treasury import lane_value
 from spendguard.store.reference_data import lane_catalog, pricing, reference_data_accessors
-from spendguard.store.spend_search import effective_ledger_admission_deadline, ledger_query_work_scope
+from spendguard.store.spend_search import effective_ledger_admission_deadline, ledger_query_work_scope, ledger_read
 from spendguard.store.spend_search.ledger_read_contracts import (
     LedgerReadTimeout, LedgerReadTooLarge, LedgerSettlementIncomplete,
 )
@@ -163,7 +165,8 @@ def matrix_run_case(module, case):
             elif case == "invalid card retry":
                 stack.enter_context(patch.object(pricing, "price", side_effect=matrix_invalid_then_valid_card))
             elif case == "pricing deadline":
-                stack.enter_context(patch("spendguard.store.spend_search.ledger_read.time.monotonic", side_effect=lambda: clock[0]))
+                stack.enter_context(patch.object(ledger_read, "time", private_module_time(
+                        ledger_read, monotonic=lambda: clock[0])))
                 stack.enter_context(patch.object(lane_catalog, "use_name_cost", matrix_slow_price))
                 if module is lane_value:
                     original_card_resolver = reference_data_accessors.resolve_use_name_price_card
@@ -174,7 +177,8 @@ def matrix_run_case(module, case):
                     stack.enter_context(patch.object(reference_data_accessors, "resolve_use_name_price_card", matrix_slow_card))
             try:
                 if case == "refresh success":
-                    stack.enter_context(patch.object(module.time, "time", return_value=MATRIX_BUDGET_SECONDS))
+                    stack.enter_context(patch.object(module, "time", private_module_time(
+                            module, time=Mock(return_value=MATRIX_BUDGET_SECONDS))))
                     result = module.refresh_lane_value_if_stale()
                 else:
                     result = module.stamp_from_ledger()

@@ -5,6 +5,8 @@ align_test_startup_home(prefix="sg-test-receipt-share-")
 
 from unittest.mock import patch  # noqa: E402
 
+from _private_module_time import private_module_time
+
 from spendguard.manage.token_operations import lane_queue  # noqa: E402
 from spendguard.analyze import spend_reporting  # noqa: E402
 
@@ -33,7 +35,7 @@ def test_receipt_share_preserves_time_for_following_maintenance():
     with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
          patch.object(lane_queue, "_release_drain_lock"), \
          patch.object(lane_queue, "RECEIPT_MAINTENANCE_SHARE", RECEIPT_TEST_SHARE, create=True), \
-         patch.object(lane_queue.time, "monotonic", side_effect=lambda: clock[0]), \
+         patch.object(lane_queue, "time", private_module_time(lane_queue, monotonic=lambda: clock[0])), \
          patch.object(lane_queue, "maintain_ledger_space_report"), \
          patch.object(lane_queue, "read_background_maintenance_status", return_value={"latest": {}}), \
          patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_selected), \

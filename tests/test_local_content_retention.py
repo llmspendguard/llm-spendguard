@@ -12,6 +12,7 @@ import tempfile
 import time
 from unittest import mock
 
+from _private_module_time import private_module_time
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -60,8 +61,10 @@ while content_retention.read_retained_call_content(connection, result["call_id"]
     if time.monotonic() >= retention_deadline:
         raise AssertionError("governed-call content was not retained before the deadline")
     time.sleep(CONTENT_RETENTION_ASYNC_POLL_SECONDS)
+retention_clock = mock.Mock(return_value=CONTENT_RETENTION_TEST_MONOTONIC_START)
 with mock.patch.object(content_retention, "_content_retention_last_purge_time", None), \
-        mock.patch.object(content_retention.time, "monotonic", return_value=CONTENT_RETENTION_TEST_MONOTONIC_START) as retention_clock, \
+        mock.patch.object(content_retention, "time", private_module_time(
+                content_retention, monotonic=retention_clock)), \
         mock.patch.object(content_retention, "_purge_expired_content_rows", wraps=content_retention._purge_expired_content_rows) as retention_purge:
     for retention_open_index in range(CONTENT_RETENTION_THROTTLE_TEST_OPENS):
         content_retention._content_retention_db().close()

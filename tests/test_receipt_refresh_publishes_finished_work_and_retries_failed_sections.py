@@ -9,6 +9,8 @@ from pathlib import Path  # noqa: E402
 from tempfile import TemporaryDirectory  # noqa: E402
 from unittest.mock import patch  # noqa: E402
 
+from _private_module_time import ledger_budget_clock
+
 from spendguard.analyze import measurement  # noqa: E402
 from spendguard.analyze.spend_reporting import receipt_render, receipt_snapshot_materializer as materializer  # noqa: E402
 from spendguard.egress import ReceiptSectionUnavailable  # noqa: E402
@@ -60,7 +62,7 @@ def receipt_tick_bench():
         def stand_in(owner, name, value):
             bench.cells[name] = stack.enter_context(patch.object(owner, name, return_value=value))
 
-        stack.enter_context(patch.object(materializer.time, "monotonic", side_effect=lambda: bench.now))
+        stack.enter_context(ledger_budget_clock(lambda: bench.now, materializer))
         stand_in(materializer, "_receipt_aggregate_cache_path", bench.path)
         stand_in(admission, "receipt_snapshot_closed_days_ready", True)
         stand_in(money_ledger, "read_closed_day_change_counter", LEDGER_GENERATION)

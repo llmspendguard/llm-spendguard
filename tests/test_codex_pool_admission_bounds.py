@@ -3,6 +3,7 @@
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-codex-pool-admission-bounds-")
+import contextlib
 import os
 from concurrent.futures import ThreadPoolExecutor
 import socket
@@ -15,7 +16,11 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from _private_module_time import private_module_time, run_on_unrelated_thread
+
+
 from spendguard import codex_daemon, codex_daemon_broker, config
+from spendguard.manage.token_operations import dispatch, warm_stdio_daemon
 from spendguard.store.configuration import config_store  # _cfg moved here; admission settings read it bare
 from spendguard.dispatch import DispatchTimeout, _Bucket
 
@@ -191,13 +196,19 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
         local = Mock()
         broker = codex_daemon_broker._CodexDaemonBroker(local)
         connection = Mock()
-        connection.connect.side_effect = ConnectionResetError()
+        delays = []
+
+        def reset_connection_on_loaded_host(*_args):
+            run_on_unrelated_thread("sleep", 0)
+            raise ConnectionResetError()
+
+        connection.connect.side_effect = reset_connection_on_loaded_host
         with patch.object(codex_daemon_broker.socket, "socket", return_value=connection), \
                 patch.object(codex_daemon_broker, "_CONNECT_ATTEMPT_CAP", ADMISSION_TEST_BROKER_ATTEMPT_CAP), \
-                patch.object(codex_daemon_broker.time, "sleep") as sleep:
+                patch.object(codex_daemon_broker, "time",
+                             private_module_time(codex_daemon_broker, sleep=delays.append)):
             self.assertIsNone(broker._call_owner({}))
         self.assertEqual(connection.connect.call_count, ADMISSION_TEST_BROKER_ATTEMPT_CAP)
-        delays = [call.args[0] for call in sleep.call_args_list]
         self.assertEqual(len(delays), ADMISSION_TEST_BROKER_ATTEMPT_CAP - 1)
         self.assertTrue(all(later > earlier for earlier, later in zip(delays, delays[1:])))
 
@@ -329,7 +340,8 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
         header = codex_daemon_broker._FRAME_HEADER.pack(len(payload))
         connection.recv.side_effect = [header, payload]
         started = time.monotonic()
-        with patch.object(codex_daemon_broker.time, "monotonic", side_effect=[started, started + ADMISSION_TEST_WAIT_S]):
+        with patch.object(codex_daemon_broker, "time", private_module_time(
+                codex_daemon_broker, monotonic=Mock(side_effect=[started, started + ADMISSION_TEST_WAIT_S]))):
             with self.assertRaisesRegex(TimeoutError, "request-read deadline"):
                 codex_daemon_broker._receive_frame(connection, started + ADMISSION_TEST_READ_S)
         self.assertEqual(connection.recv.call_count, 1)
@@ -402,12 +414,15 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
             return [], [], []
 
         try:
-            with patch.object(worker, "ensure_running", side_effect=start_full_pipe_worker), \
+            with contextlib.ExitStack() as fixed_clock, \
+                    patch.object(worker, "ensure_running", side_effect=start_full_pipe_worker), \
                     patch.object(worker, "shutdown"), patch.object(worker, "running", return_value=True), \
                     patch.object(worker, "_schedule_idle_shutdown"), \
                     patch("spendguard.manage.token_operations.warm_stdio_daemon.select.select",
-                          side_effect=refuse_full_pipe), \
-                    patch("time.monotonic", return_value=ADMISSION_TEST_WAIT_S):
+                          side_effect=refuse_full_pipe):
+                for module in (codex_daemon, dispatch, warm_stdio_daemon):
+                    fixed_clock.enter_context(patch.object(
+                        module, "time", private_module_time(module, monotonic=lambda: ADMISSION_TEST_WAIT_S)))
                 result = pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_READ_S,
                                        recycle_on_timeout=False)
                 self.assertTrue(recovery_started.wait(ADMISSION_TEST_WAIT_S))

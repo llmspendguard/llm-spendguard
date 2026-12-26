@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
+from _private_module_time import only_on_this_thread
+
 import pytest
 
 from spendguard.manage.admission import budget
@@ -72,7 +74,7 @@ def _run_metered_snapshot_attempt(state_path, _lease):
             return self.connection.execute(*args, **kwargs)
 
     with patch.object(sqlite3, "connect", side_effect=MeteredSnapshotConnection), \
-            patch.object(time, "monotonic", side_effect=lambda: clock[0]):
+            patch("time.monotonic", only_on_this_thread("monotonic", lambda: clock[0])):
         retention._execute_full_snapshot_attempt(state_path, monotonic=lambda: clock[0])
 
 
@@ -80,7 +82,7 @@ def _run_immediate_snapshot_attempt(state_path, _lease):
     clock = iter((0.0, IMMEDIATE_CHECK_ELAPSED))
     def monotonic():
         return next(clock, IMMEDIATE_CHECK_ELAPSED)
-    with patch.object(time, "monotonic", side_effect=monotonic):
+    with patch("time.monotonic", only_on_this_thread("monotonic", monotonic)):
         retention._execute_full_snapshot_attempt(state_path, monotonic=monotonic)
 
 
@@ -98,7 +100,7 @@ def test_snapshot_verification_completes_after_budget_growth():
         retry_clock = [0.0]
         with patch("spendguard.store.configuration.home_dir", return_value=home), \
                 patch("spendguard.store.configuration.advisor_float", side_effect=_snapshot_test_settings), \
-                patch.object(time, "time", side_effect=lambda: retry_clock[0]):
+                patch("time.time", only_on_this_thread("time", lambda: retry_clock[0])):
             for _ in range(MAXIMUM_ATTEMPTS):
                 outcome = budget.retain_verified_full_snapshots(directory, _start_verifier=_run_metered_snapshot_attempt)
                 attempts = _snapshot_attempts(home)

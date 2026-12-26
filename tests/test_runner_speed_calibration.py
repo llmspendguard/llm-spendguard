@@ -8,7 +8,9 @@ import importlib.util
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 CALIBRATION_GUARD_MODULE_NAME = "runner_speed_calibration_probe"
 CALIBRATION_GUARD_CLOCK_START_S = 0.0
@@ -33,8 +35,9 @@ calibration_guard_shared["RUNNER_YARDSTICK_ITERATIONS"] = CALIBRATION_GUARD_YARD
 # The whole kernel is deterministic, not just its timed wrapper.
 assert calibration_guard_runner.runner_budget_cpu_yardstick() == calibration_guard_runner.runner_budget_cpu_yardstick()
 for calibration_guard_invalid_elapsed in CALIBRATION_GUARD_INVALID_MEASUREMENTS:
-    with patch.object(calibration_guard_shared["time"], "monotonic", side_effect=(
-            CALIBRATION_GUARD_CLOCK_START_S, calibration_guard_invalid_elapsed)):
+    with patch.dict(calibration_guard_shared, time=private_module_time(
+            SimpleNamespace(**calibration_guard_shared), monotonic=Mock(side_effect=(
+            CALIBRATION_GUARD_CLOCK_START_S, calibration_guard_invalid_elapsed)))):
         try:
             calibration_guard_runner.measure_runner_budget_scale()
         except calibration_guard_runner.RunnerBudgetCalibrationError:
@@ -71,9 +74,10 @@ assert calibration_guard_conftest.runner_budget_scale.__wrapped__(
     SimpleNamespace(config=calibration_guard_worker)) == CALIBRATION_GUARD_SLOW_RATIO
 for calibration_guard_ratio in (CALIBRATION_GUARD_FAST_RATIO, CALIBRATION_GUARD_SLOW_RATIO,
                                 CALIBRATION_GUARD_UNCAPPED_RATIO):
-    with patch.object(calibration_guard_shared["time"], "monotonic", side_effect=(
+    with patch.dict(calibration_guard_shared, time=private_module_time(
+            SimpleNamespace(**calibration_guard_shared), monotonic=Mock(side_effect=(
             CALIBRATION_GUARD_CLOCK_START_S,
-            calibration_guard_runner.RUNNER_YARDSTICK_BASELINE_S * calibration_guard_ratio)):
+            calibration_guard_runner.RUNNER_YARDSTICK_BASELINE_S * calibration_guard_ratio)))):
         calibration_guard_scale = calibration_guard_runner.measure_runner_budget_scale()
     assert calibration_guard_scale == max(calibration_guard_runner.MIN_RUNNER_SCALE,
                                          calibration_guard_ratio)
@@ -81,10 +85,10 @@ for calibration_guard_ratio in (CALIBRATION_GUARD_FAST_RATIO, CALIBRATION_GUARD_
 
 def invoke_calibration_guard_child(probe_callable, elapsed_s):
     """Inject a completed child and wall time into the real assertion body."""
-    with patch.dict(probe_callable.__globals__, {"run_runner_subprocess": lambda *args: (
+    child_clock = private_module_time(
+        calibration_guard_runner, monotonic=Mock(side_effect=(CALIBRATION_GUARD_CLOCK_START_S, elapsed_s)))
+    with patch.dict(probe_callable.__globals__, {"time": child_clock, "run_runner_subprocess": lambda *args: (
             SimpleNamespace(returncode=0, stdout="", stderr=""), None)}), \
-            patch.object(calibration_guard_runner.time, "monotonic",
-                         side_effect=(CALIBRATION_GUARD_CLOCK_START_S, elapsed_s)), \
             patch.object(calibration_guard_runner.tempfile, "mkdtemp", return_value=os.environ["SPENDGUARD_HOME"]):
         probe_callable(str(calibration_guard_path), CALIBRATION_GUARD_SLOW_RATIO)
 

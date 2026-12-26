@@ -6,7 +6,9 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -59,7 +61,7 @@ with tempfile.TemporaryDirectory() as admission_home, \
         patch.object(dispatch, 'available_capacity', return_value=SATURATION_CAPACITY):
     current = time.time()
     old = current - dispatch.ADMISSION_BUCKET_RETENTION_S - dispatch.ADMISSION_BUCKET_WIDTH_S
-    with patch.object(dispatch.time, 'time', return_value=old):
+    with patch.object(dispatch, "time", private_module_time(dispatch, time=Mock(return_value=old))):
         dispatch._admission_record(SATURATION_POOL, 'shed', {})
     for _ in range(SATURATION_CAPACITY):
         dispatch._admission_record(SATURATION_POOL, 'shed', {})

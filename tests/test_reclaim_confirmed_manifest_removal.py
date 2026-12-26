@@ -12,6 +12,8 @@ import tempfile
 import time
 from unittest.mock import patch
 
+from _private_module_time import private_module_time
+
 from spendguard.platform import home_reclaim, home_reclaim_allocation_ownership, home_reclaim_processing
 from spendguard.platform.home_reclaim_allocation_ownership import RECLAIM_STAT_BLOCK_BYTES
 from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
@@ -54,7 +56,7 @@ def test_manifest_slow_identity_check_defers_unlink():
                         clock[0] = MANIFEST_TICK_DEADLINE
                 return result
 
-            with patch.object(removal.time, "monotonic", side_effect=lambda: clock[0]), \
+            with patch.object(removal, "time", private_module_time(removal, monotonic=lambda: clock[0])), \
                     patch.object(os, "stat", side_effect=slow_removal_stat), \
                     patch.object(os, "unlink") as unlink:
                 try:
@@ -114,7 +116,7 @@ def test_manifest_completes_removed_rows_after_deadline():
                 return result
 
             with patch.object(os, "unlink", side_effect=unlink_then_expire), \
-                 patch.object(removal.time, "monotonic", side_effect=lambda: 2 if elapsed[0] else 0):
+                 patch.object(removal, "time", private_module_time(removal, monotonic=lambda: 2 if elapsed[0] else 0)):
                 try:
                     removal.reclaim_manifest_remove_unit(home, manifest, unit, 1)
                 except removal.ReclaimTickDeferred:

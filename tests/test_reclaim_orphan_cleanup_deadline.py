@@ -8,8 +8,11 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from _private_module_time import private_module_time
+
 from spendguard.platform import home_reclaim
 from spendguard.platform import home_reclaim_allocation_ownership
+from spendguard.platform import home_reclaim_manifest_removal
 from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
 from spendguard.platform.home_reclaim_walk_manifest import (
     ReclaimWalkManifest, sweep_orphan_reclaim_walk_manifests,
@@ -28,7 +31,9 @@ def test_reclaim_orphan_sweep_checks_tick_deadline():
             clock[0] = RECLAIM_ORPHAN_TEST_DEADLINE
             check_deadline()
 
-        with patch.object(home_reclaim.time, "monotonic", side_effect=lambda: clock[0]), \
+        with patch.object(home_reclaim, "time", private_module_time(home_reclaim, monotonic=lambda: clock[0])), \
+             patch.object(home_reclaim_manifest_removal, "time", private_module_time(
+                 home_reclaim_manifest_removal, monotonic=lambda: clock[0])), \
              patch.object(home_reclaim_allocation_ownership, "capture_reclaim_budgeted_open_paths", return_value=set()), \
              patch("spendguard.platform.home_reclaim_walk_manifest.sweep_orphan_reclaim_walk_manifests", expired_sweep):
             report = home_reclaim.reclaim_home_artifacts(

@@ -10,7 +10,9 @@ import sqlite3
 import threading
 import textwrap
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
+
+from _private_module_time import private_module_time
 
 from spendguard.manage.token_operations import lane_queue
 
@@ -35,7 +37,8 @@ def check_background_maintenance_status():
 def test_maintenance_batches_stop_at_deadline():
     clock = iter((0.0, 0.0, 0.4, 0.8, 1.2, 1.2))
     calls = []
-    with patch.object(lane_queue.time, "monotonic", side_effect=lambda: next(clock)):
+    with patch.object(lane_queue, "time", private_module_time(
+            lane_queue, monotonic=Mock(side_effect=lambda: next(clock)))):
         result = lane_queue.run_maintenance_batches(lambda: calls.append(1) or 10, 1.0)
     assert len(calls) == 3
     assert result["moved"] == 30
@@ -51,7 +54,8 @@ def test_maintenance_yields_after_writer_contention():
             writer.execute("INSERT INTO items VALUES (1)")
             budget_seconds = 0.05
             clock = iter((0.0, 0.0, 0.0, budget_seconds, budget_seconds))
-            with patch.object(lane_queue.time, "monotonic", side_effect=lambda: next(clock)):
+            with patch.object(lane_queue, "time", private_module_time(
+                    lane_queue, monotonic=Mock(side_effect=lambda: next(clock)))):
                 result = lane_queue.run_maintenance_batches(
                     lambda: maintenance.execute("INSERT INTO items VALUES (2)").rowcount,
                     budget_seconds, connection=maintenance)

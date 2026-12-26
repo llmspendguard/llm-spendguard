@@ -13,7 +13,9 @@ import sys
 import tempfile
 import types
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import ledger_budget_clock
 
 STAMP_EQUIVALENCE_CHECKOUT = Path(__file__).resolve().parents[1]
 
@@ -38,7 +40,6 @@ from spendguard.analyze.treasury import lane_value
 from spendguard.analyze.spend_reporting import spend_reporting_accessors
 from spendguard.store.call_corpus import calls
 from spendguard.store.reference_data import pricing
-from spendguard.store.spend_search import ledger_read
 
 config.HOME = owned_home
 assert Path(config.db_path()).resolve().is_relative_to(owned_home)
@@ -74,7 +75,7 @@ def compare_released_lane_stamp():
                   FIXTURE_OUTPUT_TOKENS, 0, lane, 1, 1)
                  for index in range(count)
                  for lane, model in (FIXTURE_LANES_MODELS[index % len(FIXTURE_LANES_MODELS)],)))
-        with patch.object(ledger_read.time, "monotonic", return_value=FIXTURE_MONOTONIC_TIME), \
+        with ledger_budget_clock(Mock(return_value=FIXTURE_MONOTONIC_TIME)), \
              patch.object(pricing, "price", wraps=original_price) as resolver:
             origin_result = original.stamp_from_ledger()
             assert origin_result is not None
@@ -85,7 +86,7 @@ def compare_released_lane_stamp():
         assert sum(lane_aggregate["by_day"].values()) > 0
         expected = json.dumps(origin_aggregate,
                               sort_keys=True, separators=(",", ":")).encode()
-        with patch.object(ledger_read.time, "monotonic", return_value=FIXTURE_MONOTONIC_TIME), \
+        with ledger_budget_clock(Mock(return_value=FIXTURE_MONOTONIC_TIME)), \
              patch.object(pricing, "price", wraps=original_price) as resolver:
             branch_result = lane_value.stamp_from_ledger()
             assert branch_result is not None

@@ -3,6 +3,9 @@
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-lane-failure-evidence-")
+from unittest.mock import Mock
+
+from _private_module_time import private_module_time
 
 from spendguard.manage.token_operations import lane_recovery
 
@@ -142,7 +145,7 @@ def test_zai_direct_retry_records_failure_before_next_attempt():
 
     send.count = 0
     with (patch.object(zai_exec, "_key", return_value="fixture"),
-          patch.object(zai_exec.time, "sleep"),
+          patch.object(zai_exec, "time", private_module_time(zai_exec, sleep=Mock())),
           patch.object(execution_accessors, "admit_prepared_provider_call", side_effect=send)):
         result = zai_exec.run_prompt("fixture", model="fixture", max_tokens=1)
     assert result["text"] == "ok"
@@ -211,12 +214,13 @@ def test_zai_direct_retry_respects_caller_deadline():
 
     error = urllib.error.HTTPError("fixture", 429, "limited", {"Retry-After": "120"},
                                    io.BytesIO(b'{"error":{"code":1302}}'))
+    retry_wait = Mock()
     with (patch.object(zai_exec, "_key", return_value="fixture"),
-          patch.object(zai_exec.time, "sleep") as sleep,
+          patch.object(zai_exec, "time", private_module_time(zai_exec, sleep=retry_wait)),
           patch.object(execution_accessors, "admit_prepared_provider_call", side_effect=error)):
         with pytest.raises(LaneRetryableRefusal):
             zai_exec.run_prompt("fixture", model="fixture", max_tokens=1, timeout=2)
-    sleep.assert_not_called()
+    retry_wait.assert_not_called()
 
 
 def test_json_reask_records_first_shape_failure():

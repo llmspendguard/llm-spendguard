@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 REVIEWED_BUDGET_EXPECTED_GLOBAL_S = 120
 REVIEWED_BUDGET_SLOW_SCALE = 2.0
@@ -46,8 +48,8 @@ def exercise_reviewed_budget_elapsed_fault(script, elapsed_s, scale, child_retur
                          side_effect=AssertionError("synthetic budget test started a process")), \
             patch.object(reviewed_budget_runner, "validate_gate_broker_socket_path_capacity"), \
             patch.dict(os.environ, {reviewed_budget_runner.RUNNER_DURATION_DIRECTORY_ENV: ""}), \
-            patch.object(reviewed_budget_runner.time, "monotonic",
-                         side_effect=(REVIEWED_BUDGET_CLOCK_ORIGIN_S, elapsed_s)), \
+            patch.object(reviewed_budget_runner, "time", private_module_time(
+                    reviewed_budget_runner, monotonic=Mock(side_effect=(REVIEWED_BUDGET_CLOCK_ORIGIN_S, elapsed_s)))), \
             patch.object(reviewed_budget_runner.tempfile, "mkdtemp", return_value=os.environ["SPENDGUARD_HOME"]):
         reviewed_budget_runner.test_script(script, scale)
         reviewed_budget_run.assert_called_once()

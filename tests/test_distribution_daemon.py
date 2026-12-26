@@ -12,6 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from _private_module_time import private_module_time
+
 from spendguard import distribution_daemon as daemon
 from spendguard import mcp_fd_lifecycle as lifecycle
 from spendguard import mcp_server
@@ -357,8 +359,8 @@ def exercise_live_mcp_delayed_listener_verification():
          patch.object(daemon.fleet, "kickstart_declared_launchd_consumer", return_value={"ok": True}) as kickstart, \
          patch.object(daemon, "read_live_mcp_release_status",
                       return_value={"served": {"sha": DAEMON_FIXTURE_SHA}}), \
-         patch.object(daemon.time, "monotonic", side_effect=lambda: clock["now"]), \
-         patch.object(daemon.time, "sleep", side_effect=advance_fixture_clock):
+         patch.object(daemon, "time", private_module_time(
+             daemon, monotonic=lambda: clock["now"], sleep=advance_fixture_clock)):
         result = daemon.restart_and_verify_live_mcp(
             intended_sha=DAEMON_FIXTURE_SHA,
             timeout_s=daemon.MCP_RESTART_POLL_INTERVAL_S * (DAEMON_FIXTURE_LISTENER_DELAY_POLLS + 1))
@@ -371,8 +373,8 @@ def exercise_live_mcp_delayed_listener_verification():
          patch.object(daemon.fleet, "fleet_control_restarts_enabled", return_value=True), \
          patch.object(daemon.fleet, "kickstart_declared_launchd_consumer") as absent_kickstart, \
          patch.object(daemon, "read_live_mcp_release_status") as absent_status, \
-         patch.object(daemon.time, "monotonic", side_effect=lambda: clock["now"]), \
-         patch.object(daemon.time, "sleep", side_effect=advance_fixture_clock):
+         patch.object(daemon, "time", private_module_time(
+             daemon, monotonic=lambda: clock["now"], sleep=advance_fixture_clock)):
         result = daemon.restart_and_verify_live_mcp(
             intended_sha=DAEMON_FIXTURE_SHA,
             timeout_s=daemon.MCP_RESTART_POLL_INTERVAL_S * DAEMON_FIXTURE_ABSENT_WINDOW_POLLS)

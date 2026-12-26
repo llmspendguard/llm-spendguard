@@ -14,6 +14,9 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock
+
+from _private_module_time import private_module_time
 
 PIN_TESTS_ROOT = Path(__file__).resolve().parent
 PIN_RUNNER_SCRIPT = PIN_TESTS_ROOT / "test_runner.py"
@@ -66,8 +69,8 @@ def host_slot_pin_worker(kind, script, result):
     elif kind == "timed":
         from unittest.mock import patch
         clock_marker = Path(os.environ["HOST_SLOT_PIN_DIRECTORY"]) / "clock-advanced"
-        with patch.object(chunked_suite.time, "perf_counter",
-                          side_effect=lambda: PIN_CLOCK_ADVANCE_S if clock_marker.exists() else 0):
+        with patch.object(chunked_suite, "time", private_module_time(
+                chunked_suite, perf_counter=Mock(side_effect=lambda: PIN_CLOCK_ADVANCE_S if clock_marker.exists() else 0))):
             verdict = chunked_suite._chunked_timed_file(script, 1.0)
     else:
         try:

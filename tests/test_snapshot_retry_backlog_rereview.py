@@ -8,6 +8,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from _private_module_time import only_on_this_thread
+
 from spendguard.manage.token_operations import lane_queue
 from spendguard.platform import full_snapshot_retention as retention
 
@@ -59,7 +61,7 @@ def test_snapshot_verifier_error_published_through_retry_and_recovery(first_obse
             return retention.snapshot_retention_deferral_health(clock[0])
         with patch("spendguard.store.configuration.home_dir", return_value=home), \
                 patch("spendguard.store.configuration.config_store._cfg_get", side_effect=_rereview_snapshot_settings), \
-                patch("time.time", side_effect=lambda: clock[0]):
+                patch("time.time", only_on_this_thread("time", lambda: clock[0])):
             assert tick()["status"] == "OBSERVED"
             clock[0] += first_observation_delay
             health = tick()
@@ -87,7 +89,7 @@ def test_transient_snapshot_error_retries_after_backoff_and_recovers():
             retention._execute_full_snapshot_attempt(path, checker=check)
         with patch("spendguard.store.configuration.home_dir", return_value=home), \
                 patch("spendguard.store.configuration.config_store._cfg_get", side_effect=_rereview_snapshot_settings), \
-                patch("time.time", side_effect=lambda: clock[0]):
+                patch("time.time", only_on_this_thread("time", lambda: clock[0])):
             for moment in (INITIAL_TIME, INITIAL_TIME + RETRY_INITIAL_SECONDS / 2,
                            INITIAL_TIME + RETRY_INITIAL_SECONDS,
                            INITIAL_TIME + RETRY_INITIAL_SECONDS + RETRY_INITIAL_SECONDS * RETRY_GROWTH / 2,
@@ -222,7 +224,7 @@ def test_snapshot_pruning_defers_when_identity_check_exhausts_deadline():
         def identity_after_deadline(path):
             clock[0] = 2.0
             return str(path)
-        with patch("time.monotonic", side_effect=lambda: clock[0]), \
+        with patch("time.monotonic", only_on_this_thread("monotonic", lambda: clock[0])), \
                 patch.object(retention, "_full_snapshot_identity", side_effect=identity_after_deadline):
             result = retention._prune_verified_full_snapshot_candidates(candidates, candidates[0], str(candidates[0]), 1.0)
         assert result["status"] == "deferred" and result["removed"] == 0
@@ -234,7 +236,7 @@ def test_snapshot_scan_checks_deadline_during_sort_key_collection():
         directory = Path(temporary) / "snapshots"
         _rereview_snapshot_files(directory, 2)
         readings = iter([0.0, 0.0, 2.0, 2.0, 2.0])
-        with patch("time.monotonic", side_effect=lambda: next(readings, 2.0)):
+        with patch("time.monotonic", only_on_this_thread("monotonic", lambda: next(readings, 2.0))):
             try:
                 retention.collect_full_snapshot_candidates(directory, 1.0)
             except TimeoutError:
@@ -262,7 +264,7 @@ def test_snapshot_verifier_not_started_after_scheduling_deadline():
             clock[0] = 2.0
             return 1.0
         with patch("spendguard.store.configuration.home_dir", return_value=home), \
-                patch("time.monotonic", side_effect=lambda: clock[0]), \
+                patch("time.monotonic", only_on_this_thread("monotonic", lambda: clock[0])), \
                 patch.object(retention, "_full_snapshot_attempt_budget", side_effect=consume_budget):
             result = retention.retain_verified_full_snapshots(
                 directory, deadline_at=1.0, _start_verifier=lambda *_args: started.append(True))

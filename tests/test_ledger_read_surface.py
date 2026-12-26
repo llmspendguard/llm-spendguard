@@ -14,7 +14,9 @@ import sqlite3
 import sys
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from _private_module_time import private_module_time
 
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp())
@@ -228,7 +230,8 @@ def run_surface_guards(failures):
             check_surface_guard("missing table raises typed schema error", False, failures)
         ticks = itertools.count()
         with patch.object(ledger_read, "DEFAULT_LEDGER_READ_PROGRESS_VM_INSTRUCTIONS", SURFACE_PROGRESS_STEP), \
-                patch.object(ledger_read.time, "monotonic", side_effect=lambda: float(next(ticks))):
+                patch.object(ledger_read, "time", private_module_time(
+                        ledger_read, monotonic=Mock(side_effect=lambda: float(next(ticks))))):
             try:
                 ledger_read.read_ledger_sql(ledger_read.LedgerSQLReadRequest(
                     SURFACE_RECURSIVE_SQL, (SURFACE_RECURSIVE_STEPS,), time_budget=SURFACE_TEST_BUDGET_S), path=path)
