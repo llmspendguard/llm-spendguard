@@ -112,11 +112,29 @@ full suite.
 
 The always-full paths and their reasons are:
 
-| Paths | Reason |
+| Path | Reason a test that never reads it can change |
 | --- | --- |
-| `tests/conftest.py`, `tests/test_runner.py`, `tests/_gate_shard_plan.py`, `tests/_real_registry_guard.py`, `tests/_runner_budget_calibration.py` | Shared test setup and runner imports affect suite execution globally. |
-| `scripts/test/chunked_suite.py`, `scripts/test/prepush_ci_parity_gate.py` | These run the suite and its pre-push run. |
-| `scripts/test/shadow_test_selection.py`, `scripts/test/test_selection_plan.py`, `scripts/test/test_selection_policy.py`, `scripts/test/test_dependency_recording.py`, `scripts/test/test_dependency_map_reader.py`, `scripts/test/dependency_execution_coverage.ini`, `scripts/test/dependency_process_journal.py`, `scripts/test/dependency_child_observation.py`, `scripts/test/dependency_isolated_child_bootstrap.py` | These select tests or define and interpret dependency evidence. |
+| `tests/conftest.py` | Pytest loads its session fixtures and collection hooks for the suite. |
+| `tests/test_runner.py` | Pytest's script wrapper launches and judges each test file. |
+| `tests/_gate_shard_plan.py` | Shared collection and CI partitioning can change which tests run. |
+| `tests/_real_registry_guard.py` | The runner's shared registry check can change any test verdict. |
+| `tests/_runner_budget_calibration.py` | The runner uses its calibration for test time budgets. |
+| `scripts/test/chunked_suite.py` | The local runner launches tests and collects their dependency evidence. |
+| `scripts/test/test_selection_plan.py` | CI uses this plan to select tests from a merge-base map. |
+| `scripts/test/test_selection_policy.py` | The policy decides which tests are selected. |
+| `scripts/test/test_dependency_recording.py` | The recorder observes test and child process dependencies. |
+| `scripts/test/test_dependency_map_reader.py` | Selection interprets recorded paths through this reader. |
+| `scripts/test/dependency_execution_coverage.ini` | The recorder uses this coverage configuration while collecting evidence. |
+| `scripts/test/dependency_process_journal.py` | The recorder journals process events used to mark evidence complete. |
+| `scripts/test/dependency_child_observation.py` | The recorder uses it to make child processes observable. |
+| `scripts/test/dependency_isolated_child_bootstrap.py` | Isolated children run through this recorder bootstrap. |
+
+`scripts/test/prepush_ci_parity_gate.py` runs only for the local pre-push hook;
+`scripts/test/shadow_test_selection.py` measures local selection and records
+pre-push observations. Changes to either use their recorded readers, including
+tests that execute or import them. An existing file with no recorded reader
+still forces a full run as an unmapped-path gap, so a local helper cannot
+silently select zero tests.
 
 Ordinary shared helpers, including `tests/_*.py` outside the named gate set,
 are selected through their recorded dependencies. An unobserved helper still

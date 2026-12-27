@@ -26,8 +26,7 @@ CORE_TEST_REASONS = {
 SELECTION_ALWAYS_FULL_PATTERNS = (
     'tests/conftest.py', 'tests/test_runner.py', 'tests/_gate_shard_plan.py',
     'tests/_real_registry_guard.py', 'tests/_runner_budget_calibration.py',
-    'scripts/test/chunked_suite.py', 'scripts/test/prepush_ci_parity_gate.py',
-    'scripts/test/shadow_test_selection.py', 'scripts/test/test_selection_plan.py',
+    'scripts/test/chunked_suite.py', 'scripts/test/test_selection_plan.py',
     'scripts/test/test_selection_policy.py', 'scripts/test/test_dependency_recording.py',
     'scripts/test/test_dependency_map_reader.py', 'scripts/test/dependency_execution_coverage.ini',
     'scripts/test/dependency_process_journal.py', 'scripts/test/dependency_child_observation.py',
