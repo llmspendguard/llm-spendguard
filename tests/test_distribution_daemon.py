@@ -266,7 +266,7 @@ def exercise_distribution_wire_rpc():
     print("[OK] live proof uses HTTP JSON-RPC request seam, without network in tests")
 
 
-def exercise_distribution_probe_prevents_http_self_restart():
+def exercise_distribution_http_handler_defers_restart_to_server_loop():
     """A stale daemon must remain observable throughout a read-only check."""
     from spendguard import release
     with patch.object(mcp_server, "_arm_and_verify_mcp_daemon_gate"):
@@ -305,8 +305,8 @@ def exercise_distribution_probe_prevents_http_self_restart():
         handler.headers = {mcp_server.HTTP_CONTENT_LENGTH_HEADER: str(len(payload))}
         handler.rfile = io.BytesIO(payload)
         handler.do_POST()
-        exit_process.assert_called_once_with(0)
-    print("[OK] attestation initialize/version requests cannot restart stale HTTP daemon; ordinary self-heal preserved")
+        exit_process.assert_not_called()
+    print("[OK] HTTP handlers leave stale restart to the admission-aware server loop")
 
 
 def exercise_distribution_missing_http_owner_restart():
@@ -457,7 +457,7 @@ if __name__ == "__main__":
     exercise_distribution_handoff_identity()
     exercise_distribution_daemon_enumeration()
     exercise_distribution_wire_rpc()
-    exercise_distribution_probe_prevents_http_self_restart()
+    exercise_distribution_http_handler_defers_restart_to_server_loop()
     exercise_distribution_missing_http_owner_restart()
     exercise_live_mcp_restart_verification()
     exercise_live_mcp_delayed_listener_verification()

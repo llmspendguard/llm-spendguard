@@ -170,7 +170,7 @@ def test_b2b_complete_supervised_daemon_inventory_has_respawn_safe_points():
     respawn_checks = []
 
     def record_respawn_check(*_args, **_kwargs):
-        respawn_checks.append(None)
+        respawn_checks.append(_kwargs)
         return False
 
     stdio_request = json.dumps({"jsonrpc": "2.0", "id": B2B_PID, "method": B2B_RPC_METHOD})
@@ -208,8 +208,12 @@ def test_b2b_complete_supervised_daemon_inventory_has_respawn_safe_points():
          patch.object(release, "exit_if_stale", side_effect=record_respawn_check):
         mcp_server.serve_http(port=B2B_EPHEMERAL_PORT)
     assert len(respawn_checks) == 1, "MCP HTTP service_actions did not check for respawn"
+    assert callable(respawn_checks[0]["can_exit"])
 
     class RecordingAskServer:
+        def close_if_idle(self):
+            return True
+
         def service_actions(self):
             pass
 
@@ -225,6 +229,7 @@ def test_b2b_complete_supervised_daemon_inventory_has_respawn_safe_points():
          patch.object(release, "exit_if_stale", side_effect=record_respawn_check):
         serve.serve(port=B2B_EPHEMERAL_PORT)
     assert len(respawn_checks) == 1, "ask server service_actions did not check for respawn"
+    assert callable(respawn_checks[0]["can_exit"])
 
     broker = object.__new__(codex_daemon_broker._CodexDaemonBroker)
     broker._stopping = type("OneTickStop", (), {"wait": lambda self, _timeout: bool(respawn_checks)})()
@@ -238,6 +243,7 @@ def test_b2b_complete_supervised_daemon_inventory_has_respawn_safe_points():
          patch.object(release, "exit_if_stale", side_effect=record_respawn_check):
         assert broker.broker_owner_serve_forever() is True
     assert len(respawn_checks) == 1, "codex broker owner loop did not check for respawn"
+    assert callable(respawn_checks[0]["can_exit"])
 
     def drive_bounded_drain(forever):
         respawn_checks.clear()

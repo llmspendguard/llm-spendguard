@@ -22,11 +22,22 @@ from .capability_cli_parsing import add_registered_cli_argument
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ..platform import release
+from .mcp_server import DrainableThreadedHTTPServer
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 _MAX_BODY = 2_000_000            # 2 MB request-body cap — a prompt is text, not a file upload
+
+
+class DrainableAskHTTPServer(DrainableThreadedHTTPServer, ThreadingHTTPServer):
+    """Keep in-flight ask and embed requests alive through source replacement.
+
+    The shared admission lock closes the listener only between requests.
+    An accepted request after closure receives HTTP 503 before dispatch.
+    The caller can retry without duplicating an admitted ask or embed call.
+    """
 
 
 def _requires_token(host):
@@ -122,7 +133,7 @@ def make_server(host=DEFAULT_HOST, port=DEFAULT_PORT, token=None):
     if _requires_token(host) and not token:
         raise RuntimeError(f"refusing to bind a network-exposed host ({host}) without a token — this endpoint "
                            f"spends money and uses your keys. Set SPENDGUARD_SERVE_TOKEN, or bind 127.0.0.1.")
-    httpd = ThreadingHTTPServer((host, port), _AskHTTPHandler)
+    httpd = DrainableAskHTTPServer((host, port), _AskHTTPHandler)
     httpd.sg_token = token
     return httpd
 
@@ -137,11 +148,10 @@ def serve(host=DEFAULT_HOST, port=DEFAULT_PORT, token=None):
                             supervision_mode=fleet.SUPERVISION_LAUNCHD,
                             supervision_ref=ASK_SERVE_LAUNCHD_LABEL)
     httpd = make_server(host, port, token)
-    from .. import release
     original_service_actions = httpd.service_actions
 
     def serve_respawn_service_actions():
-        release.exit_if_stale(print)
+        release.exit_if_stale(print, can_exit=httpd.close_if_idle)
         original_service_actions()
 
     httpd.service_actions = serve_respawn_service_actions

@@ -1115,6 +1115,12 @@ class _CodexDaemonPool:
         self._ensure_codex_pool_after_fork()
         return self._pool_restart_requested.is_set()
 
+    def pool_has_active_leases(self):
+        """Read the existing lease record under its checkout/checkin lock."""
+        self._ensure_codex_pool_after_fork()
+        with self._pool_lock:
+            return bool(self._pool_leases)
+
     def pool_shutdown(self, deadline=None):
         if self._pool_fork_pending:
             self._pool_exited = True
