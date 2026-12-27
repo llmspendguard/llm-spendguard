@@ -4,6 +4,7 @@ import ast
 import contextlib
 import fcntl
 import importlib.util
+import inspect
 import io
 import json
 import math
@@ -593,6 +594,12 @@ def collect_architectural_import_edges(units, legacy_modules=()):
     return edges
 
 
+def dump_architectural_import_target(target):
+    """Keep dynamic-import identities stable across AST dump versions."""
+    show_empty = {"show_empty": True} if "show_empty" in inspect.signature(ast.dump).parameters else {}
+    return ast.dump(target, annotate_fields=True, include_attributes=False, **show_empty)
+
+
 class ArchitecturalDynamicImportVisitor(ast.NodeVisitor):
     """Collect identities and current locations of unresolved imports in lexical scopes."""
 
@@ -626,7 +633,7 @@ class ArchitecturalDynamicImportVisitor(ast.NodeVisitor):
                 keyword.value for keyword in node.keywords if keyword.arg == "name"
             )
             scope = ".".join(self.scope) or "<module>"
-            expression = ast.dump(target, annotate_fields=True, include_attributes=False)
+            expression = dump_architectural_import_target(target)
             key = (scope, expression)
             ordinal = self.ordinals.get(key, 0) + 1
             self.ordinals[key] = ordinal

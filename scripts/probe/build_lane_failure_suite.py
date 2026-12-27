@@ -1,4 +1,4 @@
-"""Select one row per observed outcome and decision path from a completed probe."""
+"""Select probe outcomes or re-observe recorded cells after a tracer change."""
 import argparse
 import gzip
 import json
@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 
-from lane_failure_branch_trace import catalog_lane_suite_function_arcs  # noqa: E402
+from lane_failure_branch_trace import catalog_lane_suite_function_arcs, observe_lane_failure_traced  # noqa: E402
 from lane_failure_categorical_model import cache_lane_failure_fixture_model_facts  # noqa: E402
 from lane_failure_reference_text import LANE_REFERENCE_FILE, read_lane_failure_reference, write_lane_failure_reference  # noqa: E402
 from lane_failure_numeric_matrix import observe_lane_failure_numeric_matrix  # noqa: E402
@@ -52,9 +52,29 @@ def build_lane_failure_suite(probe_path, suite_path=LANE_SUITE_PATH):
     print(f"classes={len(classes)} rows={len(rows)} bytes={suite_path.stat().st_size}")
 
 
+def refresh_lane_failure_suite(source_path=LANE_SUITE_PATH, suite_path=LANE_SUITE_PATH):
+    """Re-observe every selected cell with the current source and tracer."""
+    data = read_lane_failure_reference(source_path)
+    with cache_lane_failure_fixture_model_facts():
+        observe_lane_failure_traced({name: values[0] for name, values in data["header"]["dimensions"].items()})
+        for row in data["rows"]:
+            row.update(observe_lane_failure_traced(row["cell"]))
+        data["numeric"] = observe_lane_failure_numeric_matrix(observe_lane_failure_cell, data["header"]["defaults"])
+    data["class_count"] = len({json.dumps([row["observed"], row["branches"]], sort_keys=True)
+                               for row in data["rows"]})
+    data["function_arcs"] = catalog_lane_suite_function_arcs()
+    write_lane_failure_reference(suite_path, data)
+    print(f"classes={data['class_count']} rows={len(data['rows'])} bytes={suite_path.stat().st_size}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("probe", type=Path)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("probe", type=Path, nargs="?")
+    selection.add_argument("--refresh", action="store_true", help="re-observe recorded cells")
     parser.add_argument("--output", type=Path, default=LANE_SUITE_PATH)
     args = parser.parse_args()
-    build_lane_failure_suite(args.probe, args.output)
+    if args.refresh:
+        refresh_lane_failure_suite(suite_path=args.output)
+    else:
+        build_lane_failure_suite(args.probe, args.output)

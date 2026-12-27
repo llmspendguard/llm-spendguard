@@ -6,6 +6,7 @@ align_test_startup_home(prefix="sg-test-architectural-fitness-guards-")
 
 import ast
 import functools
+import inspect
 import json
 from pathlib import Path
 import sys
@@ -763,15 +764,46 @@ def test_receipt_tally_complexity_stays_within_recorded_ratchet():
     settings = load_architectural_fitness_baseline(repository)
     path = Path("src/spendguard/analyze/spend_reporting/receipt_tally.py").as_posix()
     _, measured = run_real_package_gate_once("complexity", "measure_architectural_complexity")
-    current = measured[path]
-    recorded = select_architectural_interpreter_baseline(settings)["files"][path]
-    assert current["max_cc"] <= recorded["max_cc"] and current["mi"] >= recorded["mi"], (current, recorded)
+    assert not list_reviewed_complexity_regressions(settings, measured, {path})
+
+
+def list_reviewed_complexity_regressions(settings, measured, sources=None):
+    """Compare branch counts everywhere and tokenizer-sensitive MI on recorded minors."""
+    interpreter = ".".join(map(str, sys.version_info[:2]))
+    measured_minors = settings["complexity"]["measured_python_minors"]
+    recorded_minor = interpreter if interpreter in measured_minors else measured_minors[0]
+    recorded = settings["complexity"]["interpreters"][recorded_minor]["files"]
+    return [(source, metrics, recorded.get(source)) for source, metrics in measured.items()
+            if (sources is None or source in sources)
+            and (source not in recorded or metrics["max_cc"] > recorded[source]["max_cc"]
+                 or (interpreter == recorded_minor and metrics["mi"] < recorded[source]["mi"]))]
+
+
+def test_dynamic_import_identity_includes_empty_ast_fields():
+    """A newer AST dumper must keep the reviewed import identity unchanged."""
+    real_dump = ast.dump
+
+    def interpreter_dump(node, annotate_fields=True, include_attributes=False, *, show_empty=False):
+        options = {"show_empty": True} if "show_empty" in inspect.signature(real_dump).parameters else {}
+        result = real_dump(node, annotate_fields=annotate_fields, include_attributes=include_attributes, **options)
+        return result if show_empty else result.replace("args=[], ", "").replace(", keywords=[]", "")
+
+    visitor = architectural_fitness.ArchitecturalDynamicImportVisitor(
+        "fixture_module.py", "spendguard", "spendguard")
+    with patch.object(architectural_fitness.ast, "dump", interpreter_dump):
+        visitor.visit(ast.parse('__import__("spendguard." + fixture_import_target())'))
+    assert len(visitor.findings) == 1
+    assert "args=[]" in next(iter(visitor.findings))
+    assert "keywords=[]" in next(iter(visitor.findings))
 
 
 def test_real_package_complexity_stays_within_recorded_ratchet():
     """Exercise the same real-source complexity gate used by readiness."""
-    result, _ = run_real_package_gate_once("complexity", "measure_architectural_complexity")
-    assert result.status == "PASS", result
+    result, measured = run_real_package_gate_once("complexity", "measure_architectural_complexity")
+    settings = load_architectural_fitness_baseline(Path(__file__).resolve().parents[1])
+    declared = ".".join(map(str, sys.version_info[:2])) in settings["complexity"]["measured_python_minors"]
+    assert result.status == ("PASS" if declared else "UNREVIEWED"), result
+    assert not list_reviewed_complexity_regressions(settings, measured)
 
 
 def test_complexity_regeneration_preserves_active_ratchet(tmp_path):
@@ -790,6 +822,7 @@ def test_complexity_regeneration_preserves_active_ratchet(tmp_path):
     application_relative = application.relative_to(tmp_path).as_posix()
     preserved_application_metrics = dict(measured[application_relative])
     preserved_application_metrics["max_cc"] += 1
+    settings["complexity"]["measured_python_minors"] = [".".join(map(str, sys.version_info[:2]))]
     settings["complexity"]["interpreters"] = {
         ".".join(map(str, sys.version_info[:2])): {
             "files": dict(measured, **{application_relative: preserved_application_metrics}),
@@ -877,7 +910,9 @@ def test_architectural_violation_red_then_restored_green(tmp_path, architectural
     settings["recorded_cyclic_edges"] = []
     settings["dead_allowlist"] = []
     settings["type_scope"] = [core.relative_to(tmp_path).as_posix()]
-    select_architectural_interpreter_baseline(settings)["files"] = measure_architectural_complexity(tmp_path, settings)
+    minor = ".".join(map(str, sys.version_info[:2]))
+    settings["complexity"]["measured_python_minors"] = [minor]
+    settings["complexity"]["interpreters"] = {minor: {"files": measure_architectural_complexity(tmp_path, settings)}}
     settings["duplication"] = measure_architectural_duplication(tmp_path, settings)
     (package / "architectural_fitness_baseline.json").write_text(json.dumps(settings))
     context = {"repo_root": tmp_path}
@@ -1058,6 +1093,7 @@ if __name__ == "__main__":
     print("cycle magnitude: LARGER SCC RED / MORE CYCLIC EDGES RED")
     test_real_package_complexity_stays_within_recorded_ratchet()
     test_receipt_tally_complexity_stays_within_recorded_ratchet()
+    test_dynamic_import_identity_includes_empty_ast_fields()
     print("complexity selfcheck parity: REAL PACKAGE WITHIN RECORDED RATCHET")
     test_undeclared_architectural_minor_is_unreviewed()
     print("complexity minors: UNDECLARED UNREVIEWED / REGENERATION REJECTED / BASELINE DECLARED")

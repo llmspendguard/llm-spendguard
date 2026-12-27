@@ -300,7 +300,7 @@ def lookup_legacy_submission_audits(directory, *, batch_id=None, jsonl_name=None
         if (directory.parent / (directory.name + ".index.json")).exists():
             raise RuntimeError("legacy submission audit index incomplete; background rebuild required")
         return []
-    with sqlite3.connect(f"file:{index}?mode=ro", uri=True) as connection:
+    with closing(sqlite3.connect(f"file:{index}?mode=ro", uri=True)) as connection:
         if connection.execute("SELECT value FROM state WHERE key='ready'").fetchone() != ("yes",):
             raise RuntimeError("legacy submission audit index incomplete; background rebuild required")
         columns = {row[1] for row in connection.execute("PRAGMA table_info(members)")}

@@ -14,6 +14,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import tomllib
 from types import SimpleNamespace
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
@@ -43,7 +44,9 @@ SHARD_GUARD_WORKFLOW_FIELDS = (
     ("test", "strategy", "matrix", "python-version"),
     ("tests-passed", "strategy", "matrix", "python-version"),
 )
-SHARD_GUARD_VERSIONS = ["3.11"]
+SHARD_GUARD_VERSIONS = ["3.11", "3.14"]
+SHARD_GUARD_MAP_VERSION = SHARD_GUARD_VERSIONS[0]
+SHARD_GUARD_MAP_PREFIX = f"dependency-map-{SHARD_GUARD_MAP_VERSION}"
 SHARD_GUARD_VERSION_JOBS = ("test", "tests-passed")
 SHARD_GUARD_SHARD_MATRIX = '${{ fromJSON(needs.gate-plan.outputs.shards) }}'
 SHARD_GUARD_SHARD_INDEX = '${{ matrix.shard-index }}'
@@ -76,7 +79,7 @@ SHARD_GUARD_COMPLETE_EVENTS = "${{ github.event_name == 'push' || github.event_n
 SHARD_GUARD_MAP_EVENTS = "needs.gate-plan.outputs.complete == 'true'"
 SHARD_GUARD_MAP_STEP_NAMES = ("Enable dependency recording for complete runs", "Upload shard dependency map",
                               "Stage the complete case report with dependency evidence")
-SHARD_GUARD_MAP_MERGE = 'python -m scripts.test.dependency_shard_aggregation --timings "$RUNNER_TEMP/selection-plan/timings.json" --artifacts "$RUNNER_TEMP/dependency-map-artifacts" --prefix dependency-map --map-name dependency-map.json --output "$RUNNER_TEMP/dependency-map.json" --reports "$RUNNER_TEMP/dependency-map-artifacts" --report-pattern "dependency-map-{index}/${CI_GATE_REPORT_PREFIX}-{index}.xml"'
+SHARD_GUARD_MAP_MERGE = f'python -m scripts.test.dependency_shard_aggregation --timings "$RUNNER_TEMP/selection-plan/timings.json" --artifacts "$RUNNER_TEMP/dependency-map-artifacts" --prefix {SHARD_GUARD_MAP_PREFIX} --map-name dependency-map.json --output "$RUNNER_TEMP/dependency-map.json" --reports "$RUNNER_TEMP/dependency-map-artifacts" --report-pattern "{SHARD_GUARD_MAP_PREFIX}-{{index}}/${{CI_GATE_REPORT_PREFIX}}-{{index}}.xml"'
 SHARD_GUARD_NOOP_COMMAND = "true"
 SHARD_GUARD_REQUIRED_RUN_BLOCKS = {
     "test": (
@@ -191,6 +194,7 @@ def verify_gate_shard_workflow_contract(workflow):
             assert run_blocks.count(required_block) == SHARD_GUARD_ONE
     for job_name in SHARD_GUARD_VERSION_JOBS:
         assert jobs[job_name]["strategy"]["matrix"].get("python-version") == SHARD_GUARD_VERSIONS
+        assert not {"include", "exclude"}.intersection(jobs[job_name]["strategy"]["matrix"])
     assert jobs["test"]["strategy"]["matrix"].get("shard-index") == SHARD_GUARD_SHARD_MATRIX
     assert jobs["test"]["env"].get("SPENDGUARD_GATE_SHARD_INDEX") == SHARD_GUARD_SHARD_INDEX
     for job_name, action, field, expected in SHARD_GUARD_TRANSFER_FIELDS:
@@ -271,7 +275,7 @@ def verify_gate_shard_workflow_contract(workflow):
     assert map_steps[SHARD_GUARD_MAP_STEP_NAMES[0]]["run"] == 'echo "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP=$RUNNER_TEMP/dependency-map.json" >> "$GITHUB_ENV"'
     assert map_steps[SHARD_GUARD_MAP_STEP_NAMES[2]]["run"] == 'cp "${CI_GATE_REPORT_PREFIX}-${SPENDGUARD_GATE_SHARD_INDEX}.xml" "$RUNNER_TEMP/"'
     assert map_steps[SHARD_GUARD_MAP_STEP_NAMES[1]]["with"] == {
-        "name": "dependency-map-${{ matrix.shard-index }}",
+        "name": "dependency-map-${{ matrix.python-version }}-${{ matrix.shard-index }}",
         "path": "${{ runner.temp }}/dependency-map.json\n${{ runner.temp }}/${{ env.CI_GATE_REPORT_PREFIX }}-${{ matrix.shard-index }}.xml\n",
         "if-no-files-found": "error"}
     dependency_job = jobs["dependency-map"]
@@ -279,7 +283,7 @@ def verify_gate_shard_workflow_contract(workflow):
     assert dependency_job["needs"] == ["gate-plan", "test"]
     dependency_steps = {step.get("name"): step for step in dependency_job["steps"]}
     assert dependency_steps["Download shard dependency maps"]["with"] == {
-        "pattern": "dependency-map-*", "path": "${{ runner.temp }}/dependency-map-artifacts", "merge-multiple": "false"}
+        "pattern": f"{SHARD_GUARD_MAP_PREFIX}-*", "path": "${{ runner.temp }}/dependency-map-artifacts", "merge-multiple": "false"}
     assert dependency_steps["Download the shared test plan"]["with"] == {
         "name": "selection-plan", "path": "${{ runner.temp }}/selection-plan"}
     assert dependency_steps["Merge and verify the complete dependency map"]["run"].splitlines() == [
@@ -301,6 +305,22 @@ def emit_gate_shard_guard_coverage(directory):
     shard_plan.snapshot_gate_shard_coverage(directory)
 
 
+def verify_shard_versions_span_supported_range(versions, project_text):
+    """Require the declared floor plus a newer interpreter in the test matrix."""
+    floor = tomllib.loads(project_text)["project"]["requires-python"].removeprefix(">=")
+    assert floor == SHARD_GUARD_MAP_VERSION
+    minors = [tuple(map(int, version.split("."))) for version in versions]
+    assert minors[0] == tuple(map(int, floor.split(".")))
+    assert any(minor > minors[0] for minor in minors), "no newer Python is tested"
+
+
+verify_shard_versions_span_supported_range(
+    SHARD_GUARD_VERSIONS, SHARD_GUARD_WORKFLOW.parents[2].joinpath("pyproject.toml").read_text())
+assert_gate_shard_evidence_refused(
+    lambda: verify_shard_versions_span_supported_range(
+        SHARD_GUARD_VERSIONS[:1], SHARD_GUARD_WORKFLOW.parents[2].joinpath("pyproject.toml").read_text()),
+    AssertionError,
+)
 shard_guard_workflow = SHARD_GUARD_WORKFLOW.read_text()
 verify_gate_shard_workflow_contract(shard_guard_workflow)
 shard_guard_parsed_workflow = yaml.load(shard_guard_workflow, Loader=yaml.BaseLoader)

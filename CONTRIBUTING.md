@@ -55,7 +55,7 @@ Rebuilding a missing or malformed pin fixture requires both interpreter modes.
 
 ## Commits & PRs
 - Conventional, imperative subject; body explains *why* + what was verified (tests run, audit clean).
-- Run `pytest` and `spendguard audit --ci` before pushing; CI runs both on 3.9–3.12.
+- Run `pytest` and `spendguard audit --ci` before pushing; CI runs both on Python 3.11 and 3.14.
 - Sign-off / co-author trailers welcome.
 
 ### Local pre-push suite

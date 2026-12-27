@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 from _runner_budget_calibration import measure_isolated_runner_budget_scale
 
@@ -1474,7 +1475,7 @@ def test_exit_pool_factory_falls_back_when_private_hooks_missing():
 
 def test_exit_pool_factory_falls_back_on_changed_worker_signature():
     """An interpreter that keeps the private names but changes _worker's call shape
-    (the CPython 3.14 form) must get the standard executor and the named degraded
+    to an unsupported form must get the standard executor and the named degraded
     state — the compatibility check is on the signature, not only the name."""
     import concurrent.futures
     from types import SimpleNamespace
@@ -1487,7 +1488,7 @@ def test_exit_pool_factory_falls_back_on_changed_worker_signature():
             futures=SimpleNamespace(
                 thread=SimpleNamespace(
                     _threads_queues={},
-                    _worker=lambda executor, work_queue: None,   # the 3.14 shape: no initializer/initargs
+                    _worker=lambda executor, work_queue: None,   # neither supported shape
                 ),
                 ThreadPoolExecutor=concurrent.futures.ThreadPoolExecutor,
                 Future=concurrent.futures.Future,
@@ -1504,6 +1505,36 @@ def test_exit_pool_factory_falls_back_on_changed_worker_signature():
         assert health["degraded"] and "_worker" in health["degraded_reason"], health
     finally:
         hooks.concurrent = saved_concurrent
+        hooks._package_exit_pool_degraded_reason = saved_degraded
+
+
+def test_exit_pool_accepts_context_worker_signature():
+    """The context worker receives the interpreter's prepared context and queue."""
+    import concurrent.futures.thread as futures_thread
+    from spendguard.platform import package_process_lifecycle_hooks as hooks
+    observed = []
+    worker_done = threading.Event()
+    expected_context = object()
+
+    def context_worker(executor_reference, ctx, work_queue):
+        observed.append((executor_reference(), ctx, work_queue))
+        worker_done.set()
+
+    saved_degraded = hooks._package_exit_pool_degraded_reason
+    try:
+        hooks._package_exit_pool_degraded_reason = None
+        with patch.object(futures_thread, "_worker", context_worker):
+            pool = hooks.new_exit_unjoined_thread_pool_executor(max_workers=1)
+            try:
+                assert isinstance(pool, hooks._UnjoinedAtExitThreadPoolExecutor)
+                pool._create_worker_context = lambda: expected_context
+                pool._adjust_thread_count()
+                assert worker_done.wait(EXIT_THREAD_CHILD_WATCHDOG_S)
+                assert observed == [(pool, expected_context, pool._work_queue)]
+                assert not hooks.package_exit_pool_health()["degraded"]
+            finally:
+                pool.shutdown(wait=True)
+    finally:
         hooks._package_exit_pool_degraded_reason = saved_degraded
 
 
@@ -1913,6 +1944,7 @@ if __name__ == "__main__":
     test_exit_pool_completed_future_does_not_retain_pool()
     test_exit_pool_factory_falls_back_when_private_hooks_missing()
     test_exit_pool_factory_falls_back_on_changed_worker_signature()
+    test_exit_pool_accepts_context_worker_signature()
     test_exit_pool_degraded_constructor_error_is_not_retried()
     test_storm_realtime_request_resolved_when_exit_cancels_pool_call()
     test_storm_route_refused_after_pool_stop_resolves_cohort()

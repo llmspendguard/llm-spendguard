@@ -15,7 +15,11 @@ CI_CACHE_INSTALL_JOBS = (
 )
 CI_CACHE_VERIFICATION_CONDITION = "${{ always() && needs.test.result == 'success' }}"
 CI_CACHE_ACTION_NAME = "actions/cache"
-CI_CACHE_PYTHON_VERSIONS = ["3.11"]
+CI_CACHE_PYTHON_VERSIONS_BY_JOB = {
+    "test": ["3.11", "3.14"],
+    "tests-passed": ["3.11", "3.14"],
+    "pricing-check": ["3.11"],
+}
 CI_CACHE_REQUIRED_ENV = {"CI_TEST_EXTRAS": ".[openai,anthropic,otel,chat,dev]", "CI_PYDANTIC_FLOOR": "pydantic>=2"}
 CI_CACHE_EXPECTED_COUNT = 1
 CI_CACHE_INSTALL_LINES = (
@@ -103,7 +107,7 @@ def verify_ci_environment_cache_contract(workflow_text):
         if job_name == "tests-passed":
             assert job["if"] == "always()"
         assert not set(workflow["env"]).intersection(job.get("env", {}))
-        assert job["strategy"]["matrix"]["python-version"] == CI_CACHE_PYTHON_VERSIONS
+        assert job["strategy"]["matrix"]["python-version"] == CI_CACHE_PYTHON_VERSIONS_BY_JOB[job_name]
         assert not set(("include", "exclude")).intersection(job["strategy"]["matrix"])
         steps = job["steps"]
         install_steps = [step for step in steps if "run" in step

@@ -11,10 +11,9 @@ from .capability_readiness import CapabilityReadinessEvidence
 from ...platform.fleet import protected_lane_exit_readiness_status
 
 READINESS_HASH_CHUNK_BYTES = 1024 * 1024
-# Distinct clean interpreters the env-parity gate requires. Tied to the CI python-version matrix in
-# .github/workflows/ci.yml: while CI runs a single interpreter (3.11 only, for now) the gate can only ever observe
-# one identity, so a parity of 2 would make it permanently UNREVIEWED (untolerated → red). Reinstate 2 together with
-# the second interpreter when the CI matrix widens again — the two move as a pair.
+# Distinct clean interpreters the env-parity gate requires. Tied to the readiness-evidence job's
+# python-version matrix, which still runs one interpreter with reviewed complexity records.
+# Raise this requirement with a second readiness interpreter, not with the test matrix.
 READINESS_REQUIRED_ENVIRONMENTS = 1
 READINESS_SCRIPT_HARNESS_PATH = Path("scripts") / "test" / "chunked_suite.py"
 WHEEL_CONFORMANCE_OFFLINE_SKIP_MARKER = "[SKIP] unbuildable offline — run in CI"

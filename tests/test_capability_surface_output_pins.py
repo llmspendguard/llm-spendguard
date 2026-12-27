@@ -41,6 +41,13 @@ def digest_capability_surface_outputs(outputs):
             for name, value in outputs.items()}
 
 
+def split_pinned_parser_help(parser):
+    """Normalize only interpreter-specific usage wrapping; pin all remaining help."""
+    usage, complete = parser.format_usage(), parser.format_help()
+    assert complete.startswith(usage), complete
+    return [" ".join(usage.split()), complete[len(usage):]]
+
+
 def collect_capability_surface_output_pins():
     """Serialize generated output completely before computing each digest."""
     from spendguard.interface.capability_cli_callable_generation import registered_callable_cli_commands
@@ -106,8 +113,8 @@ def collect_capability_surface_output_pins():
             {name: dict(value) for name, value in CLI_COMMAND_GRAMMARS.items()},
         ],
         'cli_grouped_help': render_capability_cli_grouped_help(),
-        'cli_parser': root.format_help(),
-        'cli_command_help': {name: parser.format_help() for name, parser in choices.items()},
+        'cli_parser': split_pinned_parser_help(root),
+        'cli_command_help': {name: split_pinned_parser_help(parser) for name, parser in choices.items()},
         'reference': render_capability_reference(CAPABILITIES, routing_guidance=CAPABILITY_ROUTING_GUIDANCE),
         'scorecard': render_capability_scorecard(),
     }
@@ -134,5 +141,16 @@ def verify_capability_surface_output_pins():
     print('Complete generated surface output pins: PASS')
 
 
+def test_capability_help_pins_split_normalized_usage():
+    outputs = collect_capability_surface_output_pins()
+    root = outputs['cli_parser']
+    assert isinstance(root, list) and len(root) == 2
+    assert root[0].startswith('usage: ')
+    assert '\n' not in root[0]
+    assert root[1]
+    assert all(isinstance(value, list) and len(value) == 2 for value in outputs['cli_command_help'].values())
+
+
 if __name__ == '__main__':
+    test_capability_help_pins_split_normalized_usage()
     verify_capability_surface_output_pins()

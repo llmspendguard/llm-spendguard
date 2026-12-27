@@ -86,6 +86,15 @@ DISTRIBUTION_FLEET_WHEEL_DIRECTORY = None
 DISTRIBUTION_FLEET_RELEASE_WHEELS = {}
 
 
+def require_fixture_site_inside_copy(python, consumer, environment):
+    """Keep a copied system interpreter from installing into its original site."""
+    site_packages = Path(apply_fixture_command(
+        python, '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))', env=environment,
+    ).stdout.strip())
+    assert site_packages.resolve().is_relative_to(Path(consumer).resolve()), (
+        f'copied interpreter site {site_packages} is outside its fixture')
+
+
 def distribution_fleet_copy_release_wheel(python, environment, release, wheelhouse, shared_venv_site):
     """Build each release manifest once and give each case a private wheel copy."""
     global DISTRIBUTION_FLEET_WHEEL_DIRECTORY
@@ -147,6 +156,7 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
             if shared_framework_site:
                 shutil.copytree(sys.base_prefix, consumer, symlinks=True)
                 python = consumer / 'bin' / Path(sys._base_executable).name
+                require_fixture_site_inside_copy(python, consumer, environment)
                 apply_fixture_command(python, '-m', 'pip', 'install', '--break-system-packages', '--no-index',
                                       '--find-links', build_wheels, 'setuptools>=64', env=environment)
                 for project in [old] + [dependency_projects[i] for i in available]:

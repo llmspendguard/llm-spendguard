@@ -5,6 +5,7 @@ align_test_startup_home(prefix="sg-submission-pack-")
 
 import gzip
 import json
+import sqlite3
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -72,8 +73,40 @@ def test_live_submission_pack_reuses_segment_and_recovers_uncommitted_tail():
             {"jsonl": "/jobs/job.jsonl", "batch_id": "batch"}]
 
 
+def test_submission_pack_index_connections_are_closed():
+    """Every connection closes explicitly, including successful read-only lookups."""
+    opened = []
+
+    class ObservedSubmissionPackConnection(sqlite3.Connection):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            opened.append(self)
+            self.observed_closed = False
+
+        def close(self):
+            self.observed_closed = True
+            super().close()
+
+    real_connect = sqlite3.connect
+    with tempfile.TemporaryDirectory() as temp, patch.object(
+            sqlite3, "connect", lambda *args, **kwargs: real_connect(*args, factory=ObservedSubmissionPackConnection,
+                                                                      **kwargs)):
+        home = Path(temp)
+        audit = home / "batch-gate-audits" / "job.gate.json"
+        catalog.publish_indexed_submission_audit(audit, {"jsonl": str(home / "job.jsonl"), "batch_id": audit.stem})
+        legacy = home / "legacy.gate.json"
+        legacy.write_text(json.dumps({"batch_id": legacy.stem}))
+        assert catalog.migrate_legacy_submission_audits(home) == 1
+        assert catalog.lookup_moved_submission_audits(home, batch_id=legacy.stem) == [{"batch_id": legacy.stem}]
+        assert catalog.maintain_submission_audit_catalog_batch(home)["complete"]
+        assert opened
+        assert all(connection.observed_closed for connection in opened), [
+            connection.observed_closed for connection in opened]
+
+
 if __name__ == "__main__":
     test_submission_pack_preserves_root_and_moved_files()
     test_submission_pack_does_not_delete_before_segment_verification()
     test_live_submission_pack_reuses_segment_and_recovers_uncommitted_tail()
+    test_submission_pack_index_connections_are_closed()
     print("OK submission audit packing")

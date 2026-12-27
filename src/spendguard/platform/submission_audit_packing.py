@@ -1,4 +1,5 @@
 """Durable, indexed segments for retained batch submission audits."""
+from contextlib import closing
 import hashlib
 import heapq
 import json
@@ -26,8 +27,7 @@ def _submission_pack_require_index(directory):
     if (directory / SUBMISSION_PACK_REQUIRED).exists() and not index.exists():
         raise RuntimeError("submission audit index incomplete; background rebuild required")
     if not index.exists():
-        with _submission_pack_connect(directory):
-            pass
+        _submission_pack_connect(directory).close()
     marker = directory / SUBMISSION_PACK_REQUIRED
     if not marker.exists():
         with marker.open("wb") as stream:
@@ -47,7 +47,7 @@ def append_packed_submission_audit(audit_path, record):
         raise ValueError("submission audit record exceeds segment bound")
     with gate_audit_lock(directory / SUBMISSION_PACK_INDEX):
         _submission_pack_require_index(directory)
-        with _submission_pack_connect(directory) as connection:
+        with closing(_submission_pack_connect(directory)) as connection, connection:
             _append_submission_pack_locked(directory, connection, line)
     return directory / SUBMISSION_PACK_ACTIVE
 
@@ -60,7 +60,7 @@ def pack_legacy_submission_audit_batch(home, batch_size):
     directory.mkdir(parents=True, exist_ok=True)
     with gate_audit_lock(directory / SUBMISSION_PACK_INDEX):
         _submission_pack_require_index(directory)
-        with _submission_pack_connect(directory) as connection:
+        with closing(_submission_pack_connect(directory)) as connection, connection:
             return _pack_submission_sources_locked(home, directory, connection, batch_size, SUBMISSION_AUDIT_SUFFIX)
 
 
