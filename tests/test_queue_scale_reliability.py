@@ -108,10 +108,13 @@ def main():
     plan = {}                 # rid -> {"cls":..., "clear_at":...}
     n_ok = n_det = n_ret = 0
     ret_clear_at = []
-    for i, cls in enumerate(classes):
-        # DISTINCT task text per item — these model VOLUME independent work items; identical text would (correctly)
-        # content-address-dedup to a single row (see test_queue_content_addressed_dedup), collapsing the volume.
-        rid = lq.enqueue("scale-repro", "task-%d" % i)
+    # The queue's single-row enqueue delegates to enqueue_many. Admit the whole independent volume in
+    # one transaction, then still lease and settle every resulting durable row individually.
+    # DISTINCT task text prevents content-addressed dedup from collapsing the volume.
+    row_ids = lq.enqueue_many("scale-repro", map("task-%d".__mod__, range(VOLUME)))
+    assert len(row_ids) == VOLUME, row_ids
+    assert len(set(row_ids)) == VOLUME, row_ids
+    for rid, cls in zip(row_ids, classes, strict=True):
         entry = {"cls": cls, "clear_at": None}
         if cls == vc.OK:
             n_ok += 1

@@ -163,15 +163,15 @@ def call_timestamp_calls(function):
     return calls
 
 
-def call_timestamp_symbol_sets(ledger_tree, boundary_tree, disclosure_tree, accessor_tree):
+def call_timestamp_symbol_sets(ledger_tree, boundary_tree, disclosure_tree, accessor_tree, scope_cache):
     predicates = {node.name for node in boundary_tree.body if isinstance(node, ast.FunctionDef)
                   and node.name.endswith("_predicate")}
     disclosure = {node.name for node in disclosure_tree.body
                   if isinstance(node, (ast.FunctionDef, ast.ClassDef))
                   and (node.name.startswith("attach_") or node.name == "CallTimeDisclosedIterator")}
-    ledger_scopes = call_timestamp_function_scopes(ledger_tree, "ledger_read")
+    ledger_scopes = call_timestamp_reused_module_scopes(ledger_tree, "ledger_read", scope_cache)
     # Only direct forwarding wrappers become predicate aliases, not readers.
-    for qualified, function in ledger_scopes.items():
+    for qualified, (function, _) in ledger_scopes.items():
         imports = {alias.asname or alias.name for node in ast.walk(function)
                    if isinstance(node, ast.ImportFrom) and node.module == "call_time_boundary"
                    for alias in node.names if alias.name in predicates}
@@ -184,7 +184,7 @@ def call_timestamp_symbol_sets(ledger_tree, boundary_tree, disclosure_tree, acce
     changed = True
     while changed:
         before = len(disclosure)
-        for qualified, function in ledger_scopes.items():
+        for qualified, (function, _) in ledger_scopes.items():
             imported = {alias.asname or alias.name for node in ast.walk(function)
                         if isinstance(node, ast.ImportFrom) and node.module == "call_time_disclosure"
                         for alias in node.names if alias.name in disclosure}
@@ -192,7 +192,7 @@ def call_timestamp_symbol_sets(ledger_tree, boundary_tree, disclosure_tree, acce
                 disclosure.add(qualified.rsplit(".", 1)[-1])
         changed = len(disclosure) != before
     # Resolver names and the local variables bound to them come from the accessor AST.
-    for function in call_timestamp_function_scopes(accessor_tree, "accessors").values():
+    for function, _ in call_timestamp_reused_module_scopes(accessor_tree, "accessors", scope_cache).values():
         for node in call_timestamp_owned_nodes(function):
             if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
                     and isinstance(node.value.func, ast.Name) and node.value.func.id == "__getattr__"
@@ -235,12 +235,24 @@ def call_timestamp_has_day_bound(strings):
     return False
 
 
-def inspect_call_timestamp_inventory(trees, review, facts_cache=None):
+def call_timestamp_reused_module_scopes(tree, module, scope_cache):
+    key = (tree, module)
+    if key not in scope_cache:
+        scope_cache[key] = {
+            name: (function, tree)
+            for name, function in call_timestamp_function_scopes(tree, module).items()
+        }
+    return scope_cache[key]
+
+
+def inspect_call_timestamp_inventory(trees, review, facts_cache=None, scope_cache=None):
     if facts_cache is None:
         facts_cache = {}
+    if scope_cache is None:
+        scope_cache = {}
     predicates, disclosure = call_timestamp_symbol_sets(
         trees[0], trees[CALL_TIMESTAMP_MODULES.index(CALL_TIMESTAMP_BOUNDARY)],
-        trees[CALL_TIMESTAMP_MODULES.index(CALL_TIMESTAMP_DISCLOSURE)], trees[1])
+        trees[CALL_TIMESTAMP_MODULES.index(CALL_TIMESTAMP_DISCLOSURE)], trees[1], scope_cache)
     scopes = {}
     module_constants = {}
     for path, tree in zip(CALL_TIMESTAMP_MODULES, trees, strict=True):
@@ -248,7 +260,7 @@ def inspect_call_timestamp_inventory(trees, review, facts_cache=None):
                                        if isinstance(statement, (ast.Assign, ast.AnnAssign)))
         module = (".".join(path.relative_to(CALL_TIMESTAMP_PACKAGE).with_suffix("").parts)
                   if path.stem == "__init__" else path.stem)
-        module_scopes = {name: (function, tree) for name, function in call_timestamp_function_scopes(tree, module).items()}
+        module_scopes = call_timestamp_reused_module_scopes(tree, module, scope_cache)
         assert not scopes.keys() & module_scopes.keys(), f"Duplicate inventory scope in {path}"
         scopes.update(module_scopes)
     problems, counts, matched = [], Counter(), set()
@@ -413,7 +425,8 @@ def test_call_timestamp_routing_inventory():
                for value in call_timestamp_strings(concatenated, ast.Module(body=[], type_ignores=[])))
     trees = [ast.parse(path.read_text()) for path in CALL_TIMESTAMP_MODULES]
     facts_cache = {}
-    problems, line = inspect_call_timestamp_inventory(trees, CALL_TIMESTAMP_REVIEW, facts_cache)
+    scope_cache = {}
+    problems, line = inspect_call_timestamp_inventory(trees, CALL_TIMESTAMP_REVIEW, facts_cache, scope_cache)
     print(f"untouched: {'RED' if problems else 'GREEN'}; {line}")
     assert not problems, "\n".join(problems)
     introduced = list(trees)
@@ -471,7 +484,7 @@ def test_call_timestamp_routing_inventory():
         ("stale entry", trees, stale),
         *mutations,
     ):
-        mutation_problems, mutation_line = inspect_call_timestamp_inventory(sources, review, facts_cache)
+        mutation_problems, mutation_line = inspect_call_timestamp_inventory(sources, review, facts_cache, scope_cache)
         print(f"mutation {label}: {'RED' if mutation_problems else 'GREEN'}; {mutation_line}")
         assert mutation_problems, f"mutation escaped: {label}"
 
