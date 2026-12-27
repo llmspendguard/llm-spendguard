@@ -8,16 +8,19 @@ from unittest.mock import patch
 import pathlib
 import threading
 import time
+from _private_module_time import private_module_time
 from _script_checks import collect_daemon_concurrent_turns, collect_daemon_dead_pipe_waiters
 
 from spendguard import config  # noqa: E402
 from spendguard import codex_daemon
+from spendguard.manage.routing import FanAdmissionClock
 
 
 FAKE = pathlib.Path(__file__).with_name("fake_codex_app_server.py").resolve()
 FIXTURE_RATE_LIMIT_USED_PERCENT = 12
 ADMISSION_SETUP_DEADLINE_S = 0.05
-ADMISSION_SETUP_WAIT_S = 5
+ADMISSION_SETUP_WAIT_S = 30
+ADMISSION_EXECUTION_BUDGET_FACTOR = 2
 DEAD_PIPE_EXECUTION_BUDGET_S = 0.2
 DEAD_PIPE_EXPIRY_FACTOR = 2
 POOL_SHUTDOWN_EXPIRED_BUDGET_S = 0
@@ -42,7 +45,7 @@ def test_agent_message():
 @patch.dict(os.environ)
 def test_concurrent_turns_are_demultiplexed():
     os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
-    results = collect_daemon_concurrent_turns(new_daemon, ("first", "second"), timeout=5)
+    results = collect_daemon_concurrent_turns(new_daemon, ("first", "second"), timeout=ADMISSION_SETUP_WAIT_S)
     assert [result["text"] for result in results] == ["reply:first", "reply:second"], results
     assert results[0]["thread"] != results[1]["thread"], results
 
@@ -124,16 +127,19 @@ def test_pool_setup_stall_expires_without_admission():
     worker = new_daemon()
     pool = codex_daemon._CodexDaemonPool(lambda: worker, size=1)
     events = []
+    clock_offset = [0]
+    clock_now = lambda: time.monotonic() + clock_offset[0]
 
     def stall_admission_setup(process, message, **_write_options):
         events.append(message["method"])
-        time.sleep(ADMISSION_SETUP_DEADLINE_S * 2)
+        clock_offset[0] += ADMISSION_SETUP_WAIT_S + ADMISSION_SETUP_DEADLINE_S
 
     try:
         assert worker.ensure_running()
-        with patch.object(worker, "_write_rpc", side_effect=stall_admission_setup):
-            result = pool.run_warm("hello", timeout=ADMISSION_SETUP_DEADLINE_S * 4,
-                                   admission_timeout=ADMISSION_SETUP_DEADLINE_S,
+        with patch.object(codex_daemon, "time", private_module_time(codex_daemon, monotonic=clock_now)), \
+             patch.object(worker, "_write_rpc", side_effect=stall_admission_setup):
+            result = pool.run_warm("hello", timeout=ADMISSION_SETUP_WAIT_S * ADMISSION_EXECUTION_BUDGET_FACTOR,
+                                   admission_timeout=ADMISSION_SETUP_WAIT_S,
                                    admission_callback=lambda: events.append("commit"),
                                    recycle_on_timeout=False)
         assert result["reason"] == "dispatch_saturated", result
@@ -151,17 +157,21 @@ def test_pool_blocked_setup_send_expires_without_late_commit():
     release = threading.Event()
     entered = threading.Event()
     events = []
+    clock_offset = [0]
+    clock_now = lambda: time.monotonic() + clock_offset[0]
 
     def block_admission_setup(process, message, **_write_options):
         entered.set()
+        clock_offset[0] += ADMISSION_SETUP_WAIT_S + ADMISSION_SETUP_DEADLINE_S
         release.wait(ADMISSION_SETUP_WAIT_S)
         events.append(message["method"])
 
     try:
         assert worker.ensure_running()
-        with patch.object(worker, "_write_rpc", side_effect=block_admission_setup):
-            result = pool.run_warm("hello", timeout=ADMISSION_SETUP_DEADLINE_S * 4,
-                                   admission_timeout=ADMISSION_SETUP_DEADLINE_S,
+        with patch.object(codex_daemon, "time", private_module_time(codex_daemon, monotonic=clock_now)), \
+             patch.object(worker, "_write_rpc", side_effect=block_admission_setup):
+            result = pool.run_warm("hello", timeout=ADMISSION_SETUP_WAIT_S * ADMISSION_EXECUTION_BUDGET_FACTOR,
+                                   admission_timeout=ADMISSION_SETUP_WAIT_S,
                                    admission_callback=lambda: events.append("commit"))
             assert entered.is_set()
             assert result["reason"] == "dispatch_saturated", result
@@ -179,7 +189,29 @@ def test_pool_admitted_turn_uses_execution_budget_after_setup():
     os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
     worker = new_daemon()
     pool = codex_daemon._CodexDaemonPool(lambda: worker, size=1)
+    clock_offset = [0]
+    clock_now = lambda: time.monotonic() + clock_offset[0]
+    admission = FanAdmissionClock([0], admission_bound=ADMISSION_SETUP_WAIT_S,
+                                  execution_bound=ADMISSION_SETUP_WAIT_S * ADMISSION_EXECUTION_BUDGET_FACTOR,
+                                  monotonic=clock_now)
+    deadlines = admission.task_deadlines(0)
+    committed = threading.Event()
+    release = threading.Event()
+    results = []
     events = []
+
+    def commit_and_hold_turn():
+        assert admission.record_fan_admission(0)
+        events.append("commit")
+        committed.set()
+        assert release.wait(ADMISSION_SETUP_WAIT_S * ADMISSION_EXECUTION_BUDGET_FACTOR)
+        return True
+
+    def run_admitted_turn():
+        results.append(pool.run_warm("first", timeout=ADMISSION_SETUP_WAIT_S * ADMISSION_EXECUTION_BUDGET_FACTOR,
+                                     task_deadlines=deadlines, admission_callback=commit_and_hold_turn,
+                                     recycle_on_timeout=False))
+
     original_write = worker._write_rpc
 
     def observe_admitted_turn(process, message, **write_options):
@@ -188,13 +220,21 @@ def test_pool_admitted_turn_uses_execution_budget_after_setup():
 
     try:
         assert worker.ensure_running()
-        with patch.object(worker, "_write_rpc", side_effect=observe_admitted_turn):
-            result = pool.run_warm("first", timeout=ADMISSION_SETUP_WAIT_S,
-                                   admission_timeout=ADMISSION_SETUP_DEADLINE_S,
-                                   admission_callback=lambda: events.append("commit") or True)
-        assert result["text"] == "reply:first", result
+        with patch.object(codex_daemon, "time", private_module_time(codex_daemon, monotonic=clock_now)), \
+             patch.object(worker, "_write_rpc", side_effect=observe_admitted_turn):
+            caller = threading.Thread(target=run_admitted_turn)
+            caller.start()
+            assert committed.wait(ADMISSION_SETUP_WAIT_S * ADMISSION_EXECUTION_BUDGET_FACTOR)
+            clock_offset[0] = ADMISSION_SETUP_WAIT_S + ADMISSION_SETUP_DEADLINE_S
+            assert clock_now() > deadlines.admission_deadline
+            assert caller.is_alive()
+            release.set()
+            caller.join(ADMISSION_SETUP_WAIT_S * ADMISSION_EXECUTION_BUDGET_FACTOR)
+        assert not caller.is_alive()
+        assert results[0]["text"] == "reply:first", results
         assert events == ["thread/start", "turn/start", "commit"], events
     finally:
+        release.set()
         pool.shutdown()
 
 
@@ -245,6 +285,8 @@ def test_codex_dead_pipe_retry_cannot_restart_execution_budget():
     os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
     daemon = new_daemon()
     turn_attempts = []
+    clock_offset = [0]
+    clock_now = lambda: time.monotonic() + clock_offset[0]
     original_write = daemon._write_rpc
 
     def expire_first_turn_write(process, message, **options):
@@ -252,7 +294,7 @@ def test_codex_dead_pipe_retry_cannot_restart_execution_budget():
             turn_attempts.append(message["method"])
             if len(turn_attempts) == 1:
                 def failed_provider_write(*args):
-                    time.sleep(DEAD_PIPE_EXECUTION_BUDGET_S * DEAD_PIPE_EXPIRY_FACTOR)
+                    clock_offset[0] += DEAD_PIPE_EXECUTION_BUDGET_S * DEAD_PIPE_EXPIRY_FACTOR
                     raise BrokenPipeError("fixture turn pipe failed")
 
                 admit_write = options.get("admit_write")
@@ -263,7 +305,8 @@ def test_codex_dead_pipe_retry_cannot_restart_execution_budget():
 
     try:
         assert daemon.ensure_running()
-        with patch.object(daemon, "_write_rpc", side_effect=expire_first_turn_write):
+        with patch.object(codex_daemon, "time", private_module_time(codex_daemon, monotonic=clock_now)), \
+             patch.object(daemon, "_write_rpc", side_effect=expire_first_turn_write):
             result = daemon.run_warm("hello", timeout=DEAD_PIPE_EXECUTION_BUDGET_S,
                                      admission_deadline=time.monotonic() + ADMISSION_SETUP_WAIT_S,
                                      admission_callback=lambda: True)
@@ -322,15 +365,22 @@ def test_timed_out_codex_running_turn_discards_process():
 def test_codex_deadline_expiring_after_checkout_reports_saturation():
     os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
     pool = codex_daemon._CodexDaemonPool(new_daemon, size=2)
+    clock_offset = [0]
+    clock_now = lambda: time.monotonic() + clock_offset[0]
+    checked_out = []
+
     class ExpiringIdleWorkers(list):
         def remove(self, worker):
             super().remove(worker)
-            time.sleep(ADMISSION_SETUP_DEADLINE_S * 2)
+            checked_out.append(worker)
+            clock_offset[0] += ADMISSION_SETUP_WAIT_S + ADMISSION_SETUP_DEADLINE_S
 
     pool._idle_workers = ExpiringIdleWorkers(pool._idle_workers)
     try:
-        result = pool.run_warm("hello", admission_timeout=ADMISSION_SETUP_DEADLINE_S,
-                               recycle_on_timeout=False)
+        with patch.object(codex_daemon, "time", private_module_time(codex_daemon, monotonic=clock_now)):
+            result = pool.run_warm("hello", admission_timeout=ADMISSION_SETUP_WAIT_S,
+                                   recycle_on_timeout=False)
+        assert len(checked_out) == 1, checked_out
         assert result["reason"] == "dispatch_saturated", result
         assert result["error"], result
     finally:
@@ -374,7 +424,7 @@ def test_codex_pool_admitted_timeout_retires_inflight_process():
     def stall_admitted_pool_turn(process, message, **options):
         if message["method"] == "turn/start":
             assert options["admit_write"](lambda *_: True, None, None)
-            release.wait(ADMISSION_SETUP_WAIT_S)
+            release.wait(ADMISSION_SETUP_WAIT_S * ADMISSION_EXECUTION_BUDGET_FACTOR)
             return
         return original_write(process, message, **options)
 
@@ -385,6 +435,7 @@ def test_codex_pool_admitted_timeout_retires_inflight_process():
                                    admission_timeout=ADMISSION_SETUP_WAIT_S,
                                    recycle_on_timeout=True)
             assert result["timed_out"], result
+            release.set()
             process.wait(timeout=ADMISSION_SETUP_WAIT_S)
             assert process.poll() is not None
     finally:

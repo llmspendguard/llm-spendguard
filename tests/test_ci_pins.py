@@ -16,6 +16,11 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-ci-pins-")
 import sys, re, pathlib
+from spendguard.analyze.assurance.architectural_fitness import (
+    ARCHITECTURAL_PYTHON_SOURCE_SUFFIX,
+    list_architectural_source_files,
+    read_architectural_listed_file,
+)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WF = ROOT / ".github" / "workflows" / "security.yml"
@@ -70,7 +75,13 @@ check("…and they are snake_case NAMES, not hex-shaped Lob keys", not _unexplai
 
 print("-- no real Lob key is hiding behind the exclusion --")
 real = re.compile(r"\b(live|test)_[0-9a-f]{32,40}\b")   # a genuine key is HEX, not words with underscores
-found = [str(f) for f in ROOT.rglob("*.py") if ".venv" not in str(f) and real.search(f.read_text())]
+found = []
+for f in list_architectural_source_files(ROOT, ARCHITECTURAL_PYTHON_SOURCE_SUFFIX):
+    if ".venv" in str(f):
+        continue
+    present, content = read_architectural_listed_file(f, pathlib.Path.read_text)
+    if present and real.search(content):
+        found.append(str(f))
 check("no hex-shaped Lob credential anywhere in the tree", not found, str(found[:3]))
 
 print(f"\n{'[FAIL]' if failures else 'OK'} test_ci_pins: {failures} failure(s)")

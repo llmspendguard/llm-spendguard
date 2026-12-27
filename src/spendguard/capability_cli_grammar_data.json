@@ -4413,6 +4413,7 @@
       "price/--batch-in",
       "price/--batch-out",
       "price/--cached-in",
+      "price/--batch-cached-in",
       "price/--verified"
     ],
     "takes_no_flags": false

@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import stat
 import shutil
 import subprocess
 import sys
@@ -75,6 +76,34 @@ def read_architectural_listed_file(path, reader):
         except FileNotFoundError:
             return False, None
         raise
+
+
+def list_architectural_source_files(root, suffix):
+    """List matching files, omitting a listed directory only after it vanishes."""
+    root = Path(root)
+    if not stat.S_ISDIR(root.stat().st_mode):
+        return []
+    matching = []
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                children = list(entries)
+        except OSError:
+            if directory != root:
+                try:
+                    directory.stat()
+                except FileNotFoundError:
+                    continue
+            raise
+        for child in children:
+            path = Path(child.path)
+            if child.is_dir(follow_symlinks=False):
+                pending.append(path)
+            elif child.name.endswith(suffix) and child.is_file():
+                matching.append(path)
+    return sorted(matching)
 
 
 def validate_architectural_source_identity(source):
@@ -229,7 +258,7 @@ def architectural_context_assignment_path(package, source):
 
 def architectural_context_partition_sources(package):
     """Return the Python sources that participate in the context partition."""
-    return {path for path in package.rglob("*.py")
+    return {path for path in list_architectural_source_files(package, ARCHITECTURAL_PYTHON_SOURCE_SUFFIX)
             if path.parent == package or path.name != "__init__.py"}
 
 
@@ -357,8 +386,9 @@ def measure_architectural_toplevel_flat_modules(root, settings):
     """Return direct-child package modules, excluding the package initializer."""
     package_root = Path(root) / settings["source_root"]
     return sorted(
-        path.name for path in package_root.glob("*.py")
-        if path.name != "__init__.py"
+        path.name for path in list_architectural_source_files(
+            package_root, ARCHITECTURAL_PYTHON_SOURCE_SUFFIX
+        ) if path.parent == package_root and path.name != "__init__.py"
     )
 
 
@@ -436,7 +466,7 @@ def collect_architectural_source_units(root, settings):
     """Parse every package source file, including nested packages, without importing it."""
     package_root = Path(root) / settings["source_root"]
     units = {}
-    for path in sorted(package_root.rglob("*.py")):
+    for path in list_architectural_source_files(package_root, ARCHITECTURAL_PYTHON_SOURCE_SUFFIX):
         present, content = read_architectural_listed_file(path, Path.read_text)
         if not present:
             continue
@@ -1231,7 +1261,7 @@ def collect_architectural_scan_units(root, scan_root):
         raise ValueError(f"Invalid architectural scan root: {scan_root}")
     parsed = {}
     unparseable = []
-    for path in sorted((root / scan_root).rglob("*" + ARCHITECTURAL_PYTHON_SOURCE_SUFFIX)):
+    for path in list_architectural_source_files(root / scan_root, ARCHITECTURAL_PYTHON_SOURCE_SUFFIX):
         relative = path.relative_to(root).as_posix()
         try:
             present, content = read_architectural_listed_file(path, Path.read_bytes)

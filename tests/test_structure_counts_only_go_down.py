@@ -12,7 +12,9 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-structure-counts-only-go-down-")
 
 import json
+import os
 from pathlib import Path
+import shutil
 import tempfile
 from unittest.mock import patch
 
@@ -650,6 +652,65 @@ def test_listed_file_vanishes_but_remaining_scan_stays_available():
         assert STRUCTURE_OUTSIDE_FILE in fitness.collect_architectural_scan_units(root, STRUCTURE_EXTRA_SCOPE)[0]
 
 
+def test_architectural_listing_omits_only_a_vanished_folder():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        scan_root = root / STRUCTURE_EXTRA_SCOPE
+        scan_root.mkdir()
+        retained = scan_root / "retained.py"
+        retained.write_text("VALUE = 1\n")
+        hidden = scan_root / ".hidden"
+        hidden.mkdir()
+        (hidden / "hidden.py").write_text("VALUE = 2\n")
+        linked = scan_root / "linked"
+        linked.symlink_to(hidden, target_is_directory=True)
+        vanished = scan_root / "vanished"
+        vanished.mkdir()
+        (vanished / "gone.py").write_text("VALUE = 3\n")
+        original_scandir = os.scandir
+        removed = []
+
+        def remove_before_open(path):
+            if not isinstance(path, int) and Path(path) == vanished:
+                shutil.rmtree(vanished)
+                removed.append(True)
+            return original_scandir(path)
+
+        with patch.object(os, "scandir", remove_before_open):
+            parsed, unparseable = fitness.collect_architectural_scan_units(root, STRUCTURE_EXTRA_SCOPE)
+        assert removed and not vanished.exists()
+        assert set(parsed) == {f"{STRUCTURE_EXTRA_SCOPE}/retained.py",
+                               f"{STRUCTURE_EXTRA_SCOPE}/.hidden/hidden.py"}
+        assert not unparseable
+        assert fitness.list_architectural_source_files(
+            scan_root, fitness.ARCHITECTURAL_PYTHON_SOURCE_SUFFIX
+        ) == sorted(scan_root.rglob("*.py"))
+
+        unreadable = scan_root / "unreadable"
+        unreadable.mkdir()
+
+        def refuse_existing_folder(path):
+            if not isinstance(path, int) and Path(path) == unreadable:
+                raise PermissionError("fixture remains present")
+            return original_scandir(path)
+
+        with patch.object(os, "scandir", refuse_existing_folder):
+            try:
+                fitness.list_architectural_source_files(scan_root, fitness.ARCHITECTURAL_PYTHON_SOURCE_SUFFIX)
+            except PermissionError:
+                pass
+            else:
+                raise AssertionError("existing unreadable folder was omitted")
+        try:
+            fitness.list_architectural_source_files(
+                root / STRUCTURE_ABSENT_SCOPE, fitness.ARCHITECTURAL_PYTHON_SOURCE_SUFFIX
+            )
+        except FileNotFoundError:
+            pass
+        else:
+            raise AssertionError("missing scan root was omitted")
+
+
 def test_listed_existing_unreadable_file_keeps_scan_unavailable():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
@@ -707,5 +768,6 @@ if __name__ == "__main__":
     test_missing_scan_root_or_record_fails_closed()
     test_listed_existing_unreadable_file_keeps_scan_unavailable()
     test_listed_file_vanishes_but_remaining_scan_stays_available()
+    test_architectural_listing_omits_only_a_vanished_folder()
     test_repository_structure_counts_pass_against_their_generated_record()
     print("structure counts only go down: PASS")
