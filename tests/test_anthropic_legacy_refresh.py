@@ -41,14 +41,14 @@ class AnthropicLegacyRefreshChecks(unittest.TestCase):
         saved = json.loads(self.cache_path.read_text())
         record = saved[self.batch["id"]]
         self.assertEqual(record["coverage_priced_results"], 1)
-        self.assertGreater(record["cost"], 0)
-        self.assertEqual(record["by_model"][FIXTURE["result"]["result"]["message"]["model"]]["cread"], 50)
+        self.assertEqual(record["cost"], FIXTURE["legacy"]["cost"])
+        self.assertEqual(record["by_model"], FIXTURE["legacy"]["by_model"])
         audit = ledger_sync.audit_completeness(batches=[], anthropic_batches=[self.batch], anthropic_cache=saved)
         self.assertTrue(audit["complete"], audit)
         self.assertIn(self.batch["id"], audit["anthropic"]["verified"])
         self.assertIsNone(_saas_sync_reconciliation_failure({"complete": audit["complete"]}))
 
-    def test_sonnet_batch_legacy_repair_uses_published_rates(self):
+    def test_mismatched_model_does_not_replace_cached_financial_fields(self):
         from spendguard.analyze.reconciliation import ledger_sync
         message = copy.deepcopy(FIXTURE["result"])
         message["result"]["message"]["model"] = FIXTURE["sonnet_model"]
@@ -57,10 +57,26 @@ class AnthropicLegacyRefreshChecks(unittest.TestCase):
             with self.source.anthropic_legacy_refresh_scope(limit=1):
                 self.source.refresh_cache("offline", self.cache)
         record = self.cache[self.batch["id"]]
-        self.assertAlmostEqual(record["cost"], FIXTURE["sonnet_batch_expected_cost"])
-        self.assertEqual(record["coverage_priced_results"], 1)
+        self.assertEqual(record["cost"], FIXTURE["legacy"]["cost"])
+        self.assertEqual(record["by_model"], FIXTURE["legacy"]["by_model"])
+        self.assertNotIn("coverage_priced_results", record)
         audit = ledger_sync.audit_completeness(batches=[], anthropic_batches=[self.batch], anthropic_cache=self.cache)
-        self.assertIn(self.batch["id"], audit["anthropic"]["verified"])
+        self.assertIn(self.batch["id"], audit["anthropic"]["coverage_unverified"])
+
+    def test_mismatched_tokens_do_not_replace_cached_financial_fields(self):
+        from spendguard.analyze.reconciliation.anthropic_coverage_evidence import capture_anthropic_evidence_from
+        mismatched = copy.deepcopy(FIXTURE["result"])
+        mismatched["result"]["message"]["usage"]["output_tokens"] += 1
+        original = copy.deepcopy(self.cache[self.batch["id"]])
+        with patch.object(self.source, "list_batches", return_value=[self.batch]), \
+             patch.object(self.source, "_get_text", return_value=json.dumps(mismatched)):
+            with self.source.anthropic_legacy_refresh_scope(limit=1):
+                _, evidence = capture_anthropic_evidence_from(lambda: self.source.refresh_cache("offline", self.cache))
+        self.assertIn(self.batch["id"], evidence["failures"])
+        record = self.cache[self.batch["id"]]
+        self.assertEqual(record["cost"], original["cost"])
+        self.assertEqual(record["by_model"], original["by_model"])
+        self.assertNotIn("coverage_priced_results", record)
 
     def test_unavailable_results_are_named_and_push_proceeds(self):
         from spendguard.analyze.reconciliation import ledger_sync
