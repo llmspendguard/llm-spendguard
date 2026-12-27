@@ -52,8 +52,9 @@ def _stamp_call_price_rates(connection, call_id, model, kind, timestamp):
     input_rate = rates.get("batch_in" if batch else "in_")
     output_rate = rates.get("batch_out" if batch else "out")
     read_rate = rates.get("batch_cached_in" if batch else "cached_in")
-    write_rate = (input_rate * pricing.CACHE_WRITE_5M_MULTIPLIER
-                  if input_rate is not None and rates.get("provider") == "anthropic" else None)
+    write_rate = rates.get("cache_write")
+    if write_rate is None and input_rate is not None and rates.get("provider") == "anthropic":
+        write_rate = input_rate * pricing.CACHE_WRITE_5M_MULTIPLIER
     connection.execute(
         "UPDATE calls SET rate_in=?,rate_out=?,cache_read_rate=?,cache_write_rate=? WHERE id=?",
         (input_rate, output_rate, read_rate, write_rate, call_id))

@@ -232,6 +232,7 @@ def test_catalog_ssot_seeded_observations_and_price_mutation(tmp_path, monkeypat
         assert record is not None, f"missing mutation target catalog record: {model} (normalized {target})"
         mutated = json.loads(json.dumps(catalog))
         mutated["models"][record["id"]]["price"] = None
+        mutated["models"][record["id"]]["price_intervals"] = None
         with monkeypatch.context() as mutation, model_catalog.catalog_source_override(mutated):
             mutation.setattr(model_catalog, "_overlay_path", lambda: None)
             refreshed_prices, refreshed_providers, refreshed_ambiguities = pricing._derive_catalog_pricing_state({})

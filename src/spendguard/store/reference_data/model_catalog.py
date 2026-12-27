@@ -146,6 +146,7 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "price.batch_in": ("number", "optional"),
     "price.batch_out": ("number", "optional"),
     "price.cached_in": ("number", "optional"),
+    "price.cache_write": ("number", "optional"),
     "price.in_": ("number", "required"),
     "price.out": ("number", "required"),
     "price.source": ("str", "required"),
@@ -172,10 +173,12 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "successor.id": ("str", "required"),
     "successor.decided": ("date", "required"),
     "successor.basis": ("str", "required"),
+    "successor.scope": ("str", "optional"),
     "vision": ("bool", "required"),
 }
 
 REASONING_STYLES = ("param", "suffix", "thinking", "none")   # enum domain for reasoning.style (DATA_CONTRACT)
+CATALOG_PLAN_LANE_SUCCESSOR_SCOPE = "plan_lane"
 _REQUIRED_TOP = ("id", "provider")                            # a record must at least identify itself + its vendor
 _TRACKED_FIELDS = ("price", "price_intervals", "vision", "capabilities", "context_window", "output_ceiling", "default_output_tokens")
 CATALOG_DEFAULT_FACT_OWNERS = {
@@ -1426,6 +1429,8 @@ def _validate_catalog_successor(record_id, record, models):
     except ValueError:
         problems.append(f"{record_id}: successor.decided must be a calendar date (YYYY-MM-DD)")
     target_id = fact.get("id")
+    if fact.get("scope") not in (None, CATALOG_PLAN_LANE_SUCCESSOR_SCOPE):
+        problems.append(f"{record_id}: successor.scope must be {CATALOG_PLAN_LANE_SUCCESSOR_SCOPE!r} when set")
     target = models.get(target_id) if isinstance(target_id, str) else None
     if target_id == record_id:
         problems.append(f"{record_id}: successor cannot refer to itself")
@@ -1435,7 +1440,9 @@ def _validate_catalog_successor(record_id, record, models):
         problems.append(f"{record_id}: successor {target_id!r} is not a catalog record")
     elif target.get("provider") != record.get("provider"):
         problems.append(f"{record_id}: successor {target_id!r} has a different provider")
-    elif target.get("successor") is not None:
+    elif target.get("successor") is not None and not (
+            isinstance(target["successor"], dict)
+            and target["successor"].get("scope") == CATALOG_PLAN_LANE_SUCCESSOR_SCOPE):
         problems.append(f"{record_id}: successor {target_id!r} is retired")
     return problems
 

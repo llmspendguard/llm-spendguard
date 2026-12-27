@@ -18,10 +18,10 @@ from test_anthropic_streaming_transport import _recording_anthropic
 ANTHROPIC_ALIAS = "claude-haiku-4-5"
 ANTHROPIC_SERVED = "claude-haiku-4-5-20251001"
 GEMINI_OLD = "gemini-3.8-flash"
-GEMINI_SUCCESSOR = "gemini-4-hydrogen"
+GEMINI_SUCCESSOR = "gemini-helium"
 GEMINI_LISTING = [f"{GEMINI_SUCCESSOR}-{tier}" for tier in ("low", "medium", "high")]
 GEMINI_XHIGH_LISTING = [f"{GEMINI_SUCCESSOR}-{tier}" for tier in ("high", "xhigh")]
-GEMINI_METERED = "gemini-4-helium"
+GEMINI_METERED = "gemini-helium"
 GEMINI_OTHER_SERVED = "gemini-4-neon-medium"
 
 
