@@ -17,6 +17,7 @@ import math
 import pathlib
 import shutil
 import signal
+import select
 from datetime import datetime, timezone
 
 import conftest
@@ -70,6 +71,8 @@ from scripts.test.chunked_suite import (  # noqa: E402
     host_test_subprocess_slot,
     set_host_test_slot_environment,
     validate_gate_broker_socket_path_capacity,
+    prepare_chunked_tiktoken_cache,
+    GATE_TIKTOKEN_CACHE_ENV_NAME,
 )
 
 RUNNER_SCRATCH_HOME_PREFIX = "sg-pytest-"
@@ -344,36 +347,86 @@ def test_session_temp_leak_guard_rejects_deliberate_directory(tmp_path):
 
 @pytest.mark.parametrize("recording", [False, True])
 @pytest.mark.parametrize("detached", [False, True])
-def test_runner_timeout_bounds_pipe_holding_descendant(tmp_path, recording, detached, runner_budget_scale):
+def test_runner_timeout_bounds_pipe_holding_descendant(tmp_path, recording, detached, runner_budget_scale, request):
     """A descendant retaining both pipes cannot prevent a bounded timeout report."""
     # Reference-machine seconds for the nested runner's own timeout: the child driver
     # stretches it by the measured machine speed itself, never a fixed scale.
     budget = 0.5
-    watchdog = 8.0 * runner_budget_scale
+    watchdog = FILE_BUDGET_S * runner_budget_scale
     readiness_poll_interval = 0.01
     probe = tmp_path / "timeout_probe.py"
     pid_file = tmp_path / "probe.pid"
     ready_file = tmp_path / "probe.ready"
     descendant_pid_file = tmp_path / "descendant.pid"
-    descendant = (f"import os, pathlib, time; pathlib.Path({str(descendant_pid_file)!r})"
-                  f".write_text(str(os.getpid())); time.sleep({watchdog * 2})")
+    group_signal_file = tmp_path / "group-signals"
+    pipe_check_file = tmp_path / "descendant-pipes"
+    release_fifo = tmp_path / "release.fifo"
+    release_fifo_path = str(release_fifo)
+    cache_directory = tmp_path / "tiktoken-cache"
+    inherited_cache = os.environ.get(GATE_TIKTOKEN_CACHE_ENV_NAME)
+    if inherited_cache and pathlib.Path(inherited_cache).is_dir():
+        shutil.copytree(inherited_cache, cache_directory)
+    prepare_chunked_tiktoken_cache(cache_directory)
+    os.mkfifo(release_fifo)
+    os.mkfifo(pipe_check_file)
+    # Opening both ends here lets the child block on read without a startup race.
+    release_reader = os.open(release_fifo, os.O_RDONLY | os.O_NONBLOCK)
+    release_writer = os.open(release_fifo, os.O_WRONLY | os.O_NONBLOCK)
+    child = None
+    stack_reader = None
+
+    def cleanup_timeout_probe_resources():
+        os.close(release_writer)
+        os.close(release_reader)
+        if stack_reader is not None:
+            os.close(stack_reader)
+        if child is not None and child.poll() is None:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.wait()
+        if descendant_pid_file.exists():
+            try:
+                os.kill(int(descendant_pid_file.read_text().split()[0]), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    request.addfinalizer(cleanup_timeout_probe_resources)
+    descendant = (
+        "import os, pathlib, stat\n"
+        f"with open({release_fifo_path!r}, 'rb', buffering=0) as release:\n"
+        f"    pathlib.Path({str(descendant_pid_file)!r}).write_text(f'{{os.getpid()}} {{os.getpgrp()}}')\n"
+        "    if release.read(1):\n"
+        "        pipes = (stat.S_ISFIFO(os.fstat(1).st_mode), stat.S_ISFIFO(os.fstat(2).st_mode))\n"
+        f"        with open({str(pipe_check_file)!r}, 'w') as result: result.write(repr(pipes))\n"
+    )
     probe.write_text(
         "import os, pathlib, signal, subprocess, sys, time\n"
-        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(f'{{os.getpid()}} {{os.getpgrp()}}')\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
         f"subprocess.Popen([sys.executable, '-c', {descendant!r}], start_new_session={detached!r})\n"
         f"while not pathlib.Path({str(descendant_pid_file)!r}).exists(): time.sleep({readiness_poll_interval})\n"
         "print('timeout stdout marker', flush=True)\n"
         "print('timeout stderr marker', file=sys.stderr, flush=True)\n"
         f"pathlib.Path({str(ready_file)!r}).touch()\n"
-        f"time.sleep({watchdog * 2})\n"
+        "signal.pause()\n"
     )
     driver = (
-        "import os, pathlib, subprocess, sys, time\n"
+        "import faulthandler, os, pathlib, signal, subprocess, sys, time\n"
+        "def dump_timeout_driver_stack(signum, frame):\n"
+        "    faulthandler.dump_traceback(file=sys.stderr, all_threads=True)\n"
+        "    os.write(int(sys.argv[8]), b'x')\n"
+        "signal.signal(signal.SIGUSR1, dump_timeout_driver_stack)\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "import test_runner as runner\n"
         "from _runner_budget_calibration import runner_budget_scale_from_environment_or_measurement\n"
         "original_communicate = subprocess.Popen.communicate\n"
+        "original_killpg = os.killpg\n"
+        "def record_timeout_group_signal(group, sent_signal):\n"
+        "    original_killpg(group, sent_signal)\n"
+        "    with open(sys.argv[9], 'a') as record: record.write(f'{group} {sent_signal}\\n')\n"
+        "os.killpg = record_timeout_group_signal\n"
         "def communicate_after_probe_ready(process, *args, **kwargs):\n"
         "    if isinstance(process.args, list) and process.args[-1] == sys.argv[2]:\n"
         "        while not pathlib.Path(sys.argv[6]).exists():\n"
@@ -395,53 +448,64 @@ def test_runner_timeout_bounds_pipe_holding_descendant(tmp_path, recording, deta
         # _child_env does, or it re-derives scratch paths from this session's longer
         # TMPDIR and the broker socket capacity check kills it before the timeout path.
         driver_env[GATE_RUNNER_TMPDIR_BASE_ENV] = GATE_SHORT_TMPDIR_BASE
+        driver_env[GATE_TIKTOKEN_CACHE_ENV_NAME] = str(cache_directory)
         set_host_test_slot_environment(driver_env, slot_fds, slot_name)
+        stack_reader, stack_writer = os.pipe()
         child = subprocess.Popen(
             [sys.executable, "-c", driver, HERE, str(probe), str(budget), str(int(recording)), str(tmp_path / "map"),
-             str(ready_file), str(readiness_poll_interval)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=driver_env, start_new_session=True, pass_fds=slot_fds,
+             str(ready_file), str(readiness_poll_interval), str(stack_writer), str(group_signal_file)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=driver_env, start_new_session=True,
+            pass_fds=(*slot_fds, stack_writer),
         )
-        descendant_stopped = False
+        os.close(stack_writer)
         try:
             stdout, stderr = child.communicate(timeout=watchdog)
         except subprocess.TimeoutExpired as expired:
-            if detached and descendant_pid_file.exists():
-                try:
-                    os.kill(int(descendant_pid_file.read_text()), signal.SIGKILL)
-                    descendant_stopped = True
-                except ProcessLookupError:
-                    pass
+            try:
+                os.kill(child.pid, signal.SIGUSR1)
+            except ProcessLookupError:
+                pass
+            stack_arrived = bool(select.select([stack_reader], [], [], watchdog)[0]) and os.read(stack_reader, 1) == b"x"
             if pid_file.exists():
                 try:
-                    os.killpg(os.getpgid(int(pid_file.read_text())), signal.SIGKILL)
+                    os.killpg(int(pid_file.read_text().split()[1]), signal.SIGKILL)
                 except ProcessLookupError:
                     pass
             try:
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            try:
-                stdout, stderr = child.communicate(timeout=watchdog)
-            except subprocess.TimeoutExpired as cleanup_expired:
-                stdout, stderr = cleanup_expired.output, cleanup_expired.stderr
-                child.stdout.close()
-                child.stderr.close()
-                child.poll()
+            if descendant_pid_file.exists():
+                try:
+                    os.kill(int(descendant_pid_file.read_text().split()[0]), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            stdout, stderr = child.communicate(timeout=watchdog)
             pytest.fail(f"runner watchdog expired after {watchdog}s: ready={ready_file.exists()}, "
                         f"probe_pid={pid_file.read_text() if pid_file.exists() else None}, "
                         f"returncode={child.returncode}, partial_stdout={expired.output!r}, "
-                        f"partial_stderr={expired.stderr!r}, stdout={stdout!r}, stderr={stderr!r}")
-        finally:
-            if detached and not descendant_stopped and descendant_pid_file.exists():
-                try:
-                    os.kill(int(descendant_pid_file.read_text()), signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                        f"partial_stderr={expired.stderr!r}, stack_arrived={stack_arrived}, "
+                        f"stdout={stdout!r}, stderr={stderr!r}")
         assert child.returncode != 0
         diagnostic = stdout + stderr
         assert "timed out" in diagnostic
         assert "timeout stdout marker" in diagnostic
         assert "timeout stderr marker" in diagnostic
+        descendant_pid, descendant_group = map(int, descendant_pid_file.read_text().split())
+        if detached:
+            os.kill(descendant_pid, 0)
+            pipe_reader = os.open(pipe_check_file, os.O_RDWR | os.O_NONBLOCK)
+            os.write(release_writer, b"x")
+            try:
+                assert select.select([pipe_reader], [], [], watchdog)[0], "descendant did not inspect its pipes"
+                assert os.read(pipe_reader, len("(True, True)")) == b"(True, True)"
+            finally:
+                os.close(pipe_reader)
+        else:
+            assert descendant_group == int(pid_file.read_text().split()[1])
+            assert group_signal_file.read_text().splitlines() == [
+                f"{descendant_group} {signal.SIGTERM}", f"{descendant_group} {signal.SIGKILL}",
+            ]
 
 
 @pytest.mark.parametrize("recording", [False, True])
