@@ -535,4 +535,5 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
     return {"text": text, "in_tok": observed_input_tokens,
             "out_tok": int(observed_output_tokens) if observed_output_tokens is not None else None,
             "in_tok_basis": vendor_input_token_basis(observed_input_tokens),
+            "finish_reason": d.get("stop_reason"), "output_limit_sent": body["max_tokens"],
             "latency": time.monotonic() - t0, "error": None}

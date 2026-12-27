@@ -9,6 +9,9 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 ### Fixed
 - **A release with a waived check can be published.** The publish check accepted such a release and then stopped with an
   error while printing the waiver, because the public tag leaves out who waived it.
+- **A long reply from a plan route is no longer thrown away.** Most plan routes take no output limit, but a reply whose
+  estimated size reached 32,000 tokens, or the model's listed limit, was reported as cut off and its text was dropped.
+  A reply now counts as cut off only when the vendor says so or when it reached a limit that was really sent.
 - **Tests never receive the host's vendor credentials.** The test runner removed eight named keys and now removes every
   variable whose name ends like a credential.
 
