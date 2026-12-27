@@ -775,8 +775,9 @@ def list_reviewed_complexity_regressions(settings, measured, sources=None):
     recorded = settings["complexity"]["interpreters"][recorded_minor]["files"]
     return [(source, metrics, recorded.get(source)) for source, metrics in measured.items()
             if (sources is None or source in sources)
-            and (source not in recorded or metrics["max_cc"] > recorded[source]["max_cc"]
-                 or (interpreter == recorded_minor and metrics["mi"] < recorded[source]["mi"]))]
+            and (architectural_fitness.architectural_complexity_metrics_regress(metrics, recorded.get(source))
+                 if interpreter == recorded_minor
+                 else source not in recorded or metrics["max_cc"] > recorded[source]["max_cc"])]
 
 
 def test_dynamic_import_identity_includes_empty_ast_fields():
