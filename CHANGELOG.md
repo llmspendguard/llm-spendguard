@@ -35,6 +35,10 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
   `release_acceptance.expected_output_tokens`.
 - **The acceptance run keeps the evidence of a failed check.** The whole reply is saved in a private file, and the estimate
   names the checks that cannot run before anything is spent.
+- **The long-call acceptance check asks for something every model will write.** It asks for numbered lines from a random
+  start, instead of an exact code repeated on every line. When the first whole reply is quick, one second call is sized
+  from the measured speed and the model's published output maximum. A whole reply at that maximum passes even when it
+  takes less than 300 seconds, and the record says that this rule decided it.
 
 ### Tests and CI
 - A pull request selects tests for its own changes, counted from where its branch started. Main, nightly and manual runs
