@@ -29,9 +29,12 @@ REACHABILITY_EXEMPTIONS = (
 def _reachability_nodes_without_definitions(nodes):
     """Walk executable code without entering unreferenced function/class bodies."""
     pending = list(nodes)
+    bound_lambdas = set()
     while pending:
         node = pending.pop()
         yield node
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and isinstance(node.value, ast.Lambda):
+            bound_lambdas.add(id(node.value))
         if isinstance(node, ast.If) and isinstance(node.test, ast.Compare):
             comparison = node.test
             if (isinstance(comparison.left, ast.Name) and comparison.left.id == "__name__"
@@ -44,7 +47,8 @@ def _reachability_nodes_without_definitions(nodes):
                 if isinstance(comparison.ops[0], ast.NotEq):
                     pending.extend(node.orelse)
                     continue
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and (
+                not isinstance(node, ast.Lambda) or id(node) not in bound_lambdas):
             pending.extend(ast.iter_child_nodes(node))
 
 
@@ -156,23 +160,38 @@ def defined_case_reachability_failures(test_directory):
         classes = {node.name for node in tree.body
                    if isinstance(node, ast.ClassDef) and node.name.startswith(CASE_CLASS_PREFIX)}
         reached = set()
-        pending = [node for node in tree.body if not isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
-        visited = set()
+        pending = [[node for node in tree.body if not isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]]
+        visited_functions = set()
+        visited_nested = set()
         functions_collected = classes_collected = False
         while pending:
-            nodes = list(_reachability_nodes_without_definitions(pending))
-            pending = []
+            nodes = list(_reachability_nodes_without_definitions(pending.pop()))
             function_collector, class_collector = _reachability_collections(nodes)
             functions_collected |= function_collector
             classes_collected |= class_collector
             references = {node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+            nested = {node.name: node for node in nodes
+                      if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            for node in nodes:
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda):
+                    nested.update({target.id: node.value for target in node.targets
+                                   if isinstance(target, ast.Name)})
+                if isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and isinstance(
+                        node.value, ast.Lambda) and isinstance(node.target, ast.Name):
+                    nested[node.target.id] = node.value
             if function_collector:
                 references.update(name for name in cases if name.startswith(CASE_FUNCTION_PREFIX))
-            reached.update(references & cases)
-            for name in references & functions.keys() - visited:
-                visited.add(name)
-                pending.extend(functions[name].body)
+            reached.update((references - nested.keys()) & cases)
+            for name in references & nested.keys():
+                definition = nested[name]
+                if id(definition) not in visited_nested:
+                    visited_nested.add(id(definition))
+                    pending.append(definition.body if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef))
+                                   else [definition.body])
+            for name in references & functions.keys() - nested.keys() - visited_functions:
+                visited_functions.add(name)
+                pending.append(functions[name].body)
         if functions_collected:
             reached.update(name for name in cases if name.startswith(CASE_FUNCTION_PREFIX))
         if classes_collected:
