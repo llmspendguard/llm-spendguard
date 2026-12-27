@@ -13,6 +13,7 @@ align_test_startup_home(prefix=__name__)
 from spendguard.interface import cli  # noqa: E402
 from spendguard.store.configuration import config  # noqa: E402
 from spendguard.store.reference_data import catalog_price_authoring, model_catalog, pricing, sync_capabilities  # noqa: E402
+from spendguard.egress import saas  # noqa: E402
 
 OMISSION_MODEL = "rate-omission-fixture"
 OMISSION_PROVIDER = "rate-omission-provider"
@@ -212,6 +213,59 @@ def test_authored_partial_interval_prices_cache_reads_from_sourced_history():
                                                  pricing.ONE_MILLION, False) == OMISSION_OPTIONAL_RATES["cached_in"]
 
 
+def test_catalog_sync_preserves_authored_not_offered_record():
+    server = _omission_seed_record()
+    server.pop("price")
+    server["as_of"] = OMISSION_FIRST_DATE
+    with tempfile.TemporaryDirectory() as temporary:
+        home = Path(temporary)
+        with patch.object(config, "HOME", home), model_catalog.catalog_authoring_workspace(
+                home / OMISSION_WORKSPACE_NAME, document={"models": {}}), \
+                patch.object(saas, "_request", return_value={"models": {OMISSION_MODEL: server}}):
+            saas.sync_catalog_overlay()
+            catalog_price_authoring.set_catalog_model_price(
+                OMISSION_MODEL, provider=OMISSION_PROVIDER, input=OMISSION_INPUT_RATE,
+                output=OMISSION_OUTPUT_RATE, cached=OMISSION_NOT_OFFERED,
+                source=OMISSION_SOURCE, verified=OMISSION_SECOND_DATE)
+            target = Path(model_catalog.catalog_authoring_path())
+            owned = json.loads(target.read_text())["models"][OMISSION_MODEL]
+            assert owned["price"][model_catalog.CATALOG_PRICE_NOT_OFFERED_FIELD] == ["cached_in"]
+            saas.sync_catalog_overlay()
+            assert json.loads(target.read_text())["models"][OMISSION_MODEL] == owned
+
+
+def test_catalog_sync_preserves_authored_recovered_rate_record():
+    floor_record = _omission_seed_record()
+    initial = dict(floor_record.pop("price"))
+    initial["valid_from"] = OMISSION_FIRST_DATE
+    initial["valid_until"] = OMISSION_SECOND_DATE
+    later = {"in_": OMISSION_INPUT_RATE, "out": OMISSION_OUTPUT_RATE,
+             "source": OMISSION_REVISED_SOURCE, "verified": OMISSION_SECOND_DATE,
+             "valid_from": OMISSION_SECOND_DATE}
+    floor_record["price_intervals"] = [initial, later]
+    floor_record["reasoning"] = {"floor": None, "reasoning_floor": None,
+                                 "effort_ok": False, "reasons_by_default": False,
+                                 "style": "none", "tokens_param": "max_tokens"}
+    server = {"id": OMISSION_MODEL, "provider": OMISSION_PROVIDER, "as_of": OMISSION_FIRST_DATE}
+    with tempfile.TemporaryDirectory() as temporary:
+        home = Path(temporary)
+        with patch.object(config, "HOME", home), model_catalog.catalog_authoring_workspace(
+                home / OMISSION_WORKSPACE_NAME, document={"models": {OMISSION_MODEL: floor_record}}), \
+                patch.object(saas, "_request", return_value={"models": {OMISSION_MODEL: server}}):
+            saas.sync_catalog_overlay()
+            catalog_price_authoring.set_catalog_model_price(
+                OMISSION_MODEL, provider=OMISSION_PROVIDER, input=OMISSION_INPUT_RATE,
+                output=OMISSION_OUTPUT_RATE, source=OMISSION_REVISED_SOURCE,
+                verified=OMISSION_THIRD_DATE)
+            target = Path(model_catalog.catalog_authoring_path())
+            owned = json.loads(target.read_text())["models"][OMISSION_MODEL]
+            current = model_catalog.price_for_date_from_record(owned, OMISSION_THIRD_DATE)
+            assert current["cached_in"] == OMISSION_OPTIONAL_RATES["cached_in"]
+            assert current[model_catalog.CATALOG_PRICE_FIELD_PROVENANCE_FIELD]["cached_in"]["source"] == OMISSION_SOURCE
+            saas.sync_catalog_overlay()
+            assert json.loads(target.read_text())["models"][OMISSION_MODEL] == owned
+
+
 if __name__ == "__main__":
     test_same_record_recovers_only_compatible_sourced_rates()
     test_recovery_uses_latest_prior_fact_and_never_future_fact()
@@ -220,3 +274,5 @@ if __name__ == "__main__":
     test_audit_and_cli_expose_missing_and_batch_cached_rates()
     test_audit_keeps_other_models_visible_when_one_price_is_unreadable()
     test_authored_partial_interval_prices_cache_reads_from_sourced_history()
+    test_catalog_sync_preserves_authored_not_offered_record()
+    test_catalog_sync_preserves_authored_recovered_rate_record()

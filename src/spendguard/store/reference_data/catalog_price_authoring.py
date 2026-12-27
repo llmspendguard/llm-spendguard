@@ -226,6 +226,11 @@ def merge_synced_catalog_layer(models):
                 print(f"  curated overlay skipped: {problem}", file=sys.stderr)
                 skipped.append(identifier)
                 continue
+            # Local ownership covers the whole stored record, including
+            # declarations, provenance, null fields, and its authored as_of.
+            if identifier in local_authors:
+                accepted.append(identifier)
+                continue
             previous = records.get(identifier, snapshot.get(identifier, {}))
             # Null is an unknown model field, not a sourced retraction. Never let
             # an unknown incoming fact replace one already known by the writer.
