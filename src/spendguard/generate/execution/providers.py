@@ -4,7 +4,9 @@ from ... import config
 from spendguard.store.configuration import provider_key_env_registry as _pkenv
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 
-from .execution_accessors import PROVIDERS, SPENDGUARD_IMPORT_NAME
+from .execution_accessors import (PROVIDERS, SPENDGUARD_IMPORT_NAME, _GEMINI_REASONING_TIERS,
+                                  GEMINI_DEFAULT_REASONING_TIER,
+                                  _split_gemini_reasoning, resolve_unlisted_gemini_tier)
 
 
 def llm_capability_import_names() -> frozenset[str]:
@@ -227,22 +229,9 @@ def _http_timeout(timeout_s, sdk_base_client):
 # otherwise the tier is silently dropped on the lane, or an agy suffix id is handed to the metered API and 404s
 # ("models/gemini-3.7-flash-medium is not found"). These two converters do the respelling; both PARSE agy's fixed
 # suffix vocabulary (format, not meaning), so no judgement is involved.
-_GEMINI_REASONING_TIERS = ("low", "medium", "high", "xhigh")
-
-
-def _split_gemini_reasoning(model_id):
-    """(bare_id, tier) when a gemini id carries an agy reasoning suffix; (model_id, None) otherwise. For the
-    METERED path, which wants the bare id plus a reasoning parameter."""
-    for tier in _GEMINI_REASONING_TIERS:
-        suf = "-" + tier
-        if model_id.endswith(suf) and len(model_id) > len(suf):
-            return model_id[: -len(suf)], tier
-    return model_id, None
-
-
 def _compose_gemini_reasoning(model_id, reasoning, *, listing=...):
     """The agy-style id that carries `reasoning` as a suffix, for the AGY LANE (which reads effort off the id, not
-    a parameter, and ignores the reasoning kwarg). A valid explicit tier (low|medium|high) wins and REPLACES any
+    a parameter, and ignores the reasoning kwarg). A valid explicit tier (low|medium|high|xhigh) wins and REPLACES any
     existing suffix; an id that already carries a tier is kept. A BASE id with no requestable tier gets the lane's
     DEFAULT tier — because agy serves ONLY the tier-suffixed forms and REJECTS a bare base id (MEASURED 2026-09-16:
     `--model gemini-3.8-flash` → "invalid model selection"), so returning the bare id (as this once did) MISSES the
@@ -254,15 +243,15 @@ def _compose_gemini_reasoning(model_id, reasoning, *, listing=...):
     elif existing:
         composed = model_id
     else:
-        composed = base + "-" + (_reference_data_accessors.resolve_quirk("gemini").get("default") or "medium")
+        composed = base + "-" + (_reference_data_accessors.resolve_quirk("gemini").get("default") or
+                               GEMINI_DEFAULT_REASONING_TIER)
     served = (_reference_data_accessors.resolve_lane_listing_model_ids("gemini") if listing is ... else listing)
     if served and composed not in served:
-        from spendguard.manage.admission import LaneUnavailableRefusal
         from spendguard.store.reference_data import model_record
-        successor = (model_record(model_id) or {}).get("successor") or {}
-        remedy = (f" Catalogued successor: {successor['id']}; select it explicitly."
-                  if successor.get("id") else " No catalogued successor; select a served lane model.")
-        raise LaneUnavailableRefusal(f"Gemini lane does not list composed model {composed!r}." + remedy)
+        successor_id = ((model_record(model_id) or {}).get("successor") or {}).get("id")
+        return resolve_unlisted_gemini_tier(base,
+                                            tier if tier in _GEMINI_REASONING_TIERS else existing,
+                                            composed, served, successor_id)
     return composed
 
 
@@ -292,6 +281,14 @@ def _served_dated_id(provider, model_id):
         return variants[-1] if variants else model_id      # newest dated variant, else unchanged (stays flagged stale)
     except Exception:
         return model_id                                    # best-effort — a catalog hiccup never breaks the mapping
+
+
+def metered_served_request(model, provider, lane, reasoning):
+    """Use the catalog's metered spelling before admission and successor checks."""
+    if lane is not None or provider not in ("anthropic", "gemini"):
+        return model, reasoning
+    metered_id, tier = metered_fallback_id(provider, model.split(":", 1)[-1])
+    return f"{provider}:{metered_id}", reasoning or tier
 
 
 def metered_fallback_id(provider, use_name):

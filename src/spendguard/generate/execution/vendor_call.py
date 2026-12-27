@@ -752,7 +752,7 @@ _SYS_SERVED_SUBSTITUTE = (
 BATCH_UNSERVED_LANE = "openai-batch"
 
 
-def known_unserved_reason(vendor, requested, target_lane=None):
+def known_unserved_reason(vendor, requested, target_lane=None, reasoning=None):
     """Return the catalog or lane fact that makes this request unservable, if known."""
     from spendguard.store.reference_data import model_record, reference_data_accessors
 
@@ -762,6 +762,12 @@ def known_unserved_reason(vendor, requested, target_lane=None):
         return "retired"
     if target_lane and bare in (reference_data_accessors.resolve_lane_unserved_ids(target_lane) or ()):
         return "not_served_on_lane"
+    if vendor == "gemini" and target_lane == "gemini":
+        listing = reference_data_accessors.resolve_lane_listing_model_ids(target_lane)
+        if listing:
+            from .execution_accessors import resolve__compose_gemini_reasoning
+            if resolve__compose_gemini_reasoning(bare, reasoning, listing=None) not in listing:
+                return "not_served_on_lane"
     if not target_lane and served_check(vendor, bare) == "stale":
         return "model_not_found"
     return None
@@ -784,18 +790,34 @@ def is_model_not_found_result(result):
         detail.get("code") in codes or is_model_not_found_result(detail.get("error")))
 
 
-def resolve_unserved_model(vendor, requested, *, reason, target_lane=None):
+def resolve_unserved_model(vendor, requested, *, reason, target_lane=None, reasoning=None):
     """Resolve a known unavailable model and describe the catalog rate difference."""
     from ... import pricing
-    from spendguard.store.reference_data import model_record
+    from spendguard.store.reference_data import model_record, reference_data_accessors
 
     requested = requested.split(":", 1)[-1]
-    used, decision = served_substitute(vendor, requested, target_lane=target_lane, force=True)
+    used, decision = served_substitute(vendor, requested, target_lane=target_lane, force=True,
+                                       reasoning=reasoning)
     if used == requested:
         return requested, None
     successor = (model_record(requested) or {}).get("successor") or {}
-    if successor.get("id") == used:
+    downgraded = False
+    if vendor == "gemini" and target_lane == "gemini":
+        from .execution_accessors import _GEMINI_REASONING_TIERS, _split_gemini_reasoning, listed_gemini_tier
+        requested_tier = reasoning if reasoning in _GEMINI_REASONING_TIERS else _split_gemini_reasoning(requested)[1]
+        selected, actual_tier = listed_gemini_tier(
+            used, requested_tier, reference_data_accessors.resolve_lane_listing_model_ids("gemini") or ())
+        if selected:
+            used = selected
+            if requested_tier and actual_tier != requested_tier:
+                downgraded = True
+                decision = f"{decision or 'served candidate'}; requested tier {requested_tier} unavailable, using {actual_tier}"
+    successor_id = successor.get("id")
+    if successor_id == used or (successor_id and vendor == "gemini" and target_lane == "gemini" and
+                                _split_gemini_reasoning(used)[0] == successor_id):
         basis = f"catalog:{requested}:successor:{successor.get('decided', 'undated')}"
+        if downgraded:
+            basis += f"; {decision}"
     else:
         basis = f"substitute decision: {decision or 'served candidate'}"
     def rate(model):
@@ -824,7 +846,54 @@ def warn_successor_substitution(notice):
                   UserWarning, stacklevel=2)
 
 
-def served_substitute(vendor, requested, *, target_lane=None, force=False):
+def resolve_delegate_model_successor(vendor, model, lane):
+    """Resolve and announce a configured delegate model before estimating or executing it."""
+    reason = known_unserved_reason(vendor, model, target_lane=lane)
+    if not reason:
+        return model, None
+    used, notice = resolve_unserved_model(vendor, model, reason=reason, target_lane=lane)
+    if notice:
+        warn_successor_substitution(notice)
+    return used, notice
+
+
+def listed_substitute_candidates(vendor, requested, target_lane, reasoning):
+    """Read served lane names and constrain Gemini choices to the requested tier or below."""
+    from spendguard.store.reference_data import reference_data_accessors
+
+    declared = {reference_data_accessors.resolve_lane_model_for_tier(target_lane, tier)
+                for tier in ("cheap", "strong")}
+    unserved = set(reference_data_accessors.resolve_lane_unserved_ids(target_lane) or [])
+    candidates = sorted((set(reference_data_accessors.resolve_lane_model_ids(target_lane) or []) | declared)
+                        - unserved - {None, ""})
+    if vendor != "gemini" or target_lane != "gemini":
+        return candidates
+    listing = reference_data_accessors.resolve_lane_listing_model_ids(target_lane)
+    if listing:
+        candidates = sorted(set(listing) - unserved)
+    from .execution_accessors import _GEMINI_REASONING_TIERS, _split_gemini_reasoning
+    requested_tier = (reasoning if reasoning in _GEMINI_REASONING_TIERS else
+                      _split_gemini_reasoning(requested)[1])
+    if requested_tier:
+        eligible = set(_GEMINI_REASONING_TIERS[:_GEMINI_REASONING_TIERS.index(requested_tier) + 1])
+        candidates = [candidate for candidate in candidates
+                      if _split_gemini_reasoning(candidate)[1] in eligible]
+    return candidates
+
+
+def catalogued_served_successor(vendor, requested, target_lane, reasoning, candidates):
+    """Use a catalog successor only when its same-vendor lane spelling is currently listed."""
+    from spendguard.store.reference_data import model_record
+
+    successor = ((model_record(requested) or {}).get("successor") or {}).get("id")
+    if successor and vendor == "gemini" and target_lane == "gemini":
+        from .execution_accessors import _split_gemini_reasoning, listed_gemini_tier
+        requested_tier = reasoning or _split_gemini_reasoning(requested)[1]
+        successor, _ = listed_gemini_tier(successor, requested_tier, candidates)
+    return successor
+
+
+def served_substitute(vendor, requested, *, target_lane=None, force=False, reasoning=None):
     """(served_id, reason) — the served model that best delivers what `requested` asked for, chosen AGENTICALLY when
     `vendor` does not serve `requested`, or (requested, None) when it is already served (nothing to resolve).
 
@@ -842,12 +911,8 @@ def served_substitute(vendor, requested, *, target_lane=None, force=False):
         return requested, None                        # already callable (or can't-check) — nothing to resolve
     from ... import config, models as _models, pricing
     from spendguard.store.reference_data import reference_data_accessors
-    from spendguard.store.reference_data import model_record
     if target_lane:
-        declared = {reference_data_accessors.resolve_lane_model_for_tier(target_lane, tier)
-                    for tier in ("cheap", "strong")}
-        cands = sorted((set(reference_data_accessors.resolve_lane_model_ids(target_lane) or []) | declared)
-                       - set(reference_data_accessors.resolve_lane_unserved_ids(target_lane) or []) - {None, ""})
+        cands = listed_substitute_candidates(vendor, requested, target_lane, reasoning)
     else:
         cands = sorted(set(reference_data_accessors.resolve_live_model_ids(vendor) or []))
     if force:
@@ -859,7 +924,7 @@ def served_substitute(vendor, requested, *, target_lane=None, force=False):
         reason = src.split("::", 1)[1].strip() if isinstance(src, str) and "::" in src else None
         if val and val not in cands:
             rejected_reason = f"cached substitute {val} is not served by {target_lane or vendor}"
-    successor = ((model_record(requested) or {}).get("successor") or {}).get("id")
+    successor = catalogued_served_successor(vendor, requested, target_lane, reasoning, cands)
     if successor in cands:
         if rec is not None and rec[0] == successor:
             return successor, reason

@@ -3796,12 +3796,45 @@
       },
       "as_of": "2026-12-20"
     },
+    "gemini-4-helium": {
+      "id": "gemini-4-helium",
+      "provider": "gemini",
+      "aliases": [],
+      "retired_alias_of": null,
+      "metered_id": "gemini-4-helium",
+      "lane_spellings": {},
+      "price": null,
+      "price_error": "Price not verified in this catalog.",
+      "context_window": {
+        "value": 1048576,
+        "source": "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium",
+        "verified": "2026-12-20"
+      },
+      "output_ceiling": {
+        "value": 65536,
+        "source": "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": "none",
+        "reasons_by_default": true,
+        "tokens_param": "max_completion_tokens",
+        "style": "suffix"
+      },
+      "vision": true,
+      "capabilities": {
+        "mode": "chat",
+        "aliases_exempt_reason": "No distinct alias was established by supplied evidence."
+      },
+      "as_of": "2026-12-27"
+    },
     "gemini-helium": {
       "id": "gemini-helium",
       "provider": "gemini",
       "aliases": [],
       "retired_alias_of": null,
-      "metered_id": "gemini-helium",
+      "metered_id": "gemini-4-helium",
       "lane_spellings": {
         "gemini": [
           "gemini-helium-low",
@@ -3834,7 +3867,7 @@
         "mode": "chat",
         "aliases_exempt_reason": "No distinct alias was established by supplied evidence."
       },
-      "as_of": "2026-12-20"
+      "as_of": "2026-12-27"
     }
   }
 }

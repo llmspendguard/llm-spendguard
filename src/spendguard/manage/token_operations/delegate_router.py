@@ -347,13 +347,16 @@ def _estimate_route(task, files, classification, intent):
     spec = lane_registry.lane_spec(plan)
     if not model or not spec:
         return {"error": f"configured plan {plan!r} has no runnable lane/model"}
+    model, notice = lane_balance.resolve_delegate_served_model(spec["provider"], model, plan)
     in_tok, out_tok, out_basis = _estimated_tokens(task, files, spec["provider"], model, intent)
     try:
         est_value = float(pricing.realtime_cost(model, in_tok, out_tok, provider=spec["provider"]) or 0)
     except (KeyError, TypeError, ValueError):
-        return {"error": f"configured model {model!r} is unpriced; cannot produce an honest estimate"}
+        return {"error": f"configured model {model!r} is unpriced; cannot produce an honest estimate",
+                "model": model, "substitution_notice": notice}
     ratio = _measured_claude_overage_ratio()
-    return {"plan": plan, "model": model, "input_tokens": in_tok, "output_tokens": out_tok,
+    return {"plan": plan, "model": model, "substitution_notice": notice,
+            "input_tokens": in_tok, "output_tokens": out_tok,
             "output_basis": out_basis, "real_api_usd": 0.0, "est_value_usd": est_value,
             "saved_overage_usd": (est_value * ratio if ratio is not None else None),
             "saved_overage_basis": "ledger counterfactual" if ratio is not None else "unavailable"}
@@ -756,8 +759,10 @@ def delegate_task(task, files=None, intent=None, provider="auto", execute=False,
                 "ready_alternatives": ready}
     estimate = _estimate_route(task, files, classification, intent)
     if estimate.get("error"):
-        return {"status": "error", "classification": classification, "estimate": estimate}
+        return {"status": "error", "classification": classification, "estimate": estimate,
+                "substitution_notice": estimate.get("substitution_notice")}
     result = {"status": "estimate", "classification": classification, "estimate": estimate,
+              "substitution_notice": estimate.get("substitution_notice"),
               "max_lines": max_lines}
     if not execute:
         return result
