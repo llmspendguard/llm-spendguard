@@ -3447,7 +3447,8 @@ def run_acceptance_check(row, promise, program, folder):
     try:
         output, errors = process.communicate(json.dumps(request), timeout=promise.check_timeout_s)
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
+        from ..manage.token_operations import signal_owned_process_group
+        signal_owned_process_group(process.pid, signal.SIGKILL)
         process.communicate()
         return {"state": ACCEPTANCE_FAILED, "detail": f"no result within {promise.check_timeout_s} s"}
     reported = [line.removeprefix(ACCEPTANCE_RESULT_PREFIX) for line in output.splitlines()

@@ -31,6 +31,8 @@ STANDIN_VERSION = "9.9.9"
 STANDIN_WAIVER_REASON = "vendor_outage"
 STANDIN_BUDGET_FACTOR = 2
 STANDIN_CHECKS_MODULE = "src/spendguard/analyze/measurement/reliability.py"
+ACCEPTANCE_TIMEOUT_FIXTURE_SECONDS = 1
+ACCEPTANCE_TIMEOUT_COMMUNICATE_CALLS = 2
 # The stand-in package keeps the promise: it answers everywhere. The marker module exists only in the working tree.
 STANDIN_ANSWERING_CHECKS = '''
 import importlib.util
@@ -712,6 +714,39 @@ def test_metered_budget_is_required_before_any_row_starts(folder):
     assert not started
 
 
+def test_acceptance_timeout_signals_through_process_group_boundary(folder):
+    from spendguard.platform import distribution, distribution_user_site
+    from spendguard.manage import token_operations
+
+    class AcceptanceTimeoutProcess:
+        pid = os.getpid()
+        returncode = 0
+
+        def __init__(self):
+            self.communications = 0
+
+        def communicate(self, _input=None, timeout=None):
+            self.communications += 1
+            if timeout is not None:
+                raise subprocess.TimeoutExpired(sys.executable, timeout)
+            return "", ""
+
+    process = AcceptanceTimeoutProcess()
+    signalled = []
+    row_id = test_acceptance_timeout_signals_through_process_group_boundary.__name__
+    promise = SimpleNamespace(performer=row_id, requires=None, uses={}, arguments={},
+                              check_timeout_s=ACCEPTANCE_TIMEOUT_FIXTURE_SECONDS)
+    with patch.object(distribution.subprocess, "Popen", return_value=process), \
+            patch.object(distribution_user_site, "distribution_clean_environment", return_value={}), \
+            patch.object(distribution.os, "killpg", side_effect=AssertionError("bypassed process-group boundary")), \
+            patch.object(token_operations, "signal_owned_process_group",
+                         side_effect=lambda group, sig: signalled.append((group, sig))):
+        result = distribution.run_acceptance_check({"id": row_id}, promise, sys.executable, Path(folder) / "worker")
+    assert result["state"] == distribution.ACCEPTANCE_FAILED
+    assert signalled == [(process.pid, distribution.signal.SIGKILL)]
+    assert process.communications == ACCEPTANCE_TIMEOUT_COMMUNICATE_CALLS
+
+
 def test_repeating_one_row_preserves_other_vendor_measurements(folder):
     from spendguard.platform import distribution
     _, runner, _ = acceptance_modules()
@@ -855,6 +890,7 @@ ACCEPTANCE_CASES = (
     test_row_age_uses_tag_creation_time_and_rows_can_be_selected_alone,
     test_cut_off_requires_unfinished_first_call_and_answered_second,
     test_metered_budget_is_required_before_any_row_starts,
+    test_acceptance_timeout_signals_through_process_group_boundary,
     test_repeating_one_row_preserves_other_vendor_measurements,
     test_measured_metered_spend_stops_the_next_row,
     test_waiver_requires_declared_reason_and_tag_excludes_person,
