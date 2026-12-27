@@ -100,12 +100,12 @@ def user_prices_path():
 
 
 def set_price(model, provider, in_usd, out_usd, source, batch_in=None, batch_out=None, cached_in=None,
-              verified=None):
+              verified=None, batch_cached_in=None):
     """Author a catalog price with mandatory source and verification provenance."""
     from .catalog_price_authoring import set_catalog_model_price
     return set_catalog_model_price(model, input=in_usd, output=out_usd, cached=cached_in,
                                    batch_input=batch_in, batch_output=batch_out, provider=provider,
-                                   source=source, verified=verified)
+                                   batch_cached_input=batch_cached_in, source=source, verified=verified)
 
 
 LITELLM_BREADTH_FILENAME = "litellm_prices.json"

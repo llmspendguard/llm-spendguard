@@ -232,8 +232,11 @@ def audit_catalog_completeness():
                 discover.setdefault(prov, []).append(llid)
     except Exception:
         pass
+    # Audit each effective card separately so a malformed vendor price cannot
+    # hide missing rates on other models or turn the whole report into an error.
     return {"catalog_n": len(our_ids), "covered": len(covered), "uncovered": sorted(uncovered),
             "no_vision": sorted(no_vision), "discover": {p: sorted(v) for p, v in discover.items()},
+            **model_catalog.catalog_optional_rate_audit(models),
             "overlay_conflicts": catalog_overlay_conflict_report()}
 
 
@@ -279,6 +282,11 @@ def cmd(argv=None):
         print(f"catalog completeness: {r['covered']}/{r['catalog_n']} models have LiteLLM capability data · "
               f"{len(r['uncovered'])} uncovered · {len(r['no_vision'])} with no vision verdict")
         conflicts = r["overlay_conflicts"]
+        for field, identifiers in r["missing_rates"].items():
+            print(f"  missing {field}: {', '.join(identifiers)}")
+        # A malformed card is reported by identifier while other models keep
+        # their completeness verdicts; the audit does not abort on that card.
+        print(f"  unreadable prices: {r['unreadable_prices']}")
         print(f"  overlay vs sourced shipped fields: {conflicts['count']} differences {conflicts['counts']}")
         for conflict in conflicts["fields"]:
             print(f"    {conflict['layer']} {conflict['model']} {conflict['field']}: {conflict['kind']}")
