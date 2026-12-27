@@ -9,7 +9,11 @@ from pathlib import Path
 import yaml
 
 CI_ENV_WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
-CI_CACHE_INSTALL_JOBS = ("test", "coverage")
+CI_CACHE_STRICT_JOBS = ("test", "coverage", "pricing-check")
+CI_CACHE_INSTALL_JOBS = (
+    "test", "coverage", "pricing-check", "readiness-evidence", "readiness-partition", "readiness",
+)
+CI_CACHE_ACTION_NAME = "actions/cache"
 CI_CACHE_PYTHON_VERSIONS = ["3.11"]
 CI_CACHE_REQUIRED_ENV = {"CI_TEST_EXTRAS": ".[openai,anthropic,otel,chat,dev]", "CI_PYDANTIC_FLOOR": "pydantic>=2"}
 CI_CACHE_EXPECTED_COUNT = 1
@@ -53,6 +57,24 @@ def verify_ci_cache_active_node(node):
     assert not node.get("env"), "CI environment shadowing"
 
 
+def verify_ci_shared_install_job_contract(job_name, job):
+    steps = job["steps"]
+    install_steps = [step for step in steps if CI_CACHE_INSTALL_LINES[-1] in
+                     parse_ci_cache_run_lines(step.get("run", ""))]
+    assert len(install_steps) == CI_CACHE_EXPECTED_COUNT, f"{job_name}: shared install command"
+    verify_ci_cache_active_node(install_steps[0])
+    cache_steps = [step for step in steps if
+                   step.get("uses", "").partition("@")[0] == CI_CACHE_ACTION_NAME]
+    assert len(cache_steps) == CI_CACHE_EXPECTED_COUNT, f"{job_name}: cache step"
+    verify_ci_cache_active_node(cache_steps[0])
+    assert steps.index(cache_steps[0]) < steps.index(install_steps[0])
+    expected_cache = deepcopy(CI_CACHE_ACTION_INPUTS[CI_CACHE_ACTION_NAME])
+    if job_name == "test":
+        expected_cache["path"] = "${{ env.TIKTOKEN_CACHE_DIR }}\n"
+        expected_cache["key"] += "-tiktoken-only"
+    assert cache_steps[0]["with"] == expected_cache, f"{job_name}: cache inputs"
+
+
 def verify_ci_environment_cache_contract(workflow_text):
     # BaseLoader preserves GitHub scalar spellings, including the key 'on'.
     workflow = yaml.load(workflow_text, Loader=yaml.BaseLoader)
@@ -61,7 +83,15 @@ def verify_ci_environment_cache_contract(workflow_text):
         assert workflow["env"][key] == value
     assert workflow["env"]["CI_TEST_VENV"]
     assert workflow["env"]["TIKTOKEN_CACHE_DIR"]
+    jobs = workflow["jobs"]
     for job_name in CI_CACHE_INSTALL_JOBS:
+        verify_ci_shared_install_job_contract(job_name, jobs[job_name])
+    for job_name, job in jobs.items():
+        if job_name in CI_CACHE_INSTALL_JOBS:
+            continue
+        assert all(CI_CACHE_INSTALL_LINES[-1] not in parse_ci_cache_run_lines(step.get("run", ""))
+                   for step in job.get("steps", [])), f"{job_name}: unguarded installer"
+    for job_name in CI_CACHE_STRICT_JOBS:
         job = workflow["jobs"][job_name]
         install_lines = CI_SHARD_INSTALL_LINES if job_name == "test" else CI_CACHE_INSTALL_LINES
         assert not set(CI_CACHE_DISABLED_FIELDS).intersection(job)
@@ -124,6 +154,19 @@ ci_cache_original_text = CI_ENV_WORKFLOW.read_text()
 verify_ci_environment_cache_contract(ci_cache_original_text)
 verify_ci_bytecode_precompiled_contract(ci_cache_original_text)
 verify_ci_offline_tiktoken_preparation(ci_cache_original_text)
+for ci_cache_job_name in CI_CACHE_INSTALL_JOBS:
+    ci_cache_job_fault = yaml.load(ci_cache_original_text, Loader=yaml.BaseLoader)
+    ci_cache_install_step = next(step for step in ci_cache_job_fault["jobs"][ci_cache_job_name]["steps"]
+                                 if CI_CACHE_INSTALL_LINES[-1] in parse_ci_cache_run_lines(step.get("run", "")))
+    ci_cache_install_step["run"] = ci_cache_install_step["run"].replace(
+        CI_CACHE_INSTALL_LINES[-1], CI_CACHE_NOOP_COMMAND)
+    ci_cache_job_fault[CI_CACHE_UNUSED_FIELD] = CI_CACHE_INSTALL_LINES[-1]
+    try:
+        verify_ci_environment_cache_contract(yaml.dump(ci_cache_job_fault))
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError(f"Install command moved from {ci_cache_job_name} into an unused scalar was accepted")
 # Preserve every old fragment verbatim while moving one required command out of execution.
 ci_cache_unused_install_text = ci_cache_original_text.replace(
     CI_CACHE_INSTALL_LINES[-1], CI_CACHE_NOOP_COMMAND, CI_CACHE_EXPECTED_COUNT
@@ -149,7 +192,7 @@ for ci_tiktoken_fault_run in (CI_CACHE_NOOP_COMMAND, CI_TIKTOKEN_INLINE_WARM_COM
         raise AssertionError("Missing or inline tiktoken preparation was accepted")
 ci_cache_configuration = yaml.load(ci_cache_original_text, Loader=yaml.BaseLoader)
 ci_cache_faults = []
-for ci_cache_job_name in CI_CACHE_INSTALL_JOBS:
+for ci_cache_job_name in CI_CACHE_STRICT_JOBS:
     ci_cache_steps = ci_cache_configuration["jobs"][ci_cache_job_name]["steps"]
     for ci_cache_step_index, ci_cache_step in enumerate(ci_cache_steps):
         if ("run" in ci_cache_step and parse_ci_cache_run_lines(ci_cache_step["run"]) == (
