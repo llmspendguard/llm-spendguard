@@ -74,8 +74,9 @@ non-empty corrupt partial remains an error.
 The planner derives the actual count from the named 180-second work target,
 orders cases by descending duration, and assigns each to the least-loaded shard.
 It reports cases that exceed the target. The complete live collection is always
-partitioned; new, untimed cases receive the median weight. A currency test
-limits untimed files and the age of the latest complete refresh.
+partitioned; new, untimed cases receive the median weight. The currency test
+warns when more than 25 files lack timings, naming the count, sample files, and
+regeneration command. Invalid or stale timing evidence still fails the test.
 The planner refuses counts above GitHub's matrix limit, and a final always-run
 check requires both the test matrix and coverage to succeed. Fault-injection
 tests must suppress duration recording so synthetic clocks cannot contaminate
