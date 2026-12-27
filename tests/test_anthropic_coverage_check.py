@@ -117,6 +117,14 @@ class AnthropicCoveragePins(unittest.TestCase):
         result = self.classify([self.batch("unreadable")], {}, {"unreadable": "read failed"})
         self.assertIn("read failed", result["unaccounted"]["unreadable"])
 
+    def test_failed_legacy_read_keeps_cached_amount_unverified(self):
+        batch = self.batch("legacy")
+        cache = {batch["id"]: {"created_at": batch["created_at"][:10], "cost": 3.25,
+                               "by_model": {"synthetic-model": {"in": 7, "out": 3}}}}
+        result = self.classify([batch], cache, {batch["id"]: "results unavailable"})
+        self.assertIn("results unavailable", result["coverage_unverified"][batch["id"]])
+        self.assertNotIn(batch["id"], result["unaccounted"])
+
     def test_priced_result_counts_and_legacy_evidence(self):
         batches = [self.batch("exact", succeeded=2), self.batch("partial", succeeded=2),
                    self.batch("empty", succeeded=0), self.batch("legacy_one", succeeded=1),
