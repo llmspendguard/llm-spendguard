@@ -9,6 +9,7 @@ CREATE TABLE models (
     price TEXT,
     price_error TEXT,
     output_ceiling TEXT,
+    default_output_tokens TEXT,
     context_window TEXT,
     as_of TEXT,
     provider_base INTEGER,

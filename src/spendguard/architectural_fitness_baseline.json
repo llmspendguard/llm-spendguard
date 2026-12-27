@@ -289,10 +289,6 @@
     ],
     [
       "spendguard",
-      "spendguard.platform.platform_resolver_bootstrap"
-    ],
-    [
-      "spendguard",
       "spendguard.store.call_corpus.call_corpus_resolver_bootstrap"
     ],
     [
@@ -1253,6 +1249,10 @@
     ],
     [
       "spendguard.analyze.measurement.reliability",
+      "spendguard.manage.admission.billed_ceiling_scope"
+    ],
+    [
+      "spendguard.analyze.measurement.reliability",
       "spendguard.platform.platform_accessors"
     ],
     [
@@ -1928,10 +1928,6 @@
       "spendguard.store.spend_search.ledger_read_accessors"
     ],
     [
-      "spendguard.analyze.treasury.lane_value",
-      "spendguard.store.spend_search.ledger_read_contracts"
-    ],
-    [
       "spendguard.analyze.treasury.overage",
       "spendguard.generate.spend_capture.claudecode"
     ],
@@ -2158,6 +2154,10 @@
     [
       "spendguard.generate.execution.adapters",
       "spendguard.manage.admission.admission_accessors"
+    ],
+    [
+      "spendguard.generate.execution.adapters",
+      "spendguard.manage.admission.billed_ceiling_scope"
     ],
     [
       "spendguard.generate.execution.adapters",
@@ -4293,7 +4293,19 @@
     ],
     [
       "spendguard.platform.distribution",
+      "spendguard.analyze.assurance.capability_readiness"
+    ],
+    [
+      "spendguard.platform.distribution",
       "spendguard.analyze.assurance.consumer_audit"
+    ],
+    [
+      "spendguard.platform.distribution",
+      "spendguard.analyze.measurement.reliability"
+    ],
+    [
+      "spendguard.platform.distribution",
+      "spendguard.generate.execution.execution_accessors"
     ],
     [
       "spendguard.platform.distribution",
@@ -4306,6 +4318,10 @@
     [
       "spendguard.platform.distribution",
       "spendguard.store.configuration.config_schema"
+    ],
+    [
+      "spendguard.platform.distribution",
+      "spendguard.store.reference_data.model_catalog"
     ],
     [
       "spendguard.platform.distribution_daemon",
@@ -4670,6 +4686,10 @@
     [
       "spendguard.store.configuration.config_schema",
       "spendguard.manage.admission.admission_accessors"
+    ],
+    [
+      "spendguard.store.configuration.config_schema",
+      "spendguard.manage.admission.bulkgate"
     ],
     [
       "spendguard.store.configuration.config_schema",
@@ -7361,5 +7381,7 @@
       }
     }
   },
-  "reviewed_structure_unevaluated_identity_migration": "Reviewed the existing unevaluated imports after recording file and expression identities and resolving dynamic calls by binding."
+  "reviewed_structure_unevaluated_identity_migration": "Reviewed the existing unevaluated imports after recording file and expression identities and resolving dynamic calls by binding.",
+  "reviewed_release_acceptance_context_edges": "Release acceptance reads declared route and price registries and connects release orchestration to readiness and measurement checks.",
+  "reviewed_release_acceptance_single_send_boundaries": "Release acceptance single-send scope crosses measurement and execution; the recorded runaway factor is shared with configuration."
 }

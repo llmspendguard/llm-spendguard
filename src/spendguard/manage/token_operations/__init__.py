@@ -51,5 +51,6 @@ install_domain_context_surface(globals(), {
     "DELEGATE_WORKTREE_METADATA_FILENAME": "spendguard.manage.token_operations.delegate_worktrees:DELEGATE_WORKTREE_METADATA_FILENAME",
     "delegate_worktree_primary_cwd": "spendguard.manage.token_operations.delegate_worktrees:_delegate_worktree_primary_cwd_from_gitfile",
     "run_owned_lane_subprocess": "spendguard.manage.token_operations.process_group_reaper:run_owned_lane_subprocess",
+    "signal_owned_process_group": "spendguard.manage.token_operations.process_group_reaper:signal_owned_process_group",
     "current_durable_execution_id": "spendguard.manage.token_operations.execution_journal:current_durable_execution_id",
 })

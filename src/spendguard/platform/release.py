@@ -290,15 +290,19 @@ def promote_release(sha=None, *, describe=None, gate="", actor="deploy", allow_d
 def release_status():
     """One dict for the version tool / doctor / CLI: what THIS process serves, what the green pointer names, and
     whether they diverge — the $0 signal that answers 'is this server running the latest blessed code?'."""
+    # A green CI pointer can still lack release acceptance. Query acceptance
+    # for that pointer's commit so the operator sees both independent facts.
     s = served_sha()
     g = green_pointer()
     verdict = live_matches_current_source()
     stale = verdict["fresh"] is False
     note = verdict["reason"]
     respawn = current_respawn_decision()
+    from .distribution import release_acceptance_state
     return {"served": s, "green": g, "stale": stale, "respawn": respawn,
             "freshness": verdict, "install_kind": verdict["mode"],
-            "served_dirty": bool((s or {}).get("dirty")), "pointer_path": str(pointer_path()), "note": note}
+            "served_dirty": bool((s or {}).get("dirty")), "pointer_path": str(pointer_path()), "note": note,
+            "acceptance": release_acceptance_state((g or {}).get("sha"))}
 
 
 def converge_deployed_release(*, check=False, roots=None, dry_run=False, settings=None):
@@ -313,3 +317,20 @@ _platform_accessors.set_green_pointer_resolver(lambda *args, **kwargs: green_poi
 _platform_accessors.set_release_status_resolver(lambda *args, **kwargs: release_status(*args, **kwargs))
 _platform_accessors.set_served_sha_resolver(lambda *args, **kwargs: served_sha(*args, **kwargs))
 _platform_accessors.set_should_respawn_resolver(lambda *args, **kwargs: should_respawn(*args, **kwargs))
+
+
+# Acceptance is part of the release-facing API, but distribution owns wheel
+# construction, installation, and attestation. Resolve these names only when
+# used: distribution imports release for fleet convergence, so an eager import
+# here would create an import cycle during package startup.
+# Keep the export list explicit so misspelled release attributes still raise
+# AttributeError. The status path above uses the same distribution record
+# reader as the tag verifier, so it cannot invent a separate acceptance state.
+ACCEPTANCE_DISTRIBUTION_EXPORTS = frozenset(('RELEASE_ACCEPTANCE_DIRECTORY', 'RELEASE_ACCEPTANCE_RECORD_SUFFIX', 'RELEASE_ACCEPTANCE_BEFORE_PUBLISH', 'RELEASE_ACCEPTANCE_AFTER_DEPLOY', 'RELEASE_ACCEPTANCE_LATEST_RECORD', 'release_acceptance_record_directory', 'release_acceptance_state', 'ACCEPTANCE_RESULT_PREFIX', 'ACCEPTANCE_ENVIRONMENT_PREFIX', 'ACCEPTANCE_CONTENT_DIGEST_FILE_CHARACTERS', 'ACCEPTANCE_TAG_MESSAGE_SUFFIX', 'ACCEPTANCE_PRICE_TOKENS_PER_MILLION', 'ACCEPTANCE_RUNNING_EDGE', 'ACCEPTANCE_WORKER_SOURCE', 'acceptance_rows', 'load_acceptance_promises', 'read_wheel_identity', 'render_acceptance_attestation', 'acceptance_host_facts', 'estimate_acceptance_row', 'schedule_acceptance_rows', 'estimate_release_acceptance', 'run_acceptance_check', 'perform_acceptance_row', 'perform_acceptance_rows', 'check_fleet_is_converged', 'acceptance_record_path', 'write_acceptance_record', 'build_commit_wheel', 'select_acceptance_rows', 'verify_acceptance_attestation', 'run_release_acceptance', 'render_release_acceptance', 'run_release_acceptance_cli'))
+
+
+def __getattr__(name):
+    if name not in ACCEPTANCE_DISTRIBUTION_EXPORTS:
+        raise AttributeError(name)
+    from . import distribution
+    return getattr(distribution, name)

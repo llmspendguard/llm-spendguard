@@ -38,8 +38,27 @@ from spendguard.platform.platform_accessors import RECLAIM_DELEGATE_ABANDONMENT_
 GROK_AGENTIC_PERMISSION_MODE_DEFAULT = "bypassPermissions"   # headless Grok cannot ask, so it refuses anything less
 GROK_AGENTIC_SANDBOX_PROFILE_DEFAULT = "workspace"
 ZCODE_AGENTIC_MODE_DEFAULT = "build"
+RELEASE_ACCEPTANCE_MAX_ROW_AGE_SECONDS_DEFAULT = 604800
+# The existing breaker factor is backed by recorded small-call output evidence;
+# acceptance uses the same scale for its post-row output check. Reasoning
+# tokens are output too, so the check uses the provider's complete usage count.
+# The factor is configurable beside the other release acceptance settings.
+from spendguard.manage.admission.bulkgate import RUNAWAY_FACTOR_DEFAULT as RELEASE_ACCEPTANCE_OUTPUT_RUNAWAY_MULTIPLE_DEFAULT
 
 _CONFIG_SCHEMA_BASE_SETTINGS = [
+    # A row can be measured separately from its peers and reused while fresh.
+    # The same age limit applies to every measured state, including failures.
+    # Evaluate age at the annotated tag's creation time; a slow publish cannot
+    # expire a release whose measurements were fresh when the tag was created.
+    # The registry makes the runner and the tag judge resolve the same limit.
+    dict(section="release_acceptance", key="max_row_age_seconds", store="config.json:release_acceptance.max_row_age_seconds",
+         env="SPENDGUARD_RELEASE_ACCEPTANCE_MAX_ROW_AGE_SECONDS", default=RELEASE_ACCEPTANCE_MAX_ROW_AGE_SECONDS_DEFAULT,
+         kind="int", minimum=0, secret=False, desc="Maximum row age in seconds at tag creation."),
+    dict(section="release_acceptance", key="output_runaway_multiple",
+         store="config.json:release_acceptance.output_runaway_multiple",
+         env="SPENDGUARD_RELEASE_ACCEPTANCE_OUTPUT_RUNAWAY_MULTIPLE",
+         default=RELEASE_ACCEPTANCE_OUTPUT_RUNAWAY_MULTIPLE_DEFAULT, kind="float", minimum=1,
+         secret=False, desc="Stop later metered rows when measured output exceeds this multiple of declared output."),
     dict(section="session_facts", key="batch_bytes", store="config.json:session_facts.batch_bytes",
          env="SPENDGUARD_SESSION_FACT_BATCH_BYTES", default=config.SESSION_FACT_CHUNK_BYTES_DEFAULT,
          kind="int", minimum=1, secret=False, desc="Minimum accumulated transcript bytes before a batch checkpoint."),

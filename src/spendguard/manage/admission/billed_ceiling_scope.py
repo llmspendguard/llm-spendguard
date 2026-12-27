@@ -76,11 +76,34 @@ _billed_ceiling_context = contextvars.ContextVar("billed_ceiling_scopes", defaul
 _billed_ceiling_lock = threading.RLock()
 _active_billed_scopes = set()
 _reachable_billed_scopes = weakref.WeakValueDictionary()
+# The acceptance caller copies its context into the transport worker, so the
+# one-send rule survives that thread boundary without changing other callers.
+_acceptance_single_send_context = contextvars.ContextVar("acceptance_single_send", default=False)
+
+
+@contextlib.contextmanager
+def acceptance_single_send_scope():
+    """Disable SDK transport retries for one release acceptance request.
+
+    This scope overrides a general operator retry setting for the accepted
+    request only. It restores the previous context on both success and error.
+    """
+    token = _acceptance_single_send_context.set(True)
+    try:
+        yield
+    finally:
+        _acceptance_single_send_context.reset(token)
+
+
+def acceptance_single_send_active():
+    """Whether this request must stop after its first provider send."""
+    return _acceptance_single_send_context.get()
 
 
 def scoped_sdk_retry_count(timeout_s):
     """Keep SDK retries disabled within a ceiling and honor the existing knob outside it."""
-    if current_billed_ceiling_active():
+    # An operator's general retry override cannot make an accepted row bill twice.
+    if acceptance_single_send_active() or current_billed_ceiling_active():
         return 0
     retry_override = os.getenv("SPENDGUARD_SDK_MAX_RETRIES")
     if retry_override is not None:

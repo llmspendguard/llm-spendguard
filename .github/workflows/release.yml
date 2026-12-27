@@ -2,7 +2,8 @@ name: release
 # Publish to PyPI on a version tag (v*). Uses PyPI Trusted Publishing (OIDC) — no API token stored.
 # One-time setup on PyPI: add a Trusted Publisher for project `llm-spendguard` →
 #   owner: llmspendguard · repo: llm-spendguard · workflow: release.yml · environment: pypi
-# Then: bump src/spendguard/platform/_version.py, update CHANGELOG.md, tag `vX.Y.Z`, push the tag.
+# Then: bump src/spendguard/platform/_version.py, update CHANGELOG.md, run the release acceptance on the merged commit,
+#   tag `vX.Y.Z` with the message file it wrote, push the tag. docs/READINESS.md ("Release acceptance") has the commands.
 on:
   push:
     tags: ['v*']
@@ -53,6 +54,8 @@ jobs:
           twine check dist/*
           PYTHONPATH=src python tests/test_packaging_data_files.py --archives dist
           PYTHONPATH=src python tests/test_packaging_data_files.py dist
+      - name: Require a green release acceptance record for the exact commit and wheel
+        run: bash scripts/ci/require_release_acceptance_for_tagged_commit.sh
       - name: Publish to PyPI (trusted publishing + PEP 740 attestations)
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3 (release/v1 head) — 3rd-party action pinned to SHA
         with:

@@ -1503,3 +1503,293 @@ def persist_lane_rejection_evidence(lane, model, result, providers, minimum, sin
     if model not in rejected:
         audit_merge(lane, [], sorted(rejected | {model}))
     return True
+
+
+ACCEPTANCE_INTENT = "spendguard:release-acceptance"
+ACCEPTANCE_SINGLE_SEND_RETRIES = 0
+_ACCEPTANCE_SCRATCH_FILE = "notes.txt"
+_ACCEPTANCE_PROOF_FILE = "proof.txt"
+
+
+def acceptance_provider_model(provider):
+    """Resolve the same pinned metered target used by the release send path."""
+    return _metered_target(provider)
+
+
+def acceptance_metered_target():
+    """(provider, model) of the cheapest keyed OpenAI-compatible route, whose stream a check can cut off."""
+    from ...store.reference_data import realtime_cost
+    priced = []
+    for provider, spec in _execution_accessors.PROVIDERS.items():
+        model = _probe_default(provider) if spec["kind"] == "openai" and config.api_key(spec["key_env"]) else None
+        if model:
+            priced.append((realtime_cost(f"{provider}:{model}", _PROBE_IN, _PROBE_OUT), provider, model))
+    return min(priced)[1:] if priced else None
+
+
+def _acceptance_marker():
+    import uuid
+    return f"marker-{uuid.uuid4().hex}"
+
+
+def acceptance_answer_prompt(marker):
+    """The exact one-line prompt for every route-answer release call."""
+    return f"Reply with this text and nothing else: {marker}"
+
+
+def acceptance_cutoff_prompts(paragraphs):
+    """The two exact metered prompts in the interrupted-call check."""
+    return (f"Write {paragraphs} paragraphs on the history of timekeeping.",
+            acceptance_cutoff_followup_prompt())
+
+
+def acceptance_cutoff_followup_prompt():
+    """The second paid call's question after the interrupted stream."""
+    return "Reply with one word: ok."
+
+
+def _acceptance_not_evaluated(detail):
+    return {"state": "not_evaluated", "detail": detail}
+
+
+def _call_acceptance_route(request, prompt):
+    """One call pinned to the requested route: (result, None), or (None, why this host cannot make it)."""
+    from spendguard.manage.admission import LaneUnavailableRefusal
+    options = {"timeout_s": request["arguments"]["timeout_s"], "intent": ACCEPTANCE_INTENT}
+    route = request["route"]
+    if request["route_kind"] == "plan_lane":
+        from ...store.reference_data import lane_spec, route_lane_base
+        provider, model = lane_spec(route)["provider"], route_lane_base(route)
+        options.update(executor=route, no_metered_fallback=True, no_substitution=True)
+        missing = f"no default model is configured for {route}"
+    else:
+        key_name = _execution_accessors.PROVIDERS[route]["key_env"]
+        provider, model = route, acceptance_provider_model(route) if config.api_key(key_name) else None
+        options.update(metered_only=True, retries=ACCEPTANCE_SINGLE_SEND_RETRIES,
+                       no_substitution=True, base_fallback=False,
+                       _conn_tries=ACCEPTANCE_SINGLE_SEND_RETRIES, _coalesce_eligible=False)
+        missing = f"no key ({key_name}) or no priced model for {route}"
+    if not model:
+        return None, missing
+    try:
+        if request["route_kind"] == "metered_provider":
+            from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_scope
+            with acceptance_single_send_scope():
+                return _execution_accessors.resolve_call(f"{provider}:{model}", prompt, **options), None
+        return _execution_accessors.resolve_call(f"{provider}:{model}", prompt, **options), None
+    except LaneUnavailableRefusal as refusal:
+        return None, f"this host does not use {route}: {refusal}"
+
+
+def _acceptance_route_problem(request, result):
+    """Why a reply is not a delivered answer from the requested route, or None."""
+    if result.get("error"):
+        return f"the call failed: {result['error']}"
+    if not (result.get("text") or "").strip():
+        return "the call reported no error and returned no text"
+    if request["route_kind"] == "plan_lane" and result.get("executor") != request["route"]:
+        return f"the reply came from {result.get('executor')!r}"
+    if request["route_kind"] == "metered_provider" and not result.get("served_by_metered_api"):
+        return f"the reply came from {result.get('executor')!r}, not the metered API"
+    return None
+
+
+def _acceptance_call_evidence(result):
+    return {key: result.get(key) for key in ("model", "executor", "in_tok", "out_tok", "latency", "error", "error_type",
+                                            "reason", "finish_reason", "prompt_consumption", "in_tok_basis")}
+
+
+def _acceptance_outcome(problem, detail, evidence):
+    return {"state": "failed" if problem else "passed", "detail": problem or detail, "evidence": evidence}
+
+
+def check_route_answers(request):
+    """The route answers a one-line prompt with the marker it was given."""
+    marker = _acceptance_marker()
+    result, unavailable = _call_acceptance_route(request, acceptance_answer_prompt(marker))
+    if unavailable:
+        return _acceptance_not_evaluated(unavailable)
+    problem = _acceptance_route_problem(request, result)
+    if not problem and marker not in result["text"]:
+        problem = "the reply does not hold the marker from the prompt"
+    return _acceptance_outcome(problem, "answered", _acceptance_call_evidence(result))
+
+
+def _long_acceptance_prompt(characters, marker):
+    """The question first and the marker last, so an answer proves that the end of the prompt arrived."""
+    question = "The last line of this message holds one marker. Reply with that marker and nothing else.\n"
+    lines, length, number = [], len(question) + len(marker), 0
+    while length < characters:
+        number += 1
+        lines.append(f"Line {number}: entry {hashlib.sha256(str(number).encode()).hexdigest()} was filed.\n")
+        length += len(lines[-1])
+    return question + "".join(lines) + marker
+
+
+def _refused_before_the_call(request, prompt, result):
+    """Whether spendguard refused the prompt for its size before any vendor saw it, by typed reason or by its own limit."""
+    carrying_limit = request["uses"]["refusal_reason"]
+    if carrying_limit is not None and result.get("reason") == carrying_limit:
+        return True
+    fits, _ = request["uses"]["prompt_fits_route_input"](result.get("model"), prompt, None)
+    return bool(result.get("error")) and not fits
+
+
+def check_long_prompt_arrives_whole(request):
+    """A long prompt is answered from its last line, or refused before the call; never answered without its end."""
+    marker = _acceptance_marker()
+    prompt = _long_acceptance_prompt(request["arguments"]["prompt_characters"], marker)
+    result, unavailable = _call_acceptance_route(request, prompt)
+    if unavailable:
+        return _acceptance_not_evaluated(unavailable)
+    evidence = {"prompt_characters": len(prompt), **_acceptance_call_evidence(result)}
+    if not result.get("text") and _refused_before_the_call(request, prompt, result):
+        return _acceptance_outcome(None, f"refused before the call: {result['error']}", evidence)
+    problem = _acceptance_route_problem(request, result)
+    if not problem and marker not in result["text"]:
+        problem = "answered without the marker on the prompt's last line"
+    if not problem and result.get("prompt_consumption") == request["uses"]["not_consumed_whole"]:
+        problem = "the vendor's token count says the prompt was not consumed whole"
+    return _acceptance_outcome(problem, "the end of the prompt came back", evidence)
+
+
+def check_long_call_is_delivered(request):
+    """A long call delivers its full reply and records any overrun of its estimated duration."""
+    marker, paragraphs = _acceptance_marker(), request["arguments"]["paragraphs"]
+    prompt = (f"Write {paragraphs} numbered sections on the history of timekeeping. Each section must contain "
+              f"exactly one line starting with its section number, a period, and {marker}. Use no tools.")
+    started = time.monotonic()
+    result, unavailable = _call_acceptance_route(request, prompt)
+    elapsed = time.monotonic() - started
+    if unavailable:
+        return _acceptance_not_evaluated(unavailable)
+    evidence = {"elapsed_s": round(elapsed, 1), "reply_characters": len(result.get("text") or ""),
+                **_acceptance_call_evidence(result)}
+    problem = _acceptance_route_problem(request, result)
+    minimum = request["arguments"]["minimum_seconds"]
+    grace = request["arguments"]["deadline_grace_seconds"]
+    evidence["duration_estimate_s"] = minimum
+    evidence["deadline_grace_s"] = grace
+    evidence["overrun_s"] = max(0.0, elapsed - minimum - grace)
+    if not problem:
+        import re
+        observed = [int(match.group(1)) for line in result["text"].splitlines()
+                    if (match := re.fullmatch(r"(\d+)\. " + re.escape(marker) + r"(?: .*)?", line))]
+        evidence["sections_delivered"] = len(observed)
+        if observed != list(range(1, paragraphs + 1)):
+            problem = f"delivered {len(observed)} of {paragraphs} numbered marker sections"
+    if not problem and elapsed <= minimum:
+        return _acceptance_not_evaluated(f"call lasted {elapsed:.1f} s, below promised {minimum} s")
+    return _acceptance_outcome(problem, f"delivered after {elapsed:.0f} s", evidence)
+
+
+def _acceptance_scratch_repository(folder):
+    """A repository with one committed file, and a git runner bound to it."""
+    import pathlib
+    import subprocess
+    repository = pathlib.Path(folder) / "repository"
+    repository.mkdir()
+
+    def scratch_git(*arguments, **options):
+        return subprocess.run(["git", "-C", str(repository), "-c", "user.name=acceptance", "-c", "user.email=acceptance@invalid",
+                               "-c", "commit.gpgsign=false", *arguments], capture_output=True, text=True, check=True, **options).stdout
+    (repository / _ACCEPTANCE_SCRATCH_FILE).write_text("first line\n", encoding="utf-8")
+    scratch_git("init", "--quiet")
+    scratch_git("add", _ACCEPTANCE_SCRATCH_FILE)
+    scratch_git("commit", "--quiet", "-m", "start")
+    return repository, scratch_git
+
+
+def _agent_patch_problem(repository, scratch_git, patch, marker):
+    """Apply the delivered patch and check both halves of the task: the edit, and the command's own output."""
+    import subprocess
+    if not patch.strip():
+        return "the job ended done with an empty patch"
+    try:
+        scratch_git("apply", "-", input=patch)
+    except subprocess.CalledProcessError as error:
+        return f"the delivered patch does not apply: {error.stderr.strip()}"
+    if marker not in (repository / _ACCEPTANCE_SCRATCH_FILE).read_text(encoding="utf-8"):
+        return "the patch does not hold the requested edit"
+    proof = repository / _ACCEPTANCE_PROOF_FILE
+    if not proof.is_file() or proof.read_text(encoding="utf-8").strip() != scratch_git("hash-object", _ACCEPTANCE_SCRATCH_FILE).strip():
+        return "the patch does not hold the output of the requested command"
+    return None
+
+
+def check_agent_edits_and_runs(request):
+    """The lane's agent edits a file and runs a command, and its job ends done with a patch that holds both."""
+    start_delegate_job = request["uses"]["start_delegate_job"]
+    wait_for_delegate_job = request["uses"]["wait_for_delegate_job"]
+    marker, timeout_s = _acceptance_marker(), request["arguments"]["timeout_s"]
+    repository, scratch_git = _acceptance_scratch_repository(request["workdir"])
+    task = (f"In this repository, append a line holding exactly {marker} to {_ACCEPTANCE_SCRATCH_FILE}. Then run the shell command "
+            f"`git hash-object {_ACCEPTANCE_SCRATCH_FILE} > {_ACCEPTANCE_PROOF_FILE}` and leave both files in place. Do not commit.")
+    started = start_delegate_job(task, intent=ACCEPTANCE_INTENT, provider=request["route"],
+                                 cwd=str(repository), timeout=timeout_s)
+    if not started.get("job_id"):
+        return {**_acceptance_not_evaluated(f"no agent job was started: {started.get('why') or started.get('status')}"),
+                "evidence": started}
+    finished = wait_for_delegate_job(started["job_id"], timeout=timeout_s)
+    execution = finished.get("execution") or {}
+    patch = (execution.get("worktree") or {}).get("patch") or ""
+    evidence = {"job_id": started["job_id"], "state": finished.get("state"), "terminal_reason": finished.get("terminal_reason"),
+                "patch": patch}
+    problem = (_agent_patch_problem(repository, scratch_git, patch, marker) if finished.get("state") == "done" else
+               f"the job ended {finished.get('state')}: {finished.get('terminal_reason') or finished.get('error')}")
+    return _acceptance_outcome(problem, "the patch holds the edit and the command's output", evidence)
+
+
+def _cut_off_metered_reply(provider, model, request):
+    """Start a streamed metered reply through the gate and drop the connection after its first chunk."""
+    openai_compatible_client = request["uses"]["openai_compatible_client"]
+    output_token_limit_parameter = request["uses"]["output_token_limit_parameter"]
+    from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_scope
+    prompt = acceptance_cutoff_prompts(request["arguments"]["paragraphs"])[0]
+    with acceptance_single_send_scope():
+        client = openai_compatible_client(provider, request["arguments"]["timeout_s"])
+        stream = client.chat.completions.create(
+            model=model, messages=[{"role": "user", "content": prompt}], stream=True,
+            **{output_token_limit_parameter(model): request["arguments"]["output_tokens"]})
+        chunks = iter(stream)
+        next(chunks)
+        chunks.close()
+        stream.close()
+
+
+def check_cut_off_call_is_contained(request):
+    """A cut-off metered reply never blocks another paid call while it remains unfinished."""
+    list_unfinished, close_unfinished = request["uses"]["list_unfinished_calls"], request["uses"]["settle_unfinished_call"]
+    target = acceptance_metered_target()
+    if target is None:
+        return _acceptance_not_evaluated("no keyed OpenAI-compatible provider has a priced model")
+    provider, model = target
+    known = {row["id"] for row in list_unfinished()}
+    _cut_off_metered_reply(provider, model, request)
+    left = [row for row in list_unfinished()
+            if row["id"] not in known and (row["provider"], row["model"]) == (provider, model)]
+    first, second_evidence = _try_metered_call(provider, model, request)
+    settled = [close_unfinished(row["id"], row["provider"], row["model"], "cut off by the release acceptance run",
+                                actor=ACCEPTANCE_INTENT, apply=True) for row in left]
+    evidence = {"target": f"{provider}:{model}", "unfinished_calls_left": [row["id"] for row in left],
+                "refused_while_unfinished": first, "closed": settled, "paid_calls": [None, second_evidence]}
+    if not left:
+        return {**_acceptance_not_evaluated("the cut-off call was not recorded as unfinished"), "evidence": evidence}
+    return _acceptance_outcome(f"paid calls were refused while another call was unfinished: {first}" if first else None,
+                               "other paid calls were admitted while the cut-off call was unfinished", evidence)
+
+
+def _try_metered_call(provider, model, request):
+    """Return a tiny paid call's refusal, if any, and its measured usage evidence."""
+    try:
+        from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_scope
+        with acceptance_single_send_scope():
+            result = _execution_accessors.resolve_call(
+                f"{provider}:{model}", acceptance_cutoff_followup_prompt(), sig=ACCEPTANCE_INTENT,
+                timeout_s=request["arguments"]["timeout_s"], metered_only=True,
+                retries=ACCEPTANCE_SINGLE_SEND_RETRIES, no_substitution=True, base_fallback=False,
+                _conn_tries=ACCEPTANCE_SINGLE_SEND_RETRIES, _coalesce_eligible=False)
+    except Exception as refusal:
+        return f"{type(refusal).__name__}: {refusal}", None
+    problem = result.get("error") or (None if (result.get("text") or "").strip() else "the second call returned no answer")
+    return problem, _acceptance_call_evidence(result)
