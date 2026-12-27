@@ -1,4 +1,8 @@
 """The declared environment variable for the protected-plan list applies to one process and never edits the saved list."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-protected-lane-list-process-override-")
+
 import json
 import os
 import subprocess
