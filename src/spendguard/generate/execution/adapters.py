@@ -16,6 +16,7 @@ import contextvars
 import sys
 from http import HTTPStatus
 from ... import config, pricing
+from spendguard.analyze.treasury import lane_quota_cost as _shared_lane_quota_cost
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 
 from .execution_accessors import (  # noqa: F401  (public home re-exports include constants unused internally)
@@ -2058,12 +2059,11 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             raw, base["model"], reasoning = _bare, _bare, (reasoning or _tier)   # the tier rides `reasoning` below
     if _lane:
         lane_name, lane_mod = _lane
-        from ... import lane_quota_cost as _lane_quota_cost
-        _lane_quota_cost.apply_anthropic_avoidance([lane_name], auth_over_quota=auth_over_quota)
-        _token_cost = _lane_quota_cost.measured_lane_token_cost(intent).get(lane_name) or {}
+        _shared_lane_quota_cost.apply_anthropic_avoidance([lane_name], auth_over_quota=auth_over_quota)
+        _token_cost = _shared_lane_quota_cost.measured_lane_token_cost(intent).get(lane_name) or {}
         _projected_tokens = _token_cost.get("tokens_per_call")
         if _projected_tokens is not None:
-            _lane_quota_cost.enforce_single_call_plan_fraction(
+            _shared_lane_quota_cost.enforce_single_call_plan_fraction(
                 lane_name, _projected_tokens, auth_over_quota=auth_over_quota, token_costs={lane_name: _token_cost})
         # THE SHAPE MUST RIDE THE PROMPT ON A LANE, AND THE DEADLINE MUST BE THE CALLER'S. A CLI completion
         # takes no response_format / forced-tool parameter, so a caller's `schema` was silently dropped here —
@@ -2448,6 +2448,15 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                        _inherit_root_call=True)
                         except Exception as _free_refusal:
                             from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
+                            if isinstance(_free_refusal, _shared_lane_quota_cost.PlanQuotaRefusal):
+                                _ready_substitutes = [candidate for candidate in _free_subs
+                                                      if (candidate_lane := _LANES.get(provider_for(candidate), (None,))[0])
+                                                      and _recovery_admission.resolve__ready(candidate_lane)]
+                                _refusal = _shared_lane_quota_cost.handle_alternative_plan_share(
+                                    error=_free_refusal, lane=_rsub_lane, model=_rsub,
+                                    eligible_lanes=len(_ready_substitutes))
+                                _retain_recovery_error(_refusal["error"])
+                                continue
                             if not isinstance(_free_refusal, MeteredCallRefused):
                                 raise
                             for _cause in getattr(_free_refusal, "causes", []):
@@ -3527,6 +3536,7 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
     everything already takes.
     """
     _no_sub = kw.pop("_no_sub", False)
+    _share_excluded = tuple(kw.pop("_share_excluded", ()))
     _probe = kw.pop("_probe", False)                       # a reachability/connectivity probe: keep it tiny + fast,
     #                                                        never floored to reasoning headroom or grown on an empty
     import spendguard.manage.admission.admission_accessors as bulkgate
@@ -3554,7 +3564,11 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
         try:
             from ... import lane_balance
             from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-            _sub, _why = lane_balance.route_decision((_call_corpus_accessors.resolve_calls_current() or {}).get("intent"), model)
+            _sub, _why = lane_balance.route_decision(
+                (_call_corpus_accessors.resolve_calls_current() or {}).get("intent"), model,
+                **({"excluded": _share_excluded} if _share_excluded else {}))
+            if _sub in _share_excluded:
+                _sub, _why = None, "share-refused substitute excluded"
         except Exception:
             _sub, _why = None, ""
         if _sub and _sub != model:
@@ -3576,6 +3590,12 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
                 with _call_corpus_accessors.resolve_calls_redirect_context(model, "load-balance: " + str(_why), _sub_lane):
                     r = _call_guarded(_sub, prompt, max_tokens=max_tokens, sig=sig, retries=retries,
                                       _no_sub=True, **_subkw)
+            except _shared_lane_quota_cost.PlanQuotaRefusal as _se:
+                _shared_lane_quota_cost.handle_alternative_plan_share(
+                    error=_se, lane=_sub_lane, model=_sub, eligible_lanes=len({model, _sub}))
+                _sub_guard.on = False
+                return _call_guarded(model, prompt, max_tokens=max_tokens, sig=sig, retries=retries,
+                                     _share_excluded=(*_share_excluded, _sub), **kw)
             except Exception as _se:               # a substitute that RAISES (transport/etc.) must not sink the call —
                 import spendguard.manage.admission.admission_accessors as _gsub
                 if _gsub.resolve_is_deliberate_stop(_se):  # …but a SpendGateRefused / deadline / containment HALTS: it is NEVER

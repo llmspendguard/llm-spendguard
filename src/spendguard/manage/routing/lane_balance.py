@@ -17,12 +17,60 @@ import os as _settlement_os
 
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
+from spendguard.analyze.treasury import lane_quota_cost as _shared_lane_quota_cost
 from ... import config, bulk_resilience
 from .lane_fan_coordination import (FanAdmissionClock, _fan_runtime_dependencies, fan_hedging_enabled, fan_lane_capacities,
                                     run_hedged_lane_attempt)
 
 
 BulkResilienceRefused = bulk_resilience.BulkResilienceRefused
+
+
+def plan_redirect_token_costs(intent):
+    """Read measured per-lane call costs for a substitutable plan redirect."""
+    return _shared_lane_quota_cost.measured_lane_token_cost(intent)
+
+
+def confirmed_plan_redirects(intent, primary, ready, lane_rows):
+    """Find confirmed substitutes and rank their ready lanes by headroom."""
+    from ... import route_utility
+
+    candidates = []
+    for candidate in substitutes_for(intent):
+        provider = _execution_accessors.resolve_provider_for(candidate)
+        lane = _execution_accessors.resolve__LANES().get(provider, (None,))[0]
+        if lane and lane != primary and ready(lane):
+            candidates.append((lane, candidate))
+    if not candidates:
+        return [], []
+    snapshot = {row["lane"]: row for row in lane_rows}
+    ranked = route_utility.rank_lanes([
+        snapshot.get(lane, {"lane": lane, "provider": _reference_data_accessors.resolve_lane_provider(lane),
+                            "known": False, "remaining_pct": None, "reset_ts": None})
+        for lane, _model in candidates])
+    order = {row["lane"]: position for position, row in enumerate(ranked) if row.get("available")}
+    eligible = sorted((item for item in candidates if item[0] in order), key=lambda item: order[item[0]])
+    return eligible, ranked
+
+
+def plan_redirect_candidate_admitted(lane, candidate, primary, ready, token_costs,
+                                     auth_over_quota, share_failures, share_excluded):
+    """Keep a protected alternative out of subsequent admission choices."""
+    projected_tokens = (token_costs.get(lane) or {}).get("tokens_per_call")
+    if projected_tokens is None:
+        return True
+    eligible_lanes = sum(other != primary and ready(other)
+                         for other in _reference_data_accessors.resolve_lanes())
+    refusal = _shared_lane_quota_cost.handle_alternative_plan_share(
+        lane=lane, model=candidate, eligible_lanes=eligible_lanes,
+        projected_tokens=projected_tokens,
+        token_costs={lane: token_costs[lane]} if lane in token_costs else None,
+        auth_over_quota=auth_over_quota)
+    if refusal:
+        share_failures.append(refusal)
+        share_excluded.add(lane)
+        return False
+    return True
 
 
 def restore_bulk_worker_call_context(task_runner):
@@ -512,10 +560,15 @@ def delegate(task, system=None, lanes=None, reasoning="low", max_tokens=None, in
         qid = lane_queue.enqueue(intent, task, system=system, reasoning=reasoning, priority=pri)
         return {"queued": qid, "intent": intent, "priority": pri, "text": None, "lane": None,
                 "error": None if qid else "enqueue failed"}
+    viable = list(lanes or config._cfg_get("advisor", "delegate_lanes", None) or ["gemini", "zai-coding"])
+    lm = config._cfg_get("advisor", "lane_models", None) or {}
+    prov_of = {ln: prov for prov, (ln, _m) in _execution_accessors.resolve__LANES().items()}
+    eligible = [lane for lane in viable if isinstance(lm, dict) and lm.get(lane) and prov_of.get(lane)]
+    bandit_share_failures = []
     # LEARNED routing: with the bandit enabled (advisor.lane_bandit) it picks the lane by what it has LEARNED wins
     # for THIS intent — equal-start → bake-off-judge → exploit — instead of the static cheapest-idle heuristic below,
     # and echoes which lane served. Falls through to the heuristic if it had no live arm / none answered.
-    if schema is None and str(config._cfg_get("advisor", "lane_bandit", False)).strip().lower() in ("1", "true", "yes", "on"):
+    if schema is None and lanes is None and str(config._cfg_get("advisor", "lane_bandit", False)).strip().lower() in ("1", "true", "yes", "on"):
         # bandit_call is TEXT-only — a schema request skips it and takes the _execution_accessors.resolve_call path below, which folds
         # the shape into the lane prompt, validates locally, and falls back to the (strict) API if off-shape.
         try:
@@ -533,18 +586,22 @@ def delegate(task, system=None, lanes=None, reasoning="low", max_tokens=None, in
                 return result
         except Exception as exc:
             import spendguard.manage.admission.admission_accessors as bandit_admission
-            if isinstance(exc, bandit_admission.resolve_deliberate_stop_types()):
+            if isinstance(exc, _shared_lane_quota_cost.PlanQuotaRefusal):
+                bandit_share_failures.append(_shared_lane_quota_cost.handle_alternative_plan_share(
+                    error=exc, lane=getattr(exc, "lane", None), model=getattr(exc, "model", None),
+                    eligible_lanes=len(eligible)))
+            elif isinstance(exc, bandit_admission.resolve_deliberate_stop_types()):
                 raise
-    viable = list(lanes or config._cfg_get("advisor", "delegate_lanes", None) or ["gemini", "zai-coding"])
-    lm = config._cfg_get("advisor", "lane_models", None) or {}
     util = {l["lane"]: (l["utilization"] if l.get("utilization") is not None else 0.0)
             for l in lane_utilization()["lanes"]}
-    prov_of = {ln: prov for prov, (ln, _m) in _execution_accessors.resolve__LANES().items()}
-    order = sorted([l for l in viable if isinstance(lm, dict) and lm.get(l) and prov_of.get(l)],
+    bandit_refused_lanes = {failure["lane"] for failure in bandit_share_failures}
+    order = sorted([l for l in viable if isinstance(lm, dict) and lm.get(l) and prov_of.get(l)
+                    and l not in bandit_refused_lanes],
                    key=lambda l: util.get(l, 0.0))
     # TIER by reasoning: a one-shot delegate at low/minimal effort takes the lane's CHEAP model, else its STRONG one.
     _tier = "cheap" if str(reasoning or "").strip().lower() in ("low", "minimal", "none", "") else "strong"
-    tried, failures = [], []                         # failures: why each tried lane gave no answer
+    tried = [failure["model"] for failure in bandit_share_failures]
+    failures = list(bandit_share_failures)  # failures: why each tried lane gave no answer
     unresolved = []                                  # configured lanes whose model id could NOT be resolved — RECORDED
     #                                                  (named, not silently skipped) so a vanished lane is visible
     for lane in order:
@@ -566,29 +623,37 @@ def delegate(task, system=None, lanes=None, reasoning="low", max_tokens=None, in
         tried.append(model)
         # Omitted budgets stay omitted; explicit caller values still reach adapters for its warning.
         budget_kwargs = {} if max_tokens is None else {"max_tokens": max_tokens}
-        with _call_corpus_accessors.resolve_calls_context(intent=intent):
-            r = _execution_accessors.resolve_call(model, task, system=system, reasoning=reasoning, sig=intent,
-                              schema=schema, no_metered_fallback=refuse_billed, **budget_kwargs)
+        try:
+            with _call_corpus_accessors.resolve_calls_context(intent=intent):
+                r = _execution_accessors.resolve_call(model, task, system=system, reasoning=reasoning, sig=intent,
+                                  schema=schema, no_metered_fallback=refuse_billed, **budget_kwargs)
+        except Exception as exc:
+            if not isinstance(exc, _shared_lane_quota_cost.PlanQuotaRefusal):
+                raise
+            failures.append(_shared_lane_quota_cost.handle_alternative_plan_share(
+                error=exc, lane=lane, model=model, eligible_lanes=len(order) + len(bandit_share_failures)))
+            continue
         txt = (r.get("text") or "").strip()
         if txt and not r.get("error"):
             result = {"text": txt, "lane": lane, "model": r.get("model") or model, "cost": r.get("cost"),
                       "billed": bool(r.get("cost")), "executor": r.get("executor"), "tried": tried,
                       "fell_from": r.get("fell_from"), "fallback_notice": r.get("fallback_notice"),
-                      "in_tok_basis": r.get("in_tok_basis"), "prompt_consumption": r.get("prompt_consumption")}
+                      "in_tok_basis": r.get("in_tok_basis"), "prompt_consumption": r.get("prompt_consumption"),
+                      "failures": failures}
             if "substitution_notice" in r:
                 result["substitution_notice"] = r["substitution_notice"]
             return result
-        failures.append({"model": model, "error": r.get("error") or "no answer text",
+        failures.append({"lane": lane, "model": model, "error": r.get("error") or "no answer text",
                          "in_tok_basis": r.get("in_tok_basis"), "prompt_consumption": r.get("prompt_consumption")})
     # ABSENCE WITH COVERAGE (not a bare zero): `order` is every viable lane that HAD a configured model+provider and
     # was therefore attempted in the loop above; `tried` records the concrete model dispatched per attempt. A viable
     # lane that was DROPPED before the loop (no configured model / unknown provider) is a NAMED GAP, not a silent skip
     # — it is reported in `skipped_unconfigured` so "no lane answered" is distinguishable from "no lane was eligible".
-    skipped_unconfigured = [l for l in viable if l not in order]
+    skipped_unconfigured = [l for l in viable if l not in order and l not in bandit_refused_lanes]
     return {"text": None, "lane": None, "model": None, "tried": tried, "failures": failures,
-            "coverage": {"viable": list(viable), "attempted": list(order),
+            "coverage": {"viable": list(viable), "attempted": [failure["lane"] for failure in bandit_share_failures] + list(order),
                          "skipped_unconfigured": skipped_unconfigured, "unresolved_model": unresolved},
-            "error": (f"no viable delegation lane answered — attempted {len(tried)}/{len(order)} eligible lane(s) "
+            "error": (f"no viable delegation lane answered — attempted {len(tried)}/{len(order) + len(bandit_refused_lanes)} eligible lane(s) "
                       f"(tried {tried or 'none'}); unresolved model (lane configured but no base id): "
                       f"{unresolved or 'none'}; skipped as unconfigured (no model+provider): "
                       f"{skipped_unconfigured or 'none — set advisor.lane_models {lane: model}'}"
@@ -1132,13 +1197,12 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     return _finalize([{"text": None, "lane": None, "use_name": None, "billed": False, "reason": "all_lanes_reserved", "refusal_class": LANE_UNAVAILABLE, "fan_refused": True,
                                        "error": _error} for _ in tasks])
 
-        from ... import lane_quota_cost as _lane_quota_cost
-        allowed_names = _lane_quota_cost.apply_anthropic_avoidance(
+        allowed_names = _shared_lane_quota_cost.apply_anthropic_avoidance(
             [arm[0] for arm in arms], auth_over_quota=auth_over_quota)
         arms = [arm for arm in arms if arm[0] in allowed_names]
         _lane_capacities = fan_lane_capacities(arms, dispatch)
-        _lane_quota_cost.quota_preflight(
-            _lane_quota_cost.planned_round_robin_lane_calls(len(tasks), [arm[0] for arm in arms], _lane_capacities),
+        _shared_lane_quota_cost.quota_preflight(
+            _shared_lane_quota_cost.planned_round_robin_lane_calls(len(tasks), [arm[0] for arm in arms], _lane_capacities),
             intent=intent, auth_over_quota=auth_over_quota, emit=_bulk_notify, lane_capacities=_lane_capacities)
 
     import hashlib as _hl
@@ -1503,6 +1567,14 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                               _route=record_route)                               # this fan IS a queue row when drain/submit
             #                                                                      set record_route=False → don't re-record
             # (receipt suppressed via set_context above, not the context manager)  each reply feeds that measurement
+        except _shared_lane_quota_cost.PlanQuotaRefusal as e:
+            if len(arms) == 1:
+                return i, {"text": None, "lane": lane, "use_name": use_name, "model": model,
+                           "billed": False, "reason": "call_raised", "error": str(e)}
+            refusal = _shared_lane_quota_cost.handle_alternative_plan_share(
+                error=e, lane=lane, model=model, eligible_lanes=len(arms))
+            return i, {"text": None, "lane": lane, "use_name": use_name, "model": model,
+                       "billed": False, "reason": "plan_share", **refusal}
         except _STOP_TYPES as e:
             from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused, SpendGateRefused
             if isinstance(e, SpendGateRefused) and getattr(e, "reason", None) == "dispatch_saturated":
@@ -1583,6 +1655,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         if _vision or _pinned:                         # VISION or a PINNED per-task-model matrix (text) → the governed,
             return _run_task_on_api(i, task, _fan_clock)           # no-substitution metered runner; hedging/bandit are lane-only
         lane, use_name = _pick_arm(i)                  # DYNAMIC least-loaded (or static under SPENDGUARD_LANE_STATIC_DISPATCH)
+        _ordered_arms = [(lane, use_name)] + [arm for arm in arms if arm != (lane, use_name)]
         if refuse_billed:
             if fan_hedging_enabled(_hedge_ms, arms):
                 return run_hedged_lane_attempt(
@@ -1592,7 +1665,6 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     execution=_execution_accessors, dispatch=dispatch, reference_data=_reference_data_accessors,
                     futures=_cf, clock=_time, admission_bound=_fan_clock.admission_remaining(),
                     admitted_at=_fan_clock.admitted_at, task_deadlines=_fan_clock.task_deadlines(i))
-            _ordered_arms = [(lane, use_name)] + [arm for arm in arms if arm != (lane, use_name)]
             _last_free_miss = None
             for _free_lane, _free_model in _ordered_arms:
                 _already_admitted = _fan_clock.admitted_at(i) is not None
@@ -1600,13 +1672,20 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                 if (_already_admitted and (_next_free_miss[1] or {}).get("reason") == "dispatch_saturated"):
                     return _last_free_miss
                 _last_free_miss = _next_free_miss
+                if (_last_free_miss[1] or {}).get("reason") == "plan_share":
+                    continue
                 if ((_last_free_miss[1] or {}).get("text") or
                         (_last_free_miss[1] or {}).get("reason") == FAN_AMBIGUOUS_ADMISSION or
                         _fan_clock.admitted_at(i) is not None):
                     return _last_free_miss
             return _last_free_miss
-        if not fan_hedging_enabled(_hedge_ms, arms):            # hedging off, or only one lane → the plain single attempt (unchanged path)
-            return _attempt_with_clock(i, task, lane, use_name, refuse_billed)
+        if not fan_hedging_enabled(_hedge_ms, arms):
+            _last_attempt = None
+            for _candidate_lane, _candidate_model in _ordered_arms:
+                _last_attempt = _attempt_with_clock(i, task, _candidate_lane, _candidate_model, refuse_billed)
+                if (_last_attempt[1] or {}).get("reason") != "plan_share":
+                    return _last_attempt
+            return _last_attempt
         return run_hedged_lane_attempt(
                     i, task, lane, use_name, arms=arms, hedge_ms=_hedge_ms, intent=intent,
                     refuse_billed=refuse_billed, attempt_on_lane=_attempt_with_clock,
@@ -1927,10 +2006,10 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
     est, unpriced_models, priced_models = _bulk_most_expensive_arm_estimate(distinct_tasks, ceiling_arms, _sys, out_tok)
     estimate_basis = (f"Each distinct task uses its most expensive priced arm: {', '.join(priced_models) or 'none'}. "
                       f"Output size is estimated at {out_tok} tokens ({out_basis}); it is not a generation limit.")
-    from ... import dispatch, lane_quota_cost
+    from ... import dispatch
     lane_capacities = fan_lane_capacities(arms, dispatch)
-    quota = lane_quota_cost.quota_preflight(
-        lane_quota_cost.planned_round_robin_lane_calls(n_distinct, [arm[0] for arm in arms], lane_capacities),
+    quota = _shared_lane_quota_cost.quota_preflight(
+        _shared_lane_quota_cost.planned_round_robin_lane_calls(n_distinct, [arm[0] for arm in arms], lane_capacities),
         intent=intent, auth_over_quota=True, lane_capacities=lane_capacities)
     return {"viable": True, "reason": None, "intent": intent, "n_tasks": n_tasks, "n_distinct": n_distinct,
             "lanes": [ln for ln, _ in arms],
@@ -2059,7 +2138,7 @@ def register_critical(patterns, source=None):
     return merged
 
 
-def route_decision(intent, model, reactive=False):
+def route_decision(intent, model, reactive=False, excluded=None):
     """(substitute_spec or None, why) — the routing brain, PURE (registry + utilisation only, no LLM; the agentic
     proposer fills the registry separately). Default OFF: an intent with no CONFIRMED substitute yields (None, …), so
     every existing call is unchanged.
@@ -2071,6 +2150,7 @@ def route_decision(intent, model, reactive=False):
     available substitute regardless of the margin, before the metered API. NEVER routes onto a cooling lane."""
     if not intent:
         return None, "no intent set — nothing to key substitutes on"
+    excluded = set(excluded or ())
     subs = substitutes_for(intent)
     if not subs:
         # BANDIT (advisor.lane_bandit, default OFF): with no CONFIRMED substitute, let the LEARNED router pick a
@@ -2103,7 +2183,8 @@ def route_decision(intent, model, reactive=False):
                 # stops-dead prompt budget for real coding rather than spend it on discretionary bandit work)
                 _arms = [a for a in _reference_data_accessors.resolve_arms(
                     config._cfg_get("advisor", "delegate_lanes", None))
-                         if a[0] != _prim_lane and not lane_economics.prompt_lane_reserved(a[0])]
+                         if a[0] != _prim_lane and not lane_economics.prompt_lane_reserved(a[0])
+                         and f"{_reference_data_accessors.resolve_lane_provider(a[0])}:{a[1]}" not in excluded]
                 _arm = lane_bandit.choose_arm(intent, _arms)
                 if _arm:
                     return (f"{_reference_data_accessors.resolve_lane_provider(_arm[0])}:{_arm[1]}",
@@ -2121,6 +2202,8 @@ def route_decision(intent, model, reactive=False):
     # quota was being spent). $-utilisation is the tiebreaker.
     ranked = []
     for spec in subs:
+        if spec in excluded:
+            continue
         slane = _execution_accessors.resolve__LANES().get(spec.split(":", 1)[0], (None,))[0]
         if not slane or slane == primary_lane or _execution_accessors.resolve__lane_cooling(slane):   # skip unknown/self/cooling lanes
             continue
@@ -2489,7 +2572,6 @@ def _lane_gate_sample_indexes(tasks, signature, limit):
 
 def _preflight_lane_gate_judge(model, *, deadline=None):
     """Require the exact judge to have a ready, admissible subscription lane."""
-    from spendguard import lane_quota_cost
     from spendguard import platform
     from spendguard.manage.admission import admission_accessors as plan_admission
     from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal, SpendGateRefused
@@ -2518,12 +2600,12 @@ def _preflight_lane_gate_judge(model, *, deadline=None):
             ready = plan_admission.resolve__ready(lane[0])
         if not ready:
             raise LaneUnavailableRefusal("No ready subscription lane serves the eval judge.")
-        lane_quota_cost.apply_anthropic_avoidance([lane[0]])
+        _shared_lane_quota_cost.apply_anthropic_avoidance([lane[0]])
         from spendguard.advisor import META
-        costs = lane_quota_cost.measured_lane_token_cost(f"{META}:eval")
+        costs = _shared_lane_quota_cost.measured_lane_token_cost(f"{META}:eval")
         projected = (costs.get(lane[0]) or {}).get("tokens_per_call")
         if projected is not None:
-            lane_quota_cost.enforce_single_call_plan_fraction(
+            _shared_lane_quota_cost.enforce_single_call_plan_fraction(
                 lane[0], projected, token_costs={lane[0]: costs[lane[0]]})
     except (SpendGateRefused, ValueError) as error:
         refusal_type = type(error) if isinstance(error, SpendGateRefused) else LaneUnavailableRefusal

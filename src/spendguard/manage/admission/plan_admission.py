@@ -93,7 +93,7 @@ def _ready(lane):
     return _exact_lane_state_gates(headroom=headroom)["headroom"]["status"] != "fail"
 
 
-def _best_ready_alt_lane(primary, tier="cheap"):
+def _best_ready_alt_lane(primary, tier="cheap", excluded=None):
     """The best READY alternative lane to `primary` — a DIFFERENT provider's lane that can serve, ranked by
     route_utility (headroom / least-loaded → spread the shed across free plans, never pile it on one). Returns
     (lane, model) or None. This is the AVAILABILITY core shared by decide()'s fallback tier and ready_meta_model: an
@@ -101,8 +101,9 @@ def _best_ready_alt_lane(primary, tier="cheap"):
     declared the model substitutable (a pinned / measurement call never reaches here). $0 (cached status), never raises."""
     from ... import route_utility
     ready = []
+    excluded = set(excluded or ())
     for lane in reference_data_accessors.resolve_lanes():
-        if lane == primary or not _ready(lane):
+        if lane == primary or lane in excluded or not _ready(lane):
             continue
         m = (reference_data_accessors.resolve_lane_model_for_tier(lane, tier)
              or reference_data_accessors.resolve_configured_base(lane))
@@ -148,7 +149,7 @@ def decide(model, intent, auth_over_quota=False):
     Alternatives come only from the existing propose→confirm registry: the agentic meaning decision has already
     happened. This hot path performs fixed structured filtering and never invents interchangeability.
     """
-    from ... import lane_balance, route_utility
+    from ... import lane_balance
     provider = _execution_accessors.resolve_provider_for(model)
     primary = _execution_accessors.resolve__LANES().get(provider, (None,))[0]
     if not primary:
@@ -156,26 +157,22 @@ def decide(model, intent, auth_over_quota=False):
     risk = lane_risk(primary)
     if not risk["at_risk"]:
         return {"action": "keep", "model": model, "risk": risk, "candidate_estimates": []}
-    candidates = []
-    for candidate in lane_balance.substitutes_for(intent):
-        cprov = _execution_accessors.resolve_provider_for(candidate)
-        lane = _execution_accessors.resolve__LANES().get(cprov, (None,))[0]
-        if lane and lane != primary and _ready(lane):
-            candidates.append((lane, candidate))
-    if candidates:
-        snapshot = {r["lane"]: r for r in _platform_accessors.resolve_lane_headroom(do_fetch=False)}
-        ranked = route_utility.rank_lanes([
-            snapshot.get(lane, {"lane": lane, "provider": reference_data_accessors.resolve_lane_provider(lane), "known": False,
-                                "remaining_pct": None, "reset_ts": None})
-            for lane, _model in candidates])
-        order = {row["lane"]: n for n, row in enumerate(ranked) if row.get("available")}
-        eligible = sorted((item for item in candidates if item[0] in order), key=lambda item: order[item[0]])
-        if eligible:
-            lane, chosen = eligible[0]
+    token_costs = lane_balance.plan_redirect_token_costs(intent)
+    share_failures = []
+    share_excluded = set()
+
+    eligible, ranked = lane_balance.confirmed_plan_redirects(
+        intent, primary, _ready, _platform_accessors.resolve_lane_headroom(do_fetch=False))
+    if eligible:
+        for lane, chosen in eligible:
+            if not lane_balance.plan_redirect_candidate_admitted(
+                    lane, chosen, primary, _ready, token_costs, auth_over_quota, share_failures, share_excluded):
+                continue
             why = _admission_base_reason(risk)
             return {"action": "redirect", "model": chosen, "lane": lane, "reason": why,
                     "reason_class": _admission_reason_class(risk),
-                    "requested_model": model, "risk": risk, "candidate_estimates": ranked}
+                    "requested_model": model, "risk": risk, "candidate_estimates": ranked,
+                    "share_failures": share_failures}
     # AVAILABILITY FALLBACK — the proper shed. No PROVEN substitute exists for this intent, but this is a SUBSTITUTABLE
     # call (a caller model-pin / measurement never reaches decide — the `not _caller_model_pin` gate in _execution_accessors.resolve_call),
     # so SERVE it on the best READY alternative lane instead of refusing. The proven substitute above is PREFERRED
@@ -183,21 +180,29 @@ def decide(model, intent, auth_over_quota=False):
     # uses), which is what lanes are FOR. Only refuse when NOTHING ready can serve. Config-gated
     # (plan_admission.availability_fallback, default on) so the old proven-only posture is one setting away.
     if str(config._cfg_get("plan_admission", "availability_fallback", True)).strip().lower() not in ("0", "false", "no", "off"):
-        alt = _best_ready_alt_lane(primary)
-        if alt:
+        alt = (_best_ready_alt_lane(primary) if not share_excluded else
+               _best_ready_alt_lane(primary, excluded=share_excluded))
+        while alt:
             lane, chosen = alt
+            if not lane_balance.plan_redirect_candidate_admitted(
+                    lane, chosen, primary, _ready, token_costs, auth_over_quota, share_failures, share_excluded):
+                alt = _best_ready_alt_lane(primary, excluded=share_excluded)
+                continue
             why = _admission_base_reason(risk) + " → ready lane (substitutable, no confirmed substitute)"
             return {"action": "redirect", "model": chosen, "lane": lane, "reason": why,
                     "reason_class": _admission_reason_class(risk), "requested_model": model,
-                    "risk": risk, "candidate_estimates": None}
+                    "risk": risk, "candidate_estimates": None, "share_failures": share_failures}
     # No ready alternative. A PROACTIVELY-shed lane (in advisor.shed_lanes but NOT actually capped/on overage) is still
     # AVAILABLE — shedding is a PREFERENCE, so with nowhere to shed to we KEEP using it rather than refuse. Only a truly
     # capped / paid-overage lane cannot serve, so it refuses (never fail open onto the exhausted lane).
     if risk.get("proactive_shed") and not (risk.get("capped") or risk.get("paid_overage")):
         return {"action": "keep", "model": model, "risk": risk, "candidate_estimates": None}
+    reason = "plan is capped/on paid overage and no ready lane can serve this substitutable call"
+    if share_failures:
+        reason += "; protected lanes: " + "; ".join(
+            f"{failure['lane']}: {failure['error']}" for failure in share_failures)
     return {"action": "refuse", "model": model, "lane": primary,
-            "reason": "plan is capped/on paid overage and no ready lane can serve this substitutable call",
-            "risk": risk, "candidate_estimates": []}
+            "reason": reason, "risk": risk, "candidate_estimates": [], "share_failures": share_failures}
 
 
 def ready_meta_model(default_model):
