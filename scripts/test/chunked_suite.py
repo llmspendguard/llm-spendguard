@@ -348,8 +348,9 @@ FILE_BUDGET_S = 600                      # per-file timeout — MIRROR tests/tes
 #                                          in step). 120 here silently diverged and false-failed `spendguard deploy` when a
 #                                          slow-but-correct test (e.g. test_resources_gpu) ran on a loaded machine; 600
 #                                          still catches real sleeps / runaway loops.
-_STRIP_KEYS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "VAST_API_KEY", "GEMINI_API_KEY",
-               "RUNPOD_API_KEY", "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "LAMBDA_API_KEY")
+# Credentials are recognised by the ending of the variable name, so a vendor added later is covered too. A list of
+# names let the host's other vendor keys through, and a test then passed in CI and failed on that host.
+CREDENTIAL_ENV_NAME_ENDINGS = ("_API_KEY", "_ADMIN_KEY", "_TOKEN", "_TOKEN_ID", "_SECRET")
 GATE_GIT_LOCAL_ENV_COMMAND = ("git", "rev-parse", "--local-env-vars")
 
 
@@ -521,8 +522,8 @@ def _child_env(scratch_home, scratch_tmpdir, runner_budget_scale, parent_env=Non
     # not slow); localhost servers a test spins up itself stay reachable via no_proxy. Real keys are stripped.
     env["http_proxy"] = env["https_proxy"] = env["HTTP_PROXY"] = env["HTTPS_PROXY"] = "http://127.0.0.1:9"
     env["no_proxy"] = env["NO_PROXY"] = "localhost,127.0.0.1"
-    for k in _STRIP_KEYS:
-        env.pop(k, None)
+    for name in [name for name in env if name.endswith(CREDENTIAL_ENV_NAME_ENDINGS)]:
+        env.pop(name)
     # Hooks, rebase --exec, and bisect run export these; children could otherwise mutate the real repo.
     for name in GATE_GIT_REPOSITORY_LOCAL_ENV_NAMES:
         env.pop(name, None)

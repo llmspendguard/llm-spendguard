@@ -31,10 +31,14 @@ HERMETICITY_SQLITE_PROOF_DDL = "CREATE TABLE isolation_proof (proof_value INTEGE
 HERMETICITY_COVERAGE_PARALLEL_SUFFIX = "host.pid.random"
 HERMETICITY_GATE_DISABLE_ENV_NAME = "GATE_DISABLE"
 HERMETICITY_GATE_DISABLE_VALUE = "1"
+HERMETICITY_UNDECLARED_CREDENTIAL_NAMES = (
+    "ZAI_CODING_API_KEY", "OPENAI_ADMIN_KEY", "ANTHROPIC_ADMIN_KEY", "ANTHROPIC_AUTH_TOKEN", "HF_TOKEN", "MODAL_TOKEN_ID",
+    "MODAL_TOKEN_SECRET", "VAST_API_KEY", "RUNPOD_API_KEY", "LAMBDA_API_KEY", "A_VENDOR_ADDED_LATER_API_KEY")
 sys.path.insert(0, str(HERMETICITY_REPO_ROOT))
 from scripts.test import chunked_suite  # noqa: E402
 from scripts.test import test_dependency_recording as hermeticity_dependency_recording  # noqa: E402
 from spendguard import config, conv  # noqa: E402
+from spendguard.generate.execution.execution_accessors import PROVIDERS  # noqa: E402
 from spendguard.store.configuration import isolated_sqlite_audit, ledger_connection  # noqa: E402
 from spendguard.platform.host_scheduler_boundary import HOST_SCHEDULER_REDIRECT_ENV  # noqa: E402
 import test_runner as hermeticity_pytest_runner  # noqa: E402
@@ -56,6 +60,17 @@ def verify_runner_child_drops_inherited_gate_disable():
             [sys.executable, "-c", child_program, HERMETICITY_GATE_DISABLE_ENV_NAME,
              HERMETICITY_GATE_DISABLE_VALUE], env=environment, check=True,
         )
+
+
+def verify_child_never_receives_a_vendor_credential():
+    """A host that has vendor keys loaded gives tests the same environment as CI, which has none."""
+    declared = {spec["key_env"] for spec in PROVIDERS.values() if spec.get("key_env")}
+    names = declared | set(HERMETICITY_UNDECLARED_CREDENTIAL_NAMES)
+    with tempfile.TemporaryDirectory(dir=chunked_suite.GATE_SHORT_TMPDIR_BASE) as root, patch.dict(
+            os.environ, {name: "made-up-value" for name in names}):
+        environment = chunked_suite._child_env(root, root, hermeticity_pytest_runner.MIN_RUNNER_SCALE)
+    assert declared and not names & set(environment), sorted(names & set(environment))
+    assert environment["PATH"] == os.environ["PATH"]
 
 
 def verify_chunked_child_home_and_scheduler_roots():
@@ -258,6 +273,7 @@ def verify_runner_preserves_verified_outer_dependency_coverage():
 
 if __name__ == "__main__":
     verify_runner_child_drops_inherited_gate_disable()
+    verify_child_never_receives_a_vendor_credential()
     verify_chunked_child_home_and_scheduler_roots()
     verify_hermeticity_with_inherited_coverage_data_path()
     verify_gate_hermeticity_isolation_contract()
