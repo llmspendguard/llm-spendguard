@@ -56,6 +56,43 @@ def test_defined_case_reachability_detects_missing_and_collectors():
         assert not defined_case_reachability_failures(root)
 
 
+def test_defined_case_reachability_follows_referenced_nested_bodies():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        fixture = root / "test_fixture.py"
+        helper = "def assert_nested_case():\n    pass\n"
+        fixture.write_text(helper + "def test_fixture():\n"
+                           "    def case(repository):\n        assert_nested_case()\n"
+                           "    scratch_selection_case(case)\n"
+                           "test_fixture()\n")
+        assert not defined_case_reachability_failures(root)
+
+        fixture.write_text(helper + "def test_fixture():\n"
+                           "    def case(repository):\n        assert_nested_case()\n"
+                           "    scratch_selection_case(repository)\n"
+                           "test_fixture()\n")
+        assert defined_case_reachability_failures(root) == {fixture: ["assert_nested_case"]}
+
+        fixture.write_text(helper + "def test_fixture():\n"
+                           "    case = lambda repository: assert_nested_case()\n"
+                           "    scratch_selection_case(case)\n"
+                           "test_fixture()\n")
+        assert not defined_case_reachability_failures(root)
+
+        fixture.write_text(helper + "def test_fixture():\n"
+                           "    case = lambda repository: assert_nested_case()\n"
+                           "    scratch_selection_case(repository)\n"
+                           "test_fixture()\n")
+        assert defined_case_reachability_failures(root) == {fixture: ["assert_nested_case"]}
+
+
+def test_defined_case_reachability_covers_repository_tests():
+    repository_tests = Path(__file__).resolve().parent
+    assert not defined_case_reachability_failures(repository_tests)
+
+
 if __name__ == "__main__":
     test_defined_case_reachability_detects_missing_and_collectors()
+    test_defined_case_reachability_follows_referenced_nested_bodies()
+    test_defined_case_reachability_covers_repository_tests()
     print("[PASS] static case reachability and collectors")
