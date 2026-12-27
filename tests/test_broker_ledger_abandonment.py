@@ -8,11 +8,11 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix=__name__)
+from _runner_budget_calibration import scaled_test_hang_guard_seconds  # noqa: E402
 
 from spendguard import codex_daemon, codex_daemon_broker, config, ledger_read, mcp_server
 from spendguard import agent_spawn_gate, residency_gate, weekly_cap_guard

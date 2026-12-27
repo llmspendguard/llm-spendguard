@@ -13,9 +13,9 @@ import unittest
 from unittest.mock import patch
 
 from _pytest_fixture_bridge import align_test_startup_home
-from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 align_test_startup_home(prefix=__name__)
+from _runner_budget_calibration import scaled_test_hang_guard_seconds  # noqa: E402
 
 from spendguard import budget, config, delegate_router, ledger_read
 from spendguard.ledger import SpendLedger, SPEND_EVENT_NANO_COLUMNS

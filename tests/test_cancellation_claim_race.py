@@ -6,9 +6,9 @@ import sys
 from unittest import mock
 
 from _pytest_fixture_bridge import align_test_startup_home
-from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 align_test_startup_home("sg-cancellation-claim-")
+from _runner_budget_calibration import scaled_test_hang_guard_seconds  # noqa: E402
 from spendguard.manage.token_operations import delegate_jobs, execution_journal  # noqa: E402
 
 CANCELLATION_TEST_WORKER_CODE = "import sys; print('ready', flush=True); sys.stdin.read()"

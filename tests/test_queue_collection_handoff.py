@@ -9,9 +9,9 @@ import os
 import sqlite3
 
 from _pytest_fixture_bridge import align_test_startup_home
-from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 align_test_startup_home(prefix="sg-collection-")
+from _runner_budget_calibration import scaled_test_hang_guard_seconds  # noqa: E402
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 
