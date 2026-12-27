@@ -289,10 +289,6 @@
     ],
     [
       "spendguard",
-      "spendguard.platform.platform_resolver_bootstrap"
-    ],
-    [
-      "spendguard",
       "spendguard.store.call_corpus.call_corpus_resolver_bootstrap"
     ],
     [
@@ -1926,10 +1922,6 @@
     [
       "spendguard.analyze.treasury.lane_value",
       "spendguard.store.spend_search.ledger_read_accessors"
-    ],
-    [
-      "spendguard.analyze.treasury.lane_value",
-      "spendguard.store.spend_search.ledger_read_contracts"
     ],
     [
       "spendguard.analyze.treasury.overage",
@@ -4293,7 +4285,19 @@
     ],
     [
       "spendguard.platform.distribution",
+      "spendguard.analyze.assurance.capability_readiness"
+    ],
+    [
+      "spendguard.platform.distribution",
       "spendguard.analyze.assurance.consumer_audit"
+    ],
+    [
+      "spendguard.platform.distribution",
+      "spendguard.analyze.measurement.reliability"
+    ],
+    [
+      "spendguard.platform.distribution",
+      "spendguard.generate.execution.execution_accessors"
     ],
     [
       "spendguard.platform.distribution",
@@ -4306,6 +4310,10 @@
     [
       "spendguard.platform.distribution",
       "spendguard.store.configuration.config_schema"
+    ],
+    [
+      "spendguard.platform.distribution",
+      "spendguard.store.reference_data.model_catalog"
     ],
     [
       "spendguard.platform.distribution_daemon",
@@ -7361,5 +7369,6 @@
       }
     }
   },
-  "reviewed_structure_unevaluated_identity_migration": "Reviewed the existing unevaluated imports after recording file and expression identities and resolving dynamic calls by binding."
+  "reviewed_structure_unevaluated_identity_migration": "Reviewed the existing unevaluated imports after recording file and expression identities and resolving dynamic calls by binding.",
+  "reviewed_release_acceptance_context_edges": "Release acceptance reads declared route and price registries and connects release orchestration to readiness and measurement checks."
 }

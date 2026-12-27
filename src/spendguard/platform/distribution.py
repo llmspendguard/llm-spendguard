@@ -5,24 +5,32 @@ from ..capability_cli_parsing import add_registered_cli_argument
 
 import argparse
 import ast
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from importlib.resources import files as acceptance_resource_files
 import hashlib
 import json
 import logging
 import math
 import os
+import platform as host_platform
 from pathlib import Path
 import contextlib
 import csv
 import fcntl
 import io
 import shutil
+import signal
+import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+import tomllib
 import zipfile
+from typing import Any, Literal
 from concurrent.futures import as_completed
 
 from .. import config, consumer_audit, fleet, release, setup
@@ -31,6 +39,159 @@ from ._version import __version__ as SPENDGUARD_WRITER_VERSION
 from .fleet import distribution_declared_module_versions
 from . import offline_python_build
 from . import distribution_user_site
+from spendguard.analyze.assurance.capability_readiness import (
+    ACCEPTANCE_FAILED, ACCEPTANCE_NOT_EVALUATED, ACCEPTANCE_PASSED, ACCEPTANCE_STATUSES,
+    READINESS_MANIFEST_RESOURCE, judge_release_acceptance,
+)
+
+
+ACCEPTANCE_ATTESTATION_PREFIX = "spendguard-release-acceptance: "
+ACCEPTANCE_ATTESTED_FIELDS = ("commit", "wheel_content_sha256", "waivers")
+WHEEL_PACKAGE_PREFIX = "spendguard/"
+WHEEL_SOURCE_ROOT = "src/"
+WHEEL_IDENTITY_METADATA_FIELDS = ("Name", "Version", "Requires-Python")
+SQLITE_FILE_HEADER = b"SQLite format 3\x00"
+CATALOG_COMPILER_CACHE_KEY_STATEMENT = """INSERT INTO "compile_meta" VALUES('source_content_hash',"""
+
+
+@dataclass(frozen=True)
+class AcceptancePromise:
+    """One declared release promise and the measurement it requires."""
+    id: str
+    phase: Literal["before_publish", "after_deploy"]
+    promise: str
+    rows: list[dict[str, Any]]
+    performer: str
+    arguments: dict[str, Any]
+    check_timeout_s: float
+    estimate: dict[str, int]
+    requires: dict[str, str] | None = None
+    uses: dict[str, str] = field(default_factory=dict)
+    exclusive: bool = False
+
+
+def load_acceptance_promises():
+    """Load the one declared list of release promises, in declaration order."""
+    declaration = json.loads(acceptance_resource_files("spendguard").joinpath(READINESS_MANIFEST_RESOURCE).read_text(encoding="utf-8"))
+    promises = tuple(AcceptancePromise(**promise) for promise in declaration["acceptance_promises"])
+    if not promises or len({promise.id for promise in promises}) != len(promises):
+        raise ValueError("Release promises must be declared, each under its own identifier")
+    return promises
+
+
+def embedding_only_providers():
+    """Metered providers whose catalogued models are all embeddings: they have no prompt to answer."""
+    from spendguard.generate.execution.execution_accessors import PROVIDERS as execution_provider_declarations
+    from spendguard.store.reference_data.model_catalog import all_records as catalogued_model_records
+    modes = {}
+    for record in catalogued_model_records().values():
+        capabilities = record.get("capabilities")
+        mode = capabilities.get("mode") if isinstance(capabilities, dict) else None
+        modes.setdefault(record.get("provider"), set()).add(mode)
+    return tuple(sorted(provider for provider in execution_provider_declarations if modes.get(provider) == {"embedding"}))
+
+
+def acceptance_route_names(route_kind):
+    """Every route of one kind, read from the lane and provider registries."""
+    from spendguard.generate.execution.execution_accessors import PROVIDERS as execution_provider_declarations
+    from spendguard.store.reference_data import all_lanes, lane_spec
+    if route_kind == "plan_lane":
+        return tuple(sorted(all_lanes()))
+    if route_kind == "agentic_plan_lane":
+        return tuple(sorted(lane for lane in all_lanes() if lane_spec(lane).get("agentic")))
+    if route_kind == "metered_provider":
+        return tuple(sorted(set(execution_provider_declarations) - set(embedding_only_providers())))
+    if route_kind in ("metered_api", "host"):
+        return ("any",)
+    raise ValueError(f"Unknown acceptance route kind: {route_kind}")
+
+
+def acceptance_rows(phase, promises=None):
+    """Every promised route and Python edge that needs a result in one phase."""
+    return [{"id": f"{promise.id}/{declared['route_kind']}:{route}/{edge}", "promise": promise.id,
+             "route_kind": declared["route_kind"], "route": route, "python_edge": edge}
+            for promise in (load_acceptance_promises() if promises is None else promises) if promise.phase == phase
+            for declared in promise.rows
+            for route in acceptance_route_names(declared["route_kind"])
+            for edge in declared["pythons"]]
+
+
+def render_acceptance_attestation(record):
+    """Tag line with statuses and waivers, excluding host evidence."""
+    attested = {field: record[field] for field in ACCEPTANCE_ATTESTED_FIELDS}
+    attested["results"] = {name: {"state": result["state"]} for name, result in sorted(record["results"].items())}
+    return ACCEPTANCE_ATTESTATION_PREFIX + json.dumps(attested, sort_keys=True)
+
+
+def read_acceptance_attestation(tag_message):
+    """The one attested record in a tag message, or None for an invalid message."""
+    lines = [line.removeprefix(ACCEPTANCE_ATTESTATION_PREFIX) for line in tag_message.splitlines()
+             if line.startswith(ACCEPTANCE_ATTESTATION_PREFIX)]
+    try:
+        attested = json.loads(lines[0]) if len(lines) == 1 else None
+    except ValueError:
+        return None
+    return attested if isinstance(attested, dict) else None
+
+
+def _wheel_member_identity(name, content):
+    """Hash meaningful wheel content, excluding build-only metadata and cache keys."""
+    if name.endswith(".dist-info/METADATA"):
+        fields = [line for line in content.decode("utf-8").split("\n\n", 1)[0].splitlines()
+                  if line.split(":", 1)[0] in WHEEL_IDENTITY_METADATA_FIELDS]
+        content = "\n".join(sorted(fields)).encode()
+    elif ".dist-info/" in name and not name.endswith("/entry_points.txt"):
+        return None
+    elif content.startswith(SQLITE_FILE_HEADER):
+        connection = sqlite3.connect(":memory:")
+        try:
+            connection.deserialize(content)
+            content = "\n".join(sorted(
+                statement for statement in connection.iterdump()
+                if not statement.startswith(CATALOG_COMPILER_CACHE_KEY_STATEMENT))).encode()
+        finally:
+            connection.close()
+    return hashlib.sha256(content).hexdigest()
+
+
+def read_wheel_identity(wheel):
+    """Name, version, supported Pythons, file hash and content hash of a built wheel."""
+    path = Path(wheel).expanduser().resolve(strict=True)
+    digest, metadata = hashlib.sha256(), {}
+    with zipfile.ZipFile(path) as archive:
+        for name in sorted(entry.filename for entry in archive.infolist() if not entry.is_dir()):
+            content = archive.read(name)
+            if name.endswith(".dist-info/METADATA"):
+                metadata = dict(line.split(": ", 1) for line in content.decode("utf-8").split("\n\n", 1)[0].splitlines()
+                                if line.split(":", 1)[0] in WHEEL_IDENTITY_METADATA_FIELDS)
+            member = _wheel_member_identity(name, content)
+            if member is not None:
+                digest.update(f"{name.split('.dist-info/')[-1]}\0{member}\n".encode())
+    return {"path": str(path), "name": path.name, "version": metadata["Version"],
+            "requires_python": metadata.get("Requires-Python"),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "content_sha256": digest.hexdigest()}
+
+
+def wheel_differences_from_commit(wheel, commit, repo_root):
+    """Name packaged files that differ from the release commit."""
+    listing = subprocess.run(["git", "-C", str(repo_root), "ls-tree", "-r", commit, "--", WHEEL_SOURCE_ROOT],
+                             capture_output=True, text=True, check=True).stdout
+    committed = {path.removeprefix(WHEEL_SOURCE_ROOT): facts.split()[2]
+                 for facts, _, path in (line.partition("\t") for line in listing.splitlines())}
+    committed_sources = {name for name in committed if name.startswith(WHEEL_PACKAGE_PREFIX) and name.endswith(".py")}
+    differences, packaged = [], set()
+    with zipfile.ZipFile(wheel) as archive:
+        for entry in archive.infolist():
+            if entry.is_dir() or not entry.filename.startswith(WHEEL_PACKAGE_PREFIX):
+                continue
+            packaged.add(entry.filename)
+            content = archive.read(entry)
+            if entry.filename not in committed:
+                differences.extend([entry.filename] if entry.filename.endswith(".py") else [])
+            elif not content.startswith(SQLITE_FILE_HEADER):
+                blob = hashlib.sha1(b"blob %d\0" % len(content) + content, usedforsecurity=False).hexdigest()
+                differences.extend([entry.filename] if blob != committed[entry.filename] else [])
+    return sorted([*differences, *(committed_sources - packaged)])
 
 
 # Re-export the daemon helpers through the accessor seam (binding, not a def, so the
@@ -3004,3 +3165,545 @@ from . import platform_accessors as _distribution_platform_accessors
 _distribution_platform_accessors.set_distribution_probe_environment_resolver(distribution_probe_environment)
 _distribution_platform_accessors.set_distribution_config_value_resolver(distribution_config_value)
 _distribution_platform_accessors.set_review_distribution_pending_restores_resolver(review_distribution_pending_restores)
+
+
+# A release is measured on fresh environments, one for each edge of the declared Python range.
+ACCEPTANCE_WHEEL_EXTRAS = "[all]"
+ACCEPTANCE_PYTHON_PROGRAM_PATTERN = "python3.*"
+ACCEPTANCE_PROBE_TIMEOUT_S = 30.0
+
+
+def read_python_version(program):
+    """`major.minor.micro` of a Python program, or None when it does not run."""
+    try:
+        completed = subprocess.run([str(program), "-I", "-c", "import platform; print(platform.python_version())"],
+                                   capture_output=True, text=True, timeout=ACCEPTANCE_PROBE_TIMEOUT_S, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return completed.stdout.strip()
+
+
+def discover_acceptance_pythons(requires_python):
+    """The oldest and newest Python on this host that the declared range supports: {edge: {program, version}}."""
+    programs = {program for folder in os.get_exec_path() if Path(folder).is_dir()
+                for program in Path(folder).glob(ACCEPTANCE_PYTHON_PROGRAM_PATTERN)
+                if program.name.removeprefix("python3.").isdecimal() and os.access(program, os.X_OK)}
+    supported = {}
+    for program in sorted({*programs, Path(sys.executable)}, key=str):
+        version = read_python_version(program)
+        if version and setup.distribution_packaging_evaluate("satisfies", [[f"python{requires_python}", version]])[0]:
+            supported.setdefault(tuple(int(part) for part in version.split(".")[:2]),
+                                 {"program": str(program), "version": version})
+    if not supported:
+        return {}
+    edges = {"oldest": supported[min(supported)]}
+    if len(supported) > 1:
+        edges["newest"] = supported[max(supported)]
+    return edges
+
+
+def prepare_acceptance_environment(python, wheel, folder):
+    """Create a fresh environment for one Python and install the built wheel in it."""
+    from .distribution_user_site import distribution_clean_environment
+    timeout = distribution_policy()["install_timeout_s"]
+    program = folder / ("Scripts" if os.name == "nt" else "bin") / "python"
+    for command in ([python["program"], "-I", "-m", "venv", str(folder)],
+                    [str(program), "-I", "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
+                     str(wheel) + ACCEPTANCE_WHEEL_EXTRAS]):
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False,
+                                   env=distribution_clean_environment(), stdin=subprocess.DEVNULL)
+        if completed.returncode:
+            raise RuntimeError((completed.stderr or completed.stdout).strip())
+    return str(program)
+
+
+def retire_acceptance_environment(program):
+    """Forget a fresh environment's own registration once its folder is gone, so no rollout waits for it."""
+    return fleet.deregister_interpreter(program)
+
+
+RELEASE_ACCEPTANCE_DIRECTORY = "release_acceptance"
+RELEASE_ACCEPTANCE_RECORD_SUFFIX = ".json"
+RELEASE_ACCEPTANCE_BEFORE_PUBLISH = "before_publish"
+RELEASE_ACCEPTANCE_AFTER_DEPLOY = "after_deploy"
+RELEASE_ACCEPTANCE_LATEST_RECORD = "latest.json"
+
+
+def release_acceptance_record_directory(commit):
+    """The durable folder holding one record per wheel accepted (or refused) for `commit`."""
+    from ..store.configuration import active_spendguard_home
+    return active_spendguard_home() / RELEASE_ACCEPTANCE_DIRECTORY / commit
+
+
+def release_acceptance_state(commit):
+    """What the recorded acceptance run says about `commit`: missing, unreadable, not_accepted_before_publish,
+    awaiting_after_deploy, not_accepted or accepted. Reads recorded verdicts only; it judges nothing itself."""
+    if not commit:
+        return {"state": "missing", "detail": "no commit to look up", "record": None}
+    path = release_acceptance_record_directory(commit) / RELEASE_ACCEPTANCE_LATEST_RECORD
+    if not path.is_file():
+        return {"state": "missing", "detail": f"no release acceptance record for {commit}", "record": None}
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        verdicts = record["verdicts"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return {"state": "unreadable", "detail": f"{type(error).__name__}: {error}", "record": str(path)}
+    before = verdicts.get(RELEASE_ACCEPTANCE_BEFORE_PUBLISH) or {"accepted": False, "gaps": []}
+    after = verdicts.get(RELEASE_ACCEPTANCE_AFTER_DEPLOY)
+    if not before["accepted"]:
+        state, gaps = "not_accepted_before_publish", before["gaps"]
+    elif after is None:
+        state, gaps = "awaiting_after_deploy", []
+    else:
+        state, gaps = ("accepted", []) if after["accepted"] else ("not_accepted", after["gaps"])
+    detail = "; ".join(f"{gap['name']}: {gap['state']}" for gap in gaps) or state.replace("_", " ")
+    return {"state": state, "detail": detail, "record": record.get("record", str(path))}
+
+
+
+ACCEPTANCE_RESULT_PREFIX = "spendguard-acceptance-result: "
+ACCEPTANCE_ENVIRONMENT_PREFIX = "spendguard-acceptance-"
+ACCEPTANCE_CONTENT_DIGEST_FILE_CHARACTERS = 16
+ACCEPTANCE_TAG_MESSAGE_SUFFIX = ".tag-message.txt"
+ACCEPTANCE_PRICE_TOKENS_PER_MILLION = 1_000_000
+ACCEPTANCE_RUNNING_EDGE = "running"
+# Runs under the fresh environment's own Python in isolated mode (-I), so neither the source tree nor the caller's
+# Python settings can stand in for the installed wheel. A capability the wheel lacks is reported, never guessed.
+ACCEPTANCE_WORKER_SOURCE = """
+import importlib, json, pathlib, sys, traceback
+request = json.loads(sys.stdin.read())
+def find(reference):
+    module, _, name = reference.partition(":")
+    try:
+        return getattr(importlib.import_module(module), name, None)
+    except ModuleNotFoundError as error:
+        if error.name and (module + ".").startswith(error.name + "."):
+            return None
+        raise
+def perform():
+    import spendguard
+    spendguard.require()
+    location, prefix = pathlib.Path(spendguard.__file__).resolve(), pathlib.Path(sys.prefix).resolve()
+    if not location.is_relative_to(prefix):
+        return {"state": "failed", "detail": "the package was not imported from the fresh environment"}
+    needed = request["requires"]
+    if needed and find(needed["reference"]) is None:
+        return {"state": "not_evaluated", "detail": "the wheel lacks " + needed["capability"], "missing_capability": needed["reference"]}
+    performer = find(request["performer"])
+    if performer is None:
+        return {"state": "not_evaluated", "detail": "the wheel lacks the check itself", "missing_capability": request["performer"]}
+    return performer({**request, "uses": {name: find(reference) for name, reference in request["uses"].items()}})
+try:
+    result = perform()
+except BaseException as error:
+    result = {"state": "failed", "detail": type(error).__name__ + ": " + str(error), "evidence": traceback.format_exc()}
+print("\\n" + request["result_prefix"] + json.dumps(result, default=str), flush=True)
+"""
+
+
+def _acceptance_git_output(repo_root, *arguments):
+    return subprocess.run(["git", "-C", str(repo_root), *arguments], capture_output=True, text=True,
+                          check=True).stdout
+
+
+def acceptance_host_facts(pythons):
+    """Python versions and each plan lane's vendor program version on this host."""
+    from .distribution import ACCEPTANCE_PROBE_TIMEOUT_S
+    from . import route_lane_cli_presence
+    from ..store.reference_data import all_lanes, lane_spec
+    programs = {}
+    for lane in sorted(all_lanes()):
+        try:
+            has_program, program = route_lane_cli_presence(lane_spec(lane))
+            if not has_program:
+                programs[lane] = "no vendor program (keyed endpoint)"
+                continue
+            reported = subprocess.run([str(program), "--version"], capture_output=True, text=True,
+                                      timeout=ACCEPTANCE_PROBE_TIMEOUT_S, check=True, stdin=subprocess.DEVNULL)
+            programs[lane] = (reported.stdout or reported.stderr).strip()
+        except Exception as error:
+            programs[lane] = f"unknown ({type(error).__name__})"
+    return {"platform": host_platform.platform(), "vendor_programs": programs,
+            "pythons": {edge: python["version"] for edge, python in pythons.items()}}
+
+
+def estimate_acceptance_row(row, promise):
+    """Keep estimated plan value separate from estimated metered billing using input/output prices."""
+    from spendguard.analyze.measurement.reliability import acceptance_metered_target, acceptance_provider_model
+    from ..store.reference_data import lane_spec, realtime_cost, route_lane_base
+    calls = promise.estimate["calls"]
+    tokens_in, tokens_out = (calls * promise.estimate[side] for side in ("input_tokens", "output_tokens"))
+    estimate = {"id": row["id"], "calls": calls, "input_tokens": tokens_in, "output_tokens": tokens_out,
+                "seconds": promise.estimate["seconds"], "plan_usd": None, "metered_usd": None,
+                "note": ""}
+    if not calls:
+        return {**estimate, "note": "no model call"}
+    on_lane = row["route_kind"] in ("plan_lane", "agentic_plan_lane")
+    if on_lane:
+        provider, model = lane_spec(row["route"])["provider"], route_lane_base(row["route"])
+    elif row["route_kind"] == "metered_provider":
+        provider, model = row["route"], acceptance_provider_model(row["route"])
+    else:
+        provider, model = acceptance_metered_target() or (None, None)
+    note = ""
+    try:
+        price = realtime_cost(f"{provider}:{model}", tokens_in, tokens_out) if model else None
+    except Exception:
+        price = None
+    if price is None or price <= 0:
+        try:
+            price = _conservative_acceptance_catalog_value(provider, tokens_in, tokens_out)
+        except ValueError as error:
+            return {**estimate, "note": f"{provider}:{model} has no priced catalog fallback: {error}"}
+        note = f"{provider}:{model} unpriced; conservative catalog maximum estimate"
+    return {**estimate, "model": f"{provider}:{model}" if model else None,
+            "plan_usd" if on_lane else "metered_usd": price, "note": note}
+
+
+def _conservative_acceptance_catalog_value(provider, tokens_in, tokens_out):
+    """Estimate an unpriced route from its provider's highest published input and output rates."""
+    from spendguard.store.reference_data.model_catalog import all_records
+    records = tuple(all_records().values())
+    pairs = _acceptance_catalog_price_pairs(record for record in records if record.get("provider") == provider)
+    if not pairs:
+        pairs = _acceptance_catalog_price_pairs(records)
+    if not pairs:
+        raise ValueError("no conservative plan value can be derived from the catalog")
+    return (tokens_in * max(pair[0] for pair in pairs) + tokens_out * max(pair[1] for pair in pairs)) / ACCEPTANCE_PRICE_TOKENS_PER_MILLION
+
+
+def _acceptance_catalog_price_pairs(records):
+    prices = (record.get("price") or {} for record in records)
+    return tuple((price["in_"], price["out"]) for price in prices
+                 if price.get("in_") is not None and price.get("out") is not None)
+
+
+def schedule_acceptance_rows(rows, promises):
+    """Split rows into one chain for each route, which run in parallel, and the exclusive rows, which run last and alone."""
+    chains, exclusive = {}, []
+    for row in rows:
+        chain = (row["route_kind"].removeprefix("agentic_"), row["route"])
+        (exclusive if promises[row["promise"]].exclusive else chains.setdefault(chain, [])).append(row)
+    return list(chains.values()), exclusive
+
+
+def _estimate_acceptance_row_or_gap(row, promise):
+    try:
+        return estimate_acceptance_row(row, promise)
+    except Exception as error:
+        calls = promise.estimate["calls"]
+        return {"id": row["id"], "calls": calls,
+                "input_tokens": calls * promise.estimate["input_tokens"],
+                "output_tokens": calls * promise.estimate["output_tokens"],
+                "seconds": promise.estimate["seconds"], "plan_usd": None, "metered_usd": None,
+                "note": f"pricing failed for this row: {type(error).__name__}: {error}"}
+
+
+def _acceptance_expected_wall_seconds(rows, promises):
+    chains, exclusive = schedule_acceptance_rows(rows, promises)
+    chain_seconds = [sum(promises[row["promise"]].estimate["seconds"] for row in chain) for chain in chains]
+    return max(chain_seconds, default=0) + sum(promises[row["promise"]].estimate["seconds"] for row in exclusive)
+
+
+def estimate_release_acceptance(rows, promises):
+    """Calls, tokens, price and wall time of a run; prices that are unknown are counted, never read as zero."""
+    estimates = [_estimate_acceptance_row_or_gap(row, promises[row["promise"]]) for row in rows]
+    totals = {key: sum(estimate[key] for estimate in estimates) for key in ("calls", "input_tokens", "output_tokens")}
+    for key in ("plan_usd", "metered_usd"):
+        known = [estimate[key] for estimate in estimates if estimate[key] is not None]
+        totals[key] = sum(known) if known else None
+    paid = [estimate for estimate in estimates if estimate["calls"]]
+    return {"rows": estimates, **totals,
+            "unpriced_rows": [estimate["id"] for estimate in paid
+                              if estimate["plan_usd"] is None and estimate["metered_usd"] is None],
+            "expected_wall_seconds": _acceptance_expected_wall_seconds(rows, promises)}
+
+
+def run_acceptance_check(row, promise, program, folder):
+    """Measure one row in its own process under the fresh environment, bounded by the declared check time."""
+    from .distribution_user_site import distribution_clean_environment
+    folder.mkdir()
+    request = {**row, "performer": promise.performer, "requires": promise.requires, "uses": promise.uses, "arguments": promise.arguments,
+               "workdir": str(folder), "result_prefix": ACCEPTANCE_RESULT_PREFIX}
+    process = subprocess.Popen([program, "-I", "-c", ACCEPTANCE_WORKER_SOURCE], cwd=folder, text=True,
+                               env=distribution_clean_environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        output, errors = process.communicate(json.dumps(request), timeout=promise.check_timeout_s)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        return {"state": ACCEPTANCE_FAILED, "detail": f"no result within {promise.check_timeout_s} s"}
+    reported = [line.removeprefix(ACCEPTANCE_RESULT_PREFIX) for line in output.splitlines()
+                if line.startswith(ACCEPTANCE_RESULT_PREFIX)]
+    if not reported:
+        return {"state": ACCEPTANCE_FAILED, "detail": f"the check exited {process.returncode} without a result",
+                "evidence": errors}
+    return json.loads(reported[-1])
+
+
+def perform_acceptance_row(row, promise, programs, root, version):
+    """Measure one row and time it; whatever goes wrong becomes that row's result and stops no other row."""
+    started = time.monotonic()
+    try:
+        if promise.phase == RELEASE_ACCEPTANCE_AFTER_DEPLOY:
+            # The one check of the deployed release runs in this process: it acts on this host's own installation.
+            result = check_fleet_is_converged({**row, "arguments": promise.arguments, "version": version})
+        elif isinstance(programs.get(row["python_edge"]), str):
+            result = run_acceptance_check(row, promise, programs[row["python_edge"]],
+                                          root / hashlib.sha256(row["id"].encode()).hexdigest())
+        else:
+            result = programs.get(row["python_edge"]) or {
+                "state": ACCEPTANCE_NOT_EVALUATED, "detail": "this host has only one supported Python version"}
+        if not isinstance(result, dict) or result.get("state") not in ACCEPTANCE_STATUSES:
+            result = {"state": ACCEPTANCE_FAILED, "detail": f"the check returned no valid state: {result!r}"}
+    except Exception as error:
+        result = {"state": ACCEPTANCE_FAILED, "detail": f"{type(error).__name__}: {error}"}
+    return {**row, **result, "seconds": round(time.monotonic() - started, 3)}
+
+
+def perform_acceptance_rows(rows, promises, *, wheel, pythons, version):
+    """Run every row: routes in parallel, checks of one route in turn, exclusive checks last and alone.
+
+    Checks of one route share that route's capacity, so running them together would measure the queue instead.
+    """
+    from spendguard.store.configuration import new_package_exit_bounded_executor
+    chains, exclusive = schedule_acceptance_rows(rows, promises)
+    needed = {row["python_edge"] for row in rows} & set(pythons)
+    with tempfile.TemporaryDirectory(prefix=ACCEPTANCE_ENVIRONMENT_PREFIX, ignore_cleanup_errors=True) as temporary:
+        root = Path(temporary)
+        with new_package_exit_bounded_executor(max(1, len(chains), len(needed)),
+                                               thread_name_prefix="release-acceptance") as pool:
+            installs = {edge: pool.submit(prepare_acceptance_environment, pythons[edge], wheel, root / edge)
+                        for edge in sorted(needed)}
+            programs = {edge: _acceptance_environment_outcome(install, pythons[edge]) for edge, install in installs.items()}
+
+            def perform_chain(chain):
+                return [perform_acceptance_row(row, promises[row["promise"]], programs, root, version) for row in chain]
+            performed = [chain.result() for chain in [pool.submit(perform_chain, chain) for chain in chains]]
+            performed.append(perform_chain(exclusive))
+        for program in programs.values():
+            if isinstance(program, str):
+                retire_acceptance_environment(program)
+    return {result["id"]: result for chain in performed for result in chain}
+
+
+def _acceptance_environment_outcome(install, python):
+    """The environment's program, or the failed result every row on that Python gets."""
+    try:
+        return install.result()
+    except Exception as error:
+        return {"state": ACCEPTANCE_FAILED, "evidence": str(error),
+                "detail": f"the wheel does not install on Python {python['version']}: {type(error).__name__}"}
+
+
+def check_fleet_is_converged(request):
+    """Distribute, then check, on this host: both must exit 0 and every consumer must be on the released version."""
+    evidence, problems = [], []
+    for check in (False, True):
+        label = "distribute --check" if check else "distribute"
+        try:
+            attestation = release.converge_deployed_release(check=check)
+        except Exception as error:
+            evidence.append({"check": check, "error": f"{type(error).__name__}: {error}"})
+            problems.append(f"{label} raised {type(error).__name__}: {error}")
+            continue
+        behind = [surface["surface"] for surface in attestation["surfaces"] if not surface["on_version"]]
+        target = attestation["target"]
+        evidence.append({"check": check, "exit_code": attestation["exit_code"], "target": target,
+                         "surfaces": len(attestation["surfaces"]), "not_on_version": behind})
+        problem = (f"{label} exited {attestation['exit_code']}" if attestation["exit_code"] else
+                   f"{label} targeted {(target or {}).get('version')}, not {request['version']}"
+                   if (target or {}).get("version") != request["version"] else
+                   f"{label} saw no registered consumer" if not attestation["surfaces"] else
+                   f"{len(behind)} consumer(s) not on {request['version']}: {', '.join(behind)}" if behind else None)
+        if problem:
+            problems.append(problem)
+    return {"state": ACCEPTANCE_FAILED if problems else ACCEPTANCE_PASSED, "evidence": evidence,
+            "detail": "; ".join(problems) if problems else
+            f"every consumer reports {request['version']}; distribute and its check exit 0"}
+
+
+def acceptance_record_path(commit, wheel_content_sha256):
+    """Where the record of one commit and wheel is kept."""
+    name = wheel_content_sha256[:ACCEPTANCE_CONTENT_DIGEST_FILE_CHARACTERS] + RELEASE_ACCEPTANCE_RECORD_SUFFIX
+    return release_acceptance_record_directory(commit) / name
+
+
+def write_acceptance_record(commit, wheel, *, phase, results, host, waivers, started, copy_to=None):
+    """Add one run and its waivers to the durable record, judge it again, and write the tag message beside it."""
+    from spendguard.store.configuration import update_json
+    path = acceptance_record_path(commit, wheel["content_sha256"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    def merge(record):
+        record = record or {"commit": commit, "wheel_content_sha256": wheel["content_sha256"], "wheels": [],
+                            "runs": [], "results": {}, "waivers": [], "verdicts": {}}
+        facts = {key: wheel[key] for key in ("name", "version", "sha256", "requires_python")}
+        record["wheels"].extend([] if facts in record["wheels"] else [facts])
+        record["waivers"].extend({**waiver, "at": now} for waiver in waivers)
+        if results:
+            record["runs"].append({"phase": phase, "started": started, "finished": now, "host": host,
+                                   "wheel_sha256": wheel["sha256"], "results": results})
+            record["results"].update(results)
+        for judged in {phase, *record["verdicts"]}:
+            record["verdicts"][judged] = judge_release_acceptance(
+                record, commit=commit, wheel_content_sha256=wheel["content_sha256"], phase=judged,
+                rows=acceptance_rows(judged))
+        record["updated"] = now
+        return record
+    record = update_json(path, merge, reason="release acceptance", required=True)
+    update_json(release_acceptance_record_directory(commit) / RELEASE_ACCEPTANCE_LATEST_RECORD,
+                lambda _current: {"verdicts": record["verdicts"], "record": str(path)},
+                reason="release acceptance", required=True)
+    tag_message = path.with_suffix(ACCEPTANCE_TAG_MESSAGE_SUFFIX)
+    tag_message.write_text(f"v{wheel['version']}\n\n{render_acceptance_attestation(record)}\n", encoding="utf-8")
+    if copy_to:
+        destination = Path(copy_to).expanduser()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, destination)
+    return record, path, tag_message
+
+
+def build_commit_wheel(commit, repo_root):
+    """Build the commit's wheel with the repository's own build, or reuse the one already built from it."""
+    from .distribution import distribution_policy, distribution_version_candidates_at_commit, ensure_distribution_wheel
+    declared = {version for _, version in distribution_version_candidates_at_commit(commit)}
+    if len(declared) != 1:
+        raise ValueError(f"commit {commit} declares {len(declared)} versions")
+    return ensure_distribution_wheel({"sha": commit, "version": declared.pop()}, str(repo_root),
+                                     distribution_policy())
+
+
+def select_acceptance_rows(phase, selected):
+    """The declared rows of a phase, or only those of the named promises; an unknown name is an error."""
+    promises = {promise.id: promise for promise in load_acceptance_promises()}
+    unknown = sorted(set(selected or ()) - {name for name, promise in promises.items() if promise.phase == phase})
+    if unknown:
+        raise ValueError(f"not a {phase} promise: {', '.join(unknown)}")
+    return [row for row in acceptance_rows(phase) if not selected or row["promise"] in selected], promises
+
+
+def _named_acceptance_waivers(phase, names, reason, waived_by):
+    known = {name for row in acceptance_rows(phase) for name in (row["id"], row["promise"])}
+    unknown = sorted(set(names or ()) - known)
+    if unknown:
+        raise ValueError(f"cannot waive what is not declared: {', '.join(unknown)}")
+    if names and not ((reason or "").strip() and (waived_by or "").strip()):
+        raise ValueError("a waiver needs a written reason and the name of the person who waives")
+    return [{"name": name, "reason": reason, "waived_by": waived_by} for name in names or ()]
+
+
+def verify_acceptance_attestation(tag_message_path, wheel, commit):
+    """Judge a tag message's record against the commit being released and the wheel just built from it."""
+    attested = read_acceptance_attestation(Path(tag_message_path).read_text(encoding="utf-8"))
+    identity = read_wheel_identity(wheel)
+    verdict = judge_release_acceptance(attested, commit=commit, wheel_content_sha256=identity["content_sha256"],
+                                       phase=RELEASE_ACCEPTANCE_BEFORE_PUBLISH,
+                                       rows=acceptance_rows(RELEASE_ACCEPTANCE_BEFORE_PUBLISH))
+    return {"state": "accepted" if verdict["accepted"] else "refused", "exit_code": 0 if verdict["accepted"] else 1,
+            "commit": commit, "wheel": identity, "verdict": verdict, "waivers": (attested or {}).get("waivers", [])}
+
+
+def _acceptance_wheel(wheel, commit, phase, repo_root):
+    """The wheel under test and its identity; it must hold exactly the commit's source."""
+    path = Path(wheel).expanduser().resolve(strict=True) if wheel else build_commit_wheel(commit, repo_root)
+    differences = wheel_differences_from_commit(path, commit, repo_root)
+    if differences:
+        raise ValueError(f"the wheel is not built from {commit}; {len(differences)} file(s) differ: {', '.join(differences)}")
+    identity = read_wheel_identity(path)
+    if phase == RELEASE_ACCEPTANCE_AFTER_DEPLOY and not acceptance_record_path(commit, identity["content_sha256"]).is_file():
+        raise ValueError(f"no {RELEASE_ACCEPTANCE_BEFORE_PUBLISH} record exists for {commit} and this wheel")
+    return path, identity
+
+
+def run_release_acceptance(*, commit: str = "HEAD", wheel: str | None = None,
+                           phase: str = RELEASE_ACCEPTANCE_BEFORE_PUBLISH, promise: list[str] | None = None,
+                           confirm: bool = False, copy_to: str | None = None, waive: list[str] | None = None,
+                           waiver_reason: str | None = None, waived_by: str | None = None,
+                           tag_message: str | None = None, repo_root: str | None = None) -> dict:
+    """Measure a release's declared promises on its built wheel and record the result for that commit and wheel.
+
+    Without confirm it returns the calls, tokens, estimated price and time, and makes no call. With confirm it
+    installs the wheel in fresh environments on the oldest and newest supported Python here and runs every check.
+    A waiver is recorded without a run. tag_message verifies a release tag's record instead, and runs nothing.
+    """
+    root = Path(repo_root).expanduser() if repo_root else Path.cwd()
+    commit = _acceptance_git_output(root, "rev-parse", "--verify", f"{commit}^{{commit}}").strip()
+    if tag_message:
+        if not wheel:
+            raise ValueError("verifying a tag message needs the wheel that will be published")
+        return verify_acceptance_attestation(tag_message, wheel, commit)
+    rows, promises = select_acceptance_rows(phase, promise)
+    waivers = _named_acceptance_waivers(phase, waive, waiver_reason, waived_by)
+    requires_python = tomllib.loads(_acceptance_git_output(root, "show", f"{commit}:pyproject.toml"))["project"]["requires-python"]
+    from .distribution import discover_acceptance_pythons
+    pythons = discover_acceptance_pythons(requires_python)
+    if not confirm and not waivers:
+        return {"state": "estimate", "exit_code": 0, "commit": commit, "phase": phase,
+                "pythons": {edge: python["version"] for edge, python in pythons.items()},
+                "estimate": estimate_release_acceptance(rows, promises),
+                "not_applicable": [f"{provider}: embedding models only" for provider in embedding_only_providers()]}
+    path, identity = _acceptance_wheel(wheel, commit, phase, root)
+    started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    results = perform_acceptance_rows(rows, promises, wheel=path, pythons=pythons, version=identity["version"]) if confirm else {}
+    record, record_path, message_path = write_acceptance_record(
+        commit, identity, phase=phase, results=results, host=acceptance_host_facts(pythons) if confirm else {},
+        waivers=waivers, started=started, copy_to=copy_to)
+    verdict = record["verdicts"][phase]
+    return {"state": "accepted" if verdict["accepted"] else "refused", "exit_code": 0 if verdict["accepted"] else 1,
+            "commit": commit, "phase": phase, "wheel": identity, "verdict": verdict, "results": results,
+            "waivers": record["waivers"], "record": str(record_path), "tag_message": str(message_path)}
+
+
+def _acceptance_price_text(amount):
+    return "unknown" if amount is None else f"~${amount:.4f}"
+
+
+def _render_acceptance_estimate(report):
+    estimate = report["estimate"]
+    lines = [f"release acceptance for {report['commit']} ({report['phase']}): ESTIMATE, nothing was called",
+             "Python: " + (", ".join(f"{edge} {version}" for edge, version in report["pythons"].items()) or "none supported")]
+    for row in estimate["rows"]:
+        prices = [f"{label} {_acceptance_price_text(row[key])}" for label, key in (
+            ("estimated plan value", "plan_usd"), ("estimated metered billing", "metered_usd")) if row[key] is not None]
+        lines.append(f"  {row['id']}: {row['calls']} call(s), ~{row['input_tokens']} in / ~{row['output_tokens']} out tokens"
+                     + "".join(f"; {part}" for part in (*prices, row["note"]) if part))
+    lines += [f"calls {estimate['calls']}; estimated metered billing {_acceptance_price_text(estimate['metered_usd'])}"
+              f" :: estimated plan value {_acceptance_price_text(estimate['plan_usd'])}; "
+              f"{len(estimate['unpriced_rows'])} row(s) without a known rate, not counted as zero",
+              f"expected wall time ~{estimate['expected_wall_seconds']} s plus building and installing",
+              *(f"not applicable: {name}" for name in report["not_applicable"]), "add --confirm to run"]
+    return "\n".join(lines)
+
+
+def render_release_acceptance(report):
+    """The report as text: an estimate, or the verdict with every gap named."""
+    if report["state"] == "estimate":
+        return _render_acceptance_estimate(report)
+    verdict = report["verdict"]
+    lines = [f"release acceptance for {report['commit']} ({verdict['phase']}): {report['state'].upper()}",
+             f"evaluated {verdict['evaluated']} of {verdict['expected']}: "
+             + ", ".join(f"{count} {name.replace('_', ' ')}" for name, count in verdict["counts"].items())]
+    lines += [f"  {gap['name']}: {gap['state']}" + (f" — {gap['detail']}" if gap.get("detail") else "") for gap in verdict["gaps"]]
+    lines += [f"  waived {waiver['name']} by {waiver['waived_by']}: {waiver['reason']}" for waiver in report["waivers"]]
+    return "\n".join([*lines, *(f"{key.replace('_', ' ')}: {report[key]}" for key in ("record", "tag_message") if key in report)])
+
+
+def run_release_acceptance_cli(*, commit: str = "HEAD", wheel: str | None = None,
+                               phase: str = RELEASE_ACCEPTANCE_BEFORE_PUBLISH, promise: list[str] | None = None,
+                               confirm: bool = False, copy_to: str | None = None, waive: list[str] | None = None,
+                               waiver_reason: str | None = None, waived_by: str | None = None,
+                               tag_message: str | None = None, repo_root: str | None = None,
+                               json_output: bool = False) -> int:
+    """Print an acceptance estimate, run or tag check; exit 0 only for an estimate or an accepted release."""
+    try:
+        report = run_release_acceptance(
+            commit=commit, wheel=wheel, phase=phase, promise=promise, confirm=confirm, copy_to=copy_to, waive=waive,
+            waiver_reason=waiver_reason, waived_by=waived_by, tag_message=tag_message, repo_root=repo_root)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"release acceptance refused: {type(error).__name__}: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2, default=str) if json_output else render_release_acceptance(report))
+    return report["exit_code"]

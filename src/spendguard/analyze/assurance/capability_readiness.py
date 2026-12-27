@@ -2,6 +2,9 @@
 
 The manifest is the versioned declaration rendered into docs/READINESS.md.
 Gate implementations return evidence, not a truthy placeholder or inferred pass.
+
+Release acceptance promises and their record verdicts share this declaration.
+Wheel building and vendor operations belong to the distribution owner.
 """
 from dataclasses import asdict, dataclass
 from importlib import import_module
@@ -15,10 +18,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 READINESS_MANIFEST_RESOURCE = "capability_readiness_manifest.json"
+ACCEPTANCE_PASSED = "passed"
+ACCEPTANCE_FAILED = "failed"
+ACCEPTANCE_NOT_EVALUATED = "not_evaluated"
+ACCEPTANCE_STATUSES = (ACCEPTANCE_PASSED, ACCEPTANCE_FAILED, ACCEPTANCE_NOT_EVALUATED)
+ACCEPTANCE_NO_RESULT = "no_result"
 READINESS_SUCCESS_EXIT = 0
 READINESS_INCOMPLETE_EXIT = 1
 READINESS_REPORT_STATES = ("PASS", "FAIL", "UNREVIEWED")
-
 
 @dataclass(frozen=True)
 class CapabilityReadinessEvidence:
@@ -45,6 +52,77 @@ class CapabilityReadinessOutcome:
     status: Literal["PASS", "FAIL", "UNREVIEWED"]
     detail: str
     evidence: tuple[str, ...]
+
+
+def acceptance_waiver_names(record):
+    """Accept written waivers only when they name a reason and a person."""
+    return {waiver["name"] for waiver in record.get("waivers", ())
+            if waiver.get("reason", "").strip() and waiver.get("waived_by", "").strip()}
+
+
+def judge_release_acceptance(record, *, commit, wheel_content_sha256, phase, rows):
+    """Decide whether one recorded phase accepts the exact release artifact.
+
+    ``rows`` is the complete declared route matrix, supplied by the release
+    owner. Keeping the matrix explicit makes this judgement independent of
+    wheel building, vendor calls, and the host that wrote the record.
+
+    A failed or missing row is a named gap unless a written waiver names that
+    row or its promise. A waiver never repairs a commit or wheel mismatch.
+    Rows with unknown states count as missing results, so a partially written
+    record cannot accidentally become green. The caller can display all gaps
+    together; one broken route does not hide the other routes' outcomes.
+    """
+    record = record or {}
+    results, waived = record.get("results", {}), acceptance_waiver_names(record)
+    gaps = [{"name": label, "state": f"record is for {record.get(field) or 'nothing'}, not {expected}"}
+            for label, field, expected in (("commit", "commit", commit),
+                                           ("wheel", "wheel_content_sha256", wheel_content_sha256))
+            if not expected or record.get(field) != expected]
+    counts = dict.fromkeys((*ACCEPTANCE_STATUSES, ACCEPTANCE_NO_RESULT, "waived"), 0)
+    for row in rows:
+        result = results.get(row["id"], {})
+        status = result.get("state") if result.get("state") in ACCEPTANCE_STATUSES else ACCEPTANCE_NO_RESULT
+        counts[status] += 1
+        if status == ACCEPTANCE_PASSED:
+            continue
+        if waived & {row["id"], row["promise"]}:
+            counts["waived"] += 1
+        else:
+            gaps.append({"name": row["id"], "state": status, "detail": result.get("detail", "")})
+    if not rows:
+        gaps.append({"name": phase, "state": "no promise is declared"})
+    return {"phase": phase, "accepted": not gaps, "gaps": gaps, "counts": counts, "expected": len(rows),
+            "evaluated": counts[ACCEPTANCE_PASSED] + counts[ACCEPTANCE_FAILED]}
+
+
+def render_acceptance_definition():
+    """Render the release procedure from the packaged promise declaration.
+
+    The readiness checklist and the release runner read the same manifest.
+    These instructions name the separate estimate and confirmed execution
+    steps because a documentation render must never start vendor traffic.
+    """
+    lines = ["## Release acceptance", "",
+             "A release needs a green acceptance record for its exact commit and wheel. The run installs the built wheel in",
+             "fresh environments and measures each promise below against real vendors. A promise that could not run is",
+             "`not_evaluated`, which is not green. Only a waiver by name, with a reason and a person, stands in for a pass.",
+             "The publish workflow refuses a tag whose message carries no matching record.", "",
+             "1. `python scripts/ci/run_release_acceptance.py --commit <sha>` prints calls, separate estimated metered billing",
+             "   and plan value, and estimated time; it spends nothing.",
+             "2. Add `--confirm` to build the wheel, run every `before_publish` promise and write the record and tag message.",
+             "3. `git tag -a v<version> <sha> -F <tag message file>`; the file path is printed by step 2.",
+             "4. After deploy, `python scripts/ci/run_release_acceptance.py --commit <sha> --phase after_deploy --confirm` records the rollout.",
+             "   Until it is green, `spendguard release` reports the release as not accepted.", "",
+             "A named waiver: `--waive <promise or row> --waiver-reason <text> --waived-by <name>`. It is published in the tag message.", ""]
+    declaration = json.loads(files("spendguard").joinpath(READINESS_MANIFEST_RESOURCE).read_text(encoding="utf-8"))
+    for promise in declaration["acceptance_promises"]:
+        routes = ", ".join(f"{row['route_kind']} on {' and '.join(row['pythons'])} Python" for row in promise["rows"])
+        lines.extend([f"- **{promise['id']}** (`{promise['phase']}`) — {promise['promise']}", f"  Rows: {routes}. Measured by `{promise['performer']}`."])
+        if promise.get("requires"):
+            lines.append(f"  Needs {promise['requires']['capability']} (`{promise['requires']['reference']}`); not evaluated where that is absent.")
+        lines.append("")
+    return lines
 
 
 def load_capability_readiness_manifest():
@@ -117,7 +195,7 @@ def evaluate_readiness_manifest_item(item, context):
 
 
 def assess_capability_readiness(*, repo_root=None, environment_report=None, expect_commit=None, gate_filter=None):
-    """Run declared gates, optionally selecting manifest ids, with full provenance."""
+    """Run every declared gate; unavailable evidence remains explicitly UNREVIEWED."""
     revision, items = load_capability_readiness_manifest()
     selected_gates = None if gate_filter is None else frozenset(gate_filter)
     if selected_gates is not None:
@@ -206,6 +284,7 @@ def render_capability_readiness_definition():
         lines.extend([f"- [ ] **{item.id}** — {item.description}",
                       f"  Gate: `{item.gate}`; inputs: `{json.dumps(item.arguments, sort_keys=True)}`.",
                       f"  Review: {item.reason}", ""])
+    lines.extend(render_acceptance_definition())
     return "\n".join(lines)
 
 
