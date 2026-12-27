@@ -49,6 +49,7 @@ DELEGATE_EXECUTION_INVALID_RESULT = "delegate_execution_invalid_result"
 DELEGATE_EXECUTION_DEGRADED_TOOL_ENVELOPE = "delegate_execution_degraded_tool_envelope"
 DELEGATE_EXECUTION_NO_RESULT = "delegate_execution_no_result"
 DELEGATE_EXECUTION_REFUSED = "delegate_execution_refused"
+DELEGATE_EXECUTION_POST_ADMISSION_FAILED = "delegate_execution_post_admission_failed"
 DELEGATE_EXECUTION_NOT_STARTED = "delegate_execution_not_started"
 DELEGATE_EXECUTION_TURN_REJECTIONS = {
     AgentTurn.CANCELLED: "delegate_execution_turn_cancelled",
@@ -122,7 +123,10 @@ def validate_delegate_execution_result(execution, *, classification, estimate):
     execution_error = execution.get("error")
     execution_text = execution.get("text")
     if execution_error or not isinstance(execution_text, str) or not execution_text.strip():
-        return {"reason": DELEGATE_EXECUTION_REFUSED if execution_error else DELEGATE_EXECUTION_NO_RESULT,
+        post_admission = execution.get("reason") in {
+            DELEGATE_EXECUTION_POST_ADMISSION_FAILED, "broker_connection_lost_after_admission"}
+        return {"reason": (DELEGATE_EXECUTION_POST_ADMISSION_FAILED if post_admission else
+                           DELEGATE_EXECUTION_REFUSED if execution_error else DELEGATE_EXECUTION_NO_RESULT),
                 "why": str(execution_error) if execution_error else "executor produced no final result"}
     degraded_signal_lines, degraded_tool_payloads = extract_delegate_degraded_tool_lines(execution_text)
     if degraded_tool_payloads:
@@ -450,7 +454,9 @@ def recover_delegate_job_execution(job_id):
             recovered_payload = None
             terminal_reason = DELEGATE_JOB_RESULT_UNRECOVERABLE_REASON
         elif terminal_state in (DELEGATE_JOB_FAILED_STATE, DELEGATE_JOB_LOST_STATE) and not terminal_reason:
-            terminal_reason = (rejection or {}).get("reason") or DELEGATE_JOB_RESULT_UNRECOVERABLE_REASON
+            terminal_reason = (DELEGATE_EXECUTION_POST_ADMISSION_FAILED
+                               if recovered.get("broker_transport_reattach_count") else
+                               (rejection or {}).get("reason") or DELEGATE_JOB_RESULT_UNRECOVERABLE_REASON)
         if terminal_state in (DELEGATE_JOB_FAILED_STATE, DELEGATE_JOB_LOST_STATE) and recovered_payload:
             recovered_payload = {**recovered_payload, "status": "error", "reason": terminal_reason,
                                  "why": recovered_payload.get("why") or terminal_reason}
@@ -854,6 +860,10 @@ def _delegate_running_status_projection(row, record):
     status never comes from the age of a timestamp alone.
     """
     if record is not None:
+        if record.get("broker_worker_state") == "failed":
+            return {"state": DELEGATE_JOB_FAILED_STATE,
+                    "terminal_reason": DELEGATE_EXECUTION_POST_ADMISSION_FAILED,
+                    "error": record.get("broker_worker_error")}
         if _delegate_job_executor_proven_alive(record):
             return {"state": DELEGATE_JOB_RUNNING_STATE, "terminal_reason": None}
         if _delegate_job_executor_proven_gone(record):
@@ -877,7 +887,12 @@ def _delegate_running_row_evidence(row):
         if row["state"] != DELEGATE_JOB_RUNNING_STATE:
             return row, None
         record = _delegate_execution_record_or_none(row["execution_id"])
-    return row, _delegate_running_status_projection(row, record)
+    projection = _delegate_running_status_projection(row, record)
+    if record is not None and record.get("broker_transport_reattach_count"):
+        projection.update(transport_reattaching=record.get("broker_worker_state") is None,
+                          transport_reattach_count=record["broker_transport_reattach_count"],
+                          transport_last_error=record.get("broker_transport_last_error"))
+    return row, projection
 
 
 def read_delegate_job(job_id):
@@ -913,8 +928,7 @@ def read_delegate_job(job_id):
     result.pop("result_payload", None)
     result["dirty_before"] = json.loads(result["dirty_before"])
     if projection is not None:
-        result["state"] = projection["state"]
-        result["terminal_reason"] = projection["terminal_reason"]
+        result.update(projection)
     result["status"] = result["state"]
     return result
 
@@ -945,8 +959,7 @@ def read_delegate_job_result(job_id):
         if projection is None:
             projection = _delegate_running_status_projection(
                 row, _delegate_execution_record_or_none(row["execution_id"]))
-        return {"state": projection["state"], "status": projection["state"], "job_id": job_id,
-                "terminal_reason": projection["terminal_reason"]}
+        return {**projection, "status": projection["state"], "job_id": job_id}
     if row["result_payload"] is not None:
         if isinstance(payload, dict):
             final = {**payload, **_delegate_job_workspace_details(row), "state": row["state"]}
