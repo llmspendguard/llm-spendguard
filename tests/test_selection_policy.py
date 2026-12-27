@@ -41,7 +41,8 @@ def check_selection_policy_contract():
         test: {key: value for key, value in record.items() if key != 'listed_directories'}
         for test, record in evidence['tests'].items()}})
     assert before_listings['full'] and before_listings['gap'], before_listings
-    assert choose({SOURCE: 'M'}, suite=SUITE | {ADDED})['full']
+    added_after_map = choose({SOURCE: 'M'}, suite=SUITE | {ADDED})
+    assert not added_after_map['full'] and ADDED in added_after_map['tests']
     added_source = choose({'src/example/new.py': 'A', SOURCE: 'M'})
     assert not added_source['full'] and MAPPED in added_source['tests']
     assert choose({'src/example/missing.py': 'M'})['full']

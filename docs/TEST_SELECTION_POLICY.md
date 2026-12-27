@@ -5,14 +5,16 @@ run the full suite on main and nightly. Owner decisions, 2026-12-15 13:02 and
 15:06: ship working behavior and simplify iteratively, while making testing
 fast enough to stay within the time bounds.
 
-Selection is computed against the merge base with `origin/main`, using the
-dependency map published for that exact commit. A full main run records and
-publishes a commit-keyed map; nightly runs record one as well. That run takes
-minutes, so a pull request opened soon after a merge finds no map for its merge
-base. It then uses the nearest recorded first-parent ancestor and counts every
-change since that commit, including the merges in between: a test whose recorded
-dependencies are untouched since then is unaffected. With no usable map among
-those ancestors the full suite runs. A map is usable only when it was recorded
+Owner decision, 2026-12-26 20:53: a pull request's changed files are the diff
+between its head and its merge base with `origin/main`. Changes main made before
+that branch point do not count. Selection uses the published map of the nearest
+first-parent main commit at or before the merge base. When the map predates the
+merge base, it is stale for intervening main changes. This risk is accepted:
+main's own complete run covers those changes. A test present at the pull request
+head without a record in that map is always selected, including a test main
+added after the map commit. A full main run records and publishes a commit-keyed
+map; nightly runs record one as well. With no usable map among those ancestors
+the full suite runs. A map is usable only when it was recorded
 from a clean tree at its commit and its test inventory matches that commit's
 inventory. Missing, stale, incomplete or malformed map evidence
 must never silently narrow a run.

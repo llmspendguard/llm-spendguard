@@ -141,12 +141,12 @@ def tests_naming_package_version(dependency_map, read_current):
 
 
 def choose_test_selection(dependency_map, suite, changed_paths, recorded_commit, *, base_suite=None, force_full=False,
-                          read_recorded=None, read_current=None):
+                          read_branch_point=None, read_current=None):
     """Return test paths and a reason; trust only a clean inventory map for ``recorded_commit``.
 
     ``changed_paths`` maps repository-relative paths to git status letters since
-    ``recorded_commit``. The caller obtains both inventories independently. The two
-    readers return a file's text at the recorded commit and now, or None; without
+    the branch point. The caller obtains both inventories independently. The two
+    readers return a file's text at the branch point and now, or None; without
     them a version bump selects every test that loads the version file. ``gap``
     marks a full run caused by missing evidence rather than by the change itself.
     """
@@ -168,9 +168,10 @@ def choose_test_selection(dependency_map, suite, changed_paths, recorded_commit,
         return full('dependency map is stale or was recorded from a dirty tree')
     records = dependency_map.get('tests')
     if base_suite is None or not isinstance(records, dict) or set(records) != set(base_suite):
-        return full('dependency map inventory differs from merge-base inventory')
-    if (suite - set(base_suite)) - set(changed_paths) or set(base_suite) - suite:
-        return full('current inventory changes are not accounted for by changed tests')
+        return full('dependency map inventory differs from recorded commit inventory')
+    if set(base_suite) - suite:
+        return full('a mapped test is absent from the current inventory')
+    unrecorded_tests = suite - set(base_suite)
     if not set(CORE_TEST_REASONS) <= suite:
         return full('core test missing from current inventory')
     if not all(valid_dependency_record(record) for record in records.values()):
@@ -181,8 +182,8 @@ def choose_test_selection(dependency_map, suite, changed_paths, recorded_commit,
     # A changed test is also data: another test may read it, so it is looked up too.
     evidence_paths = dict(changed_paths)
     version_readers = set()
-    if (changed_paths.get(SELECTION_VERSION_DECLARATION) == 'M' and read_recorded and read_current
-            and only_version_value_changed(read_recorded(SELECTION_VERSION_DECLARATION),
+    if (changed_paths.get(SELECTION_VERSION_DECLARATION) == 'M' and read_branch_point and read_current
+            and only_version_value_changed(read_branch_point(SELECTION_VERSION_DECLARATION),
                                            read_current(SELECTION_VERSION_DECLARATION))):
         del evidence_paths[SELECTION_VERSION_DECLARATION]
         version_readers = tests_naming_package_version(dependency_map, read_current)
@@ -200,5 +201,6 @@ def choose_test_selection(dependency_map, suite, changed_paths, recorded_commit,
                 unmapped.add(path)
     if unmapped:
         return full('unmapped paths: ' + ', '.join(sorted(unmapped)))
-    result = (set(CORE_TEST_REASONS) | selected | incomplete | changed_tests) & suite
-    return {'tests': sorted(result), 'reason': 'core, mapped, incomplete and changed tests', 'full': False, 'gap': False}
+    result = (set(CORE_TEST_REASONS) | selected | incomplete | changed_tests | unrecorded_tests) & suite
+    return {'tests': sorted(result), 'reason': 'core, mapped, incomplete, changed and unrecorded tests',
+            'full': False, 'gap': False}

@@ -243,7 +243,8 @@ def verify_prepush_script_uses_real_merge_base_policy():
     mapped = next(name for name in suite if name not in test_selection_policy.CORE_TEST_REASONS)
     changed_path = 'src/selection_fixture.py'
     base = 'fixture-base'
-    dependency_map = {'commit': base, 'dirty': False,
+    recorded = 'fixture-recorded-main'
+    dependency_map = {'commit': recorded, 'dirty': False,
                       'tests': {name: {'paths': [changed_path] if name == mapped else [],
                                        'listed_directories': [], 'complete': True}
                                 for name in suite}}
@@ -253,14 +254,14 @@ def verify_prepush_script_uses_real_merge_base_policy():
         if args[0] == 'ls-tree':
             return '\n'.join(suite)
         if args[0] == 'diff':
-            return 'M\t' + changed_path
+            return 'M\t' + (changed_path if args[3] == base else 'tests/conftest.py')
         return ''
     seen = []
     def fixture_leg(_label, _python, env):
         seen.append(json.loads(Path(env[chunked_suite.CHUNKED_SELECTION_FILE_ENV]).read_text()))
         return 0
     with (patch.object(test_selection_plan, 'selection_git', side_effect=fixture_git),
-          patch.object(test_selection_plan, 'selection_download_map', return_value=dependency_map),
+          patch.object(test_selection_plan, 'selection_nearest_recorded_map', return_value=(recorded, dependency_map)),
           patch.dict(os.environ, {'SPENDGUARD_TEST_SHADOW_DISABLED': '1'}),
           patch.dict(script['prepush_parity_main'].__globals__, {
               'prepare_prepush_armed_development_interpreter': lambda: Path(sys.executable),
@@ -269,6 +270,7 @@ def verify_prepush_script_uses_real_merge_base_policy():
         assert script['prepush_parity_main']() == 0
     assert len(seen) == 1
     assert not seen[0]['full'] and mapped in seen[0]['tests'] and len(seen[0]['tests']) < len(suite)
+    assert f'changed since {base}; map from {recorded}' in seen[0]['reason']
 
 
 if __name__ == '__main__':
