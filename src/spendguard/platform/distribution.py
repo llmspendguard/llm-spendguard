@@ -3350,12 +3350,13 @@ def acceptance_host_facts(pythons):
 
 def estimate_acceptance_row(row, promise):
     """Keep estimated plan value separate from estimated metered billing using input/output prices."""
-    from spendguard.analyze.measurement.reliability import (acceptance_answer_prompt, acceptance_cutoff_prompts,
-                                                           _acceptance_marker, acceptance_metered_target,
+    from spendguard.analyze.measurement.reliability import (acceptance_answer_prompt_maximum, acceptance_cutoff_prompts,
+                                                           acceptance_metered_target,
                                                            acceptance_metered_model_choice, acceptance_model_output_bound,
                                                            _metered_target)
-    from ..store.reference_data import lane_spec, realtime_cost, route_lane_base, resolve_lane_unserved_ids
+    from ..store.reference_data import lane_spec, realtime_cost, route_lane_base
     from spendguard.generate.execution.execution_accessors import PROVIDERS
+    from spendguard.generate.execution import acceptance_lane_served_model
     from ..store.reference_data.model_catalog import context_window, model_record, published_ceiling
     calls = promise.estimate["calls"]
     tokens_in, tokens_out = (calls * promise.estimate[side] for side in ("input_tokens", "output_tokens"))
@@ -3367,8 +3368,10 @@ def estimate_acceptance_row(row, promise):
     if not calls:
         return {**estimate, "note": "no model call"}
     on_lane = row["route_kind"] in ("plan_lane", "agentic_plan_lane")
+    replacement_reason = None
     if on_lane:
         provider, model = lane_spec(row["route"])["provider"], route_lane_base(row["route"])
+        configured_model = model
     elif row["route_kind"] == "metered_provider":
         provider = row["route"]
         configured_model = _metered_target(provider)
@@ -3381,10 +3384,12 @@ def estimate_acceptance_row(row, promise):
     if on_lane:
         if row["route"] in config.shed_lanes():
             unavailable = "protected plan lane"
-        elif model in (resolve_lane_unserved_ids(row["route"]) or ()):
-            unavailable = "unserved model on this lane"
         elif not model:
             unavailable = "no configured model on this lane"
+        else:
+            model, replacement_reason = acceptance_lane_served_model(provider, model, row["route"])
+            if not model:
+                unavailable = "unserved model on this lane"
     elif row["route_kind"] == "metered_provider" and not config.api_key(PROVIDERS[provider]["key_env"]):
         unavailable = f"missing key ({PROVIDERS[provider]['key_env']})"
     elif not model:
@@ -3408,7 +3413,7 @@ def estimate_acceptance_row(row, promise):
         estimate.update(output_tokens=tokens_out,
                         output_declaration_reason=(f"promise estimate ({promise.estimate['output_tokens']} output tokens)"
                                                    if expected_each == promise.estimate["output_tokens"] else basis))
-    note = replacement_reason if not on_lane and replacement_reason else ""
+    note = replacement_reason or ""
     try:
         price = realtime_cost(f"{provider}:{model}", tokens_in, tokens_out) if model else None
     except Exception:
@@ -3421,6 +3426,9 @@ def estimate_acceptance_row(row, promise):
         note = f"{note}; {provider}:{model} unpriced; conservative catalog maximum estimate" if note else f"{provider}:{model} unpriced; conservative catalog maximum estimate"
     estimate.update(model=f"{provider}:{model}" if model else None,
                     **{"plan_usd" if on_lane else "metered_usd": price}, note=note)
+    if on_lane:
+        estimate.update(requested_model=f"{provider}:{configured_model}" if configured_model else None,
+                        used_model=f"{provider}:{model}" if model else None)
     if not on_lane:
         estimate.update(configured_model=f"{provider}:{configured_model}" if configured_model else None,
                         model_replacement_reason=replacement_reason)
@@ -3433,7 +3441,7 @@ def estimate_acceptance_row(row, promise):
         return {**estimate, "output_bound_kind": kind,
                 "note": f"{provider}:{model} has no catalog output bound; metered row cannot start"}
     if row["promise"] == ACCEPTANCE_ROUTE_ANSWERS_PROMISE_ID:
-        prompts = (acceptance_answer_prompt(_acceptance_marker()),)
+        prompts = (acceptance_answer_prompt_maximum(),)
     elif row["promise"] == ACCEPTANCE_CUTOFF_PROMISE_ID:
         prompts = acceptance_cutoff_prompts(promise.arguments["paragraphs"])
     else:
@@ -3554,9 +3562,12 @@ def perform_acceptance_row(row, promise, programs, root, version, *, record_dire
             # The one check of the deployed release runs in this process: it acts on this host's own installation.
             result = check_fleet_is_converged({**row, "arguments": promise.arguments, "version": version})
         elif isinstance(programs.get(row["python_edge"]), str):
+            from spendguard.analyze.measurement.reliability import acceptance_long_call_wording_identity
             earlier = (prior_results or {}).get(row["id"], {}).get("evidence") or {}
             sections, duration = earlier.get("sections_requested", promise.arguments.get("paragraphs")), earlier.get("elapsed_s")
-            measured_rate = sections / duration if isinstance(sections, int) and isinstance(duration, (int, float)) and duration > 0 else None
+            same_wording = earlier.get("long_call_wording_identity") == acceptance_long_call_wording_identity()
+            measured_rate = (sections / duration if same_wording and isinstance(sections, int)
+                             and isinstance(duration, (int, float)) and duration > 0 else None)
             folder = root / hashlib.sha256(row["id"].encode()).hexdigest()
             if record_directory is None and measured_rate is None:
                 result = run_acceptance_check(row, promise, programs[row["python_edge"]], folder)

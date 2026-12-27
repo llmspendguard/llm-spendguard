@@ -1570,12 +1570,53 @@ def acceptance_metered_target():
 
 def _acceptance_marker():
     import uuid
-    return f"marker-{uuid.uuid4().hex}"
+    return uuid.uuid4().hex
 
 
-def acceptance_answer_prompt(marker):
-    """The exact one-line prompt for every route-answer release call."""
-    return f"Reply with this text and nothing else: {marker}"
+ACCEPTANCE_FOUR_DIGIT_MINIMUM = 1000
+ACCEPTANCE_FOUR_DIGIT_MAXIMUM = 9999
+ACCEPTANCE_NUMBER_UNITS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+                           "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+                           "eighteen", "nineteen")
+ACCEPTANCE_NUMBER_TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+ACCEPTANCE_LONG_CALL_WORDING = ("Write {sections} numbered sections on the history of timekeeping. Each section "
+                                "must be one line starting with its section number, a period, and {marker}, "
+                                "followed by one full sentence of about twenty words on the topic. Use no tools.")
+
+
+def acceptance_number_in_words(value):
+    """Render a four-digit operand without putting digit-shaped answer cues in the question."""
+    thousands, remainder = divmod(value, 1000)
+    parts = [ACCEPTANCE_NUMBER_UNITS[thousands], "thousand"]
+    hundreds, remainder = divmod(remainder, 100)
+    if hundreds:
+        parts.extend((ACCEPTANCE_NUMBER_UNITS[hundreds], "hundred"))
+    if remainder >= 20:
+        tens, units = divmod(remainder, 10)
+        parts.append(ACCEPTANCE_NUMBER_TENS[tens])
+        if units:
+            parts.append(ACCEPTANCE_NUMBER_UNITS[units])
+    elif remainder:
+        parts.append(ACCEPTANCE_NUMBER_UNITS[remainder])
+    return " ".join(parts)
+
+
+def acceptance_answer_prompt(first, second):
+    """The same natural-word question used for the call and its paid input bound."""
+    return (f"What is the sum of {acceptance_number_in_words(first)} and "
+            f"{acceptance_number_in_words(second)}? Reply with the number only.")
+
+
+def acceptance_answer_prompt_maximum():
+    """Longest possible prompt from the two random four-digit operands."""
+    longest = max(range(ACCEPTANCE_FOUR_DIGIT_MINIMUM, ACCEPTANCE_FOUR_DIGIT_MAXIMUM + 1),
+                  key=lambda number: len(acceptance_number_in_words(number)))
+    return acceptance_answer_prompt(longest, longest)
+
+
+def acceptance_long_call_wording_identity():
+    """Stable identity of the requested output shape, independent of marker and section count."""
+    return hashlib.sha256(ACCEPTANCE_LONG_CALL_WORDING.encode("utf-8")).hexdigest()
 
 
 def acceptance_cutoff_prompts(paragraphs):
@@ -1603,12 +1644,16 @@ def _call_acceptance_route(request, prompt):
     route = request["route"]
     if request["route_kind"] == "plan_lane":
         from ...store.reference_data import lane_spec, route_lane_base
-        provider, model = lane_spec(route)["provider"], route_lane_base(route)
+        from spendguard.generate.execution import acceptance_lane_served_model
+        provider, requested_model = lane_spec(route)["provider"], route_lane_base(route)
+        model, _replacement_reason = acceptance_lane_served_model(provider, requested_model, route)
         options.update(executor=route, no_metered_fallback=True, no_substitution=True)
-        missing = f"no default model is configured for {route}"
+        missing = (f"unserved model on this lane: {requested_model}" if requested_model and not model else
+                   f"no default model is configured for {route}")
     else:
         key_name = _execution_accessors.PROVIDERS[route]["key_env"]
         provider, model = route, acceptance_provider_model(route) if config.api_key(key_name) else None
+        requested_model = model
         options.update(metered_only=True, retries=ACCEPTANCE_SINGLE_SEND_RETRIES,
                        no_substitution=True, base_fallback=False,
                        _conn_tries=ACCEPTANCE_SINGLE_SEND_RETRIES, _coalesce_eligible=False)
@@ -1619,8 +1664,11 @@ def _call_acceptance_route(request, prompt):
         if request["route_kind"] == "metered_provider":
             from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_scope
             with acceptance_single_send_scope():
-                return _execution_accessors.resolve_call(f"{provider}:{model}", prompt, **options), None
-        return _execution_accessors.resolve_call(f"{provider}:{model}", prompt, **options), None
+                result = _execution_accessors.resolve_call(f"{provider}:{model}", prompt, **options)
+        else:
+            result = _execution_accessors.resolve_call(f"{provider}:{model}", prompt, **options)
+        return {**result, "requested_model": f"{provider}:{requested_model}",
+                "used_model": f"{provider}:{model}"}, None
     except LaneUnavailableRefusal as refusal:
         return None, f"this host does not use {route}: {refusal}"
 
@@ -1640,7 +1688,8 @@ def _acceptance_route_problem(request, result):
 
 def _acceptance_call_evidence(result):
     return {key: result.get(key) for key in ("model", "executor", "in_tok", "out_tok", "latency", "error", "error_type",
-                                            "reason", "finish_reason", "prompt_consumption", "in_tok_basis")}
+                                            "reason", "finish_reason", "prompt_consumption", "in_tok_basis",
+                                            "requested_model", "used_model")}
 
 
 def _acceptance_outcome(problem, detail, evidence):
@@ -1667,14 +1716,21 @@ def _acceptance_reply_outcome(request, result, problem, detail, evidence, *, eva
 
 
 def check_route_answers(request):
-    """The route answers a one-line prompt with the marker it was given."""
-    marker = _acceptance_marker()
-    result, unavailable = _call_acceptance_route(request, acceptance_answer_prompt(marker))
+    """The route returns the exact sum of two random four-digit numbers."""
+    import random
+    import re
+    first = random.SystemRandom().randint(ACCEPTANCE_FOUR_DIGIT_MINIMUM, ACCEPTANCE_FOUR_DIGIT_MAXIMUM)
+    second = random.SystemRandom().randint(ACCEPTANCE_FOUR_DIGIT_MINIMUM, ACCEPTANCE_FOUR_DIGIT_MAXIMUM)
+    result, unavailable = _call_acceptance_route(request, acceptance_answer_prompt(first, second))
     if unavailable:
         return _acceptance_not_evaluated(unavailable)
     problem = _acceptance_route_problem(request, result)
-    if not problem and marker not in result["text"]:
-        problem = "the reply does not hold the marker from the prompt"
+    if not problem:
+        # Parse only the fixed written-number format. All numeric tokens must name this one sum.
+        tokens = re.findall(r"(?<!\d)\d[\d,]*(?!\d)", result["text"])
+        valid = [token for token in tokens if re.fullmatch(r"\d+|\d{1,3}(?:,\d{3})+", token)]
+        if len(tokens) != 1 or len(valid) != 1 or int(valid[0].replace(",", "")) != first + second:
+            problem = "the reply does not hold exactly the requested sum"
     return _acceptance_reply_outcome(request, result, problem, "answered", _acceptance_call_evidence(result))
 
 
@@ -1727,8 +1783,7 @@ def check_long_call_is_delivered(request):
     measured_rate = arguments.get("measured_sections_per_second")
     paragraphs = (math.ceil(minimum * measured_rate * margin) if measured_rate else
                   math.ceil(arguments["paragraphs"] * margin))
-    prompt = (f"Write {paragraphs} numbered sections on the history of timekeeping. Each section must contain "
-              f"exactly one line starting with its section number, a period, and {marker}. Use no tools.")
+    prompt = ACCEPTANCE_LONG_CALL_WORDING.format(sections=paragraphs, marker=marker)
     started = time.monotonic()
     result, unavailable = _call_acceptance_route(request, prompt)
     elapsed = time.monotonic() - started
@@ -1737,6 +1792,7 @@ def check_long_call_is_delivered(request):
     evidence = {"elapsed_s": round(elapsed, 1), "reply_characters": len(result.get("text") or ""),
                 "sections_requested": paragraphs, "duration_margin_factor": margin,
                 "measured_sections_per_second": measured_rate,
+                "long_call_wording_identity": acceptance_long_call_wording_identity(),
                 **_acceptance_call_evidence(result)}
     problem = _acceptance_route_problem(request, result)
     if not problem and (result.get("finish_reason") or "").lower() in ACCEPTANCE_TRUNCATED_FINISH_REASONS:

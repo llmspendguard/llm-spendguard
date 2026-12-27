@@ -420,6 +420,7 @@
         "SUBMISSION_AUDIT_DIRECTORY",
         "SUBMISSION_AUDIT_SUFFIX",
         "UnsupportedBatchEndpoint",
+        "acceptance_lane_served_model",
         "cacheable_system",
         "embed_collection_cli_exit_code",
         "estimate_openai_batch_row",

@@ -9,6 +9,7 @@ from contextlib import ExitStack
 import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
+import itertools
 from http import HTTPStatus
 import json
 import os
@@ -50,6 +51,8 @@ ACCEPTANCE_RECORDED_REASONING_OUTPUT_TOKENS = 11176
 ACCEPTANCE_ORDINARY_REASONING_OUTPUT_TOKENS = 5000
 ACCEPTANCE_PRICE_TEST_SPREAD_FACTOR = 2
 ACCEPTANCE_STANDIN_TOKENIZER = "cl100k_base"
+ACCEPTANCE_SUM_FIRST_OPERAND = 4321
+ACCEPTANCE_SUM_SECOND_OPERAND = 5678
 # The stand-in package keeps the promise: it answers everywhere. The marker module exists only in the working tree.
 STANDIN_ANSWERING_CHECKS = '''
 import importlib.util
@@ -396,18 +399,23 @@ def prompt_marker(prompt):
     return prompt.split()[-1]
 
 
-def test_one_line_answers_are_judged_by_route_and_marker(_folder):
+def test_one_line_answers_are_judged_by_route_and_sum(_folder):
     from spendguard.manage.admission import LaneUnavailableRefusal
 
     def refuse(_prompt):
         raise LaneUnavailableRefusal("held back by the host")
-    expected = {"passed": lambda prompt: {"text": prompt_marker(prompt)}, "failed": lambda _prompt: {"text": "ok"}, "not_evaluated": refuse}
-    for status, reply in expected.items():
-        assert measure_with_standin_route("check_route_answers", lane_request(), reply)["state"] == status
-    for wrong in ({"error": "boom"}, {"text": " "}, {"executor": "another-lane"}):
-        outcome = measure_with_standin_route("check_route_answers", lane_request(),
-                                             lambda prompt, wrong=wrong: {"text": prompt_marker(prompt), **wrong})
-        assert outcome["state"] == "failed", (wrong, outcome)
+    answer = str(ACCEPTANCE_SUM_FIRST_OPERAND + ACCEPTANCE_SUM_SECOND_OPERAND)
+    expected = {"passed": lambda _prompt: {"text": answer}, "failed": lambda _prompt: {"text": "ok"},
+                "not_evaluated": refuse}
+    with patch("random.SystemRandom") as random_source:
+        random_source.return_value.randint.side_effect = itertools.cycle((ACCEPTANCE_SUM_FIRST_OPERAND,
+                                                                          ACCEPTANCE_SUM_SECOND_OPERAND))
+        for status, reply in expected.items():
+            assert measure_with_standin_route("check_route_answers", lane_request(), reply)["state"] == status
+        for wrong in ({"error": "boom"}, {"text": " "}, {"executor": "another-lane"}):
+            outcome = measure_with_standin_route("check_route_answers", lane_request(),
+                                                 lambda prompt, wrong=wrong: {"text": answer, **wrong})
+            assert outcome["state"] == "failed", (wrong, outcome)
 
 
 def test_a_long_prompt_answered_without_its_end_fails(_folder):
@@ -436,7 +444,7 @@ def test_a_long_call_records_the_deadline_estimate_and_complete_reply(_folder):
                                           lane_request(minimum_seconds=300, deadline_grace_seconds=60, paragraphs=3), reply)
 
     def whole(prompt):
-        marker = prompt.split("and ")[-1].split(".")[0]
+        marker = prompt.split("period, and ", 1)[1].split(",", 1)[0]
         return {"text": "\n".join(f"{number}. {marker} section" for number in range(1, 4))}
     with patch("spendguard.analyze.measurement.reliability.time",
                SimpleNamespace(monotonic=iter((0, 301)).__next__)):
@@ -458,7 +466,7 @@ def measure_standin_agent(folder, name, work, state="done"):
     def start(task, *, cwd, **_options):
         copy = workdir / "copy"
         shutil.copytree(cwd, copy)
-        work(copy, next(word for word in task.split() if word.startswith("marker-")))
+        work(copy, task.split("holding exactly ", 1)[1].split()[0])
         standin_git(copy, "add", "-A")
         started["patch"] = subprocess.run(["git", "-C", str(copy), "diff", "--cached"], check=True, capture_output=True, text=True).stdout
         return {"job_id": "standin-job", "state": "running"}
@@ -951,13 +959,15 @@ def test_metered_acceptance_bounds_actual_prompts_and_prefers_vendor_default(_fo
         estimate = runner.estimate_acceptance_row(row, promises[row["promise"]])
         model = estimate["model"].split(":", 1)[1]
         def standin_call(_request, prompt):
-            return {"text": prompt, "error": None, "served_by_metered_api": True,
+            return {"text": str(ACCEPTANCE_SUM_FIRST_OPERAND + ACCEPTANCE_SUM_SECOND_OPERAND),
+                    "error": None, "served_by_metered_api": True,
                     "in_tok": len(tokenizer.encode(prompt)), "out_tok": 1}, None
-        with patch.object(reliability, "_call_acceptance_route", standin_call):
+        with patch("random.SystemRandom") as random_source, patch.object(reliability, "_call_acceptance_route", standin_call):
+            random_source.return_value.randint.side_effect = (ACCEPTANCE_SUM_FIRST_OPERAND, ACCEPTANCE_SUM_SECOND_OPERAND)
             measured = reliability.check_route_answers({"route_kind": row["route_kind"], "route": row["route"]})
         assert measured["state"] == "passed" and measured["evidence"]["in_tok"] > 0
         assert estimate["max_input_tokens"] >= measured["evidence"]["in_tok"], row
-        assert estimate["max_input_tokens"] >= len(reliability.acceptance_answer_prompt(reliability._acceptance_marker()).encode("utf-8")), row
+        assert estimate["max_input_tokens"] >= len(reliability.acceptance_answer_prompt_maximum().encode("utf-8")), row
         assert estimate["max_input_tokens"] * ACCEPTANCE_STANDIN_INPUT_WINDOW_FRACTION < model_catalog.context_window(model), row
         default = model_catalog.default_output_tokens(model)
         ceiling = model_catalog.published_ceiling(model)
@@ -1257,7 +1267,7 @@ ACCEPTANCE_CASES = (
     test_unknown_prices_are_conservative_and_a_broken_row_stays_local,
     test_rows_come_from_the_registries,
     test_python_edges_come_from_the_declared_range,
-    test_one_line_answers_are_judged_by_route_and_marker,
+    test_one_line_answers_are_judged_by_route_and_sum,
     test_a_long_prompt_answered_without_its_end_fails,
     test_a_long_call_records_the_deadline_estimate_and_complete_reply,
     test_an_agent_that_exits_cleanly_without_a_change_fails,
