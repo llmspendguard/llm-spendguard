@@ -2,6 +2,32 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.97] — 2026-12-27
+
+### Fixed
+- **An update no longer stops jobs that are already running.** The process that runs shared Codex jobs, and the MCP and
+  ask HTTP services, exited as soon as their source changed, and accepted jobs were lost. Each now keeps serving, shows
+  the pending update in its status and exits only when idle. A request is either finished or refused before it starts.
+- **An older vendor listing no longer erases a newer refusal,** and one failed row does not stop a reprobe.
+- **A price update that leaves out a known rate no longer loses that rate.**
+- **Rereading an older batch keeps its recorded amounts** and reports a failed reread as unverified.
+- **A retried move of queue rows out of the ledger keeps one copy** and never drops a source that changed.
+- **Ledger projection maintenance restores the caller's progress handler** and fails promptly on a held write lock.
+- **The process cleaner treats a process it cannot read as uncertain,** and a vanished process does not end its scan.
+- **Repository scans skip a file or folder that vanished after it was listed.**
+
+### Added
+- **A release tag needs a green acceptance run for its exact commit and package.** The run calls real vendors with the
+  built package. A paid check starts only when the amount spent plus the most that check could bill fits under the given
+  cap. Each paid request is sent once, output is not limited, and output far above the declared amount stops the
+  remaining paid checks by name.
+
+### Tests and CI
+- A pull request selects tests for its own changes, counted from where its branch started. Main, nightly and manual runs
+  use Python 3.14 as well as 3.11.
+- A test script cannot read or change files in the account's real store.
+- Tests that depended on machine speed now check the order of events.
+
 ## [0.16.96] — 2026-12-27
 
 ### Fixed
