@@ -75,6 +75,9 @@ from spendguard.manage.admission.budget_ledger_access import SPENDGUARD_STATE_AP
 from platformdirs import user_cache_path  # noqa: E402
 from spendguard.platform.host_scheduler_boundary import HOST_SCHEDULER_REDIRECT_ENV  # noqa: E402
 from spendguard.store.configuration.capability_catalog_settings import CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY  # noqa: E402
+from spendguard.store.configuration.isolated_sqlite_audit import (  # noqa: E402
+    HOST_TEST_SLOTS_DIRECTORY, HOST_TEST_SLOT_FILE_TEMPLATE,
+)
 
 DEFAULT_MAX_PARALLEL = max(1, (os.cpu_count() or 2) - 2)
 LOCAL_DURATION_CACHE = os.path.join(REPO, ".test_durations.local.json")
@@ -90,8 +93,6 @@ HOST_TEST_POOL_OVERRIDE_ENV = "SPENDGUARD_TEST_HOST_SLOT_DIRECTORY"
 HOST_TEST_INHERITED_SLOT_ENV = "SPENDGUARD_TEST_INHERITED_SLOT"
 HOST_TEST_INHERITED_FD_ENV = "SPENDGUARD_TEST_INHERITED_SLOT_FD"
 HOST_TEST_ACCOUNT_DIRECTORY = ".spendguard"
-HOST_TEST_SLOTS_DIRECTORY = "test-subprocess-slots"
-HOST_TEST_SLOT_FILE_TEMPLATE = "slot-{}.lock"
 HOST_TEST_SLOT_POLL_SECONDS = 0.1
 HOST_TEST_SLOT_REPORT_SECONDS = 10.0
 HOST_TEST_TIMING_CONTEXT = threading.local()

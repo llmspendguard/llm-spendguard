@@ -31,6 +31,10 @@ ISOLATED_STORE_TEST_DIRECTORY_NAME = "tests"
 ISOLATED_STORE_TEST_SCRIPT_PREFIX = "test_"
 ISOLATED_STORE_TEST_SCRIPT_SUFFIX = ".py"
 ISOLATED_STORE_CHECKOUT_PARENT_DEPTH = 4
+HOST_TEST_SLOTS_DIRECTORY = "test-subprocess-slots"
+HOST_TEST_SLOT_FILE_PREFIX = "slot-"
+HOST_TEST_SLOT_FILE_SUFFIX = ".lock"
+HOST_TEST_SLOT_FILE_TEMPLATE = f"{HOST_TEST_SLOT_FILE_PREFIX}{{}}{HOST_TEST_SLOT_FILE_SUFFIX}"
 ISOLATED_STORE_PATH_EVENTS = frozenset({
     SQLITE_CONNECT_AUDIT_EVENT, "open", "os.mkdir", "os.remove", "os.unlink", "os.rename", "os.replace",
     "os.rmdir", "shutil.rmtree", "os.scandir", "os.listdir", "os.link",
@@ -101,9 +105,31 @@ def isolated_store_refused_event_target(event, arguments):
         # The account root was resolved before hook installation; compare the
         # resolved identity so a link outside the root cannot conceal a file.
         if target is not None and (target == ISOLATED_STORE_ACCOUNT_ROOT
-                                   or ISOLATED_STORE_ACCOUNT_ROOT in target.parents):
+                                   or ISOLATED_STORE_ACCOUNT_ROOT in target.parents
+                                   ) and not isolated_store_host_slot_target_is_allowed(event, target):
             return target
     return None
+
+
+def isolated_store_host_slot_target_is_allowed(event, target):
+    """Allow only the runner's resolved pool and direct slot locks."""
+    # The runner creates the account store root before the pool exists.
+    # Only that mkdir is exempt; SQLite access to any of these paths remains
+    # forbidden. The audit caller already resolved links, so a pool entry
+    # pointing elsewhere in the account store cannot inherit the exemption.
+    # Component equality excludes similarly named siblings, while the direct
+    # parent and lock-name checks exclude files nested beneath the pool.
+    if event == SQLITE_CONNECT_AUDIT_EVENT:
+        return False
+    if target == ISOLATED_STORE_ACCOUNT_ROOT:
+        return event == "os.mkdir"
+    pool = ISOLATED_STORE_ACCOUNT_ROOT / HOST_TEST_SLOTS_DIRECTORY
+    name = target.name
+    index = name[len(HOST_TEST_SLOT_FILE_PREFIX):-len(HOST_TEST_SLOT_FILE_SUFFIX)]
+    return (target == pool or (target.parent == pool
+                              and name.startswith(HOST_TEST_SLOT_FILE_PREFIX)
+                              and name.endswith(HOST_TEST_SLOT_FILE_SUFFIX)
+                              and index.isascii() and index.isdecimal()))
 
 
 def isolated_store_path_audit_hook(event, arguments):
