@@ -3,7 +3,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-fan-reacquisition-")
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from spendguard import adapters, dispatch, lane_balance, lane_catalog, lane_bandit, lane_economics
 
@@ -29,12 +29,17 @@ def test_expired_admission_never_calls_dispatch():
 
 
 def test_reacquisition_timeout_preserves_rate_limit_cause():
+    real_time, futures = lane_balance._fan_runtime_dependencies()
+    clock = Mock(wraps=real_time)
+    clock.monotonic.return_value = real_time.monotonic()
     limited = {"text": None, "status_code": 429, "reason": "rate_limit", "error": "rate limited"}
     def limited_provider(*args, **kwargs):
-        lane_balance._execution_accessors.bulk_fan_admission_context.get()[1]()
+        admission = lane_balance._execution_accessors.bulk_fan_admission_context.get()
+        admission[1]()
         return limited
 
-    with (patch.object(dispatch, "acquire_or_none", side_effect=[0.0, None]) as acquire,
+    with (patch.object(lane_balance, "_fan_runtime_dependencies", return_value=(clock, futures)),
+          patch.object(dispatch, "acquire_or_none", side_effect=[0.0, None]) as acquire,
           patch.object(dispatch, "release"),
           patch.object(adapters, "call", side_effect=limited_provider) as call):
         rows = lane_balance.bulk_delegate(["task"], TEST_INTENT, force=True, deadline_s=TASK_DEADLINE_S,

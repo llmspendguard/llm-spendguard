@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import psutil
-from _runner_budget_calibration import effective_runner_budget_scale
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 JOB_DURABILITY_ROOT = Path(align_test_startup_home("sg-job-terminal-"))
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
@@ -19,7 +19,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from spendguard import delegate_jobs  # noqa: E402
 from spendguard import execution_journal  # noqa: E402
 
-JOB_DURABILITY_WAIT_S = 10
 JOB_DURABILITY_CHILD_CODE = "import sys; sys.stdout.write('ready\\n'); sys.stdout.flush(); sys.stdin.read()"
 
 
@@ -38,7 +37,7 @@ def reproduce_delegate_job_dead_owner_terminal(journal_completed=False):
     with subprocess.Popen([sys.executable, "-c", JOB_DURABILITY_CHILD_CODE],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as owner:
         try:
-            ready, _, _ = select.select([owner.stdout], [], [], JOB_DURABILITY_WAIT_S * effective_runner_budget_scale())
+            ready, _, _ = select.select([owner.stdout], [], [], scaled_test_hang_guard_seconds())
             assert ready, "owner did not signal readiness"
             assert owner.stdout.readline().strip() == "ready"
             killed_job = delegate_jobs.create_delegate_job(
@@ -56,8 +55,8 @@ def reproduce_delegate_job_dead_owner_terminal(journal_completed=False):
                                                  "text": "completed before owner died", "turn_completion": "completed"})
         finally:
             owner.kill()
-            owner.wait(timeout=JOB_DURABILITY_WAIT_S)
-    observer.wait(timeout=JOB_DURABILITY_WAIT_S * effective_runner_budget_scale())
+            owner.wait(timeout=scaled_test_hang_guard_seconds())
+    observer.wait(timeout=scaled_test_hang_guard_seconds())
     assert delegate_jobs._delegate_job_row(killed_job)["state"] != "running", "watchdog left an orphan running job"
     recovered_job = delegate_jobs.recover_delegate_job_execution(killed_job)
     expected_state = "done" if journal_completed else "lost"

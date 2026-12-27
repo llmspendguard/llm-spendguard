@@ -21,6 +21,7 @@ import time
 import functools
 import pathlib
 from types import SimpleNamespace
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 os.environ["SPENDGUARD_DISPATCH_XP_OFF"] = "1"                 # in-process only (no flock) — isolate the global/bucket/conn gates
 os.environ["SPENDGUARD_DISPATCH_GLOBAL_CONCURRENCY"] = "2"     # tiny machine-wide ceiling so the contention is on the global slot
@@ -47,7 +48,6 @@ def ck(label, cond, extra=""):
 
 SATURATED, HEALTHY = "satvendor", "healthyvendor"
 FAIRNESS_ADMISSION_DEADLINE_S = 1.5
-FAIRNESS_EVENT_WAIT_S = 5.0
 FAIRNESS_FROZEN_NOW = time.monotonic()
 dispatch.time = SimpleNamespace(monotonic=lambda: FAIRNESS_FROZEN_NOW, time=time.time, sleep=time.sleep)
 dispatch.reset_connection_window(SATURATED)
@@ -64,7 +64,7 @@ original_connection_admit = dispatch._GOV._conn_admit
 def _fairness_observe_connection_admission(key, vendor, deadline_s):
     if vendor == SATURATED and holder_admitted.is_set():
         parker_at_connection.set()
-        release_parker.wait()
+        assert release_parker.wait(scaled_test_hang_guard_seconds())
     return original_connection_admit(key, vendor, deadline_s)
 
 
@@ -72,7 +72,7 @@ def _hold_saturated_slot():
     """Admit ONE call to the saturated vendor and keep its global+conn+bucket slots held until told to release."""
     dispatch.acquire(SATURATED, f"{SATURATED}:m", 10.0)
     holder_admitted.set()
-    release_holder.wait()
+    assert release_holder.wait(scaled_test_hang_guard_seconds())
     dispatch.release(SATURATED, f"{SATURATED}:m")
 
 
@@ -87,13 +87,13 @@ def _park_on_saturated():
 
 holder = threading.Thread(target=_hold_saturated_slot, daemon=True)
 holder.start()
-ck("the saturated vendor admits its one call", holder_admitted.wait(5.0))
+ck("the saturated vendor admits its one call", holder_admitted.wait(scaled_test_hang_guard_seconds()))
 
 dispatch._GOV._conn_admit = _fairness_observe_connection_admission
 parkers = [threading.Thread(target=_park_on_saturated, daemon=True)]
 for p in parkers:
     p.start()
-ck("the saturated backlog reached the connection window", parker_at_connection.wait(FAIRNESS_EVENT_WAIT_S))
+ck("the saturated backlog reached the connection window", parker_at_connection.wait(scaled_test_hang_guard_seconds()))
 
 # The holder occupies one global slot. The waiting call must not occupy the other.
 healthy_ok, waited, err = False, None, None
@@ -114,9 +114,11 @@ ck("the global semaphore has a free slot while saturated-vendor calls are parked
 
 release_holder.set()
 release_parker.set()
-holder.join(5.0)
+holder.join(scaled_test_hang_guard_seconds())
+ck("the saturated holder exited after release", not holder.is_alive())
 for p in parkers:
-    p.join(5.0)
+    p.join(scaled_test_hang_guard_seconds())
+    ck("the saturated parker exited after release", not p.is_alive())
 
 print(f"\n{'OK' if fails == 0 else '[FAIL]'} test_dispatch_head_of_line_fairness: {fails} failure(s)")
 sys.exit(1 if fails else 0)

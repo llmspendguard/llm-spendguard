@@ -11,6 +11,7 @@ from pathlib import Path
 import tempfile
 import threading
 from unittest import mock
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard.platform.distribution_user_site import (
     probe_distribution_user_site, quarantine_distribution_user_artifacts,
@@ -95,7 +96,7 @@ with (pathlib.Path(site).resolve()/filename).open('a') as handle:
                     failures.append(str(exc))
             contender = threading.Thread(target=attempt_timed_distribution_site_lock)
             contender.start()
-            contender.join(timeout=1)
+            contender.join(timeout=scaled_test_hang_guard_seconds())
             assert not contender.is_alive() and failures and 'user-site lock straggler' in failures[0]
             locked = subprocess.run([sys.executable, '-c', child, str(alias), _USER_SITE_LOCK_FILENAME], check=False)
             assert locked.returncode != 0

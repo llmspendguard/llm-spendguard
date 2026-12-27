@@ -9,6 +9,7 @@ from threading import Event
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard import adapters, dispatch, lane_bandit, lane_catalog, lane_economics, reliability, guard
 from spendguard.manage.routing import lane_balance
@@ -16,7 +17,6 @@ from spendguard.manage.routing import lane_balance
 FREE_FAN_ARMS = [("slow-lane", "slow-model"), ("fast-lane", "fast-model"), ("third-lane", "third-model")]
 FREE_FAN_INTENT = "offline-free-fan-regression"
 FREE_FAN_DEADLINE = 0.1
-FREE_FAN_WAIT = 5.0
 FREE_FAN_HEDGE_MS = 10
 FREE_FAN_PRIMARY_SLOTS = 50
 FREE_FAN_OTHER_SLOTS = 8
@@ -28,7 +28,7 @@ def free_fan_patches(stack, call, arms=FREE_FAN_ARMS, primary_started=None):
 
     def wait_for_free_fan_hedge(*args, **kwargs):
         if primary_started is not None and not hedge_advanced.is_set():
-            assert primary_started.wait(FREE_FAN_WAIT)
+            assert primary_started.wait(scaled_test_hang_guard_seconds())
             current_time[0] += FREE_FAN_HEDGE_MS / 1000
             hedge_advanced.set()
         return concurrent.futures.wait(*args, **kwargs)
@@ -76,7 +76,7 @@ def test_free_fan_hedges_without_metered_fallback():
         calls.append((model, kwargs.get("no_metered_fallback")))
         if model.startswith(FREE_FAN_ARMS[0][0] + ":"):
             primary_started.set()
-            release.wait(FREE_FAN_WAIT)
+            assert release.wait(scaled_test_hang_guard_seconds())
             primary_done.set()
             return {"text": None, "error": "failed", "cost": 0, "model": model}
         return {"text": "served", "cost": 0, "model": model}
@@ -95,7 +95,7 @@ def test_free_fan_hedges_without_metered_fallback():
         assert len(after) > before, "hedge was not recorded in decisions ledger"
     finally:
         release.set()
-        assert primary_done.wait(FREE_FAN_WAIT)
+        assert primary_done.wait(scaled_test_hang_guard_seconds())
 
 
 def test_free_fan_serial_ceiling_covers_all_arms():

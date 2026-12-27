@@ -6,17 +6,20 @@ align_test_startup_home(prefix=__name__)
 import sys
 import tempfile
 import threading
-import time
+import os
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
+from _private_module_time import ledger_budget_clock
 from _pytest_fixture_bridge import run_pytest_style
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 from spendguard import config, ledger_writer
 from spendguard.ledger_read import LedgerQueryDeadline
 from spendguard.store.configuration import ledger_connection
 from spendguard.store.spend_search import ledger_read_contracts
 
 OUTCOME_DEADLINE_S = 0.5
-OUTCOME_WAIT_S = 10.0
 OUTCOME_GRACE_S = 2.0
 OUTCOME_UNKNOWN_GRACE_S = 0.2
 OUTCOME_RESULT = "committed"
@@ -27,10 +30,24 @@ OUTCOME_COUNT = "SELECT COUNT(*) FROM commit_outcome_probe"
 
 
 def exercise_ledger_write_outcome(monkeypatch, *, queued=False, commit_boundary=False, unknown=False, callback_failure=False):
+    clock_now = [0.0]
+    with ledger_budget_clock(lambda: clock_now[0]):
+        return exercise_ledger_write_outcome_under_clock(
+            monkeypatch, clock_now, queued=queued, commit_boundary=commit_boundary,
+            unknown=unknown, callback_failure=callback_failure)
+
+
+def exercise_ledger_write_outcome_under_clock(monkeypatch, clock_now, *, queued, commit_boundary, unknown,
+                                              callback_failure):
     with tempfile.TemporaryDirectory(prefix=__name__) as directory:
         path = Path(directory) / "ledger.sqlite"
         ledger_writer.run_ledger_write(lambda: ledger_writer.current_ledger_writer_connection().execute(OUTCOME_CREATE), path)
-        entered, release, finished, callback_ran = (threading.Event() for _ in range(4))
+        entered = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        callback_ran = threading.Event()
+        submitted = threading.Event()
+        admission_attempted = threading.Event()
         outcome = []
         original_check = ledger_connection.require_live_ledger_writer_request
         monkeypatch.setattr(config, "LEDGER_WRITE_IN_FLIGHT_OUTCOME_BUDGET_S",
@@ -40,7 +57,7 @@ def exercise_ledger_write_outcome(monkeypatch, *, queued=False, commit_boundary=
             original_check()
             if commit_boundary and callback_ran.is_set():
                 entered.set()
-                assert release.wait(OUTCOME_WAIT_S)
+                assert release.wait(scaled_test_hang_guard_seconds())
 
         monkeypatch.setattr(ledger_connection, "require_live_ledger_writer_request", pause_after_live_commit_check)
 
@@ -51,22 +68,38 @@ def exercise_ledger_write_outcome(monkeypatch, *, queued=False, commit_boundary=
             connection.commit()
             if not commit_boundary:
                 entered.set()
-                assert release.wait(OUTCOME_WAIT_S)
+                assert release.wait(scaled_test_hang_guard_seconds())
             if callback_failure:
                 raise ValueError(OUTCOME_CALLBACK_FAILURE)
             return OUTCOME_RESULT
 
         def hold_writer():
             entered.set()
-            assert release.wait(OUTCOME_WAIT_S)
+            assert release.wait(scaled_test_hang_guard_seconds())
 
         blocker = None
         if queued:
             blocker = threading.Thread(target=lambda: ledger_writer.run_ledger_write(hold_writer, path))
             blocker.start()
-            assert entered.wait(OUTCOME_WAIT_S)
+            assert entered.wait(scaled_test_hang_guard_seconds())
             entered.clear()
-        deadline_at = time.monotonic() + OUTCOME_DEADLINE_S
+        deadline_at = clock_now[0] + OUTCOME_DEADLINE_S
+        original_dispatch = ledger_writer._dispatch_admitted_ledger_write
+
+        def dispatch_with_submission_signal(owner, callback, remaining_deadline):
+            if callback is not insert_outcome_row:
+                return original_dispatch(owner, callback, remaining_deadline)
+            original_put = owner.jobs.put
+
+            def enqueue_and_signal(*args, **kwargs):
+                result = original_put(*args, **kwargs)
+                submitted.set()
+                return result
+
+            with patch.object(owner.jobs, "put", side_effect=enqueue_and_signal):
+                return original_dispatch(owner, callback, remaining_deadline)
+
+        monkeypatch.setattr(ledger_writer, "_dispatch_admitted_ledger_write", dispatch_with_submission_signal)
 
         def call_outcome_write():
             try:
@@ -77,19 +110,36 @@ def exercise_ledger_write_outcome(monkeypatch, *, queued=False, commit_boundary=
                 finished.set()
 
         caller = threading.Thread(target=call_outcome_write)
+        if queued:
+            owner = ledger_writer._ledger_writer_registry[os.path.realpath(os.fspath(path))]
+            original_lock = ledger_writer.deadline_ledger_writer_lock
+
+            @contextmanager
+            def observe_queued_admission(lock, **kwargs):
+                if threading.current_thread() is caller and lock is owner.admission:
+                    admission_attempted.set()
+                with original_lock(lock, **kwargs):
+                    yield
+
+            monkeypatch.setattr(ledger_writer, "deadline_ledger_writer_lock", observe_queued_admission)
         caller.start()
         try:
-            if not queued:
-                assert entered.wait(OUTCOME_WAIT_S)
-            if queued or unknown:
-                assert finished.wait(OUTCOME_WAIT_S)
+            if queued:
+                assert admission_attempted.wait(scaled_test_hang_guard_seconds())
             else:
-                finished.wait(max(0, deadline_at - time.monotonic()) + OUTCOME_UNKNOWN_GRACE_S)
+                assert submitted.wait(scaled_test_hang_guard_seconds())
+                assert entered.wait(scaled_test_hang_guard_seconds())
+            if queued or unknown:
+                clock_now[0] = deadline_at
+                assert finished.wait(scaled_test_hang_guard_seconds())
+            else:
+                release.set()
+                assert finished.wait(scaled_test_hang_guard_seconds())
         finally:
             release.set()
-            caller.join(OUTCOME_WAIT_S)
+            caller.join(scaled_test_hang_guard_seconds())
             if blocker is not None:
-                blocker.join(OUTCOME_WAIT_S)
+                blocker.join(scaled_test_hang_guard_seconds())
         assert not caller.is_alive() and (blocker is None or not blocker.is_alive())
         count = ledger_writer.run_ledger_write(
             lambda: ledger_writer.current_ledger_writer_connection().execute(OUTCOME_COUNT).fetchone()[0], path)
@@ -110,6 +160,12 @@ def test_cancelled_queued_ledger_write_never_runs(monkeypatch):
 
 
 def test_expired_queued_write_skips_callback_after_live_check(monkeypatch):
+    clock_now = [0.0]
+    with ledger_budget_clock(lambda: clock_now[0]):
+        exercise_expired_queued_write_after_live_check(monkeypatch, clock_now)
+
+
+def exercise_expired_queued_write_after_live_check(monkeypatch, clock_now):
     with tempfile.TemporaryDirectory(prefix=__name__) as directory:
         path = Path(directory) / "ledger.sqlite"
         ledger_writer.run_ledger_write(lambda: None, path)
@@ -122,7 +178,7 @@ def test_expired_queued_write_skips_callback_after_live_check(monkeypatch):
             if threading.current_thread().name == ledger_writer.LEDGER_WRITER_THREAD_NAME:
                 if lease_checked.is_set():
                     checked.set()
-                    assert release.wait(OUTCOME_WAIT_S)
+                    assert release.wait(scaled_test_hang_guard_seconds())
                 else:
                     lease_checked.set()
 
@@ -130,7 +186,7 @@ def test_expired_queued_write_skips_callback_after_live_check(monkeypatch):
 
         def submit_pre_callback_write():
             try:
-                ledger_writer.run_ledger_write(ran.set, path, deadline_at=time.monotonic() + OUTCOME_DEADLINE_S)
+                ledger_writer.run_ledger_write(ran.set, path, deadline_at=clock_now[0] + OUTCOME_DEADLINE_S)
             except BaseException as error:
                 outcome.append(error)
             finally:
@@ -139,11 +195,12 @@ def test_expired_queued_write_skips_callback_after_live_check(monkeypatch):
         caller = threading.Thread(target=submit_pre_callback_write)
         caller.start()
         try:
-            assert checked.wait(OUTCOME_WAIT_S)
-            assert finished.wait(OUTCOME_WAIT_S)
+            assert checked.wait(scaled_test_hang_guard_seconds())
+            clock_now[0] = OUTCOME_DEADLINE_S
+            assert finished.wait(scaled_test_hang_guard_seconds())
         finally:
             release.set()
-            caller.join(OUTCOME_WAIT_S)
+            caller.join(scaled_test_hang_guard_seconds())
             ledger_writer.close_ledger_writers()
         assert not caller.is_alive() and isinstance(outcome[0], LedgerQueryDeadline) and not ran.is_set()
 

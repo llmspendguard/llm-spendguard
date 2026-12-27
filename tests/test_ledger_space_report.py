@@ -5,9 +5,11 @@ align_test_startup_home(prefix=__name__)
 
 import sqlite3
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from _private_module_time import ledger_budget_clock
 
 from spendguard.manage.token_operations import lane_queue
 from spendguard.store.spend_search import ledger_read
@@ -16,7 +18,7 @@ FIXTURE_ROW_COUNT = 256
 FIXTURE_RETAINED_ROWS = 8
 FIXTURE_PAYLOAD_BYTES = 4096
 MEASUREMENT_BUDGET_SECONDS = 10.0
-EXPIRED_BUDGET_SECONDS = 1e-12
+EXPIRED_BUDGET_SECONDS = 0
 MAX_INTERRUPTED_UNIT_ATTEMPTS = 3
 
 
@@ -52,8 +54,10 @@ def test_ledger_space_progress_publishes_free_pages_and_resumes_each_object():
         build_ledger_space_fixture(path)
         measure_object = ledger_read._measure_ledger_space_object
         reports = []
+        frozen_at = time.monotonic()
         with patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
-             patch.object(lane_queue.config, "db_path", return_value=path):
+             patch.object(lane_queue.config, "db_path", return_value=path), \
+             ledger_budget_clock(lambda: frozen_at, lane_queue):
             while True:
                 calls = 0
 
@@ -153,8 +157,10 @@ def test_ledger_space_deferred_attempt_resumes_next_tick():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "fixture.sqlite"
         build_ledger_space_fixture(path)
+        frozen_at = time.monotonic()
         with patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
-             patch.object(lane_queue.config, "db_path", return_value=path):
+             patch.object(lane_queue.config, "db_path", return_value=path), \
+             ledger_budget_clock(lambda: frozen_at, lane_queue):
             lane_queue.maintain_ledger_space_report(budget_seconds=EXPIRED_BUDGET_SECONDS)
             assert lane_queue.read_ledger_space_report()["status"] == "deferred"
             lane_queue.maintain_ledger_space_report(budget_seconds=MEASUREMENT_BUDGET_SECONDS)
@@ -165,9 +171,11 @@ def test_ledger_space_deferred_retains_previous_measurement():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "fixture.sqlite"
         build_ledger_space_fixture(path)
+        frozen_at = time.monotonic()
         with patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
              patch.object(lane_queue.config, "db_path", return_value=path), \
-             patch.object(lane_queue, "_qcfg", return_value=0):
+             patch.object(lane_queue, "_qcfg", return_value=0), \
+             ledger_budget_clock(lambda: frozen_at, lane_queue):
             lane_queue.maintain_ledger_space_report(budget_seconds=MEASUREMENT_BUDGET_SECONDS)
             measured = lane_queue.read_ledger_space_report()
             assert measured["status"] == "complete"

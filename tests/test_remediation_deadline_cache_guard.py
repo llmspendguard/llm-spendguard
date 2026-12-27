@@ -7,10 +7,10 @@ import datetime
 import hashlib
 import threading
 from unittest import mock
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard import reliability
 
-_EVENT_WAIT_S = 5.0
 _EXPIRED_DEADLINE = 0.0
 _TTL_AGO_S = reliability._REMEDIATION_CACHE_TTL_S + 60
 _RESOURCE = "guard-resource"
@@ -45,12 +45,12 @@ def _guard_cached_login_is_not_reused():
 def _guard_remediation_deadline():
     release = threading.Event()
     def blocked_until_release(*args, release_event=release):
-        release_event.wait(_EVENT_WAIT_S)
+        assert release_event.wait(scaled_test_hang_guard_seconds())
         return {"issue": "done", "fix": "done", "command": "", "cached": False}
 
     def blocked(*args):
-        entered.wait(timeout=_EVENT_WAIT_S)
-        release.wait(_EVENT_WAIT_S)
+        entered.wait(timeout=scaled_test_hang_guard_seconds())
+        assert release.wait(scaled_test_hang_guard_seconds())
         return {"issue": "done", "fix": "done", "command": "", "cached": False}
 
     sweep = {"lanes": {"first": _FIELDS, "second": _FIELDS}, "metered": {}}
@@ -69,11 +69,11 @@ def _guard_remediation_deadline():
         worker = threading.Thread(target=lambda: result.extend(reliability.remediate(sweep)))
         worker.start()
         try:
-            entered.wait(timeout=_EVENT_WAIT_S)
+            entered.wait(timeout=scaled_test_hang_guard_seconds())
             assert not result
         finally:
             release.set()
-            worker.join(_EVENT_WAIT_S)
+            worker.join(scaled_test_hang_guard_seconds())
     assert not worker.is_alive()
     assert len(result) == len(sweep["lanes"])
 

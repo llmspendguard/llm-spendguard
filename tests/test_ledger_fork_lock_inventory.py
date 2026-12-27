@@ -11,6 +11,7 @@ import threading
 import types
 
 from _pytest_fixture_bridge import run_pytest_style
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 
 LEDGER_FORK_INVENTORY_MODULES = (
@@ -30,7 +31,6 @@ LEDGER_FORK_INVENTORY_MODULES = (
     # actually replaces them in the child.
     "store.configuration.ledger_connection",
 )
-LEDGER_FORK_INVENTORY_WATCHDOG_S = 10
 LEDGER_FORK_LOCK_TYPES = (type(threading.Lock()), type(threading.RLock()), threading.Condition)
 
 
@@ -65,6 +65,7 @@ def test_all_discovered_ledger_process_locks_reset_after_fork():
     assert inventory
     held = threading.Event()
     release = threading.Event()
+    owner_errors = []
 
     def hold_discovered_ledger_process_locks():
         acquired = []
@@ -73,7 +74,8 @@ def test_all_discovered_ledger_process_locks_reset_after_fork():
                 lock.acquire()
                 acquired.append(lock)
             held.set()
-            release.wait()
+            if not release.wait(scaled_test_hang_guard_seconds()):
+                owner_errors.append("owner released before child completion")
         finally:
             for lock in reversed(acquired):
                 lock.release()
@@ -83,17 +85,19 @@ def test_all_discovered_ledger_process_locks_reset_after_fork():
         target=verify_child_ledger_lock_inventory, args=(inventory,))
     owner.start()
     try:
-        assert held.wait(LEDGER_FORK_INVENTORY_WATCHDOG_S)
+        assert held.wait(scaled_test_hang_guard_seconds())
         child.start()
-        child.join(LEDGER_FORK_INVENTORY_WATCHDOG_S)
+        child.join(scaled_test_hang_guard_seconds())
         assert not child.is_alive(), "fork lock inventory child blocked"
         assert child.exitcode == 0
     finally:
         if child.pid is not None and child.is_alive():
             child.kill()
-            child.join(LEDGER_FORK_INVENTORY_WATCHDOG_S)
+            child.join(scaled_test_hang_guard_seconds())
         release.set()
-        owner.join(LEDGER_FORK_INVENTORY_WATCHDOG_S)
+        owner.join(scaled_test_hang_guard_seconds())
+        assert not owner.is_alive()
+        assert not owner_errors, owner_errors
 
 
 if __name__ == "__main__":

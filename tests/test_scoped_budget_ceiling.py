@@ -8,8 +8,8 @@ import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
-SCOPED_BUDGET_READINESS_WATCHDOG_SECONDS = 10
 
 os.environ['SPENDGUARD_HOME'] = tempfile.mkdtemp(prefix='sg-scoped-budget-')
 os.environ['OPENAI_API_KEY'] = 'sk-offline-scoped-budget'
@@ -59,7 +59,7 @@ with patch.object(gate, '_allow', return_value=False), patch.object(calls, 'inte
         gate._intent_door_gate('budget-workload', 1, 'offline', 'model')
         pending = pool.submit(scoped_budget_inflight_worker)
         try:
-            assert started.wait(SCOPED_BUDGET_READINESS_WATCHDOG_SECONDS)
+            assert started.wait(scaled_test_hang_guard_seconds())
             for amount in (1, 2, 3):
                 spend.return_value = amount
                 gate._intent_door_gate('budget-workload', 1, 'offline', 'model')

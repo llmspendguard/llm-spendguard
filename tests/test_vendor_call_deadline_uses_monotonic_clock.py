@@ -5,6 +5,10 @@ align_test_startup_home(prefix="sg-test-vendor-call-deadline-uses-monotonic-cloc
 
 import time
 from types import SimpleNamespace
+import threading
+from unittest.mock import patch
+
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard.generate.execution import execution_accessors, vendor_call
 from spendguard.generate.execution.execution_accessors import DEADLINE_EXCEEDED, TRANSPORT_ERROR
@@ -36,12 +40,12 @@ def test_vendor_wall_step_preserves_retry_deadline(monkeypatch):
     monkeypatch.setattr(execution_accessors, "resolve_call", wall_step_adapter_failure)
     monkeypatch.setattr(vendor_call, "time", _clock_test_proxy(
         wall_clock=lambda: wall_start + (_CLOCK_STEP_SECONDS if attempts else _NO_BACKOFF_SECONDS),
-        monotonic_clock=time.monotonic))
+        monotonic_clock=lambda: wall_start))
     result = vendor_call.call(_VENDOR, _MODEL, _PROMPT, deadline_s=_DEADLINE_SECONDS,
                               attempts=_ATTEMPT_COUNT, backoff_s=_NO_BACKOFF_SECONDS)
     assert result.kind == TRANSPORT_ERROR
     assert len(attempts) == _ATTEMPT_COUNT
-    assert result.latency < _DEADLINE_SECONDS
+    assert result.latency == _NO_BACKOFF_SECONDS
 
 
 def test_vendor_monotonic_step_enforces_retry_deadline(monkeypatch):
@@ -66,17 +70,29 @@ def test_vendor_monotonic_step_enforces_retry_deadline(monkeypatch):
 def test_vendor_fanout_wall_step_preserves_waited_for(monkeypatch):
     wall_reads = []
     wall_start = time.time()
+    worker_completed = threading.Event()
 
     def stepped_wall_clock():
         wall_reads.append(True)
         return wall_start + (_CLOCK_STEP_SECONDS if len(wall_reads) > _FIRST_ATTEMPT else _NO_BACKOFF_SECONDS)
 
     monkeypatch.setattr(vendor_call, "time", _clock_test_proxy(
-        wall_clock=stepped_wall_clock, monotonic_clock=time.monotonic))
-    monkeypatch.setattr(vendor_call, "call", lambda *args, **kwargs: vendor_call.Result(
-        TRANSPORT_ERROR, _VENDOR, _MODEL, error=_FAILURE["error"]))
-    result = vendor_call.first_ok([(_VENDOR, _MODEL)], _PROMPT, deadline_s=_DEADLINE_SECONDS)
-    assert result["waited_for"] < _DEADLINE_SECONDS
+        wall_clock=stepped_wall_clock, monotonic_clock=lambda: wall_start))
+
+    def completed_vendor_call(*args, **kwargs):
+        worker_completed.set()
+        return vendor_call.Result(TRANSPORT_ERROR, _VENDOR, _MODEL, error=_FAILURE["error"])
+
+    original_as_completed = vendor_call.cf.as_completed
+
+    def collect_after_worker_completion(futures, timeout=None):
+        assert worker_completed.wait(scaled_test_hang_guard_seconds())
+        return original_as_completed(futures, timeout=timeout)
+
+    monkeypatch.setattr(vendor_call, "call", completed_vendor_call)
+    with patch.object(vendor_call.cf, "as_completed", side_effect=collect_after_worker_completion):
+        result = vendor_call.first_ok([(_VENDOR, _MODEL)], _PROMPT, deadline_s=_DEADLINE_SECONDS)
+    assert result["waited_for"] == _NO_BACKOFF_SECONDS
 
 
 if __name__ == "__main__":

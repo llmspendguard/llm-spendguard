@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 from spendguard.manage.token_operations import lane_queue
 from spendguard.interface.cli import manage_lane_queue_cli
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 SHARED_TICK_SECONDS = 1.0
 BOUNDED_UNIT_SECONDS = 0.25
@@ -193,7 +194,7 @@ def test_snapshot_verification_does_not_hold_drain_lock():
 
     def verify():
         entered.set()
-        assert finish.wait(timeout=SHARED_TICK_SECONDS * 10)
+        assert finish.wait(timeout=scaled_test_hang_guard_seconds())
         return {"status": "complete"}
 
     def maintain():
@@ -209,7 +210,7 @@ def test_snapshot_verification_does_not_hold_drain_lock():
         thread = threading.Thread(target=maintain)
         thread.start()
         try:
-            assert entered.wait(timeout=SHARED_TICK_SECONDS * 10)
+            assert entered.wait(timeout=scaled_test_hang_guard_seconds())
             drain_lock = lane_queue._acquire_drain_lock()
             try:
                 assert drain_lock is not None and drain_lock >= 0
@@ -221,7 +222,7 @@ def test_snapshot_verification_does_not_hold_drain_lock():
             assert "full_snapshot_retention" not in latest
         finally:
             finish.set()
-            thread.join(timeout=SHARED_TICK_SECONDS * 10)
+            thread.join(timeout=scaled_test_hang_guard_seconds())
         assert not thread.is_alive()
         assert not errors
 

@@ -10,10 +10,10 @@ from pathlib import Path
 import tempfile
 from unittest import mock
 
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 from spendguard.platform import distribution
 
 APPLY_EVENT_WAIT_SECONDS = 10
-APPLY_BLOCK_CHECK_SECONDS = 1
 
 
 def _run_serialized_distribution_apply(root, name, entered, attempted, release, events, results):
@@ -30,14 +30,22 @@ def _run_serialized_distribution_apply(root, name, entered, attempted, release, 
     installed = False
 
     def observe_lock(site_path, quarantine_root):
-        if name == 'second':
-            attempted.set()
         return original_lock(site_path, quarantine_root)
+
+    original_flock = distribution.distribution_user_site.fcntl.flock
+
+    def observe_lock_contention(*args, **kwargs):
+        try:
+            return original_flock(*args, **kwargs)
+        except BlockingIOError:
+            if name == 'second':
+                attempted.set()
+            raise
 
     def prepare_runtime(*args, **kwargs):
         events.put((name, 'begin'))
         entered.set()
-        if name == 'first' and not release.wait(APPLY_EVENT_WAIT_SECONDS):
+        if name == 'first' and not release.wait(scaled_test_hang_guard_seconds()):
             raise RuntimeError('first apply was not released')
         return root / 'runtime'
 
@@ -84,6 +92,7 @@ def _run_serialized_distribution_apply(root, name, entered, attempted, release, 
         patch(distribution.fleet, 'fleet_retired_identity_count', return_value=0)
         patch(distribution.distribution_user_site, 'probe_distribution_user_site', return_value={'site': str(site), 'externally_managed': True})
         patch(distribution.distribution_user_site, 'lock_distribution_user_site_processes', side_effect=observe_lock)
+        patch(distribution.distribution_user_site.fcntl, 'flock', side_effect=observe_lock_contention)
         patch(distribution.distribution_user_site, 'prepare_selected_distribution_user_runtime', side_effect=prepare_runtime)
         patch(distribution.distribution_user_site, 'install_selected_distribution_user_hook', side_effect=install_hook)
         stack.enter_context(mock.patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'))
@@ -101,20 +110,21 @@ def verify_complete_distribution_applies_serialize():
         second = context.Process(target=_run_serialized_distribution_apply, args=(root, 'second', entered_second, attempted_second, release, events, results))
         first.start()
         try:
-            assert entered_first.wait(APPLY_EVENT_WAIT_SECONDS), 'first apply did not enter transaction'
+            guard = scaled_test_hang_guard_seconds()
+            assert entered_first.wait(guard), 'first apply did not enter transaction'
             second.start()
-            assert attempted_second.wait(APPLY_EVENT_WAIT_SECONDS), 'second apply did not attempt transaction'
-            assert not entered_second.wait(APPLY_BLOCK_CHECK_SECONDS), 'second apply entered before first finished'
+            assert attempted_second.wait(guard), 'second apply did not observe lock contention'
+            assert not entered_second.is_set(), 'second apply entered before first finished'
         finally:
             release.set()
-            first.join(APPLY_EVENT_WAIT_SECONDS)
+            first.join(scaled_test_hang_guard_seconds())
             if second.pid is not None:
-                second.join(APPLY_EVENT_WAIT_SECONDS)
+                second.join(scaled_test_hang_guard_seconds())
         assert first.exitcode == 0 and second.exitcode == 0, (first.exitcode, second.exitcode)
-        ordered = [events.get(timeout=APPLY_EVENT_WAIT_SECONDS) for _ in range(4)]
+        ordered = [events.get(timeout=scaled_test_hang_guard_seconds()) for _ in range(4)]
         assert ordered == [('first', 'begin'), ('first', 'end'), ('second', 'begin'), ('second', 'end')], ordered
         assert (root / 'site' / 'usercustomize.py').read_text() == 'second'
-        results_by_home = dict(results.get(timeout=APPLY_EVENT_WAIT_SECONDS) for _ in range(2))
+        results_by_home = dict(results.get(timeout=scaled_test_hang_guard_seconds()) for _ in range(2))
         for name in ('first', 'second'):
             row = next(row for row in results_by_home[name]['surfaces'] if row['surface'] == str(root / 'fixture-python'))
             assert row['action_taken'] == 'user-hook-no-pip', row

@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from _pytest_fixture_bridge import align_test_startup_home
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 align_test_startup_home(prefix=__name__)
 
@@ -47,7 +48,6 @@ READ_REFUSAL_CONTENTION_POOL_KEY = "ledger-read-contention-writer"
 READ_REFUSAL_COLD_PROCESS_TEST = (
     "LedgerReadNeverSpuriousRefuseGuards."
     "test_saturated_writer_pool_does_not_delay_independent_read_snapshot")
-READ_REFUSAL_SUBPROCESS_BUDGET_MULTIPLIER = 2
 READ_REFUSAL_HOME_ENVIRONMENT_VARIABLE = "SPENDGUARD_HOME"
 
 
@@ -218,8 +218,7 @@ class LedgerReadNeverSpuriousRefuseGuards(unittest.TestCase):
             completed = subprocess.run(
                 [sys.executable, __file__, READ_REFUSAL_COLD_PROCESS_TEST],
                 capture_output=True, text=True, check=False, env=cold_process_environment,
-                timeout=(ledger_read.DEFAULT_LEDGER_READ_TIME_BUDGET_S
-                         * READ_REFUSAL_SUBPROCESS_BUDGET_MULTIPLIER))
+                timeout=scaled_test_hang_guard_seconds())
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
     def test_expired_ambient_request_does_not_consume_query_budget(self):

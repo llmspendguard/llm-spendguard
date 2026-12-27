@@ -11,6 +11,10 @@ align_test_startup_home(prefix="sg-test-bulk-cost-aware-fallback-")
 import os
 import sys
 import tempfile
+import threading
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-bulkcost-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
@@ -36,26 +40,37 @@ ck("codex → gpt-5.6-luna (the CHEAP codex variant) is NOT pricey", lb._arm_fal
 print("-- (2) a bulk fan on an EXPENSIVE arm sheds the paid fallback (no opt-in) — the item errors $0, not billed --")
 # stub the arm set to ONE expensive arm, the governor to always grant, and adapters.call to CAPTURE no_metered_fallback
 _seen = []
+_adapter_completed = threading.Event()
+_clock_origin = time.monotonic()
 _real_arms, _real_call = lb._bulk_arms, lb.adapters.call if hasattr(lb, "adapters") else None
 from spendguard import adapters, dispatch  # noqa: E402
 _real_call = adapters.call
 _real_acq, _real_rel = dispatch.acquire_or_none, dispatch.release
+_real_runtime = lb._fan_runtime_dependencies
+BULK_TEST_DEADLINE_S = 5.0
 
 
 def _fake_call(model, prompt, **kw):
     _seen.append({"model": model, "no_metered_fallback": kw.get("no_metered_fallback")})
+    _adapter_completed.set()
     return {"provider": "openai", "model": model.split(":", 1)[-1], "text": "ok", "error": None, "cost": 0.0,
             "in_tok": 5, "out_tok": 3, "latency": 0.1, "executor": "codex", "finish_reason": "stop"}
 
 
 def _run_bulk(**bulk_kw):
     _seen.clear()
+    _adapter_completed.clear()
     lb._bulk_arms = lambda intent, lanes=None: [("codex", "gpt-5.6-sol")]
     adapters.call = _fake_call
     dispatch.acquire_or_none = lambda *a, **k: 0.0     # a granted slot (truthy-or-0 → not None)
     dispatch.release = lambda *a, **k: None
     try:
-        lb.bulk_delegate(["one task"], intent="warden:describe", deadline_s=5.0, max_workers=1, **bulk_kw)
+        with patch.object(lb, "_fan_runtime_dependencies") as runtime:
+            _, futures = _real_runtime()
+            runtime.return_value = (SimpleNamespace(monotonic=lambda: _clock_origin, sleep=time.sleep), futures)
+            lb.bulk_delegate(["one task"], intent="warden:describe", deadline_s=BULK_TEST_DEADLINE_S,
+                             max_workers=1, **bulk_kw)
+        assert _adapter_completed.is_set(), "bulk returned before the adapter completed"
     finally:
         lb._bulk_arms, adapters.call = _real_arms, _real_call
         dispatch.acquire_or_none, dispatch.release = _real_acq, _real_rel

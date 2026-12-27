@@ -14,10 +14,10 @@ import threading
 from pathlib import Path
 from unittest import mock
 
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 from spendguard.platform import distribution, distribution_user_site
 from spendguard.manage.admission import gate
 
-RESTORE_PROCESS_WAIT_SECONDS = 10
 
 
 def guard_pending_invalid_configuration():
@@ -263,16 +263,16 @@ def guard_distribution_killed_after_commit_recovers_retention():
                                   args=(site, quarantine_root, persisted, pause_reader))
         process.start()
         try:
-            assert persisted.wait(RESTORE_PROCESS_WAIT_SECONDS), 'commit did not complete before timeout'
+            assert persisted.wait(scaled_test_hang_guard_seconds()), 'commit did not complete before timeout'
             with mock.patch.object(distribution, 'distribution_config_value', return_value=str(quarantine_root)):
                 assert distribution.review_distribution_pending_restores(resume=False) == []
             process.terminate()
-            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            process.join(scaled_test_hang_guard_seconds())
             assert process.exitcode is not None and process.exitcode != 0
         finally:
             if process.is_alive():
                 process.terminate()
-            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            process.join(scaled_test_hang_guard_seconds())
             pause_reader.close()
             pause_writer.close()
         assert len([path for path in quarantine_root.iterdir() if path.is_dir() and not path.is_symlink()]) == 2
@@ -357,15 +357,15 @@ def guard_distribution_process_kill_restore_resume():
                                   args=(quarantine, persisted, pause_reader))
         process.start()
         try:
-            assert persisted.wait(RESTORE_PROCESS_WAIT_SECONDS), 'restore did not persist removal before timeout'
+            assert persisted.wait(scaled_test_hang_guard_seconds()), 'restore did not persist removal before timeout'
             process.terminate()
-            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            process.join(scaled_test_hang_guard_seconds())
             assert not process.is_alive(), 'restore process did not terminate'
             assert process.exitcode != 0, 'restore process exited without interruption'
         finally:
             if process.is_alive():
                 process.terminate()
-            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            process.join(scaled_test_hang_guard_seconds())
             pause_reader.close()
             pause_writer.close()
         with mock.patch.object(distribution, 'distribution_config_value', return_value=str(quarantine_root)), \
@@ -435,7 +435,7 @@ def guard_distribution_concurrent_quarantine_root_creation():
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory).resolve()
         quarantine_root = home / 'quarantine'
-        arrivals = threading.Barrier(2, timeout=RESTORE_PROCESS_WAIT_SECONDS)
+        arrivals = threading.Barrier(2, timeout=scaled_test_hang_guard_seconds())
         results = []
         failures = []
 
@@ -451,7 +451,7 @@ def guard_distribution_concurrent_quarantine_root_creation():
             for worker in workers:
                 worker.start()
             for worker in workers:
-                worker.join(RESTORE_PROCESS_WAIT_SECONDS)
+                worker.join(scaled_test_hang_guard_seconds())
             assert all(not worker.is_alive() for worker in workers)
             assert not failures, failures
             assert len(results) == arrivals.parties and len(set(results)) == 1
@@ -475,14 +475,14 @@ def guard_distribution_legacy_adoption_overlaps_staging():
         def pause_legacy(root):
             if threading.current_thread().name == 'legacy-adopter':
                 legacy_entered.set()
-                assert resume_legacy.wait(RESTORE_PROCESS_WAIT_SECONDS)
+                assert resume_legacy.wait(scaled_test_hang_guard_seconds())
             return original_legacy(root)
 
         def pause_staging(*args, **kwargs):
             result = original_mkdir(*args, **kwargs)
             if Path(args[0]).name.startswith(distribution_user_site.USER_SITE_STAGING_PREFIX):
                 staging_entered.set()
-                assert resume_staging.wait(RESTORE_PROCESS_WAIT_SECONDS)
+                assert resume_staging.wait(scaled_test_hang_guard_seconds())
             return result
 
         def run_legacy():
@@ -504,7 +504,7 @@ def guard_distribution_legacy_adoption_overlaps_staging():
             second = threading.Thread(target=run_publisher, name='legacy-publisher')
             first.start()
             try:
-                assert legacy_entered.wait(RESTORE_PROCESS_WAIT_SECONDS)
+                assert legacy_entered.wait(scaled_test_hang_guard_seconds())
                 descriptor = os.open(quarantine_root, os.O_RDONLY)
                 try:
                     try:
@@ -518,16 +518,16 @@ def guard_distribution_legacy_adoption_overlaps_staging():
                     os.close(descriptor)
                 second.start()
                 if not serialized:
-                    assert staging_entered.wait(RESTORE_PROCESS_WAIT_SECONDS)
+                    assert staging_entered.wait(scaled_test_hang_guard_seconds())
                     resume_legacy.set()
-                    first.join(RESTORE_PROCESS_WAIT_SECONDS)
+                    first.join(scaled_test_hang_guard_seconds())
                     assert not first.is_alive()
             finally:
                 resume_legacy.set()
                 resume_staging.set()
-                first.join(RESTORE_PROCESS_WAIT_SECONDS)
+                first.join(scaled_test_hang_guard_seconds())
                 if second.ident is not None:
-                    second.join(RESTORE_PROCESS_WAIT_SECONDS)
+                    second.join(scaled_test_hang_guard_seconds())
             assert not first.is_alive() and not second.is_alive()
             assert not failures, failures
 
@@ -551,7 +551,7 @@ def guard_distribution_overlapping_site_convergences():
             if (threading.current_thread().name == 'first-convergence'
                     and Path(args[0]).name.startswith(distribution_user_site.USER_SITE_STAGING_PREFIX)):
                 persisted.set()
-                assert resume.wait(RESTORE_PROCESS_WAIT_SECONDS), 'first convergence did not resume'
+                assert resume.wait(scaled_test_hang_guard_seconds()), 'first convergence did not resume'
             return result
 
         target = {'version': 'fixture', 'sha': 'fixture'}
@@ -577,7 +577,7 @@ def guard_distribution_overlapping_site_convergences():
             second = threading.Thread(target=converge_overlapping_site, args=(1,), name='second-convergence')
             first.start()
             try:
-                assert persisted.wait(RESTORE_PROCESS_WAIT_SECONDS), 'first staging was not created'
+                assert persisted.wait(scaled_test_hang_guard_seconds()), 'first staging was not created'
                 descriptor = os.open(quarantine_root, os.O_RDONLY)
                 try:
                     try:
@@ -590,15 +590,15 @@ def guard_distribution_overlapping_site_convergences():
                 finally:
                     os.close(descriptor)
                 second.start()
-                assert second_started.wait(RESTORE_PROCESS_WAIT_SECONDS), 'second convergence did not start'
+                assert second_started.wait(scaled_test_hang_guard_seconds()), 'second convergence did not start'
                 if not serialized:
-                    second.join(RESTORE_PROCESS_WAIT_SECONDS)
+                    second.join(scaled_test_hang_guard_seconds())
                     assert not second.is_alive(), 'second convergence did not finish'
             finally:
                 resume.set()
-                first.join(RESTORE_PROCESS_WAIT_SECONDS)
+                first.join(scaled_test_hang_guard_seconds())
                 if second.ident is not None:
-                    second.join(RESTORE_PROCESS_WAIT_SECONDS)
+                    second.join(scaled_test_hang_guard_seconds())
             assert not first.is_alive() and not second.is_alive(), 'convergences did not finish'
             assert results[0][1] is None, results[0]
             assert results[1][1] is None, results[1]
@@ -701,7 +701,7 @@ def guard_distribution_live_staging_check_and_abandonment():
                                   args=(site, quarantine_root, persisted, pause_reader))
         process.start()
         try:
-            assert persisted.wait(RESTORE_PROCESS_WAIT_SECONDS), 'staging was not created'
+            assert persisted.wait(scaled_test_hang_guard_seconds()), 'staging was not created'
             staging = next(path for path in quarantine_root.iterdir() if path.is_dir() and not path.is_symlink())
             before = {str(path.relative_to(quarantine_root)): (str(path.readlink()) if path.is_symlink() else path.read_bytes() if path.is_file() else None)
                       for path in quarantine_root.rglob('*')}
@@ -712,7 +712,7 @@ def guard_distribution_live_staging_check_and_abandonment():
                 assert before == {str(path.relative_to(quarantine_root)): (str(path.readlink()) if path.is_symlink() else path.read_bytes() if path.is_file() else None)
                                   for path in quarantine_root.rglob('*')}
                 pause_writer.send(None)
-                process.join(RESTORE_PROCESS_WAIT_SECONDS)
+                process.join(scaled_test_hang_guard_seconds())
                 assert process.exitcode == 0 and staging.exists()
                 abandoned = distribution.distribute_fleet(check=True)
                 assert str(staging) in str(abandoned['summary']['unreviewed'])
@@ -720,7 +720,7 @@ def guard_distribution_live_staging_check_and_abandonment():
         finally:
             if process.is_alive():
                 process.terminate()
-            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            process.join(scaled_test_hang_guard_seconds())
             pause_reader.close()
             pause_writer.close()
 
@@ -761,14 +761,14 @@ def guard_distribution_killed_before_first_quarantine_audit():
                                   args=(site, quarantine_root, persisted, pause_reader))
         process.start()
         try:
-            assert persisted.wait(RESTORE_PROCESS_WAIT_SECONDS), 'mkdir did not complete before timeout'
+            assert persisted.wait(scaled_test_hang_guard_seconds()), 'mkdir did not complete before timeout'
             process.terminate()
-            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            process.join(scaled_test_hang_guard_seconds())
             assert process.exitcode is not None and process.exitcode != 0
         finally:
             if process.is_alive():
                 process.terminate()
-            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            process.join(scaled_test_hang_guard_seconds())
             pause_reader.close()
             pause_writer.close()
         staging = [path for path in quarantine_root.iterdir() if path.is_dir() and not path.is_symlink()]

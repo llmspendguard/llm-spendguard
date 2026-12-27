@@ -30,6 +30,7 @@ import urllib.error
 import uuid
 from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 MARK_TTL_HOURS = 2
 os.environ["SPENDGUARD_ADVISOR_EXECUTOR"] = "pool"
@@ -58,7 +59,6 @@ COOLING_SECONDS = 60
 ADMISSION_WAIT_SECONDS = 5
 VENDOR_CALL_DEADLINE_SECONDS = 30
 WORKER_TIMEOUT_SECONDS = 0.05
-WORKER_COMPLETION_WAIT_SECONDS = 5
 RESTORATION_CONTENTION_DEADLINE_SECONDS = 0.01
 METERED_TOKENS_REMAINING_MARGIN = 1
 LANE_CONTENTION_LIMIT = 1
@@ -484,16 +484,16 @@ def test_caller_owned_slot_is_reserved_during_contended_fallback():
             dispatch.acquire_explicit_lane(FIRST_LANE, ADMISSION_WAIT_SECONDS)
             try:
                 contender_acquired.set()
-                assert contender_release.wait(WORKER_COMPLETION_WAIT_SECONDS)
+                assert contender_release.wait(scaled_test_hang_guard_seconds())
             finally:
                 dispatch.release_explicit_lane(FIRST_LANE)
 
         thread = threading.Thread(target=contender)
         contender_threads.append(thread)
         thread.start()
-        assert contender_started.wait(WORKER_COMPLETION_WAIT_SECONDS)
+        assert contender_started.wait(scaled_test_hang_guard_seconds())
         if dispatch._held() and dispatch._held()[-1] is None:
-            assert contender_acquired.wait(WORKER_COMPLETION_WAIT_SECONDS)
+            assert contender_acquired.wait(scaled_test_hang_guard_seconds())
 
     with patch.object(dispatch, "_limit", single_caller_slot):
         dispatch.acquire_explicit_lane(FIRST_LANE, ADMISSION_WAIT_SECONDS)
@@ -508,7 +508,8 @@ def test_caller_owned_slot_is_reserved_during_contended_fallback():
             dispatch.release_explicit_lane(FIRST_LANE)
             contender_release.set()
             for thread in contender_threads:
-                thread.join(WORKER_COMPLETION_WAIT_SECONDS)
+                thread.join(scaled_test_hang_guard_seconds())
+                assert not thread.is_alive()
     assert not raised_outcomes([outcome]) and outcome["reply"].get("executor") == SECOND_LANE, outcome
     assert held_after == [f"lane:{FIRST_LANE}"], held_after
     assert not acquired_before_release and contender_acquired.is_set(), contender_acquired.is_set()
@@ -730,7 +731,7 @@ def run_worker_attempt_after_transport_enters(entered, invoke):
 
     def start_and_wait(thread):
         original_start(thread)
-        assert entered.wait(WORKER_COMPLETION_WAIT_SECONDS)
+        assert entered.wait(scaled_test_hang_guard_seconds())
 
     with patch.object(threading.Thread, "start", start_and_wait):
         return invoke()
@@ -746,7 +747,7 @@ def test_timed_out_real_worker_cannot_write_a_late_ledger_row():
     def worker_call(*args, **kwargs):
         entered.set()
         try:
-            assert resume.wait(WORKER_COMPLETION_WAIT_SECONDS)
+            assert resume.wait(scaled_test_hang_guard_seconds())
             calls.record_call("gemini", LANE_MODELS["gemini"].split(":", 1)[1],
                               "subscription", 0.0, outcome="ok", executor=FIRST_LANE)
             return served_lane_reply()
@@ -761,7 +762,7 @@ def test_timed_out_real_worker_cannot_write_a_late_ledger_row():
             assert entered.is_set() and result.get("deadline"), result
             assert whole_call_context() == CALLER_ATTRIBUTION
             resume.set()
-            assert finished.wait(WORKER_COMPLETION_WAIT_SECONDS)
+            assert finished.wait(scaled_test_hang_guard_seconds())
         assert ledger_rows_after(before_rowid) == [], ledger_rows_after(before_rowid)
         assert whole_call_context() == CALLER_ATTRIBUTION
     finally:
@@ -780,7 +781,7 @@ def test_unattributed_timed_out_worker_cannot_write_a_late_ledger_row():
     def worker_call(*args, **kwargs):
         entered.set()
         try:
-            assert resume.wait(WORKER_COMPLETION_WAIT_SECONDS)
+            assert resume.wait(scaled_test_hang_guard_seconds())
             calls.record_call("gemini", LANE_MODELS["gemini"].split(":", 1)[1],
                               "subscription", 0.0, outcome="ok", executor=FIRST_LANE)
             return served_lane_reply()
@@ -795,7 +796,7 @@ def test_unattributed_timed_out_worker_cannot_write_a_late_ledger_row():
                 "fixture prompt", None, 1, WORKER_TIMEOUT_SECONDS))
             assert entered.is_set() and result.get("deadline"), result
             resume.set()
-            assert finished.wait(WORKER_COMPLETION_WAIT_SECONDS)
+            assert finished.wait(scaled_test_hang_guard_seconds())
         assert ledger_rows_after(before_rowid) == [], ledger_rows_after(before_rowid)
         assert whole_call_context() == {}
     finally:

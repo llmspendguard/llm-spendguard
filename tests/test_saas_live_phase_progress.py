@@ -2,6 +2,7 @@
 from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-saas-live-phase-")
 import json
+import fcntl
 import pathlib
 import tempfile
 import threading
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 from spendguard.egress import saas
 from spendguard.platform import fleet, schedule
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 
 def test_saas_state_updates_preserve_concurrent_fields():
@@ -26,39 +28,46 @@ def test_saas_state_updates_preserve_concurrent_fields():
 
 
 def test_saas_state_writers_are_serialized():
-    wait_seconds = 5
     first_entered = threading.Event()
     second_attempted = threading.Event()
     release_first = threading.Event()
     active = []
     overlapped = []
+    original_flock = fcntl.flock
+
+    def observe_state_lock_attempt(handle, operation):
+        if threading.current_thread() is second and operation == fcntl.LOCK_EX:
+            second_attempted.set()
+        return original_flock(handle, operation)
+
     def observe_state_update(path, mutate, **kwargs):
         active.append(True)
         if len(active) > 1:
             overlapped.append(True)
         if not first_entered.is_set():
             first_entered.set()
-            release_first.wait(wait_seconds)
+            assert release_first.wait(scaled_test_hang_guard_seconds())
         active.pop()
     with tempfile.TemporaryDirectory() as directory:
         state_path = pathlib.Path(directory) / "state.json"
         with (patch.object(saas.config, "saas_state_path", return_value=state_path),
-              patch.object(saas.config, "update_json", side_effect=observe_state_update)):
+              patch.object(saas.config, "update_json", side_effect=observe_state_update),
+              patch.object(fcntl, "flock", side_effect=observe_state_lock_attempt)):
             def second_writer():
-                second_attempted.set()
                 saas._set_state(second=True)
             first = threading.Thread(target=saas._set_state, kwargs={"first": True})
             second = threading.Thread(target=second_writer)
             first.start()
             try:
-                assert first_entered.wait(wait_seconds)
+                assert first_entered.wait(scaled_test_hang_guard_seconds())
                 second.start()
-                assert second_attempted.wait(wait_seconds)
+                assert second_attempted.wait(scaled_test_hang_guard_seconds())
+                assert not overlapped
             finally:
                 release_first.set()
-                first.join(wait_seconds)
+                first.join(scaled_test_hang_guard_seconds())
                 if second.ident is not None:
-                    second.join(wait_seconds)
+                    second.join(scaled_test_hang_guard_seconds())
             assert not first.is_alive() and not second.is_alive()
     assert not overlapped, "concurrent state mutations overlapped"
 

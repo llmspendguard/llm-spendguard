@@ -13,6 +13,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix=__name__)
 
 from _private_module_time import private_module_time
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard import config, dispatch
 
@@ -21,7 +22,6 @@ SATURATION_LIMIT = 1
 SATURATION_CAPACITY = 4
 SATURATION_NO_WAIT = 0.0
 SATURATION_WAIT = 2.0
-SATURATION_RELEASE_DELAY = 0.1
 
 with tempfile.TemporaryDirectory() as admission_home, \
         patch.object(config, 'HOME', Path(admission_home)), \
@@ -42,17 +42,49 @@ with tempfile.TemporaryDirectory() as admission_home, \
     assert state['hold_p50_s'] is not None
     assert state['hold_p90_s'] is not None
     handle = dispatch.try_admit(SATURATION_POOL, limit=SATURATION_LIMIT, wait_s=SATURATION_NO_WAIT)
+    attempted = threading.Event()
+    original_acquire = dispatch._acquire_xp
+
+    def observe_saturated_attempt(*args, **kwargs):
+        try:
+            return original_acquire(*args, **kwargs)
+        except dispatch.DispatchTimeout:
+            attempted.set()
+            raise
+
     def release_saturation_test_holder():
-        time.sleep(SATURATION_RELEASE_DELAY)
+        assert attempted.wait(scaled_test_hang_guard_seconds())
         handle.release()
     releaser = threading.Thread(target=release_saturation_test_holder)
-    releaser.start()
-    try:
-        successor = dispatch.try_admit(SATURATION_POOL, limit=SATURATION_LIMIT, wait_s=SATURATION_WAIT)
-        assert successor is not None
-        successor.release()
-    finally:
-        releaser.join()
+    successor_finished = threading.Event()
+    successor_outcome = []
+
+    def admit_saturation_successor():
+        try:
+            successor_outcome.append(dispatch.try_admit(
+                SATURATION_POOL, limit=SATURATION_LIMIT, wait_s=SATURATION_WAIT))
+        except BaseException as error:
+            successor_outcome.append(error)
+        finally:
+            successor_finished.set()
+
+    successor_worker = threading.Thread(target=admit_saturation_successor, daemon=True)
+    with patch.object(dispatch, '_acquire_xp', side_effect=observe_saturated_attempt), \
+            patch.object(dispatch, 'time', private_module_time(dispatch, monotonic=lambda: 0.0)):
+        releaser.start()
+        successor_worker.start()
+        try:
+            assert successor_finished.wait(scaled_test_hang_guard_seconds())
+            assert attempted.is_set(), 'successor never observed the occupied slot'
+            assert len(successor_outcome) == 1 and not isinstance(successor_outcome[0], BaseException)
+            assert successor_outcome[0] is not None
+            successor_outcome[0].release()
+        finally:
+            attempted.set()
+            releaser.join(scaled_test_hang_guard_seconds())
+            assert not releaser.is_alive()
+            successor_worker.join(scaled_test_hang_guard_seconds())
+            assert not successor_worker.is_alive()
 print('PASS hook admission saturation: shed, attribution, duration, wait')
 
 # Expired whole buckets are removed without evicting in-window events.

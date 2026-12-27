@@ -31,6 +31,7 @@ from spendguard import dispatch, model_catalog as mc  # noqa: E402
 
 fails = []
 VENDOR, MODEL = "anthropic", "claude-opus-4-8"
+STORM_ADMISSION_CLOCK_ORIGIN_S = 0.0
 
 # The three mined storm shapes — (intent, N submitted, batchable?) — the exact workloads that generated the 429s.
 STORMS = [("honestreview:repo-review", 3106, True),
@@ -62,7 +63,7 @@ def _reset_governor():
 _reset_governor()
 # Freeze refill so scheduler delays cannot change the three decisions. Obtain the actual cold metered bucket through
 # the governor; no other admission gate or wall-clock deadline can mask its catalog-derived TPM decision.
-with patch.object(dispatch, "time", private_module_time(dispatch, monotonic=Mock(return_value=0.0))):
+with patch.object(dispatch, "time", private_module_time(dispatch, monotonic=Mock(return_value=STORM_ADMISSION_CLOCK_ORIGIN_S))):
     _cold_bucket = dispatch._GOV._bucket(VENDOR, MODEL, skip_lane=True)
     _wait1 = _cold_bucket._tpm_wait_s(900_000)
     _wait2 = _cold_bucket._tpm_wait_s(900_000)
@@ -73,7 +74,8 @@ ck("1. once the seeded tpm budget is consumed, the next COLD metered call is PAC
 
 # ── GUARD 2: a small in-budget call still admits immediately (pacing doesn't tax normal traffic) ──────────────
 _reset_governor()
-_small = dispatch.admit(VENDOR, MODEL, deadline_s=0.5, est_tokens=500, shed=False, skip_lane=True)
+with patch.object(dispatch, "time", private_module_time(dispatch, monotonic=Mock(return_value=STORM_ADMISSION_CLOCK_ORIGIN_S))):
+    _small = dispatch.admit(VENDOR, MODEL, deadline_s=0.5, est_tokens=500, shed=False, skip_lane=True)
 ck("2. a small in-budget metered call admits immediately (no needless delay from the floor)", bool(_small.ok),
    extra=str(_small.error))
 try:
@@ -139,7 +141,8 @@ ck("5b. AIMD additive-INCREASE: sustained success grows the cap back (bounded)",
 
 # ── GUARD 6: metered_only NEVER sheds to a $0 lane under throttle (billing pin holds) ────────────────────────
 _reset_governor()
-a = dispatch.admit(VENDOR, MODEL, deadline_s=0.5, est_tokens=10, shed=True, skip_lane=True)
+with patch.object(dispatch, "time", private_module_time(dispatch, monotonic=Mock(return_value=STORM_ADMISSION_CLOCK_ORIGIN_S))):
+    a = dispatch.admit(VENDOR, MODEL, deadline_s=0.5, est_tokens=10, shed=True, skip_lane=True)
 ck("6. metered_only (skip_lane) admission never sheds to a lane", not getattr(a, "shed", False))
 try:
     a.release()

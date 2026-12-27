@@ -17,6 +17,7 @@ import tomllib
 from threading import Barrier, Lock, get_ident
 from types import SimpleNamespace
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 # Startup enforcement can preload the installed package; exercise this worktree's source instead.
@@ -34,7 +35,6 @@ WHEEL_FIXTURE_POLICY = {"probe_timeout_s": 2.0, "install_timeout_s": 3.0}
 WHEEL_FIXTURE_REAL_GIT_POLICY = {**WHEEL_FIXTURE_POLICY,
                                  "install_timeout_s": distribution.DISTRIBUTION_INSTALL_TIMEOUT_S}
 EDITABLE_POOL_FIXTURE_WORKERS = 3
-EDITABLE_POOL_FIXTURE_WAIT_SECONDS = 10
 EDITABLE_POOL_FIXTURE_FAILURE = "editable fixture failure"
 WHEEL_FIXTURE_SITE_DIRECTORY = "site-packages"
 
@@ -66,7 +66,7 @@ def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
         with events_lock:
             entered.add(python)
             refresh_threads.add(get_ident())
-        rendezvous.wait(timeout=EDITABLE_POOL_FIXTURE_WAIT_SECONDS)
+        rendezvous.wait(timeout=scaled_test_hang_guard_seconds())
         if python == failed_python:
             raise RuntimeError(EDITABLE_POOL_FIXTURE_FAILURE)
         with events_lock:

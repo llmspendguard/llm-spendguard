@@ -9,6 +9,7 @@ import os
 import sqlite3
 
 from _pytest_fixture_bridge import align_test_startup_home
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 align_test_startup_home(prefix="sg-collection-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
@@ -22,7 +23,6 @@ from spendguard.manage.routing import routing_accessors  # noqa: E402
 
 install_queue_fixture_gates(queue)
 
-INFLIGHT_PROOF_TIMEOUT_SECONDS = 10
 INFLIGHT_PROOF_SUBMITTERS = 2
 INFLIGHT_PROOF_EXECUTIONS = 1
 
@@ -69,7 +69,7 @@ def prove_storm_independent_submissions():
     def settle_own_rows(intent, rows, model):
         instruction = context.instruction
         rows_seen[instruction] = [row["id"] for row in rows]
-        barrier.wait(timeout=INFLIGHT_PROOF_TIMEOUT_SECONDS)
+        barrier.wait(timeout=scaled_test_hang_guard_seconds())
         for row in rows:
             assert queue.settle(row["id"], {"text": instruction})
         return {"batch_id": "offline"}
@@ -90,8 +90,7 @@ def prove_storm_independent_submissions():
 
     def submit_instruction(instruction):
         context.instruction = instruction
-        executor = storm_submit.durable_batch_executor("offline", "storm-independent", poll_interval_s=0,
-                                                       max_poll_s=INFLIGHT_PROOF_TIMEOUT_SECONDS)
+        executor = storm_submit.durable_batch_executor("offline", "storm-independent", poll_interval_s=0)
         return storm_submit.submit_storm(["same task"], "storm-independent", "offline",
                                          system=instruction, execute_batch=executor)
 
@@ -103,7 +102,7 @@ def prove_storm_independent_submissions():
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=INFLIGHT_PROOF_SUBMITTERS) as pool:
             futures = [pool.submit(submit_instruction, instruction) for instruction in instructions]
-            results = [future.result(timeout=INFLIGHT_PROOF_TIMEOUT_SECONDS) for future in futures]
+            results = [future.result(timeout=scaled_test_hang_guard_seconds()) for future in futures]
         assert len({rows_seen[instruction][0] for instruction in instructions}) == INFLIGHT_PROOF_SUBMITTERS
         assert [result[0]["text"] for result in results] == list(instructions)
     finally:

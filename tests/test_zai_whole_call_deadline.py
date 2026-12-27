@@ -9,7 +9,9 @@ import socketserver
 import threading
 import time
 from contextlib import contextmanager
-from unittest.mock import Mock, patch
+from unittest.mock import patch
+from _private_module_time import private_module_time
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard.generate.execution import adapters, zai_exec
 from spendguard.manage.admission import LaneRetryableRefusal
@@ -18,7 +20,6 @@ DEADLINE = 0.4
 ADAPTER_DEADLINE = 3.0
 STREAM_DEADLINE = 2.0
 TRICKLE_INTERVAL = 0.08
-WAIT_BOUND = 3.0
 LOCAL_ADDRESS = "127.0.0.1"
 TEST_KEY = "local-only"
 TEST_MODEL = "zai:local-model"
@@ -34,7 +35,7 @@ class ZaiDeadlineServer(socketserver.ThreadingTCPServer):
 class ZaiDeadlineHandler(socketserver.BaseRequestHandler):
     def handle(self):
         server = self.server
-        self.request.settimeout(WAIT_BOUND)
+        self.request.settimeout(scaled_test_hang_guard_seconds())
         try:
             if server.mode == "tls":
                 if self.request.recv(4096):
@@ -88,14 +89,14 @@ class ZaiDeadlineHandler(socketserver.BaseRequestHandler):
 def zai_expiry_after_transport_entry(entered):
     """Let the worker reach the tested stage before expiring its whole-call budget."""
     real_join = threading.Thread.join
-    clock = Mock(wraps=time)
-    clock.monotonic.return_value = time.monotonic()
+    clock_now = {"value": time.monotonic()}
+    clock = private_module_time(zai_exec, monotonic=lambda: clock_now["value"])
 
     def join_zai_after_entry(thread, timeout=None):
         target_args = getattr(thread, "_args", ())
         if target_args and getattr(target_args[0], "__name__", None) == "execute_zai_http_attempt":
-            assert entered.wait(WAIT_BOUND), "transport stage was not reached"
-            clock.monotonic.return_value += timeout
+            assert entered.wait(scaled_test_hang_guard_seconds()), "transport stage was not reached"
+            clock_now["value"] += timeout
             return real_join(thread, 0)
         return real_join(thread, timeout)
 
@@ -110,8 +111,8 @@ def zai_completion_before_expiry():
     real_join = threading.Thread.join
     real_run = threading.Thread.run
     completed = threading.Event()
-    clock = Mock(wraps=time)
-    clock.monotonic.return_value = time.monotonic()
+    frozen_at = time.monotonic()
+    clock = private_module_time(zai_exec, monotonic=lambda: frozen_at)
 
     def run_zai_stream_to_completion(thread):
         target_args = getattr(thread, "_args", ())
@@ -125,7 +126,7 @@ def zai_completion_before_expiry():
     def join_zai_completed_stream(thread, timeout=None):
         target_args = getattr(thread, "_args", ())
         if target_args and getattr(target_args[0], "__name__", None) == "execute_zai_http_attempt":
-            assert completed.wait(WAIT_BOUND), "streaming worker did not complete"
+            assert completed.wait(scaled_test_hang_guard_seconds()), "streaming worker did not complete"
             return real_join(thread, 0)
         return real_join(thread, timeout)
 
@@ -151,7 +152,7 @@ def zai_deadline_server(mode):
         finally:
             server.release.set()
             server.shutdown()
-            thread.join(WAIT_BOUND)
+            thread.join(scaled_test_hang_guard_seconds())
             assert not thread.is_alive()
 
 
@@ -255,7 +256,7 @@ def test_zai_delayed_connect_obeys_whole_deadline():
                 assert entered.is_set() and not release.is_set()
             finally:
                 release.set()
-            assert finished.wait(WAIT_BOUND)
+            assert finished.wait(scaled_test_hang_guard_seconds())
             assert not server.received.is_set()
 
 
@@ -266,7 +267,7 @@ def test_zai_stalled_tls_obeys_whole_deadline():
         assert_zai_deadline_refusal(result)
         assert server.received.is_set() and server.holding.is_set() and not server.release.is_set()
         server.release.set()
-        assert server.eof.wait(WAIT_BOUND)
+        assert server.eof.wait(scaled_test_hang_guard_seconds())
 
 
 def test_zai_lookup_expiry_never_sends():
@@ -292,7 +293,7 @@ def test_zai_lookup_expiry_never_sends():
                 assert_zai_deadline_refusal(result)
             finally:
                 release.set()
-            assert finished.wait(WAIT_BOUND)
+            assert finished.wait(scaled_test_hang_guard_seconds())
             assert not server.received.is_set()
 
 
@@ -303,7 +304,7 @@ def test_zai_steady_stream_finishes_within_deadline():
         assert result["error"] is None, result
         assert result["text"] == "ok"
         assert result["in_tok"] == 1 and result["out_tok"] == 2
-        assert server.eof.wait(WAIT_BOUND)
+        assert server.eof.wait(scaled_test_hang_guard_seconds())
 
 
 if __name__ == "__main__":

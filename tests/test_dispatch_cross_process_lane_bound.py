@@ -13,12 +13,13 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-dispatch-cross-process-lane-bound-")
 import os
+import select
 import sys
 import tempfile
-import time
 import subprocess
 import textwrap
 from unittest import mock
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -43,30 +44,29 @@ if dispatch._xp_off():
     sys.exit(0)
 
 KEY = "lane:testplan"
+HELPER_HELD_SIGNAL = "held"
+HELPER_RELEASED_SIGNAL = "released"
 HOME = os.environ["SPENDGUARD_HOME"]
 held_flag = os.path.join(HOME, "helper_held")
-release_flag = os.path.join(HOME, "helper_release")
 
-# A helper PROCESS that grabs the single slot, signals HELD, waits for the release flag, then frees it. Sharing
+# A helper PROCESS that grabs the single slot, signals HELD, waits for stdin, then frees it. Sharing
 # SPENDGUARD_HOME means it shares the slot dir, so its flock and ours coordinate across the process boundary.
 helper_src = textwrap.dedent(f"""
-    import os, time
+    import os, sys
     from spendguard import dispatch
-    slot = dispatch._acquire_xp({KEY!r}, 1, 10)
+    slot = dispatch._acquire_xp({KEY!r}, 1, {scaled_test_hang_guard_seconds()!r})
     open({held_flag!r}, 'w').close()
-    for _ in range(200):
-        if os.path.exists({release_flag!r}):
-            break
-        time.sleep(0.05)
+    print({HELPER_HELD_SIGNAL!r}, flush=True)
+    sys.stdin.readline()
     slot.release()
+    print({HELPER_RELEASED_SIGNAL!r}, flush=True)
 """)
 
-proc = subprocess.Popen([sys.executable, "-c", helper_src], env=dict(os.environ))
-for _ in range(200):
-    if os.path.exists(held_flag):
-        break
-    time.sleep(0.05)
-ck("helper subprocess acquired the single cross-process slot", os.path.exists(held_flag))
+proc = subprocess.Popen([sys.executable, "-c", helper_src], env=dict(os.environ),
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+ready, _, _ = select.select([proc.stdout], [], [], scaled_test_hang_guard_seconds())
+ck("helper subprocess acquired the single cross-process slot",
+   bool(ready) and proc.stdout.readline().strip() == HELPER_HELD_SIGNAL and os.path.exists(held_flag))
 
 timed_out = False
 try:
@@ -75,8 +75,11 @@ except dispatch.DispatchTimeout:
     timed_out = True
 ck("a second PROCESS cannot take the held lane slot — it times out (co-governed across processes)", timed_out)
 
-open(release_flag, "w").close()
-proc.wait(timeout=10)
+proc.stdin.write("\n")
+proc.stdin.flush()
+ready, _, _ = select.select([proc.stdout], [], [], scaled_test_hang_guard_seconds())
+ck("helper signalled slot release", bool(ready) and proc.stdout.readline().strip() == HELPER_RELEASED_SIGNAL)
+proc.wait(timeout=scaled_test_hang_guard_seconds())
 acquired, got = False, None
 try:
     got = dispatch._acquire_xp(KEY, 1, 3)            # helper released → slot must be free (no stale lock)

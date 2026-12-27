@@ -334,8 +334,10 @@ def test_archive_maintenance_records_budget_deferral_once():
     with tempfile.TemporaryDirectory() as directory, \
             patch("spendguard.store.configuration.home_dir", return_value=Path(directory)):
         operation = MagicMock(return_value={"complete": False, "deferred": "insufficient budget"})
-        result = lane_queue.run_archive_index_maintenance_batches(
-            operation, budget_seconds=DEFERRAL_TEST_BUDGET_SECONDS, status_name="fixture")
+        with patch.object(lane_queue, "time", private_module_time(
+                lane_queue, monotonic=Mock(return_value=0.0))):
+            result = lane_queue.run_archive_index_maintenance_batches(
+                operation, budget_seconds=DEFERRAL_TEST_BUDGET_SECONDS, status_name="fixture")
         lane_queue.record_background_maintenance_outcome("fixture", result, 0)
         saved = lane_queue.read_background_maintenance_status()["latest"]["fixture"]["result"]
         assert saved["deferred"] == "insufficient budget"

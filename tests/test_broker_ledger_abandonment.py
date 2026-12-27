@@ -8,6 +8,7 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -80,11 +81,12 @@ class BrokerLedgerAbandonmentGuards(unittest.TestCase):
         results = []
         invocation_count = 0
         watchdog_armed = threading.Event()
+        next_lease_allowed = threading.Event()
         watchdog_origin = time.monotonic()
         pool_time = Mock(wraps=time)
         pool_time.monotonic.side_effect = lambda: (
             watchdog_origin + (POOL_WAL_WATCHDOG_S * BROKER_WAL_SCHEDULING_MULTIPLIER
-                               if watchdog_armed.is_set() else 0))
+                               if watchdog_armed.is_set() and not next_lease_allowed.is_set() else 0))
 
         def invoke_pool_snapshot_fixture(**kwargs):
             nonlocal invocation_count
@@ -113,7 +115,8 @@ class BrokerLedgerAbandonmentGuards(unittest.TestCase):
                                    ensure_running=Mock(return_value=object()),
                                    shutdown=Mock(), running=Mock(return_value=True),
                                    seconds_since_last_activity=lambda: (
-                                       POOL_WAL_STUB_IDLE_S if watchdog_armed.is_set() else 0))
+                                       POOL_WAL_STUB_IDLE_S if watchdog_armed.is_set()
+                                       and not next_lease_allowed.is_set() else 0))
 
         pool = codex_daemon._CodexDaemonPool(create_pool_snapshot_worker, size=POOL_WAL_FIXTURE_SIZE)
         caller = threading.Thread(target=lambda: results.append(
@@ -122,20 +125,21 @@ class BrokerLedgerAbandonmentGuards(unittest.TestCase):
             with patch.object(config, "LEDGER_QUERY_DEADLINE_S", BROKER_WAL_READ_DEADLINE_S), \
                     patch.object(codex_daemon, "time", pool_time):
                 caller.start()
-                self.assertTrue(started.wait(BROKER_WAL_WAIT_S))
+                self.assertTrue(started.wait(scaled_test_hang_guard_seconds()))
                 writer.execute(BROKER_WAL_INSERT, (BROKER_WAL_SCHEMA,))
                 writer.commit()
                 writer.execute("PRAGMA busy_timeout=0")
                 self.assertNotEqual(writer.execute(BROKER_WAL_CHECKPOINT_SQL).fetchone()[0], 0)
                 self.assertTrue(caller.is_alive(), "watchdog fired before snapshot readiness")
                 watchdog_armed.set()
-                caller.join(BROKER_WAL_WAIT_S)
+                caller.join(scaled_test_hang_guard_seconds())
                 self.assertFalse(caller.is_alive())
                 self.assertIn("deadline expired", results[0]["error"])
-                self.assertTrue(released.wait(BROKER_WAL_WAIT_S),
+                self.assertTrue(released.wait(scaled_test_hang_guard_seconds()),
                                 "watchdog recycled the worker but detached its ledger read")
                 self.assertTrue(failures, "watchdog must surface typed read abandonment")
                 self.assertEqual(writer.execute(BROKER_WAL_CHECKPOINT_SQL).fetchone(), (0, 0, 0))
+                next_lease_allowed.set()
                 next_result = pool.run_warm(__name__, timeout=POOL_WAL_WATCHDOG_S)
                 self.assertEqual(next_result, {"text": __name__},
                                  "abandoned scan starved the next pool lease or ledger read")

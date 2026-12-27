@@ -23,6 +23,13 @@ align_test_startup_home(prefix="sg-test-lane-shed-to-metered-")
 import os
 import sys
 import tempfile
+import threading
+import time
+from contextlib import ExitStack
+from types import SimpleNamespace
+from unittest.mock import patch
+from _private_module_time import private_module_time
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-shed-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
@@ -42,6 +49,12 @@ fails = []
 # ── stubs: "anthropic" rides the claude-code $0 lane; "openai" is metered-only. No real model is ever touched ──
 _LANE = ("claude-code", object())          # a truthy (lane_name, exec_module) — what _lane_for returns when active
 _calls_seen = []                            # every adapters.call the attempt makes, with the metered_only it received
+
+
+class FreeLaneCompletionThread(threading.Thread):
+    def join(self, timeout=None):
+        super().join(timeout=scaled_test_hang_guard_seconds())
+        assert not self.is_alive(), "free lane adapter did not finish"
 
 
 def _fake_lane_for(prov, *, include_cooling=False):
@@ -69,7 +82,14 @@ record_script_check(fails, "skip_lane=True → the metered vendor bucket (vendor
 # ── 5. the $0 default is intact: an UNSATURATED lane still serves the call on the lane (no needless metered) ───
 print("\n-- an unsaturated $0 lane still serves the call (the shed does not fire when the lane is free) --")
 _calls_seen.clear()
-res = vendor_call.call("anthropic", "claude-haiku-4-5", "hi", deadline_s=5, max_tokens=100, purpose="test:free")
+free_lane_clock = time.monotonic()
+with ExitStack() as clocks:
+    for module in (vendor_call, dispatch):
+        clocks.enter_context(patch.object(module, "time", private_module_time(
+            module, monotonic=lambda: free_lane_clock)))
+    clocks.enter_context(patch.object(vendor_call, "threading", SimpleNamespace(Thread=FreeLaneCompletionThread)))
+    res = vendor_call.call("anthropic", "claude-haiku-4-5", "hi", deadline_s=5,
+                           max_tokens=100, purpose="test:free")
 record_script_check(fails, "a free lane serves the call", res.ok)
 record_script_check(fails, "...and it did NOT force metered (rode the $0 lane, metered_only=False)",
    len(_calls_seen) == 1 and _calls_seen[0]["metered_only"] is False)

@@ -22,6 +22,8 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 
 import builtins, importlib, inspect, json, sys as _sys, time
 from unittest.mock import Mock, patch
+from _private_module_time import private_module_time
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 from spendguard import vendor_call as vc, output_contract as oc, adapters, pricing
 
 failures = 0
@@ -112,7 +114,6 @@ _real_attempt = vc._attempt
 C_DEADLINE_SECONDS = 1.0
 C_RETRY_ATTEMPTS = 2
 C_REQUEST_MAX_TOKENS = 100
-C_HARNESS_WATCHDOG_SECONDS = 5.0
 
 
 def _unbounded_attempt(vendor, model, prompt, system, max_tokens, budget_s, schema=None,
@@ -144,8 +145,8 @@ def _c_probe():
     c_release_adapter = threading.Event()
     c_join_budgets = []
     c_threads = []
-    clock = Mock(wraps=time)
-    clock.monotonic.return_value = time.monotonic()
+    clock_now = {"value": time.monotonic()}
+    clock = private_module_time(vc, monotonic=lambda: clock_now["value"])
 
     class VendorDeadlineThread:
         def __init__(self, *args, **kwargs):
@@ -156,14 +157,14 @@ def _c_probe():
             self.worker.start()
 
         def join(self, timeout=None):
-            assert c_adapter_started.wait(C_HARNESS_WATCHDOG_SECONDS), "C_HARNESS_WATCHDOG_SECONDS: adapter start"
+            assert c_adapter_started.wait(scaled_test_hang_guard_seconds()), "adapter start"
             c_join_budgets.append(timeout)
             if timeout is None:
                 c_release_adapter.set()
-                self.worker.join(C_HARNESS_WATCHDOG_SECONDS)
-                assert not self.worker.is_alive(), "C_HARNESS_WATCHDOG_SECONDS: adapter join"
+                self.worker.join(scaled_test_hang_guard_seconds())
+                assert not self.worker.is_alive(), "adapter join"
             else:
-                clock.monotonic.return_value += timeout
+                clock_now["value"] += timeout
 
         def is_alive(self):
             return self.worker.is_alive()
@@ -173,7 +174,7 @@ def _c_probe():
 
     def _c_hanging_adapter(*args, **kwargs):
         c_adapter_started.set()
-        assert c_release_adapter.wait(C_HARNESS_WATCHDOG_SECONDS), "C_HARNESS_WATCHDOG_SECONDS: adapter release"
+        assert c_release_adapter.wait(scaled_test_hang_guard_seconds()), "adapter release"
         c_adapter_finished.set()
         return {"text": "late", "finish_reason": "stop"}
 
@@ -195,8 +196,8 @@ def _c_probe():
 
             call_thread = threading.Thread(target=_c_run_call, daemon=True)
             call_thread.start()
-            call_thread.join(C_HARNESS_WATCHDOG_SECONDS)
-            assert not call_thread.is_alive(), "C_HARNESS_WATCHDOG_SECONDS: vendor call"
+            call_thread.join(scaled_test_hang_guard_seconds())
+            assert not call_thread.is_alive(), "vendor call"
             if "error" in outcome:
                 raise outcome["error"]
             r = outcome["result"]
@@ -205,8 +206,8 @@ def _c_probe():
         c_release_adapter.set()
         try:
             for thread in c_threads:
-                thread.join(C_HARNESS_WATCHDOG_SECONDS)
-                assert not thread.is_alive(), "C_HARNESS_WATCHDOG_SECONDS: cleanup join"
+                thread.join(scaled_test_hang_guard_seconds())
+                assert not thread.is_alive(), "cleanup join"
         finally:
             _a.call = real
     return (c_adapter_started.is_set()

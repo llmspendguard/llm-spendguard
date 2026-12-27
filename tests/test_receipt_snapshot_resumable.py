@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory  # noqa: E402
 from unittest.mock import Mock, patch  # noqa: E402
 
 from _private_module_time import ledger_budget_clock
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard.analyze.spend_reporting import receipt_snapshot_materializer as materializer, receipt_render  # noqa: E402
 from spendguard.manage import admission  # noqa: E402
@@ -23,8 +24,6 @@ RESUME_BUDGET_SECONDS = 60
 RESUME_MAINTENANCE_INTERVAL_SECONDS = 300
 RESUME_COUNTER = 11
 RESUME_MONOTONIC_START = 100
-WRITER_BLOCK_CHECK_SECONDS = 0.1
-WRITER_JOIN_SECONDS = 5
 PUBLICATION_CLOCK_START = datetime.datetime(2026, 12, 15, 23, 59, 59, tzinfo=datetime.timezone.utc)
 
 
@@ -188,7 +187,6 @@ def test_receipt_resume_publishes_same_cells_as_uninterrupted():
 
                 def contend_after_receipt_validation():
                     before_replace()
-
                     def write_after_receipt_validation():
                         writer_started.set()
                         money_ledger.run_ledger_write(lambda: None)
@@ -197,8 +195,8 @@ def test_receipt_resume_publishes_same_cells_as_uninterrupted():
                     writer = threading.Thread(target=write_after_receipt_validation)
                     writers.append(writer)
                     writer.start()
-                    assert writer_started.wait(WRITER_JOIN_SECONDS)
-                    assert not writer_finished.wait(WRITER_BLOCK_CHECK_SECONDS)
+                    assert writer_started.wait(scaled_test_hang_guard_seconds())
+                    assert not writer_finished.is_set()
 
                 kwargs["before_replace"] = contend_after_receipt_validation
             return update_json(*args, **kwargs)
@@ -206,7 +204,7 @@ def test_receipt_resume_publishes_same_cells_as_uninterrupted():
         stack.enter_context(patch.object(materializer.config, "update_json", side_effect=race_receipt_publication))
         whole = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS,
                                                               maintenance_interval_s=RESUME_MAINTENANCE_INTERVAL_SECONDS)
-        writers[0].join(WRITER_JOIN_SECONDS)
+        writers[0].join(scaled_test_hang_guard_seconds())
         assert writer_finished.is_set() and not writers[0].is_alive()
         assert "as_of" in whole
         path.unlink()

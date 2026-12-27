@@ -16,14 +16,13 @@ from unittest.mock import patch
 from unittest.mock import MagicMock
 
 from spendguard.manage.token_operations import lane_queue
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 TEST_LARGE_FILE_IDENTITY = 1 << 63
 TEST_BOUND_BYTES = 96
 TEST_ROW_COUNT = 7
 TEST_OVERSIZED_TASK_BYTES = TEST_BOUND_BYTES * 3
 TEST_METADATA_BOUND_BYTES = TEST_BOUND_BYTES * 8
-TEST_OWNER_WAIT_SECONDS = 0.1
-TEST_OWNER_JOIN_SECONDS = 5
 
 
 def verify_legacy_queue_archive_split_resume():
@@ -194,8 +193,15 @@ def verify_legacy_build_waits_for_active_owner():
         building = Path(str(lane_queue._queue_archive_index_path(str(archive))) + ".building")
         before = building.read_bytes()
         lock_path = Path(str(lane_queue._queue_archive_index_path(str(archive))) + ".lock")
-        entered, finished = threading.Event(), threading.Event()
+        entered, attempted, finished = threading.Event(), threading.Event(), threading.Event()
         result = []
+        original_flock = fcntl.flock
+        worker = None
+
+        def observe_archive_lock_attempt(handle, operation):
+            if threading.current_thread() is worker and operation == fcntl.LOCK_EX:
+                attempted.set()
+            return original_flock(handle, operation)
 
         def resume():
             entered.set()
@@ -204,14 +210,15 @@ def verify_legacy_build_waits_for_active_owner():
             finally:
                 finished.set()
 
-        with lock_path.open("a") as owner:
+        with lock_path.open("a") as owner, patch.object(fcntl, "flock", side_effect=observe_archive_lock_attempt):
             fcntl.flock(owner, fcntl.LOCK_EX)
             worker = threading.Thread(target=resume)
             worker.start()
-            assert entered.wait(TEST_OWNER_JOIN_SECONDS)
-            assert not finished.wait(TEST_OWNER_WAIT_SECONDS)
+            assert entered.wait(scaled_test_hang_guard_seconds())
+            assert attempted.wait(scaled_test_hang_guard_seconds())
+            assert not finished.is_set()
             assert building.read_bytes() == before
-        worker.join(TEST_OWNER_JOIN_SECONDS)
+        worker.join(scaled_test_hang_guard_seconds())
         assert not worker.is_alive()
         assert result[0]["cursor"] > first["cursor"]
 

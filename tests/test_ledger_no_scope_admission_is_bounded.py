@@ -24,6 +24,7 @@ import unittest
 from unittest.mock import patch
 
 from _pytest_fixture_bridge import align_test_startup_home
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 align_test_startup_home(prefix=__name__)
 
@@ -34,7 +35,6 @@ from spendguard.store.money_ledger import ledger_deadletter, ledger_writer
 from spendguard.store.spend_search import ledger_read
 
 NO_SCOPE_ADMISSION_PROBE_BUDGET_S = 0.05
-NO_SCOPE_ADMISSION_JOIN_TIMEOUT_S = 5.0
 NO_SCOPE_LEASE_CONTENTION_BUDGET_S = 0.02
 NO_SCOPE_LEASE_EVENT_USD = "1.125000001"
 
@@ -57,6 +57,7 @@ class NoScopeLedgerAdmissionBoundGuards(unittest.TestCase):
         self.assertTrue(held_admission_lock.acquire())  # never released: any unbounded acquire blocks forever
         self.addCleanup(held_admission_lock.release)
         probe_outcome = {}
+        refusal_recorded = threading.Event()
 
         def attempt_contended_no_scope_admission():
             # A fresh thread carries no contextvars, so no ledger request scope is active.
@@ -67,10 +68,13 @@ class NoScopeLedgerAdmissionBoundGuards(unittest.TestCase):
                         probe_outcome["result"] = "acquired"  # impossible: the lock is held
             except BaseException as admission_error:  # noqa: BLE001 - record any outcome for the assertion
                 probe_outcome["result"] = type(admission_error).__name__
+            finally:
+                refusal_recorded.set()
 
         worker = threading.Thread(target=attempt_contended_no_scope_admission)
         worker.start()
-        worker.join(timeout=NO_SCOPE_ADMISSION_JOIN_TIMEOUT_S)
+        self.assertTrue(refusal_recorded.wait(scaled_test_hang_guard_seconds()))
+        worker.join(timeout=scaled_test_hang_guard_seconds())
         self.assertFalse(worker.is_alive(),
                          "no-scope writer-lock admission waited unbounded on a held lock")
         self.assertEqual(probe_outcome.get("result"), "LedgerQueryDeadline")

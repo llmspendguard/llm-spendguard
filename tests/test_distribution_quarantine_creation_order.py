@@ -8,10 +8,10 @@ import os
 import tempfile
 from pathlib import Path
 from unittest import mock
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard.platform import distribution_user_site
 
-QUARANTINE_CREATION_WAIT_SECONDS = 10
 
 
 def guard_distribution_external_quarantine_creation_order():
@@ -31,7 +31,7 @@ def guard_distribution_external_quarantine_creation_order():
             result = original_mkdir(path, *args, **kwargs)
             if path == quarantine and multiprocessing.current_process().name == 'creator':
                 created.set()
-                assert second_attempted.wait(QUARANTINE_CREATION_WAIT_SECONDS)
+                assert second_attempted.wait(scaled_test_hang_guard_seconds())
             return result
 
         def observe_second_lock(fd, operation):
@@ -60,13 +60,13 @@ def guard_distribution_external_quarantine_creation_order():
             try:
                 creator.start()
                 started.append(creator)
-                assert created.wait(QUARANTINE_CREATION_WAIT_SECONDS)
+                assert created.wait(scaled_test_hang_guard_seconds())
                 contender.start()
                 started.append(contender)
                 for process in started:
-                    process.join(QUARANTINE_CREATION_WAIT_SECONDS)
+                    process.join(scaled_test_hang_guard_seconds())
                 assert all(not process.is_alive() for process in started)
-                outcomes = [results.get(timeout=QUARANTINE_CREATION_WAIT_SECONDS) for _ in started]
+                outcomes = [results.get(timeout=scaled_test_hang_guard_seconds()) for _ in started]
                 assert all(status == 'ok' for status, _ in outcomes), outcomes
                 assert len({value for _, value in outcomes}) == 1
             finally:

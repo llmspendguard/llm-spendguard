@@ -14,6 +14,7 @@ import contextlib
 import io
 from pathlib import Path
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard.store.reference_data import lane_registry
 from spendguard.generate.execution import (
@@ -154,12 +155,14 @@ def test_dead_unadopted_handoff_is_settled_from_journal_identity():
 def test_live_executor_reader_cannot_take_answer():
     job_id, execution_id = create_answer_projection_job()
     release_executor = threading.Event()
+    reader_finished = threading.Event()
     executor_finished = threading.Event()
     payload = answer_projection_payload()
     execution_journal.terminalize_durable_execution(execution_id, "lost")
 
     def finish_after_reader():
-        release_executor.wait(ANSWER_PROJECTION_WAIT_S)
+        assert release_executor.wait(scaled_test_hang_guard_seconds())
+        assert reader_finished.is_set(), "executor was released before the reader completed"
         complete_answer_projection_job(job_id, execution_id, payload)
         executor_finished.set()
 
@@ -168,9 +171,11 @@ def test_live_executor_reader_cannot_take_answer():
     try:
         between = delegate_jobs.read_delegate_job_result(job_id)
         assert between["state"] == delegate_jobs.DELEGATE_JOB_RUNNING_STATE, between
+        reader_finished.set()
     finally:
         release_executor.set()
-        executor.join(ANSWER_PROJECTION_WAIT_S)
+        executor.join(scaled_test_hang_guard_seconds())
+    assert not executor.is_alive()
     assert executor_finished.is_set()
     final = delegate_jobs.read_delegate_job_result(job_id)
     assert final == {**payload, "state": delegate_jobs.DELEGATE_JOB_DONE_STATE}, final

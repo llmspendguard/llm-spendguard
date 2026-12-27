@@ -12,13 +12,13 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard.generate.execution import adapters
 from spendguard.platform import fleet, platform_accessors
 
 REGISTRATION_TEST_DELAY_SECONDS = 0.4
 REGISTRATION_TEST_WAIT_SECONDS = 0.3
-REGISTRATION_TEST_MARGIN_SECONDS = 5
 REGISTRATION_CHILD_WATCHDOG_SECONDS = fleet._CONSUMER_EDITABLE_REFRESH_TIMEOUT_S
 REGISTRATION_CHILD_SLOW = "slow"
 REGISTRATION_CHILD_HANG = "hang"
@@ -47,7 +47,7 @@ def run_registration_exit_child(mode):
     if mode == REGISTRATION_CHILD_HANG:
         adapters.CONSUMER_REGISTRATION_EXIT_WAIT_SECONDS = REGISTRATION_TEST_WAIT_SECONDS
     adapters.call("fixture-model", "fixture-prompt")
-    assert started.wait(REGISTRATION_TEST_MARGIN_SECONDS)
+    assert started.wait(scaled_test_hang_guard_seconds())
     print(os.getpid(), flush=True)
 
 

@@ -10,6 +10,7 @@ import pathlib
 import subprocess
 import threading
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard import config
 from spendguard.generate.execution import grok_exec
@@ -17,7 +18,6 @@ from spendguard.manage.token_operations import dispatch
 
 TEST_POOL_CAPACITY = 2
 TEST_CALL_COUNT_PAST_CAPACITY = TEST_POOL_CAPACITY + 1
-TEST_WAIT_SECONDS = 2
 TEST_GROK_EXECUTABLE = "/mock/grok"
 TEST_AGENTIC_DIRECTORY = "/mock/workspace"
 failures = []
@@ -49,7 +49,7 @@ def blocking_process_runner(command, **_kwargs):
         entered_sockets.append(command[socket_flag_index + 1])
         if len(entered_sockets) == TEST_POOL_CAPACITY:
             capacity_reached.set()
-    if not release_calls.wait(TEST_WAIT_SECONDS):
+    if not release_calls.wait(scaled_test_hang_guard_seconds()):
         raise TimeoutError("test release signal did not arrive")
     return successful_grok_process()
 
@@ -64,7 +64,7 @@ try:
         with ThreadPoolExecutor(max_workers=TEST_CALL_COUNT_PAST_CAPACITY) as executor:
             futures = [executor.submit(grok_exec.run_prompt, f"prompt-{index}")
                        for index in range(TEST_CALL_COUNT_PAST_CAPACITY)]
-            reached = capacity_reached.wait(TEST_WAIT_SECONDS)
+            reached = capacity_reached.wait(scaled_test_hang_guard_seconds())
             with entered_lock:
                 initial_count = len(entered_sockets)
                 initial_distinct_count = len(set(entered_sockets))
