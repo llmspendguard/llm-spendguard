@@ -7,6 +7,7 @@ Release acceptance promises and their record verdicts share this declaration.
 Wheel building and vendor operations belong to the distribution owner.
 """
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from importlib import import_module
 from importlib.util import find_spec
 from importlib.resources import files
@@ -26,6 +27,15 @@ ACCEPTANCE_NO_RESULT = "no_result"
 READINESS_SUCCESS_EXIT = 0
 READINESS_INCOMPLETE_EXIT = 1
 READINESS_REPORT_STATES = ("PASS", "FAIL", "UNREVIEWED")
+
+# Release evidence is merged across independent measurements of one commit and
+# wheel. A prior pass remains usable only until the tag's creation time exceeds
+# the declared age limit. Checking against publication time would make a slow
+# publish invalidate a fully measured release after its tag was already cut.
+# A row that was never measured has no timestamp that can be inferred safely.
+# Waivers attach to exact rows, so an outage on one vendor or Python edge does
+# not silently excuse another edge. The public tag carries only the reason code;
+# the operator and diagnostic details remain in the local record.
 
 @dataclass(frozen=True)
 class CapabilityReadinessEvidence:
@@ -54,13 +64,36 @@ class CapabilityReadinessOutcome:
     evidence: tuple[str, ...]
 
 
-def acceptance_waiver_names(record):
-    """Accept written waivers only when they name a reason and a person."""
-    return {waiver["name"] for waiver in record.get("waivers", ())
-            if waiver.get("reason", "").strip() and waiver.get("waived_by", "").strip()}
+def acceptance_waiver_names(record, row_ids, reasons):
+    """Return declared row waivers and whether any waiver was malformed."""
+    waivers = record.get("waivers", ())
+    valid = [waiver for waiver in waivers if isinstance(waiver, dict)
+             and waiver.get("name") in row_ids and waiver.get("reason") in reasons]
+    return {waiver["name"] for waiver in valid}, len(valid) != len(waivers)
 
 
-def judge_release_acceptance(record, *, commit, wheel_content_sha256, phase, rows):
+def acceptance_row_status_at_time(result, reference, maximum_age):
+    """A measured row expires against the annotated tag's creation time."""
+    state = result.get("state")
+    if state not in ACCEPTANCE_STATUSES:
+        return ACCEPTANCE_NO_RESULT
+    try:
+        measured = datetime.fromisoformat(result["measured_at"])
+        age = (reference - measured).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        return ACCEPTANCE_NOT_EVALUATED
+    return state if measured.tzinfo is not None and 0 <= age <= maximum_age else ACCEPTANCE_NOT_EVALUATED
+
+
+def acceptance_release_identity_gaps(record, commit, wheel_content_sha256):
+    """A row waiver cannot turn a different commit or wheel into this release."""
+    return [{"name": label, "state": f"record is for {record.get(field) or 'nothing'}, not {expected}"}
+            for label, field, expected in (("commit", "commit", commit),
+                                           ("wheel", "wheel_content_sha256", wheel_content_sha256))
+            if not expected or record.get(field) != expected]
+
+
+def judge_release_acceptance(record, *, commit, wheel_content_sha256, phase, rows, as_of=None):
     """Decide whether one recorded phase accepts the exact release artifact.
 
     ``rows`` is the complete declared route matrix, supplied by the release
@@ -68,28 +101,39 @@ def judge_release_acceptance(record, *, commit, wheel_content_sha256, phase, row
     wheel building, vendor calls, and the host that wrote the record.
 
     A failed or missing row is a named gap unless a written waiver names that
-    row or its promise. A waiver never repairs a commit or wheel mismatch.
+    row. A waiver never repairs a commit or wheel mismatch.
     Rows with unknown states count as missing results, so a partially written
     record cannot accidentally become green. The caller can display all gaps
     together; one broken route does not hide the other routes' outcomes.
     """
+    from spendguard.store.configuration import declared_setting_entries, declared_setting_value
+
     record = record or {}
-    results, waived = record.get("results", {}), acceptance_waiver_names(record)
-    gaps = [{"name": label, "state": f"record is for {record.get(field) or 'nothing'}, not {expected}"}
-            for label, field, expected in (("commit", "commit", commit),
-                                           ("wheel", "wheel_content_sha256", wheel_content_sha256))
-            if not expected or record.get(field) != expected]
+    declared_setting_entries()
+    maximum_age = int(declared_setting_value("release_acceptance", "max_row_age_seconds"))
+    if maximum_age < 0:
+        raise ValueError("release acceptance maximum row age must be nonnegative")
+    policy = json.loads(files("spendguard").joinpath(READINESS_MANIFEST_RESOURCE).read_text(encoding="utf-8"))["acceptance_policy"]
+    reference = datetime.fromisoformat(as_of) if isinstance(as_of, str) else as_of or datetime.now(timezone.utc)
+    if reference.tzinfo is None:
+        raise ValueError("release acceptance reference time needs a timezone")
+    results = record.get("results", {})
+    waived, invalid_waiver = acceptance_waiver_names(record, {row["id"] for row in rows}, policy["waiver_reasons"])
+    gaps = acceptance_release_identity_gaps(record, commit, wheel_content_sha256)
+    if invalid_waiver:
+        gaps.append({"name": "waiver", "state": "undeclared row or reason"})
     counts = dict.fromkeys((*ACCEPTANCE_STATUSES, ACCEPTANCE_NO_RESULT, "waived"), 0)
     for row in rows:
         result = results.get(row["id"], {})
-        status = result.get("state") if result.get("state") in ACCEPTANCE_STATUSES else ACCEPTANCE_NO_RESULT
+        status = acceptance_row_status_at_time(result, reference, maximum_age)
         counts[status] += 1
         if status == ACCEPTANCE_PASSED:
             continue
-        if waived & {row["id"], row["promise"]}:
+        if row["id"] in waived:
             counts["waived"] += 1
         else:
-            gaps.append({"name": row["id"], "state": status, "detail": result.get("detail", "")})
+            gaps.append({"name": row["id"], "state": status,
+                         "detail": "missing or expired measurement time" if status == ACCEPTANCE_NOT_EVALUATED and result.get("state") == ACCEPTANCE_PASSED else result.get("detail", "")})
     if not rows:
         gaps.append({"name": phase, "state": "no promise is declared"})
     return {"phase": phase, "accepted": not gaps, "gaps": gaps, "counts": counts, "expected": len(rows),
@@ -107,14 +151,15 @@ def render_acceptance_definition():
              "A release needs a green acceptance record for its exact commit and wheel. The run installs the built wheel in",
              "fresh environments and measures each promise below against real vendors. A promise that could not run is",
              "`not_evaluated`, which is not green. Only a waiver by name, with a reason and a person, stands in for a pass.",
-             "The publish workflow refuses a tag whose message carries no matching record.", "",
+             "The publish workflow refuses a tag whose message carries no matching record.",
+             "A person who can push a release tag can also edit the workflow; forgery by that person is outside this gate's scope.", "",
              "1. `python scripts/ci/run_release_acceptance.py --commit <sha>` prints calls, separate estimated metered billing",
              "   and plan value, and estimated time; it spends nothing.",
-             "2. Add `--confirm` to build the wheel, run every `before_publish` promise and write the record and tag message.",
+             "2. Add `--confirm --max-metered-usd <budget>` to build the wheel, run pending `before_publish` rows and write the record and tag message.",
              "3. `git tag -a v<version> <sha> -F <tag message file>`; the file path is printed by step 2.",
              "4. After deploy, `python scripts/ci/run_release_acceptance.py --commit <sha> --phase after_deploy --confirm` records the rollout.",
              "   Until it is green, `spendguard release` reports the release as not accepted.", "",
-             "A named waiver: `--waive <promise or row> --waiver-reason <text> --waived-by <name>`. It is published in the tag message.", ""]
+             "A named waiver: `--waive <row> --waiver-reason <declared reason> --waived-by <name>`. Only the row and reason code are public.", ""]
     declaration = json.loads(files("spendguard").joinpath(READINESS_MANIFEST_RESOURCE).read_text(encoding="utf-8"))
     for promise in declaration["acceptance_promises"]:
         routes = ", ".join(f"{row['route_kind']} on {' and '.join(row['pythons'])} Python" for row in promise["rows"])
@@ -285,7 +330,7 @@ def render_capability_readiness_definition():
                       f"  Gate: `{item.gate}`; inputs: `{json.dumps(item.arguments, sort_keys=True)}`.",
                       f"  Review: {item.reason}", ""])
     lines.extend(render_acceptance_definition())
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip("\n") + "\n"
 
 
 def run_capability_selfcheck(*, repo_root=None, environment_report=None, json_output=False, tolerate_unreviewed=(), expect_commit=None, gate_filter=None):

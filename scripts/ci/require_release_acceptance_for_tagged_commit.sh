@@ -16,15 +16,19 @@ if [ "$(git rev-parse "refs/tags/${GITHUB_REF_NAME}^{commit}")" != "$GITHUB_SHA"
   exit 1
 fi
 tag_message="$(mktemp)"
-trap 'rm -f "$tag_message"' EXIT
+gate_environment="$(mktemp -d)"
+trap 'rm -f "$tag_message"; rm -rf "$gate_environment"' EXIT
 git for-each-ref --format='%(contents)' "refs/tags/${GITHUB_REF_NAME}" > "$tag_message"
 
-python -m pip install --disable-pip-version-check "${wheels[0]}"
-if ! python - "$GITHUB_SHA" "${wheels[0]}" "$tag_message" <<'PY'
+python -m venv "$gate_environment"
+gate_python="$gate_environment/bin/python"
+"$gate_python" -m pip install --disable-pip-version-check --no-input --no-index --no-deps "${wheels[0]}"
+tag_created_at="$(git for-each-ref --format='%(taggerdate:iso-strict)' "refs/tags/${GITHUB_REF_NAME}")"
+if ! "$gate_python" -I - "$GITHUB_SHA" "${wheels[0]}" "$tag_message" "$tag_created_at" <<'PY'
 import sys
-from spendguard.platform.release import render_release_acceptance, verify_acceptance_attestation
+from spendguard.platform.distribution import render_release_acceptance, verify_acceptance_attestation
 
-report = verify_acceptance_attestation(sys.argv[3], sys.argv[2], sys.argv[1])
+report = verify_acceptance_attestation(sys.argv[3], sys.argv[2], sys.argv[1], sys.argv[4])
 print(render_release_acceptance(report))
 raise SystemExit(report["exit_code"])
 PY

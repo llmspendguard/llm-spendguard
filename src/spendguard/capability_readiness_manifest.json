@@ -1,5 +1,8 @@
 {
   "revision": 11,
+  "acceptance_policy": {
+    "waiver_reasons": ["vendor_outage", "capability_unavailable", "measurement_blocked"]
+  },
   "acceptance_promises": [
     {
       "id": "route-answers",

@@ -21,7 +21,6 @@ import fcntl
 import io
 import shutil
 import signal
-import sqlite3
 import stat
 import subprocess
 import sys
@@ -46,10 +45,11 @@ from spendguard.analyze.assurance.capability_readiness import (
 
 
 ACCEPTANCE_ATTESTATION_PREFIX = "spendguard-release-acceptance: "
-ACCEPTANCE_ATTESTED_FIELDS = ("commit", "wheel_content_sha256", "waivers")
+ACCEPTANCE_ATTESTED_FIELDS = ("commit", "wheel_content_sha256", "results", "waivers")
 WHEEL_PACKAGE_PREFIX = "spendguard/"
 WHEEL_SOURCE_ROOT = "src/"
 WHEEL_IDENTITY_METADATA_FIELDS = ("Name", "Version", "Requires-Python")
+WHEEL_BUILD_GENERATOR_FIELD = "Generator:"
 SQLITE_FILE_HEADER = b"SQLite format 3\x00"
 CATALOG_COMPILER_CACHE_KEY_STATEMENT = """INSERT INTO "compile_meta" VALUES('source_content_hash',"""
 
@@ -117,10 +117,14 @@ def acceptance_rows(phase, promises=None):
 
 
 def render_acceptance_attestation(record):
-    """Tag line with statuses and waivers, excluding host evidence."""
-    attested = {field: record[field] for field in ACCEPTANCE_ATTESTED_FIELDS}
-    attested["results"] = {name: {"state": result["state"]} for name, result in sorted(record["results"].items())}
-    return ACCEPTANCE_ATTESTATION_PREFIX + json.dumps(attested, sort_keys=True)
+    """Public allowlisted facts and a digest that detects accidental edits."""
+    attested = {field: record[field] for field in ACCEPTANCE_ATTESTED_FIELDS[:2]}
+    attested["results"] = {name: {key: result[key] for key in ("state", "measured_at")}
+                           for name, result in sorted(record["results"].items())}
+    attested["waivers"] = [{key: waiver[key] for key in ("name", "reason")} for waiver in record["waivers"]]
+    payload = json.dumps(attested, sort_keys=True, separators=(",", ":"))
+    attested["digest"] = hashlib.sha256(payload.encode()).hexdigest()
+    return ACCEPTANCE_ATTESTATION_PREFIX + json.dumps(attested, sort_keys=True, separators=(",", ":"))
 
 
 def read_acceptance_attestation(tag_message):
@@ -131,26 +135,33 @@ def read_acceptance_attestation(tag_message):
         attested = json.loads(lines[0]) if len(lines) == 1 else None
     except ValueError:
         return None
-    return attested if isinstance(attested, dict) else None
+    if not isinstance(attested, dict) or set(attested) != {*ACCEPTANCE_ATTESTED_FIELDS, "digest"}:
+        return None
+    try:
+        digest = attested.pop("digest")
+        if not isinstance(digest, str) or digest != hashlib.sha256(
+                json.dumps(attested, sort_keys=True, separators=(",", ":")).encode()).hexdigest():
+            return None
+        if not isinstance(attested["results"], dict) or not isinstance(attested["waivers"], list):
+            return None
+        if any(not isinstance(result, dict) or set(result) != {"state", "measured_at"}
+               for result in attested["results"].values()):
+            return None
+        if any(not isinstance(waiver, dict) or set(waiver) != {"name", "reason"}
+               for waiver in attested["waivers"]):
+            return None
+    except (TypeError, ValueError, KeyError):
+        return None
+    return attested
 
 
 def _wheel_member_identity(name, content):
-    """Hash meaningful wheel content, excluding build-only metadata and cache keys."""
-    if name.endswith(".dist-info/METADATA"):
-        fields = [line for line in content.decode("utf-8").split("\n\n", 1)[0].splitlines()
-                  if line.split(":", 1)[0] in WHEEL_IDENTITY_METADATA_FIELDS]
-        content = "\n".join(sorted(fields)).encode()
-    elif ".dist-info/" in name and not name.endswith("/entry_points.txt"):
+    """Hash every wheel member except RECORD and the build tool's WHEEL version line."""
+    if name.endswith(".dist-info/RECORD"):
         return None
-    elif content.startswith(SQLITE_FILE_HEADER):
-        connection = sqlite3.connect(":memory:")
-        try:
-            connection.deserialize(content)
-            content = "\n".join(sorted(
-                statement for statement in connection.iterdump()
-                if not statement.startswith(CATALOG_COMPILER_CACHE_KEY_STATEMENT))).encode()
-        finally:
-            connection.close()
+    if name.endswith(".dist-info/WHEEL"):
+        content = b"".join(line for line in content.splitlines(keepends=True)
+                           if not line.startswith(WHEEL_BUILD_GENERATOR_FIELD.encode()))
     return hashlib.sha256(content).hexdigest()
 
 
@@ -159,14 +170,19 @@ def read_wheel_identity(wheel):
     path = Path(wheel).expanduser().resolve(strict=True)
     digest, metadata = hashlib.sha256(), {}
     with zipfile.ZipFile(path) as archive:
-        for name in sorted(entry.filename for entry in archive.infolist() if not entry.is_dir()):
-            content = archive.read(name)
+        seen_members = set()
+        for entry in sorted(archive.infolist(), key=lambda entry: entry.filename):
+            name = entry.filename
+            if name in seen_members:
+                raise ValueError(f"duplicate wheel member: {name}")
+            seen_members.add(name)
+            content = b"" if entry.is_dir() else archive.read(entry)
             if name.endswith(".dist-info/METADATA"):
                 metadata = dict(line.split(": ", 1) for line in content.decode("utf-8").split("\n\n", 1)[0].splitlines()
                                 if line.split(":", 1)[0] in WHEEL_IDENTITY_METADATA_FIELDS)
             member = _wheel_member_identity(name, content)
             if member is not None:
-                digest.update(f"{name.split('.dist-info/')[-1]}\0{member}\n".encode())
+                digest.update(f"{name}\0{member}\n".encode())
     return {"path": str(path), "name": path.name, "version": metadata["Version"],
             "requires_python": metadata.get("Requires-Python"),
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "content_sha256": digest.hexdigest()}
@@ -3459,10 +3475,11 @@ def perform_acceptance_row(row, promise, programs, root, version):
             result = {"state": ACCEPTANCE_FAILED, "detail": f"the check returned no valid state: {result!r}"}
     except Exception as error:
         result = {"state": ACCEPTANCE_FAILED, "detail": f"{type(error).__name__}: {error}"}
-    return {**row, **result, "seconds": round(time.monotonic() - started, 3)}
+    return {**row, **result, "seconds": round(time.monotonic() - started, 3),
+            "measured_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
-def perform_acceptance_rows(rows, promises, *, wheel, pythons, version):
+def perform_acceptance_rows(rows, promises, *, wheel, pythons, version, max_metered_usd=None, estimates=None):
     """Run every row: routes in parallel, checks of one route in turn, exclusive checks last and alone.
 
     Checks of one route share that route's capacity, so running them together would measure the queue instead.
@@ -3480,8 +3497,32 @@ def perform_acceptance_rows(rows, promises, *, wheel, pythons, version):
 
             def perform_chain(chain):
                 return [perform_acceptance_row(row, promises[row["promise"]], programs, root, version) for row in chain]
-            performed = [chain.result() for chain in [pool.submit(perform_chain, chain) for chain in chains]]
-            performed.append(perform_chain(exclusive))
+            if max_metered_usd is None:
+                performed = [chain.result() for chain in [pool.submit(perform_chain, chain) for chain in chains]]
+                performed.append(perform_chain(exclusive))
+            else:
+                spent, performed = 0.0, []
+                priced = {estimate["id"]: estimate for estimate in estimates["rows"]}
+                for chain in [*chains, exclusive]:
+                    measured = []
+                    for row in chain:
+                        estimate = priced[row["id"]]["metered_usd"]
+                        if estimate is not None and spent + estimate > max_metered_usd:
+                            measured.append({**row, "state": ACCEPTANCE_NOT_EVALUATED,
+                                             "detail": "metered budget exhausted before this row",
+                                             "measured_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+                            continue
+                        result = perform_acceptance_row(row, promises[row["promise"]], programs, root, version)
+                        if estimate is not None:
+                            evidence = result.get("evidence") or {}
+                            from ..store.reference_data import realtime_cost
+                            actual = (realtime_cost(priced[row["id"]]["model"], evidence["in_tok"], evidence["out_tok"])
+                                      if isinstance(evidence, dict) and isinstance(evidence.get("in_tok"), int)
+                                      and isinstance(evidence.get("out_tok"), int) and priced[row["id"]].get("model") else None)
+                            result["metered_usd"] = actual if actual is not None else estimate
+                            spent += result["metered_usd"]
+                        measured.append(result)
+                    performed.append(measured)
         for program in programs.values():
             if isinstance(program, str):
                 retire_acceptance_environment(program)
@@ -3576,32 +3617,47 @@ def build_commit_wheel(commit, repo_root):
                                      distribution_policy())
 
 
-def select_acceptance_rows(phase, selected):
+def select_acceptance_rows(phase, selected, selected_rows=None):
     """The declared rows of a phase, or only those of the named promises; an unknown name is an error."""
     promises = {promise.id: promise for promise in load_acceptance_promises()}
     unknown = sorted(set(selected or ()) - {name for name, promise in promises.items() if promise.phase == phase})
     if unknown:
         raise ValueError(f"not a {phase} promise: {', '.join(unknown)}")
-    return [row for row in acceptance_rows(phase) if not selected or row["promise"] in selected], promises
+    declared = acceptance_rows(phase)
+    unknown_rows = set(selected_rows or ()) - {item["id"] for item in declared}
+    if unknown_rows:
+        raise ValueError(f"not a {phase} row: {', '.join(sorted(unknown_rows))}")
+    return [item for item in declared if (not selected or item["promise"] in selected)
+            and (not selected_rows or item["id"] in selected_rows)], promises
 
 
 def _named_acceptance_waivers(phase, names, reason, waived_by):
-    known = {name for row in acceptance_rows(phase) for name in (row["id"], row["promise"])}
+    known = {row["id"] for row in acceptance_rows(phase)}
     unknown = sorted(set(names or ()) - known)
     if unknown:
         raise ValueError(f"cannot waive what is not declared: {', '.join(unknown)}")
     if names and not ((reason or "").strip() and (waived_by or "").strip()):
         raise ValueError("a waiver needs a written reason and the name of the person who waives")
+    policy = json.loads(acceptance_resource_files("spendguard").joinpath(READINESS_MANIFEST_RESOURCE).read_text(encoding="utf-8"))["acceptance_policy"]
+    if names and reason not in policy["waiver_reasons"]:
+        raise ValueError("waiver reason is not declared")
     return [{"name": name, "reason": reason, "waived_by": waived_by} for name in names or ()]
 
 
-def verify_acceptance_attestation(tag_message_path, wheel, commit):
+def verify_acceptance_attestation(tag_message_path, wheel, commit, tag_created_at=None):
     """Judge a tag message's record against the commit being released and the wheel just built from it."""
     attested = read_acceptance_attestation(Path(tag_message_path).read_text(encoding="utf-8"))
     identity = read_wheel_identity(wheel)
+    if tag_created_at is None:
+        raise ValueError("annotated tag creation time is required")
+    declared = acceptance_rows(RELEASE_ACCEPTANCE_BEFORE_PUBLISH)
     verdict = judge_release_acceptance(attested, commit=commit, wheel_content_sha256=identity["content_sha256"],
                                        phase=RELEASE_ACCEPTANCE_BEFORE_PUBLISH,
-                                       rows=acceptance_rows(RELEASE_ACCEPTANCE_BEFORE_PUBLISH))
+                                       rows=declared, as_of=tag_created_at)
+    if attested is not None:
+        verdict["gaps"].extend({"name": name, "state": "undeclared row"}
+                               for name in sorted(set(attested["results"]) - {row["id"] for row in declared}))
+        verdict["accepted"] = not verdict["gaps"]
     return {"state": "accepted" if verdict["accepted"] else "refused", "exit_code": 0 if verdict["accepted"] else 1,
             "commit": commit, "wheel": identity, "verdict": verdict, "waivers": (attested or {}).get("waivers", [])}
 
@@ -3620,9 +3676,11 @@ def _acceptance_wheel(wheel, commit, phase, repo_root):
 
 def run_release_acceptance(*, commit: str = "HEAD", wheel: str | None = None,
                            phase: str = RELEASE_ACCEPTANCE_BEFORE_PUBLISH, promise: list[str] | None = None,
+                           row: list[str] | None = None, max_metered_usd: float | None = None,
                            confirm: bool = False, copy_to: str | None = None, waive: list[str] | None = None,
                            waiver_reason: str | None = None, waived_by: str | None = None,
-                           tag_message: str | None = None, repo_root: str | None = None) -> dict:
+                           tag_message: str | None = None, tag_created_at: str | None = None,
+                           repo_root: str | None = None) -> dict:
     """Measure a release's declared promises on its built wheel and record the result for that commit and wheel.
 
     Without confirm it returns the calls, tokens, estimated price and time, and makes no call. With confirm it
@@ -3634,8 +3692,8 @@ def run_release_acceptance(*, commit: str = "HEAD", wheel: str | None = None,
     if tag_message:
         if not wheel:
             raise ValueError("verifying a tag message needs the wheel that will be published")
-        return verify_acceptance_attestation(tag_message, wheel, commit)
-    rows, promises = select_acceptance_rows(phase, promise)
+        return verify_acceptance_attestation(tag_message, wheel, commit, tag_created_at)
+    rows, promises = select_acceptance_rows(phase, promise, row)
     waivers = _named_acceptance_waivers(phase, waive, waiver_reason, waived_by)
     requires_python = tomllib.loads(_acceptance_git_output(root, "show", f"{commit}:pyproject.toml"))["project"]["requires-python"]
     from .distribution import discover_acceptance_pythons
@@ -3647,14 +3705,35 @@ def run_release_acceptance(*, commit: str = "HEAD", wheel: str | None = None,
                 "not_applicable": [f"{provider}: embedding models only" for provider in embedding_only_providers()]}
     path, identity = _acceptance_wheel(wheel, commit, phase, root)
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    results = perform_acceptance_rows(rows, promises, wheel=path, pythons=pythons, version=identity["version"]) if confirm else {}
+    previous_path = acceptance_record_path(commit, identity["content_sha256"])
+    previous = json.loads(previous_path.read_text(encoding="utf-8")) if previous_path.is_file() else {}
+    if previous and (previous.get("commit") != commit or previous.get("wheel_content_sha256") != identity["content_sha256"]):
+        raise ValueError("existing acceptance record has another release identity")
+    pending = [item for item in rows if not judge_release_acceptance(
+        {"commit": commit, "wheel_content_sha256": identity["content_sha256"],
+         "results": {item["id"]: previous.get("results", {}).get(item["id"], {})}, "waivers": []},
+        commit=commit, wheel_content_sha256=identity["content_sha256"], phase=phase,
+        rows=[item], as_of=started)["accepted"]] if confirm else []
+    estimate = estimate_release_acceptance(pending, promises) if confirm else None
+    metered = [entry for entry in (estimate or {}).get("rows", ()) if entry["calls"] and
+               next(item for item in pending if item["id"] == entry["id"])["route_kind"] in ("metered_provider", "metered_api")]
+    if metered and (max_metered_usd is None or not math.isfinite(max_metered_usd) or max_metered_usd < 0):
+        raise ValueError("--confirm needs a finite nonnegative --max-metered-usd for metered rows")
+    if any(entry["metered_usd"] is None for entry in metered):
+        raise ValueError("metered row has no price")
+    if metered and sum(entry["metered_usd"] for entry in metered) > max_metered_usd:
+        raise ValueError("estimated metered billing exceeds --max-metered-usd")
+    results = perform_acceptance_rows(pending, promises, wheel=path, pythons=pythons, version=identity["version"],
+                                      max_metered_usd=max_metered_usd if metered else None,
+                                      estimates=estimate) if confirm and pending else {}
     record, record_path, message_path = write_acceptance_record(
         commit, identity, phase=phase, results=results, host=acceptance_host_facts(pythons) if confirm else {},
         waivers=waivers, started=started, copy_to=copy_to)
     verdict = record["verdicts"][phase]
     return {"state": "accepted" if verdict["accepted"] else "refused", "exit_code": 0 if verdict["accepted"] else 1,
             "commit": commit, "phase": phase, "wheel": identity, "verdict": verdict, "results": results,
-            "waivers": record["waivers"], "record": str(record_path), "tag_message": str(message_path)}
+            "waivers": record["waivers"], "record": str(record_path), "tag_message": str(message_path),
+            "estimate": estimate}
 
 
 def _acceptance_price_text(amount):
@@ -3693,15 +3772,23 @@ def render_release_acceptance(report):
 
 def run_release_acceptance_cli(*, commit: str = "HEAD", wheel: str | None = None,
                                phase: str = RELEASE_ACCEPTANCE_BEFORE_PUBLISH, promise: list[str] | None = None,
+                               row: list[str] | None = None, max_metered_usd: float | None = None,
                                confirm: bool = False, copy_to: str | None = None, waive: list[str] | None = None,
                                waiver_reason: str | None = None, waived_by: str | None = None,
-                               tag_message: str | None = None, repo_root: str | None = None,
+                               tag_message: str | None = None, tag_created_at: str | None = None,
+                               repo_root: str | None = None,
                                json_output: bool = False) -> int:
     """Print an acceptance estimate, run or tag check; exit 0 only for an estimate or an accepted release."""
     try:
+        if confirm:
+            preliminary = run_release_acceptance(commit=commit, wheel=wheel, phase=phase, promise=promise, row=row,
+                                                 repo_root=repo_root)
+            print(render_release_acceptance(preliminary), flush=True)
         report = run_release_acceptance(
-            commit=commit, wheel=wheel, phase=phase, promise=promise, confirm=confirm, copy_to=copy_to, waive=waive,
-            waiver_reason=waiver_reason, waived_by=waived_by, tag_message=tag_message, repo_root=repo_root)
+            commit=commit, wheel=wheel, phase=phase, promise=promise, row=row, max_metered_usd=max_metered_usd,
+            confirm=confirm, copy_to=copy_to, waive=waive,
+            waiver_reason=waiver_reason, waived_by=waived_by, tag_message=tag_message,
+            tag_created_at=tag_created_at, repo_root=repo_root)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"release acceptance refused: {type(error).__name__}: {error}", file=sys.stderr)
         return 2

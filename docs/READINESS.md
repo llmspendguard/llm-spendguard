@@ -156,15 +156,16 @@ A release needs a green acceptance record for its exact commit and wheel. The ru
 fresh environments and measures each promise below against real vendors. A promise that could not run is
 `not_evaluated`, which is not green. Only a waiver by name, with a reason and a person, stands in for a pass.
 The publish workflow refuses a tag whose message carries no matching record.
+A person who can push a release tag can also edit the workflow; forgery by that person is outside this gate's scope.
 
 1. `python scripts/ci/run_release_acceptance.py --commit <sha>` prints calls, separate estimated metered billing
    and plan value, and estimated time; it spends nothing.
-2. Add `--confirm` to build the wheel, run every `before_publish` promise and write the record and tag message.
+2. Add `--confirm --max-metered-usd <budget>` to build the wheel, run pending `before_publish` rows and write the record and tag message.
 3. `git tag -a v<version> <sha> -F <tag message file>`; the file path is printed by step 2.
 4. After deploy, `python scripts/ci/run_release_acceptance.py --commit <sha> --phase after_deploy --confirm` records the rollout.
    Until it is green, `spendguard release` reports the release as not accepted.
 
-A named waiver: `--waive <promise or row> --waiver-reason <text> --waived-by <name>`. It is published in the tag message.
+A named waiver: `--waive <row> --waiver-reason <declared reason> --waived-by <name>`. Only the row and reason code are public.
 
 - **route-answers** (`before_publish`) — Every plan lane and every metered provider answers a one-line prompt from the installed package.
   Rows: plan_lane on oldest and newest Python, metered_provider on newest Python. Measured by `spendguard.analyze.measurement.reliability:check_route_answers`.

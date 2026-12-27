@@ -6,6 +6,8 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-release-acceptance-")
 from contextlib import ExitStack
+import base64
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -16,7 +18,9 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from types import SimpleNamespace
 from unittest.mock import patch
+import warnings
 import zipfile
 
 import yaml
@@ -24,6 +28,8 @@ import yaml
 ACCEPTANCE_REPOSITORY = Path(__file__).resolve().parents[1]
 ACCEPTANCE_GATE_SCRIPT = "scripts/ci/require_release_acceptance_for_tagged_commit.sh"
 STANDIN_VERSION = "9.9.9"
+STANDIN_WAIVER_REASON = "vendor_outage"
+STANDIN_BUDGET_FACTOR = 2
 STANDIN_CHECKS_MODULE = "src/spendguard/analyze/measurement/reliability.py"
 # The stand-in package keeps the promise: it answers everywhere. The marker module exists only in the working tree.
 STANDIN_ANSWERING_CHECKS = '''
@@ -92,6 +98,10 @@ def run_standin_acceptance(release, **options):
     _, runner, _ = acceptance_modules()
     python = {"program": sys.executable, "version": platform.python_version()}
     polluted = os.pathsep.join((str(release.repository / "src"), os.environ.get("PYTHONPATH", "")))
+    if options.get("confirm") and "max_metered_usd" not in options:
+        selected, promises = runner.select_acceptance_rows(options.get("phase", "before_publish"), options.get("promise"), options.get("row"))
+        estimate = runner.estimate_release_acceptance(selected, promises)
+        options["max_metered_usd"] = (estimate["metered_usd"] or 0) * STANDIN_BUDGET_FACTOR
     with patch.object(distribution, "discover_acceptance_pythons", lambda _range: {"oldest": python, "newest": python}), \
             patch.object(distribution, "acceptance_host_facts", lambda _pythons: {"platform": "stand-in"}), \
             patch.dict(os.environ, {"PYTHONPATH": polluted}):
@@ -103,8 +113,9 @@ def green_record(release, phase="before_publish"):
     """A record whose every declared row passed, for this commit and wheel."""
     _, runner, _ = acceptance_modules()
     identity = runner.read_wheel_identity(release.wheel)
+    measured = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return {"commit": release.commit, "wheel_content_sha256": identity["content_sha256"], "waivers": [],
-            "results": {row["id"]: {"state": "passed"} for row in runner.acceptance_rows(phase)}}
+            "results": {row["id"]: {"state": "passed", "measured_at": measured} for row in runner.acceptance_rows(phase)}}
 
 
 def judge(release, record):
@@ -180,12 +191,27 @@ def test_wheel_identity_follows_content_and_not_build_metadata(folder):
             connection.execute("INSERT INTO facts VALUES ('added')")
             connection.commit()
             assert distribution._wheel_member_identity("spendguard/c.sqlite3", connection.serialize()) != catalogs[-1]
-    assert catalogs[0] == catalogs[1]
+    assert catalogs[0] != catalogs[1]
     second = runner.read_wheel_identity(rebuilt)
     assert first["sha256"] != second["sha256"] and first["content_sha256"] == second["content_sha256"]
     with zipfile.ZipFile(rebuilt, "a") as target:
         target.writestr("spendguard/added.py", "")
     assert runner.read_wheel_identity(rebuilt)["content_sha256"] != first["content_sha256"]
+    without_directory = runner.read_wheel_identity(rebuilt)["content_sha256"]
+    with zipfile.ZipFile(rebuilt, "a") as target:
+        target.writestr("spendguard/extra/", "")
+    directory_identity = runner.read_wheel_identity(rebuilt)["content_sha256"]
+    assert directory_identity != without_directory
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        with zipfile.ZipFile(rebuilt, "a") as target:
+            target.writestr("spendguard/added.py", "different")
+    try:
+        runner.read_wheel_identity(rebuilt)
+    except ValueError as error:
+        assert "duplicate wheel member" in str(error)
+    else:
+        raise AssertionError("duplicate wheel member was accepted")
 
 
 def test_verdict_refuses_another_commit_another_wheel_and_every_unmeasured_row(folder):
@@ -205,7 +231,8 @@ def test_verdict_refuses_another_commit_another_wheel_and_every_unmeasured_row(f
 
 def test_a_written_waiver_for_a_named_promise_is_accepted_and_kept(folder):
     release = StandinRelease(folder)
-    unfinished = ["route-answers", "long-prompt-whole", "long-call-delivered", "agent-edits-and-runs", "cut-off-call-contained"]
+    _, runner, _ = acceptance_modules()
+    unfinished = [item["id"] for item in runner.acceptance_rows("before_publish")]
     for incomplete in ({}, {"waiver_reason": "vendor outage"}, {"waived_by": "Owner"}):
         try:
             run_standin_acceptance(release, waive=unfinished, **incomplete)
@@ -213,17 +240,17 @@ def test_a_written_waiver_for_a_named_promise_is_accepted_and_kept(folder):
             continue
         raise AssertionError("a waiver without a reason and a person was recorded")
     try:
-        run_standin_acceptance(release, waive=["no-such-promise"], waiver_reason="r", waived_by="Owner")
+        run_standin_acceptance(release, waive=["no-such-promise"], waiver_reason=STANDIN_WAIVER_REASON, waived_by="Owner")
     except ValueError as error:
         assert "no-such-promise" in str(error)
     else:
         raise AssertionError("an undeclared promise was waived")
-    partial = run_standin_acceptance(release, waive=unfinished[:-1], waiver_reason="vendor outage", waived_by="Owner")
-    assert {gap["name"].split("/")[0] for gap in partial["verdict"]["gaps"]} == {unfinished[-1]}
-    report = run_standin_acceptance(release, waive=unfinished[-1:], waiver_reason="vendor outage", waived_by="Owner")
+    partial = run_standin_acceptance(release, waive=unfinished[:-1], waiver_reason=STANDIN_WAIVER_REASON, waived_by="Owner")
+    assert {gap["name"] for gap in partial["verdict"]["gaps"]} == {unfinished[-1]}
+    report = run_standin_acceptance(release, waive=unfinished[-1:], waiver_reason=STANDIN_WAIVER_REASON, waived_by="Owner")
     kept = json.loads(Path(report["record"]).read_text())["waivers"]
     assert report["exit_code"] == 0 and [waiver["name"] for waiver in kept] == unfinished
-    assert all(waiver["reason"] == "vendor outage" and waiver["waived_by"] == "Owner" and waiver["at"] for waiver in kept)
+    assert all(waiver["reason"] == STANDIN_WAIVER_REASON and waiver["waived_by"] == "Owner" and waiver["at"] for waiver in kept)
     assert report["verdict"]["counts"]["passed"] == 0 and report["verdict"]["counts"]["waived"] == report["verdict"]["expected"]
 
 
@@ -380,11 +407,15 @@ def test_a_long_call_records_the_deadline_estimate_and_complete_reply(_folder):
                                           lane_request(minimum_seconds=300, deadline_grace_seconds=60, paragraphs=3), reply)
 
     def whole(prompt):
-        return {"text": "1. text\n" + prompt_marker(prompt)}
-    success = measured(whole)
+        marker = prompt.split("and ")[-1].split(".")[0]
+        return {"text": "\n".join(f"{number}. {marker} section" for number in range(1, 4))}
+    with patch("spendguard.analyze.measurement.reliability.time",
+               SimpleNamespace(monotonic=iter((0, 301)).__next__)):
+        success = measured(whole)
     assert success["state"] == "passed" and success["evidence"]["duration_estimate_s"] == 300
     assert success["evidence"]["deadline_grace_s"] == 60 and "overrun_s" in success["evidence"]
     assert measured(lambda _prompt: {"text": "1. text"})["state"] == "failed"
+    assert measured(whole)["state"] == "not_evaluated"
     assert measured(lambda _prompt: {"error": "deadline exceeded"})["state"] == "failed"
 
 
@@ -496,7 +527,8 @@ def test_release_status_reports_a_red_after_deploy_phase_as_not_accepted(folder)
         return runner.release_acceptance_state(release.commit)["state"]
 
     def record(phase, status):
-            rows = {row["id"]: {**row, "state": status} for row in runner.acceptance_rows(phase)}
+            measured = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            rows = {row["id"]: {**row, "state": status, "measured_at": measured} for row in runner.acceptance_rows(phase)}
             runner.write_acceptance_record(release.commit, runner.read_wheel_identity(release.wheel), phase=phase, results=rows,
                                       host={}, waivers=[], started="t")
     assert state() == "missing"
@@ -513,14 +545,15 @@ def test_release_status_reports_a_red_after_deploy_phase_as_not_accepted(folder)
         assert state() == expected, (phase, status, state())
     with patch.object(runner, "green_pointer", lambda: {"sha": release.commit}):
         assert runner.release_status()["acceptance"]["state"] == "accepted"
-    assert len(json.loads(next(runner.release_acceptance_record_directory(release.commit).glob("*.json~")).read_text())["runs"]) == 3
+    backups = [json.loads(path.read_text()) for path in runner.release_acceptance_record_directory(release.commit).glob("*.json~")]
+    assert any(len(backup.get("runs", ())) == 3 for backup in backups)
 
 
 def run_publish_gate(release, message, folder):
-    """Run the workflow's own script on a real annotated tag; `python` installs nothing and `spendguard` is this source."""
+    """Run the workflow's own script on a real annotated tag and isolated wheel install."""
     programs = Path(folder) / "gate-programs"
     programs.mkdir(exist_ok=True)
-    for name, script in (("python", f'if [ "$1" = "-m" ]; then exit 0; fi\nexec "{sys.executable}" "$@"'),):
+    for name, script in (("python", f'exec "{sys.executable}" "$@"'),):
         (programs / name).write_text(f"#!/bin/sh\n{script}\n")
         (programs / name).chmod(0o755)
     path = Path(folder) / "message.txt"
@@ -536,15 +569,40 @@ def run_publish_gate(release, message, folder):
                                "GITHUB_REF_NAME": "v" + STANDIN_VERSION, "GITHUB_SHA": release.commit})
 
 
+def make_real_gate_wheel(release, *, judge_raises=False):
+    """A valid wheel carrying the actual judge and an intentionally absent dependency."""
+    source = ACCEPTANCE_REPOSITORY / "src" / "spendguard"
+    information = f"llm_spendguard-{STANDIN_VERSION}.dist-info/"
+    entries = {str(path.relative_to(source.parent)): path.read_bytes() for path in source.rglob("*") if path.is_file()
+               and "__pycache__" not in path.parts and path.suffix not in (".pyc", ".pyo")}
+    if judge_raises:
+        name = "spendguard/analyze/assurance/capability_readiness.py"
+        signature = b'def judge_release_acceptance(record, *, commit, wheel_content_sha256, phase, rows, as_of=None):\n'
+        assert signature in entries[name]
+        entries[name] = entries[name].replace(signature, signature + b'    raise RuntimeError("judge failed")\n', 1)
+    entries[information + "METADATA"] = (f"Metadata-Version: 2.1\nName: llm-spendguard\nVersion: {STANDIN_VERSION}\n"
+                                          "Requires-Python: >=3.11\nRequires-Dist: intentionally-absent-gate-dependency\n\n").encode()
+    entries[information + "WHEEL"] = b"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+    records = []
+    with zipfile.ZipFile(release.wheel, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in sorted(entries.items()):
+            archive.writestr(name, content)
+            encoded = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).rstrip(b"=").decode()
+            records.append(f"{name},sha256={encoded},{len(content)}")
+        record_name = information + "RECORD"
+        archive.writestr(record_name, "\n".join([*records, f"{record_name},,"]) + "\n")
+
+
 def test_the_publish_workflow_refuses_a_tag_without_a_green_matching_record(folder):
     _, runner, _ = acceptance_modules()
     release = StandinRelease(folder)
+    make_real_gate_wheel(release)
     green = green_record(release)
     message = f"v{STANDIN_VERSION}\n\n" + runner.render_acceptance_attestation(green)
     accepted = run_publish_gate(release, message, folder)
     assert accepted.returncode == 0, accepted.stdout + accepted.stderr
     name = next(iter(green["results"]))
-    red = {**green, "results": {**green["results"], name: {"state": "not_evaluated"}}}
+    red = {**green, "results": {**green["results"], name: {"state": "not_evaluated", "measured_at": green["results"][name]["measured_at"]}}}
     for refused, named in ((f"v{STANDIN_VERSION}", "no_result"), (runner.render_acceptance_attestation(red), name),
                            (runner.render_acceptance_attestation({**green, "commit": "0" * 40}), "commit"),
                            (message + "\n" + message, "commit")):
@@ -558,13 +616,217 @@ def test_the_publish_workflow_refuses_a_tag_without_a_green_matching_record(fold
     assert build < gate < publish and not {"if", "continue-on-error"} & set(steps[gate])
 
 
-def test_release_run_and_tag_verifier_are_callable(_folder):
+def test_attestation_digest_rejects_edits_and_public_fields_exclude_private_evidence(folder):
+    from spendguard.platform import distribution
+    _, runner, _ = acceptance_modules()
+    release = StandinRelease(folder)
+    record = green_record(release)
+    name = next(iter(record["results"]))
+    record["results"][name]["detail"] = "private-path-and-prompt"
+    record["waivers"] = [{"name": name, "reason": STANDIN_WAIVER_REASON, "waived_by": "private-person",
+                          "at": "private-time", "detail": "private-error"}]
+    line = runner.render_acceptance_attestation(record)
+    assert all(secret not in line for secret in ("private-path-and-prompt", "private-person", "private-time", "private-error"))
+    assert distribution.read_acceptance_attestation(line)["results"][name]["state"] == "passed"
+    assert distribution.read_acceptance_attestation(line.replace('"passed"', '"failed"', 1)) is None
+
+
+def test_wheel_identity_includes_dependency_metadata(folder):
+    _, runner, _ = acceptance_modules()
+    release = StandinRelease(folder)
+    before = runner.read_wheel_identity(release.wheel)["content_sha256"]
+    with zipfile.ZipFile(release.wheel) as archive:
+        entries = {item.filename: archive.read(item) for item in archive.infolist()}
+    metadata = next(name for name in entries if name.endswith(".dist-info/METADATA"))
+    entries[metadata] += b"Requires-Dist: a-new-dependency\n"
+    with zipfile.ZipFile(release.wheel, "w") as archive:
+        for name, content in entries.items():
+            archive.writestr(name, content)
+    assert runner.read_wheel_identity(release.wheel)["content_sha256"] != before
+
+
+def test_row_age_uses_tag_creation_time_and_rows_can_be_selected_alone(folder):
+    _, runner, _ = acceptance_modules()
+    release = StandinRelease(folder)
+    record = green_record(release)
+    name = next(iter(record["results"]))
+    from spendguard.store.configuration import declared_setting_entries, declared_setting_value
+    declared_setting_entries()
+    maximum_age = int(declared_setting_value("release_acceptance", "max_row_age_seconds"))
+    measured = datetime.now(timezone.utc)
+    for result in record["results"].values():
+        result["measured_at"] = measured.isoformat()
+    rows, _ = runner.select_acceptance_rows("before_publish", None, [name])
+    assert [row["id"] for row in rows] == [name]
+    old_tag = measured + timedelta(seconds=maximum_age + 1)
+    readiness, _, _ = acceptance_modules()
+    identity = runner.read_wheel_identity(release.wheel)["content_sha256"]
+    def judged(at):
+        return readiness.judge_release_acceptance(record, commit=release.commit, wheel_content_sha256=identity,
+                                                   phase="before_publish", rows=runner.acceptance_rows("before_publish"), as_of=at)
+    assert judged(measured + timedelta(seconds=maximum_age))["accepted"]
+    assert any(gap["name"] == name and gap["state"] == "not_evaluated" for gap in judged(old_tag)["gaps"])
+    setting = next(entry for entry in declared_setting_entries()
+                   if (entry["section"], entry["key"]) == ("release_acceptance", "max_row_age_seconds"))
+    with patch.dict(os.environ, {setting["env"]: "0"}):
+        assert any(gap["name"] == name and gap["state"] == "not_evaluated"
+                   for gap in judged(measured + timedelta(seconds=1))["gaps"])
+    record["results"][name]["state"] = "failed"
+    assert any(gap["name"] == name and gap["state"] == "not_evaluated" for gap in judged(old_tag)["gaps"])
+
+
+def test_cut_off_requires_unfinished_first_call_and_answered_second(_folder):
+    _, _, reliability = acceptance_modules()
+    calls = []
+    def second(_model, _prompt, **_options):
+        calls.append("second")
+        return {"text": "answer", "error": None}
+    with patch.object(reliability, "acceptance_metered_target", lambda: ("p", "m")), \
+            patch.object(reliability, "_cut_off_metered_reply", lambda *_arguments: None), \
+            patch.object(reliability._execution_accessors, "resolve_call", second):
+        result = reliability.check_cut_off_call_is_contained({"arguments": {"timeout_s": 5}, "uses": {
+            "list_unfinished_calls": lambda: [], "settle_unfinished_call": lambda *_a, **_kw: None}})
+    assert result["state"] == "not_evaluated" and calls == ["second"]
+    assert measure_cut_off_call(refused_until_closed=True)[0] == "failed"
+
+
+def test_metered_budget_is_required_before_any_row_starts(folder):
+    from spendguard.platform import distribution
+    _, runner, _ = acceptance_modules()
+    release = StandinRelease(folder)
+    row = next(item for item in runner.acceptance_rows("before_publish") if item["route_kind"] == "metered_provider")
+    started = []
+    with patch.object(distribution, "perform_acceptance_rows", lambda *_a, **_kw: started.append(True)):
+        try:
+            run_standin_acceptance(release, confirm=True, row=[row["id"]], max_metered_usd=None)
+        except ValueError as error:
+            assert "--max-metered-usd" in str(error)
+        else:
+            raise AssertionError("metered row started without a budget")
+        try:
+            run_standin_acceptance(release, confirm=True, row=[row["id"]], max_metered_usd=0)
+        except ValueError as error:
+            assert "exceeds" in str(error)
+        else:
+            raise AssertionError("metered row started above budget")
+    assert not started
+
+
+def test_repeating_one_row_preserves_other_vendor_measurements(folder):
+    from spendguard.platform import distribution
+    _, runner, _ = acceptance_modules()
+    release = StandinRelease(folder)
+    candidates = [item for item in runner.acceptance_rows("before_publish") if item["promise"] == "route-answers"]
+    first = candidates[0]
+    second = next(item for item in candidates if item["route"] != first["route"])
+    measured = datetime.now(timezone.utc).isoformat()
+    selections = []
+    def perform(rows, _promises, **_options):
+        selections.append([item["id"] for item in rows])
+        return {item["id"]: {**item, "state": "failed" if item["id"] == second["id"] and len(selections) == 1 else "passed",
+                             "measured_at": measured} for item in rows}
+    with patch.object(distribution, "perform_acceptance_rows", perform):
+        run_standin_acceptance(release, confirm=True, row=[first["id"], second["id"]])
+        run_standin_acceptance(release, confirm=True, row=[second["id"]])
+    assert selections == [[first["id"], second["id"]], [second["id"]]], selections
+    record = json.loads(distribution.acceptance_record_path(release.commit, runner.read_wheel_identity(release.wheel)["content_sha256"]).read_text())
+    assert all(record["results"][item["id"]]["state"] == "passed" for item in (first, second))
+
+
+def test_measured_metered_spend_stops_the_next_row(_folder):
+    from spendguard.platform import distribution
+    from spendguard.store import reference_data
+    _, runner, _ = acceptance_modules()
+    candidates = [item for item in runner.acceptance_rows("before_publish") if item["route_kind"] == "metered_provider"]
+    first, second = candidates[:2]
+    calls = []
+    def measured(row, _promise, _programs, _root, _version):
+        calls.append(row["id"])
+        return {**row, "state": "passed", "evidence": {"in_tok": 1, "out_tok": 1},
+                "measured_at": datetime.now(timezone.utc).isoformat()}
+    estimates = {"rows": [{"id": item["id"], "metered_usd": 1, "model": "standin"} for item in (first, second)]}
+    with patch.object(distribution, "prepare_acceptance_environment", lambda *_a: "standin-program"), \
+            patch.object(distribution, "perform_acceptance_row", measured), \
+            patch.object(distribution, "retire_acceptance_environment", lambda *_a: None), \
+            patch.object(reference_data, "realtime_cost", lambda *_a: 2):
+        results = runner.perform_acceptance_rows((first, second), {item.id: item for item in runner.load_acceptance_promises()},
+                                                 wheel="standin-wheel", pythons={first["python_edge"]: {"version": "standin"}},
+                                                 version=STANDIN_VERSION, max_metered_usd=2, estimates=estimates)
+    assert calls == [first["id"]]
+    assert results[first["id"]]["metered_usd"] == 2
+    assert results[second["id"]]["state"] == "not_evaluated"
+
+
+def test_waiver_requires_declared_reason_and_tag_excludes_person(folder):
+    _, runner, _ = acceptance_modules()
+    release = StandinRelease(folder)
+    name = runner.acceptance_rows("before_publish")[0]["id"]
+    try:
+        run_standin_acceptance(release, waive=[name], waiver_reason="free text", waived_by="private-person")
+    except ValueError as error:
+        assert "reason" in str(error)
+    else:
+        raise AssertionError("free-text waiver reason accepted")
+    report = run_standin_acceptance(release, waive=[name], waiver_reason=STANDIN_WAIVER_REASON, waived_by="private-person")
+    line = Path(report["tag_message"]).read_text()
+    assert "private-person" not in line and STANDIN_WAIVER_REASON in line and name in line
+    assert "private-person" in Path(report["record"]).read_text()
+
+
+def test_publish_gate_refuses_each_bad_tag_and_judge_exception(folder):
+    _, runner, _ = acceptance_modules()
+    release = StandinRelease(folder)
+    make_real_gate_wheel(release)
+    green = green_record(release)
+    good = runner.render_acceptance_attestation(green)
+    assert run_publish_gate(release, good, folder).returncode == 0
+    name = next(iter(green["results"]))
+    from spendguard.store.configuration import declared_setting_entries, declared_setting_value
+    declared_setting_entries()
+    maximum_age = int(declared_setting_value("release_acceptance", "max_row_age_seconds"))
+    expired = {**green, "results": {**green["results"], name: {"state": "passed", "measured_at": (
+        datetime.now(timezone.utc) - timedelta(seconds=maximum_age + 1)).isoformat()}}}
+    missing = {**green, "results": {key: value for key, value in green["results"].items() if key != name}}
+    undeclared = {**green, "waivers": [{"name": name, "reason": "free text"}]}
+    extra = {**green, "results": {**green["results"], "extra-row": {
+        "state": "passed", "measured_at": datetime.now(timezone.utc).isoformat()}}}
+    bad_messages = (runner.render_acceptance_attestation({**green, "commit": "0" * len(release.commit)}),
+                    runner.render_acceptance_attestation(missing), runner.render_acceptance_attestation(expired),
+                    good.replace('"passed"', '"failed"', 1), runner.render_acceptance_attestation(undeclared),
+                    runner.render_acceptance_attestation(extra))
+    for message in bad_messages:
+        result = run_publish_gate(release, message, folder)
+        assert result.returncode != 0, result.stdout + result.stderr
+    with zipfile.ZipFile(release.wheel) as archive:
+        entries = {item.filename: archive.read(item) for item in archive.infolist()}
+    metadata = next(key for key in entries if key.endswith(".dist-info/METADATA"))
+    entries[metadata] += b"Requires-Dist: changed-dependency\n"
+    with zipfile.ZipFile(release.wheel, "w") as archive:
+        for key, content in entries.items():
+            archive.writestr(key, content)
+    changed = run_publish_gate(release, good, folder)
+    assert changed.returncode != 0, changed.stdout + changed.stderr
+    make_real_gate_wheel(release, judge_raises=True)
+    record = green_record(release)
+    raised = run_publish_gate(release, runner.render_acceptance_attestation(record), folder)
+    assert raised.returncode != 0 and "judge failed" in raised.stderr, raised.stdout + raised.stderr
+
+
+def test_release_run_and_tag_verifier_are_callable(folder):
     _, runner, _ = acceptance_modules()
     assert callable(runner.run_release_acceptance)
     assert callable(runner.verify_acceptance_attestation)
+    release = StandinRelease(folder)
+    message = Path(folder) / "tag-message"
+    message.write_text(runner.render_acceptance_attestation(green_record(release)))
+    verified = runner.run_release_acceptance(commit=release.commit, wheel=str(release.wheel),
+                                             tag_message=str(message), tag_created_at=datetime.now(timezone.utc).isoformat(),
+                                             repo_root=str(release.repository))
+    assert verified["state"] == "accepted"
     shown = subprocess.run([sys.executable, str(ACCEPTANCE_REPOSITORY / "scripts/ci/run_release_acceptance.py"), "--help"],
                            capture_output=True, text=True, check=True).stdout
-    assert all(flag in shown for flag in ("--confirm", "--wheel", "--waive", "--waiver-reason", "--copy-to", "--tag-message"))
+    assert all(flag in shown for flag in ("--confirm", "--wheel", "--waive", "--waiver-reason", "--copy-to",
+                                          "--tag-message", "--tag-created-at"))
 
 
 ACCEPTANCE_CASES = (
@@ -588,6 +850,15 @@ ACCEPTANCE_CASES = (
     test_a_failed_rollout_still_runs_its_check,
     test_release_status_reports_a_red_after_deploy_phase_as_not_accepted,
     test_the_publish_workflow_refuses_a_tag_without_a_green_matching_record,
+    test_attestation_digest_rejects_edits_and_public_fields_exclude_private_evidence,
+    test_wheel_identity_includes_dependency_metadata,
+    test_row_age_uses_tag_creation_time_and_rows_can_be_selected_alone,
+    test_cut_off_requires_unfinished_first_call_and_answered_second,
+    test_metered_budget_is_required_before_any_row_starts,
+    test_repeating_one_row_preserves_other_vendor_measurements,
+    test_measured_metered_spend_stops_the_next_row,
+    test_waiver_requires_declared_reason_and_tag_excludes_person,
+    test_publish_gate_refuses_each_bad_tag_and_judge_exception,
     test_release_run_and_tag_verifier_are_callable,
 )
 

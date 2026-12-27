@@ -38,8 +38,17 @@ from spendguard.platform.platform_accessors import RECLAIM_DELEGATE_ABANDONMENT_
 GROK_AGENTIC_PERMISSION_MODE_DEFAULT = "bypassPermissions"   # headless Grok cannot ask, so it refuses anything less
 GROK_AGENTIC_SANDBOX_PROFILE_DEFAULT = "workspace"
 ZCODE_AGENTIC_MODE_DEFAULT = "build"
+RELEASE_ACCEPTANCE_MAX_ROW_AGE_SECONDS_DEFAULT = 604800
 
 _CONFIG_SCHEMA_BASE_SETTINGS = [
+    # A row can be measured separately from its peers and reused while fresh.
+    # The same age limit applies to every measured state, including failures.
+    # Evaluate age at the annotated tag's creation time; a slow publish cannot
+    # expire a release whose measurements were fresh when the tag was created.
+    # The registry makes the runner and the tag judge resolve the same limit.
+    dict(section="release_acceptance", key="max_row_age_seconds", store="config.json:release_acceptance.max_row_age_seconds",
+         env="SPENDGUARD_RELEASE_ACCEPTANCE_MAX_ROW_AGE_SECONDS", default=RELEASE_ACCEPTANCE_MAX_ROW_AGE_SECONDS_DEFAULT,
+         kind="int", minimum=0, secret=False, desc="Maximum row age in seconds at tag creation."),
     dict(section="session_facts", key="batch_bytes", store="config.json:session_facts.batch_bytes",
          env="SPENDGUARD_SESSION_FACT_BATCH_BYTES", default=config.SESSION_FACT_CHUNK_BYTES_DEFAULT,
          kind="int", minimum=1, secret=False, desc="Minimum accumulated transcript bytes before a batch checkpoint."),

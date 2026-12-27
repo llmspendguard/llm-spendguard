@@ -1633,8 +1633,8 @@ def check_long_prompt_arrives_whole(request):
 def check_long_call_is_delivered(request):
     """A long call delivers its full reply and records any overrun of its estimated duration."""
     marker, paragraphs = _acceptance_marker(), request["arguments"]["paragraphs"]
-    prompt = (f"Write {paragraphs} numbered paragraphs, each of about 100 words, on the history of timekeeping. Write every "
-              f"paragraph in full, use no tools, and end with this text on its own line: {marker}")
+    prompt = (f"Write {paragraphs} numbered sections on the history of timekeeping. Each section must contain "
+              f"exactly one line starting with its section number, a period, and {marker}. Use no tools.")
     started = time.monotonic()
     result, unavailable = _call_acceptance_route(request, prompt)
     elapsed = time.monotonic() - started
@@ -1648,8 +1648,15 @@ def check_long_call_is_delivered(request):
     evidence["duration_estimate_s"] = minimum
     evidence["deadline_grace_s"] = grace
     evidence["overrun_s"] = max(0.0, elapsed - minimum - grace)
-    if not problem and marker not in result["text"]:
-        problem = "the delivered reply is missing its end"
+    if not problem:
+        import re
+        observed = [int(match.group(1)) for line in result["text"].splitlines()
+                    if (match := re.fullmatch(r"(\d+)\. " + re.escape(marker) + r"(?: .*)?", line))]
+        evidence["sections_delivered"] = len(observed)
+        if observed != list(range(1, paragraphs + 1)):
+            problem = f"delivered {len(observed)} of {paragraphs} numbered marker sections"
+    if not problem and elapsed <= minimum:
+        return _acceptance_not_evaluated(f"call lasted {elapsed:.1f} s, below promised {minimum} s")
     return _acceptance_outcome(problem, f"delivered after {elapsed:.0f} s", evidence)
 
 
@@ -1741,6 +1748,8 @@ def check_cut_off_call_is_contained(request):
                                 actor=ACCEPTANCE_INTENT, apply=True) for row in left]
     evidence = {"target": f"{provider}:{model}", "unfinished_calls_left": [row["id"] for row in left],
                 "refused_while_unfinished": first, "closed": settled}
+    if not left:
+        return {**_acceptance_not_evaluated("the cut-off call was not recorded as unfinished"), "evidence": evidence}
     return _acceptance_outcome(f"paid calls were refused while another call was unfinished: {first}" if first else None,
                                "other paid calls were admitted while the cut-off call was unfinished", evidence)
 
@@ -1752,4 +1761,4 @@ def _try_metered_call(provider, model, request):
                                                    timeout_s=request["arguments"]["timeout_s"], metered_only=True)
     except Exception as refusal:
         return f"{type(refusal).__name__}: {refusal}"
-    return result.get("error")
+    return result.get("error") or (None if (result.get("text") or "").strip() else "the second call returned no answer")
