@@ -193,6 +193,9 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     exe = _bin()
     if not exe:
         return {"error": "claude CLI not found"}
+    from .lane_health import refuse_uncarriable_lane_prompt
+    if refusal := refuse_uncarriable_lane_prompt("claude-code", prompt, system, as_argument=True):
+        return refusal
     cmd = [exe, "-p", prompt, "--output-format", "json", "--max-turns", "1", *_MINIMAL_COLD_START]
     alias = _model_alias(model)
     if alias:

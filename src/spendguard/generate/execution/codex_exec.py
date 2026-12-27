@@ -785,6 +785,9 @@ def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="re
     executable = _bin()
     if not executable:
         return {"error": "codex CLI unavailable for cold reentrancy diversion"}
+    from .lane_health import refuse_uncarriable_lane_prompt
+    if refusal := refuse_uncarriable_lane_prompt("codex", prompt, as_argument=True):
+        return refusal
     from ... import config
     environment = config.lane_exec_env(executable)
     resolved_timeout = TIMEOUT_S if timeout is None else timeout
@@ -931,6 +934,9 @@ def _run_agentic_codex_exec_inner(prompt, system=None, model=None, timeout=TIMEO
                 execution_journal.terminalize_durable_execution(dispatch_id, "failure")
                 raise
     complete_prompt = f"{system.strip()}\n\n{prompt}" if system else prompt
+    from .lane_health import refuse_uncarriable_lane_prompt
+    if refusal := refuse_uncarriable_lane_prompt("codex", complete_prompt, as_argument=True):
+        return refusal
     started_at = time.monotonic()
     with tempfile.TemporaryDirectory(prefix=CODEX_EXEC_WORK_DIRECTORY_PREFIX) as output_directory:
         output_path = os.fspath(execution_journal.durable_execution_payload_paths(dispatch_id)["result"])

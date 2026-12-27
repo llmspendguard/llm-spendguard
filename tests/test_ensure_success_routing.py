@@ -80,7 +80,7 @@ def main():
     plan_admission._ready = lambda lane: lane == adapters._LANES["gemini"][0]
     try:
         print("\n-- fungible miss exhausts a measured-good $0 substitute before metered --")
-        lane_balance.quality_equivalent_free_substitutes = lambda intent, model, excluded=None: ["gemini:gem-x"]
+        lane_balance.quality_equivalent_free_substitutes = lambda intent, model, excluded=None, prompt=None, system=None: ["gemini:gem-x"]
         seen = []
 
         def free_success(model, prompt, **kwargs):

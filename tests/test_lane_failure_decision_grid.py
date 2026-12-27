@@ -47,6 +47,8 @@ LANE_GRID_QUOTA_OVER_COST = 2.0
 LANE_GRID_INVALID_SHAPE = "lane-grid invalid JSON"
 LANE_GRID_TRANSIENT_STATUS = 429
 LANE_GRID_CUT_PROMPT_TOKENS = 1
+LANE_GRID_SMALL_ROUTE_LIMIT = (1, "fixture route limit")
+LANE_GRID_NO_ROUTE_LIMIT = (None, "not measured")
 LANE_GRID_TRANSIENT_ERROR = "connection reset"
 LANE_GRID_INVALID_RECOVERY_ATTEMPTS = -1
 LANE_GRID_PROACTIVE_REASON = "fixture confirmed alternative"
@@ -404,6 +406,10 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             # The tokenizer's vocabulary is a file outside the fixture; one token per character keeps the check real.
             (provider_tokens, "count_text_with_tokenizer", lambda text, provider=None, model=None: len(text)),
             (lane_health.resource_state, "set_size_ceiling", lambda *a: None),
+            # No cell depends on the argument space of the machine it runs on.
+            (lane_health, "_argument_space_limit", lambda *a: None),
+            (lane_health, "lane_message_limit", lambda lane: LANE_GRID_SMALL_ROUTE_LIMIT
+                if failure == "prompt_over_limit" else LANE_GRID_NO_ROUTE_LIMIT),
             (adapters, "_call_once", record_once),
             (content_retention, "enqueue_governed_call_content", record_lane_grid_content),
             (bulkgate, "_rt_window", {}), (bulkgate, "_rt_warned", {}),
@@ -423,7 +429,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             (guard_recording, "record_decision", record_best_effort_decision),
             (lane_balance, "quality_equivalent_free_substitutes",
              lambda *a, **k: [f"openai:{LANE_GRID_SUBSTITUTE}"] if pinned or choice == "substitute_available" else []),
-            (lane_balance, "route_decision", lambda *a: (
+            (lane_balance, "route_decision", lambda *a, **k: (
                 (f"openai:{LANE_GRID_SUBSTITUTE}", LANE_GRID_PROACTIVE_REASON)
                 if proactive_substitute else (None, ""))),
             (models, "effort_for", lambda *a: None),
@@ -438,7 +444,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             (dispatch_control, "suspend_current_admission", lambda: object()),
             (dispatch_control, "reacquire_suspended_admission", lambda *a: True),
             (admission_accessors, "resolve__best_ready_alt_lane",
-             lambda *a: (LANE_GRID_ALTERNATE_LANE, f"anthropic:{LANE_GRID_ALTERNATE}")
+             lambda *a, **k: (LANE_GRID_ALTERNATE_LANE, f"anthropic:{LANE_GRID_ALTERNATE}")
              if ready_alternate else None),
             (reliability, "health_reds", lambda: []),
         ):

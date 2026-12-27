@@ -16,6 +16,14 @@ Each row (a plain dict — pure data, no imports of adapters/lanes so this stays
   keychain    — optional macOS keychain service whose mere presence is INCONCLUSIVE ('unknown', not 'ok').
   probe_tier  — the model tier `spendguard lanes --probe` pings it with; None = the lane's own default model.
   reasoning   — how the lane expresses reasoning effort (style / levels / default) — the per-lane CLI/API quirk.
+  completion_prompt_argument — whether a one-shot completion hands the prompt to its program as a command-line
+                argument: True, False, or the name of the executor function that answers it for one model.
+  agentic_prompt_argument — the same for delegated agent work.
+  system_argument — whether that program takes the system text as a second argument instead of joined to the prompt.
+  message_limit_bytes — UTF-8 bytes of caller text one message of this route carries whole; None = never measured.
+                Setting lane_carrying.message_limit_bytes and a dated measurement both take precedence.
+  message_limit_evidence — where that number comes from; '' when there is none.
+  several_messages — whether the executor can carry one prompt as several messages of one conversation.
   login       — the exact activation step init / doctor / lanes print when the lane is not ready (prose).
   relogin_cmd — the ONE copy-pasteable shell command that re-authenticates a lane that was working and logged OUT
                 (e.g. 'claude auth login'), or '' when the lane has no single command (a key lane, or an
@@ -33,9 +41,17 @@ def _home_path(*parts):
     return Path.home().joinpath(*parts)
 
 
+# The agy CLI (1.6.4) cuts one user message at 192,000 UTF-8 bytes: 1,599 cut conversations between 2026-11-17 and
+# 2026-12-24 all stop there. It adds 418 bytes of its own around the text, so 191,582 fit; 1,582 of those stay unused
+# because that wrapper holds text whose length varies (local time, model name).
+AGY_MESSAGE_LIMIT_BYTES_DEFAULT = 190_000
+
 LANES = [
     {"lane": "claude-code", "provider": "anthropic", "exec": "subscription_exec", "kind": "cli",
      "subagent_host": True, "agentic": False,
+     "completion_prompt_argument": True, "agentic_prompt_argument": False,
+     "system_argument": True,
+     "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
      "creds": (_home_path(".claude", ".credentials.json"),), "keychain": "Claude Code-credentials", "probe_tier": "haiku",
      "reasoning": {"style": "thinking", "levels": (), "default": None},
      "login": ("run `claude` then `/login`, sign in with your SUBSCRIPTION account — and if it offers to use a "
@@ -43,12 +59,20 @@ LANES = [
      "relogin_cmd": "claude auth login"},
     {"lane": "codex", "provider": "openai", "exec": "codex_exec", "kind": "cli",
      "agentic": True,
+     "completion_prompt_argument": False, "agentic_prompt_argument": True,
+     "system_argument": False,
+     "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
      "creds": (_home_path(".codex", "auth.json"),), "keychain": None, "probe_tier": None,
      "reasoning": {"style": "param", "levels": ("none", "low", "medium", "high", "xhigh", "max"), "default": None},
      "login": "run `codex` and sign in with your ChatGPT account (not an API key)",
      "relogin_cmd": "codex login"},
     {"lane": "gemini", "provider": "gemini", "exec": "antigravity_exec", "kind": "cli",
      "agentic": True,
+     "completion_prompt_argument": True, "agentic_prompt_argument": True,
+     "system_argument": False,
+     "message_limit_bytes": AGY_MESSAGE_LIMIT_BYTES_DEFAULT,
+     "message_limit_evidence": "the agy CLI cuts one message at 192,000 bytes, measured 2026-12-24",
+     "several_messages": True,
      # agy's OAuth path DRIFTS across versions — accept ANY known artifact (current + legacy) so a renamed token
      # never reports a logged-in lane as inactive.
      "creds": (_home_path(".gemini", "antigravity-cli", "antigravity-oauth-token"),
@@ -62,6 +86,9 @@ LANES = [
     {"lane": "zai-coding", "provider": "zai", "exec": "zai_exec", "kind": "key",
      "agentic": True,  # completion rides zai_exec (HTTP); agentic rides zcode_exec (the authenticated ZCode coding-plan CLI).
      "agentic_exec": "zcode_exec",
+     "completion_prompt_argument": False, "agentic_prompt_argument": True,
+     "system_argument": False,
+     "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
      "creds": (), "keychain": None, "probe_tier": None,
      "reasoning": {"style": "none", "levels": (), "default": None},
      "login": ("add a z.ai GLM Coding Plan key to keys.env — `ZAI_CODING_API_KEY` (or your account's `ZAI_API_KEY` "
@@ -69,6 +96,9 @@ LANES = [
      "relogin_cmd": ""},   # key lane: no login command — a 401 means regenerate ZAI_CODING_API_KEY at the z.ai console
     {"lane": "kimi-code", "provider": "moonshot", "exec": "kimi_exec", "kind": "cli",
      "agentic": True,
+     "completion_prompt_argument": "kimi_prompt_travels_as_argument", "agentic_prompt_argument": True,
+     "system_argument": False,
+     "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
      "creds": (_home_path(".kimi-code", "credentials"),), "keychain": None, "probe_tier": None,
      "reasoning": {"style": "none", "levels": (), "default": None},
      "login": ("run `kimi` then `/login` and choose Kimi Code OAuth (your subscription) — NOT the Moonshot API "
@@ -76,6 +106,9 @@ LANES = [
      "relogin_cmd": "kimi"},   # interactive: run `kimi` then `/login` — no single non-interactive re-auth command
     {"lane": "grok", "provider": "xai", "exec": "grok_exec", "kind": "cli",
      "agentic": True,
+     "completion_prompt_argument": True, "agentic_prompt_argument": True,
+     "system_argument": False,
+     "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
      "creds": (_home_path(".grok", "models_cache.json"),), "keychain": None, "probe_tier": None,
      "reasoning": {"style": "param", "levels": ("low", "medium", "high", "xhigh"), "default": "low"},
      "login": "run `grok login` and sign in with the SuperGrok subscription account (not an xAI API key)",

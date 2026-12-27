@@ -12,7 +12,7 @@ from spendguard.manage.token_operations import lane_recovery
 
 LANE_FAILURE_DIMENSIONS = {
     "failure": ("generic", "timeout", "auth", "rejected", "success", "quota", "empty", "shape", "deliberate_stop",
-                "http_transient", "transient_error", "prompt_cut"),
+                "http_transient", "transient_error", "prompt_cut", "prompt_over_limit"),
     "evidence": ("none", "marked", "served_then_rejected", "rejected_then_served", "stale_mark_new_success", "active_mark_new_success"),
     "choice": ("pinned", "substitute_available", "substitute_unavailable"),
     "no_metered_fallback": (False, True),

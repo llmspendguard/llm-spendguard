@@ -17,6 +17,8 @@ import spendguard.manage.admission.admission_accessors as gate
 
 QUEUE_HOLD_DEADLINE_DEFAULT_S = 15.0
 LANE_PROMPT_NOT_CONSUMED_WHOLE = "prompt_not_consumed_whole"
+LANE_PROMPT_OVER_CARRYING_LIMIT = "prompt_over_carrying_limit"
+LANE_PROMPT_SIZE_REASONS = frozenset({LANE_PROMPT_NOT_CONSUMED_WHOLE, LANE_PROMPT_OVER_CARRYING_LIMIT})
 # How far below spendguard's token estimate a real count can fall. Measured 2026-12-24 against the o200k estimate:
 # five other tokenizers over 389 source and document files gave at least 0.93 of it, and a 250k-word multilingual
 # tokenizer over 44 texts in about 40 languages gave at least 0.77. 0.25 is that largest shortfall (0.23) rounded up.
@@ -53,8 +55,8 @@ def prompt_consumption_tolerance():
 
 def classify_lane_failure(result):
     """Classify only typed or structured provider evidence; prose remains unknown."""
-    if result.get("reason") == LANE_PROMPT_NOT_CONSUMED_WHOLE:   # set from the vendor's own reported usage
-        return LANE_PROMPT_NOT_CONSUMED_WHOLE
+    if result.get("reason") in LANE_PROMPT_SIZE_REASONS:   # set from byte counts and the vendor's reported usage
+        return result["reason"]
     status = result.get("status_code")
     if result.get("deadline_expired") or result.get("timeout_expired") or result.get("timed_out"):
         return "deadline_expired"
@@ -182,7 +184,8 @@ def retry_free_lane(invoke, proof, deadline=None, retry_rejection=None, invoke_r
         proof.classification = lane_failure_shape(result)
         proof.recovery_event("classified", classification=proof.classification, attempt=proof.attempts)
         if (proof.classification == "ok" or result.get("_admitted_no_retry")
-                or result.get("reason") in ("dispatch_saturated", LANE_RECOVERY_AMBIGUOUS_ADMISSION)):
+                or result.get("reason") in ("dispatch_saturated", LANE_RECOVERY_AMBIGUOUS_ADMISSION,
+                                            LANE_PROMPT_OVER_CARRYING_LIMIT)):
             break
     return result
 

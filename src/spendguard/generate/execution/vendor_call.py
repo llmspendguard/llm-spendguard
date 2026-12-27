@@ -179,9 +179,12 @@ def _classify(r, want_text=True):
         # This reads the provider's own structured error fields (an HTTP status and a documented error
         # identifier), which is FORMAT parsing on a fixed contract. It is deliberately conservative: an
         # unrecognised 400 stays a transport error rather than being talked into a category.
+        from spendguard.manage.token_operations import LANE_PROMPT_OVER_CARRYING_LIMIT
         from .subscription_cli_results import CONSUMPTION_NOT_CONSUMED_WHOLE
         if r.get("prompt_consumption") == CONSUMPTION_NOT_CONSUMED_WHOLE:
             return PAYLOAD_REJECTED, r.get("reason")      # the lane's program cut an oversized prompt
+        if r.get("reason") == LANE_PROMPT_OVER_CARRYING_LIMIT:
+            return PAYLOAD_REJECTED, r.get("reason")      # refused before the call: the route cannot carry it
         if _is_unfunded(r.get("error")):
             # Checked FIRST: it arrives on a 429, which the transport path would otherwise retry forever.
             return UNFUNDED, "account_cannot_pay"
@@ -998,7 +1001,7 @@ def served_substitute(vendor, requested, *, target_lane=None, force=False, reaso
               f"PRICED id (never an UNPRICED one if a priced id delivers). Served ids (with nominal price):\n"
               + "\n".join(_price_tag(c) for c in cands)
               + '\n\nReply JSON only: {"id": "<the cheapest served id that delivers, or null>", "reason": "<one short line>"}')
-    _meta = plan_admission.resolve_ready_meta_model(config.advisor_model())   # the resolver itself must ride a READY provider —
+    _meta = plan_admission.resolve_ready_meta_model(config.advisor_model(), prompt)   # the resolver itself must ride a READY provider —
     #                                                                    not be refused (or billed on an expensive model) on a
     #                                                                    capped plan. ready_meta_model makes no LLM call, so
     #                                                                    it never recurses back through this resolver.

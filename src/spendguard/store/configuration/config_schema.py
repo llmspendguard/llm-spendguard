@@ -213,6 +213,15 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
           ("queue_poll_s", 1.0, "float", "Delay between queued free recovery probes."),
           ("chaos_callers", 2, "int", "Concurrent callers for the explicitly approved live-fidelity probe."),
       )],
+    dict(section="lane_carrying", key="message_limit_bytes", store="config.json:lane_carrying.message_limit_bytes",
+         env=None, default={}, kind="json", secret=False,
+         desc="Per plan lane, the UTF-8 bytes of caller text one message carries whole, as {lane: bytes}. Overrides "
+              "the dated measurement and the default declared in the lane registry. A longer prompt goes as several "
+              "messages where the route supports that, and is refused before the call everywhere else."),
+    dict(section="lane_carrying", key="argument_headroom_bytes",
+         store="config.json:lane_carrying.argument_headroom_bytes", env=None, default=16384, kind="int", secret=False,
+         desc="Bytes kept free, below the operating system's limit for a program's arguments and environment, for "
+              "the flags a plan route adds beside the prompt."),
     # ── caps (per-call / cumulative) ──
     dict(section="caps", key="per_batch", store="config.json:caps.per_batch", env="GATE_CAP", default=75,
          kind="float", secret=False,

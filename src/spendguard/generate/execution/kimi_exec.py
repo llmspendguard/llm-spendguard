@@ -188,6 +188,11 @@ def _warm_model_eligible(model):
     return alias is None or alias == default
 
 
+def kimi_prompt_travels_as_argument(model):
+    """A completion goes to the warm worker over its pipe when it can, and to a new process as an argument if not."""
+    return not (_daemon_enabled() and _warm_model_eligible(model))
+
+
 def _kimi_model_alias(model):
     """Requested model id → the Kimi Code CLI -m alias, by EXACT identity against the plan's DECLARED models (looked
     up live from config.toml): the alias key (kimi-code/k3), its bare `model` field (k3), or the requested id with a
@@ -237,7 +242,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         return {"error": "kimi CLI not found"}
     full = (f"{system.strip()}\n\n{prompt}" if system else prompt)
     # ACP has a neutral workspace and cannot execute a delegated repo-editing job.
-    if not agentic and _daemon_enabled() and _warm_model_eligible(model):
+    if not agentic and not kimi_prompt_travels_as_argument(model):
         from ... import kimi_daemon
         from .subscription_cli_results import kimi_warm_prompt_result
         fan_admission = execution_accessors.bulk_fan_admission_context.get()
@@ -270,6 +275,9 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             timeout = max(0.0, task_deadlines.execution_deadline - time.monotonic())
             if timeout <= 0:
                 return {"error": "kimi task deadline expired"}
+    from .lane_health import refuse_uncarriable_lane_prompt
+    if refusal := refuse_uncarriable_lane_prompt("kimi-code", full, as_argument=True):
+        return refusal
     cmd = [exe, "-p", full, "--output-format", "stream-json"]
     alias = _kimi_model_alias(model)
     if alias:

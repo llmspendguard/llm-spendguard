@@ -58,7 +58,7 @@ try:
     # cooling is a harmless side effect here (this test asserts on the reply text, not on cooldowns).
     plan_admission._ready = lambda lane: True
     adapters._input_fits = lambda *a, **k: (True, "stub")
-    lane_balance.quality_equivalent_free_substitutes = lambda intent, model, excluded=None: ["openai:gpt-5.5-sub"]
+    lane_balance.quality_equivalent_free_substitutes = lambda intent, model, excluded=None, prompt=None, system=None: ["openai:gpt-5.5-sub"]
     adapters.json_schema_request = lambda kind, schema, **k: {"_schema_prompt": "emit JSON"}
 
     print("-- EMPTY / WHITESPACE lane replies fail over to the API (not a $0 'success') --")

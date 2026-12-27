@@ -5,6 +5,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 ## [0.16.97] — 2026-12-27
 
 ### Fixed
+- **Plan routes now carry a whole prompt across messages or refuse it before calling the vendor; transcript-reported cuts withhold the reply.**
 - **An update no longer stops jobs that are already running.** The process that runs shared Codex jobs, and the MCP and
   ask HTTP services, exited as soon as their source changed, and accepted jobs were lost. Each now keeps serving, shows
   the pending update in its status and exits only when idle. A request is either finished or refused before it starts.

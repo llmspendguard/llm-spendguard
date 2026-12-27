@@ -24,7 +24,10 @@ namespace differs from the metered Gemini API's, so to route real advisor calls 
 model to an `agy` id; a plain probe (model=None) runs on agy's default and needs no mapping.
 """
 
+import functools
 import json
+import os
+import pathlib
 import re
 import shutil
 import subprocess
@@ -95,11 +98,21 @@ def model_ids(timeout_s=30):
     return _parse_agy_models(p.stdout) if p.returncode == 0 else []
 
 
+def _agy_json_records(text):
+    """The JSON objects in a text of one record per line; log lines between them are skipped."""
+    from spendguard.platform import iter_jsonl_records
+    for line in iter_jsonl_records(text):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            yield record
+
+
 def _result_obj(stdout):
     """The single json result object from `agy --output-format json`. Robust to any leading log lines: parse the
     whole thing, else the LAST json object line. Absent/unparseable → None (caller returns {error})."""
-    from spendguard.platform import iter_jsonl_records
-
     raw = (stdout or "").strip()
     if not raw:
         return None
@@ -109,16 +122,78 @@ def _result_obj(stdout):
             return obj
     except Exception:
         pass
-    for ln in reversed(list(iter_jsonl_records(raw))):
-        s = ln.strip()
-        if s.startswith("{") and s.endswith("}"):
-            try:
-                obj = json.loads(s)
-                if isinstance(obj, dict):
-                    return obj
-            except Exception:
-                continue
-    return None
+    return next(reversed(list(_agy_json_records(raw))), None)
+
+
+AGY_MORE_TEXT_NOTE = "\n\n[More of this text follows in the next message. Reply only OK.]"
+AGY_LAST_TEXT_NOTE = ("\n\n[That was the last part. The messages above, joined in order without these notes, are one "
+                      "request. Answer it now.]")
+AGY_CUT_MARKER = re.compile(r"<truncated (\d+) bytes>\s*NOTE: The output was truncated[^<]*\Z")
+AGY_TRANSCRIPT_PARTS = (".system_generated", "logs", "transcript_full.jsonl")
+
+
+def split_text_at_byte_limit(text, limit_bytes):
+    """Pieces of at most `limit_bytes` UTF-8 bytes, cut only between characters; joined they are the text again."""
+    encoded = text.encode("utf-8", errors="surrogatepass")
+    if limit_bytes < 4:                                  # the longest UTF-8 character
+        raise ValueError(f"a message of {limit_bytes} bytes cannot hold every character")
+    pieces, start = [], 0
+    while start < len(encoded):
+        end = min(start + limit_bytes, len(encoded))
+        while end < len(encoded) and encoded[end] & 0xC0 == 0x80:      # inside a character
+            end -= 1
+        pieces.append(encoded[start:end].decode("utf-8", errors="surrogatepass"))
+        start = end
+    return pieces
+
+
+def _agy_message_stream(text, limit_bytes):
+    """(stdin lines for `--input-format stream-json`, how many messages) carrying `text` in one conversation."""
+    note_bytes = max(len(AGY_MORE_TEXT_NOTE.encode()), len(AGY_LAST_TEXT_NOTE.encode()))
+    pieces = split_text_at_byte_limit(text, limit_bytes - note_bytes)
+    notes = [AGY_MORE_TEXT_NOTE] * (len(pieces) - 1) + [AGY_LAST_TEXT_NOTE if len(pieces) > 1 else ""]
+    return "".join(json.dumps({"event": "user", "message": {"role": "user", "content": [
+        {"type": "text", "text": piece + note}]}}) + "\n" for piece, note in zip(pieces, notes)), len(pieces)
+
+
+def _agy_stream_result(stdout, messages):
+    """The last turn's result of a streamed conversation; an unanswered or failed earlier turn fails the whole.
+
+    agy runs one turn per message. The last result's usage is the total of the conversation: every message's text is
+    counted at least once, uncached, so a total below the text's own size proves a cut.
+    """
+    results = [event["result"] for event in _agy_json_records(stdout or "")
+               if event.get("event") == "result" and isinstance(event.get("result"), dict)]
+    if not results:
+        return None
+    failed = next((result for result in results if result.get("status") != "SUCCESS"), None)
+    if failed:
+        return failed
+    if len(results) < messages:
+        return {**results[-1], "status": "INCOMPLETE", "error": f"agy answered {len(results)} of {messages} messages"}
+    turns = results[-1].get("num_turns")
+    if isinstance(turns, int) and not isinstance(turns, bool) and turns > 0:
+        return {**results[-1], "vendor_turns": turns}
+    return results[-1]
+
+
+def _agy_cut_byte_count(conversation_id):
+    """Bytes agy says it cut from this conversation's messages, from its own transcript; 0 when it has no record."""
+    from spendguard.store.reference_data import lane_spec
+    if not conversation_id or os.path.basename(str(conversation_id)) != conversation_id:
+        return 0
+    transcript = (pathlib.Path(lane_spec("gemini")["creds"][0]).parent / "brain" / conversation_id).joinpath(
+        *AGY_TRANSCRIPT_PARTS)
+    try:
+        text = transcript.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 0
+    cut = 0
+    for entry in _agy_json_records(text):
+        if entry.get("type") == "USER_INPUT":
+            marker = AGY_CUT_MARKER.search(str(entry.get("content") or ""))
+            cut += int(marker.group(1)) if marker else 0
+    return cut
 
 
 def _usage_from_result(obj):
@@ -300,7 +375,18 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     from ... import config
     env = config.lane_exec_env(exe)   # strip EVERY provider's metered key and expose the CLI's co-located runtime; the
     #                                   gemini lane must never carry ANTHROPIC_API_KEY (Claude tokens) or any other
-    cmd = [exe, "-p", full, "--output-format", "json", "--disable-slash-commands"]
+    from . import lane_health
+    carriage = lane_health.decide_lane_prompt_carriage("gemini", full, as_argument=True)
+    if refusal := lane_health.refuse_uncarriable_lane_prompt("gemini", full, carriage=carriage):
+        return refusal
+    messages, decode_result, prompt_input = 1, _result_obj, {"stdin": subprocess.DEVNULL}
+    if carriage.how == lane_health.PROMPT_AS_MESSAGE_STREAM:
+        stream, messages = _agy_message_stream(full, lane_health.lane_message_limit("gemini")[0])
+        prompt_input = {"input": stream.encode("ascii")}
+        decode_result = functools.partial(_agy_stream_result, messages=messages)
+        cmd = [exe, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands"]
+    else:
+        cmd = [exe, "-p", full, "--output-format", "json", "--disable-slash-commands"]
     if agentic:
         cmd += ["--mode", ANTIGRAVITY_AGENT_EXECUTION_MODE]
     if model:
@@ -312,7 +398,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             neutral_cwd = tempfile.mkdtemp(prefix=ANTIGRAVITY_WORK_DIRECTORY_PREFIX)
         try:
             r = antigravity_exec_delegate_process_runner(cmd, admit_spawn=execution_accessors.admit_prepared_provider_call, capture_output=True, timeout=timeout, env=env,
-                               stdin=subprocess.DEVNULL, cwd=cwd if agentic else neutral_cwd)
+                               cwd=cwd if agentic else neutral_cwd, **prompt_input)
         except SpendGateRefused:
             raise
         except subprocess.TimeoutExpired as timeout_error:
@@ -330,8 +416,22 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     from .subscription_cli_results import (agent_turn_result, antigravity_agentic_turn,
                                            antigravity_completed_response, decode_lane_completed_output)
     completed = decode_lane_completed_output(r)
-    result = antigravity_completed_response(completed, t0, _result_obj, _usage_from_result, _error_result)
-    if agentic and not result["error"]:
+    decoded = decode_result(completed.stdout)
+    result = {**antigravity_completed_response(completed, t0, decode_result, _usage_from_result, _error_result),
+              "prompt_messages": messages}
+    if not agentic and decoded:
+        turns = decoded.get("vendor_turns", decoded.get("num_turns"))
+        if isinstance(turns, int) and not isinstance(turns, bool) and turns > 0:
+            result["vendor_turns"] = turns
+    if result.get("error"):
+        return result
+    cut_bytes = _agy_cut_byte_count((decoded or {}).get("conversation_id"))
+    if cut_bytes:
+        sent_bytes = lane_health.prompt_byte_count(full)
+        return lane_health.lane_prompt_cut_failure(
+            result, "gemini", prompt, int(len(full) * max(0, sent_bytes - cut_bytes) / sent_bytes),
+            f"{sent_bytes} bytes sent, and agy's own record of the conversation says it cut {cut_bytes} of them")
+    if agentic:
         return agent_turn_result(result, *antigravity_agentic_turn(_result_obj(completed.stdout)))
     return result
 

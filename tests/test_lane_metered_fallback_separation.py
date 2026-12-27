@@ -106,7 +106,7 @@ openai.OpenAI = _FakeOpenAI
 _substitute_queries = []
 
 
-def _spy_quality_substitutes(intent, model, excluded=None):
+def _spy_quality_substitutes(intent, model, excluded=None, prompt=None, system=None):
     _substitute_queries.append((intent, model, excluded))
     return []
 

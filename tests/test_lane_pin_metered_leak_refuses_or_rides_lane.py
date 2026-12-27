@@ -51,7 +51,7 @@ original_ready_lane = admission_accessors.resolve__best_ready_alt_lane
 original_effort_for = best_value.models.effort_for
 original_recommend_models = best_value.advisor.recommend_models
 admission_accessors.resolve__best_ready_alt_lane = (
-    lambda primary, tier: (BEST_VALUE_EXPECTED_LANE, BEST_VALUE_EXPECTED_MODEL)
+    lambda primary, tier, prompt=None, system=None: (BEST_VALUE_EXPECTED_LANE, BEST_VALUE_EXPECTED_MODEL)
 )
 best_value.models.effort_for = lambda model, intent: None
 best_value.advisor.recommend_models = lambda *args, **kwargs: (_ for _ in ()).throw(

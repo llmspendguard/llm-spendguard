@@ -1,7 +1,12 @@
 """Manage lane and (lane, model) cooling windows, size-watermark servability and fallback learning, and operator-facing lane down, authentication, and logout surfacing."""
 
+import contextlib
+import contextvars
+import dataclasses
 import errno
 import math
+import os
+import sys
 import threading as _threading
 import time as _time_surface
 
@@ -212,8 +217,146 @@ def _lane_too_big(lane, prompt):
     size) — route it straight to the API rather than pay the lane's cold start to fail again. The learned ceiling
     lives in the resource_state store, persisted with a RE-TEST window, so a one-off failure never bypasses the
     lane forever and a real limit is not re-learned from scratch each process (the old in-memory ceiling was)."""
-    ceil = resource_state.size_ceiling(resource_state.lane_key(lane))
+    ceil = None if _measuring_lane_carriage.get() else resource_state.size_ceiling(resource_state.lane_key(lane))
     return ceil is not None and len(prompt or "") >= ceil
+
+
+PROMPT_AS_ONE_MESSAGE = "one_message"
+PROMPT_AS_MESSAGE_STREAM = "message_stream"
+PROMPT_NOT_CARRIED = "not_carried"
+CARRYING_LIMIT_NOT_MEASURED = "not measured"
+SYSTEM_PROMPT_SEPARATOR_BYTES = len("\n\n")    # what every executor that joins the two texts puts between them
+ARGUMENT_POINTER_BYTES = 8                     # the kernel also counts one pointer per argument and variable
+LINUX_ARGUMENT_LIMIT_PAGES = 32                # Linux MAX_ARG_STRLEN, execve(2): no sysconf name reports it
+ARGUMENT_HEADROOM_BYTES_DEFAULT = 16384
+_measuring_lane_carriage = contextvars.ContextVar("measuring_lane_carriage", default=False)
+
+
+@dataclasses.dataclass(frozen=True)
+class LanePromptCarriage:
+    """How one plan route would carry one prompt, with the numbers behind the answer."""
+    lane: str
+    how: str                   # PROMPT_AS_ONE_MESSAGE | PROMPT_AS_MESSAGE_STREAM | PROMPT_NOT_CARRIED
+    prompt_bytes: int          # everything handed over: system text, separator and prompt
+    limit_bytes: int | None    # None = no limit is known for this route
+    limit_source: str
+
+
+@contextlib.contextmanager
+def measuring_lane_carriage():
+    """Mark a carrying measurement: what earlier calls learned does not refuse it, and a cut reply keeps its text."""
+    token = _measuring_lane_carriage.set(True)
+    try:
+        yield
+    finally:
+        _measuring_lane_carriage.reset(token)
+
+
+def prompt_byte_count(text):
+    return len((text or "").encode("utf-8", errors="surrogatepass"))
+
+
+def _argument_space_limit(text_bytes, longest_argument_bytes):
+    """(limit, source) of the operating system limit these arguments break, or None when they fit."""
+    try:
+        total = os.sysconf("SC_ARG_MAX")
+        page = os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):       # a system that reports no limit
+        return None
+    headroom = int(config._cfg_get("lane_carrying", "argument_headroom_bytes", ARGUMENT_HEADROOM_BYTES_DEFAULT))
+    environment = sum(len(os.fsencode(name)) + len(os.fsencode(value)) + 2 + ARGUMENT_POINTER_BYTES
+                      for name, value in os.environ.items())
+    space = max(0, total - environment - headroom) if total > 0 else None
+    if space is not None and text_bytes > space:
+        return space, "the operating system limit for a program's arguments and environment (SC_ARG_MAX)"
+    single = LINUX_ARGUMENT_LIMIT_PAGES * page - 1      # the closing NUL counts
+    if sys.platform.startswith("linux") and longest_argument_bytes > single:
+        return single, "the operating system limit for one program argument (MAX_ARG_STRLEN)"
+    return None
+
+
+def lane_message_limit(lane):
+    """(bytes one message carries whole, where the number comes from); (None, "not measured") when nobody knows."""
+    from spendguard.store.reference_data import lane_spec
+    configured = config._cfg_get("lane_carrying", "message_limit_bytes", {}) or {}
+    if lane in configured:
+        limit = configured[lane]
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError(f"lane_carrying.message_limit_bytes[{lane!r}] must be a positive whole number of bytes")
+        return limit, "the setting lane_carrying.message_limit_bytes"
+    measured = resource_state.measured_lane_carriage(lane)
+    if measured.get("message_limit_bytes") and not _measuring_lane_carriage.get():
+        return measured["message_limit_bytes"], f"measured {measured.get('message_limit_measured_at')}"
+    row = lane_spec(lane) or {}
+    if row.get("message_limit_bytes"):
+        return row["message_limit_bytes"], row["message_limit_evidence"]
+    return None, CARRYING_LIMIT_NOT_MEASURED
+
+
+def _prompt_travels_as_argument(row, model, agentic):
+    declared = row.get("agentic_prompt_argument" if agentic else "completion_prompt_argument", False)
+    if isinstance(declared, str):
+        found = _lane_health_accessors.resolve__lane_for(row["provider"], executor="pool", include_cooling=True)
+        return getattr(found[1], declared)(model) if found else True    # unloadable: judge it by the stricter limit
+    return declared
+
+
+def decide_lane_prompt_carriage(lane, prompt, system=None, *, model=None, agentic=False, as_argument=None):
+    """The ONE decision whether, and how, a plan route carries this text whole. It makes no call.
+
+    `as_argument` is given by an executor that is about to build its command; everyone else leaves it out and the
+    lane registry answers.
+    """
+    from spendguard.store.reference_data import lane_spec
+    row = lane_spec(lane) or {}
+    prompt_bytes = prompt_byte_count(prompt)
+    system_bytes = prompt_byte_count(system if row.get("system_argument") else (system or "").strip())
+    joined = system_bytes and not row.get("system_argument")
+    total = prompt_bytes + system_bytes + (SYSTEM_PROMPT_SEPARATOR_BYTES if joined else 0)
+    measured = resource_state.measured_lane_carriage(lane)
+    if measured.get("prompt_limit_bytes") and total > measured["prompt_limit_bytes"] and not _measuring_lane_carriage.get():
+        return LanePromptCarriage(lane, PROMPT_NOT_CARRIED, total, measured["prompt_limit_bytes"],
+                                  f"measured {measured.get('prompt_limit_measured_at')} over several messages")
+    limit, source = lane_message_limit(lane)
+    broken = (limit, source) if limit is not None and total > limit else None
+    if broken is None and (_prompt_travels_as_argument(row, model, agentic) if as_argument is None else as_argument):
+        broken = _argument_space_limit(total, total if joined or not system_bytes else max(prompt_bytes, system_bytes))
+    if broken is None:
+        return LanePromptCarriage(lane, PROMPT_AS_ONE_MESSAGE, total, limit, source)
+    how = PROMPT_AS_MESSAGE_STREAM if row.get("several_messages") else PROMPT_NOT_CARRIED
+    return LanePromptCarriage(lane, how, total, *broken)
+
+
+def refuse_uncarriable_lane_prompt(lane, prompt, system=None, *, carriage=None, **route):
+    """None when the route carries the text, else the typed refusal that replaces the call. Nothing was started."""
+    from spendguard.manage.token_operations import LANE_PROMPT_OVER_CARRYING_LIMIT
+    carriage = carriage or decide_lane_prompt_carriage(lane, prompt, system, **route)
+    if carriage.how != PROMPT_NOT_CARRIED:
+        return None
+    return {"text": None, "reason": LANE_PROMPT_OVER_CARRYING_LIMIT, "prompt_bytes": carriage.prompt_bytes,
+            "carrying_limit_bytes": carriage.limit_bytes, "carrying_limit_source": carriage.limit_source,
+            "error": (f"{lane} was not called: the prompt is {carriage.prompt_bytes} bytes and this route carries "
+                      f"{carriage.limit_bytes} ({carriage.limit_source}). Send a shorter prompt or name another route")}
+
+
+def lane_carries_prompt(lane, prompt, system=None, **route):
+    """Whether a chooser may pick this route for this text. No text known yet means no reason to exclude it."""
+    if prompt is None:
+        return True
+    return (not _lane_too_big(lane, prompt)
+            and decide_lane_prompt_carriage(lane, prompt, system, **route).how != PROMPT_NOT_CARRIED)
+
+
+def lane_prompt_cut_failure(result, lane, prompt, consumed_chars, detail):
+    """The typed failure for a reply whose prompt was cut: no text, and the consumed size becomes the ceiling."""
+    from spendguard.manage.token_operations import LANE_PROMPT_NOT_CONSUMED_WHOLE
+    from .subscription_cli_results import CONSUMPTION_NOT_CONSUMED_WHOLE
+    resource_state.set_size_ceiling(resource_state.lane_key(lane), min(consumed_chars, len(prompt)))
+    withheld = {"withheld_text": result.get("text")} if _measuring_lane_carriage.get() else {}
+    return {**result, **withheld, "text": None, "prompt_consumption": CONSUMPTION_NOT_CONSUMED_WHOLE,
+            "reason": LANE_PROMPT_NOT_CONSUMED_WHOLE,
+            "_admitted_no_retry": True,   # the vendor ran it: the at-most-once rule applies
+            "error": f"{lane} did not consume the whole prompt: {detail}"}
 
 
 def check_lane_consumed_whole_prompt(result, lane, provider, system, prompt):
@@ -223,7 +366,7 @@ def check_lane_consumed_whole_prompt(result, lane, provider, system, prompt):
     a typed failure without its text, and the consumed size becomes the lane's learned size ceiling.
     """
     from spendguard.analyze.cost_estimation import smallest_tokenizer_count
-    from spendguard.manage.token_operations import LANE_PROMPT_NOT_CONSUMED_WHOLE, prompt_consumption_tolerance
+    from spendguard.manage.token_operations import prompt_consumption_tolerance
     from . import subscription_cli_results as consumption
     if result.get("error") or not (result.get("text") or "").strip():
         return result
@@ -233,21 +376,22 @@ def check_lane_consumed_whole_prompt(result, lane, provider, system, prompt):
     counted = smallest_tokenizer_count(sent, provider) if basis == consumption.IN_TOK_VENDOR_REPORTED else None
     verdict = consumption.prompt_consumption_verdict(reported, basis, counted, tolerance)
     if verdict != consumption.CONSUMPTION_NOT_CONSUMED_WHOLE:
+        if (result.get("vendor_turns") is not None
+                and result["vendor_turns"] > result.get("prompt_messages", 1)):
+            verdict = consumption.CONSUMPTION_NOT_VERIFIABLE
         return {**result, "prompt_consumption": verdict}
     consumed_chars = int(len(sent) * reported / counted)   # scaffold included, so never an understatement
-    resource_state.set_size_ceiling(resource_state.lane_key(lane), min(consumed_chars, len(prompt)))
-    return {**result, "text": None, "prompt_consumption": verdict, "reason": LANE_PROMPT_NOT_CONSUMED_WHOLE,
-            "_admitted_no_retry": True,   # reported usage proves the vendor ran it: the at-most-once rule applies
-            "error": (f"{lane} did not consume the whole prompt: {len(sent)} characters sent, {reported} input "
-                      f"tokens reported by the vendor, at least {math.ceil(counted * (1 - tolerance))} expected")}
+    return lane_prompt_cut_failure(
+        result, lane, prompt, consumed_chars, f"{len(sent)} characters sent, {reported} input tokens reported by the "
+        f"vendor, at least {math.ceil(counted * (1 - tolerance))} expected")
 
 
 def judge_lane_prompt_fits(model, prompt):
-    """Honor the selected model's learned lane ceiling when planning judge calls."""
+    """Whether the selected model's lane carries this judge prompt whole."""
     from . import execution_accessors
     provider = execution_accessors.resolve_provider_for(model)
     lane = execution_accessors.resolve__LANES().get(provider, (None, None))[0]
-    return not lane or not _lane_too_big(lane, prompt)
+    return not lane or lane_carries_prompt(lane, prompt, model=model)
 
 
 def _learn_from_fallback(lane_name, prompt, api_failed, model=None, transient=False):

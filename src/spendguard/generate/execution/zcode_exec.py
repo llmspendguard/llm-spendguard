@@ -74,6 +74,9 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         return {"error": "zcode CLI not found"}
 
     full_prompt = f"{system.strip()}\n\n{prompt}" if system else prompt
+    from .lane_health import refuse_uncarriable_lane_prompt
+    if refusal := refuse_uncarriable_lane_prompt("zai-coding", full_prompt, as_argument=True):
+        return refusal
     mode = declared_setting_value("delegate", "zcode_mode") if agentic else ZCODE_COMPLETION_MODE
     command = [executable, "--mode", mode, *(ZCODE_EVENT_STREAM_ARGUMENTS if agentic else ZCODE_JSON_ARGUMENTS),
                "--prompt", full_prompt]

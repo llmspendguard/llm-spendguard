@@ -257,6 +257,9 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     model_alias = _grok_model_alias(model)
     if model and not model_alias:
         return {"error": "requested model is not declared by the Grok CLI cache"}
+    from .lane_health import refuse_uncarriable_lane_prompt
+    if refusal := refuse_uncarriable_lane_prompt("grok", full_prompt, as_argument=True):
+        return refusal
     command = [executable, "-p", full_prompt]
     if model_alias:
         command += ["-m", model_alias]

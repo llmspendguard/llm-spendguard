@@ -56,7 +56,7 @@ class _DownLane:
 adapters._lane_too_big = lambda lane, prompt: False
 adapters._lane_model_cooling = lambda lane, model: False
 config.api_key = lambda env: None                          # metered leg fails fast (no key) — offline, no spend
-lane_balance.quality_equivalent_free_substitutes = lambda intent, model, excluded=None: []
+lane_balance.quality_equivalent_free_substitutes = lambda intent, model, excluded=None, prompt=None, system=None: []
 # The lane-down SURFACE is now OPERATOR-opt-in (advisor.lane_call_alerts) — a consumer never sees it on the call path
 # (guarded by test_lane_alerts_default_off). This test probes that surface AS the structural proof of the down→ladder
 # branch, so it runs as an OPERATOR would: alerts ON. (A task miss still does not surface — that is the point below.)

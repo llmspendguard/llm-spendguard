@@ -181,7 +181,7 @@ def extract_available(vendor, raw, run=True):
         if not run:
             return {"available": None, "currency": None, "expiring": None, "note": "estimate-only"}
         import spendguard.manage.admission.admission_accessors as plan_admission
-        _meta = plan_admission.resolve_ready_meta_model(config.advisor_model())   # off a capped plan to a READY provider
+        _meta = plan_admission.resolve_ready_meta_model(config.advisor_model(), prompt)   # off a capped plan to a READY provider
         with _call_corpus_accessors.resolve_calls_context(intent="spendguard:balance-read"):
             # NO hardcoded cap: the reply IS content (the balance number), so a literal max_tokens would be a cap on
             # a content call — the exact truncate-to-wrong-number defect. The sig lets _call_guarded floor + measure

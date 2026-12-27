@@ -187,7 +187,7 @@ def fake_plan_lane_transports():
             (lanes, "lanes_status", lambda: {"lanes": [
                 {"lane": lane, "enabled": True, "auth": "ok"} for lane in (FIRST_LANE, SECOND_LANE)]}),
             (lane_balance, "quality_equivalent_free_substitutes",
-             lambda intent, model, excluded=None: list(substitute_models)),
+             lambda intent, model, excluded=None, prompt=None, system=None: list(substitute_models)),
             (lane_quota_cost, "apply_anthropic_avoidance", lambda *args, **kwargs: None),
             (lane_quota_cost, "measured_lane_token_cost", lambda *args: {}),
             (reliability, "health_reds", lambda *args, **kwargs: []),
