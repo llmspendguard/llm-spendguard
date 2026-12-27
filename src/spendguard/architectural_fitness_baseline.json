@@ -1249,6 +1249,10 @@
     ],
     [
       "spendguard.analyze.measurement.reliability",
+      "spendguard.manage.admission.billed_ceiling_scope"
+    ],
+    [
+      "spendguard.analyze.measurement.reliability",
       "spendguard.platform.platform_accessors"
     ],
     [
@@ -2150,6 +2154,10 @@
     [
       "spendguard.generate.execution.adapters",
       "spendguard.manage.admission.admission_accessors"
+    ],
+    [
+      "spendguard.generate.execution.adapters",
+      "spendguard.manage.admission.billed_ceiling_scope"
     ],
     [
       "spendguard.generate.execution.adapters",
@@ -4678,6 +4686,10 @@
     [
       "spendguard.store.configuration.config_schema",
       "spendguard.manage.admission.admission_accessors"
+    ],
+    [
+      "spendguard.store.configuration.config_schema",
+      "spendguard.manage.admission.bulkgate"
     ],
     [
       "spendguard.store.configuration.config_schema",
@@ -7370,5 +7382,6 @@
     }
   },
   "reviewed_structure_unevaluated_identity_migration": "Reviewed the existing unevaluated imports after recording file and expression identities and resolving dynamic calls by binding.",
-  "reviewed_release_acceptance_context_edges": "Release acceptance reads declared route and price registries and connects release orchestration to readiness and measurement checks."
+  "reviewed_release_acceptance_context_edges": "Release acceptance reads declared route and price registries and connects release orchestration to readiness and measurement checks.",
+  "reviewed_release_acceptance_single_send_boundaries": "Release acceptance single-send scope crosses measurement and execution; the recorded runaway factor is shared with configuration."
 }

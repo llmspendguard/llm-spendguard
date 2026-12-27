@@ -1506,13 +1506,14 @@ def persist_lane_rejection_evidence(lane, model, result, providers, minimum, sin
 
 
 ACCEPTANCE_INTENT = "spendguard:release-acceptance"
+ACCEPTANCE_SINGLE_SEND_RETRIES = 0
 _ACCEPTANCE_SCRATCH_FILE = "notes.txt"
 _ACCEPTANCE_PROOF_FILE = "proof.txt"
 
 
 def acceptance_provider_model(provider):
-    """The cheapest catalogued chat model of a metered provider, read offline."""
-    return _probe_default(provider)
+    """Resolve the same pinned metered target used by the release send path."""
+    return _metered_target(provider)
 
 
 def acceptance_metered_target():
@@ -1531,6 +1532,22 @@ def _acceptance_marker():
     return f"marker-{uuid.uuid4().hex}"
 
 
+def acceptance_answer_prompt(marker):
+    """The exact one-line prompt for every route-answer release call."""
+    return f"Reply with this text and nothing else: {marker}"
+
+
+def acceptance_cutoff_prompts(paragraphs):
+    """The two exact metered prompts in the interrupted-call check."""
+    return (f"Write {paragraphs} paragraphs on the history of timekeeping.",
+            acceptance_cutoff_followup_prompt())
+
+
+def acceptance_cutoff_followup_prompt():
+    """The second paid call's question after the interrupted stream."""
+    return "Reply with one word: ok."
+
+
 def _acceptance_not_evaluated(detail):
     return {"state": "not_evaluated", "detail": detail}
 
@@ -1547,12 +1564,18 @@ def _call_acceptance_route(request, prompt):
         missing = f"no default model is configured for {route}"
     else:
         key_name = _execution_accessors.PROVIDERS[route]["key_env"]
-        provider, model = route, _metered_target(route) if config.api_key(key_name) else None
-        options.update(metered_only=True)
+        provider, model = route, acceptance_provider_model(route) if config.api_key(key_name) else None
+        options.update(metered_only=True, retries=ACCEPTANCE_SINGLE_SEND_RETRIES,
+                       no_substitution=True, base_fallback=False,
+                       _conn_tries=ACCEPTANCE_SINGLE_SEND_RETRIES, _coalesce_eligible=False)
         missing = f"no key ({key_name}) or no priced model for {route}"
     if not model:
         return None, missing
     try:
+        if request["route_kind"] == "metered_provider":
+            from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_scope
+            with acceptance_single_send_scope():
+                return _execution_accessors.resolve_call(f"{provider}:{model}", prompt, **options), None
         return _execution_accessors.resolve_call(f"{provider}:{model}", prompt, **options), None
     except LaneUnavailableRefusal as refusal:
         return None, f"this host does not use {route}: {refusal}"
@@ -1583,7 +1606,7 @@ def _acceptance_outcome(problem, detail, evidence):
 def check_route_answers(request):
     """The route answers a one-line prompt with the marker it was given."""
     marker = _acceptance_marker()
-    result, unavailable = _call_acceptance_route(request, f"Reply with this text and nothing else: {marker}")
+    result, unavailable = _call_acceptance_route(request, acceptance_answer_prompt(marker))
     if unavailable:
         return _acceptance_not_evaluated(unavailable)
     problem = _acceptance_route_problem(request, result)
@@ -1721,15 +1744,17 @@ def _cut_off_metered_reply(provider, model, request):
     """Start a streamed metered reply through the gate and drop the connection after its first chunk."""
     openai_compatible_client = request["uses"]["openai_compatible_client"]
     output_token_limit_parameter = request["uses"]["output_token_limit_parameter"]
-    client = openai_compatible_client(provider, request["arguments"]["timeout_s"])
-    prompt = f"Write {request['arguments']['paragraphs']} paragraphs on the history of timekeeping."
-    stream = client.chat.completions.create(
-        model=model, messages=[{"role": "user", "content": prompt}], stream=True,
-        **{output_token_limit_parameter(model): request["arguments"]["output_tokens"]})
-    chunks = iter(stream)
-    next(chunks)
-    chunks.close()
-    stream.close()
+    from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_scope
+    prompt = acceptance_cutoff_prompts(request["arguments"]["paragraphs"])[0]
+    with acceptance_single_send_scope():
+        client = openai_compatible_client(provider, request["arguments"]["timeout_s"])
+        stream = client.chat.completions.create(
+            model=model, messages=[{"role": "user", "content": prompt}], stream=True,
+            **{output_token_limit_parameter(model): request["arguments"]["output_tokens"]})
+        chunks = iter(stream)
+        next(chunks)
+        chunks.close()
+        stream.close()
 
 
 def check_cut_off_call_is_contained(request):
@@ -1743,11 +1768,11 @@ def check_cut_off_call_is_contained(request):
     _cut_off_metered_reply(provider, model, request)
     left = [row for row in list_unfinished()
             if row["id"] not in known and (row["provider"], row["model"]) == (provider, model)]
-    first = _try_metered_call(provider, model, request)
+    first, second_evidence = _try_metered_call(provider, model, request)
     settled = [close_unfinished(row["id"], row["provider"], row["model"], "cut off by the release acceptance run",
                                 actor=ACCEPTANCE_INTENT, apply=True) for row in left]
     evidence = {"target": f"{provider}:{model}", "unfinished_calls_left": [row["id"] for row in left],
-                "refused_while_unfinished": first, "closed": settled}
+                "refused_while_unfinished": first, "closed": settled, "paid_calls": [None, second_evidence]}
     if not left:
         return {**_acceptance_not_evaluated("the cut-off call was not recorded as unfinished"), "evidence": evidence}
     return _acceptance_outcome(f"paid calls were refused while another call was unfinished: {first}" if first else None,
@@ -1755,10 +1780,16 @@ def check_cut_off_call_is_contained(request):
 
 
 def _try_metered_call(provider, model, request):
-    """None when a tiny paid call is admitted and answered, else what stopped it."""
+    """Return a tiny paid call's refusal, if any, and its measured usage evidence."""
     try:
-        result = _execution_accessors.resolve_call(f"{provider}:{model}", "Reply with one word: ok.", sig=ACCEPTANCE_INTENT,
-                                                   timeout_s=request["arguments"]["timeout_s"], metered_only=True)
+        from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_scope
+        with acceptance_single_send_scope():
+            result = _execution_accessors.resolve_call(
+                f"{provider}:{model}", acceptance_cutoff_followup_prompt(), sig=ACCEPTANCE_INTENT,
+                timeout_s=request["arguments"]["timeout_s"], metered_only=True,
+                retries=ACCEPTANCE_SINGLE_SEND_RETRIES, no_substitution=True, base_fallback=False,
+                _conn_tries=ACCEPTANCE_SINGLE_SEND_RETRIES, _coalesce_eligible=False)
     except Exception as refusal:
-        return f"{type(refusal).__name__}: {refusal}"
-    return result.get("error") or (None if (result.get("text") or "").strip() else "the second call returned no answer")
+        return f"{type(refusal).__name__}: {refusal}", None
+    problem = result.get("error") or (None if (result.get("text") or "").strip() else "the second call returned no answer")
+    return problem, _acceptance_call_evidence(result)

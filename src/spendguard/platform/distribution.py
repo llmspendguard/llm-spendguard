@@ -52,6 +52,9 @@ WHEEL_IDENTITY_METADATA_FIELDS = ("Name", "Version", "Requires-Python")
 WHEEL_BUILD_GENERATOR_FIELD = "Generator:"
 SQLITE_FILE_HEADER = b"SQLite format 3\x00"
 CATALOG_COMPILER_CACHE_KEY_STATEMENT = """INSERT INTO "compile_meta" VALUES('source_content_hash',"""
+ACCEPTANCE_METERED_MESSAGE_FRAMING_TOKENS = 4096
+ACCEPTANCE_ROUTE_ANSWERS_PROMISE_ID = "route-answers"
+ACCEPTANCE_CUTOFF_PROMISE_ID = "cut-off-call-contained"
 
 
 @dataclass(frozen=True)
@@ -3345,12 +3348,18 @@ def acceptance_host_facts(pythons):
 
 def estimate_acceptance_row(row, promise):
     """Keep estimated plan value separate from estimated metered billing using input/output prices."""
-    from spendguard.analyze.measurement.reliability import acceptance_metered_target, acceptance_provider_model
+    from spendguard.analyze.measurement.reliability import (acceptance_answer_prompt, acceptance_cutoff_prompts,
+                                                           _acceptance_marker, acceptance_metered_target,
+                                                           acceptance_provider_model)
     from ..store.reference_data import lane_spec, realtime_cost, route_lane_base
+    from ..store.reference_data.model_catalog import (context_window, default_output_tokens, model_record,
+                                                       published_ceiling)
     calls = promise.estimate["calls"]
     tokens_in, tokens_out = (calls * promise.estimate[side] for side in ("input_tokens", "output_tokens"))
     estimate = {"id": row["id"], "calls": calls, "input_tokens": tokens_in, "output_tokens": tokens_out,
                 "seconds": promise.estimate["seconds"], "plan_usd": None, "metered_usd": None,
+                "max_metered_usd": None, "max_input_tokens": None, "max_output_tokens": None,
+                "output_bound_kind": None, "output_declaration_reason": None, "paid_call_bounds": [],
                 "note": ""}
     if not calls:
         return {**estimate, "note": "no model call"}
@@ -3361,6 +3370,16 @@ def estimate_acceptance_row(row, promise):
         provider, model = row["route"], acceptance_provider_model(row["route"])
     else:
         provider, model = acceptance_metered_target() or (None, None)
+    if not on_lane and model:
+        reasoning = (model_record(model) or {}).get("reasoning") or {}
+        if reasoning.get("reasons_by_default"):
+            declared = reasoning.get("acceptance_output_tokens")
+            reason = reasoning.get("acceptance_output_basis")
+            if not isinstance(declared, int) or declared <= 0 or not reason:
+                return {**estimate, "model": f"{provider}:{model}",
+                        "note": "reasoning output declaration absent; metered row cannot start"}
+            tokens_out = calls * max(promise.estimate["output_tokens"], declared)
+            estimate.update(output_tokens=tokens_out, output_declaration_reason=reason)
     note = ""
     try:
         price = realtime_cost(f"{provider}:{model}", tokens_in, tokens_out) if model else None
@@ -3372,8 +3391,36 @@ def estimate_acceptance_row(row, promise):
         except ValueError as error:
             return {**estimate, "note": f"{provider}:{model} has no priced catalog fallback: {error}"}
         note = f"{provider}:{model} unpriced; conservative catalog maximum estimate"
-    return {**estimate, "model": f"{provider}:{model}" if model else None,
-            "plan_usd" if on_lane else "metered_usd": price, "note": note}
+    estimate.update(model=f"{provider}:{model}" if model else None,
+                    **{"plan_usd" if on_lane else "metered_usd": price}, note=note)
+    if on_lane:
+        return estimate
+    if model is None:
+        return {**estimate, "note": "no keyed metered target in this environment; catalog maximum unknown"}
+    default, ceiling, window = default_output_tokens(model), published_ceiling(model), context_window(model)
+    bound, kind = next(((value, label) for value, label in (
+        (default, "vendor_default"), (ceiling, "published_ceiling"), (window, "context_window")) if value), (None, None))
+    if bound is None:
+        return {**estimate, "output_bound_kind": kind,
+                "note": f"{provider}:{model} has no catalog output bound; metered row cannot start"}
+    if row["promise"] == ACCEPTANCE_ROUTE_ANSWERS_PROMISE_ID:
+        prompts = (acceptance_answer_prompt(_acceptance_marker()),)
+    elif row["promise"] == ACCEPTANCE_CUTOFF_PROMISE_ID:
+        prompts = acceptance_cutoff_prompts(promise.arguments["paragraphs"])
+    else:
+        return {**estimate, "note": f"{provider}:{model} has no declared metered prompts; metered row cannot start"}
+    if len(prompts) != calls:
+        return {**estimate, "note": f"{provider}:{model} prompt/call count differs; metered row cannot start"}
+    input_bounds = [len(prompt.encode("utf-8")) + ACCEPTANCE_METERED_MESSAGE_FRAMING_TOKENS for prompt in prompts]
+    limits = [bound] * calls
+    if row["promise"] == ACCEPTANCE_CUTOFF_PROMISE_ID:
+        limits[0] = min(promise.arguments["output_tokens"], ceiling or window or promise.arguments["output_tokens"])
+    bounds = [realtime_cost(f"{provider}:{model}", input_count, output)
+              for input_count, output in zip(input_bounds, limits, strict=True)]
+    if any(bound is None or bound <= 0 for bound in bounds):
+        return {**estimate, "note": f"{provider}:{model} has no priced catalog bound; metered row cannot start"}
+    return {**estimate, "max_metered_usd": sum(bounds), "max_input_tokens": max(input_bounds),
+            "max_output_tokens": bound, "output_bound_kind": kind, "paid_call_bounds": bounds}
 
 
 def _conservative_acceptance_catalog_value(provider, tokens_in, tokens_out):
@@ -3412,6 +3459,8 @@ def _estimate_acceptance_row_or_gap(row, promise):
                 "input_tokens": calls * promise.estimate["input_tokens"],
                 "output_tokens": calls * promise.estimate["output_tokens"],
                 "seconds": promise.estimate["seconds"], "plan_usd": None, "metered_usd": None,
+                "max_metered_usd": None, "max_input_tokens": None, "max_output_tokens": None,
+                "paid_call_bounds": [],
                 "note": f"pricing failed for this row: {type(error).__name__}: {error}"}
 
 
@@ -3425,9 +3474,13 @@ def estimate_release_acceptance(rows, promises):
     """Calls, tokens, price and wall time of a run; prices that are unknown are counted, never read as zero."""
     estimates = [_estimate_acceptance_row_or_gap(row, promises[row["promise"]]) for row in rows]
     totals = {key: sum(estimate[key] for estimate in estimates) for key in ("calls", "input_tokens", "output_tokens")}
-    for key in ("plan_usd", "metered_usd"):
+    for key in ("plan_usd", "metered_usd", "max_metered_usd"):
         known = [estimate[key] for estimate in estimates if estimate[key] is not None]
         totals[key] = sum(known) if known else None
+    totals["known_max_metered_usd"] = totals["max_metered_usd"]
+    if any(estimate["max_metered_usd"] is None for row, estimate in zip(rows, estimates, strict=True)
+           if row["route_kind"] in ("metered_provider", "metered_api") and estimate["calls"]):
+        totals["max_metered_usd"] = None
     paid = [estimate for estimate in estimates if estimate["calls"]]
     return {"rows": estimates, **totals,
             "unpriced_rows": [estimate["id"] for estimate in paid
@@ -3502,26 +3555,66 @@ def perform_acceptance_rows(rows, promises, *, wheel, pythons, version, max_mete
                 performed = [chain.result() for chain in [pool.submit(perform_chain, chain) for chain in chains]]
                 performed.append(perform_chain(exclusive))
             else:
-                spent, performed = 0.0, []
+                from ..store.configuration import declared_setting_value
+                runaway_multiple = float(declared_setting_value("release_acceptance", "output_runaway_multiple"))
+                spent, performed, stopped_by = 0.0, [], None
                 priced = {estimate["id"]: estimate for estimate in estimates["rows"]}
-                for chain in [*chains, exclusive]:
+                metered_rows = [row for chain in chains for row in chain
+                                if row["route_kind"] in ("metered_provider", "metered_api")]
+                other_rows = [row for chain in chains for row in chain if row not in metered_rows]
+                ordered_metered = sorted(metered_rows, key=lambda row: (
+                    priced[row["id"]].get("max_metered_usd") is None,
+                    priced[row["id"]].get("max_metered_usd") or 0, row["id"]))
+                for chain in (other_rows, ordered_metered, exclusive):
                     measured = []
                     for row in chain:
-                        estimate = priced[row["id"]]["metered_usd"]
-                        if estimate is not None and spent + estimate > max_metered_usd:
+                        estimate = priced[row["id"]]
+                        metered = row["route_kind"] in ("metered_provider", "metered_api")
+                        maximum = estimate.get("max_metered_usd")
+                        if metered and (stopped_by or maximum is None or spent + maximum > max_metered_usd):
+                            reason = (f"metered run stopped by {stopped_by}" if stopped_by else
+                                      estimate["note"] if maximum is None else
+                                      f"metered maximum {maximum:.6f} plus spent {spent:.6f} exceeds cap {max_metered_usd:.6f}")
                             measured.append({**row, "state": ACCEPTANCE_NOT_EVALUATED,
-                                             "detail": "metered budget exhausted before this row",
+                                             "detail": reason,
                                              "measured_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
                             continue
                         result = perform_acceptance_row(row, promises[row["promise"]], programs, root, version)
-                        if estimate is not None:
+                        if metered:
                             evidence = result.get("evidence") or {}
                             from ..store.reference_data import realtime_cost
-                            actual = (realtime_cost(priced[row["id"]]["model"], evidence["in_tok"], evidence["out_tok"])
-                                      if isinstance(evidence, dict) and isinstance(evidence.get("in_tok"), int)
-                                      and isinstance(evidence.get("out_tok"), int) and priced[row["id"]].get("model") else None)
-                            result["metered_usd"] = actual if actual is not None else estimate
+                            calls = (evidence.get("paid_calls") if isinstance(evidence, dict) else None)
+                            if calls is None:
+                                calls = [evidence] + [None] * (len(estimate["paid_call_bounds"]) - 1)
+                            billed, observed_output = [], 0
+                            if len(calls) != len(estimate["paid_call_bounds"]):
+                                stopped_by = row["id"]
+                                result["state"] = ACCEPTANCE_FAILED
+                                result["detail"] = "metered_paid_call_count_unknown: later metered rows stopped"
+                                calls = [None] * len(estimate["paid_call_bounds"])
+                            for call_evidence, bound in zip(calls, estimate["paid_call_bounds"], strict=True):
+                                known = (isinstance(call_evidence, dict) and
+                                         isinstance(call_evidence.get("in_tok"), int) and
+                                         call_evidence["in_tok"] > 0 and
+                                         isinstance(call_evidence.get("out_tok"), int) and
+                                         call_evidence["out_tok"] >= 0)
+                                try:
+                                    actual = (realtime_cost(estimate["model"], call_evidence["in_tok"], call_evidence["out_tok"])
+                                              if known else None)
+                                except Exception:
+                                    actual = None
+                                billed.append(actual if actual is not None and actual > 0 else bound)
+                                if known:
+                                    observed_output += call_evidence["out_tok"]
+                            result["metered_usd"] = sum(billed)
                             spent += result["metered_usd"]
+                            declared_output = estimate["output_tokens"]
+                            if observed_output > runaway_multiple * declared_output:
+                                stopped_by = row["id"]
+                                result["state"] = ACCEPTANCE_FAILED
+                                result["detail"] = (f"metered_output_runaway: {observed_output} output tokens exceed "
+                                                    f"{runaway_multiple:g} times declared {declared_output}; "
+                                                    "later metered rows stopped")
                         measured.append(result)
                     performed.append(measured)
         for program in programs.values():
@@ -3720,10 +3813,6 @@ def run_release_acceptance(*, commit: str = "HEAD", wheel: str | None = None,
                next(item for item in pending if item["id"] == entry["id"])["route_kind"] in ("metered_provider", "metered_api")]
     if metered and (max_metered_usd is None or not math.isfinite(max_metered_usd) or max_metered_usd < 0):
         raise ValueError("--confirm needs a finite nonnegative --max-metered-usd for metered rows")
-    if any(entry["metered_usd"] is None for entry in metered):
-        raise ValueError("metered row has no price")
-    if metered and sum(entry["metered_usd"] for entry in metered) > max_metered_usd:
-        raise ValueError("estimated metered billing exceeds --max-metered-usd")
     results = perform_acceptance_rows(pending, promises, wheel=path, pythons=pythons, version=identity["version"],
                                       max_metered_usd=max_metered_usd if metered else None,
                                       estimates=estimate) if confirm and pending else {}
@@ -3747,10 +3836,13 @@ def _render_acceptance_estimate(report):
              "Python: " + (", ".join(f"{edge} {version}" for edge, version in report["pythons"].items()) or "none supported")]
     for row in estimate["rows"]:
         prices = [f"{label} {_acceptance_price_text(row[key])}" for label, key in (
-            ("estimated plan value", "plan_usd"), ("estimated metered billing", "metered_usd")) if row[key] is not None]
+            ("estimated plan value", "plan_usd"), ("estimated metered billing", "metered_usd"),
+            ("most metered billing", "max_metered_usd")) if row[key] is not None]
         lines.append(f"  {row['id']}: {row['calls']} call(s), ~{row['input_tokens']} in / ~{row['output_tokens']} out tokens"
                      + "".join(f"; {part}" for part in (*prices, row["note"]) if part))
     lines += [f"calls {estimate['calls']}; estimated metered billing {_acceptance_price_text(estimate['metered_usd'])}"
+              f"; most metered billing {_acceptance_price_text(estimate['max_metered_usd'])}"
+              f" (known subtotal {_acceptance_price_text(estimate['known_max_metered_usd'])})"
               f" :: estimated plan value {_acceptance_price_text(estimate['plan_usd'])}; "
               f"{len(estimate['unpriced_rows'])} row(s) without a known rate, not counted as zero",
               f"expected wall time ~{estimate['expected_wall_seconds']} s plus building and installing",

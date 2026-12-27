@@ -9,6 +9,7 @@ from contextlib import ExitStack
 import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
+from http import HTTPStatus
 import json
 import os
 import platform
@@ -20,6 +21,7 @@ import tempfile
 import traceback
 from types import SimpleNamespace
 from unittest.mock import patch
+import uuid
 import warnings
 import zipfile
 
@@ -33,6 +35,19 @@ STANDIN_BUDGET_FACTOR = 2
 STANDIN_CHECKS_MODULE = "src/spendguard/analyze/measurement/reliability.py"
 ACCEPTANCE_TIMEOUT_FIXTURE_SECONDS = 1
 ACCEPTANCE_TIMEOUT_COMMUNICATE_CALLS = 2
+ACCEPTANCE_STANDIN_CAP_USD = 2.00
+ACCEPTANCE_STANDIN_EXPECTED_USD = 0.01
+ACCEPTANCE_STANDIN_REFUSED_MAX_USD = 2.01
+ACCEPTANCE_STANDIN_LARGE_MAX_USD = 0.75
+ACCEPTANCE_STANDIN_SMALL_MAX_USD = 0.25
+ACCEPTANCE_STANDIN_HALF_MAX_USD = 0.5
+ACCEPTANCE_STANDIN_MEASURED_CALL_USD = 0.1
+ACCEPTANCE_STANDIN_DECLARED_OUTPUT_TOKENS = 50
+ACCEPTANCE_STANDIN_RUNAWAY_OUTPUT_TOKENS = 1000
+ACCEPTANCE_STANDIN_CUTOFF_DECLARED_OUTPUT_TOKENS = 8000
+ACCEPTANCE_STANDIN_INPUT_WINDOW_FRACTION = 10
+ACCEPTANCE_RECORDED_REASONING_OUTPUT_TOKENS = 11176
+ACCEPTANCE_STANDIN_TOKENIZER = "cl100k_base"
 # The stand-in package keeps the promise: it answers everywhere. The marker module exists only in the working tree.
 STANDIN_ANSWERING_CHECKS = '''
 import importlib.util
@@ -103,7 +118,8 @@ def run_standin_acceptance(release, **options):
     if options.get("confirm") and "max_metered_usd" not in options:
         selected, promises = runner.select_acceptance_rows(options.get("phase", "before_publish"), options.get("promise"), options.get("row"))
         estimate = runner.estimate_release_acceptance(selected, promises)
-        options["max_metered_usd"] = (estimate["metered_usd"] or 0) * STANDIN_BUDGET_FACTOR
+        known_bounds = sum(item["max_metered_usd"] for item in estimate["rows"] if item["max_metered_usd"] is not None)
+        options["max_metered_usd"] = known_bounds * STANDIN_BUDGET_FACTOR
     with patch.object(distribution, "discover_acceptance_pythons", lambda _range: {"oldest": python, "newest": python}), \
             patch.object(distribution, "acceptance_host_facts", lambda _pythons: {"platform": "stand-in"}), \
             patch.dict(os.environ, {"PYTHONPATH": polluted}):
@@ -132,14 +148,18 @@ def test_runner_measures_the_installed_wheel_and_never_the_source_tree(folder):
     copy = Path(folder) / "copies" / "record.json"
     report = run_standin_acceptance(release, confirm=True, copy_to=str(copy))
     answers = [row for row in report["results"].values() if row["promise"] == "route-answers"]
-    assert answers and {row["state"] for row in answers} == {"passed"}, answers
+    priced = {row["id"]: row for row in report["estimate"]["rows"]}
+    startable = [row for row in answers if priced[row["id"]]["max_metered_usd"] is not None or
+                 row["route_kind"] == "plan_lane"]
+    assert startable and {row["state"] for row in startable} == {"passed"}, answers
+    assert all("no catalog output ceiling" in row["detail"] for row in answers if row not in startable)
     record = json.loads(Path(report["record"]).read_text())
     assert record["commit"] == release.commit and record["wheels"][0]["sha256"] == hashlib.sha256(release.wheel.read_bytes()).hexdigest()
     assert json.loads(copy.read_text()) == record
     assert Path(report["record"]).is_relative_to(os.environ["SPENDGUARD_HOME"])
     # Capabilities the wheel lacks are named, never guessed, and the record is refused because of them.
     missing = [row for row in report["results"].values() if row["promise"] == "cut-off-call-contained"]
-    assert [row["state"] for row in missing] == ["not_evaluated"] and missing[0]["missing_capability"], missing
+    assert [row["state"] for row in missing] == ["not_evaluated"] and "catalog maximum unknown" in missing[0]["detail"], missing
     assert report["exit_code"] == 1 and missing[0]["id"] in {gap["name"] for gap in report["verdict"]["gaps"]}
     assert report["verdict"]["evaluated"] < report["verdict"]["expected"]
 
@@ -147,7 +167,11 @@ def test_runner_measures_the_installed_wheel_and_never_the_source_tree(folder):
 def test_a_route_that_raises_on_the_newest_python_fails_there_only(folder):
     report = run_standin_acceptance(StandinRelease(folder, STANDIN_RAISES_ON_NEWEST), confirm=True, promise=["route-answers"])
     by_edge = {}
+    priced = {row["id"]: row for row in report["estimate"]["rows"]}
     for row in report["results"].values():
+        if row["route_kind"] == "metered_provider" and priced[row["id"]]["max_metered_usd"] is None:
+            assert row["state"] == "not_evaluated"
+            continue
         by_edge.setdefault(row["python_edge"], set()).add(row["state"])
     assert by_edge == {"oldest": {"passed"}, "newest": {"failed"}}, by_edge
 
@@ -698,19 +722,17 @@ def test_metered_budget_is_required_before_any_row_starts(folder):
     release = StandinRelease(folder)
     row = next(item for item in runner.acceptance_rows("before_publish") if item["route_kind"] == "metered_provider")
     started = []
-    with patch.object(distribution, "perform_acceptance_rows", lambda *_a, **_kw: started.append(True)):
+    with patch.object(distribution, "perform_acceptance_row", lambda *_a, **_kw: started.append(True)), \
+            patch.object(distribution, "prepare_acceptance_environment", lambda *_a: "standin-program"), \
+            patch.object(distribution, "retire_acceptance_environment", lambda *_a: None):
         try:
             run_standin_acceptance(release, confirm=True, row=[row["id"]], max_metered_usd=None)
         except ValueError as error:
             assert "--max-metered-usd" in str(error)
         else:
             raise AssertionError("metered row started without a budget")
-        try:
-            run_standin_acceptance(release, confirm=True, row=[row["id"]], max_metered_usd=0)
-        except ValueError as error:
-            assert "exceeds" in str(error)
-        else:
-            raise AssertionError("metered row started above budget")
+        report = run_standin_acceptance(release, confirm=True, row=[row["id"]], max_metered_usd=0)
+        assert report["results"][row["id"]]["state"] == "not_evaluated"
     assert not started
 
 
@@ -779,7 +801,9 @@ def test_measured_metered_spend_stops_the_next_row(_folder):
         calls.append(row["id"])
         return {**row, "state": "passed", "evidence": {"in_tok": 1, "out_tok": 1},
                 "measured_at": datetime.now(timezone.utc).isoformat()}
-    estimates = {"rows": [{"id": item["id"], "metered_usd": 1, "model": "standin"} for item in (first, second)]}
+    estimates = {"rows": [{"id": item["id"], "metered_usd": 1, "max_metered_usd": 1,
+                           "model": "standin", "paid_call_bounds": [1], "output_tokens": 1}
+                          for item in (first, second)]}
     with patch.object(distribution, "prepare_acceptance_environment", lambda *_a: "standin-program"), \
             patch.object(distribution, "perform_acceptance_row", measured), \
             patch.object(distribution, "retire_acceptance_environment", lambda *_a: None), \
@@ -790,6 +814,240 @@ def test_measured_metered_spend_stops_the_next_row(_folder):
     assert calls == [first["id"]]
     assert results[first["id"]]["metered_usd"] == 2
     assert results[second["id"]]["state"] == "not_evaluated"
+
+
+def test_acceptance_metered_send_uses_catalog_output_and_single_transport_attempt(_folder):
+    _, _, reliability = acceptance_modules()
+    from spendguard.generate.execution import providers
+    sent = []
+
+    def failing_send(_model, _prompt, **options):
+        sent.append((options, providers._sdk_client_max_retries(options["timeout_s"])))
+        raise RuntimeError("stand-in first send failed")
+
+    provider = next(iter(reliability._execution_accessors.PROVIDERS))
+    request = {"route_kind": "metered_provider", "route": provider, "arguments": {"timeout_s": 5}}
+    with patch.object(reliability.config, "api_key", return_value=uuid.uuid4().hex), \
+            patch.object(reliability, "_metered_target", return_value="standin-model"), \
+            patch.object(reliability._execution_accessors, "resolve_call", failing_send), \
+            patch.dict(os.environ, {"SPENDGUARD_SDK_MAX_RETRIES": "3"}):
+        try:
+            reliability._call_acceptance_route(request, "stand-in prompt")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("stand-in failure was hidden")
+    assert len(sent) == 1
+    options, sdk_retries = sent[0]
+    assert "max_tokens" not in options and "max_output_tokens" not in options
+    assert sdk_retries == 0
+    assert options["retries"] == options["_conn_tries"] == 0
+    assert options["no_substitution"] is True and options["base_fallback"] is False
+    assert options["_coalesce_eligible"] is False
+
+
+def test_acceptance_wire_uses_only_vendor_required_catalog_output_and_single_send(_folder):
+    import anthropic
+    import openai
+    from spendguard.generate.execution import adapters, vendor_call
+    from spendguard.analyze.measurement import reliability
+    from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_scope
+    from spendguard.store.reference_data.model_catalog import published_ceiling
+    checked = []
+    for provider, specification in reliability._execution_accessors.PROVIDERS.items():
+        if specification["kind"] != "openai":
+            continue
+        model = reliability.acceptance_provider_model(provider)
+        maximum = published_ceiling(model) if model else None
+        if maximum is None:
+            continue
+        sent = []
+
+        def acceptance_capture_wire(*, _sent=sent, **kwargs):
+            _sent.append(kwargs)
+            raise RuntimeError("stand-in provider rejection")
+
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=acceptance_capture_wire)),
+                                 close=lambda: None)
+        with patch.object(openai, "OpenAI", return_value=client), \
+                patch.object(adapters.config, "api_key", return_value=uuid.uuid4().hex), \
+                patch.object(vendor_call, "served_check", return_value="unchecked"), \
+                acceptance_single_send_scope():
+            assert adapters._adapter_healing_refused_after_admission(
+                SimpleNamespace(status_code=HTTPStatus.TOO_MANY_REQUESTS))
+            result = adapters._call_once(f"{provider}:{model}", "stand-in prompt", max_tokens=maximum, _skip_lane=True)
+        assert result.get("error") and len(sent) == 1, provider
+        assert not any(key in sent[0] for key in ("max_tokens", "max_completion_tokens", "max_output_tokens")), provider
+        checked.append(provider)
+    assert checked
+
+    anthropic_sent = []
+    anthropic_model = reliability.acceptance_provider_model("anthropic")
+
+    class AcceptanceAnthropicStream:
+        def __init__(self, request_options):
+            anthropic_sent.append(request_options)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_arguments):
+            return False
+
+        def get_final_message(self):
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text="ok")], stop_reason="end_turn",
+                                   usage=SimpleNamespace(input_tokens=5, output_tokens=3,
+                                                         cache_read_input_tokens=0, cache_creation_input_tokens=0))
+
+    anthropic_client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **kwargs: AcceptanceAnthropicStream(kwargs)),
+                                       close=lambda: None)
+    with patch.object(anthropic, "Anthropic", return_value=anthropic_client), \
+            patch.object(adapters.config, "api_key", return_value=uuid.uuid4().hex), \
+            patch.object(vendor_call, "served_check", return_value="unchecked"), \
+            acceptance_single_send_scope():
+        result = adapters._call_once(f"anthropic:{anthropic_model}", "stand-in prompt",
+                                     max_tokens=published_ceiling(anthropic_model), _skip_lane=True)
+    assert result.get("text") == "ok" and len(anthropic_sent) == 1
+    assert anthropic_sent[0]["max_tokens"] == published_ceiling(anthropic_model)
+
+
+def standin_metered_acceptance_results(rows, estimates, measured, *, cap):
+    from spendguard.platform import distribution
+    _, runner, _ = acceptance_modules()
+    with patch.object(distribution, "prepare_acceptance_environment", lambda *_a: "standin-program"), \
+            patch.object(distribution, "perform_acceptance_row", measured), \
+            patch.object(distribution, "retire_acceptance_environment", lambda *_a: None):
+        return runner.perform_acceptance_rows(rows, {item.id: item for item in runner.load_acceptance_promises()},
+                                              wheel="standin-wheel", pythons={rows[0]["python_edge"]: {"version": "standin"}},
+                                              version=STANDIN_VERSION, max_metered_usd=cap, estimates={"rows": estimates})
+
+
+def test_acceptance_maximum_refuses_row_before_start(_folder):
+    _, runner, _ = acceptance_modules()
+    row = next(item for item in runner.acceptance_rows("before_publish") if item["route_kind"] == "metered_provider")
+    started = []
+    estimate = {"id": row["id"], "metered_usd": ACCEPTANCE_STANDIN_EXPECTED_USD,
+                "max_metered_usd": ACCEPTANCE_STANDIN_REFUSED_MAX_USD,
+                "model": "standin", "paid_call_bounds": [ACCEPTANCE_STANDIN_REFUSED_MAX_USD],
+                "output_tokens": ACCEPTANCE_STANDIN_DECLARED_OUTPUT_TOKENS}
+    results = standin_metered_acceptance_results([row], [estimate],
+               lambda *_a: started.append(True), cap=ACCEPTANCE_STANDIN_CAP_USD)
+    assert not started and results[row["id"]]["state"] == "not_evaluated"
+    assert "maximum" in results[row["id"]]["detail"]
+
+
+def test_metered_acceptance_bounds_actual_prompts_and_prefers_vendor_default(_folder):
+    import tiktoken
+    from spendguard.store.reference_data import model_catalog
+    _, runner, reliability = acceptance_modules()
+    tokenizer = tiktoken.get_encoding(ACCEPTANCE_STANDIN_TOKENIZER)
+    promises = {promise.id: promise for promise in runner.load_acceptance_promises()}
+    rows = [row for row in runner.acceptance_rows("before_publish")
+            if row["route_kind"] == "metered_provider"]
+    for row in rows:
+        estimate = runner.estimate_acceptance_row(row, promises[row["promise"]])
+        model = estimate["model"].split(":", 1)[1]
+        def standin_call(_request, prompt):
+            return {"text": prompt, "error": None, "served_by_metered_api": True,
+                    "in_tok": len(tokenizer.encode(prompt)), "out_tok": 1}, None
+        with patch.object(reliability, "_call_acceptance_route", standin_call):
+            measured = reliability.check_route_answers({"route_kind": row["route_kind"], "route": row["route"]})
+        assert measured["state"] == "passed" and measured["evidence"]["in_tok"] > 0
+        assert estimate["max_input_tokens"] >= measured["evidence"]["in_tok"], row
+        assert estimate["max_input_tokens"] >= len(reliability.acceptance_answer_prompt(reliability._acceptance_marker()).encode("utf-8")), row
+        assert estimate["max_input_tokens"] * ACCEPTANCE_STANDIN_INPUT_WINDOW_FRACTION < model_catalog.context_window(model), row
+        default = model_catalog.default_output_tokens(model)
+        ceiling = model_catalog.published_ceiling(model)
+        window = model_catalog.context_window(model)
+        expected_kind = ("vendor_default" if default else "published_ceiling" if ceiling else "context_window")
+        assert estimate["output_bound_kind"] == expected_kind, row
+        assert estimate["max_output_tokens"] == (default or ceiling or window), row
+    with patch.object(model_catalog, "default_output_tokens", return_value=None), \
+            patch.object(model_catalog, "published_ceiling", return_value=None), \
+            patch.object(model_catalog, "context_window", return_value=None):
+        missing = runner.estimate_acceptance_row(rows[0], promises[rows[0]["promise"]])
+    assert missing["max_metered_usd"] is None and "cannot start" in missing["note"]
+
+    cutoff = next(row for row in runner.acceptance_rows("before_publish") if row["route_kind"] == "metered_api")
+    cutoff_promise = promises[cutoff["promise"]]
+    ceiling_row = next(row for row in rows if model_catalog.default_output_tokens(
+        runner.estimate_acceptance_row(row, promises[row["promise"]])["model"].split(":", 1)[1]) is None)
+    ceiling_model = runner.estimate_acceptance_row(ceiling_row, promises[ceiling_row["promise"]])["model"].split(":", 1)[1]
+    with patch.object(reliability, "acceptance_metered_target", return_value=(ceiling_row["route"], ceiling_model)):
+        cutoff_estimate = runner.estimate_acceptance_row(cutoff, cutoff_promise)
+    prompts = reliability.acceptance_cutoff_prompts(cutoff_promise.arguments["paragraphs"])
+    assert len(cutoff_estimate["paid_call_bounds"]) == len(prompts)
+    assert cutoff_estimate["max_input_tokens"] >= max(len(prompt.encode("utf-8")) for prompt in prompts)
+    assert cutoff_estimate["max_output_tokens"] == model_catalog.published_ceiling(ceiling_model)
+
+
+def test_metered_acceptance_reasoning_declaration_covers_recorded_normal_reply(_folder):
+    _, runner, _ = acceptance_modules()
+    from spendguard.store.reference_data import model_catalog
+    promises = {promise.id: promise for promise in runner.load_acceptance_promises()}
+    for row in runner.acceptance_rows("before_publish"):
+        if row["route_kind"] != "metered_provider":
+            continue
+        estimate = runner.estimate_acceptance_row(row, promises[row["promise"]])
+        model = estimate["model"].split(":", 1)[1]
+        reasoning = (model_catalog.model_record(model) or {}).get("reasoning") or {}
+        if reasoning.get("reasons_by_default"):
+            assert estimate["output_tokens"] * 3 >= ACCEPTANCE_RECORDED_REASONING_OUTPUT_TOKENS, row
+            assert estimate["output_declaration_reason"], row
+
+
+def test_acceptance_metered_rows_run_smallest_maximum_first(_folder):
+    _, runner, _ = acceptance_modules()
+    rows = [item for item in runner.acceptance_rows("before_publish") if item["route_kind"] == "metered_provider"][:2]
+    bounds = (ACCEPTANCE_STANDIN_LARGE_MAX_USD, ACCEPTANCE_STANDIN_SMALL_MAX_USD)
+    estimates = [{"id": row["id"], "metered_usd": ACCEPTANCE_STANDIN_EXPECTED_USD, "max_metered_usd": bound,
+                  "model": "standin", "paid_call_bounds": [bound],
+                  "output_tokens": ACCEPTANCE_STANDIN_DECLARED_OUTPUT_TOKENS}
+                 for row, bound in zip(rows, bounds, strict=True)]
+    started = []
+    def measured(row, *_arguments):
+        started.append(row["id"])
+        return {**row, "state": "passed", "evidence": {"in_tok": 1, "out_tok": 1}}
+    standin_metered_acceptance_results(rows, estimates, measured, cap=ACCEPTANCE_STANDIN_CAP_USD)
+    assert started == [rows[1]["id"], rows[0]["id"]]
+
+
+def test_acceptance_runaway_output_stops_later_metered_rows_by_name(_folder):
+    _, runner, _ = acceptance_modules()
+    rows = [item for item in runner.acceptance_rows("before_publish") if item["route_kind"] == "metered_provider"][:2]
+    started = []
+    estimates = [{"id": row["id"], "metered_usd": ACCEPTANCE_STANDIN_EXPECTED_USD,
+                  "max_metered_usd": ACCEPTANCE_STANDIN_HALF_MAX_USD,
+                  "model": "standin", "paid_call_bounds": [ACCEPTANCE_STANDIN_HALF_MAX_USD],
+                  "output_tokens": ACCEPTANCE_STANDIN_DECLARED_OUTPUT_TOKENS} for row in rows]
+    def measured(row, *_args):
+        started.append(row["id"])
+        return {**row, "state": "passed", "evidence": {"in_tok": 1,
+                "out_tok": ACCEPTANCE_STANDIN_RUNAWAY_OUTPUT_TOKENS}}
+    results = standin_metered_acceptance_results(rows, estimates, measured, cap=ACCEPTANCE_STANDIN_CAP_USD)
+    assert started == [rows[0]["id"]]
+    assert "metered_output_runaway" in results[rows[0]["id"]]["detail"]
+    assert rows[0]["id"] in results[rows[1]["id"]]["detail"]
+
+
+def test_acceptance_two_paid_calls_and_unknown_cost_keep_both_reserves(_folder):
+    _, runner, _ = acceptance_modules()
+    row = next(item for item in runner.acceptance_rows("before_publish") if item["route_kind"] == "metered_api")
+    estimate = {"id": row["id"], "metered_usd": ACCEPTANCE_STANDIN_EXPECTED_USD,
+                "max_metered_usd": ACCEPTANCE_STANDIN_LARGE_MAX_USD,
+                "model": "standin", "paid_call_bounds": [ACCEPTANCE_STANDIN_SMALL_MAX_USD,
+                ACCEPTANCE_STANDIN_HALF_MAX_USD],
+                "output_tokens": ACCEPTANCE_STANDIN_CUTOFF_DECLARED_OUTPUT_TOKENS}
+    def measured(item, *_args):
+        return {**item, "state": "passed", "evidence": {"paid_calls": [None, {"in_tok": 1, "out_tok": 1}]}}
+    from spendguard.store import reference_data
+    with patch.object(reference_data, "realtime_cost", return_value=ACCEPTANCE_STANDIN_MEASURED_CALL_USD):
+        results = standin_metered_acceptance_results([row], [estimate], measured, cap=ACCEPTANCE_STANDIN_CAP_USD)
+    assert results[row["id"]]["metered_usd"] == (ACCEPTANCE_STANDIN_SMALL_MAX_USD +
+                                                   ACCEPTANCE_STANDIN_MEASURED_CALL_USD)
+    unknown = standin_metered_acceptance_results([row], [estimate],
+              lambda item, *_args: {**item, "state": "failed", "evidence": {}}, cap=ACCEPTANCE_STANDIN_CAP_USD)
+    assert unknown[row["id"]]["metered_usd"] == estimate["max_metered_usd"]
 
 
 def test_waiver_requires_declared_reason_and_tag_excludes_person(folder):
@@ -893,6 +1151,14 @@ ACCEPTANCE_CASES = (
     test_acceptance_timeout_signals_through_process_group_boundary,
     test_repeating_one_row_preserves_other_vendor_measurements,
     test_measured_metered_spend_stops_the_next_row,
+    test_acceptance_metered_send_uses_catalog_output_and_single_transport_attempt,
+    test_acceptance_wire_uses_only_vendor_required_catalog_output_and_single_send,
+    test_acceptance_maximum_refuses_row_before_start,
+    test_metered_acceptance_bounds_actual_prompts_and_prefers_vendor_default,
+    test_metered_acceptance_reasoning_declaration_covers_recorded_normal_reply,
+    test_acceptance_metered_rows_run_smallest_maximum_first,
+    test_acceptance_runaway_output_stops_later_metered_rows_by_name,
+    test_acceptance_two_paid_calls_and_unknown_cost_keep_both_reserves,
     test_waiver_requires_declared_reason_and_tag_excludes_person,
     test_publish_gate_refuses_each_bad_tag_and_judge_exception,
     test_release_run_and_tag_verifier_are_callable,
