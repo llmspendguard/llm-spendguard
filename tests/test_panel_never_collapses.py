@@ -25,7 +25,8 @@ os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from _script_checks import record_script_check
-from spendguard import vendor_call, adapters, dispatch   # noqa: E402
+from spendguard import vendor_call, adapters   # noqa: E402
+from spendguard.manage.token_operations import dispatch   # noqa: E402
 
 fails = []
 PANEL_DISPATCH_CLOCK_ORIGIN_S = 0.0
