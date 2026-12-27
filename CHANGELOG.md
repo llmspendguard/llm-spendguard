@@ -2,6 +2,16 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.98] — 2026-12-27
+
+0.16.97 was tagged but never published. This release contains everything listed under 0.16.97, and the fixes below.
+
+### Fixed
+- **A release with a waived check can be published.** The publish check accepted such a release and then stopped with an
+  error while printing the waiver, because the public tag leaves out who waived it.
+- **Tests never receive the host's vendor credentials.** The test runner removed eight named keys and now removes every
+  variable whose name ends like a credential.
+
 ## [0.16.97] — 2026-12-27
 
 ### Fixed
