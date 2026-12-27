@@ -116,8 +116,8 @@ def _measured_headroom_tiebreak(lane):
     """Provider-measured quota score used ONLY after learned quality ties exactly. Unknown headroom is neutral, and
     the persisted snapshot means choosing an arm never launches a status command on the routing hot path."""
     try:
-        from spendguard.platform import platform_accessors as _platform_accessors
         from ... import route_utility
+        from spendguard.platform import platform_accessors as _platform_accessors
         rows = _platform_accessors.resolve_lane_headroom(do_fetch=False)
         ranked = {r["lane"]: r for r in route_utility.rank_lanes(rows)}
         row = ranked.get(lane) or {}
@@ -327,7 +327,12 @@ def _run_arm(arm, task, system, reasoning, timeout_s, intent, *, max_tokens=None
         return (r.get("text") or ""), out_tok
     except Exception as exc:
         import spendguard.manage.admission.admission_accessors as bandit_admission
-        if isinstance(exc, bandit_admission.resolve_deliberate_stop_types()):
+        if isinstance(exc, (bandit_admission.resolve_plan_quota_refusal(),
+                            *bandit_admission.resolve_deliberate_stop_types())):
+            # Preserve the arm identity for the outer lane walk. Admission refused
+            # before dispatch, so this arm did not fail and must not get a loss
+            # trial or provider cooldown. The walk can choose another eligible arm.
+            exc.lane, exc.model = lane, f"{prov}:{model}"
             raise
         config.warn_once(f"[spendguard] lane-bandit {lane}/{use_name}: exception: {exc!r}")
         return "", 0

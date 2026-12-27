@@ -290,3 +290,28 @@ def enforce_single_call_plan_fraction(lane, projected_tokens, *, auth_over_quota
             f"{lane}: projected call {projected_tokens} tokens / availability {cap} tokens = {fraction:.2%}, "
             f"above {max_plan_fraction():.2%}; pass auth_over_quota=True to authorize")
     return row
+
+
+def handle_alternative_plan_share(*, lane, model, eligible_lanes, error=None,
+                                  projected_tokens=None, token_costs=None, auth_over_quota=False):
+    """Check or describe a protected alternative without marking its provider failed.
+
+    A single eligible lane is the caller's only choice, so its original refusal remains
+    the result. Other deliberate stops and provider errors are never converted here.
+    """
+    if error is None:
+        if projected_tokens is None:
+            return None
+        try:
+            enforce_single_call_plan_fraction(
+                lane, projected_tokens, auth_over_quota=auth_over_quota, token_costs=token_costs)
+        except _platform_accessors.resolve_plan_quota_refusal() as refusal:
+            error = refusal
+        else:
+            return None
+    if callable(eligible_lanes):
+        eligible_lanes = eligible_lanes()
+    if not isinstance(error, _platform_accessors.resolve_plan_quota_refusal()) or eligible_lanes <= 1:
+        raise error
+    return {"lane": lane, "model": model, "error": str(error), "share_refusal": True,
+            "reason_class": "plan_share"}
