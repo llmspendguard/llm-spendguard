@@ -3952,7 +3952,9 @@ def render_release_acceptance(report):
              f"evaluated {verdict['evaluated']} of {verdict['expected']}: "
              + ", ".join(f"{count} {name.replace('_', ' ')}" for name, count in verdict["counts"].items())]
     lines += [f"  {gap['name']}: {gap['state']}" + (f" — {gap['detail']}" if gap.get("detail") else "") for gap in verdict["gaps"]]
-    lines += [f"  waived {waiver['name']} by {waiver['waived_by']}: {waiver['reason']}" for waiver in report["waivers"]]
+    # A tag's message leaves out who waived a check, because a tag is public.
+    lines += [f"  waived {waiver['name']}" + (f" by {waiver['waived_by']}" if waiver.get("waived_by") else "")
+              + f": {waiver['reason']}" for waiver in report["waivers"]]
     return "\n".join([*lines, *(f"{key.replace('_', ' ')}: {report[key]}" for key in ("record", "tag_message") if key in report)])
 
 

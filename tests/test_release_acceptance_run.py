@@ -1213,6 +1213,12 @@ def test_publish_gate_refuses_each_bad_tag_and_judge_exception(folder):
     from spendguard.store.configuration import declared_setting_entries, declared_setting_value
     declared_setting_entries()
     maximum_age = int(declared_setting_value("release_acceptance", "max_row_age_seconds"))
+    waived = {**green, "results": {**green["results"], name: {**green["results"][name], "state": "failed"}},
+              "waivers": [{"name": name, "reason": STANDIN_WAIVER_REASON, "waived_by": "private-person"}]}
+    message = runner.render_acceptance_attestation(waived)
+    accepted = run_publish_gate(release, message, folder)
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    assert f"waived {name}: {STANDIN_WAIVER_REASON}" in accepted.stdout and "private-person" not in message + accepted.stdout
     expired = {**green, "results": {**green["results"], name: {"state": "passed", "measured_at": (
         datetime.now(timezone.utc) - timedelta(seconds=maximum_age + 1)).isoformat()}}}
     missing = {**green, "results": {key: value for key, value in green["results"].items() if key != name}}
