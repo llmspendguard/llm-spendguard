@@ -882,7 +882,7 @@
     "default": null,
     "cli_nargs": 1,
     "cli_action": "store",
-    "help": "Verified batch input-token price per million tokens.",
+    "help": "Verified batch input-token price per million tokens, or not-offered.",
     "compatibility_policy": "Exact existing argv transport"
   },
   {
@@ -897,7 +897,22 @@
     "default": null,
     "cli_nargs": 1,
     "cli_action": "store",
-    "help": "Verified batch output-token price per million tokens.",
+    "help": "Verified batch output-token price per million tokens, or not-offered.",
+    "compatibility_policy": "Exact existing argv transport"
+  },
+  {
+    "token_id": "price/--batch-cached-in",
+    "commands": [
+      "price"
+    ],
+    "spelling": "--batch-cached-in",
+    "name": "batch_cached_in",
+    "json_type": "string",
+    "required": false,
+    "default": null,
+    "cli_nargs": 1,
+    "cli_action": "store",
+    "help": "Verified batch cached input-token price per million tokens, or not-offered.",
     "compatibility_policy": "Exact existing argv transport"
   },
   {
@@ -912,7 +927,7 @@
     "default": null,
     "cli_nargs": 1,
     "cli_action": "store",
-    "help": "Verified cached input-token price per million tokens.",
+    "help": "Verified cached input-token price per million tokens, or not-offered.",
     "compatibility_policy": "Exact existing argv transport"
   },
   {
