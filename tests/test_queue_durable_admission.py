@@ -104,8 +104,10 @@ def test_queue_missing_owned_row_refuses_batch_admission():
 
 
 def test_queue_hold_only_admits_at_provider_boundary():
+    import time
     from spendguard.generate.execution import execution_accessors
     from spendguard.manage.admission import SpendGateRefused
+    clock = {"now": time.monotonic()}
     observed, provider_calls = [], []
     def invoke():
         with lane_queue._queue_op() as connection:
@@ -114,7 +116,8 @@ def test_queue_hold_only_admits_at_provider_boundary():
         with pytest.raises(SpendGateRefused):
             execution_accessors.admit_prepared_provider_call(lambda: provider_calls.append(True))
         return {"text": "ok"}
-    result = lane_queue.hold_free_recovery("hold-boundary", "fixture", invoke, deadline_s=5, poll_s=1)
+    with patch.object(lane_queue, "time", private_module_time(lane_queue, monotonic=lambda: clock["now"])):
+        result = lane_queue.hold_free_recovery("hold-boundary", "fixture", invoke, deadline_s=5, poll_s=1)
     assert observed == ["leased"]
     assert provider_calls == [True]
     assert result["text"] == "ok"

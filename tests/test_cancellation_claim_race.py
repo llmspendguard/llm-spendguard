@@ -8,10 +8,10 @@ from unittest import mock
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home("sg-cancellation-claim-")
+from _runner_budget_calibration import scaled_test_hang_guard_seconds  # noqa: E402
 from spendguard.manage.token_operations import delegate_jobs, execution_journal  # noqa: E402
 
 CANCELLATION_TEST_WORKER_CODE = "import sys; print('ready', flush=True); sys.stdin.read()"
-CANCELLATION_TEST_WAIT_S = 5
 
 
 def create_cancellation_claim_fixture():
@@ -29,7 +29,7 @@ def assert_cancellation_claim_interleaving():
             execution_journal.adopt_durable_execution_owner(execution, worker.pid)
             def recover_between_signal_and_terminal(*args, **kwargs):
                 worker.terminate()
-                worker.wait(timeout=CANCELLATION_TEST_WAIT_S)
+                worker.wait(timeout=scaled_test_hang_guard_seconds())
                 assert execution_journal.recover_durable_execution(execution)["state"] == "cancelling"
                 return True
 
@@ -38,7 +38,7 @@ def assert_cancellation_claim_interleaving():
         finally:
             if worker.poll() is None:
                 worker.kill()
-            worker.wait(timeout=CANCELLATION_TEST_WAIT_S)
+            worker.wait(timeout=scaled_test_hang_guard_seconds())
 
 
 def assert_dead_cancellation_claim_recovered():

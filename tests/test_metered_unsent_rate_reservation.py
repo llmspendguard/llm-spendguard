@@ -11,11 +11,12 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, redirect_stderr
+from contextlib import ExitStack, contextmanager, redirect_stderr
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from _private_module_time import private_module_time
+from _private_module_time import ledger_budget_clock, private_module_time
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 import spendguard
 spendguard.require()
@@ -48,6 +49,22 @@ TEST_LANE_ERROR = "subscription lane missed"
 TEST_LANE_NAME = "codex"
 TEST_CLIENT_ERROR = "client construction refused"
 TEST_API_KEY_ENV = "OPENAI_API_KEY"
+
+
+@contextmanager
+def frozen_metered_reservation_deadline_clock():
+    clock_origin = time.monotonic()
+    original_reserve = xp_rate_window.reserve
+
+    def reserve_with_frozen_elapsed_clock(*args, **kwargs):
+        return original_reserve(*args, elapsed_clock=lambda: clock_origin, **kwargs)
+
+    with ExitStack() as clock_patches:
+        clock_patches.enter_context(ledger_budget_clock(lambda: clock_origin, adapters, dispatch,
+                                                         lane_queue, vendor_call, xp_rate_window))
+        clock_patches.enter_context(patch.object(xp_rate_window, "reserve",
+                                                 side_effect=reserve_with_frozen_elapsed_clock))
+        yield
 
 
 def reset_test_rate_window():
@@ -176,12 +193,13 @@ class FirstMarkerExitRendezvous:
             if self.exits == TEST_CONCURRENT_REQUESTS:
                 self.second_exit.set()
         if first_exit:
-            self.second_exit.wait(TEST_RENDEZVOUS_TIMEOUT_S)
+            assert self.second_exit.wait(scaled_test_hang_guard_seconds())
 
 
 def test_copied_admission_claims_one_row_per_concurrent_provider_entry():
     reset_test_rate_window()
-    with patch.dict(os.environ, {TEST_TPM_ENV: str(TEST_ESTIMATE * TEST_CONCURRENT_REQUESTS + 1)}):
+    with frozen_metered_reservation_deadline_clock(), \
+            patch.dict(os.environ, {TEST_TPM_ENV: str(TEST_ESTIMATE * TEST_CONCURRENT_REQUESTS + 1)}):
         dispatch.acquire(TEST_PROVIDER, TEST_MODEL, TEST_DEADLINE_S,
                          skip_lane=True, est_tokens=TEST_ESTIMATE)
         try:
@@ -192,14 +210,14 @@ def test_copied_admission_claims_one_row_per_concurrent_provider_entry():
             entered = []
 
             def provider_entry(context):
-                start.wait(TEST_DEADLINE_S)
+                start.wait(scaled_test_hang_guard_seconds())
                 return context.run(execution_accessors.admit_prepared_provider_call,
                                    lambda: entered.append(reserved_ids()))
 
             with ThreadPoolExecutor(max_workers=TEST_CONCURRENT_REQUESTS) as pool:
                 futures = [pool.submit(provider_entry, context) for context in contexts]
                 for future in futures:
-                    future.result(timeout=TEST_DEADLINE_S)
+                    future.result(timeout=scaled_test_hang_guard_seconds())
             assert len(entered) == TEST_CONCURRENT_REQUESTS, entered
             assert len(reserved_ids()) == TEST_CONCURRENT_REQUESTS, reserved_ids()
             assert reserved_tokens() == TEST_ESTIMATE * TEST_CONCURRENT_REQUESTS
@@ -209,38 +227,40 @@ def test_copied_admission_claims_one_row_per_concurrent_provider_entry():
 
 def test_failed_return_preserves_original_error_and_expires_row():
     reset_test_rate_window()
-    dispatch.acquire(TEST_PROVIDER, TEST_MODEL, TEST_DEADLINE_S,
-                     skip_lane=True, est_tokens=TEST_ESTIMATE)
-    attempt = execution_accessors.metered_rate_attempt_context.get().__self__
-    identifier = attempt.initial.identifier
-    assert identifier in reserved_ids()
-    recorded = io.StringIO()
-    with redirect_stderr(recorded), \
-         patch("spendguard.store.money_ledger.run_ledger_write", side_effect=RuntimeError(TEST_CLEANUP_ERROR)):
-        try:
+    with frozen_metered_reservation_deadline_clock():
+        dispatch.acquire(TEST_PROVIDER, TEST_MODEL, TEST_DEADLINE_S,
+                         skip_lane=True, est_tokens=TEST_ESTIMATE)
+        attempt = execution_accessors.metered_rate_attempt_context.get().__self__
+        identifier = attempt.initial.identifier
+        assert identifier in reserved_ids()
+        recorded = io.StringIO()
+        with redirect_stderr(recorded), \
+             patch("spendguard.store.money_ledger.run_ledger_write", side_effect=RuntimeError(TEST_CLEANUP_ERROR)):
             try:
-                raise ValueError(TEST_ORIGINAL_ERROR)
-            finally:
-                dispatch.release(TEST_PROVIDER, TEST_MODEL, skip_lane=True)
-        except ValueError as error:
-            assert str(error) == TEST_ORIGINAL_ERROR
-        else:
-            raise AssertionError("original caller failure was replaced")
-    assert reserved_ids() == {identifier}
-    assert reserved_tokens() == TEST_ESTIMATE
-    future = time.time() + max(window for window, _, _ in attempt.limits) + TEST_RENDEZVOUS_TIMEOUT_S
-    replacement = dispatch._MeteredRateRowHandle()
-    xp_rate_window.reserve(TEST_KEY, attempt.limits, TEST_ESTIMATE, deadline_s=TEST_DEADLINE_S,
-                           clock=lambda: future, reservation=replacement)
-    assert reserved_ids() == {replacement.identifier}
-    assert reserved_tokens() == TEST_ESTIMATE
-    assert identifier in recorded.getvalue() and TEST_CLEANUP_ERROR in recorded.getvalue(), recorded.getvalue()
+                try:
+                    raise ValueError(TEST_ORIGINAL_ERROR)
+                finally:
+                    dispatch.release(TEST_PROVIDER, TEST_MODEL, skip_lane=True)
+            except ValueError as error:
+                assert str(error) == TEST_ORIGINAL_ERROR
+            else:
+                raise AssertionError("original caller failure was replaced")
+        assert reserved_ids() == {identifier}
+        assert reserved_tokens() == TEST_ESTIMATE
+        future = time.time() + max(window for window, _, _ in attempt.limits) + TEST_RENDEZVOUS_TIMEOUT_S
+        replacement = dispatch._MeteredRateRowHandle()
+        xp_rate_window.reserve(TEST_KEY, attempt.limits, TEST_ESTIMATE, deadline_s=TEST_DEADLINE_S,
+                               clock=lambda: future, reservation=replacement)
+        assert reserved_ids() == {replacement.identifier}
+        assert reserved_tokens() == TEST_ESTIMATE
+        assert identifier in recorded.getvalue() and TEST_CLEANUP_ERROR in recorded.getvalue(), recorded.getvalue()
 
 
 def test_lane_miss_handoff_returns_unsent_metered_reservation():
     reset_test_rate_window()
     lane_module = SimpleNamespace(run_prompt=lambda *_args, **_kwargs: {"error": TEST_LANE_ERROR})
-    with patch.dict(os.environ, {TEST_API_KEY_ENV: uuid.uuid4().hex}), \
+    with frozen_metered_reservation_deadline_clock(), \
+         patch.dict(os.environ, {TEST_API_KEY_ENV: uuid.uuid4().hex}), \
          patch.object(adapters, "_lane_for", return_value=(TEST_LANE_NAME, lane_module)), \
          patch.object(adapters, "_authoritative_lane_auth_status", return_value=None), \
          patch.object(lane_queue, "hold_free_recovery", return_value={

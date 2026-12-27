@@ -9,6 +9,7 @@ import json
 import tempfile
 import time
 from pathlib import Path
+from _private_module_time import private_module_time
 
 from spendguard import catalog, lane_servability
 
@@ -66,16 +67,18 @@ def test_agy_listing_refresh_request_is_bounded_and_retained_on_failure():
         cache = Path(directory) / "catalog.json"
         with (patch.object(catalog, "CATALOG_CACHE", str(cache)),
               patch.object(catalog, "LANE_LISTING_REFRESH_REQUEST", marker),
+              patch.object(catalog, "time", private_module_time(catalog, monotonic=lambda: clock_now)),
               patch.object(catalog._execution_accessors, "resolve_model_ids", return_value=[]) as fetch):
+            clock_now = time.monotonic()
             catalog._CACHE_MEM["mtime"] = None
             catalog.request_lane_listing_refresh()
             assert marker.exists()
-            assert catalog.maintain_requested_lane_listing(deadline_at=time.monotonic() - 1)["status"] == "deferred"
+            assert catalog.maintain_requested_lane_listing(deadline_at=clock_now - 1)["status"] == "deferred"
             assert not fetch.called
-            assert catalog.maintain_requested_lane_listing(deadline_at=time.monotonic() + AGY_TEST_DEADLINE_SECONDS)["status"] == "deferred"
+            assert catalog.maintain_requested_lane_listing(deadline_at=clock_now + AGY_TEST_DEADLINE_SECONDS)["status"] == "deferred"
             assert marker.exists()
             fetch.return_value = ["gemini-example-high"]
-            assert catalog.maintain_requested_lane_listing(deadline_at=time.monotonic() + AGY_TEST_DEADLINE_SECONDS)["status"] == "complete"
+            assert catalog.maintain_requested_lane_listing(deadline_at=clock_now + AGY_TEST_DEADLINE_SECONDS)["status"] == "complete"
             assert not marker.exists()
             assert catalog.lane_listing_model_ids("gemini") == fetch.return_value
 
@@ -92,8 +95,10 @@ def test_agy_refresh_clears_listed_marks_and_composes_dispatch():
     with tempfile.TemporaryDirectory() as directory:
         with (patch.object(catalog, "CATALOG_CACHE", str(Path(directory) / "catalog.json")),
               patch.object(catalog, "LANE_LISTING_REFRESH_REQUEST", Path(directory) / "refresh.request"),
+              patch.object(catalog, "time", private_module_time(catalog, monotonic=lambda: clock_now)),
               patch.object(catalog._execution_accessors, "resolve_model_ids", return_value=[]) as fetch,
               patch.object(call_corpus, "resolve_calls_record_call") as audit):
+            clock_now = time.monotonic()
             catalog._CACHE_MEM["mtime"] = None
             lane_servability.audit_merge_lane_marks("gemini", [previously_served], [model, absent])
             stale = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
@@ -103,10 +108,10 @@ def test_agy_refresh_clears_listed_marks_and_composes_dispatch():
             catalog._CACHE_MEM["mtime"] = None
             assert catalog.lane_listing_model_ids("gemini") is None
             catalog.request_lane_listing_refresh()
-            catalog.maintain_requested_lane_listing(deadline_at=time.monotonic() + AGY_TEST_DEADLINE_SECONDS)
+            catalog.maintain_requested_lane_listing(deadline_at=clock_now + AGY_TEST_DEADLINE_SECONDS)
             assert set(catalog.lane_unserved_ids("gemini")) == {model, absent}
             fetch.return_value = [model]
-            catalog.maintain_requested_lane_listing(deadline_at=time.monotonic() + AGY_TEST_DEADLINE_SECONDS)
+            catalog.maintain_requested_lane_listing(deadline_at=clock_now + AGY_TEST_DEADLINE_SECONDS)
             assert model not in catalog.lane_unserved_ids("gemini")
             assert absent in catalog.lane_unserved_ids("gemini")
             assert previously_served in catalog.lane_unserved_ids("gemini")
@@ -132,13 +137,15 @@ def test_queue_maintenance_runs_requested_listing_refresh():
         return operation() if name == "lane_listing_refresh" else {"status": "complete"}
 
     with (patch.object(lane_queue, "_acquire_drain_lock", return_value=1),
+          patch.object(lane_queue, "time", private_module_time(lane_queue, monotonic=lambda: clock_now)),
           patch.object(lane_queue, "_release_drain_lock"),
           patch.object(lane_queue, "_acquire_queue_file_lock", return_value=None),
           patch.object(lane_queue, "read_background_maintenance_status", return_value={}),
           patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_listing_operation),
           patch.object(lane_queue, "maintain_ledger_space_report"),
           patch.object(reference_data, "maintain_requested_lane_listing", return_value={"status": "complete"}) as refresh):
-        deadline = time.monotonic() + AGY_TEST_DEADLINE_SECONDS
+        clock_now = time.monotonic()
+        deadline = clock_now + AGY_TEST_DEADLINE_SECONDS
         assert lane_queue._run_queue_background_maintenance_locked(deadline_at=deadline) == []
         refresh.assert_called_once_with(deadline_at=deadline)
 

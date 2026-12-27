@@ -10,8 +10,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
+from _private_module_time import ledger_budget_clock, private_module_time
 
 from test_ledger_daily_rollup import daily_guard_fixture, daily_guard_verified_cache
 
@@ -82,6 +84,17 @@ ROLLUP_PROOF_AUDIT_CURSOR_TABLE = "rollup_audit_cursor"
 ROLLUP_PROOF_AUDIT_THREAD_NAME = "spendguard-rollup-fingerprint-audit"
 
 
+@contextmanager
+def controlled_rollup_tick_clock():
+    from spendguard.store.money_ledger import ledger, ledger_daily_rollup, ledger_push_rollup
+    origin = time.monotonic()
+    monotonic = lambda: origin
+    with ExitStack() as patches, ledger_budget_clock(monotonic):
+        for module in (ledger, ledger_daily_rollup, ledger_push_rollup):
+            patches.enter_context(patch.object(module, 'time', private_module_time(module, monotonic=monotonic)))
+        yield origin + ROLLUP_TICK_SECONDS
+
+
 def test_rollup_owner_audit_survives_tick_process_exit():
     with tempfile.TemporaryDirectory() as scratch:
         database = os.path.join(scratch, 'ledger.sqlite')
@@ -117,15 +130,17 @@ def test_rollup_owner_repairs_a_dirty_daily_memo():
         writer._conn.execute(f"UPDATE {ROLLUP_DAY_FINGERPRINT_TABLE} SET fingerprint=? WHERE day=?", ('invalid', day))
         writer._conn.commit()
         assert writer._conn.execute(f'SELECT 1 FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=?', (day,)).fetchone()
-        maintain_closed_day_rollups(writer.db_path, deadline_at=time.monotonic() + ROLLUP_TICK_SECONDS)
+        with controlled_rollup_tick_clock() as deadline:
+            maintain_closed_day_rollups(writer.db_path, deadline_at=deadline)
         assert not writer._conn.execute(f'SELECT 1 FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=?', (day,)).fetchone()
         assert writer._conn.execute(f'SELECT fingerprint FROM {ROLLUP_DAY_FINGERPRINT_TABLE} WHERE day=?', (day,)).fetchone()[0] != 'invalid'
 
 
-def test_rollup_owner_defers_wrapped_audit_deadline():
+def test_rollup_owner_defers_wrapped_audit_deadline(clock_origin=ROLLUP_FAKE_CLOCK_ORIGIN):
     from spendguard.store.money_ledger import ledger_daily_rollup as daily
+    from spendguard.store.money_ledger import ledger, ledger_push_rollup
     from spendguard.store.money_ledger import maintain_closed_day_rollups
-    clock = SimpleNamespace(now=ROLLUP_FAKE_CLOCK_ORIGIN)
+    clock = SimpleNamespace(now=clock_origin)
     deadline = clock.now + ROLLUP_TICK_SECONDS
 
     def interrupt_audit(*_args, **_kwargs):
@@ -136,17 +151,19 @@ def test_rollup_owner_defers_wrapped_audit_deadline():
         raise RuntimeError('snapshot interrupted') from error
 
     with daily_guard_fixture() as (writer, _days), \
-            patch.object(daily, 'time', SimpleNamespace(monotonic=lambda: clock.now)), \
+            ledger_budget_clock(lambda: clock.now), \
+            patch.object(ledger, 'time', private_module_time(ledger, monotonic=lambda: clock.now)), \
+            patch.object(ledger_push_rollup, 'time', private_module_time(ledger_push_rollup, monotonic=lambda: clock.now)), \
+            patch.object(daily, 'time', private_module_time(daily, monotonic=lambda: clock.now)), \
             patch.object(daily, 'rollup_fingerprint_audit', side_effect=interrupt_audit):
         result = maintain_closed_day_rollups(writer.db_path, deadline_at=deadline)
         assert result['status'] == 'deferred', result
-        assert result['seconds'] == ROLLUP_TICK_SECONDS, result
+        assert result['seconds'] == deadline - clock_origin, result
 
 
 def test_rollup_owner_fake_clock_ignores_real_clock_boundary():
     """The exact tick survives a real clock seed across a float exponent boundary."""
-    with patch.object(time, "monotonic", return_value=ROLLUP_REAL_CLOCK_BOUNDARY_SEED):
-        test_rollup_owner_defers_wrapped_audit_deadline()
+    test_rollup_owner_defers_wrapped_audit_deadline(ROLLUP_REAL_CLOCK_BOUNDARY_SEED)
 
 
 def test_rollup_owner_defers_writer_deadline():
@@ -172,9 +189,9 @@ def test_rollup_audit_writer_admissions_share_tick_deadline():
     from spendguard.store.money_ledger import ledger_daily_rollup as daily
     from spendguard.store.money_ledger import ledger_writer_accessors
     with daily_guard_fixture() as (writer, days):
-        deadline = time.monotonic() + ROLLUP_TICK_SECONDS
         original_write = ledger_writer_accessors.run_wired_ledger_write
-        with patch.object(daily, '_next_rollup_audit_day', side_effect=[(days[-1], False), (None, False)]), \
+        with controlled_rollup_tick_clock() as deadline, \
+                patch.object(daily, '_next_rollup_audit_day', side_effect=[(days[-1], False), (None, False)]), \
                 patch.object(ledger_writer_accessors, 'run_wired_ledger_write', wraps=original_write) as writes:
             assert daily.rollup_fingerprint_audit(writer, force=True, deadline_at=deadline)
         deadlines = [call.kwargs['deadline_at'] for call in writes.call_args_list]
@@ -205,7 +222,8 @@ def test_receipt_rollup_scope_refuses_closed_day_dirtied_after_readiness():
     from spendguard.store.money_ledger import (ReceiptRollupNotReady, maintain_closed_day_rollups,
                                                 receipt_closed_days_ready, require_ready_receipt_rollups)
     with daily_guard_fixture() as (writer, days):
-        maintain_closed_day_rollups(writer.db_path, deadline_at=time.monotonic() + ROLLUP_TICK_SECONDS)
+        with controlled_rollup_tick_clock() as deadline:
+            maintain_closed_day_rollups(writer.db_path, deadline_at=deadline)
         assert receipt_closed_days_ready(writer)
         writer._conn.execute('UPDATE spend_events SET conv_id=conv_id WHERE day=?', (days[-1],))
         writer._conn.commit()
@@ -252,7 +270,8 @@ def test_receipt_rollup_scope_accepts_fully_covered_cursor():
     from spendguard.store.money_ledger import maintain_closed_day_rollups, receipt_closed_days_ready, require_ready_receipt_rollups
     from spendguard.store.money_ledger.ledger_receipt_est_rollup import RECEIPT_EST_STATE_TABLE
     with daily_guard_fixture() as (writer, days):
-        maintain_closed_day_rollups(writer.db_path, deadline_at=time.monotonic() + ROLLUP_TICK_SECONDS)
+        with controlled_rollup_tick_clock() as deadline:
+            maintain_closed_day_rollups(writer.db_path, deadline_at=deadline)
         expected = writer.receipt_activity_groups()
         writer._conn.execute(f"UPDATE {RECEIPT_EST_STATE_TABLE} SET cursor=?, frontier=NULL WHERE singleton=1", (days[1],))
         writer._conn.commit()

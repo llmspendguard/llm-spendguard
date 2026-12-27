@@ -22,7 +22,7 @@ import os
 import sys
 import tempfile
 import threading
-import time
+from unittest.mock import patch
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -30,13 +30,10 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 from spendguard import dispatch   # noqa: E402
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 fails = 0
 DISPATCH_REFUSAL_DEADLINE_SECONDS = 0.4
-DISPATCH_REFUSAL_PROMPTNESS_MULTIPLE = 40
-DISPATCH_REFUSAL_PROMPTNESS_SECONDS = (
-    DISPATCH_REFUSAL_DEADLINE_SECONDS * DISPATCH_REFUSAL_PROMPTNESS_MULTIPLE
-)
 
 
 def ck(label, cond, extra=""):
@@ -50,27 +47,63 @@ def ck(label, cond, extra=""):
 LIMIT = 2
 os.environ["SPENDGUARD_DISPATCH_VENDOR_CONCURRENCY"] = str(LIMIT)
 cur, peak, _lk = 0, 0, threading.Lock()
+worker_start = threading.Barrier(8)
+two_admitted = threading.Event()
+release_slots = threading.Event()
+worker_failures = []
+contenders_observed = threading.Event()
+all_contenders_waiting = threading.Event()
+over_cap = threading.Event()
+waiting_threads = set()
+bucket = dispatch._GOV._bucket("acmevendor", "acme-model")
+original_condition_wait = bucket._sem._cond.wait
+
+
+def observe_dispatch_semaphore_wait(timeout=None):
+    waiting_threads.add(threading.current_thread())
+    if len(waiting_threads) == len(threads) - LIMIT:
+        all_contenders_waiting.set()
+        contenders_observed.set()
+    return original_condition_wait(timeout)
 
 
 def _worker():
     global cur, peak
-    dispatch.acquire("acmevendor", "acme-model", deadline_s=10)
     try:
-        with _lk:
-            cur += 1
-            peak = max(peak, cur)
-        time.sleep(0.08)              # hold the slot long enough for a real burst to contend
-    finally:
-        with _lk:
-            cur -= 1
-        dispatch.release("acmevendor", "acme-model")
+        worker_start.wait(timeout=scaled_test_hang_guard_seconds())
+        dispatch.acquire("acmevendor", "acme-model", deadline_s=scaled_test_hang_guard_seconds())
+        try:
+            with _lk:
+                cur += 1
+                peak = max(peak, cur)
+                if cur > LIMIT:
+                    over_cap.set()
+                    contenders_observed.set()
+                if cur == LIMIT:
+                    two_admitted.set()
+            assert release_slots.wait(scaled_test_hang_guard_seconds())
+        finally:
+            with _lk:
+                cur -= 1
+            dispatch.release("acmevendor", "acme-model")
+    except BaseException as error:
+        worker_failures.append(error)
 
 
 threads = [threading.Thread(target=_worker) for _ in range(8)]
-for t in threads:
-    t.start()
-for t in threads:
-    t.join()
+with patch.object(bucket._sem._cond, "wait", side_effect=observe_dispatch_semaphore_wait):
+    for t in threads:
+        t.start()
+    try:
+        assert two_admitted.wait(scaled_test_hang_guard_seconds())
+        assert contenders_observed.wait(scaled_test_hang_guard_seconds())
+        assert all_contenders_waiting.is_set() and not over_cap.is_set(), "a contender passed the occupied limit"
+    finally:
+        release_slots.set()
+    for t in threads:
+        t.join(scaled_test_hang_guard_seconds())
+assert all(not t.is_alive() for t in threads), "dispatch workers did not settle"
+assert not worker_failures, worker_failures
 ck(f"peak concurrency ({peak}) never exceeded the limit ({LIMIT})", peak <= LIMIT, f"peak={peak}")
 ck("...and reached the limit (real parallelism up TO the cap, not serialized)", peak == LIMIT, f"peak={peak}")
 ck("every slot was released (nothing left in flight)", cur == 0, f"cur={cur}")
@@ -80,16 +113,44 @@ ck("every slot was released (nothing left in flight)", cur == 0, f"cur={cur}")
 os.environ["SPENDGUARD_DISPATCH_VENDOR_CONCURRENCY"] = "1"
 dispatch.acquire("busyvendor", "m", deadline_s=10)     # occupy the single slot
 timed_out = False
-t0 = time.monotonic()
+refusal_finished = threading.Event()
+refusal_errors = []
+refusal_observations = []
+busy_bucket = dispatch._GOV._bucket("busyvendor", "m")
+
+
+def observe_refused_dispatch_acquire(blocking=True, timeout=None):
+    refusal_observations.append((timeout, busy_bucket.in_flight))
+    return False
+
+
+def request_held_dispatch_slot():
+    global timed_out
+    try:
+        dispatch.acquire("busyvendor", "m", deadline_s=DISPATCH_REFUSAL_DEADLINE_SECONDS)
+    except dispatch.DispatchTimeout:
+        timed_out = True
+    except BaseException as error:
+        refusal_errors.append(error)
+    finally:
+        refusal_finished.set()
+
+
+refusal_worker = threading.Thread(target=request_held_dispatch_slot)
 try:
-    dispatch.acquire("busyvendor", "m", deadline_s=DISPATCH_REFUSAL_DEADLINE_SECONDS)
-except dispatch.DispatchTimeout:
-    timed_out = True
-waited = time.monotonic() - t0
-dispatch.release("busyvendor", "m")
+    with patch.object(busy_bucket._sem, "acquire", side_effect=observe_refused_dispatch_acquire):
+        refusal_worker.start()
+        assert refusal_finished.wait(scaled_test_hang_guard_seconds())
+        assert len(refusal_observations) == 1
+        supplied_timeout, occupied_slots = refusal_observations[0]
+        assert 0 <= supplied_timeout <= DISPATCH_REFUSAL_DEADLINE_SECONDS
+        assert occupied_slots == 1 and busy_bucket.in_flight == 1
+finally:
+    dispatch.release("busyvendor", "m")
+    refusal_worker.join(scaled_test_hang_guard_seconds())
+assert not refusal_worker.is_alive()
+assert not refusal_errors, refusal_errors
 ck("a queued call with no slot raises DispatchTimeout (honest deadline, not a silent hang)", timed_out)
-ck("...and it gave up promptly, not forever", waited < DISPATCH_REFUSAL_PROMPTNESS_SECONDS,
-   f"waited={waited:.2f}s")
 
 
 # ── 3. the kill switch disables the governor entirely ────────────────────────────────────────────────────────

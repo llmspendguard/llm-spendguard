@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 from unittest import mock
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 
 CONTROLS_TEST_HOME = Path(align_test_startup_home("sg-governed-controls-"))
@@ -73,7 +74,7 @@ def assert_controls_wait_and_finish_signal():
     timeout_observed = threading.Event()
 
     def write_controls_delayed_terminal():
-        timeout_observed.wait()
+        assert timeout_observed.wait(scaled_test_hang_guard_seconds())
         delegate_jobs.finish_delegate_job(waiting_job_id, state="done", result_payload=completion_payload)
         terminal_written.set()
 
@@ -83,8 +84,8 @@ def assert_controls_wait_and_finish_signal():
         timeout_result = delegate_jobs.wait_for_delegate_job(waiting_job_id, timeout=CONTROLS_WAIT_TIMEOUT_S)
         assert timeout_result["state"] == "running" and timeout_result["wait_timed_out"]
         timeout_observed.set()
+        assert terminal_written.wait(scaled_test_hang_guard_seconds())
         collected = delegate_jobs.wait_for_delegate_job(waiting_job_id, timeout=CONTROLS_PROCESS_BOUND_S)
-        assert terminal_written.wait(CONTROLS_PROCESS_BOUND_S)
         assert collected == {**completion_payload, "state": "done"}, "wait returned before completion"
         # Inspect the actual persisted signals, without using recover/status to repair them.
         row = delegate_jobs._delegate_job_row(waiting_job_id)
@@ -94,7 +95,8 @@ def assert_controls_wait_and_finish_signal():
         assert state["state"] == "success", "finish signal was not written promptly"
     finally:
         timeout_observed.set()
-        finisher.join(CONTROLS_PROCESS_BOUND_S)
+        finisher.join(scaled_test_hang_guard_seconds())
+        assert not finisher.is_alive()
 
 
 def test_controls_timeout_precedes_terminal_under_delayed_waiter():
@@ -120,7 +122,7 @@ def test_controls_timeout_precedes_terminal_under_delayed_waiter():
         nonlocal finisher
         finisher = thread
         original_start(thread)
-        assert original_wait(schedule_reached, CONTROLS_PROCESS_BOUND_S)
+        assert original_wait(schedule_reached, scaled_test_hang_guard_seconds())
 
     with (mock.patch.object(threading.Thread, "start", delay_controls_waiter_after_thread_start),
           mock.patch.object(threading.Event, "wait", observe_controls_finisher_wait),
@@ -169,7 +171,7 @@ def assert_controls_cancel_reaps_orphaned_worker_group():
         execution_id = delegate_jobs._delegate_job_row(orphaned_job_id)["execution_id"]
         execution_journal.adopt_durable_execution_owner(execution_id, worker.pid)
         worker.stdin.close()
-        worker.wait(timeout=CONTROLS_PROCESS_BOUND_S)
+        worker.wait(timeout=scaled_test_hang_guard_seconds())
         assert os.getpgid(descendant_pid) == worker.pid
         os.killpg(worker.pid, process_group_reaper.PROCESS_GROUP_LIVENESS_PROBE_SIGNAL)
         mutation = os.environ.get(CONTROLS_MUTATION_ENV)
@@ -181,7 +183,7 @@ def assert_controls_cancel_reaps_orphaned_worker_group():
         assert isinstance(cancelled, dict) and cancelled["state"] == "killed", cancelled
         assert not process_group_reaper.owned_process_group_alive(worker.pid), (
             "cancel returned while an orphaned process-group descendant survived")
-        ready, _, _ = select.select([exit_read_fd], [], [], CONTROLS_PROCESS_BOUND_S)
+        ready, _, _ = select.select([exit_read_fd], [], [], scaled_test_hang_guard_seconds())
         assert ready and os.read(exit_read_fd, 1) == b"", "cancelled orphan writer did not exit"
         shutil.rmtree(repository)
         assert not repository.exists()
@@ -194,8 +196,8 @@ def assert_controls_cancel_reaps_orphaned_worker_group():
             os.kill(descendant_pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        worker.wait(timeout=CONTROLS_PROCESS_BOUND_S)
-        ready, _, _ = select.select([exit_read_fd], [], [], CONTROLS_PROCESS_BOUND_S)
+        worker.wait(timeout=scaled_test_hang_guard_seconds())
+        ready, _, _ = select.select([exit_read_fd], [], [], scaled_test_hang_guard_seconds())
         exited = bool(ready) and os.read(exit_read_fd, 1) == b""
         os.close(exit_read_fd)
         worker.stdout.close()
@@ -220,7 +222,7 @@ def assert_controls_pid_reuse_protected():
             delegate_jobs.finish_delegate_job(protected_job_id, state="failed")
         finally:
             unrelated.kill()
-            unrelated.wait(timeout=CONTROLS_PROCESS_BOUND_S)
+            unrelated.wait(timeout=scaled_test_hang_guard_seconds())
 
 
 def assert_controls_cancel_refuses_under_worker_psutil_skew():
@@ -249,7 +251,7 @@ def assert_controls_cancel_refuses_under_worker_psutil_skew():
             delegate_jobs.finish_delegate_job(skewed_job_id, state="failed")
         finally:
             worker.kill()
-            worker.wait(timeout=CONTROLS_PROCESS_BOUND_S)
+            worker.wait(timeout=scaled_test_hang_guard_seconds())
 
 
 def assert_controls_canonical_terminal_key():

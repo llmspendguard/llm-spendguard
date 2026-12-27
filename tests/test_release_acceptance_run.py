@@ -47,6 +47,8 @@ ACCEPTANCE_STANDIN_RUNAWAY_OUTPUT_TOKENS = 1000
 ACCEPTANCE_STANDIN_CUTOFF_DECLARED_OUTPUT_TOKENS = 8000
 ACCEPTANCE_STANDIN_INPUT_WINDOW_FRACTION = 10
 ACCEPTANCE_RECORDED_REASONING_OUTPUT_TOKENS = 11176
+ACCEPTANCE_ORDINARY_REASONING_OUTPUT_TOKENS = 5000
+ACCEPTANCE_PRICE_TEST_SPREAD_FACTOR = 2
 ACCEPTANCE_STANDIN_TOKENIZER = "cl100k_base"
 # The stand-in package keeps the promise: it answers everywhere. The marker module exists only in the working tree.
 STANDIN_ANSWERING_CHECKS = '''
@@ -90,7 +92,8 @@ class StandinRelease:
             path.write_text(text)
         standin_git(self.repository, "init", "--quiet")
         standin_git(self.repository, "add", ".")
-        standin_git(self.repository, "commit", "--quiet", "-m", "stand-in")
+        # Records are kept by commit id, and identical commits made in the same second share one id.
+        standin_git(self.repository, "commit", "--quiet", "-m", f"stand-in {uuid.uuid4()}")
         self.commit = standin_git(self.repository, "rev-parse", "HEAD")
         (self.repository / "src/spendguard/only_in_the_source_tree.py").write_text("")
         self.wheel = self.repository / "dist" / f"llm_spendguard-{STANDIN_VERSION}-py3-none-any.whl"
@@ -996,6 +999,124 @@ def test_metered_acceptance_reasoning_declaration_covers_recorded_normal_reply(_
             assert estimate["output_declaration_reason"], row
 
 
+def test_local_reasoning_model_without_declaration_is_startable(_folder):
+    from spendguard.store.reference_data import model_catalog
+    from spendguard.store.configuration.config_schema import RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_BASIS
+    from spendguard.platform import distribution
+    _, runner, reliability = acceptance_modules()
+    row = next(item for item in runner.acceptance_rows("before_publish") if item["route_kind"] == "metered_provider")
+    promise = next(item for item in runner.load_acceptance_promises() if item.id == row["promise"])
+    source = next(record for record in model_catalog.all_records().values()
+                  if record["provider"] == row["route"] and record.get("price")
+                  and model_catalog.context_window(record["id"]))
+    local_id = f"acceptance-local-{uuid.uuid4().hex}"
+    local_record = {**source, "id": local_id, "metered_id": local_id, "aliases": [],
+                    "provider_base": False, "retired_alias_of": None,
+                    "reasoning": {**source["reasoning"], "reasons_by_default": True}}
+    local_record["reasoning"].pop("acceptance_output_tokens", None)
+    local_record["reasoning"].pop("acceptance_output_basis", None)
+    model_catalog.author_catalog_records(
+        lambda document, _snapshot: document["models"].update({local_id: local_record}),
+        reason="release acceptance local model proof")
+    assert model_catalog.model_record(local_id)
+    with patch.object(reliability, "_metered_target", return_value=local_id), \
+            patch.object(distribution, "_conservative_acceptance_catalog_value", return_value=ACCEPTANCE_STANDIN_EXPECTED_USD):
+        estimate = runner.estimate_acceptance_row(row, promise)
+    assert estimate["model"] == f"{row['route']}:{local_id}"
+    assert estimate["output_tokens"] == promise.estimate["calls"] * ACCEPTANCE_RECORDED_REASONING_OUTPUT_TOKENS
+    assert estimate["max_metered_usd"] is not None and estimate["output_declaration_reason"]
+    assert estimate["output_declaration_reason"] == RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_BASIS
+    measured = lambda item, *_args: {**item, "state": "passed", "evidence": {"in_tok": 1, "out_tok": 1}}
+    result = standin_metered_acceptance_results([row], [estimate], measured,
+                                                 cap=estimate["max_metered_usd"])[row["id"]]
+    assert result["state"] == "passed"
+
+
+def test_unknown_reasoning_default_uses_conservative_runaway_basis(_folder):
+    from spendguard.platform import distribution
+    from spendguard.store.reference_data import model_catalog
+    from spendguard.store.configuration.config_schema import RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_BASIS
+    from spendguard.store.configuration import declared_setting_value
+    _, runner, reliability = acceptance_modules()
+    row = next(item for item in runner.acceptance_rows("before_publish") if item["route_kind"] == "metered_provider")
+    promise = next(item for item in runner.load_acceptance_promises() if item.id == row["promise"])
+    configured = reliability.acceptance_provider_model(row["route"])
+    record = model_catalog.model_record(configured)
+    unknown = {**record, "reasoning": {**record["reasoning"], "reasons_by_default": None}}
+    unknown["reasoning"].pop("acceptance_output_tokens", None)
+    unknown["reasoning"].pop("acceptance_output_basis", None)
+    with patch.object(model_catalog, "model_record", return_value=unknown):
+        estimate = runner.estimate_acceptance_row(row, promise)
+    assert estimate["output_tokens"] == promise.estimate["calls"] * ACCEPTANCE_RECORDED_REASONING_OUTPUT_TOKENS
+    assert estimate["output_declaration_reason"] == RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_BASIS
+    multiple = float(declared_setting_value("release_acceptance", "output_runaway_multiple"))
+    outputs = (ACCEPTANCE_ORDINARY_REASONING_OUTPUT_TOKENS,
+               int(multiple * ACCEPTANCE_RECORDED_REASONING_OUTPUT_TOKENS) + 1)
+    for output in outputs:
+        def measured(item, *_args, output_tokens=output):
+            return {**item, "state": "passed", "evidence": {"in_tok": 1, "out_tok": output_tokens}}
+        with patch.object(distribution, "_conservative_acceptance_catalog_value", return_value=ACCEPTANCE_STANDIN_EXPECTED_USD):
+            result = standin_metered_acceptance_results([row], [estimate], measured, cap=estimate["max_metered_usd"])
+        assert result[row["id"]]["state"] == ("passed" if output == outputs[0] else "failed")
+
+
+def test_unbounded_configured_model_uses_same_vendor_for_estimate_send_and_record(_folder):
+    from spendguard.store.reference_data import model_catalog
+    _, runner, reliability = acceptance_modules()
+    row = next(item for item in runner.acceptance_rows("before_publish") if item["route_kind"] == "metered_provider")
+    promise = next(item for item in runner.load_acceptance_promises() if item.id == row["promise"])
+    configured = f"unbounded-{uuid.uuid4().hex}"
+    document = model_catalog.catalog_seed_document()
+    source = next(record for record in document["models"].values()
+                  if record["provider"] == row["route"] and record.get("price"))
+    document["models"][configured] = {**source, "id": configured, "metered_id": configured,
+                                       "aliases": [], "default_output_tokens": None,
+                                       "output_ceiling": {"value": None}, "context_window": None,
+                                       "retired_alias_of": None, "provider_base": False}
+    cheaper_id, dearer_id = f"priced-{uuid.uuid4().hex}", f"priced-{uuid.uuid4().hex}"
+    for identifier, factor in ((cheaper_id, 1 / ACCEPTANCE_PRICE_TEST_SPREAD_FACTOR),
+                               (dearer_id, ACCEPTANCE_PRICE_TEST_SPREAD_FACTOR)):
+        document["models"][identifier] = {
+            **source, "id": identifier, "metered_id": identifier, "aliases": [],
+            "retired_alias_of": None, "price_intervals": None,
+            "price": {**source["price"], "in_": source["price"]["in_"] * factor,
+                      "out": source["price"]["out"] * factor},
+        }
+    sent = []
+    with model_catalog.catalog_source_override(document), \
+            patch.object(reliability, "_metered_target", return_value=configured), \
+            patch.object(reliability.config, "api_key", return_value=uuid.uuid4().hex), \
+            patch.object(reliability._execution_accessors, "resolve_call",
+                         lambda target, *_a, **_kw: sent.append(target) or {"text": "ok"}):
+        estimate = runner.estimate_acceptance_row(row, promise)
+        assert estimate["model"] != f"{row['route']}:{configured}"
+        assert estimate["model"].startswith(f"{row['route']}:")
+        assert configured in estimate["note"] and estimate["model"] in estimate["note"]
+        reliability._call_acceptance_route({"route_kind": "metered_provider", "route": row["route"],
+                                            "arguments": {"timeout_s": ACCEPTANCE_TIMEOUT_FIXTURE_SECONDS}}, "stand-in prompt")
+        assert sent == [estimate["model"]]
+        measured = lambda item, *_args: {**item, "state": "passed", "evidence": {"in_tok": 1, "out_tok": 1}}
+        record = standin_metered_acceptance_results([row], [estimate], measured,
+                                                     cap=estimate["max_metered_usd"])[row["id"]]
+        assert record["model"] == estimate["model"] and configured in record["model_replacement_reason"]
+        with patch.object(model_catalog, "all_records", return_value={
+            configured: document["models"][configured],
+            cheaper_id: document["models"][cheaper_id],
+            dearer_id: document["models"][dearer_id],
+        }):
+            assert reliability.acceptance_metered_model_choice(row["route"], configured)[0] == cheaper_id
+        other_vendor = next(record for record in document["models"].values()
+                            if record["provider"] != row["route"] and record.get("price")
+                            and model_catalog.context_window(record["id"]))
+        with patch.object(model_catalog, "all_records", return_value={configured: document["models"][configured],
+                                                                       other_vendor["id"]: other_vendor}):
+            gap = runner.estimate_acceptance_row(row, promise)
+        assert gap["max_metered_usd"] is None and "cannot start" in gap["note"]
+        gap_record = standin_metered_acceptance_results([row], [gap], measured,
+                                                        cap=estimate["max_metered_usd"])[row["id"]]
+        assert gap_record["state"] == "not_evaluated" and gap_record["model"] == gap["model"]
+
+
 def test_acceptance_metered_rows_run_smallest_maximum_first(_folder):
     _, runner, _ = acceptance_modules()
     rows = [item for item in runner.acceptance_rows("before_publish") if item["route_kind"] == "metered_provider"][:2]
@@ -1156,6 +1277,9 @@ ACCEPTANCE_CASES = (
     test_acceptance_maximum_refuses_row_before_start,
     test_metered_acceptance_bounds_actual_prompts_and_prefers_vendor_default,
     test_metered_acceptance_reasoning_declaration_covers_recorded_normal_reply,
+    test_local_reasoning_model_without_declaration_is_startable,
+    test_unknown_reasoning_default_uses_conservative_runaway_basis,
+    test_unbounded_configured_model_uses_same_vendor_for_estimate_send_and_record,
     test_acceptance_metered_rows_run_smallest_maximum_first,
     test_acceptance_runaway_output_stops_later_metered_rows_by_name,
     test_acceptance_two_paid_calls_and_unknown_cost_keep_both_reserves,

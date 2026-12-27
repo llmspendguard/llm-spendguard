@@ -7,6 +7,7 @@ catalog_seed.sql — never committed. The wheel builds it via setup.py's build_p
 harness entry points (tests/conftest.py and scripts/test/chunked_suite.py).
 """
 import argparse
+import hashlib
 import os
 import pathlib
 import sqlite3
@@ -16,6 +17,29 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 REFERENCE_DATA_DIRECTORY = REPO_ROOT / "src" / "spendguard" / "store" / "reference_data"
 DEFAULT_SEED_SOURCE = REFERENCE_DATA_DIRECTORY / "catalog_seed.sql"
 DEFAULT_DATABASE_OUTPUT = REFERENCE_DATA_DIRECTORY / "catalog.sqlite"
+CATALOG_BUILD_PROVENANCE_TABLE = "catalog_build_provenance"
+CATALOG_BUILD_SEED_DIGEST_KEY = "seed_sha256"
+
+
+def catalog_database_matches_seed(seed_source, database_output):
+    """Check the content identity recorded by the builder, including for legacy artifacts without a digest."""
+    seed_source, database_output = pathlib.Path(seed_source), pathlib.Path(database_output)
+    if not seed_source.exists():
+        return database_output.exists()
+    if not database_output.exists():
+        return False
+    try:
+        connection = sqlite3.connect(":memory:")
+        try:
+            connection.deserialize(database_output.read_bytes())
+            stored = connection.execute(
+                f"SELECT value FROM {CATALOG_BUILD_PROVENANCE_TABLE} WHERE key = ?",
+                (CATALOG_BUILD_SEED_DIGEST_KEY,)).fetchone()
+        finally:
+            connection.close()
+    except sqlite3.DatabaseError:
+        return False
+    return bool(stored and stored[0] == hashlib.sha256(seed_source.read_bytes()).hexdigest())
 
 
 def build_catalog_database(seed_source, database_output):
@@ -34,10 +58,15 @@ def build_catalog_database(seed_source, database_output):
     temporary_output = pathlib.Path(temporary_name)
     try:
         with sqlite3.connect(":memory:") as connection:
-            connection.executescript(pathlib.Path(seed_source).read_text(encoding="utf-8"))
+            seed_bytes = pathlib.Path(seed_source).read_bytes()
+            connection.executescript(seed_bytes.decode("utf-8"))
             model_count = connection.execute("SELECT COUNT(*) FROM models").fetchone()[0]
             if model_count <= 0:
                 raise ValueError("built catalog contains no models")
+            connection.execute(f"CREATE TABLE {CATALOG_BUILD_PROVENANCE_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            connection.execute(f"INSERT INTO {CATALOG_BUILD_PROVENANCE_TABLE} (key, value) VALUES (?, ?)",
+                               (CATALOG_BUILD_SEED_DIGEST_KEY, hashlib.sha256(seed_bytes).hexdigest()))
+            connection.commit()
             temporary_output.write_bytes(connection.serialize())
         temporary_output.replace(database_output)
     except BaseException:
@@ -47,17 +76,10 @@ def build_catalog_database(seed_source, database_output):
 
 
 def ensure_catalog_database(seed_source=DEFAULT_SEED_SOURCE, database_output=DEFAULT_DATABASE_OUTPUT):
-    """Build the catalog artifact when it is MISSING or STALE (seed newer than the binary); else leave it.
-
-    Idempotent and concurrency-safe (build_catalog_database installs atomically). The freshness test is a
-    mechanical mtime comparison, not a content decision. Returns the database_output path.
-    """
+    """Build the artifact unless its recorded seed digest matches the adjacent source."""
     seed_source = pathlib.Path(seed_source)
     database_output = pathlib.Path(database_output)
-    fresh = (
-        database_output.exists()
-        and database_output.stat().st_mtime >= seed_source.stat().st_mtime
-    )
+    fresh = catalog_database_matches_seed(seed_source, database_output)
     if not fresh:
         build_catalog_database(seed_source, database_output)
     return database_output

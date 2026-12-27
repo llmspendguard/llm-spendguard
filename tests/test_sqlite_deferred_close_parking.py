@@ -12,10 +12,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 
 PARKING_BURST_CONNECTIONS = 6
-PARKING_CHILD_WAIT_S = 10
 PARKING_DATABASE_NAME = "parking.sqlite"
 PARKING_TABLE_NAME = "parking_probe"
 PARKING_EXTERNAL_READER_FLAG = "--external-reader"
@@ -98,7 +98,9 @@ def check_sqlite_deferred_close_parking():
             run_sqlite_parking_burst(path)
             assert count_sqlite_parking_descriptors() == external_baseline, "external reader parked descriptors"
         finally:
-            reader.communicate(timeout=PARKING_CHILD_WAIT_S)
+            reader.stdin.close()
+            reader.wait(timeout=scaled_test_hang_guard_seconds())
+            reader.stdout.close()
         assert reader.returncode == 0, reader.returncode
     print("[OK] SQLite deferred-close parking is same-process and bounded")
 

@@ -10,10 +10,10 @@ import stat
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard.platform import distribution_user_site as site
 
-PUBLISH_EVENT_TIMEOUT_SECONDS = 5
 PUBLISH_SETGID_MODE = 0o2755
 
 
@@ -54,14 +54,14 @@ def exercise_distribution_fifo_descriptor_guard():
                                           args=(root, result, finished))
         process.start()
         try:
-            assert finished.wait(PUBLISH_EVENT_TIMEOUT_SECONDS), 'FIFO publication blocked'
-            process.join()
+            assert finished.wait(scaled_test_hang_guard_seconds()), 'FIFO publication blocked'
+            process.join(scaled_test_hang_guard_seconds())
             assert process.exitcode == 0
             assert result.get() == (True, b'')
         finally:
             if process.is_alive():
                 process.terminate()
-                process.join()
+                process.join(scaled_test_hang_guard_seconds())
 
 
 def exercise_distribution_publish_setgid_guard():

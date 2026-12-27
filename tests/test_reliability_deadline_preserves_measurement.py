@@ -1,15 +1,90 @@
 """A deadline records an attempt without replacing actual health evidence."""
 from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-deadline-preserves-")
-from unittest.mock import Mock
+import threading
+import time
+import concurrent.futures
+import queue
+from contextlib import contextmanager
+from unittest.mock import Mock, patch
 
 from _private_module_time import private_module_time
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard import reliability
 
 CLIPPED_PROBE_TIMEOUT_S = 100
 CLIPPED_SWEEP_DEADLINE_S = 5
 BLOCKED_SWEEP_DEADLINE_S = 1
+SETUP_SWEEP_DEADLINE_S = 1
+
+
+@contextmanager
+def reliability_sweep_setup_before_budget(frozen_at):
+    real_wait = concurrent.futures.wait
+    controlled_threading = Mock(wraps=threading)
+
+    def await_completed_health_probes(futures, timeout):
+        done, unfinished = real_wait(futures, timeout=scaled_test_hang_guard_seconds())
+        assert not unfinished
+        return done, unfinished
+
+    class CompletedHealthSetupThread:
+        def __init__(self, *args, target=None, kwargs=None, **options):
+            self.target = target
+            self.kwargs = kwargs or {}
+            self.ident = None
+
+        def start(self):
+            self.target(**self.kwargs)
+
+        def join(self, timeout=None):
+            return None
+
+        def is_alive(self):
+            return False
+
+    controlled_threading.Thread = CompletedHealthSetupThread
+    with patch.object(reliability, "threading", controlled_threading), \
+         patch.object(concurrent.futures, "wait", side_effect=await_completed_health_probes), \
+         patch.object(reliability, "time", private_module_time(reliability, monotonic=lambda: frozen_at["now"])):
+        yield
+
+
+def test_async_setup_expiry_keeps_inflight_setup_out_of_result():
+    entered = threading.Event()
+    release = threading.Event()
+    setup_finished = threading.Event()
+    now = {"value": time.monotonic()}
+    deadline = now["value"] + SETUP_SWEEP_DEADLINE_S
+
+    def blocked_setup_plan():
+        try:
+            entered.set()
+            assert release.wait(scaled_test_hang_guard_seconds())
+            return {"lanes": [], "metered": []}
+        finally:
+            setup_finished.set()
+
+    def observe_setup_wait(setup_queue, block=True, timeout=None):
+        assert entered.wait(scaled_test_hang_guard_seconds())
+        assert timeout is not None and 0 <= timeout <= SETUP_SWEEP_DEADLINE_S
+        assert not release.is_set() and not setup_finished.is_set()
+        now["value"] = deadline
+        raise queue.Empty
+
+    try:
+        with patch.object(reliability, "plan", side_effect=blocked_setup_plan), \
+             patch.object(queue.Queue, "get", side_effect=observe_setup_wait, autospec=True), \
+             patch.object(reliability, "time", private_module_time(
+                 reliability, monotonic=lambda: now["value"])):
+            result = reliability.sweep(run=True, deadline=deadline)
+        assert result["partial_reason"] == "warm-up deadline exceeded"
+        assert result["estimate"] is None and not result["lanes"] and not result["metered"]
+        assert not setup_finished.is_set()
+    finally:
+        release.set()
+        assert setup_finished.wait(scaled_test_hang_guard_seconds())
 
 
 def test_deadline_preserves_metered_measurement_and_alert():
@@ -79,21 +154,21 @@ if __name__ == "__main__":
 
 
 def test_early_clipped_metered_timeout_preserves_health():
-    import time
-    from unittest.mock import patch
     provider, lane = "clipped-provider", "clipped-lane"
     reliability._persist_health({"lanes": {}, "metered": {provider: {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}})
     db = reliability._health_db()
     def timeout_probe(prov, mid, timeout_s):
         return prov, {"model": mid, "reachable": False, "reason": "probe timed out", "timed_out": True}
-    with patch.object(reliability, "plan", return_value={"lanes": [(lane, None)], "metered": [(provider, "fixture")]}), \
+    frozen_at = {"now": time.monotonic()}
+    with reliability_sweep_setup_before_budget(frozen_at), \
+         patch.object(reliability, "plan", return_value={"lanes": [(lane, None)], "metered": [(provider, "fixture")]}), \
          patch.object(reliability, "sweep_estimate", return_value={}), \
          patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
          patch.object(reliability, "_probe_metered_one", side_effect=timeout_probe), \
          patch("spendguard.platform.platform_accessors.resolve_register_consumer"), \
          patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[{"lane": lane, "ok": True}]):
         result = reliability.sweep(run=True, timeout_s=CLIPPED_PROBE_TIMEOUT_S,
-                                   deadline=time.monotonic() + CLIPPED_SWEEP_DEADLINE_S)
+                                   deadline=frozen_at["now"] + CLIPPED_SWEEP_DEADLINE_S)
     assert result["partial"]
     assert result["metered"][provider]["reason"] == "probe timed out"
     reliability._persist_health(result)
@@ -105,19 +180,19 @@ if __name__ == "__main__":
 
 
 def test_lane_clipped_timeout_and_full_budget_timeout_are_distinct():
-    import time
-    from unittest.mock import patch
     lane = "clipped-lane-result"
     reliability._persist_health({"lanes": {lane: {"reachable": True, "causes": [{"kind": "ok", "source": "fixture", "reason": "probe succeeded"}]}}, "metered": {}})
     db = reliability._health_db()
     plan = {"lanes": [(lane, None)], "metered": []}
     def run_probe(clipped):
+        frozen_at = {"now": time.monotonic()}
         row = {"lane": lane, "ok": False, "error": "probe timed out", "timed_out": True, "timeout_clipped": clipped,
                "causes": [{"kind": "unreviewed", "source": "lane", "reason": "probe timed out"}]}
-        with patch.object(reliability, "plan", return_value=plan), \
+        with reliability_sweep_setup_before_budget(frozen_at), \
+             patch.object(reliability, "plan", return_value=plan), \
              patch.object(reliability, "sweep_estimate", return_value={}), \
              patch("spendguard.platform.platform_accessors.resolve_probe", return_value=[row]):
-            return reliability.sweep(run=True, deadline=time.monotonic() + CLIPPED_SWEEP_DEADLINE_S)
+            return reliability.sweep(run=True, deadline=frozen_at["now"] + CLIPPED_SWEEP_DEADLINE_S)
     clipped = run_probe(True)
     assert clipped["partial"] and clipped["lanes"][lane]["reason"] == "probe timed out"
     reliability._persist_health(clipped)
@@ -152,31 +227,39 @@ if __name__ == "__main__":
 
 
 def test_metered_probe_unfinished_at_deadline_is_unmeasured():
-    import threading
-    import time
-    from unittest.mock import patch
+    import concurrent.futures
     provider = "deadline-unfinished-provider"
     release = threading.Event()
     finished = threading.Event()
+    entered = threading.Event()
+    frozen_at = {"now": time.monotonic()}
+    deadline = frozen_at["now"] + BLOCKED_SWEEP_DEADLINE_S
     def blocked_probe(prov, mid, budget):
         try:
+            entered.set()
             release.wait()
             return prov, {"model": mid, "reachable": False, "timed_out": True, "reason": "probe timed out"}
         finally:
             finished.set()
+    def finish_wait_at_deadline(futures, timeout):
+        assert entered.wait(scaled_test_hang_guard_seconds())
+        frozen_at["now"] = deadline
+        return set(), set(futures)
     try:
-        with patch.object(reliability, "plan", return_value={"lanes": [], "metered": [(provider, "fixture")]}), \
+        with reliability_sweep_setup_before_budget(frozen_at), \
+             patch.object(concurrent.futures, "wait", side_effect=finish_wait_at_deadline), \
+             patch.object(reliability, "plan", return_value={"lanes": [], "metered": [(provider, "fixture")]}), \
              patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
              patch.object(reliability, "sweep_estimate", return_value={}), \
              patch.object(reliability, "_probe_metered_one", side_effect=blocked_probe), \
              patch("spendguard.platform.platform_accessors.resolve_register_consumer"):
             result = reliability.sweep(run=True, timeout_s=CLIPPED_PROBE_TIMEOUT_S,
-                                       deadline=time.monotonic() + BLOCKED_SWEEP_DEADLINE_S)
+                                       deadline=deadline)
         assert result["partial"]
         assert result["metered"][provider]["reason"] == "overall deadline exceeded"
     finally:
         release.set()
-        assert finished.wait(CLIPPED_SWEEP_DEADLINE_S)
+        assert finished.wait(scaled_test_hang_guard_seconds())
 
 
 if __name__ == "__main__":
@@ -250,23 +333,28 @@ if __name__ == "__main__":
 
 def test_clipped_metered_timeout_preserves_probe_cause():
     import concurrent.futures
-    import time
-    from unittest.mock import patch
 
     provider = "clipped-evidence-provider"
     real_wait = concurrent.futures.wait
+    frozen_at = {"now": time.monotonic()}
+    deadline = frozen_at["now"] + TEST_CLIPPED_EVIDENCE_DEADLINE_S
 
     def timed_out_probe(prov, mid, timeout_s):
-        time.sleep(max(0, deadline - time.monotonic()) + TEST_CLIPPED_EVIDENCE_MARGIN_S)
+        frozen_at["now"] = deadline + TEST_CLIPPED_EVIDENCE_MARGIN_S
         return prov, {"model": mid, "reachable": False, "timed_out": True, "reason": "distinct timeout evidence"}
 
-    with patch.object(reliability, "plan", return_value={"lanes": [], "metered": [(provider, "fixture")]}), \
+    def wait_for_completed_probe(futures, timeout):
+        done, unfinished = real_wait(futures, timeout=scaled_test_hang_guard_seconds())
+        assert not unfinished
+        return done, unfinished
+
+    with reliability_sweep_setup_before_budget(frozen_at), \
+         patch.object(reliability, "plan", return_value={"lanes": [], "metered": [(provider, "fixture")]}), \
          patch.object(reliability, "sweep_estimate", return_value={}), \
          patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
          patch.object(reliability, "_probe_metered_one", side_effect=timed_out_probe), \
          patch("spendguard.platform.platform_accessors.resolve_register_consumer"), \
-         patch("concurrent.futures.wait", side_effect=lambda futures, timeout: real_wait(futures)):
-        deadline = time.monotonic() + TEST_CLIPPED_EVIDENCE_DEADLINE_S
+         patch("concurrent.futures.wait", side_effect=wait_for_completed_probe):
         result = reliability.sweep(run=True, timeout_s=CLIPPED_PROBE_TIMEOUT_S, deadline=deadline)
     assert result["outcome_reasons"] == ["distinct timeout evidence", "overall deadline exceeded"]
 
@@ -294,3 +382,4 @@ def test_changed_failure_discards_prior_remedy():
 
 if __name__ == "__main__":
     test_changed_failure_discards_prior_remedy()
+    test_async_setup_expiry_keeps_inflight_setup_out_of_result()

@@ -10,6 +10,7 @@ import tempfile
 import threading
 import uuid
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-background-admission-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
@@ -24,7 +25,6 @@ from spendguard.manage.token_operations import execution_journal  # noqa: E402
 background_prompt_calls = []
 background_worker_errors = []
 background_dispatch_identifier = uuid.uuid4().hex
-BACKGROUND_ADMISSION_JOIN_TIMEOUT_SECONDS = 2.0
 
 
 class InteractiveProcessStdin:
@@ -60,7 +60,7 @@ def exercise_background_admission():
 
 background_admission_worker = threading.Thread(target=exercise_background_admission)
 background_admission_worker.start()
-background_admission_worker.join(timeout=BACKGROUND_ADMISSION_JOIN_TIMEOUT_SECONDS)
+background_admission_worker.join(timeout=scaled_test_hang_guard_seconds())
 
 assert not background_admission_worker.is_alive(), "background admission worker remained blocked"
 assert not background_worker_errors, background_worker_errors
@@ -76,7 +76,7 @@ daemon_admission_outcomes = []
 
 def wait_in_daemon_prompt(*args, **kwargs):
     daemon_prompt_entered.set()
-    daemon_prompt_release.wait(BACKGROUND_ADMISSION_JOIN_TIMEOUT_SECONDS)
+    assert daemon_prompt_release.wait(scaled_test_hang_guard_seconds())
     return "yes"
 
 
@@ -102,9 +102,10 @@ with patch.object(sys, "stdin", InteractiveProcessStdin()), \
         patch.object(guard, "record_saving"):
     daemon_admission_worker = threading.Thread(target=exercise_daemon_tty_admission, daemon=True)
     daemon_admission_worker.start()
-    daemon_admission_finished.wait(BACKGROUND_ADMISSION_JOIN_TIMEOUT_SECONDS)
+    assert daemon_admission_finished.wait(scaled_test_hang_guard_seconds())
     daemon_prompt_release.set()
-    daemon_admission_worker.join(BACKGROUND_ADMISSION_JOIN_TIMEOUT_SECONDS)
+    daemon_admission_worker.join(scaled_test_hang_guard_seconds())
+    assert not daemon_admission_worker.is_alive()
     assert not daemon_prompt_entered.is_set(), "daemon entered interactive input"
     assert daemon_admission_outcomes == ["refused_noninteractive"], daemon_admission_outcomes
     with patch.object(builtins, "input", return_value="yes") as main_prompt:
@@ -116,17 +117,22 @@ print("2 passed: daemon TTY refuses and main-thread TTY prompts")
 from spendguard.platform import setup as platform_setup  # noqa: E402
 
 setup_daemon_results = []
+setup_daemon_finished = threading.Event()
 
 
 def exercise_daemon_setup_prompts():
-    setup_daemon_results.append(platform_setup._prompt_yn("test", default=True, eof=False))
-    setup_daemon_results.append(platform_setup._chat_caps())
+    try:
+        setup_daemon_results.append(platform_setup._prompt_yn("test", default=True, eof=False))
+        setup_daemon_results.append(platform_setup._chat_caps())
+    finally:
+        setup_daemon_finished.set()
 
 
 with patch.object(builtins, "input", side_effect=AssertionError("daemon read stdin")):
     setup_daemon_worker = threading.Thread(target=exercise_daemon_setup_prompts, daemon=True)
     setup_daemon_worker.start()
-    setup_daemon_worker.join(BACKGROUND_ADMISSION_JOIN_TIMEOUT_SECONDS)
+    assert setup_daemon_finished.wait(scaled_test_hang_guard_seconds())
+    setup_daemon_worker.join(scaled_test_hang_guard_seconds())
     assert not setup_daemon_worker.is_alive()
     assert setup_daemon_results == [False, None], setup_daemon_results
 print("3 passed: daemon setup uses EOF defaults")

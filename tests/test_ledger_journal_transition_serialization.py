@@ -10,12 +10,12 @@ import os
 from unittest.mock import patch
 
 from _pytest_fixture_bridge import run_pytest_style
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 
 from spendguard import config
 from spendguard.store.configuration import ledger_connection
 
-JOURNAL_TRANSITION_WATCHDOG_S = 10
 
 
 def open_tuned_connection_in_fork_probe(path):
@@ -38,17 +38,17 @@ def test_fork_child_tuned_open_replaces_held_journal_lock(tmp_path):
         target=open_tuned_connection_in_fork_probe, args=(tmp_path / (__name__ + ".db"),))
     owner.start()
     try:
-        assert held.wait(JOURNAL_TRANSITION_WATCHDOG_S)
+        assert held.wait(scaled_test_hang_guard_seconds())
         child.start()
-        child.join(JOURNAL_TRANSITION_WATCHDOG_S)
+        child.join(scaled_test_hang_guard_seconds())
         assert not child.is_alive(), "child tuned open blocked on inherited journal lock"
         assert child.exitcode == 0
     finally:
         if child.pid is not None and child.is_alive():
             child.kill()
-            child.join(JOURNAL_TRANSITION_WATCHDOG_S)
+            child.join(scaled_test_hang_guard_seconds())
         release.set()
-        owner.join(JOURNAL_TRANSITION_WATCHDOG_S)
+        owner.join(scaled_test_hang_guard_seconds())
 
 
 def test_concurrent_cold_opens_transition_journal_once(tmp_path):
@@ -66,7 +66,7 @@ def test_concurrent_cold_opens_transition_journal_once(tmp_path):
             statements.append(statement)
             if len(statements) == 1:
                 transition_entered.set()
-                assert release_transition.wait(JOURNAL_TRANSITION_WATCHDOG_S)
+                assert release_transition.wait(scaled_test_hang_guard_seconds())
         return cursor
 
     def open_cold_journal_connection(started=None):
@@ -82,14 +82,14 @@ def test_concurrent_cold_opens_transition_journal_once(tmp_path):
         second = threading.Thread(target=open_cold_journal_connection, args=(second_started,))
         first.start()
         try:
-            assert transition_entered.wait(JOURNAL_TRANSITION_WATCHDOG_S)
+            assert transition_entered.wait(scaled_test_hang_guard_seconds())
             second.start()
-            assert second_started.wait(JOURNAL_TRANSITION_WATCHDOG_S)
+            assert second_started.wait(scaled_test_hang_guard_seconds())
         finally:
             release_transition.set()
-            first.join(JOURNAL_TRANSITION_WATCHDOG_S)
+            first.join(scaled_test_hang_guard_seconds())
             if second.ident is not None:
-                second.join(JOURNAL_TRANSITION_WATCHDOG_S)
+                second.join(scaled_test_hang_guard_seconds())
     assert not first.is_alive() and not second.is_alive()
     assert not failures, failures
     assert len(statements) == 1, statements

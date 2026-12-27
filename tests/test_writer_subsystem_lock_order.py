@@ -11,8 +11,8 @@ import sys
 import tempfile
 import threading
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
-LOCK_ORDER_WATCHDOG_S = 5.0
 LOCK_ORDER_PROBE_ARGUMENT = "--lock-order-probe"
 LOCK_ORDER_PROBE_CASES = ("token-ratio", "conversation", "base-model", "samples")
 LOCK_ORDER_ADDITIONAL_READ_CASES = ("brief", "backfill", "cache-combos", "cache-prompts", "cache-test")
@@ -55,13 +55,13 @@ def exercise_writer_subsystem_interleaving(probe_case):
         reader_lease_count += 1
         if reader_lease_count == synchronized_lease_number:
             reader_at_schema.set()
-            assert writer_at_lock.wait(LOCK_ORDER_WATCHDOG_S), "writer never reached subsystem lock"
+            assert writer_at_lock.wait(scaled_test_hang_guard_seconds()), "writer never reached subsystem lock"
         with original_ledger_op(*args, **kwargs) as connection:
             yield connection
 
     def persist_competing_subsystem_row():
         try:
-            assert reader_at_schema.wait(LOCK_ORDER_WATCHDOG_S)
+            assert reader_at_schema.wait(scaled_test_hang_guard_seconds())
             if subsystem is learn:
                 learn.add_node(probe_case, probe_case)
             else:
@@ -95,7 +95,7 @@ def exercise_writer_subsystem_interleaving(probe_case):
             cacheaudit._intent_prefixes()
         else:
             cachetest._system_and_users_from_intent(probe_case, len(LOCK_ORDER_PROBE_CASES))
-        competing_writer.join(LOCK_ORDER_WATCHDOG_S)
+        competing_writer.join(scaled_test_hang_guard_seconds())
         assert not competing_writer.is_alive(), "competing write deadlocked"
         assert not writer_errors, writer_errors
 
@@ -108,7 +108,7 @@ def test_writer_subsystem_lock_order_deadlock_reproduction():
                 completed = subprocess.run(
                     [sys.executable, str(Path(__file__).resolve()), LOCK_ORDER_PROBE_ARGUMENT, probe_case],
                     env=environment, capture_output=True, text=True,
-                    timeout=LOCK_ORDER_WATCHDOG_S * len(LOCK_ORDER_PROBE_CASES))
+                    timeout=scaled_test_hang_guard_seconds())
             except subprocess.TimeoutExpired as error:
                 raise AssertionError(f"{probe_case}: subsystem lock/writer dispatch deadlocked") from error
             assert completed.returncode == 0, (probe_case, completed.stdout, completed.stderr)

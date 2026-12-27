@@ -1513,7 +1513,43 @@ _ACCEPTANCE_PROOF_FILE = "proof.txt"
 
 def acceptance_provider_model(provider):
     """Resolve the same pinned metered target used by the release send path."""
-    return _metered_target(provider)
+    return acceptance_metered_model_choice(provider, _metered_target(provider))[0]
+
+
+def acceptance_model_output_bound(model):
+    """Return the first positive catalog bound for an acceptance send, with its recorded kind."""
+    from ...store.reference_data.model_catalog import context_window, default_output_tokens, published_ceiling
+
+    bounds = ((default_output_tokens(model), "vendor_default"),
+              (published_ceiling(model), "published_ceiling"),
+              (context_window(model), "context_window"))
+    return next(((value, label) for value, label in bounds
+                 if isinstance(value, int) and not isinstance(value, bool) and value > 0), (None, None))
+
+
+def acceptance_metered_model_choice(provider, configured_model):
+    """Keep a bounded configured model, else minimize this vendor's combined input/output rate."""
+    from ...store.reference_data.model_catalog import all_records, price_for_date_from_record
+
+    if not configured_model or acceptance_model_output_bound(configured_model)[0] is not None:
+        return configured_model, None
+    candidates = []
+    for identifier, record in all_records().items():
+        if record.get("provider") != provider or record.get("retired_alias_of"):
+            continue
+        if (record.get("capabilities") or {}).get("mode") == "embedding":
+            continue
+        model = record.get("metered_id") or identifier
+        if acceptance_model_output_bound(model)[0] is None:
+            continue
+        price = price_for_date_from_record(record) or {}
+        if isinstance(price.get("in_"), (int, float)) and isinstance(price.get("out"), (int, float)):
+            candidates.append((price["in_"] + price["out"], price["out"], price["in_"], model))
+    if not candidates:
+        return configured_model, None
+    selected = min(candidates)[3]
+    return selected, (f"replaced configured {provider}:{configured_model} with {provider}:{selected}: "
+                      "configured model has no catalog output bound")
 
 
 def acceptance_metered_target():
@@ -1521,7 +1557,7 @@ def acceptance_metered_target():
     from ...store.reference_data import realtime_cost
     priced = []
     for provider, spec in _execution_accessors.PROVIDERS.items():
-        model = _probe_default(provider) if spec["kind"] == "openai" and config.api_key(spec["key_env"]) else None
+        model = acceptance_provider_model(provider) if spec["kind"] == "openai" and config.api_key(spec["key_env"]) else None
         if model:
             priced.append((realtime_cost(f"{provider}:{model}", _PROBE_IN, _PROBE_OUT), provider, model))
     return min(priced)[1:] if priced else None

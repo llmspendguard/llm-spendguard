@@ -8,6 +8,7 @@ import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard.manage.routing.lane_fan_coordination import FanAdmissionClock, run_hedged_lane_attempt
 
@@ -17,8 +18,10 @@ ARMS = [("first-lane", "first-model"), ("second-lane", "second-model")]
 
 
 def _exercise_hedge_pre_admission_failure(pre_admission_reason):
+    clock_instant = [time.monotonic()]
+    clock = SimpleNamespace(monotonic=lambda: clock_instant[0])
     admission = FanAdmissionClock([0], admission_bound=TEST_BOUND_S,
-                                  execution_bound=TEST_BOUND_S, monotonic=time.monotonic)
+                                  execution_bound=TEST_BOUND_S, monotonic=clock.monotonic)
     primary_admitted = threading.Event()
     primary_release = threading.Event()
     refusal_returned = threading.Event()
@@ -30,16 +33,20 @@ def _exercise_hedge_pre_admission_failure(pre_admission_reason):
             if _leg_admission is not None:
                 _leg_admission.set()
             primary_admitted.set()
-            assert primary_release.wait(TEST_BOUND_S)
+            assert primary_release.wait(scaled_test_hang_guard_seconds())
             return index, {"text": None, "reason": "lane_error", "error": "provider failed"}
-        assert primary_admitted.wait(TEST_BOUND_S)
+        assert primary_admitted.wait(scaled_test_hang_guard_seconds())
         refusal_returned.set()
         return index, {"text": None, "reason": pre_admission_reason}
 
     def ordered_wait(pending, **kwargs):
-        if refusal_returned.is_set():
+        if len(pending) == len(ARMS):
+            assert refusal_returned.wait(scaled_test_hang_guard_seconds())
             primary_release.set()
-        return original_wait(pending, **kwargs)
+        done = original_wait(pending, **kwargs)
+        if len(pending) < len(ARMS):
+            clock_instant[0] += HEDGE_DELAY_MS / 1000
+        return done
 
     futures = SimpleNamespace(ThreadPoolExecutor=concurrent.futures.ThreadPoolExecutor,
                               FIRST_COMPLETED=concurrent.futures.FIRST_COMPLETED, wait=ordered_wait)
@@ -52,7 +59,7 @@ def _exercise_hedge_pre_admission_failure(pre_admission_reason):
                 0, "task", *ARMS[0], arms=ARMS, hedge_ms=HEDGE_DELAY_MS, intent="hedge-test",
                 refuse_billed=True, attempt_on_lane=attempt, lane_deadline=lambda *args: TEST_BOUND_S,
             execution=execution, dispatch=dispatch,
-                reference_data=reference, futures=futures, clock=time, admission_bound=TEST_BOUND_S,
+                reference_data=reference, futures=futures, clock=clock, admission_bound=TEST_BOUND_S,
                 task_deadlines=admission.task_deadlines(0))
     finally:
         primary_release.set()

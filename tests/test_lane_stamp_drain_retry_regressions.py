@@ -13,6 +13,7 @@ import threading
 import types
 from pathlib import Path
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 ISOLATION_ARGUMENT = "--owned-temp-home"
 ISOLATION_PREFIX = "spendguard-agent-lane-regression-"
@@ -46,7 +47,6 @@ REGRESSION_DAY = "2099-01-01T00:00:00"
 REGRESSION_ROW = (REGRESSION_LANE, REGRESSION_DAY, "openai", REGRESSION_MODEL, 100, 0, "")
 REGRESSION_CARD_A = {"in_": 1.0, "out": 1.0, "cached_in": None}
 REGRESSION_CARD_B = {"in_": 2.0, "out": 2.0, "cached_in": None}
-REGRESSION_THREAD_TIMEOUT = 10
 REGRESSION_ORIGIN_DIGEST = "054afd529f5c2a3746caa9f881e5d6f993fbdd694c653c9878a4680289548b76"
 REGRESSION_ROLLOVER_DAYS = (datetime.date(2099, 1, 1), datetime.date(2099, 1, 2))
 
@@ -208,13 +208,13 @@ def exercise_stamp_thread_isolation():
             index = len(assignments)
             assignments.append(index)
         if index:
-            assert first_priced.wait(REGRESSION_THREAD_TIMEOUT)
+            assert first_priced.wait(scaled_test_hang_guard_seconds())
         yield REGRESSION_ROW
         if index:
             second_priced.set()
         else:
             first_priced.set()
-            assert second_priced.wait(REGRESSION_THREAD_TIMEOUT)
+            assert second_priced.wait(scaled_test_hang_guard_seconds())
         yield REGRESSION_ROW
     def worker():
         try:
@@ -229,7 +229,7 @@ def exercise_stamp_thread_isolation():
         for worker in workers:
             worker.start()
         for worker in workers:
-            worker.join(REGRESSION_THREAD_TIMEOUT)
+            worker.join(scaled_test_hang_guard_seconds())
     assert not errors and not any(worker.is_alive() for worker in workers), errors
     assert len(calls) == 2 and len(set(calls)) == 2, calls
     print("PASS concurrent scopes resolve separately")
