@@ -2,6 +2,37 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.96] — 2026-12-27
+
+### Fixed
+- **A plan-share refusal on one lane moves the call to the next lane.** A call that may run on several plan lanes walks
+  them in order. When one lane's single-call share guard refused, the refusal ended the whole call although other lanes
+  had room. The refusal now skips only that lane, in the delegation walk, the learned-routing walk, bulk calls, the
+  reactive and proactive substitutes and the plan-admission redirect. If every lane refuses, the error names each lane
+  and its reason. A call with one lane, or pinned to one lane, is still refused. The guard's threshold, message and
+  override are unchanged, and a share refusal is not recorded as a provider failure, a cooldown or a routing loss.
+  Learned routing is skipped when the caller names its lanes, and a successful result lists the lanes that were
+  skipped. Proven on stand-ins only.
+- **An admitted delegate job survives a broker transport timeout while its worker is alive.** The client treated a
+  timeout after admission as final and the job was marked failed and "refused" although its worker was still working.
+  A transport error after admission is now recorded in the execution journal and the client keeps polling for the
+  worker's outcome until the job's deadline plus its grace. Status reports the job as running, with the count of
+  re-attachments and the last transport error. A failure after admission has its own reason, separate from a refusal
+  before admission. Results and partial patches stay collectable, and a handler whose client disconnected releases its
+  slot. Proven on stand-ins only.
+
+### Changed
+- **The platform homes and the settings schema load on first use, not at import.** Importing the package reads fewer
+  files at start-up.
+
+### Tests and CI
+- Test selection: a changed file selects the tests that read it; dependency records of tests whose children hide from
+  the recorder or end abruptly are complete; two local helper scripts no longer force every test to run.
+- CI plans its test jobs from durations observed on CI, runs the readiness gates as parallel groups and runs the
+  pricing check once per run. More than 25 untimed test files now warns instead of failing the run.
+- Tests that bounded a real child process with a short deadline use the product's deadline, and 60 test files use their
+  own clock instead of a stand-in on the shared time module, so they pass on a loaded machine.
+
 ## [0.16.95] — 2026-12-25
 
 ### Fixed
