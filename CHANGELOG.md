@@ -17,6 +17,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - **Repository scans skip a file or folder that vanished after it was listed.**
 - **A compiled model catalog that does not match its source is no longer used.** The catalog is then read from its source,
   so an old copy can no longer hide newer models or prices. A corrupt compiled copy is handled the same way.
+- **`SPENDGUARD_SHED_LANES` now works.** The variable was documented but never read. It overrides the saved list of
+  protected plans for one process; the value `none` protects none there. The saved list is unchanged.
 - **A streamed reply cut off by the connection is recorded as unfinished,** with an estimated cost. It was recorded as
   finished and billed, with a guessed output count. A stream the caller stops on purpose is a finished call with an
   estimated cost.
