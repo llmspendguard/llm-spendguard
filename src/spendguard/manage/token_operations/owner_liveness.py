@@ -26,3 +26,9 @@ def classify_recorded_owner_liveness(pid, recorded_create_time, recorded_psutil_
         return OWNER_LIVENESS_DEAD
     except Exception:
         return OWNER_LIVENESS_UNKNOWN
+
+
+def foreign_process_error_origin(error):
+    """Prefer an explicit exception cause; psutil can leave an access error in context only."""
+    # The C extension's procargs failure can retain errno in the implicit chain.
+    return error.__cause__ if error.__cause__ is not None else error.__context__

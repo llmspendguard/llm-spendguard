@@ -8,7 +8,7 @@ from pathlib import Path
 
 import psutil
 
-from .owner_liveness import classify_recorded_owner_liveness
+from .owner_liveness import classify_recorded_owner_liveness, foreign_process_error_origin
 
 LANE_INIT_PID = 1
 LANE_CWD_PROBE_TIMEOUT_S = 10
@@ -166,9 +166,11 @@ def classify_lane_orphan_provenance(pid, rows, members, provenance_reader=read_l
         except psutil.NoSuchProcess:
             return None
         except (psutil.Error, OSError, SystemError) as exc:
-            if isinstance(exc.__cause__, psutil.NoSuchProcess):
+            # Keep a procargs access failure uncertain even when errno is implicit context.
+            underlying_error = foreign_process_error_origin(exc)
+            if isinstance(underlying_error, psutil.NoSuchProcess):
                 return None
-            if isinstance(exc, SystemError) and not isinstance(exc.__cause__, (psutil.Error, OSError)):
+            if isinstance(exc, SystemError) and not isinstance(underlying_error, (psutil.Error, OSError)):
                 raise
             return "UNDETERMINED", None, None, f"lane environment unreadable: {type(exc).__name__}: {exc}"
     if not marker:

@@ -146,6 +146,57 @@ def test_mcp_unreadable_group_member_prevents_signal():
     assert any("argv unreadable" in item["evidence"] for item in candidates)
 
 
+def test_mcp_context_only_procargs_error_stays_per_process():
+    from types import SimpleNamespace
+
+    def raise_mcp_context_only_procargs_error():
+        try:
+            raise PermissionError("argv denied")
+        except PermissionError:
+            raise SystemError("procargs read failed")
+
+    output = SimpleNamespace(stdout=f"{TEST_ROOT} {TEST_INIT} {TEST_ROOT} 1\n"
+                                    f"{TEST_CHILD} {TEST_INIT} {TEST_CHILD} 1\n")
+    bad = SimpleNamespace(cmdline=raise_mcp_context_only_procargs_error)
+    good = SimpleNamespace(cmdline=lambda: ["fixture"])
+    with patch("spendguard.manage.token_operations.mcp_orphan_inventory.subprocess.run", return_value=output), \
+         patch("spendguard.manage.token_operations.mcp_orphan_inventory.psutil.Process",
+               side_effect=[bad, good]):
+        rows = read_mcp_process_snapshot()
+    assert rows[TEST_ROOT]["argv"] == []
+    assert "procargs read failed" in rows[TEST_ROOT]["argv_error"]
+    assert rows[TEST_CHILD]["argv"] == ["fixture"]
+    with patch("spendguard.manage.token_operations.mcp_orphan_inventory.reap_process_group_bounded") as signal:
+        candidates = scan_configured_mcp_orphans(execute=True, snapshot_reader=lambda: rows,
+            protected_reader=set, command_reader=dict,
+            lane_classifier=lambda *_: ("LEAKED", False, False, "owner gone"))
+    assert any(item["root_pid"] == TEST_ROOT and item["verdict"] == "UNDETERMINED"
+               for item in candidates)
+    assert all(call.args[0] != TEST_ROOT for call in signal.call_args_list)
+
+
+def test_mcp_context_only_gone_process_does_not_hide_other_rows():
+    from types import SimpleNamespace
+    import psutil
+
+    def raise_mcp_context_only_gone_error():
+        try:
+            raise psutil.NoSuchProcess(TEST_ROOT)
+        except psutil.NoSuchProcess:
+            raise SystemError("procargs read failed")
+
+    output = SimpleNamespace(stdout=f"{TEST_ROOT} {TEST_INIT} {TEST_ROOT} 1\n"
+                                    f"{TEST_CHILD} {TEST_INIT} {TEST_CHILD} 1\n")
+    gone = SimpleNamespace(cmdline=raise_mcp_context_only_gone_error)
+    good = SimpleNamespace(cmdline=lambda: ["fixture"])
+    with patch("spendguard.manage.token_operations.mcp_orphan_inventory.subprocess.run", return_value=output), \
+         patch("spendguard.manage.token_operations.mcp_orphan_inventory.psutil.Process",
+               side_effect=[gone, good]):
+        rows = read_mcp_process_snapshot()
+    assert set(rows) == {TEST_CHILD}
+    assert rows[TEST_CHILD]["argv"] == ["fixture"]
+
+
 if __name__ == "__main__":
     test_mcp_live_owner_is_never_a_leak()
     test_mcp_reparented_tree_requires_decisive_peer_proof()
@@ -156,4 +207,6 @@ if __name__ == "__main__":
     test_lane_recheck_missing_process_tool_never_signals()
     test_mcp_snapshot_gone_and_unknown_processes_are_safe()
     test_mcp_unreadable_group_member_prevents_signal()
+    test_mcp_context_only_procargs_error_stays_per_process()
+    test_mcp_context_only_gone_process_does_not_hide_other_rows()
     print("OK test_mcp_orphan_owner_snapshot")
