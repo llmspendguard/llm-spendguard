@@ -1744,7 +1744,7 @@ def merge_audited_lane_observation(data, lane, served_ids, rejected_ids, marked_
                    for model in rejected_ids}
     data["lane_unserved_since"] = marks
     prior_served = [m for m in (lm.get(lane) or []) if m not in set(rejected_ids)]
-    lm[lane] = sorted(set(prior_served) | set(served_ids))
+    lm[lane] = sorted((set(prior_served) | set(served_ids)) - set(rejected_ids))
     lu[lane] = rejected_ids
     obs = dict(data.get("lane_observed_asof") or {})
     obs[lane] = stamp
@@ -1758,3 +1758,20 @@ def catalog_lane_mark_times(data, lane, rejected_ids):
     stamps = (data.get("lane_unserved_since") or {}).get(lane) or {}
     legacy = (data.get("lane_observed_asof") or {}).get(lane)
     return {model: stamps.get(model) or legacy for model in (rejected_ids or [])}
+
+
+def catalog_mark_is_newer_than_observation(data, lane, model, observed_at):
+    """Keep a rejection when a complete listing cannot prove it is newer."""
+    stamp = catalog_lane_mark_times(data, lane, [model]).get(model)
+    if not stamp:
+        return True
+    try:
+        marked = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        observed = datetime.datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
+        if marked.tzinfo is None:
+            marked = marked.replace(tzinfo=datetime.timezone.utc)
+        if observed.tzinfo is None:
+            observed = observed.replace(tzinfo=datetime.timezone.utc)
+        return marked >= observed
+    except (AttributeError, TypeError, ValueError):
+        return True
