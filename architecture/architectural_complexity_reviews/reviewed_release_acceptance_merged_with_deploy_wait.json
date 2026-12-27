@@ -1,0 +1,16 @@
+{
+  "justification": "The release module gained the acceptance-record check here and a deploy wait on main; together they lower its maintainability score by 0.2 with no rise in its most complex function.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/release.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 48.4729288286724
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 48.2714057688432
+      }
+    }
+  }
+}
