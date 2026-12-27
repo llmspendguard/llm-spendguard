@@ -135,6 +135,12 @@ map before merge. This implements the owner
 directions of 2026-12-15 13:02 (ship working behavior and simplify) and 15:06
 (keep testing within its time bounds).
 
+Each complete test shard includes its small JUnit case report in its existing
+dependency-map artifact. The published map carries those observed case durations.
+The next plan reads the nearest published map and uses its durations in the shard
+manifest. That map represents one run: the recent median currently has one sample
+per case. When observations are unavailable, the committed timings remain in use.
+
 Each shard captures its commit and dirty status at pytest session start, before
 duration records or the JUnit report are generated. The aggregate still rejects
 a map whose source tree was dirty at that point. This snapshot supports the

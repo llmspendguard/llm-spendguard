@@ -31,6 +31,8 @@ WHEEL_FIXTURE_OLD_VERSION = "7.6.5"
 WHEEL_FIXTURE_SHA = "fixture-green-sha"
 WHEEL_FIXTURE_STALE_SHA = "fixture-stale-sha"
 WHEEL_FIXTURE_POLICY = {"probe_timeout_s": 2.0, "install_timeout_s": 3.0}
+WHEEL_FIXTURE_REAL_GIT_POLICY = {**WHEEL_FIXTURE_POLICY,
+                                 "install_timeout_s": distribution.DISTRIBUTION_INSTALL_TIMEOUT_S}
 EDITABLE_POOL_FIXTURE_WORKERS = 3
 EDITABLE_POOL_FIXTURE_WAIT_SECONDS = 10
 EDITABLE_POOL_FIXTURE_FAILURE = "editable fixture failure"
@@ -272,8 +274,8 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
 
     with patch.object(distribution.config, "HOME", tmp_path / "state"), patch.object(
             distribution.subprocess, "run", side_effect=fixture_build) as builder:
-        first = distribution.ensure_distribution_wheel(target, tmp_path, WHEEL_FIXTURE_POLICY)
-        second = distribution.ensure_distribution_wheel(target, tmp_path, WHEEL_FIXTURE_POLICY)
+        first = distribution.ensure_distribution_wheel(target, tmp_path, WHEEL_FIXTURE_REAL_GIT_POLICY)
+        second = distribution.ensure_distribution_wheel(target, tmp_path, WHEEL_FIXTURE_REAL_GIT_POLICY)
     assert first == second
     assert preserved.read_bytes() == b"foreign build evidence"
     assert [invocation.args[0][1:] for invocation in builder.call_args_list if invocation.args[0][0] != "git"] == [
@@ -287,7 +289,7 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
     with patch.object(distribution.config, "HOME", tmp_path / "state"), patch.object(
             distribution.subprocess, "run", side_effect=fixture_build):
         try:
-            distribution.ensure_distribution_wheel(wrong_target, tmp_path, WHEEL_FIXTURE_POLICY)
+            distribution.ensure_distribution_wheel(wrong_target, tmp_path, WHEEL_FIXTURE_REAL_GIT_POLICY)
         except ValueError as exc:
             assert "built wheel version does not match target" in str(exc)
             assert WHEEL_FIXTURE_OLD_VERSION in str(exc)

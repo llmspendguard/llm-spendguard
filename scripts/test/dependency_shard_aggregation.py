@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tests'))
-from _gate_shard_plan import gate_shard_workflow_matrix, read_gate_shard_manifest  # noqa: E402
+from _gate_shard_plan import gate_shard_workflow_matrix, read_gate_shard_manifest, read_gate_shard_junit  # noqa: E402
 
 
 class DependencyShardMergeError(RuntimeError):
@@ -44,9 +44,20 @@ def dependency_shard_merge_cli(argv=None):
     parser.add_argument('--prefix', required=True)
     parser.add_argument('--map-name', required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--reports', type=Path)
+    parser.add_argument('--report-pattern')
     args = parser.parse_args(argv)
     try:
         merged = merge_dependency_shard_maps(args.timings, args.artifacts, args.prefix, args.map_name)
+        if args.reports and args.report_pattern:
+            durations = {}
+            for index in gate_shard_workflow_matrix(read_gate_shard_manifest(args.timings)):
+                matches = list(args.reports.glob(args.report_pattern.format(index=index)))
+                if len(matches) != 1:
+                    raise DependencyShardMergeError(f"expected one case report for shard {index}")
+                for nodeid, seconds in read_gate_shard_junit(matches[0]).items():
+                    durations.setdefault(nodeid, []).append(seconds)
+            merged['durations'] = durations
         args.output.write_text(json.dumps(merged, indent=2, sort_keys=True) + '\n')
     except (DependencyShardMergeError, OSError, ValueError) as error:
         parser.exit(status=1, message=f'dependency shard merge failed: {error}\n')

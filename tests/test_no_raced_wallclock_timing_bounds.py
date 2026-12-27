@@ -16,7 +16,9 @@ align_test_startup_home(prefix="sg-test-no-raced-wallclock-timing-bounds-")
 
 import ast
 import time
+from functools import cache
 from pathlib import Path
+from spendguard.platform import distribution
 
 
 TIMING_RATCHET_TEST_GLOB = "*.py"
@@ -47,6 +49,8 @@ SHARED_TIME_ATTRIBUTE_WRITERS = frozenset({"object", "setattr", "delattr"})
 SHARED_TIME_STRING_PATCHERS = frozenset({"patch", "setattr", "delattr"})
 SHARED_TIME_COMPUTED_NAME = "*"
 TIMING_RATCHET_SCOPE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+CHILD_DEADLINE_SHORT_SECONDS = 10
+CHILD_DEADLINE_SOURCE_INDEX_WALKS = 1
 
 
 def _timing_ratchet_scope_nodes(scope):
@@ -183,6 +187,284 @@ def _timing_ratchet_raced_lines(tree):
                         raced_lines.add(node.lineno)
                 left = right
     return sorted(raced_lines)
+
+
+def _child_deadline_value(expression, bindings, seen=frozenset()):
+    """Resolve only literal arithmetic and declared bindings; unknown values stay unknown."""
+    if isinstance(expression, ast.Constant) and isinstance(expression.value, (int, float)):
+        return expression.value
+    if isinstance(expression, ast.Name) and expression.id in bindings and expression.id not in seen:
+        return _child_deadline_value(bindings[expression.id], bindings, seen | {expression.id})
+    if isinstance(expression, ast.Subscript):
+        sought_key = expression.slice
+        if isinstance(sought_key, ast.Name) and sought_key.id in bindings:
+            sought_key = bindings[sought_key.id]
+        if not isinstance(sought_key, ast.Constant):
+            return None
+        owner = expression.value
+        while isinstance(owner, ast.Name) and owner.id in bindings and owner.id not in seen:
+            seen = seen | {owner.id}
+            owner = bindings[owner.id]
+        if isinstance(owner, ast.Dict):
+            for key, value in zip(owner.keys, owner.values):
+                if isinstance(key, ast.Constant) and key.value == sought_key.value:
+                    return _child_deadline_value(value, bindings, seen)
+    if isinstance(expression, ast.BinOp):
+        left = _child_deadline_value(expression.left, bindings, seen)
+        right = _child_deadline_value(expression.right, bindings, seen)
+        if left is not None and right is not None:
+            if isinstance(expression.op, ast.Add):
+                return left + right
+            if isinstance(expression.op, ast.Mult):
+                return left * right
+    if isinstance(expression, ast.IfExp):
+        # A supplied policy takes the else branch of `policy is None`.
+        condition = expression.test
+        if (isinstance(condition, ast.Compare) and len(condition.ops) == 1
+                and isinstance(condition.ops[0], ast.Is)
+                and isinstance(condition.left, ast.Name)
+                and condition.left.id in bindings
+                and isinstance(condition.comparators[0], ast.Constant)
+                and condition.comparators[0].value is None):
+            return _child_deadline_value(expression.orelse, bindings, seen)
+    return None
+
+
+def _child_deadline_is_process_call(call, aliases):
+    return isinstance(call.func, ast.Attribute) and call.func.attr == "run" and (
+        isinstance(call.func.value, ast.Name) and call.func.value.id == "subprocess"
+        or isinstance(call.func.value, ast.Name) and call.func.value.id in aliases
+    )
+
+
+def _child_deadline_timeout_argument(call):
+    return next((keyword.value for keyword in call.keywords if keyword.arg == "timeout"), None)
+
+
+def _child_deadline_formal_bindings(function, call):
+    parameters = [parameter.arg for parameter in function.args.args]
+    bindings = dict(zip(parameters, call.args))
+    bindings.update({keyword.arg: keyword.value for keyword in call.keywords if keyword.arg})
+    return bindings
+
+
+def _child_deadline_expected_timeout(call, parents):
+    """A caught TimeoutExpired proves the timeout itself, rather than successful completion."""
+    for parent in parents:
+        if isinstance(parent, ast.Try) and any(
+            isinstance(handler.type, ast.Attribute) and handler.type.attr == "TimeoutExpired"
+            for handler in parent.handlers
+        ):
+            return True
+    return False
+
+
+def _child_deadline_run_is_patched(parents):
+    for parent in parents:
+        if not isinstance(parent, ast.With):
+            continue
+        for item in parent.items:
+            patch_call = item.context_expr
+            if not isinstance(patch_call, ast.Call) or len(patch_call.args) < 2:
+                continue
+            owner, attribute = patch_call.args[:2]
+            if (isinstance(attribute, ast.Constant) and attribute.value == "run"
+                    and (isinstance(owner, ast.Name) and owner.id == "subprocess"
+                         or isinstance(owner, ast.Attribute) and owner.attr == "subprocess")):
+                return True
+    return False
+
+
+def _child_deadline_forwarding_calls(callback, bindings):
+    keyword_parameter = callback.args.kwarg.arg if callback.args.kwarg else None
+    if keyword_parameter is None:
+        return []
+    forwarding = []
+    for call in _timing_ratchet_scope_nodes(callback):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+            continue
+        alias = bindings.get(call.func.id)
+        if not (isinstance(alias, ast.Attribute) and isinstance(alias.value, ast.Name)
+                and alias.value.id == "subprocess" and alias.attr == "run"):
+            continue
+        if any(keyword.arg is None and isinstance(keyword.value, ast.Name)
+               and keyword.value.id == keyword_parameter for keyword in call.keywords):
+            forwarding.append(call)
+    return forwarding
+
+
+def _child_deadline_source_run_is_short(source_function, test_call, source_globals,
+                                        source_bindings, test_globals):
+    bindings = {**source_globals, **test_globals,
+                **_child_deadline_formal_bindings(source_function, test_call)}
+    bindings.update(source_bindings)
+    for product_call in _timing_ratchet_scope_nodes(source_function):
+        if not isinstance(product_call, ast.Call) or not _child_deadline_is_process_call(product_call, set()):
+            continue
+        timeout = _child_deadline_timeout_argument(product_call)
+        if timeout is None or not product_call.args:
+            continue
+        command = product_call.args[0]
+        if not (isinstance(command, ast.List) and command.elts
+                and isinstance(command.elts[0], ast.Constant)):
+            continue
+        value = _child_deadline_value(timeout, bindings)
+        if value is not None and value < CHILD_DEADLINE_SHORT_SECONDS:
+            return True
+    return False
+
+
+def _child_deadline_forwarded_lines(with_nodes, parents, test_globals, function_bindings,
+                                    source_functions, source_globals, source_bindings):
+    """A patched product run can still start a real child when its callback forwards kwargs."""
+    lines = set()
+    for with_node in with_nodes:
+        for item in with_node.items:
+            patch_call = item.context_expr
+            if not isinstance(patch_call, ast.Call) or len(patch_call.args) < 2:
+                continue
+            callback_name = next((kw.value for kw in patch_call.keywords if kw.arg == "side_effect"), None)
+            patched_owner, patched_attribute = patch_call.args[:2]
+            if (not isinstance(callback_name, ast.Name) or not isinstance(patched_attribute, ast.Constant)
+                    or patched_attribute.value != "run" or not isinstance(patched_owner, ast.Attribute)
+                    or patched_owner.attr != "subprocess"):
+                continue
+            parent = parents.get(id(with_node))
+            while parent is not None and not isinstance(parent, ast.FunctionDef):
+                parent = parents.get(id(parent))
+            if parent is None:
+                continue
+            parent_bindings = function_bindings[id(parent)]
+            callbacks = [node for node in ast.walk(parent) if isinstance(node, ast.FunctionDef)
+                         and node.name == callback_name.id]
+            for callback in callbacks:
+                forwarded_calls = _child_deadline_forwarding_calls(callback, parent_bindings)
+                if not forwarded_calls:
+                    continue
+                for test_call in (node for body in with_node.body for node in ast.walk(body)
+                                  if isinstance(node, ast.Call)):
+                    source_function = source_functions.get(_shared_time_terminal_name(test_call.func))
+                    if source_function is not None and _child_deadline_source_run_is_short(
+                            source_function, test_call, source_globals,
+                            source_bindings[id(source_function)], test_globals):
+                        lines.update(call.lineno for call in forwarded_calls)
+    return lines
+
+
+def _child_deadline_direct_invocation_short(function, parameter, calls, parents, function_bindings,
+                                            global_bindings):
+    for invocation in (node for node in calls
+                       if isinstance(node.func, ast.Name) and node.func.id == function.name):
+        caller, cursor = None, invocation
+        ancestors = []
+        while id(cursor) in parents:
+            cursor = parents[id(cursor)]
+            ancestors.append(cursor)
+            if isinstance(cursor, ast.FunctionDef):
+                caller = cursor
+                break
+        if _child_deadline_run_is_patched(ancestors):
+            continue
+        bindings = function_bindings[id(caller)] if caller else global_bindings
+        actual = _child_deadline_formal_bindings(function, invocation).get(parameter)
+        if actual is not None:
+            value = _child_deadline_value(actual, bindings)
+            if value is not None and value < CHILD_DEADLINE_SHORT_SECONDS:
+                return True
+    return False
+
+
+def _child_deadline_patched_callback_short(function, parameter_index, with_nodes, source_functions,
+                                           source_bindings, global_bindings):
+    for with_node in with_nodes:
+        for item in with_node.items:
+            patch_call = item.context_expr
+            if not isinstance(patch_call, ast.Call) or len(patch_call.args) < 2:
+                continue
+            callback = next((kw.value for kw in patch_call.keywords if kw.arg == "side_effect"), None)
+            if not isinstance(callback, ast.Name) or callback.id != function.name:
+                continue
+            patched_attribute = patch_call.args[1]
+            if not isinstance(patched_attribute, ast.Constant):
+                continue
+            for test_call in (node for body in with_node.body for node in ast.walk(body)
+                              if isinstance(node, ast.Call)):
+                source_function = source_functions.get(_shared_time_terminal_name(test_call.func))
+                if source_function is None:
+                    continue
+                bindings = {**global_bindings, **_child_deadline_formal_bindings(source_function, test_call),
+                            **source_bindings[id(source_function)]}
+                for product_call in (node for node in _timing_ratchet_scope_nodes(source_function)
+                                     if isinstance(node, ast.Call)
+                                     and _shared_time_terminal_name(node.func) == patched_attribute.value):
+                    if len(product_call.args) <= parameter_index:
+                        continue
+                    value = _child_deadline_value(product_call.args[parameter_index], bindings)
+                    if value is not None and value < CHILD_DEADLINE_SHORT_SECONDS:
+                        return True
+    return False
+
+
+@cache
+def _child_deadline_source_index(source_tree):
+    source_nodes = list(ast.walk(source_tree))
+    source_functions = {node.name: node for node in source_nodes if isinstance(node, ast.FunctionDef)}
+    source_globals = _timing_ratchet_assignment_bindings(_timing_ratchet_scope_nodes(source_tree))
+    source_bindings = {
+        id(function): _timing_ratchet_assignment_bindings(_timing_ratchet_scope_nodes(function))
+        for function in source_functions.values()
+    }
+    return source_functions, source_globals, source_bindings
+
+
+def _child_deadline_raced_lines(tree, source_tree):
+    """Follow literal deadlines to real run calls, including callbacks patched into product calls."""
+    global_bindings = _timing_ratchet_assignment_bindings(_timing_ratchet_scope_nodes(tree))
+    nodes = list(ast.walk(tree))
+    functions = {node.name: node for node in nodes if isinstance(node, ast.FunctionDef)}
+    calls = [node for node in nodes if isinstance(node, ast.Call)]
+    with_nodes = [node for node in nodes if isinstance(node, ast.With)]
+    source_functions, source_globals, source_bindings = _child_deadline_source_index(source_tree)
+    parents = {id(child): node for node in nodes for child in ast.iter_child_nodes(node)}
+    function_bindings = {
+        id(function): {**global_bindings,
+                       **_timing_ratchet_assignment_bindings(_timing_ratchet_scope_nodes(function))}
+        for function in nodes if isinstance(function, ast.FunctionDef)
+    }
+    lines = set()
+    for function in functions.values():
+        bindings = function_bindings[id(function)]
+        aliases = {name for name, value in bindings.items()
+                   if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name)
+                   and value.value.id == "subprocess" and value.attr == "run"}
+        for call in _timing_ratchet_scope_nodes(function):
+            if not isinstance(call, ast.Call) or not _child_deadline_is_process_call(call, aliases):
+                continue
+            timeout = _child_deadline_timeout_argument(call)
+            if timeout is None:
+                continue
+            ancestors, cursor = [], call
+            while id(cursor) in parents and cursor is not function:
+                cursor = parents[id(cursor)]
+                ancestors.append(cursor)
+            if _child_deadline_expected_timeout(call, ancestors) or _child_deadline_run_is_patched(ancestors):
+                continue
+            value = _child_deadline_value(timeout, bindings)
+            if value is not None and value < CHILD_DEADLINE_SHORT_SECONDS:
+                lines.add(call.lineno)
+                continue
+            parameters = [argument.arg for argument in function.args.args]
+            if not isinstance(timeout, ast.Name) or timeout.id not in parameters:
+                continue
+            if (_child_deadline_direct_invocation_short(
+                    function, timeout.id, calls, parents, function_bindings, global_bindings)
+                    or _child_deadline_patched_callback_short(
+                        function, parameters.index(timeout.id), with_nodes, source_functions,
+                        source_bindings, global_bindings)):
+                lines.add(call.lineno)
+    return sorted(lines | _child_deadline_forwarded_lines(
+        with_nodes, parents, global_bindings, function_bindings,
+        source_functions, source_globals, source_bindings))
 
 
 def _shared_time_module_aliases(tree):
@@ -348,9 +630,102 @@ def test_timing_ratchet_refuses_new_offenders_and_stale_entries():
     assert _timing_ratchet_verdict("fixture", {"listed.py": [3]}, {"listed.py": " "})
 
 
+def test_child_deadline_flow_catches_constant_policy_and_callback():
+    source = ast.parse('''
+def install_fixture(policy):
+    setup.refresh_package("python", policy["install_timeout_s"])
+''')
+    fixture = ast.parse('''
+import subprocess
+from unittest.mock import patch
+SHORT = 3
+POLICY = {"install_timeout_s": SHORT}
+def direct():
+    subprocess.run(["python"], timeout=SHORT)
+def helper(python, timeout):
+    subprocess.run([python], timeout=timeout)
+def invoke():
+    with patch.object(setup, "refresh_package", side_effect=helper):
+        install_fixture(POLICY)
+''')
+    assert _child_deadline_raced_lines(fixture, source) == [7, 9]
+    revised = ast.parse('''
+import subprocess
+from unittest.mock import patch
+SHORT = product_default
+POLICY = {"install_timeout_s": SHORT}
+def direct():
+    subprocess.run(["python"], timeout=SHORT)
+def helper(python, timeout):
+    subprocess.run([python], timeout=timeout)
+def invoke():
+    with patch.object(setup, "refresh_package", side_effect=helper):
+        install_fixture(POLICY)
+''')
+    assert _child_deadline_raced_lines(revised, source) == []
+    stand_in = ast.parse('''
+import subprocess
+from unittest.mock import patch
+def test_stubbed_run():
+    with patch.object(subprocess, "run", return_value=None):
+        subprocess.run(["python"], timeout=3)
+''')
+    assert _child_deadline_raced_lines(stand_in, source) == []
+    direct_helper = ast.parse('''
+import subprocess
+def helper(timeout):
+    subprocess.run(["python"], timeout=timeout)
+def test_helper():
+    helper(3)
+''')
+    assert _child_deadline_raced_lines(direct_helper, source) == [4]
+
+
+def test_child_deadline_flow_catches_forwarded_real_run():
+    source = ast.parse('''
+def build_wheel(settings):
+    subprocess.run(["git", "archive"], timeout=settings["install_timeout_s"])
+''')
+    fixture = ast.parse('''
+import subprocess
+from unittest.mock import patch
+POLICY = {"install_timeout_s": 3}
+def test_build():
+    real_run = subprocess.run
+    def build(command, **options):
+        return real_run(command, **options)
+    with patch.object(product.subprocess, "run", side_effect=build):
+        build_wheel(POLICY)
+''')
+    assert _child_deadline_raced_lines(fixture, source) == [8]
+
+
+def test_child_deadline_source_tree_is_indexed_once_for_multiple_files():
+    source = ast.parse('def install_fixture(policy):\n    subprocess.run([executable], timeout=policy)')
+    fixture = ast.parse('def test_install():\n    install_fixture(policy)')
+    original_walk = ast.walk
+    source_walks = 0
+
+    def count_source_walks(node):
+        nonlocal source_walks
+        if node is source:
+            source_walks += 1
+        return original_walk(node)
+
+    ast.walk = count_source_walks
+    try:
+        assert _child_deadline_raced_lines(fixture, source) == []
+        assert _child_deadline_raced_lines(ast.parse('def test_again():\n    install_fixture(other_policy)'), source) == []
+    finally:
+        ast.walk = original_walk
+    assert source_walks == CHILD_DEADLINE_SOURCE_INDEX_WALKS
+
+
 def test_no_raced_wallclock_timing_bounds():
     test_directory = Path(__file__).resolve().parent
-    raced_lines, shared_time_lines, unreviewed = {}, {}, []
+    source_path = Path(distribution.__file__).resolve()
+    source_tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
+    raced_lines, shared_time_lines, child_deadline_lines, unreviewed = {}, {}, {}, []
     for path in sorted(test_directory.glob(TIMING_RATCHET_TEST_GLOB)):
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -359,8 +734,10 @@ def test_no_raced_wallclock_timing_bounds():
             continue
         raced_lines[path.name] = _timing_ratchet_raced_lines(tree)
         shared_time_lines[path.name] = _shared_time_patch_lines(tree)
+        child_deadline_lines[path.name] = _child_deadline_raced_lines(tree, source_tree)
     problems = (_timing_ratchet_verdict("Raced wall-clock bounds", raced_lines, TIMING_RATCHET_ALLOWLIST)
-                + _timing_ratchet_verdict("Shared time module patches", shared_time_lines, SHARED_TIME_PATCH_ALLOWLIST))
+                + _timing_ratchet_verdict("Shared time module patches", shared_time_lines, SHARED_TIME_PATCH_ALLOWLIST)
+                + _timing_ratchet_verdict("Short real-child deadlines", child_deadline_lines, {}))
     assert not unreviewed, "\n".join(unreviewed)
     assert not problems, "\n".join(problems)
 
@@ -368,4 +745,7 @@ def test_no_raced_wallclock_timing_bounds():
 if __name__ == "__main__":
     test_shared_time_patch_forms_are_told_from_private_replacements()
     test_timing_ratchet_refuses_new_offenders_and_stale_entries()
+    test_child_deadline_flow_catches_constant_policy_and_callback()
+    test_child_deadline_flow_catches_forwarded_real_run()
+    test_child_deadline_source_tree_is_indexed_once_for_multiple_files()
     test_no_raced_wallclock_timing_bounds()

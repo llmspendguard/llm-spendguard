@@ -1,6 +1,7 @@
 """Build a fail-safe test plan from the exact merge-base dependency artifact."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -8,8 +9,10 @@ import tempfile
 
 try:
     from .test_selection_policy import choose_test_selection
+    from .regenerate_gate_durations import gate_duration_recent_median
 except ImportError:
     from test_selection_policy import choose_test_selection
+    from regenerate_gate_durations import gate_duration_recent_median
 
 SELECTION_MAIN_REF = 'origin/main'
 SELECTION_WORKFLOW = 'ci.yml'
@@ -82,13 +85,21 @@ def selection_source_readers(repo, commit):
     return read_recorded, read_current
 
 
-def get_merge_base_selection(repo, force_full=False):
+def get_merge_base_selection(repo, force_full=False, observed_durations=None):
     """Select against origin/main; unavailable evidence always selects the full inventory."""
     repo = Path(repo)
     suite = selection_test_inventory(str(path.relative_to(repo)) for path in (repo / SELECTION_TEST_DIRECTORY).glob('test_*.py'))
     try:
         base = selection_git(repo, 'merge-base', 'HEAD', SELECTION_MAIN_REF)
-        recorded, dependency_map = (base, None) if force_full else selection_nearest_recorded_map(repo, base)
+        try:
+            recorded, dependency_map = ((base, None) if force_full and observed_durations is None
+                                        else selection_nearest_recorded_map(repo, base))
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            if not force_full:
+                raise
+            recorded, dependency_map = base, None
+        if observed_durations is not None and dependency_map:
+            observed_durations.update(dependency_map.get("durations", {}))
         base_suite = selection_test_inventory(selection_git(repo, 'ls-tree', '-r', '--name-only', recorded, '--', SELECTION_TEST_DIRECTORY).splitlines())
         changes = {}
         for line in selection_git(repo, 'diff', '--name-status', '--no-renames', recorded, '--').splitlines():
@@ -124,9 +135,22 @@ def selection_plan_cli():
         return
     if not args.output or not args.timings or not args.timings_output:
         parser.error('planning requires --output, --timings, and --timings-output')
-    plan = get_merge_base_selection(repo, force_full=args.force_full)
+    observations = {}
+    plan = get_merge_base_selection(repo, force_full=args.force_full, observed_durations=observations)
     Path(args.output).write_text(json.dumps(plan, sort_keys=True) + '\n')
     timings = json.loads(Path(args.timings).read_text())
+    try:
+        # The nearest published map contains one run, so each case's recent median currently has one sample.
+        replacements = {node: gate_duration_recent_median(list(enumerate(samples)))
+                        for node, samples in observations.items()}
+        if any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
+               for value in replacements.values()):
+            raise ValueError('invalid published duration')
+        timings['durations'].update(replacements)
+    except (TypeError, ValueError, KeyError):
+        replacements = {}
+    if not replacements:
+        print('CI durations unavailable; using committed timings')
     if not plan['full']:
         selected_names = {Path(path).name for path in plan['tests']}
         marker = '::test_script['

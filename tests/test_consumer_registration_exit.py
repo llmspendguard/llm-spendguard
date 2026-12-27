@@ -19,6 +19,7 @@ from spendguard.platform import fleet, platform_accessors
 REGISTRATION_TEST_DELAY_SECONDS = 0.4
 REGISTRATION_TEST_WAIT_SECONDS = 0.3
 REGISTRATION_TEST_MARGIN_SECONDS = 5
+REGISTRATION_CHILD_WATCHDOG_SECONDS = fleet._CONSUMER_EDITABLE_REFRESH_TIMEOUT_S
 REGISTRATION_CHILD_SLOW = "slow"
 REGISTRATION_CHILD_HANG = "hang"
 REGISTRATION_ABANDONED_MESSAGE = "consumer registration abandoned"
@@ -54,7 +55,7 @@ def check_registration_exit_subprocess(mode):
     with tempfile.TemporaryDirectory() as home:
         env = dict(os.environ, SPENDGUARD_HOME=home)
         child = subprocess.run([sys.executable, __file__, mode], env=env, capture_output=True, text=True,
-                               timeout=REGISTRATION_TEST_MARGIN_SECONDS + REGISTRATION_TEST_WAIT_SECONDS)
+                               timeout=REGISTRATION_CHILD_WATCHDOG_SECONDS)
         assert child.returncode == 0, child.stderr
         if mode == REGISTRATION_CHILD_SLOW:
             pid = int(child.stdout.strip())

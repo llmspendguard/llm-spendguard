@@ -63,8 +63,9 @@ SHARD_GUARD_TEST_STEP_ENV = {"PYTHONPATH": "${{ github.workspace }}/src"}
 SHARD_GUARD_COVERAGE_STEP_ENV = {"CI_GATE_FULL_SELECTION": "${{ needs.gate-plan.outputs.full }}"}
 SHARD_GUARD_COMPLETE_EVENTS = "${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
 SHARD_GUARD_MAP_EVENTS = "needs.gate-plan.outputs.complete == 'true'"
-SHARD_GUARD_MAP_STEP_NAMES = ("Enable dependency recording for complete runs", "Upload shard dependency map")
-SHARD_GUARD_MAP_MERGE = 'python -m scripts.test.dependency_shard_aggregation --timings "$RUNNER_TEMP/selection-plan/timings.json" --artifacts "$RUNNER_TEMP/dependency-map-artifacts" --prefix dependency-map --map-name dependency-map.json --output "$RUNNER_TEMP/dependency-map.json"'
+SHARD_GUARD_MAP_STEP_NAMES = ("Enable dependency recording for complete runs", "Upload shard dependency map",
+                              "Stage the complete case report with dependency evidence")
+SHARD_GUARD_MAP_MERGE = 'python -m scripts.test.dependency_shard_aggregation --timings "$RUNNER_TEMP/selection-plan/timings.json" --artifacts "$RUNNER_TEMP/dependency-map-artifacts" --prefix dependency-map --map-name dependency-map.json --output "$RUNNER_TEMP/dependency-map.json" --reports "$RUNNER_TEMP/dependency-map-artifacts" --report-pattern "dependency-map-{index}/${CI_GATE_REPORT_PREFIX}-{index}.xml"'
 SHARD_GUARD_NOOP_COMMAND = "true"
 SHARD_GUARD_REQUIRED_RUN_BLOCKS = {
     "test": (
@@ -206,13 +207,15 @@ def verify_gate_shard_workflow_contract(workflow):
     assert '--timings-output "$RUNNER_TEMP/selection-plan/timings.json"' in plan_steps[SHARD_GUARD_ZERO]["run"]
     aggregate = jobs["tests-passed"]
     assert aggregate["if"] == "always()"
-    assert aggregate["needs"] == ["gate-plan", "test", "coverage", "dependency-map"]
+    assert aggregate["needs"] == ["gate-plan", "test", "coverage", "dependency-map", "pricing-check"]
     assert aggregate["steps"][0]["env"] == {
         "TEST_RESULT": "${{ needs.test.result }}", "COVERAGE_RESULT": "${{ needs.coverage.result }}",
-        "DEPENDENCY_MAP_RESULT": "${{ needs.dependency-map.result }}", "CI_COMPLETE_RUN": "${{ needs.gate-plan.outputs.complete }}",
+        "DEPENDENCY_MAP_RESULT": "${{ needs.dependency-map.result }}", "PRICING_RESULT": "${{ needs.pricing-check.result }}",
+        "CI_COMPLETE_RUN": "${{ needs.gate-plan.outputs.complete }}",
     }
     assert aggregate["steps"][0]["run"] == ('test "$TEST_RESULT" = success\n'
         'test "$COVERAGE_RESULT" = success\n'
+        'test "$PRICING_RESULT" = success\n'
         'if [ "$CI_COMPLETE_RUN" = true ]; then\n'
         '  test "$DEPENDENCY_MAP_RESULT" = success\nelse\n'
         '  test "$DEPENDENCY_MAP_RESULT" = skipped\nfi\n')
@@ -230,14 +233,18 @@ def verify_gate_shard_workflow_contract(workflow):
         ("pull_request", "success", "success", "failure", False),
     ):
         gate_environment = dict(os.environ, CI_COMPLETE_RUN=str(event in ("push", "schedule", "workflow_dispatch")).lower(), TEST_RESULT=test_result,
-                                COVERAGE_RESULT=coverage_result, DEPENDENCY_MAP_RESULT=map_result)
+                                COVERAGE_RESULT=coverage_result, DEPENDENCY_MAP_RESULT=map_result,
+                                PRICING_RESULT="success")
         gate_result = subprocess.run(["bash", "-e", "-c", gate_command], env=gate_environment, check=False)
         assert (gate_result.returncode == 0) == accepted
     map_steps = {step.get("name"): step for step in jobs["test"]["steps"] if step.get("name") in SHARD_GUARD_MAP_STEP_NAMES}
     assert set(map_steps) == set(SHARD_GUARD_MAP_STEP_NAMES)
     assert map_steps[SHARD_GUARD_MAP_STEP_NAMES[0]]["run"] == 'echo "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP=$RUNNER_TEMP/dependency-map.json" >> "$GITHUB_ENV"'
+    assert map_steps[SHARD_GUARD_MAP_STEP_NAMES[2]]["run"] == 'cp "${CI_GATE_REPORT_PREFIX}-${SPENDGUARD_GATE_SHARD_INDEX}.xml" "$RUNNER_TEMP/"'
     assert map_steps[SHARD_GUARD_MAP_STEP_NAMES[1]]["with"] == {
-        "name": "dependency-map-${{ matrix.shard-index }}", "path": "${{ runner.temp }}/dependency-map.json", "if-no-files-found": "error"}
+        "name": "dependency-map-${{ matrix.shard-index }}",
+        "path": "${{ runner.temp }}/dependency-map.json\n${{ runner.temp }}/${{ env.CI_GATE_REPORT_PREFIX }}-${{ matrix.shard-index }}.xml\n",
+        "if-no-files-found": "error"}
     dependency_job = jobs["dependency-map"]
     assert dependency_job["if"] == SHARD_GUARD_MAP_EVENTS
     assert dependency_job["needs"] == ["gate-plan", "test"]
