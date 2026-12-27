@@ -461,10 +461,12 @@ CATALOG_FACT_PROVENANCE_FIELDS = (CATALOG_FACT_SOURCE_FIELD, CATALOG_FACT_VERIFI
 CATALOG_DATED_PRICE_CARDS_FIELD = "price_intervals"
 CATALOG_PRICE_CARD_START_FIELD, CATALOG_PRICE_CARD_END_FIELD = "valid_from", "valid_until"
 CATALOG_PRICE_FIELD_PROVENANCE_FIELD = "field_provenance"
+CATALOG_PRICE_NOT_OFFERED_FIELD = "not_offered_rate_classes"
 CATALOG_UNDATED_LOWER_PRICE_FIELD = "_undated_lower_price"
 CATALOG_PRICE_RATE_FIELDS = frozenset(
     field.removeprefix("price.") for field, (kind, _presence) in MODEL_CATALOG_COMPLETENESS_CONTRACT.items()
     if field.startswith("price.") and kind == "number")
+CATALOG_OPTIONAL_RATE_CLASSES = tuple(sorted(CATALOG_PRICE_RATE_FIELDS - {"in_", "out"}))
 
 
 def _catalog_overlay_fact_rejects_incoming(existing, incoming):
@@ -557,6 +559,8 @@ def _layer_catalog_price_card_fields(lower_card, upper_card):
     provenance = copy.deepcopy(upper_card.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) or {})
     inherited_rate = False
     for field in CATALOG_PRICE_RATE_FIELDS:
+        if field in upper_card.get(CATALOG_PRICE_NOT_OFFERED_FIELD, ()):
+            continue
         lower_value = lower_card.get(field)
         upper_value = upper_card.get(field)
         if lower_value is None and upper_value is None:
@@ -996,11 +1000,51 @@ def price_for_date_from_record(record, on_date=None):
     if not matches:
         return None
     selected = dict(matches[0])
+    origins = copy.deepcopy(selected.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) or {})
+    candidates = [*intervals, record.get("price")]
+    candidates = sorted((card for card in candidates if isinstance(card, dict)),
+                        key=lambda card: card.get("valid_from") or card.get("verified") or "", reverse=True)
+    for field in CATALOG_OPTIONAL_RATE_CLASSES:
+        if selected.get(field) is not None or field in selected.get(CATALOG_PRICE_NOT_OFFERED_FIELD, ()):
+            continue
+        for candidate in candidates:
+            start = candidate.get("valid_from") or candidate.get("verified")
+            if (candidate is matches[0] or not candidate.get("source") or not start or start > target
+                    or candidate.get(field) is None
+                    or any(candidate.get(base) != selected.get(base) for base in ("in_", "out"))):
+                continue
+            if any((other.get("valid_from") or other.get("verified") or "") > start
+                   and (other.get("valid_from") or other.get("verified") or "") <= target
+                   and other.get(field) is not None and other[field] != candidate[field]
+                   for other in candidates):
+                continue
+            selected[field] = candidate[field]
+            prior = (candidate.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) or {}).get(field)
+            origins[field] = copy.deepcopy(prior or {
+                key: candidate.get(key) for key in CATALOG_FACT_PROVENANCE_FIELDS})
+            break
+    if origins:
+        selected[CATALOG_PRICE_FIELD_PROVENANCE_FIELD] = origins
     if on_date is None:
         undated = record.get(CATALOG_UNDATED_LOWER_PRICE_FIELD)
         if isinstance(undated, dict):
             selected = _layer_catalog_price_card_fields(undated, selected)
     return selected
+
+
+def catalog_optional_rate_audit(records):
+    """Group missing current rates, isolating malformed model cards by identifier."""
+    cards, unreadable = {}, {}
+    for identifier, record in records.items():
+        try:
+            cards[identifier] = price_for_date_from_record(record)
+        except Exception as error:
+            unreadable[identifier] = f"{type(error).__name__}: {error}"
+    missing = {field: sorted(identifier for identifier, card in cards.items()
+                             if card and card.get(field) is None
+                             and field not in card.get(CATALOG_PRICE_NOT_OFFERED_FIELD, ()))
+               for field in CATALOG_OPTIONAL_RATE_CLASSES}
+    return {"missing_rates": missing, "unreadable_prices": unreadable}
 
 
 def model_default_effort_fact(model_id):
@@ -1603,7 +1647,8 @@ def _publish_catalog_bundle(paths, payloads):
         _clear_catalog_generation_caches()
 
 
-def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL):
+def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL,
+                           not_offered_rate_classes=None):
     """Atomically author a catalog, regenerating its SQL and SQLite with parity.
 
     ``mutator(document, snapshot)`` runs under the writer lock. ``document`` is
@@ -1628,10 +1673,38 @@ def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL):
         else:
             with _catalog_layer_lock(_CATALOG_LAYER_SEED):
                 floor = _catalog_document_or_empty(_floor_bytes()).get("models", {})
-        snapshot = copy.deepcopy({**floor, **records})
+        snapshot = copy.deepcopy(floor)
+        for identifier, record in records.items():
+            snapshot[identifier] = _layer_catalog_overlay_record(snapshot.get(identifier, {}), record)
         working = copy.deepcopy(document)
         result = mutator(working, snapshot)
         document = working if result is None else result
+        declarations = not_offered_rate_classes or {}
+        for identifier, record in document.get("models", {}).items():
+            previous = records.get(identifier)
+            old_cards = [previous.get("price"), *(previous.get("price_intervals") or [])] if previous else []
+            for card in [record.get("price"), *(record.get("price_intervals") or [])]:
+                if not isinstance(card, dict) or card in old_cards:
+                    continue
+                inherited = (card.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) or {})
+                for field in CATALOG_OPTIONAL_RATE_CLASSES:
+                    origin = inherited.get(field)
+                    if origin and (origin.get("source"), origin.get("verified")) != (card.get("source"), card.get("verified")):
+                        card.pop(field, None)
+                        inherited.pop(field, None)
+                if not inherited:
+                    card.pop(CATALOG_PRICE_FIELD_PROVENANCE_FIELD, None)
+                prior = price_for_date_from_record(previous, card.get("valid_from") or card.get("verified")) if previous else None
+                if not prior:
+                    continue
+                if all(prior.get(key) == card.get(key) for key in ("in_", "out")):
+                    continue
+                missing = [field for field in CATALOG_OPTIONAL_RATE_CLASSES
+                           if prior.get(field) is not None and card.get(field) is None
+                           and field not in declarations.get(identifier, ())]
+                if missing:
+                    raise ValueError(f"changed input/output omits known rate classes: {', '.join(missing)}; "
+                                     "supply each rate or declare it not offered")
         try:
             payloads = _prepare_catalog_bundle(document)
         except CatalogUnsupportedModelFields as error:
