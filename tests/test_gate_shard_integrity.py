@@ -45,6 +45,7 @@ SHARD_GUARD_WORKFLOW_FIELDS = (
     ("tests-passed", "strategy", "matrix", "python-version"),
 )
 SHARD_GUARD_VERSIONS = ["3.11", "3.14"]
+SHARD_GUARD_VERSION_MATRIX = "${{ fromJSON(needs.gate-plan.outputs.python-versions) }}"
 SHARD_GUARD_MAP_VERSION = SHARD_GUARD_VERSIONS[0]
 SHARD_GUARD_MAP_PREFIX = f"dependency-map-{SHARD_GUARD_MAP_VERSION}"
 SHARD_GUARD_VERSION_JOBS = ("test", "tests-passed")
@@ -102,7 +103,7 @@ SHARD_GUARD_CONFIG_PATHS = {
     ("env", "CI_GATE_ARTIFACT_PREFIX"): "coverage",
     ("env", "CI_GATE_ARTIFACT_ROOT"): "coverage-artifacts",
     ("env", "CI_GATE_COVERAGE_INVENTORY"): "gate-coverage-manifest.json",
-    ("jobs", "gate-plan", "outputs"): {"shards": "${{ steps.plan.outputs.shards }}", "full": "${{ steps.plan.outputs.full }}", "gap": "${{ steps.plan.outputs.gap }}", "complete": SHARD_GUARD_COMPLETE_EVENTS},
+    ("jobs", "gate-plan", "outputs"): {"shards": "${{ steps.plan.outputs.shards }}", "full": "${{ steps.plan.outputs.full }}", "gap": "${{ steps.plan.outputs.gap }}", "python-versions": "${{ steps.plan.outputs.python-versions }}", "complete": SHARD_GUARD_COMPLETE_EVENTS},
     ("jobs", "test", "needs"): "gate-plan",
     ("jobs", "tests-passed", "needs"): ["gate-plan", "test", "dependency-map", "pricing-check"],
 }
@@ -193,8 +194,9 @@ def verify_gate_shard_workflow_contract(workflow):
         for required_block in required_blocks:
             assert run_blocks.count(required_block) == SHARD_GUARD_ONE
     for job_name in SHARD_GUARD_VERSION_JOBS:
-        assert jobs[job_name]["strategy"]["matrix"].get("python-version") == SHARD_GUARD_VERSIONS
+        assert jobs[job_name]["strategy"]["matrix"].get("python-version") == SHARD_GUARD_VERSION_MATRIX
         assert not {"include", "exclude"}.intersection(jobs[job_name]["strategy"]["matrix"])
+    assert jobs["gate-plan"]["outputs"]["python-versions"] == "${{ steps.plan.outputs.python-versions }}"
     assert jobs["test"]["strategy"]["matrix"].get("shard-index") == SHARD_GUARD_SHARD_MATRIX
     assert jobs["test"]["env"].get("SPENDGUARD_GATE_SHARD_INDEX") == SHARD_GUARD_SHARD_INDEX
     for job_name, action, field, expected in SHARD_GUARD_TRANSFER_FIELDS:
