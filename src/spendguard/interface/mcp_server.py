@@ -61,6 +61,48 @@ HTTP_CONTENT_LENGTH_HEADER = "Content-Length"
 JSON_CONTENT_TYPE = "application/json"
 
 
+class DrainableThreadedHTTPServer:
+    """Share atomic request admission and idle shutdown across threaded HTTP surfaces."""
+
+    def __init__(self, *args, **kwargs):
+        self._drain_lock = threading.Lock()
+        self._drain_active_requests = 0
+        self._drain_closed = False
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        with self._drain_lock:
+            if self._drain_closed:
+                response = (f"HTTP/1.1 {HTTPStatus.SERVICE_UNAVAILABLE.value} "
+                            f"{HTTPStatus.SERVICE_UNAVAILABLE.phrase}\r\n"
+                            "Content-Length: 0\r\nConnection: close\r\n\r\n")
+                try:
+                    request.sendall(response.encode("ascii"))
+                finally:
+                    self.shutdown_request(request)
+                return
+            self._drain_active_requests += 1
+            try:
+                super().process_request(request, client_address)
+            except BaseException:
+                self._drain_active_requests -= 1
+                raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self._drain_lock:
+                self._drain_active_requests -= 1
+
+    def close_if_idle(self):
+        with self._drain_lock:
+            if self._drain_active_requests:
+                return False
+            self._drain_closed = True
+            return True
+
+
 @contextmanager
 def _mcp_http_request_ledger_lifetime(connection):
     """Interrupt request-owned ledger reads when the HTTP caller disconnects."""
@@ -1466,9 +1508,7 @@ def build_mcp_http_handler():
     over-the-wire response SHAPE is testable without binding the real :4913 daemon or pre-warming codex. Routes
     every POST through the SAME handle() as the stdio transport (stdio + http stay in lockstep)."""
     _arm_and_verify_mcp_daemon_gate()
-    import os as _os
     from http.server import BaseHTTPRequestHandler
-    from spendguard.platform import platform_accessors as _platform_accessors
 
     class _Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):            # quiet — no stderr access log per request
@@ -1522,17 +1562,6 @@ def build_mcp_http_handler():
                 self._send_accepted()          # NEVER a 200 with an empty application/json body (kills strict rmcp)
             else:
                 self._send(json.dumps(resp, default=str))
-            try:                               # deploy self-heal — exit BETWEEN requests so the supervisor respawns
-                request_params = req.get("params") if isinstance(req, dict) else None
-                request_meta = request_params.get("_meta") if isinstance(request_params, dict) else None
-                read_only_attestation = (isinstance(request_meta, dict)
-                                         and request_meta.get(MCP_READ_ONLY_ATTESTATION_META_KEY) is True)
-                if (not read_only_attestation and _auto_respawn_enabled()
-                        and _platform_accessors.resolve_should_respawn()):
-                    self.wfile.flush()
-                    _os._exit(0)
-            except Exception:
-                pass
 
     return _Handler
 
@@ -1558,11 +1587,12 @@ def serve_http(host="127.0.0.1", port=4913):
                             supervision_mode=_platform_accessors.SUPERVISION_LAUNCHD,
                             supervision_ref=MCP_HTTP_LAUNCHD_LABEL)
     _prewarm_codex_daemon()
-    class DescriptorGuardedMCPHTTPServer(ThreadingHTTPServer):
+    class DescriptorGuardedMCPHTTPServer(DrainableThreadedHTTPServer, ThreadingHTTPServer):
         def service_actions(self):
             from spendguard.platform import platform_accessors as _platform_accessors
             if _auto_respawn_enabled():
-                _platform_accessors.resolve_exit_if_stale(logging.getLogger(__name__).warning)
+                _platform_accessors.resolve_exit_if_stale(
+                    logging.getLogger(__name__).warning, can_exit=self.close_if_idle)
             enforce_mcp_descriptor_headroom(fraction)
             service_mcp_spend_deadletters()
 

@@ -19,9 +19,8 @@ REENTRANCY_TEST_PID = 701
 
 
 def reentrancy_fixture_broker(local_daemon):
-    broker = object.__new__(_CodexDaemonBroker)
-    broker._local = local_daemon
-    return broker
+    local_daemon.pool_restart_requested = lambda: False
+    return _CodexDaemonBroker(local_daemon)
 
 
 def test_nested_codex_lease_diverts_to_tracked_cold_exec_without_pool_lease(monkeypatch):
@@ -84,7 +83,7 @@ def test_codex_warm_and_cold_spawns_inherit_lease_marker():
     assert captured_environment[config.CODEX_LEASE_ACTIVE_ENV] == REENTRANCY_TEST_MARKER_VALUE
 
 
-def run_codex_reentrancy_divert_cases():
+if __name__ == "__main__":
     import tempfile
     from pytest import MonkeyPatch
 
@@ -97,7 +96,3 @@ def run_codex_reentrancy_divert_cases():
     with tempfile.TemporaryDirectory() as directory, MonkeyPatch.context() as monkeypatch:
         test_codex_warm_and_cold_spawns_inherit_lease_marker()
     print("PASS: test_codex_warm_and_cold_spawns_inherit_lease_marker")
-
-
-if __name__ == "__main__":
-    run_codex_reentrancy_divert_cases()
