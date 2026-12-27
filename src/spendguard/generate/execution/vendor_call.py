@@ -890,6 +890,23 @@ def catalogued_served_successor(vendor, requested, target_lane, reasoning, candi
     return successor
 
 
+def acceptance_lane_served_model(vendor, requested, lane):
+    """Resolve a release check and its estimate to the same listed catalog successor, without a call."""
+    from spendguard.store.reference_data import resolve_lane_unserved_ids
+
+    if not requested:
+        return None, None
+    if requested not in (resolve_lane_unserved_ids(lane) or ()):
+        return requested, None
+    candidates = listed_substitute_candidates(vendor, requested, lane, None)
+    successor = catalogued_served_successor(vendor, requested, lane, None, candidates)
+    if successor not in candidates:
+        return None, None
+    reason = (f"replaced configured {vendor}:{requested} with {vendor}:{successor}: "
+              "the lane no longer lists the configured model")
+    return successor, reason
+
+
 def served_substitute(vendor, requested, *, target_lane=None, force=False, reasoning=None):
     """(served_id, reason) — the served model that best delivers what `requested` asked for, chosen AGENTICALLY when
     `vendor` does not serve `requested`, or (requested, None) when it is already served (nothing to resolve).

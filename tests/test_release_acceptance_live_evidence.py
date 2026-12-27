@@ -17,7 +17,13 @@ import sys
 import traceback
 
 
-EVIDENCE_MARKER = "marker-proof"
+EVIDENCE_MARKER = "deadbeefcafebabe"
+ANSWER_FIRST_OPERAND = 4321
+ANSWER_SECOND_OPERAND = 5678
+ANSWER_SUM = ANSWER_FIRST_OPERAND + ANSWER_SECOND_OPERAND
+DELIVERED_SECTION_COUNT = 800
+DELIVERED_SECTION_DURATION = 435
+SHORT_SECTION_DURATION = 104
 MINIMUM_DURATION_SECONDS = 300
 RECORDED_DURATION_SECONDS = 301
 DECLARED_SECTION_COUNT = 3
@@ -43,6 +49,7 @@ SLOW_PRIOR_SECTION_RATE = 0.5
 ZERO_MEASURED_USD = 0.0
 PARTIAL_ANTHROPIC_OUTPUT_TOKENS = 1
 FIRST_ROW_CAP_SHARE = 0.75
+PREVIOUS_LONG_CALL_WORDING_IDENTITY = "earlier-wording"
 
 
 def evidence_lane_request(folder, **arguments):
@@ -58,8 +65,9 @@ def test_failed_reply_is_complete_private_and_hashed(folder):
     from spendguard.platform.distribution import render_acceptance_attestation
     request = evidence_lane_request(folder)
     for reply in ("unmarked one-line answer", "x" * LONG_FAILED_REPLY_CHARACTERS):
-        with patch.object(reliability, "_acceptance_marker", return_value=EVIDENCE_MARKER), \
+        with patch("random.SystemRandom") as random_source, \
                 patch.object(reliability, "_call_acceptance_route", return_value=({"text": reply}, None)):
+            random_source.return_value.randint.side_effect = (ANSWER_FIRST_OPERAND, ANSWER_SECOND_OPERAND)
             result = reliability.check_route_answers(request)
         assert result["state"] == "failed"
         evidence = result["evidence"]
@@ -72,6 +80,52 @@ def test_failed_reply_is_complete_private_and_hashed(folder):
                                              "results": {request["id"]: {**result, "measured_at": STANDIN_ROUTE}},
                                              "waivers": []})
         assert reply not in tag and "reply_path" not in tag
+
+
+def test_route_answer_requires_the_whole_numeric_sum(folder):
+    from spendguard.analyze.measurement import reliability
+    request = evidence_lane_request(folder)
+    for reply, expected in (("I cannot output that exact token", "failed"),
+                            (str(ANSWER_SUM + 1), "failed"),
+                            (f"1{ANSWER_SUM}", "failed"),
+                            (f"The answer is {ANSWER_SUM:,}.", "passed")):
+        with patch("random.SystemRandom") as random_source, \
+                patch.object(reliability, "_call_acceptance_route", return_value=({"text": reply,
+                                                                                    "executor": request["route"]}, None)):
+            random_source.return_value.randint.side_effect = (ANSWER_FIRST_OPERAND, ANSWER_SECOND_OPERAND)
+            outcome = reliability.check_route_answers(request)
+        assert outcome["state"] == expected, (reply, outcome)
+    assert "four thousand" in reliability.acceptance_answer_prompt(ANSWER_FIRST_OPERAND, ANSWER_SECOND_OPERAND)
+    assert str(ANSWER_FIRST_OPERAND) not in reliability.acceptance_answer_prompt(ANSWER_FIRST_OPERAND, ANSWER_SECOND_OPERAND)
+
+
+def test_numbered_hex_sections_match_the_delivered_shape(folder):
+    from spendguard.analyze.measurement import reliability
+    request = evidence_lane_request(folder, paragraphs=DELIVERED_SECTION_COUNT, duration_margin_factor=1)
+    whole = "\n".join(f"{number}. {EVIDENCE_MARKER} sentence" for number in range(1, DELIVERED_SECTION_COUNT + 1))
+    prompts = []
+
+    def measured(reply, duration=DELIVERED_SECTION_DURATION):
+        clock = iter((0, duration))
+        def standin_call(_request, prompt):
+            prompts.append(prompt)
+            return {"text": reply, "executor": request["route"]}, None
+        with patch.object(reliability, "_acceptance_marker", return_value=EVIDENCE_MARKER), \
+                patch.object(reliability, "_call_acceptance_route", side_effect=standin_call), \
+                patch.object(reliability, "time", SimpleNamespace(monotonic=clock.__next__)):
+            return reliability.check_long_call_is_delivered(request)
+
+    assert measured(whole)["state"] == "passed"
+    assert measured(whole, SHORT_SECTION_DURATION)["state"] == "not_evaluated"
+    bare_lines = "\n".join(f"{number}. {EVIDENCE_MARKER}" for number in range(1, DELIVERED_SECTION_COUNT + 1))
+    assert measured(bare_lines)["state"] == "passed"
+    assert measured(bare_lines, SHORT_SECTION_DURATION)["state"] == "not_evaluated"
+    for reply in (whole.replace(f"2. {EVIDENCE_MARKER}", "2. missing"),
+                  whole + f"\n{DELIVERED_SECTION_COUNT}. {EVIDENCE_MARKER} again",
+                  whole.rsplit("\n", 1)[0]):
+        assert measured(reply)["state"] == "failed"
+    assert "followed by one full sentence" in prompts[0]
+    assert "max_tokens" not in prompts[0]
 
 
 def test_long_reply_accepts_markup_but_rejects_missing_repeated_and_cut_sections(folder):
@@ -122,11 +176,23 @@ def test_long_call_sizes_from_recorded_route_rate_with_margin(folder):
     row = {"id": request["id"], "python_edge": STANDIN_EDGE}
     promise = SimpleNamespace(phase="before_publish", arguments=request["arguments"])
     prior = {row["id"]: {"evidence": {"sections_requested": int(MINIMUM_DURATION_SECONDS * MEASURED_SECTION_RATE),
-                                      "elapsed_s": MINIMUM_DURATION_SECONDS}}}
+                                      "elapsed_s": MINIMUM_DURATION_SECONDS,
+                                      "long_call_wording_identity": getattr(reliability, "acceptance_long_call_wording_identity",
+                                                                             lambda: "future-wording")()}}}
     with patch.object(distribution, "run_acceptance_check", return_value={"state": "passed"}) as run_check:
         distribution.perform_acceptance_row(row, promise, {STANDIN_EDGE: STANDIN_ROUTE}, Path(folder), STANDIN_ROUTE,
                                             prior_results=prior)
     assert run_check.call_args.kwargs["measured_sections_per_second"] == MEASURED_SECTION_RATE
+    prior[row["id"]]["evidence"].pop("long_call_wording_identity")
+    with patch.object(distribution, "run_acceptance_check", return_value={"state": "passed"}) as run_check:
+        distribution.perform_acceptance_row(row, promise, {STANDIN_EDGE: STANDIN_ROUTE}, Path(folder), STANDIN_ROUTE,
+                                            prior_results=prior)
+    assert "measured_sections_per_second" not in run_check.call_args.kwargs
+    prior[row["id"]]["evidence"]["long_call_wording_identity"] = PREVIOUS_LONG_CALL_WORDING_IDENTITY
+    with patch.object(distribution, "run_acceptance_check", return_value={"state": "passed"}) as run_check:
+        distribution.perform_acceptance_row(row, promise, {STANDIN_EDGE: STANDIN_ROUTE}, Path(folder), STANDIN_ROUTE,
+                                            prior_results=prior)
+    assert "measured_sections_per_second" not in run_check.call_args.kwargs
 
 
 def test_long_call_first_run_margin_and_prior_rate_can_reduce_request(folder):
@@ -440,7 +506,6 @@ def test_cutoff_breaks_transport_under_reader(folder):
 def test_estimate_declares_missing_key_protection_and_unserved_model(folder):
     from spendguard.platform import distribution
     from spendguard.analyze.measurement import reliability
-    from spendguard.store.reference_data import route_lane_base
     rows = distribution.acceptance_rows(distribution.RELEASE_ACCEPTANCE_BEFORE_PUBLISH)
     promises = {promise.id: promise for promise in distribution.load_acceptance_promises()}
     metered = next(row for row in rows if row["route_kind"] == "metered_provider")
@@ -458,10 +523,11 @@ def test_estimate_declares_missing_key_protection_and_unserved_model(folder):
         estimate = distribution.estimate_acceptance_row(lane, promises[lane["promise"]])
     assert estimate["runnable"] is False and "protected" in estimate["unavailable_reason"]
     with patch.object(reliability.config, "shed_lanes", return_value=set()), \
+            patch("spendguard.store.reference_data.route_lane_base", return_value=STANDIN_MODEL), \
             patch("spendguard.store.reference_data.resolve_lane_unserved_ids",
-                  return_value=[route_lane_base(lane["route"])]):
+                  return_value=[STANDIN_MODEL]):
         estimate = distribution.estimate_acceptance_row(lane, promises[lane["promise"]])
-    assert estimate["runnable"] is False and "unserved" in estimate["unavailable_reason"]
+    assert estimate["runnable"] is False and "unserved" in estimate["unavailable_reason"], estimate
 
 
 def test_estimate_follows_the_listed_successor_of_an_unserved_lane_model(folder):
@@ -476,19 +542,37 @@ def test_estimate_follows_the_listed_successor_of_an_unserved_lane_model(folder)
             if row["route"] == record["provider"] and row["route_kind"] in ("plan_lane", "agentic_plan_lane")]
     assert rows
     tiered = f"{successor}-low"
-    for listing, runnable in (([tiered], True), (["another-model-low"], False)):
+    for requested, listing, runnable in ((f"{retired}-low", [tiered], True),
+                                         (retired, [tiered], True),
+                                         (f"{retired}-low", ["another-model-low"], False)):
         with patch.object(reliability.config, "shed_lanes", return_value=set()), \
-                patch("spendguard.store.reference_data.route_lane_base", return_value=f"{retired}-low"), \
-                patch("spendguard.store.reference_data.resolve_lane_unserved_ids", return_value=[f"{retired}-low"]), \
-                patch.object(reference_data_accessors, "resolve_lane_unserved_ids", return_value=[f"{retired}-low"]), \
-                patch.object(reference_data_accessors, "resolve_lane_listing_model_ids", return_value=listing):
+                patch("spendguard.store.reference_data.route_lane_base", return_value=requested), \
+                patch("spendguard.store.reference_data.resolve_lane_unserved_ids", return_value=[requested]), \
+                patch.object(reference_data_accessors, "resolve_lane_unserved_ids", return_value=[requested]), \
+                patch.object(reference_data_accessors, "resolve_lane_listing_model_ids", return_value=listing), \
+                patch.object(reliability._execution_accessors, "resolve_call",
+                             return_value={"text": str(ANSWER_SUM), "executor": record["provider"]}) as called:
             for row in rows:
                 estimate = distribution.estimate_acceptance_row(row, promises[row["promise"]])
                 assert estimate["runnable"] is runnable, (row["id"], listing, estimate)
                 if runnable:
                     assert estimate["model"] == f"{record['provider']}:{tiered}"
+                    assert estimate["requested_model"] == f"{record['provider']}:{requested}"
+                    assert estimate["used_model"] == estimate["model"]
                     assert retired in estimate["note"] and tiered in estimate["note"]
                     assert estimate["plan_usd"] > 0
+                if row["route_kind"] != "plan_lane":
+                    continue
+                request = {**row, "arguments": {"timeout_s": TEST_REQUEST_TIMEOUT_SECONDS}}
+                result, unavailable = reliability._call_acceptance_route(request, "question")
+                if runnable:
+                    assert unavailable is None, unavailable
+                    assert called.call_args.args[:2] == (f"{record['provider']}:{tiered}", "question")
+                    assert called.call_args.kwargs["no_substitution"] is True
+                    assert result["requested_model"] == estimate["requested_model"]
+                    assert result["used_model"] == estimate["used_model"]
+                else:
+                    assert result is None and unavailable["vendor_reached"] is False
 
 
 def test_unreached_vendor_has_reservation_but_no_measured_spend(folder):
@@ -514,6 +598,8 @@ def test_unreached_vendor_has_reservation_but_no_measured_spend(folder):
 
 LIVE_EVIDENCE_CASES = (
     test_failed_reply_is_complete_private_and_hashed,
+    test_route_answer_requires_the_whole_numeric_sum,
+    test_numbered_hex_sections_match_the_delivered_shape,
     test_long_reply_accepts_markup_but_rejects_missing_repeated_and_cut_sections,
     test_long_call_sizes_from_recorded_route_rate_with_margin,
     test_long_call_first_run_margin_and_prior_rate_can_reduce_request,

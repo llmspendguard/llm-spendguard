@@ -21,4 +21,5 @@ install_domain_context_surface(globals(), {
     "BATCH_UNSERVED_LANE": "spendguard.generate.execution.vendor_call:BATCH_UNSERVED_LANE",
     "is_model_not_found_result": "spendguard.generate.execution.vendor_call:is_model_not_found_result",
     "resolve_unserved_model": "spendguard.generate.execution.vendor_call:resolve_unserved_model",
+    "acceptance_lane_served_model": "spendguard.generate.execution.vendor_call:acceptance_lane_served_model",
 })
