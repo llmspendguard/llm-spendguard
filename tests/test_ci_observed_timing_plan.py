@@ -151,7 +151,12 @@ def test_ci_case_report_uses_existing_dependency_artifact():
     assert '${{ runner.temp }}/${{ env.CI_GATE_REPORT_PREFIX }}-${{ matrix.shard-index }}.xml' in upload['with']['path'].splitlines()
     downloads = [step for step in jobs['dependency-map']['steps'] if step.get('uses', '').startswith('actions/download-artifact@')]
     assert len(downloads) == 2
-    assert {step['with'].get('pattern', step['with'].get('name')) for step in downloads} == {'dependency-map-*', 'selection-plan'}
+    report_python = next(step['with']['python-version'] for step in jobs['dependency-map']['steps']
+                         if step.get('uses', '').startswith('actions/setup-python@'))
+    assert report_python in jobs['test']['strategy']['matrix']['python-version']
+    uploaded = upload['with']['name'].replace('${{ matrix.python-version }}', report_python)
+    assert {step['with'].get('pattern', step['with'].get('name')) for step in downloads} == {
+        uploaded.replace('${{ matrix.shard-index }}', '*'), 'selection-plan'}
 
 
 if __name__ == '__main__':
