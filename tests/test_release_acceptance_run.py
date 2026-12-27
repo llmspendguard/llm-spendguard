@@ -90,7 +90,8 @@ class StandinRelease:
             path.write_text(text)
         standin_git(self.repository, "init", "--quiet")
         standin_git(self.repository, "add", ".")
-        standin_git(self.repository, "commit", "--quiet", "-m", "stand-in")
+        # Records are kept by commit id, and identical commits made in the same second share one id.
+        standin_git(self.repository, "commit", "--quiet", "-m", f"stand-in {uuid.uuid4()}")
         self.commit = standin_git(self.repository, "rev-parse", "HEAD")
         (self.repository / "src/spendguard/only_in_the_source_tree.py").write_text("")
         self.wheel = self.repository / "dist" / f"llm_spendguard-{STANDIN_VERSION}-py3-none-any.whl"
