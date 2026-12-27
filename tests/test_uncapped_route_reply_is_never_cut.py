@@ -16,7 +16,9 @@ import os
 import sys
 from unittest.mock import patch
 
-from spendguard import adapters, config, plan_admission, zai_exec                       # noqa: E402
+from spendguard.generate.execution import adapters, zai_exec
+from spendguard.manage.admission import plan_admission
+from spendguard.store.configuration import config
 
 CHARACTERS_PER_ESTIMATED_TOKEN = 4
 LONG_REPLY = "x" * (adapters.TOKEN_FLOOR * 2 * CHARACTERS_PER_ESTIMATED_TOKEN)
