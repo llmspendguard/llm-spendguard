@@ -1,0 +1,126 @@
+{
+  "justification": "Long prompts on plan routes: one carrying decision, the several-message Gemini sender and the prompt-size filter at each chooser add branches to files that already own those jobs; simplification follows in its own change",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/learning/lane_bandit.py": {
+      "old": {
+        "max_cc": 21,
+        "mi": 32.32485649746304
+      },
+      "new": {
+        "max_cc": 21,
+        "mi": 31.81162642742933
+      }
+    },
+    "src/spendguard/analyze/measurement/lane_servability.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 40.016696267050705
+      },
+      "new": {
+        "max_cc": 20,
+        "mi": 26.57420934268699
+      }
+    },
+    "src/spendguard/generate/execution/antigravity_exec.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 50.23134111758437
+      },
+      "new": {
+        "max_cc": 27,
+        "mi": 39.18912569417218
+      }
+    },
+    "src/spendguard/generate/execution/codex_exec.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 6.781475527105121
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 6.372779458244237
+      }
+    },
+    "src/spendguard/generate/execution/grok_exec.py": {
+      "old": {
+        "max_cc": 22,
+        "mi": 38.46232961048286
+      },
+      "new": {
+        "max_cc": 23,
+        "mi": 38.46540436824179
+      }
+    },
+    "src/spendguard/generate/execution/kimi_exec.py": {
+      "old": {
+        "max_cc": 31,
+        "mi": 42.66693588836001
+      },
+      "new": {
+        "max_cc": 31,
+        "mi": 42.16375134841088
+      }
+    },
+    "src/spendguard/generate/execution/lane_health.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 52.79470543109128
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 38.34066064742426
+      }
+    },
+    "src/spendguard/generate/execution/subscription_exec.py": {
+      "old": {
+        "max_cc": 28,
+        "mi": 51.661052594672235
+      },
+      "new": {
+        "max_cc": 28,
+        "mi": 51.64012300193045
+      }
+    },
+    "src/spendguard/manage/admission/plan_admission.py": {
+      "old": {
+        "max_cc": 20,
+        "mi": 46.84669868509197
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 45.2085996866816
+      }
+    },
+    "src/spendguard/manage/routing/best_value.py": {
+      "old": {
+        "max_cc": 30,
+        "mi": 51.4469459400108
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 50.85163543061892
+      }
+    },
+    "src/spendguard/manage/token_operations/resource_state.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 54.671288944145104
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 53.57365943294624
+      }
+    },
+    "src/spendguard/store/reference_data/lane_registry.py": {
+      "old": {
+        "max_cc": 2,
+        "mi": 85.883804524213
+      },
+      "new": {
+        "max_cc": 2,
+        "mi": 85.663672112438
+      }
+    }
+  }
+}
