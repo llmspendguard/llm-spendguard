@@ -16,7 +16,6 @@ import contextvars
 import sys
 from http import HTTPStatus
 from ... import config, pricing
-from spendguard.analyze.treasury import lane_quota_cost as _shared_lane_quota_cost
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 
 from .execution_accessors import (  # noqa: F401  (public home re-exports include constants unused internally)
@@ -60,6 +59,12 @@ from .providers import (  # noqa: F401  (compatibility re-exports remain public 
 LANE_MIN_REMAINING_TIMEOUT_S = 0.001
 _LANE_INFLIGHT_LOCK = threading.Lock()
 _LANE_INFLIGHT_COUNTS = {}
+
+
+def _adapter_lane_quota_cost():
+    """Load lane quota helpers only when a provider call uses them."""
+    from spendguard.analyze.treasury import lane_quota_cost
+    return lane_quota_cost
 
 
 def _applied_deadline_fields(state):
@@ -2058,6 +2063,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         if _tier:                                    # equivalence fn splits it so the bare id rides the request and
             raw, base["model"], reasoning = _bare, _bare, (reasoning or _tier)   # the tier rides `reasoning` below
     if _lane:
+        _shared_lane_quota_cost = _adapter_lane_quota_cost()
         lane_name, lane_mod = _lane
         _shared_lane_quota_cost.apply_anthropic_avoidance([lane_name], auth_over_quota=auth_over_quota)
         _token_cost = _shared_lane_quota_cost.measured_lane_token_cost(intent).get(lane_name) or {}
@@ -2448,6 +2454,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                        _inherit_root_call=True)
                         except Exception as _free_refusal:
                             from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
+                            _shared_lane_quota_cost = _adapter_lane_quota_cost()
                             if isinstance(_free_refusal, _shared_lane_quota_cost.PlanQuotaRefusal):
                                 _ready_substitutes = [candidate for candidate in _free_subs
                                                       if (candidate_lane := _LANES.get(provider_for(candidate), (None,))[0])
@@ -3584,13 +3591,14 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
             print(f"[spendguard] lane-balance: {_why} — running {_sub} in place of {model} "
                   f"(recorded as {_sub}{'; prompt adapted' if _adapt is not None else ''})", file=_sys.stderr)
             _sub_guard.on = True                   # one hop: the substitute must not itself substitute (proactive OR reactive)
+            _shared_lane_quota_cost = _adapter_lane_quota_cost()
             try:
                 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
                 _sub_lane = _LANES.get(provider_for(_sub), (None,))[0]
                 with _call_corpus_accessors.resolve_calls_redirect_context(model, "load-balance: " + str(_why), _sub_lane):
                     r = _call_guarded(_sub, prompt, max_tokens=max_tokens, sig=sig, retries=retries,
                                       _no_sub=True, **_subkw)
-            except _shared_lane_quota_cost.PlanQuotaRefusal as _se:
+            except bulkgate.resolve_plan_quota_refusal() as _se:
                 _shared_lane_quota_cost.handle_alternative_plan_share(
                     error=_se, lane=_sub_lane, model=_sub, eligible_lanes=len({model, _sub}))
                 _sub_guard.on = False

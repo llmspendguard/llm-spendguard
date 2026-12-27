@@ -17,7 +17,6 @@ import os as _settlement_os
 
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
-from spendguard.analyze.treasury import lane_quota_cost as _shared_lane_quota_cost
 from ... import config, bulk_resilience
 from .lane_fan_coordination import (FanAdmissionClock, _fan_runtime_dependencies, fan_hedging_enabled, fan_lane_capacities,
                                     run_hedged_lane_attempt)
@@ -26,8 +25,15 @@ from .lane_fan_coordination import (FanAdmissionClock, _fan_runtime_dependencies
 BulkResilienceRefused = bulk_resilience.BulkResilienceRefused
 
 
+def _lane_balance_quota_cost():
+    """Load lane quota helpers when routing needs quota information."""
+    from spendguard.analyze.treasury import lane_quota_cost
+    return lane_quota_cost
+
+
 def plan_redirect_token_costs(intent):
     """Read measured per-lane call costs for a substitutable plan redirect."""
+    _shared_lane_quota_cost = _lane_balance_quota_cost()
     return _shared_lane_quota_cost.measured_lane_token_cost(intent)
 
 
@@ -56,6 +62,7 @@ def confirmed_plan_redirects(intent, primary, ready, lane_rows):
 def plan_redirect_candidate_admitted(lane, candidate, primary, ready, token_costs,
                                      auth_over_quota, share_failures, share_excluded):
     """Keep a protected alternative out of subsequent admission choices."""
+    _shared_lane_quota_cost = _lane_balance_quota_cost()
     projected_tokens = (token_costs.get(lane) or {}).get("tokens_per_call")
     if projected_tokens is None:
         return True
@@ -552,6 +559,7 @@ def delegate(task, system=None, lanes=None, reasoning="low", max_tokens=None, in
     lane's prompt, validates the reply locally (output_contract), and falls back to that model's metered API (strict
     on OpenAI/Anthropic) if a lane's output is off-shape. The JSON answer stays in `text`. (A schema request skips
     the text-only lane bandit and uses this cheapest-idle path, which still gets adapters-level lane arbitrage.)"""
+    _shared_lane_quota_cost = _lane_balance_quota_cost()
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     intent = intent or "spendguard:delegate"
     if enqueue:                                   # durable fire-and-forget: park it for the drainer, don't run now
@@ -1197,6 +1205,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     return _finalize([{"text": None, "lane": None, "use_name": None, "billed": False, "reason": "all_lanes_reserved", "refusal_class": LANE_UNAVAILABLE, "fan_refused": True,
                                        "error": _error} for _ in tasks])
 
+        _shared_lane_quota_cost = _lane_balance_quota_cost()
         allowed_names = _shared_lane_quota_cost.apply_anthropic_avoidance(
             [arm[0] for arm in arms], auth_over_quota=auth_over_quota)
         arms = [arm for arm in arms if arm[0] in allowed_names]
@@ -1567,7 +1576,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                               _route=record_route)                               # this fan IS a queue row when drain/submit
             #                                                                      set record_route=False → don't re-record
             # (receipt suppressed via set_context above, not the context manager)  each reply feeds that measurement
-        except _shared_lane_quota_cost.PlanQuotaRefusal as e:
+        except _gate.resolve_plan_quota_refusal() as e:
             if len(arms) == 1:
                 return i, {"text": None, "lane": lane, "use_name": use_name, "model": model,
                            "billed": False, "reason": "call_raised", "error": str(e)}
@@ -2008,6 +2017,7 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
                       f"Output size is estimated at {out_tok} tokens ({out_basis}); it is not a generation limit.")
     from ... import dispatch
     lane_capacities = fan_lane_capacities(arms, dispatch)
+    _shared_lane_quota_cost = _lane_balance_quota_cost()
     quota = _shared_lane_quota_cost.quota_preflight(
         _shared_lane_quota_cost.planned_round_robin_lane_calls(n_distinct, [arm[0] for arm in arms], lane_capacities),
         intent=intent, auth_over_quota=True, lane_capacities=lane_capacities)
@@ -2600,6 +2610,7 @@ def _preflight_lane_gate_judge(model, *, deadline=None):
             ready = plan_admission.resolve__ready(lane[0])
         if not ready:
             raise LaneUnavailableRefusal("No ready subscription lane serves the eval judge.")
+        _shared_lane_quota_cost = _lane_balance_quota_cost()
         _shared_lane_quota_cost.apply_anthropic_avoidance([lane[0]])
         from spendguard.advisor import META
         costs = _shared_lane_quota_cost.measured_lane_token_cost(f"{META}:eval")
