@@ -3651,6 +3651,8 @@ def perform_acceptance_rows(rows, promises, *, wheel, pythons, version, max_mete
                                 result["detail"] = "metered_paid_call_count_unknown: later metered rows stopped"
                                 calls = [None] * len(estimate["paid_call_bounds"])
                             for call_evidence, bound in zip(calls, estimate["paid_call_bounds"], strict=True):
+                                never_reached = (isinstance(call_evidence, dict) and
+                                                 call_evidence.get("vendor_reached") is False)
                                 known = (isinstance(call_evidence, dict) and
                                          isinstance(call_evidence.get("in_tok"), int) and
                                          call_evidence["in_tok"] > 0 and
@@ -3661,7 +3663,10 @@ def perform_acceptance_rows(rows, promises, *, wheel, pythons, version, max_mete
                                               if known else None)
                                 except Exception:
                                     actual = None
-                                billed.append(actual)
+                                # A zero returned by the price lookup does not prove a paid call was free.
+                                # Only explicit pre-send evidence can establish a measured zero.
+                                billed.append(0.0 if never_reached else actual if actual is not None and actual > 0
+                                              else None)
                                 if known:
                                     observed_output += call_evidence["out_tok"]
                             result["reserved_metered_usd"] = sum(bound for value, bound in

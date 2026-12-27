@@ -87,7 +87,8 @@
         "minimum_seconds": 300,
         "deadline_grace_seconds": 60,
         "paragraphs": 400,
-        "duration_margin_factor": 2.0
+        "duration_margin_factor": 2.0,
+        "duration_margin_rationale": "Fastest observed 400 sections took 175 s; 2.0 x 175 = 350 s, 50 s above the 300 s minimum."
       },
       "check_timeout_s": 1800,
       "estimate": {

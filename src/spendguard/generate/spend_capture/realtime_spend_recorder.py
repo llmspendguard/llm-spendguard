@@ -374,48 +374,44 @@ def _pull_usage(chunk, acc):
     include_usage), OpenAI Responses' `.response.usage`, Anthropic's message_start (input) + message_delta (output) —
     plus the finish/stop reason. Best-effort: unknown chunk shapes are ignored (fail-open)."""
     try:
+        output_usage_in_chunk = False
         reported = _rt_reasoning_report(getattr(chunk, "response", None) or chunk)
         if reported is not None:
             acc["reasoning_tokens"] = reported
         response = getattr(chunk, "response", None)
-        if response is not None and _finish(response):
-            acc["finish"] = _finish(response)
-        u = getattr(chunk, "usage", None)                    # OpenAI chat final chunk / Anthropic message_delta
-        if u is not None:
-            for src, dst in (("prompt_tokens", "in"), ("input_tokens", "in"),
-                             ("completion_tokens", "out"), ("output_tokens", "out")):
-                v = getattr(u, src, None)
-                if v is not None:
-                    acc[dst] = int(v)
-            for dattr in ("prompt_tokens_details", "input_tokens_details"):
-                d = getattr(u, dattr, None)
-                if d is not None and getattr(d, "cached_tokens", None) is not None:
-                    acc["cached"] = int(d.cached_tokens)
-            if getattr(u, "cache_read_input_tokens", None) is not None:
-                acc["cached"] = int(u.cache_read_input_tokens)
-            if getattr(u, "cache_creation_input_tokens", None):
-                acc["cache_creation"] = int(u.cache_creation_input_tokens)
-        m = getattr(chunk, "message", None)                  # Anthropic message_start carries input usage
-        mu = getattr(m, "usage", None) if m is not None else None
-        if mu is not None:
-            if getattr(mu, "input_tokens", None):
-                acc["in"] = int(mu.input_tokens)
-            if getattr(mu, "output_tokens", None) is not None:
-                acc["out"] = int(mu.output_tokens)
-            if getattr(mu, "cache_read_input_tokens", None) is not None:  # Anthropic message.usage
-                acc["cached"] = int(mu.cache_read_input_tokens)
-            if getattr(mu, "cache_creation_input_tokens", None):
-                acc["cache_creation"] = int(mu.cache_creation_input_tokens)
-        resp = getattr(chunk, "response", None)              # OpenAI Responses API: final event .response.usage
-        ru = getattr(resp, "usage", None) if resp is not None else None
-        if ru is not None:
-            if getattr(ru, "input_tokens", None):
-                acc["in"] = int(ru.input_tokens)
-            if getattr(ru, "output_tokens", None) is not None:
-                acc["out"] = int(ru.output_tokens)
-            details = getattr(ru, "input_tokens_details", None)
-            if details is not None and getattr(details, "cached_tokens", None) is not None:
-                acc["cached"] = int(details.cached_tokens)
+        finish = _finish(response) if response is not None else None
+        if finish or getattr(chunk, "type", None) == "response.completed":
+            acc["finish"] = finish or "completed"
+        # Inspect each provider's usage carrier in event order; only output observed in this event
+        # can settle a finish, since an earlier output count may still be a running counter.
+        usage_sources = (
+            (getattr(chunk, "usage", None), ("prompt_tokens", "input_tokens"),
+             ("completion_tokens", "output_tokens")),
+            (getattr(getattr(chunk, "message", None), "usage", None), ("input_tokens",), ("output_tokens",)),
+            (getattr(response, "usage", None), ("input_tokens",), ("output_tokens",)),
+        )
+        for usage, input_fields, output_fields in usage_sources:
+            if usage is None:
+                continue
+            for field in input_fields:
+                value = getattr(usage, field, None)
+                if value is not None:
+                    acc["in"] = int(value)
+            for field in output_fields:
+                value = getattr(usage, field, None)
+                if value is not None:
+                    acc["out"] = int(value)
+                    output_usage_in_chunk = True
+            for field in ("prompt_tokens_details", "input_tokens_details"):
+                details = getattr(usage, field, None)
+                if details is not None and getattr(details, "cached_tokens", None) is not None:
+                    acc["cached"] = int(details.cached_tokens)
+            cached = getattr(usage, "cache_read_input_tokens", None)
+            if cached is not None:
+                acc["cached"] = int(cached)
+            cache_creation = getattr(usage, "cache_creation_input_tokens", None)
+            if cache_creation:
+                acc["cache_creation"] = int(cache_creation)
         ch = getattr(chunk, "choices", None)                 # OpenAI finish_reason
         if ch and getattr(ch[0], "finish_reason", None):
             acc["finish"] = ch[0].finish_reason
@@ -423,6 +419,10 @@ def _pull_usage(chunk, acc):
         sr = getattr(chunk, "stop_reason", None) or (getattr(d, "stop_reason", None) if d is not None else None)
         if sr:
             acc["finish"] = sr
+        # Usage seen before the vendor's finish may be a running counter. The same chunk or a later
+        # chunk must carry output usage after a finish before an interrupted stream can be settled.
+        if output_usage_in_chunk and acc.get("finish"):
+            acc["final_out"] = True
     except Exception:
         pass
 
@@ -430,35 +430,34 @@ def _pull_usage(chunk, acc):
 def _observe_stream(stream, model, kw, est_fn, t0, is_async, record_rt=None, estimate_fallback=None):
     """Wrap a streaming response in a TRANSPARENT proxy that passes every chunk through, captures usage as it streams,
     and on exhaustion records the ACTUAL usage (or the estimate if none was emitted) — 'capture as it happens'.
-    A stream interrupted by the transport or client records partial usage as unfinished.
+    A stream interrupted after the vendor's final usage retains its billed settlement.
     Returns the proxy; raises only if a proxy can't be built (caller falls back to the estimate). Fail-open inside."""
     acc = {}
     recorder = record_rt or _record_rt
 
     def _done():
         try:
-            completed = acc.get("stream_end") == "complete"
-            if completed and "in" not in acc and "out" not in acc:
+            stream_exhausted = acc.get("stream_end") == "complete"
+            # Reading to the vendor's own end proves the last usage seen is the last there is, even when it came
+            # before the finish reason. Only an interrupted stream needs usage that arrived with or after it.
+            settled = bool(acc.get("final_out") or (stream_exhausted and acc.get("finish") and "out" in acc))
+            if stream_exhausted and "in" not in acc and "out" not in acc:
                 _rt_account(model, kw, None, est_fn, lambda _: None, time.monotonic() - t0,
                             record_rt=recorder, estimate_fallback=estimate_fallback)
                 return
-            # Transport errors and client closes can follow a usage-bearing chunk. The observed input is
-            # still useful, but neither event proves that the vendor stopped generating at that point.
-            # Preserve the input floor and leave output unknown, so the corpus records an unfinished call
-            # instead of treating a local end-of-stream callback as a provider settlement.
-            # If no input usage arrived, estimate that field only; never infer the missing output count
-            # from a partial stream or give the interrupted call a completed-call price.
+            # An unsettled stream keeps its input floor and leaves the output unknown: it was interrupted before
+            # final usage arrived, or it ended without the vendor ever giving a finish reason.
             input_estimate = None
-            if not completed and "in" not in acc:
+            if not settled and "in" not in acc:
                 try:
                     input_estimate = _stream_out_estimate(model, kw, est_fn)[0]
                 except Exception:
                     pass
-            recorder(model, kw, acc.get("in", 0 if completed else input_estimate),
-                     acc.get("out") if completed else None, acc.get("cached", 0),
-                     time.monotonic() - t0, finish=acc.get("finish" if completed else "stream_end"),
-                     basis=budget_basis_billed() if completed else budget_basis_estimate(),
-                     partial_usage=not completed, cache_creation=acc.get("cache_creation", 0),
+            recorder(model, kw, acc.get("in", 0 if settled else input_estimate),
+                     acc.get("out") if settled else None, acc.get("cached", 0),
+                     time.monotonic() - t0, finish=acc.get("finish" if settled else "stream_end"),
+                     basis=budget_basis_billed() if settled else budget_basis_estimate(),
+                     partial_usage=not settled, cache_creation=acc.get("cache_creation", 0),
                      reasoning_tokens=acc.get("reasoning_tokens"), cache_read_tok=acc.get("cached"))
         except Exception as e:
             # FAIL-OPEN, never fail-silent: a broken recorder must not break the user's stream, but a stream

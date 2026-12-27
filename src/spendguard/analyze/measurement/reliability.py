@@ -1590,6 +1590,9 @@ def acceptance_cutoff_followup_prompt():
 
 
 def _acceptance_not_evaluated(detail):
+    if isinstance(detail, dict):
+        return {"state": "not_evaluated", "detail": detail["detail"],
+                "evidence": {"vendor_reached": detail["vendor_reached"]}}
     return {"state": "not_evaluated", "detail": detail}
 
 
@@ -1611,7 +1614,7 @@ def _call_acceptance_route(request, prompt):
                        _conn_tries=ACCEPTANCE_SINGLE_SEND_RETRIES, _coalesce_eligible=False)
         missing = f"no key ({key_name}) or no priced model for {route}"
     if not model:
-        return None, missing
+        return None, {"detail": missing, "vendor_reached": False}
     try:
         if request["route_kind"] == "metered_provider":
             from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_scope
@@ -1722,8 +1725,8 @@ def check_long_call_is_delivered(request):
     minimum = arguments["minimum_seconds"]
     margin = arguments.get("duration_margin_factor", ACCEPTANCE_DEFAULT_DURATION_MARGIN)
     measured_rate = arguments.get("measured_sections_per_second")
-    paragraphs = max(math.ceil(arguments["paragraphs"] * margin),
-                     math.ceil(minimum * measured_rate * margin) if measured_rate else 0)
+    paragraphs = (math.ceil(minimum * measured_rate * margin) if measured_rate else
+                  math.ceil(arguments["paragraphs"] * margin))
     prompt = (f"Write {paragraphs} numbered sections on the history of timekeeping. Each section must contain "
               f"exactly one line starting with its section number, a period, and {marker}. Use no tools.")
     started = time.monotonic()
