@@ -69,11 +69,18 @@ def test_reclaim_timed_out_child_is_reaped_and_candidate_survives():
         original_popen = subprocess.Popen
 
         class ReclaimReadyTimeoutPopen(original_popen):
+            timed_out = False
+
             def communicate(self, input=None, timeout=None):
+                if self.timed_out:
+                    return super().communicate(input=input, timeout=timeout)
                 with os.fdopen(os.open(ready_pipe, os.O_RDWR | os.O_NONBLOCK), "rb", buffering=0) as ready:
                     readable, _, _ = select.select([ready], [], [], scaled_test_hang_guard_seconds())
                     assert readable, "open-file child did not signal readiness"
                     assert ready.read() == RECLAIM_CHILD_READY_SIGNAL
+                assert timeout is not None and 0 < timeout <= SNAPSHOT_ALLOWANCE_SECONDS, timeout
+                assert self.poll() is None, "open-file child finished before its timeout"
+                self.timed_out = True
                 raise subprocess.TimeoutExpired(self.args, timeout)
 
         with os.fdopen(os.open(hold_pipe, os.O_RDWR | os.O_NONBLOCK), "rb", buffering=0), \
@@ -83,7 +90,8 @@ def test_reclaim_timed_out_child_is_reaped_and_candidate_survives():
                              return_value={"state_snapshots": [candidate]}), \
                 patch.object(ownership, "_reclaim_lsof_peak_seconds", 0.0):
             report = home_reclaim.reclaim_home_artifacts(
-                home=scratch, apply=True, _scheduled=True, _deadline_at=None)
+                home=scratch, apply=True, _scheduled=True,
+                _deadline_at=time.monotonic() + SNAPSHOT_ALLOWANCE_SECONDS)
         assert report["reason"] == "open-files snapshot exceeded its allowance"
         assert report["lsof_duration_seconds"] > 0
         assert candidate.read_text() == "preserve"

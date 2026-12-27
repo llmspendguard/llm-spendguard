@@ -4,6 +4,7 @@ align_test_startup_home(prefix="sg-deadline-preserves-")
 import threading
 import time
 import concurrent.futures
+import queue
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
@@ -15,6 +16,7 @@ from spendguard import reliability
 CLIPPED_PROBE_TIMEOUT_S = 100
 CLIPPED_SWEEP_DEADLINE_S = 5
 BLOCKED_SWEEP_DEADLINE_S = 1
+SETUP_SWEEP_DEADLINE_S = 1
 
 
 @contextmanager
@@ -47,6 +49,42 @@ def reliability_sweep_setup_before_budget(frozen_at):
          patch.object(concurrent.futures, "wait", side_effect=await_completed_health_probes), \
          patch.object(reliability, "time", private_module_time(reliability, monotonic=lambda: frozen_at["now"])):
         yield
+
+
+def test_async_setup_expiry_keeps_inflight_setup_out_of_result():
+    entered = threading.Event()
+    release = threading.Event()
+    setup_finished = threading.Event()
+    now = {"value": time.monotonic()}
+    deadline = now["value"] + SETUP_SWEEP_DEADLINE_S
+
+    def blocked_setup_plan():
+        try:
+            entered.set()
+            assert release.wait(scaled_test_hang_guard_seconds())
+            return {"lanes": [], "metered": []}
+        finally:
+            setup_finished.set()
+
+    def observe_setup_wait(setup_queue, block=True, timeout=None):
+        assert entered.wait(scaled_test_hang_guard_seconds())
+        assert timeout is not None and 0 <= timeout <= SETUP_SWEEP_DEADLINE_S
+        assert not release.is_set() and not setup_finished.is_set()
+        now["value"] = deadline
+        raise queue.Empty
+
+    try:
+        with patch.object(reliability, "plan", side_effect=blocked_setup_plan), \
+             patch.object(queue.Queue, "get", side_effect=observe_setup_wait, autospec=True), \
+             patch.object(reliability, "time", private_module_time(
+                 reliability, monotonic=lambda: now["value"])):
+            result = reliability.sweep(run=True, deadline=deadline)
+        assert result["partial_reason"] == "warm-up deadline exceeded"
+        assert result["estimate"] is None and not result["lanes"] and not result["metered"]
+        assert not setup_finished.is_set()
+    finally:
+        release.set()
+        assert setup_finished.wait(scaled_test_hang_guard_seconds())
 
 
 def test_deadline_preserves_metered_measurement_and_alert():
@@ -344,3 +382,4 @@ def test_changed_failure_discards_prior_remedy():
 
 if __name__ == "__main__":
     test_changed_failure_discards_prior_remedy()
+    test_async_setup_expiry_keeps_inflight_setup_out_of_result()

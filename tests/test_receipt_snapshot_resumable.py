@@ -7,7 +7,7 @@ import datetime  # noqa: E402
 import json  # noqa: E402
 import sqlite3  # noqa: E402
 import threading  # noqa: E402
-from contextlib import ExitStack, nullcontext  # noqa: E402
+from contextlib import ExitStack, contextmanager, nullcontext  # noqa: E402
 from pathlib import Path  # noqa: E402
 from tempfile import TemporaryDirectory  # noqa: E402
 from unittest.mock import Mock, patch  # noqa: E402
@@ -18,6 +18,7 @@ from _runner_budget_calibration import scaled_test_hang_guard_seconds
 from spendguard.analyze.spend_reporting import receipt_snapshot_materializer as materializer, receipt_render  # noqa: E402
 from spendguard.manage import admission  # noqa: E402
 from spendguard.store import money_ledger, spend_search  # noqa: E402
+from spendguard.store.money_ledger import ledger_writer  # noqa: E402
 from spendguard.store.spend_search import LedgerQueryDeadline  # noqa: E402
 
 RESUME_BUDGET_SECONDS = 60
@@ -178,8 +179,24 @@ def test_receipt_resume_publishes_same_cells_as_uninterrupted():
         stack.enter_context(patch.object(materializer, "_est_by_source", return_value={}))
         update_json = materializer.config.update_json
         writer_started = threading.Event()
+        writer_contending = threading.Event()
         writer_finished = threading.Event()
         writers = []
+        original_writer_lock = ledger_writer.deadline_ledger_writer_lock
+
+        @contextmanager
+        def observe_receipt_writer_lock(lock, **kwargs):
+            if (threading.current_thread() in writers
+                    and lock is not ledger_writer._ledger_writer_registry_lock):
+                acquired_early = lock.acquire(blocking=False)
+                if acquired_early:
+                    lock.release()
+                assert not acquired_early, "receipt writer reached an already released admission lock"
+                writer_contending.set()
+            with original_writer_lock(lock, **kwargs):
+                yield
+
+        stack.enter_context(patch.object(ledger_writer, "deadline_ledger_writer_lock", observe_receipt_writer_lock))
 
         def race_receipt_publication(*args, **kwargs):
             if kwargs.get("reason") == "receipt render snapshot" and not writers:
@@ -196,6 +213,7 @@ def test_receipt_resume_publishes_same_cells_as_uninterrupted():
                     writers.append(writer)
                     writer.start()
                     assert writer_started.wait(scaled_test_hang_guard_seconds())
+                    assert writer_contending.wait(scaled_test_hang_guard_seconds())
                     assert not writer_finished.is_set()
 
                 kwargs["before_replace"] = contend_after_receipt_validation

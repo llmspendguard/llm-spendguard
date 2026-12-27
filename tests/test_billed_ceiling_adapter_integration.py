@@ -23,6 +23,7 @@ _MODEL = f"openai:{_MODEL_ID}"
 _KEY = uuid.uuid4().hex
 _INTENT = uuid.uuid4().hex
 _OUTPUT_CAP = 64
+_WORKER_TIMEOUT = 10
 _RATES = {"provider": "openai", "in_": 1, "out": 2, "cached_in": 1}
 
 
@@ -45,7 +46,7 @@ def verify_adapter_ceiling_at_sdk_transport():
         with patch.object(pricing, "price", return_value=_RATES), patch.object(adapters.config, "api_key", return_value=_KEY), \
                 patch.object(openai, "OpenAI", return_value=client), patch.object(gate, "_disabled", return_value=True):
             with billed_request_ceiling(1) as scope:
-                result = adapters.call(_MODEL, "hello", **options)
+                result = adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
                 assert result["text"] == "answer"
                 state = scope.billed_ceiling_snapshot()
                 assert len(hits) == 1 and state["admitted"] == 1
@@ -53,7 +54,7 @@ def verify_adapter_ceiling_at_sdk_transport():
                 assert state["requests"][0]["outcome"] == "reported_usage"
             with billed_request_ceiling(0) as scope:
                 try:
-                    adapters.call(_MODEL, "hello", **options)
+                    adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
                 except BilledCeilingRefused:
                     pass
                 else:
@@ -91,7 +92,7 @@ def verify_adapter_healing_ceiling_propagates():
                 patch.object(openai, "OpenAI", return_value=client), patch.object(gate, "_disabled", return_value=True), \
                 patch.object(models, "mark_gen_unsupported"):
             with billed_request_ceiling(1) as scope:
-                adapters.call(_MODEL, "hello", **options)
+                adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
                 state = scope.billed_ceiling_snapshot()
                 assert len(hits) == 2, len(hits)
                 assert state["admitted"] == 2
@@ -103,7 +104,7 @@ def verify_adapter_healing_ceiling_propagates():
             charges.clear()
             with billed_request_ceiling(first_bound) as scope:
                 try:
-                    adapters.call(_MODEL, "hello", **options)
+                    adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
                 except BilledCeilingRefused:
                     pass
                 else:
@@ -189,7 +190,7 @@ def verify_unsafe_legacy_heal_is_refused():
                 patch.object(openai, "OpenAI", return_value=client), patch.object(gate, "_disabled", return_value=True):
             with billed_request_ceiling(1) as scope:
                 try:
-                    adapters.call(_MODEL, "hello", **options)
+                    adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
                 except UnboundedBilledRequestRefused as exc:
                     assert exc.reason == "reasoning_outside_cap"
                 else:
@@ -226,7 +227,7 @@ def verify_admitted_rate_limit_retains_reservation():
                 patch.object(openai, "OpenAI", return_value=client), patch.object(gate, "_disabled", return_value=True), \
                 patch.object(adapters, "output_budget", return_value=_OUTPUT_CAP):
             with billed_request_ceiling(1) as scope:
-                result = adapters.call(_MODEL, "hello", **options)
+                result = adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
                 state = scope.billed_ceiling_snapshot()
                 assert result["status_code"] == 429, result
                 assert len(hits) == 1 and state["admitted"] == 1 and state["refused"] == 0
@@ -262,7 +263,7 @@ def verify_adapter_truncation_reservations(empty=False):
                 patch.object(openai, "OpenAI", return_value=client), patch.object(gate, "_disabled", return_value=True), \
                 patch.object(adapters, "output_budget", side_effect=adjustable_budget):
             with billed_request_ceiling(1) as scope:
-                result = adapters.call(_MODEL, "hello", **options)
+                result = adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
                 state = scope.billed_ceiling_snapshot()
                 assert not result["text"], result
                 if not empty:
@@ -289,7 +290,7 @@ def verify_adapter_timeout_retains_reservation():
                 patch.object(openai, "OpenAI", return_value=client), patch.object(gate, "_disabled", return_value=True):
             with billed_request_ceiling(1) as scope:
                 try:
-                    adapters.call(_MODEL, "hello", **options)
+                    adapters.call(_MODEL, "hello", timeout_s=_WORKER_TIMEOUT, **options)
                 except UnboundedBilledRequestRefused as exc:
                     assert exc.reason == "reasoning_outside_cap"
                 state = scope.billed_ceiling_snapshot()

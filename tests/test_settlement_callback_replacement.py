@@ -28,8 +28,16 @@ def test_settlement_replacement_after_all_workers_stall():
                 row = {}
                 lane_balance._settle_callback_with_bound(stalled_settlement, index, row, CALLBACK_DEADLINE_S)
                 assert row["settlement_failure"] == "callback_timeout"
-            executor.submit_settlement(later_started.set)
+            with executor._condition:
+                assert executor._condition.wait_for(
+                    lambda: executor.settlement_backlog()["abandoned"] >= lane_balance.SETTLEMENT_CALLBACK_WORKERS,
+                    scaled_test_hang_guard_seconds())
+            replacement_row = {}
+            lane_balance._settle_callback_with_bound(
+                lambda index, row: later_started.set(), 0, replacement_row,
+                scaled_test_hang_guard_seconds())
             assert later_started.wait(scaled_test_hang_guard_seconds())
+            assert "settlement_failure" not in replacement_row, replacement_row
     finally:
         release.set()
 

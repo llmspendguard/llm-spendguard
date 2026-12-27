@@ -122,6 +122,7 @@ def test_ledger_query_deadline_fault_and_recovery():
     current = seed_deadline_guard_ledger()
     before = capture_deadline_guard_rows(current)
     expired_connection = current._conn
+    started = time.monotonic()
     try:
         with advance_deadline_guard_on_sqlite_progress():
             try:
@@ -130,6 +131,7 @@ def test_ledger_query_deadline_fault_and_recovery():
                 pass
             else:
                 raise AssertionError("slow complete aggregate must raise the typed deadline error")
+        assert time.monotonic() - started < scaled_test_hang_guard_seconds()
         recovered = budget._ledger()
         assert recovered._conn is expired_connection
         assert expired_connection.execute("SELECT 1").fetchone()[0] == 1
@@ -168,11 +170,13 @@ def test_ledger_query_deadline_concurrent_pool_baseline():
         finally:
             close_deadline_guard_thread_ledger()
 
+    started = time.monotonic()
     with advance_deadline_guard_on_sqlite_progress():
         with concurrent.futures.ThreadPoolExecutor(max_workers=DEADLINE_GUARD_WORKERS) as executor:
             futures = [executor.submit(contend_deadline_guard_reader) for _ in range(DEADLINE_GUARD_WORKERS)]
             for future in futures:
                 future.result(timeout=scaled_test_hang_guard_seconds())
+    assert time.monotonic() - started < scaled_test_hang_guard_seconds()
     assert config.ledger_connection_count() == baseline
 
 

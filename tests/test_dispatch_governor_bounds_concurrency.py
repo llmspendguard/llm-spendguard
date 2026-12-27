@@ -22,6 +22,7 @@ import os
 import sys
 import tempfile
 import threading
+from unittest.mock import patch
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -50,6 +51,20 @@ worker_start = threading.Barrier(8)
 two_admitted = threading.Event()
 release_slots = threading.Event()
 worker_failures = []
+contenders_observed = threading.Event()
+all_contenders_waiting = threading.Event()
+over_cap = threading.Event()
+waiting_threads = set()
+bucket = dispatch._GOV._bucket("acmevendor", "acme-model")
+original_condition_wait = bucket._sem._cond.wait
+
+
+def observe_dispatch_semaphore_wait(timeout=None):
+    waiting_threads.add(threading.current_thread())
+    if len(waiting_threads) == len(threads) - LIMIT:
+        all_contenders_waiting.set()
+        contenders_observed.set()
+    return original_condition_wait(timeout)
 
 
 def _worker():
@@ -61,6 +76,9 @@ def _worker():
             with _lk:
                 cur += 1
                 peak = max(peak, cur)
+                if cur > LIMIT:
+                    over_cap.set()
+                    contenders_observed.set()
                 if cur == LIMIT:
                     two_admitted.set()
             assert release_slots.wait(scaled_test_hang_guard_seconds())
@@ -73,12 +91,17 @@ def _worker():
 
 
 threads = [threading.Thread(target=_worker) for _ in range(8)]
-for t in threads:
-    t.start()
-assert two_admitted.wait(scaled_test_hang_guard_seconds())
-release_slots.set()
-for t in threads:
-    t.join(scaled_test_hang_guard_seconds())
+with patch.object(bucket._sem._cond, "wait", side_effect=observe_dispatch_semaphore_wait):
+    for t in threads:
+        t.start()
+    try:
+        assert two_admitted.wait(scaled_test_hang_guard_seconds())
+        assert contenders_observed.wait(scaled_test_hang_guard_seconds())
+        assert all_contenders_waiting.is_set() and not over_cap.is_set(), "a contender passed the occupied limit"
+    finally:
+        release_slots.set()
+    for t in threads:
+        t.join(scaled_test_hang_guard_seconds())
 assert all(not t.is_alive() for t in threads), "dispatch workers did not settle"
 assert not worker_failures, worker_failures
 ck(f"peak concurrency ({peak}) never exceeded the limit ({LIMIT})", peak <= LIMIT, f"peak={peak}")
@@ -92,6 +115,13 @@ dispatch.acquire("busyvendor", "m", deadline_s=10)     # occupy the single slot
 timed_out = False
 refusal_finished = threading.Event()
 refusal_errors = []
+refusal_observations = []
+busy_bucket = dispatch._GOV._bucket("busyvendor", "m")
+
+
+def observe_refused_dispatch_acquire(blocking=True, timeout=None):
+    refusal_observations.append((timeout, busy_bucket.in_flight))
+    return False
 
 
 def request_held_dispatch_slot():
@@ -108,8 +138,13 @@ def request_held_dispatch_slot():
 
 refusal_worker = threading.Thread(target=request_held_dispatch_slot)
 try:
-    refusal_worker.start()
-    assert refusal_finished.wait(scaled_test_hang_guard_seconds())
+    with patch.object(busy_bucket._sem, "acquire", side_effect=observe_refused_dispatch_acquire):
+        refusal_worker.start()
+        assert refusal_finished.wait(scaled_test_hang_guard_seconds())
+        assert len(refusal_observations) == 1
+        supplied_timeout, occupied_slots = refusal_observations[0]
+        assert 0 <= supplied_timeout <= DISPATCH_REFUSAL_DEADLINE_SECONDS
+        assert occupied_slots == 1 and busy_bucket.in_flight == 1
 finally:
     dispatch.release("busyvendor", "m")
     refusal_worker.join(scaled_test_hang_guard_seconds())

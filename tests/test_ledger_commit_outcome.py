@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import os
+from concurrent.futures import Future as LedgerOutcomeFuture, TimeoutError as LedgerFutureTimeout
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
@@ -48,6 +49,9 @@ def exercise_ledger_write_outcome_under_clock(monkeypatch, clock_now, *, queued,
         callback_ran = threading.Event()
         submitted = threading.Event()
         admission_attempted = threading.Event()
+        first_waiting = threading.Event()
+        deadline_advanced = threading.Event()
+        outcome_grace_waiting = threading.Event()
         outcome = []
         original_check = ledger_connection.require_live_ledger_writer_request
         monkeypatch.setattr(config, "LEDGER_WRITE_IN_FLIGHT_OUTCOME_BUDGET_S",
@@ -85,6 +89,7 @@ def exercise_ledger_write_outcome_under_clock(monkeypatch, clock_now, *, queued,
             entered.clear()
         deadline_at = clock_now[0] + OUTCOME_DEADLINE_S
         original_dispatch = ledger_writer._dispatch_admitted_ledger_write
+        original_future = ledger_writer.Future
 
         def dispatch_with_submission_signal(owner, callback, remaining_deadline):
             if callback is not insert_outcome_row:
@@ -100,6 +105,21 @@ def exercise_ledger_write_outcome_under_clock(monkeypatch, clock_now, *, queued,
                 return original_dispatch(owner, callback, remaining_deadline)
 
         monkeypatch.setattr(ledger_writer, "_dispatch_admitted_ledger_write", dispatch_with_submission_signal)
+
+        if not queued and not unknown:
+            class ObservedLateOutcomeFuture(LedgerOutcomeFuture):
+                def result(self, timeout=None):
+                    if not first_waiting.is_set():
+                        assert timeout is not None and timeout <= OUTCOME_DEADLINE_S
+                        first_waiting.set()
+                        assert deadline_advanced.wait(scaled_test_hang_guard_seconds())
+                        raise LedgerFutureTimeout()
+                    assert timeout == OUTCOME_GRACE_S
+                    assert entered.is_set() and not release.is_set()
+                    outcome_grace_waiting.set()
+                    return super().result(timeout=scaled_test_hang_guard_seconds())
+
+            monkeypatch.setattr(ledger_writer, "Future", ObservedLateOutcomeFuture)
 
         def call_outcome_write():
             try:
@@ -133,6 +153,10 @@ def exercise_ledger_write_outcome_under_clock(monkeypatch, clock_now, *, queued,
                 clock_now[0] = deadline_at
                 assert finished.wait(scaled_test_hang_guard_seconds())
             else:
+                assert first_waiting.wait(scaled_test_hang_guard_seconds())
+                clock_now[0] = deadline_at
+                deadline_advanced.set()
+                assert outcome_grace_waiting.wait(scaled_test_hang_guard_seconds())
                 release.set()
                 assert finished.wait(scaled_test_hang_guard_seconds())
         finally:
@@ -141,6 +165,7 @@ def exercise_ledger_write_outcome_under_clock(monkeypatch, clock_now, *, queued,
             if blocker is not None:
                 blocker.join(scaled_test_hang_guard_seconds())
         assert not caller.is_alive() and (blocker is None or not blocker.is_alive())
+        monkeypatch.setattr(ledger_writer, "Future", original_future)
         count = ledger_writer.run_ledger_write(
             lambda: ledger_writer.current_ledger_writer_connection().execute(OUTCOME_COUNT).fetchone()[0], path)
         ledger_writer.close_ledger_writers()

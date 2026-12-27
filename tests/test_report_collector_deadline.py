@@ -58,6 +58,9 @@ def _run_hanging_child(hung_source_name):
     report.anth.cost_by_day = _hang_forever if hung_source_name == ANTHROPIC_SOURCE_NAME else _healthy_anthropic
     report.gpu_by_day = _healthy_gpu
     original_executor_factory = configuration.new_package_exit_bounded_executor
+    original_future_result = concurrent.futures.Future.result
+    hung_futures = set()
+    bounded_wait_observed = threading.Event()
 
     class ReadyReportExecutor:
         def __init__(self, **kwargs):
@@ -66,6 +69,7 @@ def _run_hanging_child(hung_source_name):
         def submit(self, function, *args, **kwargs):
             future = self.delegate.submit(function, *args, **kwargs)
             if function is _hang_forever:
+                hung_futures.add(future)
                 assert HUNG_SOURCE_ENTERED.wait(scaled_test_hang_guard_seconds())
             return future
 
@@ -73,11 +77,21 @@ def _run_hanging_child(hung_source_name):
             return self.delegate.shutdown(**kwargs)
 
     faulthandler.dump_traceback_later(scaled_test_hang_guard_seconds(), exit=True)
+
+    def observe_report_future_result(future, timeout=None):
+        if future in hung_futures:
+            assert HUNG_SOURCE_ENTERED.is_set() and not future.done()
+            assert timeout is not None and 0 <= timeout <= INJECTED_COLLECTOR_DEADLINE_S, timeout
+            bounded_wait_observed.set()
+            raise concurrent.futures.TimeoutError()
+        return original_future_result(future)
+
     try:
-        with patch.object(configuration, "new_package_exit_bounded_executor", side_effect=ReadyReportExecutor):
+        with patch.object(configuration, "new_package_exit_bounded_executor", side_effect=ReadyReportExecutor), \
+             patch.object(concurrent.futures.Future, "result", observe_report_future_result):
             report._fetch_sources_concurrently(TEST_MONTH_START)
     except report._WatchdogFired as watchdog_error:
-        assert HUNG_SOURCE_ENTERED.is_set()
+        assert HUNG_SOURCE_ENTERED.is_set() and bounded_wait_observed.is_set()
         assert hung_source_name in str(watchdog_error), str(watchdog_error)
         faulthandler.cancel_dump_traceback_later()
         print(f"{hung_source_name} collector deadline reported", flush=True)

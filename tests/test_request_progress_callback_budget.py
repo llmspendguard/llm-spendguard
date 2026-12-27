@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 
 from _private_module_time import ledger_budget_clock
 from _runner_budget_calibration import scaled_test_hang_guard_seconds
@@ -82,6 +83,7 @@ def run_request_progress_callback_budget_guards():
                 def deadline_clock(expiry=expired):
                     return PROGRESS_GUARD_DEADLINE_S if expiry.is_set() else 0.0
 
+                started = time.monotonic()
                 with ledger_budget_clock(deadline_clock):
                     previous_profiler = sys.getprofile()
                     sys.setprofile(expire_after_progress)
@@ -100,6 +102,7 @@ def run_request_progress_callback_budget_guards():
                     finally:
                         sys.setprofile(previous_profiler)
                 assert expired.is_set() and 0 < len(adverse_callbacks) < PROGRESS_GUARD_CALLBACK_CEILING
+                assert time.monotonic() - started < scaled_test_hang_guard_seconds()
                 print(f"deadline bounded_owner={bounded_owner}: {len(adverse_callbacks)} progress callbacks")
 
             with ledger_budget_clock(lambda: 0.0), ledger_read.ledger_request_scope(

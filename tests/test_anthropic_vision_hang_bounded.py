@@ -14,6 +14,9 @@ import os
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
+from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-anthropic-vision-hang-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
@@ -105,8 +108,20 @@ def main():
     print("-- PART 2: a BLOCKING vision transport is cut at the deadline (bounded _CallDeadline), not a hang --")
     init_kwargs.clear()
     anthropic.Anthropic = _BlockingAnthropic
-    rv = adapters._call_once(MODEL, "Describe the image.", max_tokens=64, timeout_s=TIMEOUT_S,
-                             images=[LOADED], _skip_lane=True)        # raw metered path: isolates the daemon-join bound
+    real_thread = threading.Thread
+    join_bounds = []
+
+    class ObservedVisionThread(real_thread):
+        def join(self, timeout=None):
+            assert stream_entered.wait(scaled_test_hang_guard_seconds())
+            join_bounds.append((timeout, stream_entered.is_set(), self.is_alive()))
+            return super().join(timeout=0)
+
+    with patch.object(adapters, "threading", SimpleNamespace(**(vars(threading) | {"Thread": ObservedVisionThread}))):
+        rv = adapters._call_once(MODEL, "Describe the image.", max_tokens=64, timeout_s=TIMEOUT_S,
+                                 images=[LOADED], _skip_lane=True)
+    ck("the vision worker receives the caller's finite join bound while its stream is blocked",
+       join_bounds == [(TIMEOUT_S, True, True)])
     ck("the blocked stream was entered before cancellation", stream_entered.is_set())
     ck("the outcome is a _CallDeadline (a wall-clock deadline, not a generic transport error)",
        rv.get("error_type") == "_CallDeadline")
@@ -150,11 +165,11 @@ def main():
        bool(init_kwargs) and init_kwargs[-1]["timeout"].read == max(TIMEOUT_S, HANG_VISION_READ_FLOOR_S))
     init_kwargs.clear()
     anthropic.Anthropic = _OkAnthropic
-    rvn = adapters.vision(MODEL, "Describe the image.", [PNG])
+    rvn = adapters.vision(MODEL, "Describe the image.", [PNG], timeout_s=TIMEOUT_S)
     ck("the caption stream completed", caption_ready.is_set())
     ck("the named vision entry succeeds (returns a caption)", not rvn.get("error") and bool(rvn.get("text")))
-    ck("the named success path has no caller supplied deadline",
-       bool(init_kwargs) and "timeout" not in init_kwargs[-1])
+    ck("the named success path retains the caller supplied deadline",
+       bool(init_kwargs) and init_kwargs[-1]["timeout"].read == max(TIMEOUT_S, HANG_VISION_READ_FLOOR_S))
 
     print(f"\n{'[FAIL]' if fails else 'OK'} test_anthropic_vision_hang_bounded: {len(fails)} failure(s)")
     return 1 if fails else 0

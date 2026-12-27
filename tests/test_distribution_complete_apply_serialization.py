@@ -114,6 +114,7 @@ def verify_complete_distribution_applies_serialize():
             assert entered_first.wait(guard), 'first apply did not enter transaction'
             second.start()
             assert attempted_second.wait(guard), 'second apply did not observe lock contention'
+            assert first.is_alive() and second.is_alive() and not release.is_set()
             assert not entered_second.is_set(), 'second apply entered before first finished'
         finally:
             release.set()
