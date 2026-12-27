@@ -160,6 +160,7 @@ def test_agentic_route_estimate_uses_served_same_vendor_model():
           patch.object(delegate_router.pricing, "realtime_cost", return_value=0.0),
           patch.object(delegate_router, "_measured_claude_overage_ratio", return_value=None)):
         with warnings.catch_warnings(record=True) as observed:
+            warnings.simplefilter("always")
             result = delegate_router._estimate_route("offline", None, classification, "fixture")
     assert result["model"] == f"{GEMINI_SUCCESSOR}-high", result
     assert result["substitution_notice"]["requested_model"] == f"{GEMINI_OLD}-xhigh"

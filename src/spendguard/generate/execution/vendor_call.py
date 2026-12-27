@@ -32,6 +32,7 @@ import time
 import warnings
 
 from .execution_accessors import (  # noqa: F401  (public home re-exports include constants unused internally)
+    _GEMINI_REASONING_TIERS, _split_gemini_reasoning, listed_gemini_tier, resolve__compose_gemini_reasoning,
     DEADLINE_EXCEEDED, EMPTY, FAILURES, GATE_REFUSED, GOVERNOR_UNAVAILABLE, KINDS, OK, OVERLOADED,
     PAYLOAD_REJECTED, PREFLIGHT_UNMET, REFUSED, RETRYABLE, SCHEMA_VIOLATION,
     TRANSPORT_ERROR, TRUNCATED, UNFUNDED, NotOk, Result, run_id,
@@ -765,7 +766,6 @@ def known_unserved_reason(vendor, requested, target_lane=None, reasoning=None):
     if vendor == "gemini" and target_lane == "gemini":
         listing = reference_data_accessors.resolve_lane_listing_model_ids(target_lane)
         if listing:
-            from .execution_accessors import resolve__compose_gemini_reasoning
             if resolve__compose_gemini_reasoning(bare, reasoning, listing=None) not in listing:
                 return "not_served_on_lane"
     if not target_lane and served_check(vendor, bare) == "stale":
@@ -803,7 +803,6 @@ def resolve_unserved_model(vendor, requested, *, reason, target_lane=None, reaso
     successor = (model_record(requested) or {}).get("successor") or {}
     downgraded = False
     if vendor == "gemini" and target_lane == "gemini":
-        from .execution_accessors import _GEMINI_REASONING_TIERS, _split_gemini_reasoning, listed_gemini_tier
         requested_tier = reasoning if reasoning in _GEMINI_REASONING_TIERS else _split_gemini_reasoning(requested)[1]
         selected, actual_tier = listed_gemini_tier(
             used, requested_tier, reference_data_accessors.resolve_lane_listing_model_ids("gemini") or ())
@@ -871,7 +870,6 @@ def listed_substitute_candidates(vendor, requested, target_lane, reasoning):
     listing = reference_data_accessors.resolve_lane_listing_model_ids(target_lane)
     if listing:
         candidates = sorted(set(listing) - unserved)
-    from .execution_accessors import _GEMINI_REASONING_TIERS, _split_gemini_reasoning
     requested_tier = (reasoning if reasoning in _GEMINI_REASONING_TIERS else
                       _split_gemini_reasoning(requested)[1])
     if requested_tier:
@@ -887,7 +885,6 @@ def catalogued_served_successor(vendor, requested, target_lane, reasoning, candi
 
     successor = ((model_record(requested) or {}).get("successor") or {}).get("id")
     if successor and vendor == "gemini" and target_lane == "gemini":
-        from .execution_accessors import _split_gemini_reasoning, listed_gemini_tier
         requested_tier = reasoning or _split_gemini_reasoning(requested)[1]
         successor, _ = listed_gemini_tier(successor, requested_tier, candidates)
     return successor
