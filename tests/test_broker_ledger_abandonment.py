@@ -17,11 +17,13 @@ from _runner_budget_calibration import scaled_test_hang_guard_seconds  # noqa: E
 from spendguard import codex_daemon, codex_daemon_broker, config, ledger_read, mcp_server
 from spendguard import agent_spawn_gate, residency_gate, weekly_cap_guard
 
-BROKER_WAL_WAIT_BASE_S = 5.0
 BROKER_WAL_SCHEDULING_MULTIPLIER = 3
-BROKER_WAL_WAIT_S = BROKER_WAL_WAIT_BASE_S * BROKER_WAL_SCHEDULING_MULTIPLIER
-BROKER_WAL_READ_DEADLINE_S = BROKER_WAL_WAIT_S * 4
-BROKER_WAL_RECURSIVE_STEPS = 1000000000
+BROKER_WAL_WAIT_S = scaled_test_hang_guard_seconds()
+# The read's own limit and length stay far beyond every wait here, so only a cancellation can end it in time.
+BROKER_WAL_READ_DEADLINE_S = BROKER_WAL_WAIT_S * 10
+BROKER_WAL_RECURSIVE_STEPS = 10 ** 15
+# With cancellation switched off nothing else can end the read, so a short wait already shows it is still running.
+BROKER_WAL_UNCANCELLED_WAIT_S = 1.0
 BROKER_WAL_SCHEMA = "CREATE TABLE broker_snapshot_probe (value)"
 BROKER_WAL_INSERT = "INSERT INTO broker_snapshot_probe VALUES (?)"
 BROKER_WAL_SELECT = "SELECT * FROM broker_snapshot_probe"
@@ -46,7 +48,8 @@ class BrokerLedgerAbandonmentGuards(unittest.TestCase):
             with patch.object(ledger_read.LedgerRequestReadScope, "cancel_ledger_request",
                               omit_pool_mutant_cancellation):
                 with self.assertRaisesRegex(AssertionError, "detached its ledger read"):
-                    self.test_pool_watchdog_interrupts_inflight_ledger_snapshot_before_recycle()
+                    self._assert_pool_watchdog_releases_snapshot(BROKER_WAL_UNCANCELLED_WAIT_S)
+            self.assertTrue(scopes, "the pool never tried to cancel the read")
         finally:
             for scope in scopes:
                 original_cancel(scope)
@@ -68,6 +71,9 @@ class BrokerLedgerAbandonmentGuards(unittest.TestCase):
         self.assertNotIn("permissionDecision", result["hookSpecificOutput"])
 
     def test_pool_watchdog_interrupts_inflight_ledger_snapshot_before_recycle(self):
+        self._assert_pool_watchdog_releases_snapshot(BROKER_WAL_WAIT_S)
+
+    def _assert_pool_watchdog_releases_snapshot(self, release_wait_seconds):
         ledger_path = pathlib.Path(tempfile.mkdtemp(dir=config.HOME)) / pathlib.Path(__file__).stem
         writer = sqlite3.connect(ledger_path)
         writer.execute("PRAGMA journal_mode=WAL")
@@ -125,17 +131,17 @@ class BrokerLedgerAbandonmentGuards(unittest.TestCase):
             with patch.object(config, "LEDGER_QUERY_DEADLINE_S", BROKER_WAL_READ_DEADLINE_S), \
                     patch.object(codex_daemon, "time", pool_time):
                 caller.start()
-                self.assertTrue(started.wait(scaled_test_hang_guard_seconds()))
+                self.assertTrue(started.wait(BROKER_WAL_WAIT_S))
                 writer.execute(BROKER_WAL_INSERT, (BROKER_WAL_SCHEMA,))
                 writer.commit()
                 writer.execute("PRAGMA busy_timeout=0")
                 self.assertNotEqual(writer.execute(BROKER_WAL_CHECKPOINT_SQL).fetchone()[0], 0)
                 self.assertTrue(caller.is_alive(), "watchdog fired before snapshot readiness")
                 watchdog_armed.set()
-                caller.join(scaled_test_hang_guard_seconds())
+                caller.join(BROKER_WAL_WAIT_S)
                 self.assertFalse(caller.is_alive())
                 self.assertIn("deadline expired", results[0]["error"])
-                self.assertTrue(released.wait(scaled_test_hang_guard_seconds()),
+                self.assertTrue(released.wait(release_wait_seconds),
                                 "watchdog recycled the worker but detached its ledger read")
                 self.assertTrue(failures, "watchdog must surface typed read abandonment")
                 self.assertEqual(writer.execute(BROKER_WAL_CHECKPOINT_SQL).fetchone(), (0, 0, 0))

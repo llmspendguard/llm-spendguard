@@ -53,7 +53,8 @@ def check_reap_claim_concurrent_leases():
 
     def slow_claim_deletion(*_args, **_kwargs):
         entered.set()
-        assert release.wait(scaled_test_hang_guard_seconds()), "test did not release deletion"
+        # Outlast the wait for the other thread below, so a lease that waited for this deletion is caught.
+        assert release.wait(scaled_test_hang_guard_seconds() * 10), "test did not release deletion"
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     def run_claim_reaper():
