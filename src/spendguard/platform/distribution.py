@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import uuid
 import zipfile
 from typing import Any, Literal
 from concurrent.futures import as_completed
@@ -55,6 +56,7 @@ CATALOG_COMPILER_CACHE_KEY_STATEMENT = """INSERT INTO "compile_meta" VALUES('sou
 ACCEPTANCE_METERED_MESSAGE_FRAMING_TOKENS = 4096
 ACCEPTANCE_ROUTE_ANSWERS_PROMISE_ID = "route-answers"
 ACCEPTANCE_CUTOFF_PROMISE_ID = "cut-off-call-contained"
+ACCEPTANCE_PRIVATE_REPLY_DIRECTORY = "reply-evidence"
 
 
 @dataclass(frozen=True)
@@ -3352,7 +3354,8 @@ def estimate_acceptance_row(row, promise):
                                                            _acceptance_marker, acceptance_metered_target,
                                                            acceptance_metered_model_choice, acceptance_model_output_bound,
                                                            _metered_target)
-    from ..store.reference_data import lane_spec, realtime_cost, route_lane_base
+    from ..store.reference_data import lane_spec, realtime_cost, route_lane_base, resolve_lane_unserved_ids
+    from spendguard.generate.execution.execution_accessors import PROVIDERS
     from ..store.reference_data.model_catalog import context_window, model_record, published_ceiling
     calls = promise.estimate["calls"]
     tokens_in, tokens_out = (calls * promise.estimate[side] for side in ("input_tokens", "output_tokens"))
@@ -3360,7 +3363,7 @@ def estimate_acceptance_row(row, promise):
                 "seconds": promise.estimate["seconds"], "plan_usd": None, "metered_usd": None,
                 "max_metered_usd": None, "max_input_tokens": None, "max_output_tokens": None,
                 "output_bound_kind": None, "output_declaration_reason": None, "paid_call_bounds": [],
-                "note": ""}
+                "note": "", "runnable": True, "unavailable_reason": None}
     if not calls:
         return {**estimate, "note": "no model call"}
     on_lane = row["route_kind"] in ("plan_lane", "agentic_plan_lane")
@@ -3374,6 +3377,19 @@ def estimate_acceptance_row(row, promise):
         provider, model = acceptance_metered_target() or (None, None)
         configured_model = _metered_target(provider) if provider else None
         model, replacement_reason = acceptance_metered_model_choice(provider, configured_model) if model else (None, None)
+    unavailable = None
+    if on_lane:
+        if row["route"] in config.shed_lanes():
+            unavailable = "protected plan lane"
+        elif model in (resolve_lane_unserved_ids(row["route"]) or ()):
+            unavailable = "unserved model on this lane"
+        elif not model:
+            unavailable = "no configured model on this lane"
+    elif row["route_kind"] == "metered_provider" and not config.api_key(PROVIDERS[provider]["key_env"]):
+        unavailable = f"missing key ({PROVIDERS[provider]['key_env']})"
+    elif not model:
+        unavailable = "no keyed metered target"
+    estimate.update(runnable=unavailable is None, unavailable_reason=unavailable)
     if not on_lane and model:
         from ..store.configuration import declared_setting_value
         from ..store.configuration.config_schema import (RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_BASIS,
@@ -3502,12 +3518,16 @@ def estimate_release_acceptance(rows, promises):
             "expected_wall_seconds": _acceptance_expected_wall_seconds(rows, promises)}
 
 
-def run_acceptance_check(row, promise, program, folder):
+def run_acceptance_check(row, promise, program, folder, *, record_directory=None, measured_sections_per_second=None):
     """Measure one row in its own process under the fresh environment, bounded by the declared check time."""
     from .distribution_user_site import distribution_clean_environment
     folder.mkdir()
-    request = {**row, "performer": promise.performer, "requires": promise.requires, "uses": promise.uses, "arguments": promise.arguments,
-               "workdir": str(folder), "result_prefix": ACCEPTANCE_RESULT_PREFIX}
+    arguments = {**promise.arguments}
+    if measured_sections_per_second is not None:
+        arguments["measured_sections_per_second"] = measured_sections_per_second
+    request = {**row, "performer": promise.performer, "requires": promise.requires, "uses": promise.uses,
+               "arguments": arguments, "workdir": str(folder), "result_prefix": ACCEPTANCE_RESULT_PREFIX,
+               "record_directory": str(record_directory) if record_directory else None}
     process = subprocess.Popen([program, "-I", "-c", ACCEPTANCE_WORKER_SOURCE], cwd=folder, text=True,
                                env=distribution_clean_environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, start_new_session=True)
@@ -3526,7 +3546,7 @@ def run_acceptance_check(row, promise, program, folder):
     return json.loads(reported[-1])
 
 
-def perform_acceptance_row(row, promise, programs, root, version):
+def perform_acceptance_row(row, promise, programs, root, version, *, record_directory=None, prior_results=None):
     """Measure one row and time it; whatever goes wrong becomes that row's result and stops no other row."""
     started = time.monotonic()
     try:
@@ -3534,8 +3554,16 @@ def perform_acceptance_row(row, promise, programs, root, version):
             # The one check of the deployed release runs in this process: it acts on this host's own installation.
             result = check_fleet_is_converged({**row, "arguments": promise.arguments, "version": version})
         elif isinstance(programs.get(row["python_edge"]), str):
-            result = run_acceptance_check(row, promise, programs[row["python_edge"]],
-                                          root / hashlib.sha256(row["id"].encode()).hexdigest())
+            earlier = (prior_results or {}).get(row["id"], {}).get("evidence") or {}
+            sections, duration = earlier.get("sections_requested", promise.arguments.get("paragraphs")), earlier.get("elapsed_s")
+            measured_rate = sections / duration if isinstance(sections, int) and isinstance(duration, (int, float)) and duration > 0 else None
+            folder = root / hashlib.sha256(row["id"].encode()).hexdigest()
+            if record_directory is None and measured_rate is None:
+                result = run_acceptance_check(row, promise, programs[row["python_edge"]], folder)
+            else:
+                result = run_acceptance_check(row, promise, programs[row["python_edge"]], folder,
+                                              record_directory=record_directory,
+                                              measured_sections_per_second=measured_rate)
         else:
             result = programs.get(row["python_edge"]) or {
                 "state": ACCEPTANCE_NOT_EVALUATED, "detail": "this host has only one supported Python version"}
@@ -3547,7 +3575,8 @@ def perform_acceptance_row(row, promise, programs, root, version):
             "measured_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
-def perform_acceptance_rows(rows, promises, *, wheel, pythons, version, max_metered_usd=None, estimates=None):
+def perform_acceptance_rows(rows, promises, *, wheel, pythons, version, max_metered_usd=None, estimates=None,
+                            record_directory=None, prior_results=None):
     """Run every row: routes in parallel, checks of one route in turn, exclusive checks last and alone.
 
     Checks of one route share that route's capacity, so running them together would measure the queue instead.
@@ -3563,8 +3592,16 @@ def perform_acceptance_rows(rows, promises, *, wheel, pythons, version, max_mete
                         for edge in sorted(needed)}
             programs = {edge: _acceptance_environment_outcome(install, pythons[edge]) for edge, install in installs.items()}
 
+            priced = {entry["id"]: entry for entry in (estimates or {}).get("rows", ())}
+
+            def measure_or_explain(row):
+                if record_directory is None and prior_results is None:
+                    return perform_acceptance_row(row, promises[row["promise"]], programs, root, version)
+                return perform_acceptance_row(row, promises[row["promise"]], programs, root, version,
+                                              record_directory=record_directory, prior_results=prior_results)
+
             def perform_chain(chain):
-                return [perform_acceptance_row(row, promises[row["promise"]], programs, root, version) for row in chain]
+                return [measure_or_explain(row) for row in chain]
             if max_metered_usd is None:
                 performed = [chain.result() for chain in [pool.submit(perform_chain, chain) for chain in chains]]
                 performed.append(perform_chain(exclusive))
@@ -3572,7 +3609,6 @@ def perform_acceptance_rows(rows, promises, *, wheel, pythons, version, max_mete
                 from ..store.configuration import declared_setting_value
                 runaway_multiple = float(declared_setting_value("release_acceptance", "output_runaway_multiple"))
                 spent, performed, stopped_by = 0.0, [], None
-                priced = {estimate["id"]: estimate for estimate in estimates["rows"]}
                 metered_rows = [row for chain in chains for row in chain
                                 if row["route_kind"] in ("metered_provider", "metered_api")]
                 other_rows = [row for chain in chains for row in chain if row not in metered_rows]
@@ -3594,9 +3630,11 @@ def perform_acceptance_rows(rows, promises, *, wheel, pythons, version, max_mete
                                              "model": estimate.get("model"),
                                              "configured_model": estimate.get("configured_model"),
                                              "model_replacement_reason": estimate.get("model_replacement_reason"),
+                                             "reserved_metered_usd": 0.0,
+                                             "measured_metered_usd": None,
                                              "measured_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
                             continue
-                        result = perform_acceptance_row(row, promises[row["promise"]], programs, root, version)
+                        result = measure_or_explain(row)
                         if metered:
                             result["model"] = estimate.get("model")
                             result["configured_model"] = estimate.get("configured_model")
@@ -3623,11 +3661,18 @@ def perform_acceptance_rows(rows, promises, *, wheel, pythons, version, max_mete
                                               if known else None)
                                 except Exception:
                                     actual = None
-                                billed.append(actual if actual is not None and actual > 0 else bound)
+                                billed.append(actual)
                                 if known:
                                     observed_output += call_evidence["out_tok"]
-                            result["metered_usd"] = sum(billed)
-                            spent += result["metered_usd"]
+                            result["reserved_metered_usd"] = sum(bound for value, bound in
+                                                                  zip(billed, estimate["paid_call_bounds"], strict=True)
+                                                                  if value is None)
+                            measured_amounts = [value for value in billed if value is not None]
+                            result["measured_metered_usd"] = sum(measured_amounts) if measured_amounts else None
+                            result["metered_usd"] = (result["measured_metered_usd"]
+                                                      if len(measured_amounts) == len(billed) else None)
+                            spent += sum(value if value is not None else bound for value, bound in
+                                         zip(billed, estimate["paid_call_bounds"], strict=True))
                             declared_output = estimate["output_tokens"]
                             if observed_output > runaway_multiple * declared_output:
                                 stopped_by = row["id"]
@@ -3833,9 +3878,12 @@ def run_release_acceptance(*, commit: str = "HEAD", wheel: str | None = None,
                next(item for item in pending if item["id"] == entry["id"])["route_kind"] in ("metered_provider", "metered_api")]
     if metered and (max_metered_usd is None or not math.isfinite(max_metered_usd) or max_metered_usd < 0):
         raise ValueError("--confirm needs a finite nonnegative --max-metered-usd for metered rows")
+    reply_directory = (release_acceptance_record_directory(commit) / ACCEPTANCE_PRIVATE_REPLY_DIRECTORY /
+                       uuid.uuid4().hex)
     results = perform_acceptance_rows(pending, promises, wheel=path, pythons=pythons, version=identity["version"],
                                       max_metered_usd=max_metered_usd if metered else None,
-                                      estimates=estimate) if confirm and pending else {}
+                                      estimates=estimate, record_directory=reply_directory,
+                                      prior_results=previous.get("results")) if confirm and pending else {}
     record, record_path, message_path = write_acceptance_record(
         commit, identity, phase=phase, results=results, host=acceptance_host_facts(pythons) if confirm else {},
         waivers=waivers, started=started, copy_to=copy_to)
@@ -3859,7 +3907,8 @@ def _render_acceptance_estimate(report):
             ("estimated plan value", "plan_usd"), ("estimated metered billing", "metered_usd"),
             ("most metered billing", "max_metered_usd")) if row[key] is not None]
         lines.append(f"  {row['id']}: {row['calls']} call(s), ~{row['input_tokens']} in / ~{row['output_tokens']} out tokens"
-                     + "".join(f"; {part}" for part in (*prices, row["note"]) if part))
+                     + "".join(f"; {part}" for part in (*prices, row["note"]) if part)
+                     + (f"; cannot run: {row['unavailable_reason']}" if row.get("runnable") is False else ""))
     lines += [f"calls {estimate['calls']}; estimated metered billing {_acceptance_price_text(estimate['metered_usd'])}"
               f"; most metered billing {_acceptance_price_text(estimate['max_metered_usd'])}"
               f" (known subtotal {_acceptance_price_text(estimate['known_max_metered_usd'])})"

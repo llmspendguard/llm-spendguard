@@ -24,7 +24,7 @@ import io
 import contextvars
 import math
 import sqlite3
-import os, sys, json, functools, datetime, time, threading
+import os, sys, json, functools, datetime, time, threading, inspect
 
 from ... import pricing
 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
@@ -1535,6 +1535,31 @@ def _fire_once(sg):
         sg[2]()
 
 
+def _stream_proxy_attribute(sg, name):
+    value = getattr(sg[0], name)
+    if name != "close":
+        return value
+
+    def _finish_proxy_close():
+        sg[1].setdefault("stream_end", "client_closed")
+        _fire_once(sg)
+
+    if inspect.iscoroutinefunction(value):
+        async def _account_async_proxy_close(*args, **kwargs):
+            try:
+                return await value(*args, **kwargs)
+            finally:
+                _finish_proxy_close()
+        return _account_async_proxy_close
+
+    def _account_sync_proxy_close(*args, **kwargs):
+        try:
+            return value(*args, **kwargs)
+        finally:
+            _finish_proxy_close()
+    return _account_sync_proxy_close
+
+
 class _StreamProxy:
     """Sync transparent proxy over a streaming response: observe iteration (capture usage), delegate everything else
     (.response/.close/...) so the consumer sees a normal stream. Records on exhaustion OR context-manager exit."""
@@ -1553,7 +1578,12 @@ class _StreamProxy:
                 except Exception:
                     pass
                 yield chunk
+            sg[1]["stream_end"] = "complete"
+        except BaseException as error:
+            sg[1]["stream_end"] = "client_closed" if isinstance(error, GeneratorExit) else "transport_error"
+            raise
         finally:
+            sg[1].setdefault("stream_end", "client_closed")
             self._fire()
 
     def __enter__(self):
@@ -1561,12 +1591,15 @@ class _StreamProxy:
         return self
 
     def __exit__(self, *a):
-        r = object.__getattribute__(self, "_sg")[0].__exit__(*a)
-        self._fire()
-        return r
+        sg = object.__getattribute__(self, "_sg")
+        try:
+            return sg[0].__exit__(*a)
+        finally:
+            sg[1].setdefault("stream_end", "client_closed")
+            self._fire()
 
     def __getattr__(self, name):
-        return getattr(object.__getattribute__(self, "_sg")[0], name)
+        return _stream_proxy_attribute(object.__getattribute__(self, "_sg"), name)
 
 
 class _AsyncStreamProxy:
@@ -1586,7 +1619,12 @@ class _AsyncStreamProxy:
                 except Exception:
                     pass
                 yield chunk
+            sg[1]["stream_end"] = "complete"
+        except BaseException as error:
+            sg[1]["stream_end"] = "client_closed" if isinstance(error, GeneratorExit) else "transport_error"
+            raise
         finally:
+            sg[1].setdefault("stream_end", "client_closed")
             self._fire()
 
     async def __aenter__(self):
@@ -1594,12 +1632,15 @@ class _AsyncStreamProxy:
         return self
 
     async def __aexit__(self, *a):
-        r = await object.__getattribute__(self, "_sg")[0].__aexit__(*a)
-        self._fire()
-        return r
+        sg = object.__getattribute__(self, "_sg")
+        try:
+            return await sg[0].__aexit__(*a)
+        finally:
+            sg[1].setdefault("stream_end", "client_closed")
+            self._fire()
 
     def __getattr__(self, name):
-        return getattr(object.__getattribute__(self, "_sg")[0], name)
+        return _stream_proxy_attribute(object.__getattribute__(self, "_sg"), name)
 
 
 def _inject_usage(kw, est_fn):

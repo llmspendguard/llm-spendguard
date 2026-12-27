@@ -86,7 +86,8 @@
         "timeout_s": 1500,
         "minimum_seconds": 300,
         "deadline_grace_seconds": 60,
-        "paragraphs": 400
+        "paragraphs": 400,
+        "duration_margin_factor": 2.0
       },
       "check_timeout_s": 1800,
       "estimate": {

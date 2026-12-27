@@ -1509,6 +1509,11 @@ ACCEPTANCE_INTENT = "spendguard:release-acceptance"
 ACCEPTANCE_SINGLE_SEND_RETRIES = 0
 _ACCEPTANCE_SCRATCH_FILE = "notes.txt"
 _ACCEPTANCE_PROOF_FILE = "proof.txt"
+ACCEPTANCE_DEFAULT_DURATION_MARGIN = 1.0
+ACCEPTANCE_TRUNCATED_FINISH_REASONS = frozenset(("length", "max_tokens"))
+ACCEPTANCE_PRIVATE_REPLY_SUFFIX = ".reply.txt"
+ACCEPTANCE_PRIVATE_DIRECTORY_MODE = 0o700
+ACCEPTANCE_PRIVATE_FILE_MODE = 0o600
 
 
 def acceptance_provider_model(provider):
@@ -1639,6 +1644,25 @@ def _acceptance_outcome(problem, detail, evidence):
     return {"state": "failed" if problem else "passed", "detail": problem or detail, "evidence": evidence}
 
 
+def _acceptance_reply_outcome(request, result, problem, detail, evidence, *, evaluated=True):
+    """Keep a failed reply in the private run record, never in the returned row or tag."""
+    if problem or not evaluated:
+        reply = result.get("text") or ""
+        if reply and request.get("record_directory"):
+            from pathlib import Path
+            directory = Path(request["record_directory"])
+            directory.mkdir(mode=ACCEPTANCE_PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
+            path = directory / (hashlib.sha256(request["id"].encode()).hexdigest() + ACCEPTANCE_PRIVATE_REPLY_SUFFIX)
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, ACCEPTANCE_PRIVATE_FILE_MODE)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as private_reply:
+                private_reply.write(reply)
+            evidence = {**evidence, "reply_path": str(path),
+                        "reply_sha256": hashlib.sha256(reply.encode("utf-8")).hexdigest()}
+    if not evaluated:
+        return {**_acceptance_not_evaluated(detail), "evidence": evidence}
+    return _acceptance_outcome(problem, detail, evidence)
+
+
 def check_route_answers(request):
     """The route answers a one-line prompt with the marker it was given."""
     marker = _acceptance_marker()
@@ -1648,7 +1672,7 @@ def check_route_answers(request):
     problem = _acceptance_route_problem(request, result)
     if not problem and marker not in result["text"]:
         problem = "the reply does not hold the marker from the prompt"
-    return _acceptance_outcome(problem, "answered", _acceptance_call_evidence(result))
+    return _acceptance_reply_outcome(request, result, problem, "answered", _acceptance_call_evidence(result))
 
 
 def _long_acceptance_prompt(characters, marker):
@@ -1686,12 +1710,20 @@ def check_long_prompt_arrives_whole(request):
         problem = "answered without the marker on the prompt's last line"
     if not problem and result.get("prompt_consumption") == request["uses"]["not_consumed_whole"]:
         problem = "the vendor's token count says the prompt was not consumed whole"
-    return _acceptance_outcome(problem, "the end of the prompt came back", evidence)
+    return _acceptance_reply_outcome(request, result, problem, "the end of the prompt came back", evidence)
 
 
 def check_long_call_is_delivered(request):
     """A long call delivers its full reply and records any overrun of its estimated duration."""
-    marker, paragraphs = _acceptance_marker(), request["arguments"]["paragraphs"]
+    import math
+    import re
+    marker = _acceptance_marker()
+    arguments = request["arguments"]
+    minimum = arguments["minimum_seconds"]
+    margin = arguments.get("duration_margin_factor", ACCEPTANCE_DEFAULT_DURATION_MARGIN)
+    measured_rate = arguments.get("measured_sections_per_second")
+    paragraphs = max(math.ceil(arguments["paragraphs"] * margin),
+                     math.ceil(minimum * measured_rate * margin) if measured_rate else 0)
     prompt = (f"Write {paragraphs} numbered sections on the history of timekeeping. Each section must contain "
               f"exactly one line starting with its section number, a period, and {marker}. Use no tools.")
     started = time.monotonic()
@@ -1700,23 +1732,28 @@ def check_long_call_is_delivered(request):
     if unavailable:
         return _acceptance_not_evaluated(unavailable)
     evidence = {"elapsed_s": round(elapsed, 1), "reply_characters": len(result.get("text") or ""),
+                "sections_requested": paragraphs, "duration_margin_factor": margin,
+                "measured_sections_per_second": measured_rate,
                 **_acceptance_call_evidence(result)}
     problem = _acceptance_route_problem(request, result)
-    minimum = request["arguments"]["minimum_seconds"]
+    if not problem and (result.get("finish_reason") or "").lower() in ACCEPTANCE_TRUNCATED_FINISH_REASONS:
+        problem = "the route reported a cut-off reply"
     grace = request["arguments"]["deadline_grace_seconds"]
     evidence["duration_estimate_s"] = minimum
     evidence["deadline_grace_s"] = grace
     evidence["overrun_s"] = max(0.0, elapsed - minimum - grace)
     if not problem:
-        import re
-        observed = [int(match.group(1)) for line in result["text"].splitlines()
-                    if (match := re.fullmatch(r"(\d+)\. " + re.escape(marker) + r"(?: .*)?", line))]
+        numbered_lines = [list(re.finditer(r"(?<!\d)(\d+)\.\W*" + re.escape(marker) + r"(?=\W|$)", line))
+                          for line in result["text"].splitlines()]
+        observed = [int(match.group(1)) for matches in numbered_lines for match in matches]
         evidence["sections_delivered"] = len(observed)
-        if observed != list(range(1, paragraphs + 1)):
+        if observed != list(range(1, paragraphs + 1)) or any(len(matches) > 1 for matches in numbered_lines):
             problem = f"delivered {len(observed)} of {paragraphs} numbered marker sections"
     if not problem and elapsed <= minimum:
-        return _acceptance_not_evaluated(f"call lasted {elapsed:.1f} s, below promised {minimum} s")
-    return _acceptance_outcome(problem, f"delivered after {elapsed:.0f} s", evidence)
+        return _acceptance_reply_outcome(request, result, None,
+                                         f"call lasted {elapsed:.1f} s, below promised {minimum} s", evidence,
+                                         evaluated=False)
+    return _acceptance_reply_outcome(request, result, problem, f"delivered after {elapsed:.0f} s", evidence)
 
 
 def _acceptance_scratch_repository(folder):
@@ -1777,7 +1814,7 @@ def check_agent_edits_and_runs(request):
 
 
 def _cut_off_metered_reply(provider, model, request):
-    """Start a streamed metered reply through the gate and drop the connection after its first chunk."""
+    """Break the response transport after the first chunk and read until that break reaches the gate."""
     openai_compatible_client = request["uses"]["openai_compatible_client"]
     output_token_limit_parameter = request["uses"]["output_token_limit_parameter"]
     from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_scope
@@ -1789,8 +1826,20 @@ def _cut_off_metered_reply(provider, model, request):
             **{output_token_limit_parameter(model): request["arguments"]["output_tokens"]})
         chunks = iter(stream)
         next(chunks)
-        chunks.close()
-        stream.close()
+        response = getattr(stream, "response", None)
+        if response is None:
+            chunks.close()
+            stream.close()
+            return False
+        response.close()
+        try:
+            for _chunk in chunks:
+                pass
+        except Exception:
+            return True
+        finally:
+            stream.close()
+        return False
 
 
 def check_cut_off_call_is_contained(request):
@@ -1801,9 +1850,11 @@ def check_cut_off_call_is_contained(request):
         return _acceptance_not_evaluated("no keyed OpenAI-compatible provider has a priced model")
     provider, model = target
     known = {row["id"] for row in list_unfinished()}
-    _cut_off_metered_reply(provider, model, request)
+    connection_broke = _cut_off_metered_reply(provider, model, request)
     left = [row for row in list_unfinished()
             if row["id"] not in known and (row["provider"], row["model"]) == (provider, model)]
+    if not connection_broke:
+        return _acceptance_not_evaluated("the stream did not report a broken connection under its reader")
     first, second_evidence = _try_metered_call(provider, model, request)
     settled = [close_unfinished(row["id"], row["provider"], row["model"], "cut off by the release acceptance run",
                                 actor=ACCEPTANCE_INTENT, apply=True) for row in left]

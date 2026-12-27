@@ -502,7 +502,7 @@ def measure_cut_off_call(refused_until_closed, closing_helps=True):
     uses = {"list_unfinished_calls": lambda: list(unfinished), "settle_unfinished_call": close}
     with patch.object(reliability, "acceptance_metered_target", lambda: ("p", "m")), \
             patch.object(reliability, "_cut_off_metered_reply",
-                         lambda *_a: unfinished.append({"id": "cut", "provider": "p", "model": "m"})), \
+                         lambda *_a: (unfinished.append({"id": "cut", "provider": "p", "model": "m"}) or True)), \
             patch.object(reliability._execution_accessors, "resolve_call", standin_call):
         return reliability.check_cut_off_call_is_contained({"arguments": {"timeout_s": 5}, "uses": uses})["state"], closed
 
@@ -715,7 +715,7 @@ def test_cut_off_requires_unfinished_first_call_and_answered_second(_folder):
             patch.object(reliability._execution_accessors, "resolve_call", second):
         result = reliability.check_cut_off_call_is_contained({"arguments": {"timeout_s": 5}, "uses": {
             "list_unfinished_calls": lambda: [], "settle_unfinished_call": lambda *_a, **_kw: None}})
-    assert result["state"] == "not_evaluated" and calls == ["second"]
+    assert result["state"] == "not_evaluated" and calls == []
     assert measure_cut_off_call(refused_until_closed=True)[0] == "failed"
 
 
@@ -1164,11 +1164,13 @@ def test_acceptance_two_paid_calls_and_unknown_cost_keep_both_reserves(_folder):
     from spendguard.store import reference_data
     with patch.object(reference_data, "realtime_cost", return_value=ACCEPTANCE_STANDIN_MEASURED_CALL_USD):
         results = standin_metered_acceptance_results([row], [estimate], measured, cap=ACCEPTANCE_STANDIN_CAP_USD)
-    assert results[row["id"]]["metered_usd"] == (ACCEPTANCE_STANDIN_SMALL_MAX_USD +
-                                                   ACCEPTANCE_STANDIN_MEASURED_CALL_USD)
+    assert results[row["id"]]["reserved_metered_usd"] == ACCEPTANCE_STANDIN_SMALL_MAX_USD
+    assert results[row["id"]]["measured_metered_usd"] == ACCEPTANCE_STANDIN_MEASURED_CALL_USD
+    assert results[row["id"]]["metered_usd"] is None
     unknown = standin_metered_acceptance_results([row], [estimate],
               lambda item, *_args: {**item, "state": "failed", "evidence": {}}, cap=ACCEPTANCE_STANDIN_CAP_USD)
-    assert unknown[row["id"]]["metered_usd"] == estimate["max_metered_usd"]
+    assert unknown[row["id"]]["reserved_metered_usd"] == sum(estimate["paid_call_bounds"])
+    assert unknown[row["id"]]["measured_metered_usd"] is None
 
 
 def test_waiver_requires_declared_reason_and_tag_excludes_person(folder):

@@ -430,20 +430,36 @@ def _pull_usage(chunk, acc):
 def _observe_stream(stream, model, kw, est_fn, t0, is_async, record_rt=None, estimate_fallback=None):
     """Wrap a streaming response in a TRANSPARENT proxy that passes every chunk through, captures usage as it streams,
     and on exhaustion records the ACTUAL usage (or the estimate if none was emitted) — 'capture as it happens'.
+    A stream interrupted by the transport or client records partial usage as unfinished.
     Returns the proxy; raises only if a proxy can't be built (caller falls back to the estimate). Fail-open inside."""
     acc = {}
     recorder = record_rt or _record_rt
 
     def _done():
         try:
-            if "in" in acc or "out" in acc:
-                recorder(model, kw, acc.get("in", 0), acc.get("out"), acc.get("cached", 0),
-                           time.monotonic() - t0, finish=acc.get("finish"), basis=budget_basis_billed(),
-                           cache_creation=acc.get("cache_creation", 0), reasoning_tokens=acc.get("reasoning_tokens"),
-                           cache_read_tok=acc.get("cached"))
-            else:                                            # usage not emitted (e.g. include_usage off) → estimate
+            completed = acc.get("stream_end") == "complete"
+            if completed and "in" not in acc and "out" not in acc:
                 _rt_account(model, kw, None, est_fn, lambda _: None, time.monotonic() - t0,
                             record_rt=recorder, estimate_fallback=estimate_fallback)
+                return
+            # Transport errors and client closes can follow a usage-bearing chunk. The observed input is
+            # still useful, but neither event proves that the vendor stopped generating at that point.
+            # Preserve the input floor and leave output unknown, so the corpus records an unfinished call
+            # instead of treating a local end-of-stream callback as a provider settlement.
+            # If no input usage arrived, estimate that field only; never infer the missing output count
+            # from a partial stream or give the interrupted call a completed-call price.
+            input_estimate = None
+            if not completed and "in" not in acc:
+                try:
+                    input_estimate = _stream_out_estimate(model, kw, est_fn)[0]
+                except Exception:
+                    pass
+            recorder(model, kw, acc.get("in", 0 if completed else input_estimate),
+                     acc.get("out") if completed else None, acc.get("cached", 0),
+                     time.monotonic() - t0, finish=acc.get("finish" if completed else "stream_end"),
+                     basis=budget_basis_billed() if completed else budget_basis_estimate(),
+                     partial_usage=not completed, cache_creation=acc.get("cache_creation", 0),
+                     reasoning_tokens=acc.get("reasoning_tokens"), cache_read_tok=acc.get("cached"))
         except Exception as e:
             # FAIL-OPEN, never fail-silent: a broken recorder must not break the user's stream, but a stream
             # whose spend was dropped has to say so — otherwise realtime accounting can go quietly to zero.
