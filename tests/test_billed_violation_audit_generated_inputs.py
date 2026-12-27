@@ -119,6 +119,13 @@ class GeneratedAuditHostileRepr:
         return GeneratedAuditHostileString("rendered")
 
 
+class GeneratedAuditEndlessRepr:
+    """Reach the interpreter recursion limit at any enclosing depth."""
+
+    def __repr__(self):
+        return repr(self)
+
+
 class GeneratedAuditInterruptRepr:
     def __repr__(self):
         raise KeyboardInterrupt("interrupt must propagate")
@@ -128,7 +135,7 @@ def generated_audit_values(seed, coverage):
     """Generate every object category, including cycles and hostile renderers."""
     cycle = []
     cycle.append(cycle)
-    deep = []
+    deep = GeneratedAuditEndlessRepr()
     for _ in range(AUDIT_DEEP_NESTING):
         deep = [deep]
     values = [("str_enum", GeneratedAuditStrEnum.WORK), ("str_mix_enum", GeneratedAuditMixedStrEnum.WORK),

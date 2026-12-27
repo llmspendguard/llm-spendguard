@@ -10,7 +10,10 @@ import math
 import os
 import socket
 import subprocess
+import sys
+import tempfile
 import traceback
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from collections import Counter
@@ -53,6 +56,11 @@ LANE_GRID_PACED_DISPATCHES = 6
 
 class LaneFixtureExternalIOError(RuntimeError):
     """A fixture attempted an external operation that cannot be simulated."""
+
+
+def add_lane_delays_in_order(delays):
+    """Add delays sequentially across interpreters with distinct sum rounding."""
+    return functools.reduce(lambda total, delay: total + delay, delays, 0)
 
 
 @contextlib.contextmanager
@@ -466,8 +474,8 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             "type": type(caught).__name__ if caught else type(result).__name__,
             "reason": (getattr(caught, "reason", None) or str(caught)) if caught else result.get("error"),
             "recorded_reason": decisions[-1]["why"] if decisions else None,
-            "models": sorted(set(dispatches)), "dispatches": len(dispatches), "backoff": sum(backoff),
-            "poll_sleep": sum(queue.sleeps), "alert": bool(alerts), "ladder": "shed" in events,
+            "models": sorted(set(dispatches)), "dispatches": len(dispatches), "backoff": add_lane_delays_in_order(backoff),
+            "poll_sleep": add_lane_delays_in_order(queue.sleeps), "alert": bool(alerts), "ladder": "shed" in events,
             "classifications": classifications,
             "metered": bool(metered), "metered_models": sorted(set(metered)),
             "queue_rows": sum(event[0] == "open" for event in queue.queue_events),
@@ -622,6 +630,26 @@ def test_lane_failure_active_mark_precedes_success():
     assert captured["write_error"] is not None
 
 
+def test_lane_failure_suite_refresh_writes_scratch_reference():
+    """The fixture refresh re-observes all selected cells outside the checkout."""
+    from lane_failure_reference_text import LANE_REFERENCE_FILE, read_lane_failure_reference
+
+    repository = Path(__file__).resolve().parents[1]
+    source = repository / "tests" / "fixtures" / LANE_REFERENCE_FILE
+    with tempfile.TemporaryDirectory() as temporary:
+        output = Path(temporary) / LANE_REFERENCE_FILE
+        result = subprocess.run(
+            [sys.executable, str(repository / "scripts" / "probe" / "build_lane_failure_suite.py"),
+             "--refresh", "--output", str(output)],
+            cwd=repository, capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        refreshed = read_lane_failure_reference(output)
+        recorded = read_lane_failure_reference(source)
+        assert [row["cell"] for row in refreshed["rows"]] == [row["cell"] for row in recorded["rows"]]
+        assert all("observed" in row and "branches" in row for row in refreshed["rows"])
+
+
 if __name__ == "__main__":
     test_lane_failure_five_observed_cells()
     test_lane_failure_alert_and_exception_observations()
@@ -632,4 +660,5 @@ if __name__ == "__main__":
     test_lane_failure_guarded_and_proactive_recovery()
     test_lane_failure_shared_cooldown_retries_configured_lane()
     test_lane_failure_active_mark_precedes_success()
+    test_lane_failure_suite_refresh_writes_scratch_reference()
     print("PASS: five observed lane-failure cells and alert, exception, substitute observations")

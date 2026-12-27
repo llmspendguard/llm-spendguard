@@ -168,9 +168,7 @@ def run_package_exit_stops():
 #   concurrent.futures.thread._threads_queues — membership is what makes
 #       _python_exit join a worker at interpreter shutdown;
 #   concurrent.futures.thread._worker — the worker loop the threads run, with
-#       the (executor_reference, work_queue, initializer, initargs) call shape
-#       this subclass passes (CPython 3.14 keeps the name but changes the
-#       arguments, so the signature is checked, not only the name);
+#       one of the supported call shapes declared below;
 #   concurrent.futures.ThreadPoolExecutor._adjust_thread_count — the method the
 #       base class calls to spawn workers, which the subclass overrides.
 # The exit stop also relies on the executor's instance internals (_shutdown_lock,
@@ -182,7 +180,12 @@ EXIT_UNJOINED_POOL_HOOKS = (
     "concurrent.futures.thread._worker",
     "concurrent.futures.ThreadPoolExecutor._adjust_thread_count",
 )
-EXIT_POOL_WORKER_PARAMETERS = ("executor_reference", "work_queue", "initializer", "initargs")
+EXIT_POOL_WORKER_ARGUMENTS = {
+    ("executor_reference", "work_queue", "initializer", "initargs"):
+        lambda pool: (pool._work_queue, pool._initializer, pool._initargs),
+    ("executor_reference", "ctx", "work_queue"):
+        lambda pool: (pool._create_worker_context(), pool._work_queue),
+}
 EXIT_POOL_THREAD_NAME_PREFIX = "spendguard"
 EXIT_POOL_CANCEL_HELPER_THREAD_NAME = "spendguard-exit-pool-cancel"
 _PACKAGE_EXIT_POOLS_STOP = "package_exit_bounded_pools"
@@ -194,19 +197,21 @@ _package_exit_calls_finished_after_cutoff = 0
 _package_exit_pool_degraded_reason = None
 
 
+def _exit_pool_worker_parameters():
+    """Return the running interpreter's worker-loop parameter names."""
+    return tuple(inspect.signature(concurrent.futures.thread._worker).parameters)
+
+
 def _exit_unjoined_pool_incompatibility():
     """Name the first CPython-private incompatibility, or None when the seam holds."""
     if not hasattr(concurrent.futures.thread, "_threads_queues"):
         return "concurrent.futures.thread._threads_queues missing"
-    if not hasattr(concurrent.futures.thread, "_worker"):
-        return "concurrent.futures.thread._worker missing"
     try:
-        worker_parameters = tuple(inspect.signature(concurrent.futures.thread._worker).parameters)
-    except (TypeError, ValueError):
-        return "concurrent.futures.thread._worker signature unreadable"
-    if worker_parameters != EXIT_POOL_WORKER_PARAMETERS:
-        return (f"concurrent.futures.thread._worker signature changed: "
-                f"expected {EXIT_POOL_WORKER_PARAMETERS}, found {worker_parameters}")
+        worker_parameters = _exit_pool_worker_parameters()
+    except (AttributeError, TypeError, ValueError):
+        return "concurrent.futures.thread._worker missing or its signature unreadable"
+    if worker_parameters not in EXIT_POOL_WORKER_ARGUMENTS:
+        return f"concurrent.futures.thread._worker signature changed: found {worker_parameters}"
     if not hasattr(concurrent.futures.ThreadPoolExecutor, "_adjust_thread_count"):
         return "concurrent.futures.ThreadPoolExecutor._adjust_thread_count missing"
     return None
@@ -285,8 +290,8 @@ class _UnjoinedAtExitThreadPoolExecutor(concurrent.futures.ThreadPoolExecutor):
             worker = threading.Thread(
                 name=thread_name,
                 target=concurrent.futures.thread._worker,
-                args=(weakref.ref(self, release_worker_reference), self._work_queue,
-                      self._initializer, self._initargs),
+                args=(weakref.ref(self, release_worker_reference),
+                      *EXIT_POOL_WORKER_ARGUMENTS[_exit_pool_worker_parameters()](self)),
                 daemon=True,
             )
             worker.start()

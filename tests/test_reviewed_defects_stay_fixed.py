@@ -231,10 +231,11 @@ with tempfile.TemporaryDirectory() as _reviewed_hook_dir:
     _reviewed_hook = pathlib.Path(_reviewed_hook_dir) / _st._SITECUSTOMIZE_HOOK_NAME
     _reviewed_user_hook = "# my own hook; mentions spendguard in a comment\nimport os\n"
     _reviewed_hook.write_text(_reviewed_user_hook)
+    _reviewed_real_exists = _st.os.path.exists
     with (patch.object(_st, "_interpreter_purelib", return_value=_reviewed_hook_dir),
           patch.object(_st.os.path, "exists", wraps=_st.os.path.exists) as _reviewed_exists,
           contextlib.redirect_stdout(io.StringIO())):
-        _reviewed_exists.side_effect = lambda path: True if str(path).endswith("/bin/python") else pathlib.Path(path).exists()
+        _reviewed_exists.side_effect = lambda path: True if str(path).endswith("/bin/python") else _reviewed_real_exists(path)
         _reviewed_uninstall = _st._install_hook_source_path_locked("", venv=_reviewed_hook_dir, uninstall=True)
     check("uninstall preserves an unrelated user hook", _reviewed_uninstall == 1 and
           _reviewed_hook.read_text() == _reviewed_user_hook)
@@ -242,7 +243,7 @@ with tempfile.TemporaryDirectory() as _reviewed_hook_dir:
     with (patch.object(_st, "_interpreter_purelib", return_value=_reviewed_hook_dir),
           patch.object(_st.os.path, "exists", wraps=_st.os.path.exists) as _reviewed_exists,
           contextlib.redirect_stdout(io.StringIO())):
-        _reviewed_exists.side_effect = lambda path: True if str(path).endswith("/bin/python") else pathlib.Path(path).exists()
+        _reviewed_exists.side_effect = lambda path: True if str(path).endswith("/bin/python") else _reviewed_real_exists(path)
         _reviewed_uninstall = _st._install_hook_source_path_locked("", venv=_reviewed_hook_dir, uninstall=True)
     check("uninstall removes its own hook", _reviewed_uninstall == 0 and not _reviewed_hook.exists())
 

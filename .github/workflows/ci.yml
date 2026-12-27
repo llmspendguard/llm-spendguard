@@ -13,6 +13,7 @@ permissions:
 
 env:
   CI_TEST_VENV: .venv
+  CI_TEST_PYTHON_VERSIONS: '["3.11", "3.14"]'
   CI_TEST_CACHE_REVISION: gate-env-v1
   # Keep the shared test venv immutable: uv skips bytecode, so first imports wrote __pycache__ and tripped the distribution guard. This also completes restored caches.
   UV_COMPILE_BYTECODE: "1"
@@ -73,6 +74,7 @@ jobs:
       shards: ${{ steps.plan.outputs.shards }}
       full: ${{ steps.plan.outputs.full }}
       gap: ${{ steps.plan.outputs.gap }}
+      python-versions: ${{ steps.plan.outputs.python-versions }}
       complete: ${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -93,6 +95,7 @@ jobs:
           python -m scripts.test.test_selection_plan --output "$RUNNER_TEMP/selection-plan/selection.json" --timings "$CI_GATE_TIMINGS" --timings-output "$RUNNER_TEMP/selection-plan/timings.json" "${force[@]}"
           shards=$(python tests/_gate_shard_plan.py matrix --timings "$RUNNER_TEMP/selection-plan/timings.json")
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "python-versions=$(python -c 'import json,os; versions=json.loads(os.environ["CI_TEST_PYTHON_VERSIONS"]); print(json.dumps(versions[:1] if os.environ["CI_EVENT"] == "pull_request" else versions))')" >> "$GITHUB_OUTPUT"
           echo "full=$(python -c 'import json,sys; print(str(json.load(open(sys.argv[1]))["full"]).lower())' "$RUNNER_TEMP/selection-plan/selection.json")" >> "$GITHUB_OUTPUT"
           echo "gap=$(python -c 'import json,sys; print(str(json.load(open(sys.argv[1]))["gap"]).lower())' "$RUNNER_TEMP/selection-plan/selection.json")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -121,7 +124,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11"]
+        python-version: ${{ fromJSON(needs.gate-plan.outputs.python-versions) }}
         shard-index: ${{ fromJSON(needs.gate-plan.outputs.shards) }}
     env:
       SPENDGUARD_GATE_SHARD_INDEX: ${{ matrix.shard-index }}
@@ -186,7 +189,7 @@ jobs:
         if: needs.gate-plan.outputs.complete == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: dependency-map-${{ matrix.shard-index }}
+          name: dependency-map-${{ matrix.python-version }}-${{ matrix.shard-index }}
           path: |
             ${{ runner.temp }}/dependency-map.json
             ${{ runner.temp }}/${{ env.CI_GATE_REPORT_PREFIX }}-${{ matrix.shard-index }}.xml
@@ -213,7 +216,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11"]
+        python-version: ${{ fromJSON(needs.gate-plan.outputs.python-versions) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         id: checkout
@@ -323,7 +326,7 @@ jobs:
       - name: Download shard dependency maps
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: dependency-map-*
+          pattern: dependency-map-3.11-*
           path: ${{ runner.temp }}/dependency-map-artifacts
           merge-multiple: false
       - name: Download the shared test plan
@@ -333,7 +336,7 @@ jobs:
           path: ${{ runner.temp }}/selection-plan
       - name: Merge and verify the complete dependency map
         run: |
-          python -m scripts.test.dependency_shard_aggregation --timings "$RUNNER_TEMP/selection-plan/timings.json" --artifacts "$RUNNER_TEMP/dependency-map-artifacts" --prefix dependency-map --map-name dependency-map.json --output "$RUNNER_TEMP/dependency-map.json" --reports "$RUNNER_TEMP/dependency-map-artifacts" --report-pattern "dependency-map-{index}/${CI_GATE_REPORT_PREFIX}-{index}.xml"
+          python -m scripts.test.dependency_shard_aggregation --timings "$RUNNER_TEMP/selection-plan/timings.json" --artifacts "$RUNNER_TEMP/dependency-map-artifacts" --prefix dependency-map-3.11 --map-name dependency-map.json --output "$RUNNER_TEMP/dependency-map.json" --reports "$RUNNER_TEMP/dependency-map-artifacts" --report-pattern "dependency-map-3.11-{index}/${CI_GATE_REPORT_PREFIX}-{index}.xml"
           python -m scripts.test.test_selection_plan --verify-map "$RUNNER_TEMP/dependency-map.json"
       - name: Publish exact-commit dependency map
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

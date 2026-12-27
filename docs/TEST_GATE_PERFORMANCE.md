@@ -1,7 +1,8 @@
 # Test gate performance and local iteration
 
-The merge gate still runs every hosted case as an isolated subprocess, including
-all four chaos cases, with branch coverage on Python 3.11 and 3.12. The calibrated
+The pull-request gate runs hosted cases as isolated subprocesses, including
+all four chaos cases, with branch coverage on Python 3.11. Pushes to main,
+nightly runs, and manual runs test Python 3.11 and 3.14. The calibrated
 per-file budget and its controller-measured runner scale are unchanged. Speedups
 come from caching the installed environment and distributing complete cases
 across jobs.
@@ -33,7 +34,7 @@ The owner decision of 2026-12-20 09:09 sets a target below five minutes for
 local pre-push: run the dependency-map-selected tests once in hook-less CI
 mode. The exact merge-base artifact is downloaded via authenticated `gh`;
 unavailable or unsafe evidence falls back to the full suite with a reason.
-The existing CI gate remains unchanged; the target is not a measured guarantee.
+The local target is not a measured guarantee.
 
 The CI and local runners share one standalone-script verdict: a nonzero exit,
 or either `[FAIL]` or `FAIL:` anywhere in stdout, fails the script. Stderr alone
@@ -122,7 +123,8 @@ the summary reads those records as well as the log. This follows the owner's
 2026-12-15 12:45 record-retention rule, 13:02 instruction to ship working
 behavior and simplify iteratively, and 15:06 direction to meet time bounds.
 
-T2 is the complete gate above, retained on both Python versions. Until the
+T2 is the complete gate above, retained on Python 3.11 for pull requests and
+both Python versions for pushes to main, nightly runs, and manual runs. Until the
 in-process migration below is complete, use the existing isolated focused loop:
 
 ```sh

@@ -15,8 +15,18 @@ from test_lane_failure_decision_grid import observe_lane_failure_cell
 
 
 LANE_DECISION_MODULES = (adapters, lane_health, lane_recovery, lane_servability, lane_quota_cost)
+LANE_COMPREHENSION_SCOPES = ("<listcomp>", "<setcomp>", "<dictcomp>")
 LANE_TRACE_REPO = Path(__file__).resolve().parent.parent
 LANE_TRACE_SUITE = Path(__file__).parent / "fixtures" / LANE_REFERENCE_FILE
+
+
+@functools.cache
+def lane_statement_first_lines(path):
+    """Map each executed source line to coverage's statement start line."""
+    source_lines = Path(path).read_text(encoding="utf-8").splitlines()
+    parser = PythonParser(filename=path)
+    parser.parse_source()
+    return {line: parser.first_line(line) for line in range(1, len(source_lines) + 1)}
 
 
 @functools.cache
@@ -85,16 +95,22 @@ def observe_lane_failure_traced(cell):
         if event == "call":
             active[frame] = None
         elif event == "line":
-            if active.get(frame) is None:
+            if active.get(frame) is None and frame.f_code.co_name not in LANE_COMPREHENSION_SCOPES:
                 executed_functions.add((relative_paths[filename], frame.f_code.co_firstlineno,
                                         frame.f_code.co_qualname))
             before = active.get(frame)
-            arc = (before, frame.f_lineno)
+            line = lane_statement_first_lines(filename)[frame.f_lineno]
+            arc = (before, line)
             if arc in catalog[filename]:
                 reached.add((str(Path(filename).relative_to(LANE_TRACE_REPO)), *arc))
-            active[frame] = frame.f_lineno
+            active[frame] = line
         elif event == "return":
             before = active.pop(frame, None)
+            line = lane_statement_first_lines(filename)[frame.f_lineno]
+            loop_exit = (before, line)
+            if before != line and loop_exit in catalog[filename]:
+                reached.add((str(Path(filename).relative_to(LANE_TRACE_REPO)), *loop_exit))
+                before = line
             arc = (before, -frame.f_code.co_firstlineno)
             if arc in catalog[filename]:
                 reached.add((str(Path(filename).relative_to(LANE_TRACE_REPO)), *arc))

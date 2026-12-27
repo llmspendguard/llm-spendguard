@@ -13,6 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.test import dependency_shard_aggregation, test_selection_plan  # noqa: E402
 from _gate_shard_plan import distribute_gate_shard_nodeids  # noqa: E402
+from test_ci_environment_cache import resolve_ci_test_python_versions_for_event  # noqa: E402
 
 
 def test_ci_observations_balance_and_fallback():
@@ -142,7 +143,7 @@ def test_ci_map_fetch_failure_preserves_main_selection_results():
 
 def test_ci_case_report_uses_existing_dependency_artifact():
     import yaml
-    workflow = yaml.safe_load(Path('.github/workflows/ci.yml').read_text())
+    workflow = yaml.load(Path('.github/workflows/ci.yml').read_text(), Loader=yaml.BaseLoader)
     jobs = workflow['jobs']
     shard_steps = jobs['test']['steps']
     staged = [step for step in shard_steps if step.get('name') == 'Stage the complete case report with dependency evidence']
@@ -151,7 +152,12 @@ def test_ci_case_report_uses_existing_dependency_artifact():
     assert '${{ runner.temp }}/${{ env.CI_GATE_REPORT_PREFIX }}-${{ matrix.shard-index }}.xml' in upload['with']['path'].splitlines()
     downloads = [step for step in jobs['dependency-map']['steps'] if step.get('uses', '').startswith('actions/download-artifact@')]
     assert len(downloads) == 2
-    assert {step['with'].get('pattern', step['with'].get('name')) for step in downloads} == {'dependency-map-*', 'selection-plan'}
+    report_python = next(step['with']['python-version'] for step in jobs['dependency-map']['steps']
+                         if step.get('uses', '').startswith('actions/setup-python@'))
+    assert report_python in resolve_ci_test_python_versions_for_event(workflow, 'push')
+    uploaded = upload['with']['name'].replace('${{ matrix.python-version }}', report_python)
+    assert {step['with'].get('pattern', step['with'].get('name')) for step in downloads} == {
+        uploaded.replace('${{ matrix.shard-index }}', '*'), 'selection-plan'}
 
 
 if __name__ == '__main__':

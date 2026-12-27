@@ -213,7 +213,7 @@ def should_respawn():
     return current_respawn_decision()["should_respawn"]
 
 
-def exit_if_stale(log=None):
+def exit_if_stale(log=None, *, can_exit=None, on_decision=None):
     """SELF-HEAL for a supervised consumer when its install-aware source has changed.
 
     Exit so the supervisor (launchd KeepAlive, an MCP client, a run loop) respawns it on the current source.
@@ -221,10 +221,24 @@ def exit_if_stale(log=None):
     fleet's auto-respawn to any daemon — call it periodically or between units of work. Returns False when NOT stale
     (so a caller can `if release.exit_if_stale(): ...` defensively); never returns True (it exits first). A daemon that
     is NOT supervised should NOT call this (nothing would restart it); it appears in `fleet.restart_stale`'s warn list
-    instead. $0, never raises except the deliberate SystemExit."""
+    instead. $0, never raises except the deliberate SystemExit.
+
+    A consumer with concurrent work passes can_exit. That callback owns the
+    admission lock and checks its existing active-work record while holding it.
+    If work remains, this tick returns without closing admission, so a busy
+    stale process can continue to serve. Once idle, the callback closes
+    admission before this function exits. Work arriving after that closure
+    receives a pre-admission refusal from the consumer's own transport.
+    on_decision lets the consumer expose a pending target during the wait.
+    Neither callback changes the source freshness decision itself.
+    """
     try:
         decision = current_respawn_decision()
+        if on_decision is not None:
+            on_decision(decision)
         if not decision["should_respawn"]:
+            return False
+        if can_exit is not None and not can_exit():
             return False
         if log:
             try:

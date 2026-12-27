@@ -5,6 +5,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix=__name__)
 import math
 import multiprocessing
+from multiprocessing.connection import wait
 import os
 from pathlib import Path
 import sqlite3
@@ -20,9 +21,7 @@ from spendguard import config
 SQLITE_LOAD_DATABASE_FILENAME = "cross-process-load.db"
 SQLITE_LOAD_WRITER_LEVELS = (2, 4, 8, 16, config.CODEX_DAEMON_MAX_WAITERS_DEFAULT)
 SQLITE_LOAD_WRITES_PER_PROCESS = 64
-SQLITE_LOAD_PROCESS_JOIN_GRACE_S = config.LEDGER_WRITE_TIMEOUT_S
 SQLITE_LOAD_READY_TIMEOUT_S = config.LEDGER_WRITE_TIMEOUT_S
-SQLITE_LOAD_RESULT_TIMEOUT_S = config.LEDGER_WRITE_TIMEOUT_S
 SQLITE_LOAD_PERCENTILE = 99
 SQLITE_LOAD_MILLISECONDS_PER_SECOND = 1000
 SQLITE_LOAD_EVENT_DDL = """CREATE TABLE load_events (
@@ -35,6 +34,7 @@ SQLITE_LOAD_EVENT_INSERT = (
 SQLITE_LOAD_AUDIT_INSERT = "INSERT INTO load_audit(event_id,action) VALUES(?,?)"
 SQLITE_LOAD_BEGIN_WRITE = "BEGIN IMMEDIATE"
 SQLITE_LOAD_AUDIT_ACTION = "ingest"
+SQLITE_LOAD_NO_READY_BUDGET_S = 0
 
 
 def sqlite_load_percentile(values, percentile):
@@ -43,7 +43,7 @@ def sqlite_load_percentile(values, percentile):
     return ordered_values[rank]
 
 
-def run_sqlite_load_writer(database_path, load_run_id, writer_id, start_event, ready_queue, result_queue):
+def run_sqlite_load_writer(database_path, load_run_id, writer_id, start_event, report_sender):
     connection = config.open_ledger_connection(path=database_path, timeout=config.LEDGER_WRITE_TIMEOUT_S)
     latencies = []
     lock_holds = []
@@ -51,8 +51,8 @@ def run_sqlite_load_writer(database_path, load_run_id, writer_id, start_event, r
     locked_errors = []
     other_errors = []
     try:
-        ready_queue.put(writer_id)
-        assert start_event.wait(SQLITE_LOAD_READY_TIMEOUT_S), "load coordinator did not release writer cohort"
+        report_sender.send(("ready", writer_id))
+        start_event.wait()
         for sequence_id in range(SQLITE_LOAD_WRITES_PER_PROCESS):
             event_id = f"{load_run_id}:{writer_id}:{sequence_id}"
             write_started = time.perf_counter()
@@ -77,27 +77,59 @@ def run_sqlite_load_writer(database_path, load_run_id, writer_id, start_event, r
     finally:
         busy_timeout_ms = connection.execute("PRAGMA busy_timeout").fetchone()[0]
         connection.close()
-    result_queue.put((latencies, lock_holds, busy_errors, locked_errors, other_errors, busy_timeout_ms))
+    report_sender.send(("result", (latencies, lock_holds, busy_errors, locked_errors,
+                                    other_errors, busy_timeout_ms)))
+    report_sender.close()
 
 
 def measure_sqlite_cross_process_load(database_path, writer_count):
     process_context = multiprocessing.get_context("spawn")
     start_event = process_context.Event()
-    ready_queue = process_context.Queue()
-    result_queue = process_context.Queue()
-    processes = [process_context.Process(
-        target=run_sqlite_load_writer,
-        args=(database_path, writer_count, writer_id, start_event, ready_queue, result_queue),
-    ) for writer_id in range(writer_count)]
-    for process in processes:
-        process.start()
-    for _ in processes:
-        ready_queue.get(timeout=SQLITE_LOAD_READY_TIMEOUT_S)
-    start_event.set()
-    results = [result_queue.get(timeout=SQLITE_LOAD_RESULT_TIMEOUT_S) for _ in processes]
-    for process in processes:
-        process.join(timeout=SQLITE_LOAD_PROCESS_JOIN_GRACE_S)
-        assert process.exitcode == 0, f"SQLite load writer exited with {process.exitcode}"
+    receivers = {}
+    processes = []
+    try:
+        for writer_id in range(writer_count):
+            receiver, sender = process_context.Pipe(duplex=False)
+            process = process_context.Process(
+                target=run_sqlite_load_writer,
+                args=(database_path, writer_count, writer_id, start_event, sender),
+            )
+            process.start()
+            sender.close()
+            receivers[receiver] = process
+            processes.append(process)
+        results = []
+        for phase in ("ready", "result"):
+            pending = set(receivers)
+            while pending:
+                available = wait([*pending, *(receivers[receiver].sentinel for receiver in pending)])
+                for receiver in pending.intersection(available):
+                    try:
+                        reported_phase, value = receiver.recv()
+                    except EOFError as error:
+                        raise AssertionError("SQLite load writer exited before reporting") from error
+                    assert reported_phase == phase, (reported_phase, phase)
+                    if phase == "result":
+                        results.append(value)
+                    pending.remove(receiver)
+                for receiver in pending:
+                    process = receivers[receiver]
+                    if process.sentinel in available:
+                        process.join()
+                        raise AssertionError(f"SQLite load writer exited with {process.exitcode} before {phase}")
+            if phase == "ready":
+                start_event.set()
+        for process in processes:
+            process.join()
+            assert process.exitcode == 0, f"SQLite load writer exited with {process.exitcode}"
+    finally:
+        start_event.set()
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+            process.join()
+        for receiver in receivers:
+            receiver.close()
     latencies = [latency for result in results for latency in result[0]]
     lock_holds = [lock_hold for result in results for lock_hold in result[1]]
     busy_errors = [error for result in results for error in result[2]]
@@ -145,6 +177,18 @@ def test_sqlite_cross_process_write_load():
             assert not measurement["other_errors"]
             assert measurement["writes"] == SQLITE_LOAD_WRITES_PER_PROCESS * measurement["writers"]
             assert measurement["max_lock_hold_ms"] < measurement["busy_timeout_ms"]
+
+
+def test_sqlite_load_child_startup_does_not_depend_on_ready_timeout(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "SQLITE_LOAD_READY_TIMEOUT_S",
+                        SQLITE_LOAD_NO_READY_BUDGET_S, raising=False)
+    with tempfile.TemporaryDirectory(dir=config.HOME) as load_directory:
+        database_path = os.fspath(Path(load_directory) / SQLITE_LOAD_DATABASE_FILENAME)
+        with config.open_ledger_connection(path=database_path) as setup_connection:
+            setup_connection.execute(SQLITE_LOAD_EVENT_DDL)
+            setup_connection.execute(SQLITE_LOAD_AUDIT_DDL)
+        measurement = measure_sqlite_cross_process_load(database_path, SQLITE_LOAD_WRITER_LEVELS[0])
+    assert measurement["writes"] == SQLITE_LOAD_WRITES_PER_PROCESS * SQLITE_LOAD_WRITER_LEVELS[0]
 
 
 if __name__ == "__main__":

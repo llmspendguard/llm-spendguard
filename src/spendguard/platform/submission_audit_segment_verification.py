@@ -1,5 +1,6 @@
 """Verify packed submission segments before indexing and source removal."""
 import base64
+from contextlib import closing
 import gzip
 import hashlib
 import json
@@ -37,7 +38,8 @@ def lookup_packed_submission_audits(home, *, batch_id=None, jsonl_name=None):
     index = directory / SUBMISSION_PACK_INDEX
     if not index.exists():
         raise RuntimeError("submission audit index incomplete; background rebuild required")
-    with gate_audit_lock(index), sqlite3.connect(index) as connection:
+    # A SQLite connection context does not close its handle after the lookup.
+    with gate_audit_lock(index), closing(sqlite3.connect(index)) as connection:
         errors = connection.execute("SELECT source, error FROM records WHERE error IS NOT NULL").fetchall()
         if errors:
             raise ValueError(f"submission audit index incomplete: {errors[0][0]}: {errors[0][1]}")
@@ -111,4 +113,3 @@ def _append_submission_pack_locked(directory, connection, line):
         _submission_pack_index_line(connection, line, SUBMISSION_PACK_ACTIVE, count)
         connection.execute("UPDATE active SET bytes=?, raw_bytes=?, records=?",
                            (committed + len(compressed), raw_bytes + len(line), count + 1))
-
