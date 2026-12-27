@@ -65,6 +65,8 @@ jobs:
           uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"
       - name: Pricing self-check
         run: spendguard pricing
+      - name: Price freshness (warns if stale; non-fatal here)
+        run: spendguard check-prices || true
   gate-plan:
     runs-on: ubuntu-latest
     outputs:
@@ -160,8 +162,6 @@ jobs:
           uv pip install --python "${{ steps.python.outputs.python-path }}" "${declared_build_requirements[@]}"
       - name: Lint (ruff — pyflakes + bugbear correctness rules)
         run: ruff check src tests
-      - name: Price freshness (warns if stale; non-fatal here)
-        run: spendguard check-prices || true
       - name: Allocate a shared catalogue for this runner job
         run: echo "SPENDGUARD_CAPABILITY_CATALOG_DIR=$(mktemp -d "${RUNNER_TEMP}/spendguard-ci-catalog-XXXXXXXX")" >> "$GITHUB_ENV"
       - name: Download the shared test plan
@@ -206,8 +206,9 @@ jobs:
             ${{ env.SPENDGUARD_GATE_DURATION_DIRECTORY }}/*.json
       - name: Price-literal audit (FAILS the build on a mispriced literal)
         run: SPENDGUARD_AUDIT_DIR=src/spendguard spendguard audit --ci
-  coverage:
-    needs: [gate-plan, test]
+  tests-passed:
+    if: always()
+    needs: [gate-plan, test, dependency-map, pricing-check]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -215,15 +216,22 @@ jobs:
         python-version: ["3.11"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        if: ${{ always() && needs.test.result == 'success' }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         id: python
+        if: ${{ always() && needs.test.result == 'success' }}
         with:
           python-version: ${{ matrix.python-version }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        id: uv
+        if: ${{ always() && needs.test.result == 'success' }}
         with:
           enable-cache: true
           cache-dependency-glob: pyproject.toml
       - name: Cache resolved environment and tiktoken vocabulary
+        id: cache
+        if: ${{ always() && needs.test.result == 'success' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -231,6 +239,8 @@ jobs:
             ${{ env.TIKTOKEN_CACHE_DIR }}
           key: ${{ env.CI_TEST_CACHE_REVISION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', '.github/workflows/ci.yml') }}
       - name: Install the coverage verification environment
+        id: install
+        if: ${{ always() && needs.test.result == 'success' }}
         run: |
           if [ ! -x "${CI_TEST_VENV}/bin/python" ]; then
             uv venv --python "${{ steps.python.outputs.python-path }}" "$CI_TEST_VENV"
@@ -238,17 +248,23 @@ jobs:
           echo "${PWD}/${CI_TEST_VENV}/bin" >> "$GITHUB_PATH"
           uv pip install --python "${CI_TEST_VENV}/bin/python" -e "$CI_TEST_EXTRAS" "$CI_PYDANTIC_FLOOR"
       - name: Download every shard for this Python version
+        id: shards
+        if: ${{ always() && needs.test.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: ${{ env.CI_GATE_ARTIFACT_PREFIX }}-${{ matrix.python-version }}-*
           path: ${{ env.CI_GATE_ARTIFACT_ROOT }}
           merge-multiple: false
       - name: Download the shared test plan
+        id: plan
+        if: ${{ always() && needs.test.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: selection-plan
           path: ${{ runner.temp }}/selection-plan
       - name: Verify complete evidence, combine all shards, enforce both floors
+        id: coverage
+        if: ${{ always() && needs.test.result == 'success' }}
         env:
           CI_GATE_FULL_SELECTION: ${{ needs.gate-plan.outputs.full }}
         run: |
@@ -264,20 +280,30 @@ jobs:
           else
             coverage report
           fi
-  tests-passed:
-    if: always()
-    needs: [gate-plan, test, coverage, dependency-map, pricing-check]
-    runs-on: ubuntu-latest
-    steps:
       - name: Require test, coverage, and complete-run dependency map success
+        if: always()
         env:
           TEST_RESULT: ${{ needs.test.result }}
-          COVERAGE_RESULT: ${{ needs.coverage.result }}
+          CHECKOUT_RESULT: ${{ steps.checkout.outcome }}
+          PYTHON_RESULT: ${{ steps.python.outcome }}
+          UV_RESULT: ${{ steps.uv.outcome }}
+          CACHE_RESULT: ${{ steps.cache.outcome }}
+          INSTALL_RESULT: ${{ steps.install.outcome }}
+          SHARDS_RESULT: ${{ steps.shards.outcome }}
+          PLAN_RESULT: ${{ steps.plan.outcome }}
+          COVERAGE_RESULT: ${{ steps.coverage.outcome }}
           DEPENDENCY_MAP_RESULT: ${{ needs.dependency-map.result }}
           PRICING_RESULT: ${{ needs.pricing-check.result }}
           CI_COMPLETE_RUN: ${{ needs.gate-plan.outputs.complete }}
         run: |
           test "$TEST_RESULT" = success
+          test "$CHECKOUT_RESULT" = success
+          test "$PYTHON_RESULT" = success
+          test "$UV_RESULT" = success
+          test "$CACHE_RESULT" = success
+          test "$INSTALL_RESULT" = success
+          test "$SHARDS_RESULT" = success
+          test "$PLAN_RESULT" = success
           test "$COVERAGE_RESULT" = success
           test "$PRICING_RESULT" = success
           if [ "$CI_COMPLETE_RUN" = true ]; then

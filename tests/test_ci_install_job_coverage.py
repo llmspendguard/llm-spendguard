@@ -22,7 +22,7 @@ CI_INSTALL_JOB_ADDED = "pricing-check"
 
 def test_ci_added_install_job_rejects_unused_scalar():
     workflow = yaml.load(CI_ENV_WORKFLOW.read_text(), Loader=yaml.BaseLoader)
-    workflow["jobs"][CI_INSTALL_JOB_ADDED] = deepcopy(workflow["jobs"]["coverage"])
+    workflow["jobs"][CI_INSTALL_JOB_ADDED] = deepcopy(workflow["jobs"]["tests-passed"])
     install_step = next(step for step in workflow["jobs"][CI_INSTALL_JOB_ADDED]["steps"]
                         if CI_CACHE_INSTALL_LINES[-1] in parse_ci_cache_run_lines(step.get("run", "")))
     install_step["run"] = install_step["run"].replace(CI_CACHE_INSTALL_LINES[-1], CI_CACHE_NOOP_COMMAND)

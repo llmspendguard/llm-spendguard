@@ -59,8 +59,8 @@ coverage report --fail-under=78 --include="*/gate.py,*/guard.py,*/budget.py,*/re
 
 Start with an empty, dedicated `COVERAGE_FILE` directory for measurement so older
 coverage cannot inflate the result. In CI, artifacts are separated by Python
-version and shard. The aggregation job verifies all shard reports and coverage
-files exist, with every expected case passed exactly once, before combining
+version and shard. The always-run `tests-passed` job verifies all shard reports
+and coverage files exist, with every expected case passed exactly once, before combining
 coverage and enforcing both floors. Missing, duplicate, stale or failed evidence
 raises `GateShardEvidenceError`; it never becomes a smaller passing gate.
 A zero-byte partial or a valid partial with no measured files is retained in the
@@ -76,8 +76,8 @@ orders cases by descending duration, and assigns each to the least-loaded shard.
 It reports cases that exceed the target. The complete live collection is always
 partitioned; new, untimed cases receive the median weight. A currency test
 limits untimed files and the age of the latest complete refresh.
-The planner refuses counts above GitHub's matrix limit, and a final always-run
-check requires both the test matrix and coverage to succeed. Fault-injection
+The planner refuses counts above GitHub's matrix limit, and the final verdict
+step requires both the test matrix and its coverage verification to succeed. Fault-injection
 tests must suppress duration recording so synthetic clocks cannot contaminate
 CI observations. These guards support the owner's 2026-12-15 13:02 and 15:06
 directions to ship working behavior and complete tests within their time bounds.

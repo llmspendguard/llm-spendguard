@@ -9,10 +9,11 @@ from pathlib import Path
 import yaml
 
 CI_ENV_WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
-CI_CACHE_STRICT_JOBS = ("test", "coverage", "pricing-check")
+CI_CACHE_STRICT_JOBS = ("test", "tests-passed", "pricing-check")
 CI_CACHE_INSTALL_JOBS = (
-    "test", "coverage", "pricing-check", "readiness-evidence", "readiness-partition", "readiness",
+    "test", "tests-passed", "pricing-check", "readiness-evidence", "readiness-partition", "readiness",
 )
+CI_CACHE_VERIFICATION_CONDITION = "${{ always() && needs.test.result == 'success' }}"
 CI_CACHE_ACTION_NAME = "actions/cache"
 CI_CACHE_PYTHON_VERSIONS = ["3.11"]
 CI_CACHE_REQUIRED_ENV = {"CI_TEST_EXTRAS": ".[openai,anthropic,otel,chat,dev]", "CI_PYDANTIC_FLOOR": "pydantic>=2"}
@@ -52,8 +53,11 @@ def parse_ci_cache_run_lines(run_text):
                  if line.strip() and not line.lstrip().startswith("#"))
 
 
-def verify_ci_cache_active_node(node):
-    assert not set(CI_CACHE_DISABLED_FIELDS).intersection(node), "Conditional/overridden CI execution"
+def verify_ci_cache_active_node(node, allowed_if=None):
+    overrides = set(CI_CACHE_DISABLED_FIELDS).intersection(node)
+    assert overrides == ({"if"} if allowed_if else set()), "Conditional/overridden CI execution"
+    if allowed_if:
+        assert node["if"] == allowed_if
     assert not node.get("env"), "CI environment shadowing"
 
 
@@ -62,11 +66,12 @@ def verify_ci_shared_install_job_contract(job_name, job):
     install_steps = [step for step in steps if CI_CACHE_INSTALL_LINES[-1] in
                      parse_ci_cache_run_lines(step.get("run", ""))]
     assert len(install_steps) == CI_CACHE_EXPECTED_COUNT, f"{job_name}: shared install command"
-    verify_ci_cache_active_node(install_steps[0])
+    verification_condition = CI_CACHE_VERIFICATION_CONDITION if job_name == "tests-passed" else None
+    verify_ci_cache_active_node(install_steps[0], verification_condition)
     cache_steps = [step for step in steps if
                    step.get("uses", "").partition("@")[0] == CI_CACHE_ACTION_NAME]
     assert len(cache_steps) == CI_CACHE_EXPECTED_COUNT, f"{job_name}: cache step"
-    verify_ci_cache_active_node(cache_steps[0])
+    verify_ci_cache_active_node(cache_steps[0], verification_condition)
     assert steps.index(cache_steps[0]) < steps.index(install_steps[0])
     expected_cache = deepcopy(CI_CACHE_ACTION_INPUTS[CI_CACHE_ACTION_NAME])
     if job_name == "test":
@@ -94,7 +99,9 @@ def verify_ci_environment_cache_contract(workflow_text):
     for job_name in CI_CACHE_STRICT_JOBS:
         job = workflow["jobs"][job_name]
         install_lines = CI_SHARD_INSTALL_LINES if job_name == "test" else CI_CACHE_INSTALL_LINES
-        assert not set(CI_CACHE_DISABLED_FIELDS).intersection(job)
+        assert set(CI_CACHE_DISABLED_FIELDS).intersection(job) == ({"if"} if job_name == "tests-passed" else set())
+        if job_name == "tests-passed":
+            assert job["if"] == "always()"
         assert not set(workflow["env"]).intersection(job.get("env", {}))
         assert job["strategy"]["matrix"]["python-version"] == CI_CACHE_PYTHON_VERSIONS
         assert not set(("include", "exclude")).intersection(job["strategy"]["matrix"])
@@ -102,12 +109,13 @@ def verify_ci_environment_cache_contract(workflow_text):
         install_steps = [step for step in steps if "run" in step
                          and parse_ci_cache_run_lines(step["run"]) == install_lines]
         assert len(install_steps) == CI_CACHE_EXPECTED_COUNT
-        verify_ci_cache_active_node(install_steps[0])
+        verification_condition = CI_CACHE_VERIFICATION_CONDITION if job_name == "tests-passed" else None
+        verify_ci_cache_active_node(install_steps[0], verification_condition)
         for action, required_inputs in CI_CACHE_ACTION_INPUTS.items():
             action_steps = [step for step in steps if step.get("uses", "").partition("@")[0] == action]
             assert len(action_steps) == CI_CACHE_EXPECTED_COUNT
             action_step = action_steps[0]
-            verify_ci_cache_active_node(action_step)
+            verify_ci_cache_active_node(action_step, verification_condition)
             assert action_step["uses"].partition("@")[2]
             expected_inputs = deepcopy(required_inputs)
             if job_name == "test" and action == "actions/cache":

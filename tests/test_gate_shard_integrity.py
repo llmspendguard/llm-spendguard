@@ -41,10 +41,10 @@ SHARD_GUARD_WORKFLOW_FIELDS = (
     ("test", "strategy", "matrix", "shard-index"),
     ("test", "env", "SPENDGUARD_GATE_SHARD_INDEX"),
     ("test", "strategy", "matrix", "python-version"),
-    ("coverage", "strategy", "matrix", "python-version"),
+    ("tests-passed", "strategy", "matrix", "python-version"),
 )
 SHARD_GUARD_VERSIONS = ["3.11"]
-SHARD_GUARD_VERSION_JOBS = ("test", "coverage")
+SHARD_GUARD_VERSION_JOBS = ("test", "tests-passed")
 SHARD_GUARD_SHARD_MATRIX = '${{ fromJSON(needs.gate-plan.outputs.shards) }}'
 SHARD_GUARD_SHARD_INDEX = '${{ matrix.shard-index }}'
 SHARD_GUARD_UPLOAD_ACTION = 'actions/upload-artifact'
@@ -54,13 +54,24 @@ SHARD_GUARD_COMBINE_COMMAND = 'coverage combine --keep "$CI_GATE_ARTIFACT_ROOT"/
 SHARD_GUARD_TRANSFER_FIELDS = (
     ("test", SHARD_GUARD_UPLOAD_ACTION, "include-hidden-files", "true"),
     ("test", SHARD_GUARD_UPLOAD_ACTION, "if-no-files-found", "error"),
-    ("coverage", SHARD_GUARD_DOWNLOAD_ACTION, "merge-multiple", "false"),
+    ("tests-passed", SHARD_GUARD_DOWNLOAD_ACTION, "merge-multiple", "false"),
 )
 SHARD_GUARD_EXECUTION_OVERRIDES = ("if", "continue-on-error", "defaults", "shell", "working-directory")
 SHARD_GUARD_EXECUTION_FAULTS = {"if": "false", "continue-on-error": "true"}
 SHARD_GUARD_TEST_JOB_ENV = {"SPENDGUARD_GATE_SHARD_INDEX": SHARD_GUARD_SHARD_INDEX}
 SHARD_GUARD_TEST_STEP_ENV = {"PYTHONPATH": "${{ github.workspace }}/src"}
 SHARD_GUARD_COVERAGE_STEP_ENV = {"CI_GATE_FULL_SELECTION": "${{ needs.gate-plan.outputs.full }}"}
+SHARD_GUARD_VERIFICATION_CONDITION = "${{ always() && needs.test.result == 'success' }}"
+SHARD_GUARD_VERIFICATION_STEP_IDS = ("checkout", "python", "uv", "cache", "install", "shards", "plan", "coverage")
+SHARD_GUARD_VERIFICATION_RESULT_KEYS = tuple(f"{step_id.upper()}_RESULT" for step_id in SHARD_GUARD_VERIFICATION_STEP_IDS)
+SHARD_GUARD_VERDICT_STEP_ENV = {
+    "TEST_RESULT": "${{ needs.test.result }}",
+    "DEPENDENCY_MAP_RESULT": "${{ needs.dependency-map.result }}",
+    "PRICING_RESULT": "${{ needs.pricing-check.result }}",
+    "CI_COMPLETE_RUN": "${{ needs.gate-plan.outputs.complete }}",
+    **{f"{step_id.upper()}_RESULT": "${{ steps." + step_id + ".outcome }}"
+       for step_id in SHARD_GUARD_VERIFICATION_STEP_IDS},
+}
 SHARD_GUARD_COMPLETE_EVENTS = "${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
 SHARD_GUARD_MAP_EVENTS = "needs.gate-plan.outputs.complete == 'true'"
 SHARD_GUARD_MAP_STEP_NAMES = ("Enable dependency recording for complete runs", "Upload shard dependency map",
@@ -73,7 +84,7 @@ SHARD_GUARD_REQUIRED_RUN_BLOCKS = {
         ('python tests/_gate_shard_plan.py snapshot-coverage --directory "$GITHUB_WORKSPACE" --inventory-name "$CI_GATE_COVERAGE_INVENTORY"',),
         ('SPENDGUARD_AUDIT_DIR=src/spendguard spendguard audit --ci',),
     ),
-    "coverage": ((
+    "tests-passed": ((
         SHARD_GUARD_VERIFY_COMMAND,
         SHARD_GUARD_COMBINE_COMMAND,
         'if [ "$CI_GATE_FULL_SELECTION" = true ]; then',
@@ -90,7 +101,7 @@ SHARD_GUARD_CONFIG_PATHS = {
     ("env", "CI_GATE_COVERAGE_INVENTORY"): "gate-coverage-manifest.json",
     ("jobs", "gate-plan", "outputs"): {"shards": "${{ steps.plan.outputs.shards }}", "full": "${{ steps.plan.outputs.full }}", "gap": "${{ steps.plan.outputs.gap }}", "complete": SHARD_GUARD_COMPLETE_EVENTS},
     ("jobs", "test", "needs"): "gate-plan",
-    ("jobs", "coverage", "needs"): ["gate-plan", "test"],
+    ("jobs", "tests-passed", "needs"): ["gate-plan", "test", "dependency-map", "pricing-check"],
 }
 SHARD_GUARD_TRANSFER_INPUTS = {
     SHARD_GUARD_UPLOAD_ACTION: {
@@ -146,22 +157,32 @@ def verify_gate_shard_workflow_contract(workflow):
             value = value[component]
         assert value == expected
     jobs = configuration["jobs"]
-    for job_name in ("test", "coverage"):
+    assert "coverage" not in jobs
+    for job_name in ("test", "tests-passed"):
         job = jobs[job_name]
-        assert not set(SHARD_GUARD_EXECUTION_OVERRIDES).intersection(job)
+        assert set(SHARD_GUARD_EXECUTION_OVERRIDES).intersection(job) == ({"if"} if job_name == "tests-passed" else set())
         assert job.get("env", {}) == (SHARD_GUARD_TEST_JOB_ENV if job_name == "test" else {})
         for step in job["steps"]:
             conditional_map_step = job_name == "test" and step.get("name") in SHARD_GUARD_MAP_STEP_NAMES
+            conditional_verification_step = job_name == "tests-passed" and step.get("id") in SHARD_GUARD_VERIFICATION_STEP_IDS
+            verdict_step = job_name == "tests-passed" and step is job["steps"][-SHARD_GUARD_ONE]
             overrides = set(SHARD_GUARD_EXECUTION_OVERRIDES).intersection(step)
-            assert overrides == ({"if"} if conditional_map_step else set())
+            assert overrides == ({"if"} if conditional_map_step or conditional_verification_step or verdict_step else set())
             if conditional_map_step:
                 assert step["if"] == SHARD_GUARD_MAP_EVENTS
-            is_coverage_verification = job_name == "coverage" and SHARD_GUARD_VERIFY_COMMAND in step.get("run", "").splitlines()
+            if conditional_verification_step:
+                assert step["if"] == SHARD_GUARD_VERIFICATION_CONDITION
+            if verdict_step:
+                assert step["if"] == "always()"
+            is_coverage_verification = job_name == "tests-passed" and SHARD_GUARD_VERIFY_COMMAND in step.get("run", "").splitlines()
             is_test_execution = (job_name == "test" and
                                  step.get("name") == "Test suite + coverage (offline — ENFORCED by the runner's dead proxy + stripped keys)")
             expected_env = (SHARD_GUARD_COVERAGE_STEP_ENV if is_coverage_verification else
-                            SHARD_GUARD_TEST_STEP_ENV if is_test_execution else {})
+                            SHARD_GUARD_TEST_STEP_ENV if is_test_execution else
+                            SHARD_GUARD_VERDICT_STEP_ENV if verdict_step else {})
             assert step.get("env", {}) == expected_env, "step environment overrides the gate contract"
+        if job_name == "tests-passed":
+            assert tuple(step.get("id") for step in job["steps"][:-SHARD_GUARD_ONE]) == SHARD_GUARD_VERIFICATION_STEP_IDS
     for job_name, required_blocks in SHARD_GUARD_REQUIRED_RUN_BLOCKS.items():
         run_blocks = [tuple(line.strip() for line in step["run"].splitlines()
                             if line.strip() and not line.lstrip().startswith("#"))
@@ -207,36 +228,44 @@ def verify_gate_shard_workflow_contract(workflow):
     assert '--timings-output "$RUNNER_TEMP/selection-plan/timings.json"' in plan_steps[SHARD_GUARD_ZERO]["run"]
     aggregate = jobs["tests-passed"]
     assert aggregate["if"] == "always()"
-    assert aggregate["needs"] == ["gate-plan", "test", "coverage", "dependency-map", "pricing-check"]
-    assert aggregate["steps"][0]["env"] == {
-        "TEST_RESULT": "${{ needs.test.result }}", "COVERAGE_RESULT": "${{ needs.coverage.result }}",
-        "DEPENDENCY_MAP_RESULT": "${{ needs.dependency-map.result }}", "PRICING_RESULT": "${{ needs.pricing-check.result }}",
-        "CI_COMPLETE_RUN": "${{ needs.gate-plan.outputs.complete }}",
-    }
-    assert aggregate["steps"][0]["run"] == ('test "$TEST_RESULT" = success\n'
-        'test "$COVERAGE_RESULT" = success\n'
-        'test "$PRICING_RESULT" = success\n'
+    assert aggregate["needs"] == ["gate-plan", "test", "dependency-map", "pricing-check"]
+    assert aggregate["steps"][-SHARD_GUARD_ONE]["env"] == SHARD_GUARD_VERDICT_STEP_ENV
+    assert aggregate["steps"][-SHARD_GUARD_ONE]["run"] == ('test "$TEST_RESULT" = success\n'
+        + ''.join(f'test "${key}" = success\n' for key in SHARD_GUARD_VERIFICATION_RESULT_KEYS)
+        + 'test "$PRICING_RESULT" = success\n'
         'if [ "$CI_COMPLETE_RUN" = true ]; then\n'
         '  test "$DEPENDENCY_MAP_RESULT" = success\nelse\n'
         '  test "$DEPENDENCY_MAP_RESULT" = skipped\nfi\n')
-    gate_command = aggregate["steps"][0]["run"]
-    for event, test_result, coverage_result, map_result, accepted in (
-        ("push", "success", "success", "success", True),
-        ("schedule", "success", "success", "success", True),
-        ("pull_request", "success", "success", "skipped", True),
-        ("workflow_dispatch", "success", "success", "success", True),
-        ("workflow_dispatch", "success", "success", "skipped", False),
-        ("push", "failure", "success", "success", False),
-        ("push", "success", "failure", "success", False),
-        ("push", "success", "success", "failure", False),
-        ("schedule", "success", "success", "skipped", False),
-        ("pull_request", "success", "success", "failure", False),
+    gate_command = aggregate["steps"][-SHARD_GUARD_ONE]["run"]
+    for event, test_result, map_result, accepted in (
+        ("push", "success", "success", True),
+        ("schedule", "success", "success", True),
+        ("pull_request", "success", "skipped", True),
+        ("workflow_dispatch", "success", "success", True),
+        ("workflow_dispatch", "success", "skipped", False),
+        ("push", "failure", "success", False),
+        ("push", "skipped", "success", False),
+        ("push", "success", "failure", False),
+        ("schedule", "success", "skipped", False),
+        ("pull_request", "success", "failure", False),
     ):
         gate_environment = dict(os.environ, CI_COMPLETE_RUN=str(event in ("push", "schedule", "workflow_dispatch")).lower(), TEST_RESULT=test_result,
-                                COVERAGE_RESULT=coverage_result, DEPENDENCY_MAP_RESULT=map_result,
-                                PRICING_RESULT="success")
+                                DEPENDENCY_MAP_RESULT=map_result, PRICING_RESULT="success",
+                                **dict.fromkeys(SHARD_GUARD_VERIFICATION_RESULT_KEYS, "success"))
         gate_result = subprocess.run(["bash", "-e", "-c", gate_command], env=gate_environment, check=False)
         assert (gate_result.returncode == 0) == accepted
+    for result_key in SHARD_GUARD_VERIFICATION_RESULT_KEYS:
+        for result in ("failure", "skipped"):
+            gate_environment = dict(os.environ, CI_COMPLETE_RUN="false", TEST_RESULT="success",
+                                    DEPENDENCY_MAP_RESULT="skipped", PRICING_RESULT="success",
+                                    **dict.fromkeys(SHARD_GUARD_VERIFICATION_RESULT_KEYS, "success"))
+            gate_environment[result_key] = result
+            assert subprocess.run(["bash", "-e", "-c", gate_command], env=gate_environment, check=False).returncode
+    pricing_failure_environment = dict(os.environ, CI_COMPLETE_RUN="false", TEST_RESULT="success",
+                                       DEPENDENCY_MAP_RESULT="skipped", PRICING_RESULT="failure",
+                                       **dict.fromkeys(SHARD_GUARD_VERIFICATION_RESULT_KEYS, "success"))
+    assert subprocess.run(["bash", "-e", "-c", gate_command],
+                          env=pricing_failure_environment, check=False).returncode
     map_steps = {step.get("name"): step for step in jobs["test"]["steps"] if step.get("name") in SHARD_GUARD_MAP_STEP_NAMES}
     assert set(map_steps) == set(SHARD_GUARD_MAP_STEP_NAMES)
     assert map_steps[SHARD_GUARD_MAP_STEP_NAMES[0]]["run"] == 'echo "SPENDGUARD_TEST_SHARD_DEPENDENCY_MAP=$RUNNER_TEMP/dependency-map.json" >> "$GITHUB_ENV"'
@@ -258,7 +287,7 @@ def verify_gate_shard_workflow_contract(workflow):
     assert dependency_steps["Publish exact-commit dependency map"]["with"] == {
         "name": "test-dependencies-${{ github.sha }}", "path": "${{ runner.temp }}/dependency-map.json", "if-no-files-found": "error"}
     # The exact command protocol must appear in executable run fields in order.
-    commands = [line.strip() for step in jobs["coverage"]["steps"]
+    commands = [line.strip() for step in aggregate["steps"]
                 for line in step.get("run", "").splitlines()]
     assert commands.count(SHARD_GUARD_VERIFY_COMMAND) == SHARD_GUARD_ONE
     assert commands.count(SHARD_GUARD_COMBINE_COMMAND) == SHARD_GUARD_ONE
@@ -278,7 +307,7 @@ shard_guard_parsed_workflow = yaml.load(shard_guard_workflow, Loader=yaml.BaseLo
 for shard_guard_env_fault in ({}, {"CI_GATE_FULL_SELECTION": "false"},
                               {**SHARD_GUARD_COVERAGE_STEP_ENV, "CI_GATE_TIMINGS": ""}):
     shard_guard_env_workflow = copy.deepcopy(shard_guard_parsed_workflow)
-    for shard_guard_env_step in shard_guard_env_workflow["jobs"]["coverage"]["steps"]:
+    for shard_guard_env_step in shard_guard_env_workflow["jobs"]["tests-passed"]["steps"]:
         if SHARD_GUARD_VERIFY_COMMAND in shard_guard_env_step.get("run", "").splitlines():
             shard_guard_env_step["env"] = shard_guard_env_fault
     assert_gate_shard_evidence_refused(
@@ -318,7 +347,7 @@ for shard_guard_job_name, shard_guard_required_blocks in SHARD_GUARD_REQUIRED_RU
         assert_gate_shard_evidence_refused(
             lambda shard_guard_run_fault=shard_guard_run_fault: verify_gate_shard_workflow_contract(
                 yaml.dump(shard_guard_run_fault)), AssertionError)
-for shard_guard_job_name in ("test", "coverage"):
+for shard_guard_job_name in ("test", "tests-passed"):
     shard_guard_job_configuration = shard_guard_parsed_workflow["jobs"][shard_guard_job_name]
     for shard_guard_override, shard_guard_override_value in SHARD_GUARD_EXECUTION_FAULTS.items():
         shard_guard_execution_fault = copy.deepcopy(shard_guard_parsed_workflow)
@@ -366,7 +395,7 @@ for shard_guard_job, shard_guard_action, shard_guard_field, _ in SHARD_GUARD_TRA
     assert_gate_shard_evidence_refused(lambda shard_guard_fault=shard_guard_fault: verify_gate_shard_workflow_contract(
         yaml.dump(shard_guard_fault)), AssertionError)
 shard_guard_command_fault = copy.deepcopy(shard_guard_parsed_workflow)
-for shard_guard_step in shard_guard_command_fault["jobs"]["coverage"]["steps"]:
+for shard_guard_step in shard_guard_command_fault["jobs"]["tests-passed"]["steps"]:
     if "run" in shard_guard_step:
         shard_guard_step["run"] = shard_guard_step["run"].replace(
             SHARD_GUARD_VERIFY_COMMAND, "", SHARD_GUARD_ONE)
@@ -374,7 +403,7 @@ shard_guard_command_fault["disabled-configuration"] = SHARD_GUARD_VERIFY_COMMAND
 assert_gate_shard_evidence_refused(lambda: verify_gate_shard_workflow_contract(
     yaml.dump(shard_guard_command_fault)), AssertionError)
 shard_guard_order_fault = copy.deepcopy(shard_guard_parsed_workflow)
-for shard_guard_step in shard_guard_order_fault["jobs"]["coverage"]["steps"]:
+for shard_guard_step in shard_guard_order_fault["jobs"]["tests-passed"]["steps"]:
     shard_guard_lines = shard_guard_step.get("run", "").splitlines()
     if SHARD_GUARD_VERIFY_COMMAND in shard_guard_lines and SHARD_GUARD_COMBINE_COMMAND in shard_guard_lines:
         shard_guard_verify_index = shard_guard_lines.index(SHARD_GUARD_VERIFY_COMMAND)
@@ -384,6 +413,17 @@ for shard_guard_step in shard_guard_order_fault["jobs"]["coverage"]["steps"]:
         shard_guard_step["run"] = "\n".join(shard_guard_lines)
 assert_gate_shard_evidence_refused(lambda: verify_gate_shard_workflow_contract(
     yaml.dump(shard_guard_order_fault)), AssertionError)
+shard_guard_verdict_fault = copy.deepcopy(shard_guard_parsed_workflow)
+shard_guard_verdict = shard_guard_verdict_fault["jobs"]["tests-passed"]["steps"][-SHARD_GUARD_ONE]
+shard_guard_verdict["run"] = shard_guard_verdict["run"].replace('test "$COVERAGE_RESULT" = success\n', "")
+assert_gate_shard_evidence_refused(lambda: verify_gate_shard_workflow_contract(
+    yaml.dump(shard_guard_verdict_fault)), AssertionError)
+shard_guard_conditional_fault = copy.deepcopy(shard_guard_parsed_workflow)
+for shard_guard_step in shard_guard_conditional_fault["jobs"]["tests-passed"]["steps"]:
+    if shard_guard_step.get("id") == "coverage":
+        shard_guard_step["if"] = "${{ always() && needs.test.result == 'success' && needs.pricing-check.result == 'success' }}"
+assert_gate_shard_evidence_refused(lambda: verify_gate_shard_workflow_contract(
+    yaml.dump(shard_guard_conditional_fault)), AssertionError)
 
 
 shard_guard_nodeids = [SHARD_GUARD_FIXTURE_NODEID.format(index=index)
