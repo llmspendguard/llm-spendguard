@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from spendguard.analyze.cost_estimation import provider_tokens
-from spendguard.generate.execution import (adapters, antigravity_exec, codex_exec, grok_exec, kimi_exec,
+from spendguard.generate.execution import (adapters, antigravity_exec, codex_exec, grok_exec, kimi_exec, lane_health,
                                             subscription_exec, vendor_call, zai_exec, zcode_exec)
 from spendguard.interface import crossllm
 from spendguard.manage.routing import lane_balance
@@ -75,10 +75,20 @@ class StandInVendor:
         tokens = max(3, provider_tokens.count_text(consumed)) if self.reported_tokens is None else self.reported_tokens
         return consumed[-len(END_MARKER):], tokens
 
-    def run_program(self, command, admit_spawn, **_kwargs):
+    def run_program(self, command, admit_spawn, **kwargs):
         admit_spawn(lambda: None)
+        if "--input-format" in command:
+            return SimpleNamespace(returncode=0, stdout=self.answer_streamed_messages(kwargs["input"]), stderr="")
         sent = command[command.index(self.prompt_flag) + 1]
         return SimpleNamespace(returncode=0, stdout=self.reply(*self.answer(sent)), stderr="")
+
+    def answer_streamed_messages(self, stdin):
+        """One result per message, as agy prints them; the last one answers the joined text with the total usage."""
+        messages = [json.loads(line)["message"]["content"][0]["text"] for line in stdin.splitlines()]
+        notes = (antigravity_exec.AGY_MORE_TEXT_NOTE, antigravity_exec.AGY_LAST_TEXT_NOTE)
+        sent = "".join(message.removesuffix(notes[0]).removesuffix(notes[1]) for message in messages)
+        replies = [agy_reply("OK", 1)] * (len(messages) - 1) + [self.reply(*self.answer(sent))]
+        return "".join(json.dumps({"event": "result", "result": json.loads(reply)}) + "\n" for reply in replies)
 
     def run_warm(self, prompt, admission_callback=None, admit_prompt=None, **_kwargs):
         if admission_callback is not None:
@@ -182,6 +192,8 @@ class PlanRouteConsumesWholePrompt(unittest.TestCase):
             stack.enter_context(patch.dict(os.environ, {"SPENDGUARD_ADVISOR_EXECUTOR": lane}))
             stack.enter_context(patch.object(config, "lane_exec_env", return_value={}))
             stack.enter_context(patch.object(adapters, "_authoritative_lane_auth_status", return_value=None))
+            # What a prompt argument may hold differs between machines; the carrying tests cover that limit.
+            stack.enter_context(patch.object(lane_health, "_argument_space_limit", return_value=None))
             ROUTE_STAND_INS[route][1](stack, vendor)
             if call is not None:
                 return call(model, prompt), vendor

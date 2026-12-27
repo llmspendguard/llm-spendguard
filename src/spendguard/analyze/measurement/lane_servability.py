@@ -481,3 +481,161 @@ def audit_merge_lane_marks(lane, served, rejected, asof=None, *, basis=None, lis
     from ._lane_servability_evidence import merge_servability_marks_with_audit
     return merge_servability_marks_with_audit(lane, served, rejected, _servability_provider_lanes,
                                                asof=asof, basis=basis, listing_ids=listing_ids)
+
+# ── HOW MUCH TEXT A LANE CARRIES WHOLE ──────────────────────────────────────────────────────────────────────────
+CARRIED_SIZE_INTENT = "spendguard:lane-carried-size"
+CARRIED_SIZE_CODE_BYTES = 8                # random bytes per planted code; 16 hexadecimal characters in the text
+CARRIED_SIZE_QUESTION = ("The text below holds {count} lines of the form 'CODE <16 characters>'. "
+                         "Reply with every code you can see, in order, one per line, and nothing else.\n")
+
+
+def _carried_size_probe_text(prompt_bytes, planted_codes):
+    """(text of exactly `prompt_bytes`, the codes, the byte offset where each code ends): codes spread evenly."""
+    import secrets
+    if planted_codes < 1:
+        raise ValueError("planted_codes must be at least 1")
+    question = CARRIED_SIZE_QUESTION.format(count=planted_codes)
+    codes = []
+    while len(codes) < planted_codes:
+        code = secrets.token_hex(CARRIED_SIZE_CODE_BYTES)
+        if code not in codes:
+            codes.append(code)
+    body_bytes = prompt_bytes - 2 * len(question)       # asked before and after: a cut at either end leaves one
+    code_line_bytes = len(f"\nCODE {codes[0]}\n")
+    if body_bytes // planted_codes < code_line_bytes:
+        raise ValueError(f"prompt_bytes={prompt_bytes} is too small for {planted_codes} codes: at least "
+                         f"{2 * len(question) + planted_codes * code_line_bytes} bytes are needed")
+    text, ends, line_number = question, [], 0
+    for index, code in enumerate(codes):
+        segment_end = len(question) + body_bytes * (index + 1) // planted_codes
+        lines, size, filler_bytes = [], 0, segment_end - code_line_bytes - len(text)
+        while size < filler_bytes:
+            lines.append(f"Line {line_number}: the committee reviewed the quarterly plan.\n")
+            size += len(lines[-1])
+            line_number += 1
+        text += "".join(lines)[:filler_bytes] + f"\nCODE {code}\n"
+        ends.append(len(text) - 1)
+    return text + question, codes, ends
+
+
+def _estimated_plan_price(lane, model, provider, tokens):
+    """(plan price in dollars or None, API price equivalent or None, what the plan price rests on)."""
+    from spendguard.analyze.treasury import lane_plan_economics
+    from spendguard.store.reference_data import realtime_cost
+    try:
+        api_equivalent = float(realtime_cost(model, tokens, 0, provider=provider))
+    except (KeyError, TypeError, ValueError):
+        api_equivalent = None
+    row = next((row for row in lane_plan_economics() if row.get("lane") == lane and row.get("converged")), None)
+    rate = ((row or {}).get("binding") or {}).get("eff_usd_per_tok")
+    if rate is None:
+        return None, api_equivalent, "unknown: this lane's plan allowance has not been measured yet"
+    return float(rate) * tokens, api_equivalent, "monthly plan fee divided by the lane's measured allowance"
+
+
+def _carried_size_from_codes(found, ends, prompt_bytes):
+    """(bytes that arrived, whether the missing codes are one cut at one end) from which codes came back."""
+    if all(found):
+        return prompt_bytes, False
+    if not any(found):
+        return 0, False
+    first_missing, last_found = found.index(False), len(found) - 1 - found[::-1].index(True)
+    if first_missing > last_found:                      # the end is gone
+        return ends[last_found], True
+    if all(found[found.index(True):]):                  # the start is gone
+        return prompt_bytes - ends[found.index(True) - 1], True
+    return 0, False
+
+
+def _carried_size_measurement(result, codes, ends, prompt_bytes, model, previous):
+    """(status, measurement) from one answered probe: "cut" and "carried_whole" are stored, "inconclusive" is not."""
+    import datetime
+    from spendguard.generate.execution import CONSUMPTION_NOT_VERIFIABLE
+    from spendguard.manage.token_operations import LANE_PROMPT_NOT_CONSUMED_WHOLE
+    answer = result.get("text") or result.get("withheld_text")
+    found = [code in answer for code in codes]
+    carried, cut_at_one_end = _carried_size_from_codes(found, ends, prompt_bytes)
+    # Without a vendor token count the codes are the only evidence: one end missing in an unbroken run is then a cut.
+    codes_decide = result.get("prompt_consumption") == CONSUMPTION_NOT_VERIFIABLE and cut_at_one_end
+    cut = result.get("reason") == LANE_PROMPT_NOT_CONSUMED_WHOLE or codes_decide
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    messages = result.get("prompt_messages") or 1
+    measurement = {"measured_at": now, "model": model, "bytes_sent": prompt_bytes, "codes_planted": len(codes),
+                   "codes_found": sum(found),
+                   "last_code_found": max((n for n, seen in enumerate(found, 1) if seen), default=None),
+                   "vendor_reported_input_tokens":
+                       result.get("in_tok") if result.get("in_tok_basis") == "reported" else None,
+                   "prompt_consumption": result.get("prompt_consumption"), "messages": messages,
+                   "seconds": result.get("latency"),
+                   "limit_evidence": "planted codes only" if codes_decide else "planted codes and vendor evidence"}
+    limits = {key: value for key, value in previous.items() if key.startswith(("message_limit_", "prompt_limit_"))}
+    limit = "message_limit" if messages == 1 else "prompt_limit"        # what this call can say something about
+    if all(found) and not cut:
+        if limits.get(f"{limit}_bytes", prompt_bytes) < prompt_bytes:   # it carried more than the old limit said
+            limits = {key: value for key, value in limits.items() if not key.startswith(limit)}
+        return "carried_whole", {**measurement, "carried_bytes": carried, **limits}
+    if cut and cut_at_one_end:
+        return "cut", {**measurement, "carried_bytes": carried, **limits,
+                       f"{limit}_bytes": carried, f"{limit}_measured_at": now}
+    return "inconclusive", measurement
+
+
+def _send_carried_size_probe(route, provider, model, probe):
+    """Make the one confirmed call and store what it proved."""
+    from spendguard.generate.execution import measuring_lane_carriage
+    from spendguard.manage.token_operations import (LANE_PROMPT_NOT_CONSUMED_WHOLE, LANE_PROMPT_OVER_CARRYING_LIMIT,
+                                                    measured_lane_carriage, record_measured_lane_carriage)
+    from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+    text, codes, ends = probe
+    with measuring_lane_carriage(), _call_corpus_accessors.resolve_calls_context(intent=CARRIED_SIZE_INTENT):
+        result = _execution_accessors.resolve_call(f"{provider}:{model}", text, executor=route, sig=CARRIED_SIZE_INTENT,
+                                                   no_metered_fallback=True, no_substitution=True)
+    reason, error = result.get("reason"), result.get("error")
+    if reason == LANE_PROMPT_OVER_CARRYING_LIMIT:
+        return {"status": "refused", "error": error}
+    if not (result.get("text") or result.get("withheld_text")) or (error and reason != LANE_PROMPT_NOT_CONSUMED_WHOLE):
+        return {"status": "failed", "error": error or "the route returned no text"}
+    status, measurement = _carried_size_measurement(result, codes, ends, len(text), model, measured_lane_carriage(route))
+    if status == "inconclusive":    # the model may simply have left some codes out
+        return {"status": status, "measurement": measurement,
+                "error": error or "codes are missing from the reply, but nothing shows the prompt was cut"}
+    record_measured_lane_carriage(route, measurement)
+    return {"status": status, "measurement": measurement}
+
+
+def measure_lane_carried_size(route: str, prompt_bytes: int, planted_codes: int, model: str = "",
+                              confirm: bool = False) -> dict:
+    """Measure how much text one plan route carries whole, with synthetic text and planted random codes.
+
+    Without `confirm` nothing is sent: the reply holds the size, the estimated tokens and the estimated plan price.
+    With `confirm` one real call goes through the normal call path, and what arrived is stored with its date. A cut
+    prompt sets the route's carrying limit, which every later call and every route choice then uses.
+    """
+    from spendguard.analyze.cost_estimation import count_text_tokens
+    from spendguard.generate.execution import (carrying_limit_of_lane, decide_lane_prompt_carriage,
+                                               measuring_lane_carriage)
+    from spendguard.manage.token_operations import measured_lane_carriage
+    from spendguard.store.reference_data import all_lanes, lane_spec, reference_data_accessors
+    spec = lane_spec(route)
+    if not spec:
+        raise ValueError(f"unknown plan route {route!r}; known routes: {', '.join(all_lanes())}")
+    provider = spec["provider"]
+    model = model or reference_data_accessors.resolve_configured_base(route)
+    if not model:
+        raise ValueError(f"no model is configured for {route!r}; pass one")
+    model = model.split(":", 1)[-1]
+    probe = _carried_size_probe_text(prompt_bytes, planted_codes)
+    tokens = count_text_tokens(probe[0], provider=provider, model=model)
+    plan_price, api_equivalent, price_basis = _estimated_plan_price(route, model, provider, tokens)
+    with measuring_lane_carriage():
+        carriage = decide_lane_prompt_carriage(route, probe[0], model=model)
+    limit_bytes, limit_source = carrying_limit_of_lane(route)
+    report = {"status": "estimate", "route": route, "model": model, "prompt_bytes": prompt_bytes,
+              "planted_codes": planted_codes, "estimated_input_tokens": tokens,
+              "estimated_plan_price_usd": plan_price, "estimated_plan_price_basis": price_basis,
+              "api_price_equivalent_usd": api_equivalent, "would_travel_as": carriage.how,
+              "message_limit_bytes": limit_bytes, "message_limit_source": limit_source,
+              "last_measurement": measured_lane_carriage(route) or "not measured"}
+    if not confirm:
+        return {**report, "note": "Nothing was sent. Confirm to make one real call on this plan."}
+    return {**report, **_send_carried_size_probe(route, provider, model, probe)}

@@ -34,7 +34,7 @@ vc.served_check = lambda vendor, m: "unserved"                 # force it past t
 catalog.live_model_ids = lambda v: ["gpt-cand-a", "gpt-cand-b"]
 catalog.lane_model_ids = lambda v: []
 models.facts = lambda m: {}                                    # no prior cached verdict → it runs the resolver call
-plan_admission.ready_meta_model = lambda d: d
+plan_admission.ready_meta_model = lambda d, prompt=None, system=None: d
 config.advisor_model = lambda: "anthropic:claude-x"
 _added = []
 models.add_fact = lambda requested, key, val, **kw: _added.append((requested, key, val))

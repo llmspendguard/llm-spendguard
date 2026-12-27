@@ -50,7 +50,7 @@ try:
     # ── (a)+(b): a pinned call INHERITING the default best-value -> pin_model=True, keeps the model, non-empty ──
     print("-- (a)/(b) default-inherited best-value on a pinned call: effort-only, keeps the model, normal result --")
 
-    def _sel_nopick(intent, requested_model, pin_model=False, quality_target=None, prompt=None):
+    def _sel_nopick(intent, requested_model, pin_model=False, quality_target=None, prompt=None, system=None):
         seen["pin_model"] = pin_model
         return {"model": None, "effort": None, "why": "best-value: no data", "considered": {}}
 

@@ -44,6 +44,7 @@ from .lane_health import (  # noqa: F401  (compatibility re-exports remain publi
     _lane_cooling, _lane_cool,
     _lane_model_cooling, _lane_model_cool,
     _lane_note_ok, _lane_too_big, _learn_from_fallback, check_lane_consumed_whole_prompt,
+    lane_carries_prompt, refuse_uncarriable_lane_prompt,
     _LaneAnnounceThrottle, _lane_announce,
     _surface_lane_down, _lane_chatter, _surface_lane_auth,
     _authoritative_lane_auth_status, _surface_confirmed_lane_logout,
@@ -1073,7 +1074,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                 # "no data yet" degrades to the caller's OWN model at a sane effort (a normal result), never to
                 # "no pick -> no answer". (An explicit, UNPINNED best-value still infers an intent from the prompt.)
                 _pick = _bv.select_model_effort(_bv_intent, model, pin_model=(no_substitution or not _bv_explicit),
-                                                prompt=prompt)
+                                                prompt=prompt, system=system)
             except _bvg.resolve_deliberate_stop_types():
                 raise                                  # a spend refusal / deadline from the advisor PROPAGATES as a
                 #                                        TYPED stop (a consumer can distinguish it) — NEVER swallowed to
@@ -1114,7 +1115,8 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     _plan_redirect = None
     if (intent or sig) and not _caller_model_pin and not _probe and not images:
         import spendguard.manage.admission.admission_accessors as _pa
-        _plan_redirect = _pa.resolve_decide(model, intent or sig, auth_over_quota=auth_over_quota)
+        _plan_redirect = _pa.resolve_decide(model, intent or sig, auth_over_quota=auth_over_quota,
+                                            prompt=prompt, system=system)
         if _plan_redirect.get("action") == "refuse":
             from ... import config as _refused_config, routing_audit as _refused_audit
             from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
@@ -2039,7 +2041,9 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             _lane_refusal_reason = f"ambient-api: executor={_eff_executor} does not enable {_configured_lane}"
         else:
             _lane_refusal_reason = "not-eligible"
-    if _lane and _lane_too_big(_lane[0], prompt):
+    if _lane and (_lane_too_big(_lane[0], prompt) or (
+            allow_metered_fallback and not no_metered_fallback       # the caller chose this vendor's API as the way out
+            and not lane_carries_prompt(_lane[0], prompt, system, model=raw))):
         _lane_refusal_reason = "too-big"
         _lane = None
     elif _lane and _exact_lane_gate_reason(enabled=True, marked_unserved=False,
@@ -2297,6 +2301,10 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 refusal.reason, refusal.lane, refusal.retry_after = "miss:rate_limited", lane_name, delay
                 raise refusal
             _wait_lane_recovery(delay, deadline)
+        _carrying_refusal = refuse_uncarriable_lane_prompt(lane_name, prompt, _lane_sys, model=_lane_model)
+        if _carrying_refusal:                          # refused here, on the named vendor: never moved, nothing started
+            return {**base, **_record_lane_attempt_failure(_carrying_refusal, 0.0, 0, _lane_sys),
+                    "executor": lane_name, "lane_recovery": _recovery.events}
         s = lane_recovery.retry_free_lane(_call_lane, _recovery, deadline=_lane_deadline,
                                           retry_rejection=_retry_lane_rejection,
                                           invoke_rejected_retry=_call_lane, wait_for_retry=_wait_lane_recovery)
@@ -2308,7 +2316,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 return {**base, **s, "executor": lane_name, "lane_recovery": _recovery.events}
         if s.get("_admitted_no_retry"):
             return {**base, **s, "executor": lane_name, "lane_recovery": _recovery.events}
-        if s.get("reason") in ("dispatch_saturated", lane_recovery.LANE_RECOVERY_AMBIGUOUS_ADMISSION):
+        if s.get("reason") in ("dispatch_saturated", lane_recovery.LANE_RECOVERY_AMBIGUOUS_ADMISSION,
+                               lane_recovery.LANE_PROMPT_OVER_CARRYING_LIMIT):
             return {**base, **s, "text": None, "error": s.get("error"), "reason": s["reason"],
                     "executor": lane_name, "lane_recovery": _recovery.events}
         # A "$0 plan reply" is only a real answer if it has CONTENT and — when a shape was requested — SATISFIES it.
@@ -2348,6 +2357,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     "latency": s.get("latency", 0.0), "cost": 0.0, "executor": lane_name,
                     "effort": _applied_eff, "finish_reason": s.get("finish_reason"), "error": None,
                     "in_tok_basis": s.get("in_tok_basis"), "prompt_consumption": s.get("prompt_consumption"),
+                    "prompt_messages": s.get("prompt_messages", 1),
+                    "vendor_turns": s.get("vendor_turns"),
                     "listing_unverified": _listing_unverified}
         # STRUCTURED miss reason — a CODE, not the free-form error string — so a consumer splits shed vs shape vs
         # empty vs quota without parsing prose (the lane twin of the vision runner's reason codes). The branch below
@@ -2421,12 +2432,12 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 import spendguard.manage.admission.admission_accessors as _recovery_admission
                 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
                 _intent = (_call_corpus_accessors.resolve_calls_current() or {}).get("intent")
-                _free_subs = lane_balance.quality_equivalent_free_substitutes(_intent, model,
-                                                                              excluded=[lane_name])
+                _free_subs = lane_balance.quality_equivalent_free_substitutes(
+                    _intent, model, excluded=[lane_name], prompt=prompt, system=system)
                 _free_subs = [candidate for candidate in _free_subs
                               if _recovery_admission.resolve__ready(_LANES.get(provider_for(candidate), (None,))[0])]
                 if not _free_subs and _intent:
-                    _ready_alt = _recovery_admission.resolve__best_ready_alt_lane(lane_name)
+                    _ready_alt = _recovery_admission.resolve__best_ready_alt_lane(lane_name, prompt=prompt, system=system)
                     if _ready_alt:
                         _free_subs = [_ready_alt[1]]
             except Exception as _quality_error:
@@ -3584,7 +3595,7 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
             from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
             _sub, _why = lane_balance.route_decision(
                 (_call_corpus_accessors.resolve_calls_current() or {}).get("intent"), model,
-                **({"excluded": _share_excluded} if _share_excluded else {}))
+                prompt=prompt, system=kw.get("system"), **({"excluded": _share_excluded} if _share_excluded else {}))
             if _sub in _share_excluded:
                 _sub, _why = None, "share-refused substitute excluded"
         except Exception:

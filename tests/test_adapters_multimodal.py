@@ -92,7 +92,7 @@ class _AnthroClient:
 _fake = types.ModuleType("anthropic")
 _fake.Anthropic = _AnthroClient
 sys.modules["anthropic"] = _fake
-lane_balance.route_decision = lambda intent, model, reactive=False: (None, "no sub (test)")   # isolate substitution
+lane_balance.route_decision = lambda intent, model, reactive=False, prompt=None, system=None: (None, "no sub (test)")   # isolate substitution
 
 r = adapters.call("claude-haiku-4-5", "Describe this image.", images=[PNG], max_tokens=64)
 content = (_captured.get("messages") or [{}])[0].get("content")

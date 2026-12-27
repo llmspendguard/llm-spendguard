@@ -57,7 +57,7 @@ model_catalog.vision_capable = lambda m: True if m == "openai:gpt-vision-x" else
 
 
 def _pick_model(cand):
-    return lambda intent, requested_model, pin_model=False, quality_target=None, prompt=None: {
+    return lambda intent, requested_model, pin_model=False, quality_target=None, prompt=None, system=None: {
         "model": cand, "effort": None, "why": "test-pick %s" % cand, "considered": {}}
 
 

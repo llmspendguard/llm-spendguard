@@ -345,7 +345,8 @@ def run_bakeoff(intent, task, system=None, reasoning=None, timeout_s=None, *, ma
     from ...store.reference_data import reference_data_accessors
     dl = config._cfg_get("advisor", "delegate_lanes", None)
     arms = reference_data_accessors.resolve_arms(dl) if dl else reference_data_accessors.resolve_arms()
-    live = [a for a in arms if not _arm_cooling(*a)]
+    from spendguard.generate.execution import lane_carries_prompt
+    live = [a for a in arms if not _arm_cooling(*a) and lane_carries_prompt(a[0], task, system)]
     if len(live) < 2:
         return None
     st = arm_stats(intent)
@@ -419,6 +420,8 @@ def bandit_call(intent, task, system=None, reasoning=None, timeout_s=None, *, ma
     from ...store.reference_data import reference_data_accessors
     dl = config._cfg_get("advisor", "delegate_lanes", None)
     arms = reference_data_accessors.resolve_arms(dl) if dl else reference_data_accessors.resolve_arms()
+    from spendguard.generate.execution import lane_carries_prompt
+    arms = [arm for arm in arms if lane_carries_prompt(arm[0], task, system)]
     if should_bakeoff(intent, arms):
         res = run_bakeoff(intent, task, system, reasoning, timeout_s, max_tokens=max_tokens)
         if res and res.get("text"):

@@ -290,7 +290,14 @@ def classify_task(task, files=None, provider="auto", exclude_plans=None):
     menu = [explicit] if explicit else sorted(plan for plan in plans if plan not in excluded)
     if not menu:
         return {"error": "no eligible configured plans remain after exclusions"}
-    prompt = (f"TASK (complete):\n{task}\n{_whole_file_evidence(files)}\n\n"
+    evidence = _whole_file_evidence(files)
+    if not explicit:                               # a named plan stays, and is refused with the numbers if it is too small
+        from spendguard.generate.execution import lane_carries_prompt
+        menu = [plan for plan in menu if any(
+            lane_carries_prompt(plan, task + evidence, agentic=agentic) for agentic in (False, True))]
+        if not menu:
+            return {"error": f"no configured plan carries this task whole ({len((task + evidence).encode())} bytes)"}
+    prompt = (f"TASK (complete):\n{task}\n{evidence}\n\n"
               f"ROUTE BOUNDARY DATA: {json.dumps(DELEGATE_CONTEXT_BOUNDARY, sort_keys=True)}\n"
               f"CONFIGURED PLAN NAMES: {json.dumps(menu)}\n"
               f"Provider is {'fixed to ' + explicit if explicit else 'for you to choose from that exact list'}. "

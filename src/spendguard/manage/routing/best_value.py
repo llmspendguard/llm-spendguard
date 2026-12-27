@@ -144,7 +144,7 @@ def _evidence_fingerprint(intent):
         return None
 
 
-def select_model_effort(intent, requested_model, pin_model=False, quality_target=None, prompt=None):
+def select_model_effort(intent, requested_model, pin_model=False, quality_target=None, prompt=None, system=None):
     """Resolve the best-value (model, effort) for `intent`. ALWAYS returns a dict; `model` is None when there is no basis to choose
     (the caller then keeps its named model). `considered` records how the choice was made (source + candidate
     count + the advisor's note) so a recommendation is never a black box. When no `intent` is given but a `prompt`
@@ -177,7 +177,7 @@ def select_model_effort(intent, requested_model, pin_model=False, quality_target
     # caller-independent: every model=None / explicit best-value path reaches this selector. The advisor remains the
     # honest fallback only when no eligible $0 lane can serve.
     try:
-        free_lane_pick = gate.resolve__best_ready_alt_lane(None, tier="cheap")
+        free_lane_pick = gate.resolve__best_ready_alt_lane(None, tier="cheap", prompt=prompt, system=system)
     except Exception as free_lane_error:
         if gate.resolve_is_deliberate_stop(free_lane_error):
             raise
@@ -199,6 +199,16 @@ def select_model_effort(intent, requested_model, pin_model=False, quality_target
         cons = dict(v["considered"]); cons["cached"] = bool(from_cache)
         if not v["model"]:
             return dict(model=None, effort=None, why=v["why_base"], considered=cons)
+        # The size check belongs to this prompt, so it runs on every render and is never part of the cached verdict.
+        from spendguard.generate.execution import lane_carries_prompt
+        try:
+            lane = _execution_accessors.resolve__LANES().get(
+                _execution_accessors.resolve_provider_for(v["model"]), (None,))[0]
+        except ValueError:                              # a model of no known provider rides no plan route
+            lane = None
+        if lane and not lane_carries_prompt(lane, prompt, system):
+            return dict(model=None, effort=None, considered=cons,
+                        why=f"best-value: {v['model']} rides {lane}, which cannot carry this prompt whole")
         e = models.effort_for(v["model"], intent)
         return dict(model=v["model"], effort=e, considered=cons,
                     why="best-value: %s%s — %s" % (v["model"], ("@" + e) if e else "", v["why_base"]))
@@ -265,7 +275,7 @@ def _infer_intent(prompt):
                    "properties": {"intent": {"type": ["string", "null"]}}}
         try:
             import spendguard.manage.admission.admission_accessors as plan_admission
-            _judge = plan_admission.resolve_ready_meta_model(config.advisor_judge_model())  # off a capped plan to a READY provider
+            _judge = plan_admission.resolve_ready_meta_model(config.advisor_judge_model(), prompt)  # off a capped plan to a READY provider
             with _call_corpus_accessors.resolve_calls_context(intent="spendguard:infer-intent"):
                 r = _execution_accessors.resolve_call(_judge,
                                   "Known intents:\n%s\n\nTASK PROMPT:\n%s" % ("\n".join("- " + k for k in known), prompt),

@@ -93,17 +93,19 @@ def _ready(lane):
     return _exact_lane_state_gates(headroom=headroom)["headroom"]["status"] != "fail"
 
 
-def _best_ready_alt_lane(primary, tier="cheap", excluded=None):
+def _best_ready_alt_lane(primary, tier="cheap", excluded=None, prompt=None, system=None):
     """The best READY alternative lane to `primary` — a DIFFERENT provider's lane that can serve, ranked by
     route_utility (headroom / least-loaded → spread the shed across free plans, never pile it on one). Returns
     (lane, model) or None. This is the AVAILABILITY core shared by decide()'s fallback tier and ready_meta_model: an
     UNPROVEN but SUBSTITUTABLE call can still be SERVED on a ready free lane rather than refused, because the caller
-    declared the model substitutable (a pinned / measurement call never reaches here). $0 (cached status), never raises."""
+    declared the model substitutable (a pinned / measurement call never reaches here). $0 (cached status), never raises.
+    A lane that cannot carry `prompt` whole is not an alternative."""
+    from spendguard.generate.execution import lane_carries_prompt
     from ... import route_utility
     ready = []
     excluded = set(excluded or ())
     for lane in reference_data_accessors.resolve_lanes():
-        if lane == primary or lane in excluded or not _ready(lane):
+        if lane == primary or lane in excluded or not _ready(lane) or not lane_carries_prompt(lane, prompt, system):
             continue
         m = (reference_data_accessors.resolve_lane_model_for_tier(lane, tier)
              or reference_data_accessors.resolve_configured_base(lane))
@@ -143,12 +145,13 @@ def _admission_reason_class(risk):
     return "quota-admission"
 
 
-def decide(model, intent, auth_over_quota=False):
+def decide(model, intent, auth_over_quota=False, prompt=None, system=None):
     """Return a zero-spend routing decision for a labelled, substitutable call.
 
     Alternatives come only from the existing propose→confirm registry: the agentic meaning decision has already
     happened. This hot path performs fixed structured filtering and never invents interchangeability.
     """
+    from spendguard.generate.execution import lane_carries_prompt
     from ... import lane_balance
     provider = _execution_accessors.resolve_provider_for(model)
     primary = _execution_accessors.resolve__LANES().get(provider, (None,))[0]
@@ -165,6 +168,8 @@ def decide(model, intent, auth_over_quota=False):
         intent, primary, _ready, _platform_accessors.resolve_lane_headroom(do_fetch=False))
     if eligible:
         for lane, chosen in eligible:
+            if not lane_carries_prompt(lane, prompt, system):
+                continue
             if not lane_balance.plan_redirect_candidate_admitted(
                     lane, chosen, primary, _ready, token_costs, auth_over_quota, share_failures, share_excluded):
                 continue
@@ -180,13 +185,18 @@ def decide(model, intent, auth_over_quota=False):
     # uses), which is what lanes are FOR. Only refuse when NOTHING ready can serve. Config-gated
     # (plan_admission.availability_fallback, default on) so the old proven-only posture is one setting away.
     if str(config._cfg_get("plan_admission", "availability_fallback", True)).strip().lower() not in ("0", "false", "no", "off"):
-        alt = (_best_ready_alt_lane(primary) if not share_excluded else
-               _best_ready_alt_lane(primary, excluded=share_excluded))
+        carriage_args = {}
+        if share_excluded:
+            carriage_args["excluded"] = share_excluded
+        if prompt is not None or system is not None:
+            carriage_args.update(prompt=prompt, system=system)
+        alt = _best_ready_alt_lane(primary, **carriage_args)
         while alt:
             lane, chosen = alt
             if not lane_balance.plan_redirect_candidate_admitted(
                     lane, chosen, primary, _ready, token_costs, auth_over_quota, share_failures, share_excluded):
-                alt = _best_ready_alt_lane(primary, excluded=share_excluded)
+                carriage_args["excluded"] = share_excluded
+                alt = _best_ready_alt_lane(primary, **carriage_args)
                 continue
             why = _admission_base_reason(risk) + " → ready lane (substitutable, no confirmed substitute)"
             return {"action": "redirect", "model": chosen, "lane": lane, "reason": why,
@@ -205,7 +215,7 @@ def decide(model, intent, auth_over_quota=False):
             "reason": reason, "risk": risk, "candidate_estimates": [], "share_failures": share_failures}
 
 
-def ready_meta_model(default_model):
+def ready_meta_model(default_model, prompt=None, system=None):
     """Pick the model for a spendguard-INTERNAL meta/discretionary call (the batchable judge, the served-model
     resolver, best-value synthesis) that rides a READY provider. Provider-AGNOSTIC by design: for spendguard's own
     cheap meta judgements the model is NOT the measurement — any sufficiently-cheap ready provider will do, and the
@@ -221,9 +231,10 @@ def ready_meta_model(default_model):
     try:
         prov = _execution_accessors.resolve_provider_for(default_model)
         primary = _execution_accessors.resolve__LANES().get(prov, (None,))[0]
-        if not primary or not lane_risk(primary)["at_risk"]:
+        from spendguard.generate.execution import lane_carries_prompt
+        if not primary or (not lane_risk(primary)["at_risk"] and lane_carries_prompt(primary, prompt, system)):
             return default_model                          # the default's own plan is healthy → keep it
-        alt = _best_ready_alt_lane(primary, tier="cheap")  # shared availability core (same as decide's fallback)
+        alt = _best_ready_alt_lane(primary, tier="cheap", prompt=prompt, system=system)  # shared availability core (same as decide's fallback)
         return alt[1] if alt else default_model           # no other ready provider → degrade, let the normal path handle it
     except Exception:
         return default_model

@@ -83,7 +83,7 @@ class _QuotaLane:
 adapters._lane_for = lambda prov: ("gemini", _QuotaLane)     # force the gemini lane, then make it report quota
 adapters._lane_too_big = lambda lane, prompt: False
 adapters._lane_model_cooling = lambda lane, model: False
-lane_balance.route_decision = lambda intent, model, reactive=False: (None, "no sub (test)")
+lane_balance.route_decision = lambda intent, model, reactive=False, prompt=None, system=None: (None, "no sub (test)")
 try:
     adapters._call_once("gemini:g-low", "hi", max_tokens=100, no_metered_fallback=True)
 except Exception as quota_refusal:

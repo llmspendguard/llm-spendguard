@@ -92,7 +92,7 @@ _o_once, _o_fits, _o_route, _o_adapt = adapters._call_once, adapters._input_fits
 try:
     adapters._call_once = _fake_once
     adapters._input_fits = lambda *a, **k: (True, "stubbed")
-    lane_balance.route_decision = lambda intent, model, reactive=False: (
+    lane_balance.route_decision = lambda intent, model, reactive=False, prompt=None, system=None: (
         ("openai:gpt-5.5", "primary hot") if model == "anthropic:claude-x" else (None, ""))
     lane_balance.adapted_system_for = lambda intent, target: None
     with calls.context(intent=INTENT):
@@ -145,7 +145,7 @@ try:
     adapters.call = _fake_call
     # _lane_cool not stubbed: cooldowns write to the per-test-isolated resource_state store, so the primary
     # lane's real 'failover' cool is a harmless side effect (this test asserts on the substitution, not cooldowns).
-    lane_balance.quality_equivalent_free_substitutes = lambda intent, model, excluded=None: (
+    lane_balance.quality_equivalent_free_substitutes = lambda intent, model, excluded=None, prompt=None, system=None: (
         ["openai:gpt-5.5"] if model == "anthropic:claude-x" else [])
     with patch.object(plan_admission, "_ready", return_value=True), calls.context(intent=INTENT):
         with patch.dict(os.environ):

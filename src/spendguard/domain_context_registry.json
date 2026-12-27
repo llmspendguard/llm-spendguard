@@ -417,11 +417,14 @@
       "layer": "L1",
       "published_names": [
         "BATCH_UNSERVED_LANE",
+        "CONSUMPTION_NOT_VERIFIABLE",
         "SUBMISSION_AUDIT_DIRECTORY",
         "SUBMISSION_AUDIT_SUFFIX",
         "UnsupportedBatchEndpoint",
         "acceptance_lane_served_model",
         "cacheable_system",
+        "carrying_limit_of_lane",
+        "decide_lane_prompt_carriage",
         "embed_collection_cli_exit_code",
         "estimate_openai_batch_row",
         "exact_lane_state_gates",
@@ -431,9 +434,12 @@
         "is_model_not_found_result",
         "json_schema_request",
         "judge_lane_prompt_fits",
+        "lane_carries_prompt",
         "late_reply_disposition",
+        "measuring_lane_carriage",
         "provider_default_api_roots",
         "provider_for",
+        "refuse_uncarriable_lane_prompt",
         "resolve_output_budget",
         "resolve_safe_input_chars",
         "resolve_unserved_model"
@@ -567,6 +573,7 @@
         "EXECUTION_STORE_DIRECTORY",
         "EXECUTION_TERMINAL_STATES",
         "LANE_PROMPT_NOT_CONSUMED_WHOLE",
+        "LANE_PROMPT_OVER_CARRYING_LIMIT",
         "RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT",
         "acquire_explicit_lane",
         "apply_codex_session_lease_event",
@@ -590,6 +597,7 @@
         "lane_window_ceiling",
         "lane_window_current",
         "maintain_delegate_archive_index_batch",
+        "measured_lane_carriage",
         "prompt_consumption_tolerance",
         "queue_depth",
         "queue_gate_blocked_summary",
@@ -600,6 +608,7 @@
         "read_delegate_record_text",
         "read_overload_skip",
         "record_background_maintenance_outcome",
+        "record_measured_lane_carriage",
         "release_explicit_lane",
         "resolve_acquire_explicit_lane",
         "resolve_release_explicit_lane",
@@ -618,6 +627,7 @@
       "layer": "L1",
       "published_names": [
         "ImageTokenRuleMissing",
+        "count_text_tokens",
         "expected_output_tokens",
         "provider_char_ratio",
         "smallest_tokenizer_count",
@@ -632,6 +642,7 @@
       "surface_module": "spendguard.analyze.treasury",
       "layer": "L1-L2",
       "published_names": [
+        "lane_plan_economics",
         "refresh_receipt_lane_value"
       ]
     },

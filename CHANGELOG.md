@@ -5,6 +5,10 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 ## [0.16.97] — 2026-12-27
 
 ### Fixed
+- **A plan route carries a long prompt whole, or refuses it before the call.** Google's command-line tool silently cuts one
+  message at 192,000 bytes. A longer prompt now goes as several messages of one conversation, and a cut that the tool
+  records is a failure with no reply text. Other routes refuse a prompt over a known limit and name both sizes. A route
+  chosen by spendguard must fit the prompt; a vendor the caller named is never swapped.
 - **An update no longer stops jobs that are already running.** The process that runs shared Codex jobs, and the MCP and
   ask HTTP services, exited as soon as their source changed, and accepted jobs were lost. Each now keeps serving, shows
   the pending update in its status and exits only when idle. A request is either finished or refused before it starts.

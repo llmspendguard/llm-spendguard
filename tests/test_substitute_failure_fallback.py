@@ -33,7 +33,7 @@ SUB = "anthropic:claude-opus-4-8"
 
 # force a proactive substitution ORIG → SUB (the bandit pick), only on the proactive (non-reactive) call
 _real_rd = lane_balance.route_decision
-def _fake_rd(intent, model, reactive=False):
+def _fake_rd(intent, model, reactive=False, prompt=None, system=None):
     if not reactive and "nano" in (model or ""):
         return SUB, "bandit → claude-code (claude-opus-4-8)"
     return None, "none"

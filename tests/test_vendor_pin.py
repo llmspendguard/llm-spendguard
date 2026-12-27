@@ -36,7 +36,7 @@ adapters._call_once = fake_once
 REQ = "anthropic:claude-opus-4-8"
 
 print("-- (1) proactive bandit swap: no_substitution=False substitutes, =True PINS --")
-lane_balance.route_decision = lambda intent, model, reactive=False: ("gemini:gemini-3-flash", "bandit → gemini")
+lane_balance.route_decision = lambda intent, model, reactive=False, prompt=None, system=None: ("gemini:gemini-3-flash", "bandit → gemini")
 r_sub = adapters.call(REQ, "p", max_tokens=10)                       # bandit eligible → swapped
 record_script_check(fails, "default: the bandit swap happens (substituted_from set, a DIFFERENT model answered)",
    adapters.was_substituted(r_sub) and r_sub["substituted_from"] == REQ and r_sub["model"] == "gemini:gemini-3-flash")
@@ -57,7 +57,7 @@ pinned = [adapters.call(m, "p", max_tokens=10, no_substitution=True) for m in FO
 record_script_check(fails, "pinned panel keeps all 4 vendors distinct", len(adapters.panel_providers(pinned)) == 4)
 
 print("-- (3) the pin reaches the REACTIVE seam too (flag threaded call → _call_guarded → _call_once) --")
-lane_balance.route_decision = lambda intent, model, reactive=False: (None, "")   # no proactive swap now
+lane_balance.route_decision = lambda intent, model, reactive=False, prompt=None, system=None: (None, "")   # no proactive swap now
 adapters.call("openai:gpt-5.5", "p", max_tokens=10, no_substitution=True)
 record_script_check(fails, "_call_once receives _no_sub=True (so its reactive-failover seam is pinned)", _seen["_no_sub"] is True)
 adapters.call("openai:gpt-5.5", "p", max_tokens=10)

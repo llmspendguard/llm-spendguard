@@ -187,7 +187,8 @@ def test_proactive_substitute_tries_next_approved_lane():
     sent = []
     approved = [f"gemini:{LANE_MODELS[FIRST_LANE]}", f"zai:{LANE_MODELS[SECOND_LANE]}"]
 
-    def choose_substitute(intent, model, reactive=False, excluded=None):
+    def choose_substitute(intent, model, reactive=False, excluded=None, prompt=None, system=None):
+        assert prompt == TEST_TASK
         remaining = [candidate for candidate in approved if candidate not in (excluded or ())]
         return (remaining[0], "approved fixture substitute") if remaining else (None, "no substitute remains")
 

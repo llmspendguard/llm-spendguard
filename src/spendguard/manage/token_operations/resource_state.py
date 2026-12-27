@@ -208,6 +208,25 @@ def clear_size_ceiling(key):
             _save()
 
 
+# ── MEASURED CARRIAGE: how much text one real, dated check proved a lane carries ───────────────────────────────
+# A file of its own, read at every use: it is written once by a person's explicit check, and a long-running process
+# that saves the axes above from its own memory must not write over it.
+_MEASURED_CARRIAGE_STATE_NAME = "lane_measured_carriage"
+
+
+def record_measured_lane_carriage(lane, measurement):
+    """Keep the newest carrying measurement of one lane."""
+    with _lock:
+        save_persisted_state(_MEASURED_CARRIAGE_STATE_NAME, {
+            **(load_persisted_state(_MEASURED_CARRIAGE_STATE_NAME, {}) or {}), lane: dict(measurement)}, loud=False)
+
+
+def measured_lane_carriage(lane):
+    """The newest carrying measurement of one lane, or {} when it was never measured."""
+    measurement = (load_persisted_state(_MEASURED_CARRIAGE_STATE_NAME, {}) or {}).get(lane)
+    return dict(measurement) if isinstance(measurement, dict) else {}
+
+
 # ── keys + test/reset ────────────────────────────────────────────────────────────────────────────────────────
 def lane_key(lane):
     return f"lane:{lane}"

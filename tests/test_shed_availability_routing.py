@@ -58,13 +58,13 @@ pa.lane_risk = lambda lane: _RISK_ATRISK if lane == "claude-code" else {"lane": 
                                                                         "paid_overage": False, "proactive_shed": False}
 
 # ── B. decide(): no proven substitute → SERVE on the best ready alternative lane (not refuse) ──
-pa._best_ready_alt_lane = lambda primary, tier="cheap": ("gemini", "gemini:gemini-3-flash")
+pa._best_ready_alt_lane = lambda primary, tier="cheap", prompt=None, system=None: ("gemini", "gemini:gemini-3-flash")
 d = pa.decide("anthropic:claude-haiku-4-5", "unproven-intent-xyz")
 ck("decide: substitutable + capped + no proven sub → REDIRECT (availability fallback), not refuse",
    d.get("action") == "redirect" and d.get("lane") == "gemini" and d.get("model") == "gemini:gemini-3-flash")
 
 # ── C. decide(): a truly CAPPED lane with no ready alternative → refuse (cannot serve) ──
-pa._best_ready_alt_lane = lambda primary, tier="cheap": None
+pa._best_ready_alt_lane = lambda primary, tier="cheap", prompt=None, system=None: None
 d2 = pa.decide("anthropic:claude-haiku-4-5", "unproven-intent-xyz")
 ck("decide: CAPPED + no proven sub + no ready alternative → refuse (only then)", d2.get("action") == "refuse")
 
@@ -72,7 +72,7 @@ ck("decide: CAPPED + no proven sub + no ready alternative → refuse (only then)
 pa.lane_risk = lambda lane: ({"lane": lane, "at_risk": True, "capped": False, "paid_overage": False,
                               "proactive_shed": True, "remaining_pct": None} if lane == "claude-code"
                              else {"lane": lane, "at_risk": False, "paid_overage": False, "proactive_shed": False})
-pa._best_ready_alt_lane = lambda primary, tier="cheap": None
+pa._best_ready_alt_lane = lambda primary, tier="cheap", prompt=None, system=None: None
 d_keep = pa.decide("anthropic:claude-haiku-4-5", "unproven-intent-xyz")
 ck("decide: proactively-shed (not capped) + no alternative → KEEP (not refuse)", d_keep.get("action") == "keep")
 # restore the capped risk for the remaining sub-tests
@@ -82,7 +82,7 @@ pa.lane_risk = lambda lane: _RISK_ATRISK if lane == "claude-code" else {"lane": 
 # ── D. availability_fallback=off → old conservative refuse even when an alternative is ready ──
 config.update_json(config.CONFIG_JSON, lambda c: {**c, "plan_admission": {"availability_fallback": False}},
                    reason="test: disable availability fallback")
-pa._best_ready_alt_lane = lambda primary, tier="cheap": ("gemini", "gemini:gemini-3-flash")
+pa._best_ready_alt_lane = lambda primary, tier="cheap", prompt=None, system=None: ("gemini", "gemini:gemini-3-flash")
 d3 = pa.decide("anthropic:claude-haiku-4-5", "unproven-intent-xyz")
 ck("decide: availability_fallback=off restores proven-only refuse", d3.get("action") == "refuse")
 config.update_json(config.CONFIG_JSON, lambda c: {**c, "plan_admission": {"availability_fallback": True}},
