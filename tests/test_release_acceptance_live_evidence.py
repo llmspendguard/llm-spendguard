@@ -464,6 +464,33 @@ def test_estimate_declares_missing_key_protection_and_unserved_model(folder):
     assert estimate["runnable"] is False and "unserved" in estimate["unavailable_reason"]
 
 
+def test_estimate_follows_the_listed_successor_of_an_unserved_lane_model(folder):
+    from spendguard.platform import distribution
+    from spendguard.analyze.measurement import reliability
+    from spendguard.store.reference_data import model_catalog, reference_data_accessors
+    retired, record = next((name, record) for name, record in model_catalog.all_records().items()
+                           if (record.get("successor") or {}).get("scope") == model_catalog.CATALOG_PLAN_LANE_SUCCESSOR_SCOPE)
+    successor = record["successor"]["id"]
+    promises = {promise.id: promise for promise in distribution.load_acceptance_promises()}
+    rows = [row for row in distribution.acceptance_rows(distribution.RELEASE_ACCEPTANCE_BEFORE_PUBLISH)
+            if row["route"] == record["provider"] and row["route_kind"] in ("plan_lane", "agentic_plan_lane")]
+    assert rows
+    tiered = f"{successor}-low"
+    for listing, runnable in (([tiered], True), (["another-model-low"], False)):
+        with patch.object(reliability.config, "shed_lanes", return_value=set()), \
+                patch("spendguard.store.reference_data.route_lane_base", return_value=f"{retired}-low"), \
+                patch("spendguard.store.reference_data.resolve_lane_unserved_ids", return_value=[f"{retired}-low"]), \
+                patch.object(reference_data_accessors, "resolve_lane_unserved_ids", return_value=[f"{retired}-low"]), \
+                patch.object(reference_data_accessors, "resolve_lane_listing_model_ids", return_value=listing):
+            for row in rows:
+                estimate = distribution.estimate_acceptance_row(row, promises[row["promise"]])
+                assert estimate["runnable"] is runnable, (row["id"], listing, estimate)
+                if runnable:
+                    assert estimate["model"] == f"{record['provider']}:{tiered}"
+                    assert retired in estimate["note"] and tiered in estimate["note"]
+                    assert estimate["plan_usd"] > 0
+
+
 def test_unreached_vendor_has_reservation_but_no_measured_spend(folder):
     from spendguard.platform import distribution
     rows = distribution.acceptance_rows(distribution.RELEASE_ACCEPTANCE_BEFORE_PUBLISH)
@@ -498,6 +525,7 @@ LIVE_EVIDENCE_CASES = (
     test_proven_presend_refusal_is_the_only_measured_zero,
     test_cutoff_breaks_transport_under_reader,
     test_estimate_declares_missing_key_protection_and_unserved_model,
+    test_estimate_follows_the_listed_successor_of_an_unserved_lane_model,
     test_unreached_vendor_has_reservation_but_no_measured_spend,
 )
 

@@ -3356,6 +3356,7 @@ def estimate_acceptance_row(row, promise):
                                                            _metered_target)
     from ..store.reference_data import lane_spec, realtime_cost, route_lane_base, resolve_lane_unserved_ids
     from spendguard.generate.execution.execution_accessors import PROVIDERS
+    from spendguard.generate.execution.vendor_call import catalogued_served_successor, listed_substitute_candidates
     from ..store.reference_data.model_catalog import context_window, model_record, published_ceiling
     calls = promise.estimate["calls"]
     tokens_in, tokens_out = (calls * promise.estimate[side] for side in ("input_tokens", "output_tokens"))
@@ -3367,6 +3368,7 @@ def estimate_acceptance_row(row, promise):
     if not calls:
         return {**estimate, "note": "no model call"}
     on_lane = row["route_kind"] in ("plan_lane", "agentic_plan_lane")
+    replacement_reason = None
     if on_lane:
         provider, model = lane_spec(row["route"])["provider"], route_lane_base(row["route"])
     elif row["route_kind"] == "metered_provider":
@@ -3382,7 +3384,15 @@ def estimate_acceptance_row(row, promise):
         if row["route"] in config.shed_lanes():
             unavailable = "protected plan lane"
         elif model in (resolve_lane_unserved_ids(row["route"]) or ()):
-            unavailable = "unserved model on this lane"
+            # A real call moves to the catalogued successor when the lane lists it, so the estimate does too.
+            candidates = listed_substitute_candidates(provider, model, row["route"], None)
+            successor = catalogued_served_successor(provider, model, row["route"], None, candidates)
+            if successor in candidates:
+                replacement_reason = (f"replaced configured {provider}:{model} with {provider}:{successor}: "
+                                      "the lane no longer lists the configured model")
+                model = successor
+            else:
+                unavailable = "unserved model on this lane"
         elif not model:
             unavailable = "no configured model on this lane"
     elif row["route_kind"] == "metered_provider" and not config.api_key(PROVIDERS[provider]["key_env"]):
@@ -3408,7 +3418,7 @@ def estimate_acceptance_row(row, promise):
         estimate.update(output_tokens=tokens_out,
                         output_declaration_reason=(f"promise estimate ({promise.estimate['output_tokens']} output tokens)"
                                                    if expected_each == promise.estimate["output_tokens"] else basis))
-    note = replacement_reason if not on_lane and replacement_reason else ""
+    note = replacement_reason or ""
     try:
         price = realtime_cost(f"{provider}:{model}", tokens_in, tokens_out) if model else None
     except Exception:
