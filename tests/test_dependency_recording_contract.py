@@ -29,6 +29,7 @@ RECORDING_SURVIVOR_WAIT_SECONDS = 30
 RECORDING_MULTIPROCESSING_METHODS = ("spawn", "forkserver")
 RECORDING_TRUE_COMMAND = "true"
 RECORDING_PROBE_FIXTURE_MODULE = "spawn_recording_fixture"
+RECORDING_SCRATCH_METADATA_MARKER = "scratch"
 RECORDING_ENV_SENTINEL_KEY = "RECORDING_PRIVATE_SENTINEL"
 RECORDING_ENV_SENTINEL_VALUE = "private-recording-sentinel"
 RECORDING_REASON_KINDS = ('Python launch without START', 'START without readable exit record',
@@ -54,10 +55,12 @@ class RecordingContractScratchRepository:
 
     def __enter__(self):
         self._directory = tempfile.TemporaryDirectory()
-        self.root = Path(self._directory.name)
+        self.root = Path(self._directory.name).resolve()
         self._modules_before = set(sys.modules)
         subprocess.run(['git', 'init', '-q'], cwd=self.root, check=True)
         shutil.copytree(RECORDING_REPO_ROOT / 'src', self.root / 'src')
+        shutil.copy2(RECORDING_REPO_ROOT / 'pyproject.toml', self.root / 'pyproject.toml')
+        (self.root / 'tests').mkdir()
         recorder_directory = self.root / 'scripts' / 'test'
         shutil.copytree(RECORDING_REPO_ROOT / 'scripts' / 'test', recorder_directory)
         self.recorder_directory = recorder_directory
@@ -741,9 +744,11 @@ def check_chunked_runner_merges_dependency_map():
 
     import coverage
     outer_tracer = coverage.Coverage.current()
-    with (tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture,
+    with (RecordingContractScratchRepository() as repository,
+          tempfile.TemporaryDirectory(dir=repository.root / "tests") as fixture,
           tempfile.TemporaryDirectory() as scratch,
           tempfile.TemporaryDirectory(dir=recording_contract_short_temp_root()) as gate_root):
+        test_root = repository.root / "tests"
         scripts = [Path(fixture) / f"test_runner_recording_fixture_{index}.py" for index in range(RECORDING_FIXTURE_FILE_COUNT)]
         for script in scripts:
             script.write_text("open(__file__).read()\n")
@@ -752,6 +757,11 @@ def check_chunked_runner_merges_dependency_map():
                         chunked_suite.HOST_TEST_POOL_OVERRIDE_ENV: str(Path(scratch) / "slots"),
                         chunked_suite.GATE_RUNNER_TMPDIR_BASE_ENV: gate_root}
         with (patch.dict(os.environ, recording_test_environment(isolated_env), clear=True),
+              patch.dict(sys.modules, {"test_dependency_recording": repository.recorder}),
+              patch.object(chunked_suite, "REPO", str(repository.root)),
+              patch.object(chunked_suite, "TESTS", str(test_root)),
+              patch.object(subprocess, "check_output", side_effect=lambda *args, **kwargs:
+                           RECORDING_SCRATCH_METADATA_MARKER if kwargs.get("text") else b""),
               patch.object(chunked_suite, "GATE_SHORT_TMPDIR_BASE", gate_root),
               patch.object(chunked_suite, "_test_files", return_value=[str(script) for script in scripts]),
               patch.object(chunked_suite, "defined_case_reachability_failures", return_value={}),
@@ -761,7 +771,7 @@ def check_chunked_runner_merges_dependency_map():
         assert coverage.Coverage.current() is outer_tracer
         evidence = json.loads(map_path.read_text())
         for script in scripts:
-            relative = str(script.relative_to(RECORDING_REPO_ROOT))
+            relative = str(script.relative_to(repository.root))
             assert relative in evidence["tests"], evidence
             assert relative in evidence["tests"][relative]["paths"], evidence
             assert_recording_probe_has_no_unexpected_gaps(evidence["tests"][relative])
@@ -772,9 +782,11 @@ def check_nested_runner_retains_outer_dependency_records():
     from unittest.mock import patch
     from scripts.test import chunked_suite
 
-    with (tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture,
+    with (RecordingContractScratchRepository() as repository,
+          tempfile.TemporaryDirectory(dir=repository.root / "tests") as fixture,
           tempfile.TemporaryDirectory() as scratch,
           tempfile.TemporaryDirectory(dir=recording_contract_short_temp_root()) as gate_root):
+        test_root = repository.root / "tests"
         root = Path(fixture)
         nested_script = root / "test_nested_recorded_child.py"
         dependency = root / "nested_runner_recording_fixture.py"
@@ -786,7 +798,11 @@ def check_nested_runner_retains_outer_dependency_records():
             f"sys.path.insert(0, {str(RECORDING_REPO_ROOT)!r})\n"
             "from unittest.mock import patch\n"
             "from scripts.test import chunked_suite\n"
-            f"with patch.object(chunked_suite, '_test_files', return_value=[{str(nested_script)!r}]), "
+            f"sys.path.insert(0, {str(repository.recorder_directory)!r})\n"
+            f"with patch.object(chunked_suite, 'REPO', {str(repository.root)!r}), "
+            f"patch.object(chunked_suite, 'TESTS', {str(test_root)!r}), "
+            f"patch.object(chunked_suite.subprocess, 'check_output', side_effect=lambda *args, **kwargs: {RECORDING_SCRATCH_METADATA_MARKER!r} if kwargs.get('text') else b''), "
+            f"patch.object(chunked_suite, '_test_files', return_value=[{str(nested_script)!r}]), "
             "patch.object(chunked_suite, 'defined_case_reachability_failures', return_value={}), "
             "patch.object(chunked_suite, 'measure_isolated_runner_budget_scale', return_value=(None, 1)):\n"
             " assert chunked_suite.main(['--chunk', '1/1']) == 0\n"
@@ -796,14 +812,19 @@ def check_nested_runner_retains_outer_dependency_records():
                         chunked_suite.HOST_TEST_POOL_OVERRIDE_ENV: str(Path(scratch) / "slots"),
                         chunked_suite.GATE_RUNNER_TMPDIR_BASE_ENV: gate_root}
         with (patch.dict(os.environ, recording_test_environment(isolated_env), clear=True),
+              patch.dict(sys.modules, {"test_dependency_recording": repository.recorder}),
+              patch.object(chunked_suite, "REPO", str(repository.root)),
+              patch.object(chunked_suite, "TESTS", str(test_root)),
+              patch.object(subprocess, "check_output", side_effect=lambda *args, **kwargs:
+                           RECORDING_SCRATCH_METADATA_MARKER if kwargs.get("text") else b""),
               patch.object(chunked_suite, "GATE_SHORT_TMPDIR_BASE", gate_root),
               patch.object(chunked_suite, "_test_files", return_value=[str(outer_script)]),
               patch.object(chunked_suite, "defined_case_reachability_failures", return_value={}),
               patch.object(chunked_suite, "measure_isolated_runner_budget_scale", return_value=(None, 1))):
             assert chunked_suite.main(["--chunk", "1/1"]) == 0
         evidence = json.loads(map_path.read_text())
-        outer_key = str(outer_script.relative_to(RECORDING_REPO_ROOT))
-        assert str(dependency.relative_to(RECORDING_REPO_ROOT)) in evidence["tests"][outer_key]["paths"], evidence
+        outer_key = str(outer_script.relative_to(repository.root))
+        assert str(dependency.relative_to(repository.root)) in evidence["tests"][outer_key]["paths"], evidence
 
 
 def check_existing_directory_is_rejected_as_map_output():
