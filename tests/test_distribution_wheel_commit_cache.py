@@ -25,6 +25,7 @@ COMMIT_WHEEL_ROLLBACK_VERSION = "7.6.5"
 COMMIT_WHEEL_NEW_SHA = "new-commit"
 COMMIT_WHEEL_FILENAME = f"llm_spendguard-{COMMIT_WHEEL_VERSION}-py3-none-any.whl"
 COMMIT_WHEEL_POLICY = {"install_timeout_s": 3.0}
+REAL_PIP_COMMIT_WHEEL_POLICY = {"install_timeout_s": distribution.DISTRIBUTION_INSTALL_TIMEOUT_S}
 COMMIT_DEPENDENCY_WHEEL = "fixture_dependency-1.0-py3-none-any.whl"
 
 
@@ -206,7 +207,8 @@ def test_real_pip_installs_target_among_same_version_commits(tmp_path):
          patch.object(distribution.setup, "refresh_consumer_wheel_package", side_effect=install_fixture_with_real_pip), \
          patch.object(distribution.setup, "install_hook", return_value=0):
         action, code = distribution.install_distribution_wheel_after_live_probe(
-            sys.executable, {}, {}, COMMIT_WHEEL_POLICY, target, cache / target["sha"] / COMMIT_WHEEL_FILENAME)
+            sys.executable, {}, {}, REAL_PIP_COMMIT_WHEEL_POLICY, target,
+            cache / target["sha"] / COMMIT_WHEEL_FILENAME)
     assert action == "wheel-installed" and code == 0
     assert (site / "spendguard_commit_identity.py").read_text().strip() == f"IDENTITY = {COMMIT_WHEEL_NEW_SHA!r}"
 
