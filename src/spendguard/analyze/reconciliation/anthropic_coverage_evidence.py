@@ -59,11 +59,10 @@ def _anthropic_coverage_category(batch, record, failure, present):
     if not isinstance(count, int) or isinstance(count, bool) or count < 0:
         return "coverage_unverified", "no usable succeeded count"
     if failure is not None and count > 0:
-        return "unaccounted", str(failure)
+        return ("coverage_unverified" if priced is None else "unaccounted"), str(failure)
     if unpriced:
         models = [model for model, usage in record.get("by_model", {}).items() if usage.get("unpriced_results")]
-        if models:
-            return "unaccounted", f"{unpriced} results had no usable price: {', '.join(models)}"
+        return "unaccounted", f"{unpriced} results had no usable price: {', '.join(models)}".rstrip(": ")
     return _anthropic_count_coverage(count, priced, unpriced)
 
 

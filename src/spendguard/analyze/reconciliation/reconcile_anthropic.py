@@ -28,6 +28,7 @@ from ...config import ANTHROPIC_CACHE as CACHE_PATH, api_key as _api_key, KEYS_E
 CACHE_PATH = str(CACHE_PATH)
 ANTHROPIC_BATCH_ENDPOINT = "https://api.anthropic.com/v1/messages/batches"
 ANTHROPIC_LEGACY_REFRESH_LIMIT = 20
+ANTHROPIC_CACHED_USAGE_FIELDS = ("in", "out", "cread", "ccreate")
 _anthropic_legacy_refresh_limit = ContextVar("anthropic_legacy_refresh_limit", default=0)
 
 
@@ -159,8 +160,8 @@ def anthropic_legacy_refresh_scope(limit=ANTHROPIC_LEGACY_REFRESH_LIMIT):
         _anthropic_legacy_refresh_limit.reset(token)
 
 
-def _repair_anthropic_legacy_record(k, batch, record, timestamp_contract):
-    """Fetch complete result evidence and retain either pricing or a named gap."""
+def _repair_anthropic_legacy_record(k, batch, record):
+    """Verify complete result evidence without replacing cached financial fields."""
     from spendguard.platform import iter_jsonl_records
 
     bid = batch["id"]
@@ -178,7 +179,7 @@ def _repair_anthropic_legacy_record(k, batch, record, timestamp_contract):
             raise
         record["legacy_results_unavailable"] = f"legacy results unavailable: provider returned HTTP {exc.code} for batch {bid}"
         return None
-    cost, by_model, coverage, priced = _anthropic_cached_batch_usage(lines)
+    _, by_model, coverage, priced = _anthropic_cached_batch_usage(lines)
     succeeded = (batch.get("request_counts") or {}).get("succeeded")
     if not isinstance(succeeded, int) or isinstance(succeeded, bool) or succeeded < 0:
         raise ValueError("provider batch lacks a usable succeeded count")
@@ -186,16 +187,34 @@ def _repair_anthropic_legacy_record(k, batch, record, timestamp_contract):
         unpriced_models = [model for model, usage in by_model.items() if usage.get("unpriced_results")]
         raise ValueError(f"legacy results incomplete: {succeeded} succeeded, {priced} received, {coverage} priced; "
                          f"unpriced models: {', '.join(unpriced_models) or 'none identified'}")
-    repaired = timestamp_contract.creation_cache_record(batch["created_at"], cost, by_model)
+    # A provider result stream can be complete yet differ from the old cache.
+    # In that case it cannot certify coverage of the recorded dollars.
+    # Compare model identities and each token class retained by the cache.
+    # Price fields are excluded because prices can change independently.
+    # Older caches omitted some token classes; absent fields prove nothing.
+    # Leave the record unresolved when any token evidence disagrees.
+    # The succeeded count checks stream completeness; token totals check
+    # whether that complete stream corresponds to this cached record.
+    # A mismatch stays available for a later independent background retry.
+    cached_models = record.get("by_model", {})
+    if by_model.keys() != cached_models.keys() or any(
+            by_model[model].get(field, 0) != usage.get(field, 0)
+            for model, usage in cached_models.items() for field in ANTHROPIC_CACHED_USAGE_FIELDS if field in usage):
+        # The caller records this mismatch as a gap without stopping other batches.
+        raise ValueError("legacy results re-read does not match cached tokens")
+    # The legacy cache already measured these dollars. Fresh result lines prove
+    # coverage only; repricing them could rewrite the historical ledger.
+    # Attach the provider counts separately so the audit can certify this batch.
+    # Other legacy batches still retry independently under the background owner.
+    # No financial field is replaced by the verification result.
     coverage_metadata = {key: batch.get(key) for key in ("id", "created_at", "processing_status", "request_counts")}
-    repaired.update(priced_results=priced, coverage_priced_results=coverage,
-                    unpriced_results=priced - coverage, coverage_batch_metadata=coverage_metadata)
-    record.update(repaired)
+    record.update(priced_results=priced, coverage_priced_results=coverage,
+                  unpriced_results=priced - coverage, coverage_batch_metadata=coverage_metadata)
     record.pop("legacy_refresh_attempted_at", None)
     return record, batch
 
 
-def _refresh_anthropic_legacy_records(k, cache, batches, evidence, timestamp_contract, since, until):
+def _refresh_anthropic_legacy_records(k, cache, batches, evidence, since, until):
     """Fairly retry a bounded number of old records, persisting each attempt."""
     limit = _anthropic_legacy_refresh_limit.get()
     if limit <= 0:
@@ -228,7 +247,7 @@ def _refresh_anthropic_legacy_records(k, cache, batches, evidence, timestamp_con
         changed = True
         batch = listed.get(bid, {"id": bid})
         try:
-            repaired = _repair_anthropic_legacy_record(k, batch, record, timestamp_contract)
+            repaired = _repair_anthropic_legacy_record(k, batch, record)
         except Exception as exc:
             evidence["failures"][bid] = str(exc)
             continue
@@ -313,7 +332,7 @@ def refresh_cache(k, cache, strict_fetch=False, since=None, until=None):
         new += 1
         if new % 25 == 0:
             print(f"  ...cached {new} new batches", flush=True)
-    upgraded |= _refresh_anthropic_legacy_records(k, cache, batches, evidence, timestamp_contract, since, until)
+    upgraded |= _refresh_anthropic_legacy_records(k, cache, batches, evidence, since, until)
     listed_ids = {batch["id"] for batch in batches}
     batches.extend(record["coverage_batch_metadata"] for bid, record in cache.items()
                    if bid not in listed_ids and record.get("coverage_batch_metadata"))
