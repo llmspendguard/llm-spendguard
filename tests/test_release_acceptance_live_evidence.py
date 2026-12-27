@@ -161,7 +161,7 @@ def test_long_call_first_run_margin_and_prior_rate_can_reduce_request(folder):
     assert "300" in arguments["duration_margin_rationale"]
 
 
-def test_broken_and_client_closed_streams_are_unfinished(folder):
+def test_broken_stream_is_unfinished_and_client_closed_stream_is_settled(folder):
     from spendguard.generate.spend_capture import realtime_spend_recorder as capture
     recorded = []
 
@@ -193,8 +193,14 @@ def test_broken_and_client_closed_streams_are_unfinished(folder):
                 pass
             else:
                 raise AssertionError("broken transport was hidden")
-        assert recorded[-1][1].get("partial_usage") is True
-        assert recorded[-1][0][3] is None
+        if close_early:
+            assert recorded[-1][1].get("partial_usage") is False
+            assert recorded[-1][1]["basis"] == capture.budget_basis_estimate()
+            assert recorded[-1][1]["finish"] == "client_closed"
+            assert recorded[-1][0][3] == RESERVED_USAGE_OUTPUT
+        else:
+            assert recorded[-1][1].get("partial_usage") is True
+            assert recorded[-1][0][3] is None
 
 
 def stream_finality_event_cases():
@@ -283,7 +289,9 @@ def test_final_stream_usage_survives_close_and_transport_errors(folder):
             assert kw["basis"] == capture.budget_basis_billed()
     for chunks in partial_cases:
         args, kw = record_interrupted_stream_usage(chunks, "reader_close")
-        assert args[3] is None and kw["partial_usage"] is True
+        assert args[3] is not None and kw["partial_usage"] is False
+        assert kw["basis"] == capture.budget_basis_estimate()
+        assert kw["finish"] == "client_closed"
 
 
 def test_final_stream_usage_survives_async_close_and_error(folder):
@@ -325,7 +333,9 @@ def test_final_stream_usage_survives_async_close_and_error(folder):
             assert kw["basis"] == capture.budget_basis_billed()
     for chunks in partial_cases:
         args, kw = asyncio.run(exercise_async_interrupted_stream(chunks, "reader_close"))
-        assert args[3] is None and kw["partial_usage"] is True
+        assert args[3] is not None and kw["partial_usage"] is False
+        assert kw["basis"] == capture.budget_basis_estimate()
+        assert kw["finish"] == "client_closed"
 
 
 def test_zero_paid_usage_keeps_cap_reservation_and_separate_measurement(folder):
@@ -480,7 +490,7 @@ LIVE_EVIDENCE_CASES = (
     test_long_reply_accepts_markup_but_rejects_missing_repeated_and_cut_sections,
     test_long_call_sizes_from_recorded_route_rate_with_margin,
     test_long_call_first_run_margin_and_prior_rate_can_reduce_request,
-    test_broken_and_client_closed_streams_are_unfinished,
+    test_broken_stream_is_unfinished_and_client_closed_stream_is_settled,
     test_stream_read_to_its_end_is_settled_when_usage_came_before_the_finish,
     test_final_stream_usage_survives_close_and_transport_errors,
     test_final_stream_usage_survives_async_close_and_error,

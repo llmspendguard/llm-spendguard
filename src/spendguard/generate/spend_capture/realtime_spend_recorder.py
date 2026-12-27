@@ -425,6 +425,10 @@ def _pull_usage(chunk, acc):
             acc["final_out"] = True
     except Exception:
         pass
+    try:
+        _admission_accessors.resolve_count_received_stream_output(chunk, acc)
+    except Exception:
+        pass
 
 
 def _observe_stream(stream, model, kw, est_fn, t0, is_async, record_rt=None, estimate_fallback=None):
@@ -440,23 +444,33 @@ def _observe_stream(stream, model, kw, est_fn, t0, is_async, record_rt=None, est
             stream_exhausted = acc.get("stream_end") == "complete"
             # Reading to the vendor's own end proves the last usage seen is the last there is, even when it came
             # before the finish reason. Only an interrupted stream needs usage that arrived with or after it.
-            settled = bool(acc.get("final_out") or (stream_exhausted and acc.get("finish") and "out" in acc))
+            final_usage = bool(acc.get("final_out") or (stream_exhausted and acc.get("finish") and "out" in acc))
+            client_closed = acc.get("stream_end") == "client_closed"
             if stream_exhausted and "in" not in acc and "out" not in acc:
                 _rt_account(model, kw, None, est_fn, lambda _: None, time.monotonic() - t0,
                             record_rt=recorder, estimate_fallback=estimate_fallback)
                 return
-            # An unsettled stream keeps its input floor and leaves the output unknown: it was interrupted before
-            # final usage arrived, or it ended without the vendor ever giving a finish reason.
+            # A caller stop ends the call. Its output is a bounded-memory count of received fragments, or
+            # the last vendor usage if larger. A transport failure still leaves output unknown.
             input_estimate = None
-            if not settled and "in" not in acc:
+            output_estimate = None
+            # Use the request fallback only when the vendor gave no usage and delivered no content.
+            needs_fallback = client_closed and not final_usage and not any(
+                field in acc for field in ("in", "out", "received_out"))
+            if needs_fallback or (not final_usage and "in" not in acc):
                 try:
-                    input_estimate = _stream_out_estimate(model, kw, est_fn)[0]
-                except Exception:
-                    pass
-            recorder(model, kw, acc.get("in", 0 if settled else input_estimate),
-                     acc.get("out") if settled else None, acc.get("cached", 0),
-                     time.monotonic() - t0, finish=acc.get("finish" if settled else "stream_end"),
-                     basis=budget_basis_billed() if settled else budget_basis_estimate(),
+                    input_estimate, output_estimate = _stream_out_estimate(model, kw, est_fn)
+                except Exception as error:
+                    if needs_fallback and estimate_fallback is not None:
+                        input_estimate, output_estimate = estimate_fallback(est_fn, kw, error)
+            output = acc.get("out") if final_usage else None
+            if client_closed and not final_usage:
+                output = output_estimate if needs_fallback else max(acc.get("out", 0), acc.get("received_out", 0))
+            settled = final_usage or (client_closed and output is not None)
+            recorder(model, kw, acc.get("in", 0 if final_usage else input_estimate),
+                     output, acc.get("cached", 0),
+                     time.monotonic() - t0, finish=acc.get("finish") if final_usage else acc.get("stream_end"),
+                     basis=budget_basis_billed() if final_usage else budget_basis_estimate(),
                      partial_usage=not settled, cache_creation=acc.get("cache_creation", 0),
                      reasoning_tokens=acc.get("reasoning_tokens"), cache_read_tok=acc.get("cached"))
         except Exception as e:

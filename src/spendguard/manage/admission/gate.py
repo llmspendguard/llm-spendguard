@@ -1525,6 +1525,31 @@ _observe_stream = functools.partial(
 )
 
 
+def count_received_stream_output(chunk, acc):
+    """Count delivered stream fragments with the admission token counter, retaining no text."""
+    def count_received_stream_fragment(fragment):
+        if isinstance(fragment, str) and fragment:
+            acc["received_out"] = acc.get("received_out", 0) + _content_tokens(fragment)
+
+    for choice in getattr(chunk, "choices", None) or ():
+        delta = getattr(choice, "delta", None)
+        if delta is None:
+            continue
+        for field in ("content", "reasoning", "reasoning_content"):
+            count_received_stream_fragment(getattr(delta, field, None))
+        count_received_stream_fragment(getattr(getattr(delta, "function_call", None), "arguments", None))
+        for tool_call in getattr(delta, "tool_calls", None) or ():
+            count_received_stream_fragment(getattr(getattr(tool_call, "function", None), "arguments", None))
+    event_type = getattr(chunk, "type", None)
+    if event_type in ("response.output_text.delta", "response.function_call_arguments.delta",
+                      "response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
+        count_received_stream_fragment(getattr(chunk, "delta", None))
+    elif event_type == "content_block_delta":
+        delta = getattr(chunk, "delta", None)
+        for field in ("text", "partial_json", "thinking"):
+            count_received_stream_fragment(getattr(delta, field, None))
+
+
 def _fire_once(sg):
     """Fire a stream proxy's done-callback EXACTLY once. `sg` is the shared [stream, acc, done, fired] cell; the
     fired-guard makes it idempotent, so stream exhaustion AND context-manager exit can both call it without the
@@ -1548,6 +1573,9 @@ def _stream_proxy_attribute(sg, name):
         async def _account_async_proxy_close(*args, **kwargs):
             try:
                 return await value(*args, **kwargs)
+            except BaseException:
+                sg[1]["stream_end"] = "transport_error"
+                raise
             finally:
                 _finish_proxy_close()
         return _account_async_proxy_close
@@ -1555,6 +1583,9 @@ def _stream_proxy_attribute(sg, name):
     def _account_sync_proxy_close(*args, **kwargs):
         try:
             return value(*args, **kwargs)
+        except BaseException:
+            sg[1]["stream_end"] = "transport_error"
+            raise
         finally:
             _finish_proxy_close()
     return _account_sync_proxy_close
@@ -1584,17 +1615,24 @@ class _StreamProxy:
             raise
         finally:
             sg[1].setdefault("stream_end", "client_closed")
-            self._fire()
+            if not sg[1].get("in_context") or sg[1]["stream_end"] == "complete":
+                self._fire()
 
     def __enter__(self):
-        object.__getattribute__(self, "_sg")[0].__enter__()
+        sg = object.__getattribute__(self, "_sg")
+        sg[0].__enter__()
+        sg[1]["in_context"] = True
         return self
 
     def __exit__(self, *a):
         sg = object.__getattribute__(self, "_sg")
         try:
             return sg[0].__exit__(*a)
+        except BaseException:
+            sg[1]["stream_end"] = "transport_error"
+            raise
         finally:
+            sg[1]["in_context"] = False
             sg[1].setdefault("stream_end", "client_closed")
             self._fire()
 
@@ -1625,17 +1663,24 @@ class _AsyncStreamProxy:
             raise
         finally:
             sg[1].setdefault("stream_end", "client_closed")
-            self._fire()
+            if not sg[1].get("in_context") or sg[1]["stream_end"] == "complete":
+                self._fire()
 
     async def __aenter__(self):
-        await object.__getattribute__(self, "_sg")[0].__aenter__()
+        sg = object.__getattribute__(self, "_sg")
+        await sg[0].__aenter__()
+        sg[1]["in_context"] = True
         return self
 
     async def __aexit__(self, *a):
         sg = object.__getattribute__(self, "_sg")
         try:
             return await sg[0].__aexit__(*a)
+        except BaseException:
+            sg[1]["stream_end"] = "transport_error"
+            raise
         finally:
+            sg[1]["in_context"] = False
             sg[1].setdefault("stream_end", "client_closed")
             self._fire()
 
@@ -3578,6 +3623,7 @@ _admission_accessors.set_refuse_opted_out_capped_intent_resolver(refuse_opted_ou
 _admission_accessors.set__any_patched_resolver(lambda *a, **k: _any_patched(*a, **k))
 _admission_accessors.set__cap_resolver(lambda *a, **k: _cap(*a, **k))
 _admission_accessors.set__content_tokens_resolver(lambda *a, **k: _content_tokens(*a, **k))
+_admission_accessors.set_count_received_stream_output_resolver(count_received_stream_output)
 _admission_accessors.set__disabled_resolver(lambda *a, **k: _disabled(*a, **k))
 _admission_accessors.set__enforcement_armed_resolver(lambda *a, **k: _enforcement_armed(*a, **k))
 _admission_accessors.set__gate_warn_once_resolver(lambda *a, **k: _gate_warn_once(*a, **k))
