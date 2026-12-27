@@ -43,6 +43,33 @@ _RESPONSE_GRACE_S = float(config._cfg_get("advisor", "codex_daemon_broker_respon
 _LOCK_NAME = "codex-daemon"
 _BROKER_PEER_PEEK_BYTES = 1
 CODEX_BROKER_OWNER_LANE = "codex"
+CODEX_BROKER_POST_ADMISSION_FAILURE_REASON = "delegate_execution_post_admission_failed"
+_DETACHED_BROKER_WORKER = object()
+
+
+def _record_admitted_broker_worker_evidence(execution_id, *, root=None, transport_error=None,
+                                            worker_state=None, worker_error=None, result=None):
+    """Atomically add broker evidence to the admitted job's existing journal."""
+    from . import execution_journal
+    try:
+        with execution_journal._locked_durable_execution(execution_id, root) as directory:
+            state = json.loads((directory / execution_journal.EXECUTION_STATE_FILENAME).read_text())
+            if state["state"] != "running":
+                return
+            if transport_error is not None:
+                state["broker_transport_reattach_count"] = state.get("broker_transport_reattach_count", 0) + 1
+                state["broker_transport_last_error"] = str(transport_error)
+            if worker_state is not None:
+                state["broker_worker_state"] = worker_state
+                if worker_error is not None:
+                    state["broker_worker_error"] = str(worker_error)
+            if result is not None:
+                execution_journal._persist_locked_execution_payload(
+                    directory, state, envelope={"broker_result": result})
+            execution_journal._write_durable_execution_state(directory, state)
+    except OSError as error:
+        raise execution_journal.DurableExecutionPersistenceError(
+            f"broker evidence persistence failed for execution {execution_id}") from error
 
 
 class _BrokerAttachImportFailure:
@@ -179,12 +206,30 @@ def _run_broker_request_with_socket_owner(connection, local, method, kwargs, exe
                     if kwargs.get("admission_timeout") is not None or kwargs.get("admission_deadline") is not None:
                         kwargs["admission_callback"] = await_broker_admission
                     state["result"] = local.run_warm(**kwargs)
+                    if state.get("admitted") and execution.get("id"):
+                        if isinstance(state["result"], dict):
+                            worker_error = state["result"].get("error")
+                            worker_text = state["result"].get("text")
+                            if not worker_error and (not isinstance(worker_text, str) or not worker_text.strip()):
+                                worker_error = "codex broker worker exited without a result"
+                            _record_admitted_broker_worker_evidence(
+                                execution["id"], root=execution.get("root"),
+                                worker_state="failed" if worker_error else "done",
+                                worker_error=worker_error, result=state["result"])
+                        else:
+                            _record_admitted_broker_worker_evidence(
+                                execution["id"], root=execution.get("root"), worker_state="failed",
+                                worker_error="codex broker worker exited without a result")
                 elif method == "read_rate_limits":
                     state["result"] = local.read_rate_limits(**kwargs)
                 else:
                     state["result"] = local.pool_lifecycle_status()
         except BaseException as exc:
             state["error"] = exc
+            if state.get("admitted") and execution.get("id"):
+                _record_admitted_broker_worker_evidence(
+                    execution["id"], root=execution.get("root"), worker_state="failed",
+                    worker_error=f"{type(exc).__name__}: {exc}")
         finally:
             finished.set()
 
@@ -230,9 +275,10 @@ def _run_broker_request_with_socket_owner(connection, local, method, kwargs, exe
                 readable, _, _ = select.select([connection], [], [], 0)
                 if readable and not connection.recv(_BROKER_PEER_PEEK_BYTES, socket.MSG_PEEK):
                     peer_abandoned.set()
-                    request_reads = state.get("request_reads")
-                    if request_reads is not None:
-                        request_reads.cancel_ledger_request()
+                    if not state.get("admitted") or not execution.get("id"):
+                        request_reads = state.get("request_reads")
+                        if request_reads is not None:
+                            request_reads.cancel_ledger_request()
                     break
             except (OSError, ValueError, TypeError):
                 pass
@@ -240,12 +286,76 @@ def _run_broker_request_with_socket_owner(connection, local, method, kwargs, exe
         admission_reply.set()
         active_deadline = (task_deadlines.execution_deadline or task_deadlines.admission_deadline
                            if task_deadlines is not None else fallback_deadline)
-        worker.join(max(0.0, active_deadline - time.monotonic()) if active_deadline is not None else None)
+        detached_worker = peer_abandoned.is_set() and state.get("admitted") and execution.get("id")
+        if not detached_worker:
+            worker.join(max(0.0, active_deadline - time.monotonic()) if active_deadline is not None else None)
+    if detached_worker:
+        return _DETACHED_BROKER_WORKER
     if not finished.is_set():
         return {"error": "codex broker task deadline expired"}
     if "error" in state:
         raise state["error"]
     return state["result"]
+
+
+def _read_recorded_broker_worker_outcome(execution_id):
+    from . import execution_journal
+    with execution_journal._locked_durable_execution(execution_id) as directory:
+        state = json.loads((directory / execution_journal.EXECUTION_STATE_FILENAME).read_text())
+        envelope_text = (directory / execution_journal.EXECUTION_PAYLOAD_FILENAMES["envelope"]).read_text()
+    envelope = json.loads(envelope_text) if envelope_text else None
+    result = envelope.get("broker_result") if isinstance(envelope, dict) else None
+    return state, result if isinstance(result, dict) else None
+
+
+def _recover_admitted_broker_worker(task_deadlines, transport_error):
+    """Observe the admitted worker's journal until its recorded outcome or deadline."""
+    from . import execution_journal
+    execution_id = execution_journal.current_durable_execution_id()
+    execution_deadline = task_deadlines.execution_deadline if task_deadlines is not None else None
+    if execution_id is None or execution_deadline is None:
+        return {"reason": "broker_connection_lost_after_admission", "error": transport_error}
+    _record_admitted_broker_worker_evidence(execution_id, transport_error=transport_error)
+    while True:
+        record, result = _read_recorded_broker_worker_outcome(execution_id)
+        if result is not None:
+            result_text = result.get("text")
+            if (record.get("broker_worker_state") == "failed" or result.get("error") or
+                    not isinstance(result_text, str) or not result_text.strip()):
+                return {**result, "reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
+                        "error": result.get("error") or record.get("broker_worker_error") or
+                                 "codex broker worker exited without a result"}
+            return result
+        if record.get("broker_worker_state") == "failed":
+            return {"reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
+                    "error": record.get("broker_worker_error") or "codex broker worker exited without a result"}
+        if time.monotonic() >= execution_deadline:
+            return {"reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
+                    "error": f"{transport_error}; job deadline with grace expired"}
+        threading.Event().wait(min(config.LEDGER_REQUEST_DISCONNECT_POLL_S,
+                                   max(0.0, execution_deadline - time.monotonic())))
+
+
+def _broker_invalid_response_outcome(committed, error):
+    if committed:
+        return {"reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
+                "error": f"codex broker invalid response after admission: {error}"}
+    return {"error": f"codex broker invalid response refused: {error}"}
+
+
+def _broker_committed_execution_outcome(result, committed):
+    if not committed:
+        return result
+    if isinstance(result, dict):
+        if result.get("reason") == "dispatch_saturated":
+            return {"reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
+                    "error": "codex broker refused reservation after admission"}
+        if result.get("error") or not isinstance(result.get("text"), str) or not result["text"].strip():
+            return {**result, "reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
+                    "error": result.get("error") or "codex broker worker exited without a result"}
+        return result
+    return {"reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
+            "error": "codex broker worker exited without a result"}
 
 
 def _socket_path():
@@ -485,6 +595,8 @@ class _CodexDaemonBroker:
                 execution = {**execution, "two_phase_admission": request.get("two_phase_admission")}
                 result = _run_broker_request_with_socket_owner(
                     connection, self._local, method, kwargs, execution, ledger_lifetime_s)
+                if result is _DETACHED_BROKER_WORKER:
+                    return
                 task_deadlines = kwargs.get("task_deadlines")
                 response_deadline = task_deadlines.execution_deadline if task_deadlines is not None else None
                 connection.settimeout(read_timeout)
@@ -590,11 +702,13 @@ class _CodexDaemonBroker:
                                 return {"reason": "dispatch_saturated", "error": "codex admission refused"}
                             committed = True
                             if time.monotonic() >= admission_deadline:
-                                return {"error": "codex broker admission expired after commit"}
+                                return {"reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
+                                        "error": "codex broker admission expired after commit"}
                             write_deadline = (task_deadlines.execution_deadline
                                               if task_deadlines is not None else admission_deadline)
                             if write_deadline is None or write_deadline <= time.monotonic():
-                                return {"error": "codex broker execution deadline expired after admission"}
+                                return {"reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
+                                        "error": "codex broker execution deadline expired after admission"}
                             connection.settimeout(write_deadline - time.monotonic())
                         if admission_deadline is None:
                             connection.settimeout(_broker_response_timeout(kwargs, self._local))
@@ -609,13 +723,15 @@ class _CodexDaemonBroker:
                             admitted = admission_callback is None or admission_callback() is not False
                             if admitted and task_clock is not None:
                                 if not task_clock.record_fan_admission(task_key):
-                                    return {"error": "codex broker admission expired after commit"}
+                                    return {"reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
+                                            "error": "codex broker admission expired after commit"}
                             if admitted and task_deadlines is not None and task_deadlines.execution_deadline is None:
                                 raise ValueError("admission callback did not publish task deadline")
                             committed = admitted
                             if admission_deadline is not None and time.monotonic() >= admission_deadline:
                                 if committed:
-                                    return {"error": "codex broker admission expired after commit"}
+                                    return {"reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
+                                            "error": "codex broker admission expired after commit"}
                                 return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
                             reply = {"version": _PROTOCOL_VERSION, "admission_go": admitted}
                             if admitted and task_deadlines is not None:
@@ -634,20 +750,18 @@ class _CodexDaemonBroker:
                     finally:
                         _close_broker_client_connection(connection)
                 result = _broker_response_result(response)
-                if committed and isinstance(result, dict) and result.get("reason") == "dispatch_saturated":
-                    return {"error": "codex broker refused reservation after admission"}
-                return result
+                return _broker_committed_execution_outcome(result, committed)
             except ValueError as exc:
                 _close_broker_client_connection(connection)
-                return {"error": f"codex broker invalid response refused: {exc}"}
+                return _broker_invalid_response_outcome(committed, exc)
             except ImportError as exc:
                 _close_broker_client_connection(connection)
                 return _BrokerAttachImportFailure(exc)
             except (OSError, TimeoutError) as exc:
                 _close_broker_client_connection(connection)
                 if committed:
-                    return {"reason": "broker_connection_lost_after_admission",
-                            "error": f"codex broker transport failed after admission: {exc}"}
+                    return _recover_admitted_broker_worker(
+                        task_deadlines, f"codex broker transport failed after admission: {exc}")
                 if getattr(exc, "errno", None) in (errno.EMFILE, errno.ENFILE):
                     return {"error": f"codex broker socket descriptor exhaustion refused: {exc}"}
                 if kwargs.get("admission_deadline") is not None and time.monotonic() >= kwargs["admission_deadline"]:
@@ -662,7 +776,8 @@ class _CodexDaemonBroker:
                 if isinstance(exc, DurableExecutionPersistenceError):
                     raise
                 if committed:
-                    return {"error": f"codex broker failed after admission: {exc}"}
+                    return {"reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
+                            "error": f"codex broker failed after admission: {exc}"}
                 return None
         return None
 
