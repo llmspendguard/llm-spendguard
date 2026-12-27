@@ -27,16 +27,17 @@ PUSH_ROLLUP_PROGRESS_STEPS = 1000
 
 @contextlib.contextmanager
 def deadline_guarded_rollup_sql(connection, deadline, steps):
-    """Tag interrupts caused by this deadline handler, leaving other failures intact."""
+    """Restore the caller's handler and tag only this deadline's interrupts."""
     expired = False
+    previous_progress = getattr(connection, "_ledger_progress", (None, 0))  # Managed connections track this callback.
 
     def poll_rollup_deadline():
         nonlocal expired
         expired = time.monotonic() >= deadline
         return int(expired)
 
-    connection.set_progress_handler(poll_rollup_deadline, steps)
     try:
+        connection.set_progress_handler(poll_rollup_deadline, steps)
         yield
     except sqlite3.OperationalError as error:
         if expired and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
@@ -44,7 +45,7 @@ def deadline_guarded_rollup_sql(connection, deadline, steps):
             error.maintenance_deadline_at = deadline
         raise
     finally:
-        connection.set_progress_handler(None, 0)
+        connection.set_progress_handler(*previous_progress)
 
 
 def _initialize_push_rollup(connection, money):
@@ -129,12 +130,15 @@ def _push_rollup_rebuild_day(connection, day, money):
 def maintain_daily_projection(context, boundary, deadline, day_limit, initialize, rebuild, state_table, dirty_table,
                               progress=None, source_table="spend_events", source_time_column="day"):
     """Advance a projection's sweep and dirty repair in bounded day transactions."""
-    from .ledger_writer_accessors import resolve_active_ledger_writer_connection, run_wired_ledger_write
+    from .ledger_writer_accessors import (resolve_active_ledger_writer_connection, run_wired_ledger_write,
+                                          enter_isolated_nested_ledger_write)
     money = context._daily_rollup_money_columns
+    settings = context._daily_rollup_settings
+    busy_timeout_ms = int(settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S * settings.LEDGER_TIMEOUT_MS_PER_S)
     def write_projection_unit(operation):
         connection = resolve_active_ledger_writer_connection(context.db_path)
-        with deadline_guarded_rollup_sql(connection, deadline, PUSH_ROLLUP_PROGRESS_STEPS):
-            connection.execute('BEGIN IMMEDIATE')
+        with (deadline_guarded_rollup_sql(connection, deadline, PUSH_ROLLUP_PROGRESS_STEPS),
+              enter_isolated_nested_ledger_write(connection, sqlite_busy_timeout_ms=busy_timeout_ms)):
             return operation(connection)
 
     initialized = run_wired_ledger_write(lambda: write_projection_unit(lambda connection: initialize(connection, money)),
