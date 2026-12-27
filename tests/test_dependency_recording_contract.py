@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix='sg-test-dependency-recording-contract-')
 import json
+import importlib.util
 import os
 os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
 from pathlib import Path
@@ -48,31 +49,74 @@ def recording_test_environment(overrides=None):
     return env
 
 
-def invoke_recording_probe(program, record_dir, enabled=True):
+class RecordingContractScratchRepository:
+    """Run repository-relative recorder fixtures against a disposable source copy."""
+
+    def __enter__(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.root = Path(self._directory.name)
+        self._modules_before = set(sys.modules)
+        subprocess.run(['git', 'init', '-q'], cwd=self.root, check=True)
+        shutil.copytree(RECORDING_REPO_ROOT / 'src', self.root / 'src')
+        recorder_directory = self.root / 'scripts' / 'test'
+        shutil.copytree(RECORDING_REPO_ROOT / 'scripts' / 'test', recorder_directory)
+        self.recorder_directory = recorder_directory
+        sys.path.insert(0, str(self.recorder_directory))
+        recorder_path = recorder_directory / 'test_dependency_recording.py'
+        spec = importlib.util.spec_from_file_location('recording_contract_scratch_recorder', recorder_path)
+        self.recorder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.recorder)
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        sys.path.remove(str(self.recorder_directory))
+        for name, module in tuple(sys.modules.items()):
+            source = getattr(module, '__file__', None)
+            if name not in self._modules_before and source and Path(source).is_relative_to(self.root):
+                sys.modules.pop(name, None)
+        self._directory.cleanup()
+
+
+def recording_contract_short_temp_root():
+    """Choose the shortest available system temp root for nested runner sockets."""
+    roots = (Path(value).resolve() for value in tempfile._candidate_tempdir_list())
+    return min((root for root in roots if root.is_dir()), key=lambda root: len(os.fsencode(root)))
+
+
+def invoke_recording_probe(program, record_dir, enabled=True, *, repository=None):
     env = recording_test_environment()
     env.pop(RECORDING_ENV_KEY, None)
+    if repository is not None:
+        env['PYTHONPATH'] = str(repository.root / 'src')
     if enabled:
-        from scripts.test.test_dependency_recording import dependency_recording_environment
+        if repository is None:
+            from scripts.test.test_dependency_recording import dependency_recording_environment
+        else:
+            dependency_recording_environment = repository.recorder.dependency_recording_environment
         env = dependency_recording_environment(env, str(record_dir))
-    result = subprocess.run([sys.executable, "-c", program], cwd=RECORDING_REPO_ROOT,
+    result = subprocess.run([sys.executable, "-c", program], cwd=repository.root if repository else RECORDING_REPO_ROOT,
                             env=env, text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
 
-def collect_recording_probe(record_dir):
-    from scripts.test.test_dependency_recording import merge_dependency_process_records
+def collect_recording_probe(record_dir, *, repository=None):
+    if repository is None:
+        from scripts.test.test_dependency_recording import merge_dependency_process_records
+    else:
+        merge_dependency_process_records = repository.recorder.merge_dependency_process_records
     return merge_dependency_process_records(str(record_dir))
 
 
 def check_recording_aggregation_reuses_source_scopes():
     from unittest.mock import patch
-    from scripts.test.test_dependency_recording import DEPENDENCY_ASYNC_CLEANUP_FILES, merge_dependency_process_records
+    from scripts.test.test_dependency_recording import DEPENDENCY_ASYNC_CLEANUP_FILES
 
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+    with RecordingContractScratchRepository() as repository, tempfile.TemporaryDirectory(dir=repository.root) as fixture, tempfile.TemporaryDirectory() as records:
+        merge_dependency_process_records = repository.recorder.merge_dependency_process_records
         source = Path(fixture) / 'scope_fixture.py'
         source.write_text('def invoked():\n    return 1\n\ndef other():\n    return 2\n')
-        relative = str(source.relative_to(RECORDING_REPO_ROOT))
+        relative = str(source.relative_to(repository.root))
         start = {'pid': 1, 'parent_pid': 0}
         exit_record = {'pid': 1, 'paths': [relative], 'opened_paths': [], 'listed_directories': [], 'launches': [],
                        'non_python_launches': [], 'gaps': [], 'executed_lines': {relative: [1, 2]},
@@ -102,15 +146,16 @@ def check_recording_aggregation_reuses_source_scopes():
 
 def check_recording_aggregation_full_suite_scale():
     from scripts.test.chunked_suite import _test_files
-    from scripts.test.test_dependency_recording import DEPENDENCY_ASYNC_CLEANUP_FILES, merge_dependency_process_records
+    from scripts.test.test_dependency_recording import DEPENDENCY_ASYNC_CLEANUP_FILES
 
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+    with RecordingContractScratchRepository() as repository, tempfile.TemporaryDirectory(dir=repository.root) as fixture, tempfile.TemporaryDirectory() as records:
+        merge_dependency_process_records = repository.recorder.merge_dependency_process_records
         root = Path(fixture)
         paths = []
         for index in range(RECORDING_SCALE_SOURCES_PER_TEST):
             source = root / f'scope_{index}.py'
             source.write_text(f'def scope_{index}():\n    return {index}\n')
-            paths.append(str(source.relative_to(RECORDING_REPO_ROOT)))
+            paths.append(str(source.relative_to(repository.root)))
         execution = {path: [1, 2] for path in paths}
         directories = []
         for index, _ in enumerate(_test_files()):
@@ -140,7 +185,7 @@ def assert_recording_probe_has_no_unexpected_gaps(evidence):
 
 
 def check_recorded_lazy_and_data_dependencies():
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+    with RecordingContractScratchRepository() as repository, tempfile.TemporaryDirectory(dir=repository.root) as fixture, tempfile.TemporaryDirectory() as records:
         root = Path(fixture)
         module = root / "lazy_recording_fixture.py"
         data = root / "recording_fixture.json"
@@ -149,36 +194,36 @@ def check_recorded_lazy_and_data_dependencies():
         program = (f"import sys; sys.path.insert(0, {str(root)!r}); "
                    f"import lazy_recording_fixture; open({str(data)!r}).read(); "
                    f"open({str(Path(records) / 'outside.json')!r}, 'w').write('{{}}')")
-        invoke_recording_probe(program, records)
-        evidence = collect_recording_probe(records)
-        expected = {str(module.relative_to(RECORDING_REPO_ROOT)), str(data.relative_to(RECORDING_REPO_ROOT))}
+        invoke_recording_probe(program, records, repository=repository)
+        evidence = collect_recording_probe(records, repository=repository)
+        expected = {str(module.relative_to(repository.root)), str(data.relative_to(repository.root))}
         assert expected <= set(evidence["paths"]), evidence
-        assert str(data.relative_to(RECORDING_REPO_ROOT)) in evidence["opened_paths"]
+        assert str(data.relative_to(repository.root)) in evidence["opened_paths"]
         assert all(not Path(path).is_absolute() and not path.startswith("../") for path in evidence["paths"])
         assert_recording_probe_has_no_unexpected_gaps(evidence)
 
 
 def check_recorded_python_descendant_dependencies():
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+    with RecordingContractScratchRepository() as repository, tempfile.TemporaryDirectory(dir=repository.root) as fixture, tempfile.TemporaryDirectory() as records:
         module = Path(fixture) / "child_recording_fixture.py"
         module.write_text("VALUE = 1\n")
         child = f"import sys; sys.path.insert(0, {fixture!r}); import child_recording_fixture"
         program = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}], check=True)"
-        invoke_recording_probe(program, records)
-        evidence = collect_recording_probe(records)
-        assert str(module.relative_to(RECORDING_REPO_ROOT)) in evidence["paths"], evidence
+        invoke_recording_probe(program, records, repository=repository)
+        evidence = collect_recording_probe(records, repository=repository)
+        assert str(module.relative_to(repository.root)) in evidence["paths"], evidence
         assert_recording_probe_has_no_unexpected_gaps(evidence)
 
 
 def check_recorded_child_function_execution():
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+    with RecordingContractScratchRepository() as repository, tempfile.TemporaryDirectory(dir=repository.root) as fixture, tempfile.TemporaryDirectory() as records:
         module = Path(fixture) / "child_function_recording_fixture.py"
         module.write_text("def called():\n    return 1\n\ndef sibling():\n    return 2\n")
         child = f"import sys; sys.path.insert(0, {fixture!r}); import child_function_recording_fixture as m; m.called()"
         program = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}], check=True)"
-        invoke_recording_probe(program, records)
-        evidence = collect_recording_probe(records)
-        units = evidence["units"][str(module.relative_to(RECORDING_REPO_ROOT))]
+        invoke_recording_probe(program, records, repository=repository)
+        evidence = collect_recording_probe(records, repository=repository)
+        units = evidence["units"][str(module.relative_to(repository.root))]
         assert "called" in units and "sibling" not in units, evidence
         assert_recording_probe_has_no_unexpected_gaps(evidence)
 
@@ -209,12 +254,12 @@ def check_reinvoked_recording_shim_is_incomplete():
 
 
 def check_untracked_prestartup_execution_is_incomplete():
-    from scripts.test.test_dependency_recording import dependency_recording_environment
     import sysconfig
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+    with RecordingContractScratchRepository() as repository, tempfile.TemporaryDirectory(dir=repository.root) as fixture, tempfile.TemporaryDirectory() as records:
         module = Path(fixture) / "prestartup_execution_fixture.py"
         module.write_text("VALUE = 1\n")
-        env = dependency_recording_environment(recording_test_environment(), records)
+        env = repository.recorder.dependency_recording_environment(
+            recording_test_environment({'PYTHONPATH': str(repository.root / 'src')}), records)
         env.pop("COVERAGE_PROCESS_START", None)
         env.pop("COVERAGE_PROCESS_CONFIG", None)
         env["GATE_DISABLE"] = "1"
@@ -298,7 +343,7 @@ def check_recorded_abrupt_exit_needs_its_journal():
 
 
 def check_recorded_fork_descendant_dependencies():
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+    with RecordingContractScratchRepository() as repository, tempfile.TemporaryDirectory(dir=repository.root) as fixture, tempfile.TemporaryDirectory() as records:
         module = Path(fixture) / "fork_recording_fixture.py"
         module.write_text("VALUE = 1\n")
         program = ("import os, sys\n"
@@ -308,9 +353,9 @@ def check_recorded_fork_descendant_dependencies():
                    " import fork_recording_fixture\n"
                    " sys.exit(0)\n"
                    "os.waitpid(pid, 0)\n")
-        invoke_recording_probe(program, records)
-        evidence = collect_recording_probe(records)
-        assert str(module.relative_to(RECORDING_REPO_ROOT)) in evidence["paths"], evidence
+        invoke_recording_probe(program, records, repository=repository)
+        evidence = collect_recording_probe(records, repository=repository)
+        assert str(module.relative_to(repository.root)) in evidence["paths"], evidence
         assert_recording_probe_has_no_unexpected_gaps(evidence)
 
 
@@ -328,7 +373,7 @@ def check_multiprocessing_child_without_recorder_environment_is_recorded():
 
 
 def check_recorded_multiprocessing_spawn_descendant_dependencies():
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+    with RecordingContractScratchRepository() as repository, tempfile.TemporaryDirectory(dir=repository.root) as fixture, tempfile.TemporaryDirectory() as records:
         module = Path(fixture) / (RECORDING_PROBE_FIXTURE_MODULE + ".py")
         module.write_text("VALUE = 1\n")
         program = ("import importlib, multiprocessing, sys\n"
@@ -336,9 +381,9 @@ def check_recorded_multiprocessing_spawn_descendant_dependencies():
                    "child = multiprocessing.get_context('spawn').Process("
                    f"target=importlib.import_module, args=({RECORDING_PROBE_FIXTURE_MODULE!r},))\n"
                    "child.start()\nchild.join()\nassert child.exitcode == 0\n")
-        invoke_recording_probe(program, records)
-        evidence = collect_recording_probe(records)
-        assert str(module.relative_to(RECORDING_REPO_ROOT)) in evidence["paths"], evidence
+        invoke_recording_probe(program, records, repository=repository)
+        evidence = collect_recording_probe(records, repository=repository)
+        assert str(module.relative_to(repository.root)) in evidence["paths"], evidence
         assert_recording_probe_has_no_unexpected_gaps(evidence)
 
 
@@ -696,14 +741,18 @@ def check_chunked_runner_merges_dependency_map():
 
     import coverage
     outer_tracer = coverage.Coverage.current()
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as scratch:
+    with (tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture,
+          tempfile.TemporaryDirectory() as scratch,
+          tempfile.TemporaryDirectory(dir=recording_contract_short_temp_root()) as gate_root):
         scripts = [Path(fixture) / f"test_runner_recording_fixture_{index}.py" for index in range(RECORDING_FIXTURE_FILE_COUNT)]
         for script in scripts:
             script.write_text("open(__file__).read()\n")
         map_path = Path(scratch) / "map.json"
         isolated_env = {RECORDING_ENV_KEY: str(map_path),
-                        chunked_suite.HOST_TEST_POOL_OVERRIDE_ENV: str(Path(scratch) / "slots")}
+                        chunked_suite.HOST_TEST_POOL_OVERRIDE_ENV: str(Path(scratch) / "slots"),
+                        chunked_suite.GATE_RUNNER_TMPDIR_BASE_ENV: gate_root}
         with (patch.dict(os.environ, recording_test_environment(isolated_env), clear=True),
+              patch.object(chunked_suite, "GATE_SHORT_TMPDIR_BASE", gate_root),
               patch.object(chunked_suite, "_test_files", return_value=[str(script) for script in scripts]),
               patch.object(chunked_suite, "defined_case_reachability_failures", return_value={}),
               patch.object(chunked_suite, "measure_isolated_runner_budget_scale", return_value=(None, 1))):
@@ -723,7 +772,9 @@ def check_nested_runner_retains_outer_dependency_records():
     from unittest.mock import patch
     from scripts.test import chunked_suite
 
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as scratch:
+    with (tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture,
+          tempfile.TemporaryDirectory() as scratch,
+          tempfile.TemporaryDirectory(dir=recording_contract_short_temp_root()) as gate_root):
         root = Path(fixture)
         nested_script = root / "test_nested_recorded_child.py"
         dependency = root / "nested_runner_recording_fixture.py"
@@ -742,8 +793,10 @@ def check_nested_runner_retains_outer_dependency_records():
         )
         map_path = Path(scratch) / "map.json"
         isolated_env = {RECORDING_ENV_KEY: str(map_path),
-                        chunked_suite.HOST_TEST_POOL_OVERRIDE_ENV: str(Path(scratch) / "slots")}
+                        chunked_suite.HOST_TEST_POOL_OVERRIDE_ENV: str(Path(scratch) / "slots"),
+                        chunked_suite.GATE_RUNNER_TMPDIR_BASE_ENV: gate_root}
         with (patch.dict(os.environ, recording_test_environment(isolated_env), clear=True),
+              patch.object(chunked_suite, "GATE_SHORT_TMPDIR_BASE", gate_root),
               patch.object(chunked_suite, "_test_files", return_value=[str(outer_script)]),
               patch.object(chunked_suite, "defined_case_reachability_failures", return_value={}),
               patch.object(chunked_suite, "measure_isolated_runner_budget_scale", return_value=(None, 1))):
@@ -814,7 +867,7 @@ def check_malformed_process_records_are_incomplete():
 
 
 def check_directory_descriptor_open_evidence():
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records, tempfile.TemporaryDirectory() as outside:
+    with RecordingContractScratchRepository() as repository, tempfile.TemporaryDirectory(dir=repository.root) as fixture, tempfile.TemporaryDirectory() as records, tempfile.TemporaryDirectory() as outside:
         data = Path(fixture) / 'descriptor_data.json'
         data.write_text('{}')
         external = Path(outside) / 'external_data.json'
@@ -823,9 +876,9 @@ def check_directory_descriptor_open_evidence():
                    f"f = os.open({data.name!r}, os.O_RDONLY, dir_fd=d); os.close(f); os.close(d); "
                    f"d = os.open({outside!r}, os.O_RDONLY); "
                    f"f = os.open({external.name!r}, os.O_RDONLY, dir_fd=d); os.close(f); os.close(d)")
-        invoke_recording_probe(program, records)
-        evidence = collect_recording_probe(records)
-        assert str(data.relative_to(RECORDING_REPO_ROOT)) in evidence['opened_paths'], evidence
+        invoke_recording_probe(program, records, repository=repository)
+        evidence = collect_recording_probe(records, repository=repository)
+        assert str(data.relative_to(repository.root)) in evidence['opened_paths'], evidence
         assert_recording_probe_has_no_unexpected_gaps(evidence)
 
 
@@ -844,41 +897,41 @@ def check_directory_descriptor_resolution_failure_is_incomplete():
 
 
 def check_absolute_directory_listing_works_without_getcwd():
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+    with RecordingContractScratchRepository() as repository, tempfile.TemporaryDirectory(dir=repository.root) as fixture, tempfile.TemporaryDirectory() as records:
         directory = Path(fixture)
         program = ("import os; "
                    "os.getcwd = lambda: (_ for _ in ()).throw(OSError('cwd unavailable')); "
                    f"assert os.listdir({str(directory)!r}) == []")
-        invoke_recording_probe(program, records)
-        evidence = collect_recording_probe(records)
-        assert str(directory.relative_to(RECORDING_REPO_ROOT)) in evidence['listed_directories'], evidence['reasons']
+        invoke_recording_probe(program, records, repository=repository)
+        evidence = collect_recording_probe(records, repository=repository)
+        assert str(directory.relative_to(repository.root)) in evidence['listed_directories'], evidence['reasons']
         assert evidence['complete'], evidence['reasons']
 
 
 def check_relative_open_uses_known_call_time_directory():
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+    with RecordingContractScratchRepository() as repository, tempfile.TemporaryDirectory(dir=repository.root) as fixture, tempfile.TemporaryDirectory() as records:
         with tempfile.NamedTemporaryFile(dir=fixture) as data_file:
             data_file.write(b'{}')
             data_file.flush()
-            relative = Path(data_file.name).relative_to(RECORDING_REPO_ROOT)
+            relative = Path(data_file.name).relative_to(repository.root)
             program = ("import os; "
                        "os.getcwd = lambda: (_ for _ in ()).throw(OSError('cwd unavailable')); "
                        f"d = os.open({str(relative)!r}, os.O_RDONLY); os.close(d)")
-            invoke_recording_probe(program, records)
-            evidence = collect_recording_probe(records)
+            invoke_recording_probe(program, records, repository=repository)
+            evidence = collect_recording_probe(records, repository=repository)
             assert relative.as_posix() in evidence['opened_paths'], evidence['reasons']
             assert evidence['complete'], evidence['reasons']
 
 
 def check_relative_open_after_unverified_directory_change_stays_incomplete():
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+    with RecordingContractScratchRepository() as repository, tempfile.TemporaryDirectory(dir=repository.root) as fixture, tempfile.TemporaryDirectory() as records:
         with tempfile.NamedTemporaryFile(dir=fixture) as data_file:
             program = ("import os; "
                        f"os.chdir({fixture!r}); "
                        "os.getcwd = lambda: (_ for _ in ()).throw(OSError('cwd unavailable')); "
                        f"d = os.open({Path(data_file.name).name!r}, os.O_RDONLY); os.close(d)")
-            invoke_recording_probe(program, records)
-            evidence = collect_recording_probe(records)
+            invoke_recording_probe(program, records, repository=repository)
+            evidence = collect_recording_probe(records, repository=repository)
             assert not evidence['complete']
             assert any('relative open not resolvable' in reason for reason in evidence['reasons']), evidence['reasons']
 

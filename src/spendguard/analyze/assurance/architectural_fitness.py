@@ -64,6 +64,18 @@ ARCHITECTURAL_STRUCTURE_CHANNEL_LABELS = {
 }
 
 
+def read_architectural_listed_file(path, reader):
+    """Read a listed file, omitting it only when it has since vanished."""
+    try:
+        return True, reader(path)
+    except OSError:
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return False, None
+        raise
+
+
 def validate_architectural_source_identity(source):
     """Validate the canonical repository-relative Python source identity."""
     if (not source or Path(source).as_posix() != source or Path(source).is_absolute()
@@ -86,6 +98,9 @@ def assemble_architectural_complexity_records(facts, complexity, *, allow_incomp
         if path.is_dir():
             continue
         try:
+            present, content = read_architectural_listed_file(path, Path.read_text)
+            if not present:
+                continue
             relative = path.relative_to(records_dir)
             minor, *source_parts = relative.parts
             source_record = Path(*source_parts).as_posix()
@@ -97,7 +112,7 @@ def assemble_architectural_complexity_records(facts, complexity, *, allow_incomp
             files = complexity["interpreters"][minor].setdefault("files", {})
             if source in files:
                 raise ValueError("duplicate record")
-            record = json.loads(path.read_text())
+            record = json.loads(content)
             if not isinstance(record, dict) or set(record) != {"max_cc", "mi"} or any(
                 isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
                 for value in record.values()
@@ -125,10 +140,13 @@ def assemble_architectural_complexity_records(facts, complexity, *, allow_incomp
     transactions = []
     for path in sorted(reviews.glob("*")):
         try:
+            present, content = read_architectural_listed_file(path, Path.read_text)
+            if not present:
+                continue
             key = path.stem
             if path.name != key + ARCHITECTURAL_JSON_SUFFIX or not key.startswith(ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX):
                 raise ValueError("invalid review key")
-            value = json.loads(path.read_text())
+            value = json.loads(content)
             if isinstance(value, dict):
                 transactions.append((path, value))
                 value = value["justification"]
@@ -230,7 +248,10 @@ def read_architectural_context_assignment(root, package, path, contexts, corpus)
             raise ValueError(f"source module missing: {module} ({source_path})")
         if source_path not in corpus:
             raise ValueError(f"source module outside context partition: {module}")
-        fact = json.loads(path.read_text())
+        present, content = read_architectural_listed_file(path, Path.read_text)
+        if not present:
+            return None
+        fact = json.loads(content)
         if not isinstance(fact, dict) or set(fact) != {ARCHITECTURAL_CONTEXT_ASSIGNMENT_KEY}:
             raise ValueError("invalid assignment object")
         context_id = fact[ARCHITECTURAL_CONTEXT_ASSIGNMENT_KEY]
@@ -260,7 +281,10 @@ def assemble_architectural_context_assignments(root, registry):
     for path in sorted(assignment_root.rglob("*")):
         if path.is_dir():
             continue
-        module, context_id = read_architectural_context_assignment(root, package, path, contexts, corpus)
+        assignment = read_architectural_context_assignment(root, package, path, contexts, corpus)
+        if assignment is None:
+            continue
+        module, context_id = assignment
         if module in assigned:
             raise ValueError(f"Duplicate context assignment {module}: {path}")
         assigned[module] = context_id
@@ -412,6 +436,9 @@ def collect_architectural_source_units(root, settings):
     package_root = Path(root) / settings["source_root"]
     units = {}
     for path in sorted(package_root.rglob("*.py")):
+        present, content = read_architectural_listed_file(path, Path.read_text)
+        if not present:
+            continue
         relative = path.relative_to(package_root).with_suffix("")
         parts = relative.parts
         if parts[-1] == "__init__":
@@ -419,7 +446,7 @@ def collect_architectural_source_units(root, settings):
         name = ".".join((settings["package"], *parts))
         if name in units:
             raise ValueError(f"Architectural module collision {name}: {units[name][0]} and {path}")
-        units[name] = (path, ast.parse(path.read_text(), filename=str(path)))
+        units[name] = (path, ast.parse(content, filename=str(path)))
     if not units:
         raise ValueError("Architectural source scope is empty")
     return units
@@ -842,7 +869,9 @@ def measure_architectural_complexity(root, settings):
 
     measurements = {}
     for path, _ in collect_architectural_source_units(root, settings).values():
-        source = path.read_text()
+        present, source = read_architectural_listed_file(path, Path.read_text)
+        if not present:
+            continue
         blocks = add_inner_blocks(cc_visit(source))
         measurements[path.relative_to(root).as_posix()] = {
             "max_cc": max((block.complexity for block in blocks), default=0),
@@ -956,6 +985,16 @@ def architectural_complexity_fork_parents(transactions, minor, source, current):
     return parents
 
 
+def collect_architectural_complexity_review_transactions(reviews):
+    """Read available review transactions after listing their fact directory."""
+    transactions = []
+    for path in sorted(reviews.glob("*")):
+        present, content = read_architectural_listed_file(path, Path.read_text)
+        if present:
+            transactions.append((path, json.loads(content)))
+    return transactions
+
+
 def regenerate_architectural_complexity_baseline(root, justification=None, justification_key=None, *, reconcile_source=None,
                                                 reconcile_files=None):
     """Record only this interpreter's measured regressions after explicit review."""
@@ -1029,7 +1068,7 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
     minor = ".".join(map(str, sys.version_info[:2]))
     facts = root / ARCHITECTURAL_FACT_RELATIVE_ROOT
     reviews = facts / ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY
-    transactions = [(path, json.loads(path.read_text())) for path in sorted(reviews.glob("*"))]
+    transactions = collect_architectural_complexity_review_transactions(reviews)
     transactions = [(path, value) for path, value in transactions if isinstance(value, dict)]
     review_path = reviews / (str(justification_key) + ARCHITECTURAL_JSON_SUFFIX)
     previous = next((value for path, value in transactions if path == review_path), None)
@@ -1107,7 +1146,10 @@ def measure_architectural_duplication(root, settings):
 
     detector = Symilar(**settings["duplication_options"])
     for path, _ in collect_architectural_source_units(root, settings).values():
-        detector.append_stream(path.relative_to(root).as_posix(), io.StringIO(path.read_text()))
+        present, content = read_architectural_listed_file(path, Path.read_text)
+        if not present:
+            continue
+        detector.append_stream(path.relative_to(root).as_posix(), io.StringIO(content))
     groups = detector._compute_sims()
     return {
         "duplicate_lines": sum(lines * (len(locations) - 1) for lines, locations in groups),
@@ -1146,7 +1188,10 @@ def collect_architectural_dead_findings(root, settings):
     analyzer = Vulture()
     trees = {}
     for path, tree in collect_architectural_source_units(root, settings).values():
-        analyzer.scan(path.read_text(), filename=str(path))
+        present, content = read_architectural_listed_file(path, Path.read_text)
+        if not present:
+            continue
+        analyzer.scan(content, filename=str(path))
         trees[str(path)] = tree
     findings = []
     for item in analyzer.get_unused_code(min_confidence=settings["dead_confidence"]):
@@ -1182,7 +1227,10 @@ def collect_architectural_scan_units(root, scan_root):
     for path in sorted((root / scan_root).rglob("*" + ARCHITECTURAL_PYTHON_SOURCE_SUFFIX)):
         relative = path.relative_to(root).as_posix()
         try:
-            parsed[relative] = (path, ast.parse(path.read_bytes(), filename=str(path)))
+            present, content = read_architectural_listed_file(path, Path.read_bytes)
+            if not present:
+                continue
+            parsed[relative] = (path, ast.parse(content, filename=str(path)))
         except (SyntaxError, ValueError, RecursionError) as error:
             unparseable.append(f"{relative}: cannot parse: {error}")
     if not parsed and not unparseable:

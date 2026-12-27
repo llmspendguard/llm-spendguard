@@ -9,13 +9,14 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix='sg-test-hidden-children-evidence-')
 
 import json
+import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 from pathlib import Path
-from unittest.mock import patch
 
 HIDDEN_CHILD_REPOSITORY = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HIDDEN_CHILD_REPOSITORY))
@@ -35,15 +36,23 @@ HIDDEN_CHILD_SELF_REPORT = (
 
 
 class HiddenChildCase:
-    """One repository-local fixture module and one record directory."""
+    """One scratch repository fixture module and one record directory."""
 
     def __enter__(self):
-        self._fixture = tempfile.TemporaryDirectory(dir=HIDDEN_CHILD_REPOSITORY / 'tests')
+        self._fixture = tempfile.TemporaryDirectory()
         self._records = tempfile.TemporaryDirectory()
         self.fixture, self.records = Path(self._fixture.name), Path(self._records.name)
+        subprocess.run(['git', 'init', '-q'], cwd=self.fixture, check=True)
+        shutil.copytree(HIDDEN_CHILD_REPOSITORY / 'src', self.fixture / 'src')
+        recorder_directory = self.fixture / 'scripts' / 'test'
+        shutil.copytree(HIDDEN_CHILD_REPOSITORY / 'scripts' / 'test', recorder_directory)
+        self.recorder_path = recorder_directory / 'test_dependency_recording.py'
+        spec = importlib.util.spec_from_file_location('hidden_child_scratch_dependency_recorder', self.recorder_path)
+        self.recorder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.recorder)
         self.module = self.fixture / (HIDDEN_CHILD_MODULE + '.py')
         self.module.write_text('def loaded():\n    return True\n')
-        self.module_path = self.module.relative_to(HIDDEN_CHILD_REPOSITORY).as_posix()
+        self.module_path = self.module.relative_to(self.fixture).as_posix()
         self.load = (f"import sys; sys.path.insert(0, {str(self.fixture)!r}); import {HIDDEN_CHILD_MODULE}; "
                      f"{HIDDEN_CHILD_MODULE}.loaded()\n")
         return self
@@ -55,8 +64,8 @@ class HiddenChildCase:
     def environment(self, recorded=True):
         env = {name: value for name, value in os.environ.items()
                if not name.startswith(('COVERAGE', 'SPENDGUARD_TEST_DEPENDENCY'))}
-        env['PYTHONPATH'] = str(HIDDEN_CHILD_REPOSITORY / 'src')
-        return (hidden_child_recorder.dependency_recording_environment(env, str(self.records)) if recorded else env)
+        env['PYTHONPATH'] = str(self.fixture / 'src')
+        return (self.recorder.dependency_recording_environment(env, str(self.records)) if recorded else env)
 
     def run_parent(self, program, *, recorded=True):
         result = subprocess.run([sys.executable, '-c', 'import json, os, signal, subprocess, sys\n'
@@ -65,8 +74,13 @@ class HiddenChildCase:
         assert result.returncode == 0, result.stderr
         return result.stdout
 
-    def evidence(self):
-        return hidden_child_recorder.merge_dependency_process_records(str(self.records))
+    def evidence(self, *, tracked_paths=frozenset()):
+        sys.path.insert(0, str(self.recorder_path.parent))
+        try:
+            return self.recorder.merge_dependency_process_records(
+                str(self.records), source_scope_cache={'tracked_paths': tracked_paths})
+        finally:
+            sys.path.pop(0)
 
     def require_child_observed(self):
         evidence = self.evidence()
@@ -147,7 +161,7 @@ def test_isolated_child_is_observed_for_each_way_to_name_a_program():
                 case.run_parent(f"subprocess.run([sys.executable, *{options + named!r}], check=True)")
                 evidence = case.require_child_observed()
                 if form != '-c':
-                    assert script.relative_to(HIDDEN_CHILD_REPOSITORY).as_posix() in evidence['paths']
+                    assert script.relative_to(case.fixture).as_posix() in evidence['paths']
 
 
 def test_observed_child_sees_the_launch_its_caller_wrote():
@@ -171,7 +185,7 @@ def test_observed_child_sees_the_launch_its_caller_wrote():
             assert actual == expected, (launch, expected, actual)
         evidence = case.evidence()
         assert evidence['complete'], evidence['reasons']
-        assert {path.relative_to(HIDDEN_CHILD_REPOSITORY).as_posix() for path in (report, failure)} <= set(
+        assert {path.relative_to(case.fixture).as_posix() for path in (report, failure)} <= set(
             evidence['paths'])
 
 
@@ -187,8 +201,8 @@ def test_interpreter_without_coverage_is_observed():
 def test_child_recorded_by_the_test_itself_is_recorded_twice():
     with HiddenChildCase() as case, tempfile.TemporaryDirectory() as inner:
         case.run_parent(f"""
-            sys.path.insert(0, {str(HIDDEN_CHILD_REPOSITORY)!r})
-            from scripts.test.test_dependency_recording import (
+            sys.path.insert(0, {str(case.recorder_path.parent)!r})
+            from test_dependency_recording import (
                 dependency_recording_environment, merge_dependency_process_records)
             launch = {case.load!r}
             nested = 'import subprocess, sys; subprocess.run([sys.executable, "-I", "-S", "-c", ' + repr(launch) + '], check=True)'
@@ -218,9 +232,8 @@ def test_program_that_the_test_removed_is_not_a_gap():
         case.module.unlink()
         evidence = case.evidence()
         assert evidence['complete'] and case.module_path in evidence['paths'], evidence['reasons']
-        with patch('scripts.test.test_dependency_map_reader.dependency_tracked_source_paths',
-                   return_value=frozenset({case.module_path})):
-            assert not case.evidence()['complete'], 'a missing tracked file must stay a gap'
+        assert not case.evidence(tracked_paths=frozenset({case.module_path}))['complete'], (
+            'a missing tracked file must stay a gap')
 
 
 def test_lost_or_unusable_journal_stays_incomplete():
