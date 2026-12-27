@@ -124,13 +124,15 @@ def test_ci_map_fetch_failure_preserves_main_selection_results():
                 patch.object(test_selection_plan, 'selection_nearest_recorded_map', unavailable_map):
             normal = test_selection_plan.get_merge_base_selection(root)
             assert normal == {'tests': ['tests/test_example.py'],
-                              'reason': 'merge-base or dependency artifact unavailable: map fetch failed',
+                              'reason': 'merge-base or dependency artifact unavailable: map fetch failed; '
+                                        'changed since unavailable; map from unavailable',
                               'full': True, 'gap': True}
             assert calls == ['merge-base']
             calls.clear()
             main_compatible = test_selection_plan.get_merge_base_selection(root, force_full=True)
             assert main_compatible == {'tests': ['tests/test_example.py'],
-                                       'reason': 'full suite explicitly requested', 'full': True, 'gap': False}
+                                       'reason': 'full suite explicitly requested; changed since base; map from unavailable',
+                                       'full': True, 'gap': False}
             assert calls == ['merge-base', 'ls-tree', 'diff', 'ls-files']
             calls.clear()
             forced = test_selection_plan.get_merge_base_selection(root, force_full=True, observed_durations={})

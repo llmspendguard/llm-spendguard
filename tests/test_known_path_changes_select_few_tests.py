@@ -125,9 +125,9 @@ def test_unpublished_merge_base_map_uses_the_nearest_recorded_ancestor():
         repository.commit({PRODUCT_FILE: 'VALUE = 2\n'}, publish_map=False)
         repository.write({VERSION_FILE: VERSION_TEXT.replace('1.0.0', '1.0.1'), CHANGELOG: '# Changes\n\n1.0.1\n'})
         selection = repository.select()
-        # The unrecorded main commit is counted as changed too, so its test is kept.
-        assert_selected_exactly(selection, CHANGELOG_READER, VERSION_NAMER, VERSION_HELPER_USER, PRODUCT_TEST)
-        assert repository.base in selection['reason'], selection['reason']
+        # The unrecorded main commit precedes the branch point and is not a PR change.
+        assert_selected_exactly(selection, CHANGELOG_READER, VERSION_NAMER, VERSION_HELPER_USER)
+        assert f'map from {repository.base}' in selection['reason'], selection['reason']
     scratch_selection_case(case)
 
 
