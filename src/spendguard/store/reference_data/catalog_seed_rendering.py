@@ -7,7 +7,7 @@ import json
 
 MODEL_SCALAR_FIELDS = (
     "id", "provider", "retired_alias_of", "metered_id", "price", "price_error",
-    "output_ceiling", "context_window", "as_of", "provider_base", "reasoning",
+    "output_ceiling", "default_output_tokens", "context_window", "as_of", "provider_base", "reasoning",
     "vision", "capabilities", "billing_exempt_reason",
 )
 MODEL_SOURCE_FIELDS = frozenset((*MODEL_SCALAR_FIELDS, "aliases", "lane_spellings"))

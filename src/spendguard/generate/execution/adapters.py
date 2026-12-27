@@ -134,6 +134,9 @@ def _adapter_provider_already_admitted():
 
 
 def _adapter_healing_refused_after_admission(error):
+    from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_active
+    if acceptance_single_send_active():
+        return True
     return (_adapter_provider_already_admitted()
             and (getattr(error, "status_code", None) == HTTPStatus.TOO_MANY_REQUESTS
                  or not _execution_accessors.provider_definitely_not_executed(error)))
@@ -2987,7 +2990,9 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                   % (reasoning, raw, _eff), file=_sT.stderr)
                         except Exception:
                             pass
-            okw["max_tokens"] = max_tokens               # neutral internal spelling; catalog authority normalizes the wire key
+            from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_active
+            if not acceptance_single_send_active():
+                okw["max_tokens"] = max_tokens           # neutral internal spelling; catalog authority normalizes the wire key
             try:
                 from ... import models as _mf
                 _mf.apply_call_params(raw, okw, dialect="openai")

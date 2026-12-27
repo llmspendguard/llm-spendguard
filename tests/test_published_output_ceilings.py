@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from _script_checks import record_script_check
 from spendguard import pricing, adapters, catalog   # noqa: E402
+from spendguard.store.reference_data import model_catalog  # noqa: E402
 
 FLOOR = pricing.OUTPUT_FLOOR
 BACKSTOP = adapters.MAX_TOKEN_CEILING
@@ -46,6 +47,8 @@ print("\n-- (3) Kimi has NO override → the SAFE 32K floor (never a guessed/con
 for m in ["kimi-k3", "kimi-k2.7-code"]:
     record_script_check(fails, f"{m} has no authoritative output max → stays at the floor",
        pricing.max_output_tokens(m) is None and adapters.output_budget(f"moonshot:{m}") == FLOOR)
+record_script_check(fails, "kimi-k3's published no-limit default is recorded without changing what an ordinary call asks for",
+   model_catalog.default_output_tokens("kimi-k3") > FLOOR and adapters.output_budget("moonshot:kimi-k3") == FLOOR)
 
 print(f"\n{'[FAIL]' if fails else 'OK'} test_published_output_ceilings: {len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

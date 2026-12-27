@@ -17,6 +17,8 @@ KEYS = {"metered_only", "_skip_lane", "shed"}
 REVIEWED = {
     ("usage_bank.py", "execute_usage_bank_metered", "adapters.call", "metered_only=True"): "explicit estimated paid provider reliability replay",
     ("reliability.py", "_probe_metered_one", "_execution_accessors.resolve_call", "metered_only=True"): "explicit paid health probe",
+    ("reliability.py", "_call_acceptance_route", "options.update", "metered_only=True"): "release row reserves catalog maximum, pins model and disables adapter and SDK retries",
+    ("reliability.py", "_try_metered_call", "_execution_accessors.resolve_call", "metered_only=True"): "second release call is included in row bound and disables all resend paths",
     ("storm_submit.py", "_run_governed_realtime", "_execution_accessors.resolve_call", "metered_only=True"): "explicit paid storm",
     ("vendor_call.py", "call", "dispatch.admit", "shed=False"): "no saturation-to-paid bypass",
     ("vendor_call.py", "call", "_attempt", "metered_only=_shed_metered"): "admission cannot shed",
@@ -123,6 +125,9 @@ SDK_REVIEWED = {
     ("adapters.py", "_anth_msg_attempt", "c.messages.stream"): 1,
     ("adapters.py", "_bounded_create_attempt", "_raw_create"): 1,
     ("adapters.py", "_worker", "_raw_create"): 1,
+    # The cutoff probe intentionally discards this first bounded reply. Its SDK
+    # transport is scoped to one attempt, and the second paid call is reserved.
+    ("reliability.py", "_cut_off_metered_reply", "client.chat.completions.create"): 1,
 }
 def inventory_direct_sdk_sinks(sources):
     sdk_found = {}

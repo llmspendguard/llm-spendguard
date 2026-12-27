@@ -1,5 +1,194 @@
 {
-  "revision": 10,
+  "revision": 11,
+  "acceptance_policy": {
+    "waiver_reasons": ["vendor_outage", "capability_unavailable", "measurement_blocked"]
+  },
+  "acceptance_promises": [
+    {
+      "id": "route-answers",
+      "phase": "before_publish",
+      "promise": "Every plan lane and every metered provider answers a one-line prompt from the installed package.",
+      "rows": [
+        {
+          "route_kind": "plan_lane",
+          "pythons": [
+            "oldest",
+            "newest"
+          ]
+        },
+        {
+          "route_kind": "metered_provider",
+          "pythons": [
+            "newest"
+          ]
+        }
+      ],
+      "performer": "spendguard.analyze.measurement.reliability:check_route_answers",
+      "arguments": {
+        "timeout_s": 180
+      },
+      "check_timeout_s": 300,
+      "estimate": {
+        "calls": 1,
+        "input_tokens": 200,
+        "output_tokens": 50,
+        "seconds": 60
+      }
+    },
+    {
+      "id": "long-prompt-whole",
+      "phase": "before_publish",
+      "promise": "A long prompt reaches the model whole or is refused before the call with a clear error; it is never answered with its end missing.",
+      "rows": [
+        {
+          "route_kind": "plan_lane",
+          "pythons": [
+            "newest"
+          ]
+        }
+      ],
+      "performer": "spendguard.analyze.measurement.reliability:check_long_prompt_arrives_whole",
+      "arguments": {
+        "timeout_s": 280,
+        "prompt_characters": 400000
+      },
+      "uses": {
+        "refusal_reason": "spendguard.manage.token_operations.lane_recovery:LANE_PROMPT_OVER_CARRYING_LIMIT",
+        "prompt_fits_route_input": "spendguard.generate.execution.adapters:_input_fits",
+        "not_consumed_whole": "spendguard.generate.execution.subscription_cli_results:CONSUMPTION_NOT_CONSUMED_WHOLE"
+      },
+      "check_timeout_s": 420,
+      "estimate": {
+        "calls": 1,
+        "input_tokens": 130000,
+        "output_tokens": 100,
+        "seconds": 180
+      }
+    },
+    {
+      "id": "long-call-delivered",
+      "phase": "before_publish",
+      "promise": "A call estimated to run longer than 300 seconds completes within its configured grace or records the overrun, and its whole reply is delivered.",
+      "rows": [
+        {
+          "route_kind": "plan_lane",
+          "pythons": [
+            "newest"
+          ]
+        }
+      ],
+      "performer": "spendguard.analyze.measurement.reliability:check_long_call_is_delivered",
+      "requires": {
+        "reference": "spendguard.store.configuration.config:lane_deadline_ceiling_s",
+        "capability": "a declared per-lane deadline ceiling that honours the caller's timeout"
+      },
+      "arguments": {
+        "timeout_s": 1500,
+        "minimum_seconds": 300,
+        "deadline_grace_seconds": 60,
+        "paragraphs": 400
+      },
+      "check_timeout_s": 1800,
+      "estimate": {
+        "calls": 1,
+        "input_tokens": 300,
+        "output_tokens": 40000,
+        "seconds": 600
+      }
+    },
+    {
+      "id": "agent-edits-and-runs",
+      "phase": "before_publish",
+      "promise": "Every vendor agent edits a file and runs a command in a scratch repository and its job ends done with a patch holding both; a job that produced nothing never ends done.",
+      "rows": [
+        {
+          "route_kind": "agentic_plan_lane",
+          "pythons": [
+            "newest"
+          ]
+        }
+      ],
+      "performer": "spendguard.analyze.measurement.reliability:check_agent_edits_and_runs",
+      "uses": {
+        "start_delegate_job": "spendguard.manage.token_operations.delegate_router:start_delegate_job",
+        "wait_for_delegate_job": "spendguard.manage.token_operations.delegate_jobs:wait_for_delegate_job"
+      },
+      "requires": {
+        "reference": "spendguard.generate.execution.subscription_cli_results:agent_turn_result",
+        "capability": "the agent turn-completion status"
+      },
+      "arguments": {
+        "timeout_s": 900
+      },
+      "check_timeout_s": 1080,
+      "estimate": {
+        "calls": 1,
+        "input_tokens": 60000,
+        "output_tokens": 3000,
+        "seconds": 300
+      }
+    },
+    {
+      "id": "cut-off-call-contained",
+      "phase": "before_publish",
+      "exclusive": true,
+      "promise": "After a metered call is cut off mid-reply other paid calls remain admitted while the first call is unfinished.",
+      "rows": [
+        {
+          "route_kind": "metered_api",
+          "pythons": [
+            "newest"
+          ]
+        }
+      ],
+      "performer": "spendguard.analyze.measurement.reliability:check_cut_off_call_is_contained",
+      "uses": {
+        "list_unfinished_calls": "spendguard.store.call_corpus.calls:list_unfinished_calls",
+        "settle_unfinished_call": "spendguard.store.call_corpus.calls:settle_unfinished_call",
+        "openai_compatible_client": "spendguard.generate.execution.providers:_oai_compat_client",
+        "output_token_limit_parameter": "spendguard.store.reference_data.models:tokens_param"
+      },
+      "requires": {
+        "reference": "spendguard.store.call_corpus.calls:settle_unfinished_call",
+        "capability": "the operation that closes one unfinished call"
+      },
+      "arguments": {
+        "timeout_s": 180,
+        "paragraphs": 40,
+        "output_tokens": 4000
+      },
+      "check_timeout_s": 600,
+      "estimate": {
+        "calls": 2,
+        "input_tokens": 400,
+        "output_tokens": 4000,
+        "seconds": 120
+      }
+    },
+    {
+      "id": "fleet-converged",
+      "phase": "after_deploy",
+      "exclusive": true,
+      "promise": "After deploy and distribute on this host, distribute and its check both exit 0 and every registered consumer reports the released version.",
+      "rows": [
+        {
+          "route_kind": "host",
+          "pythons": [
+            "running"
+          ]
+        }
+      ],
+      "performer": "spendguard.platform.release:check_fleet_is_converged",
+      "arguments": {},
+      "check_timeout_s": 3600,
+      "estimate": {
+        "calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "seconds": 600
+      }
+    }
+  ],
   "items": [
     {
       "id": "mcp-serves-current-source",

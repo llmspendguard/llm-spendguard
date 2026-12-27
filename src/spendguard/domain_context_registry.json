@@ -604,6 +604,7 @@
         "resolve_release_explicit_lane",
         "run_owned_lane_subprocess",
         "shrink_connection_window",
+        "signal_owned_process_group",
         "suspend_current_admission"
       ]
     },

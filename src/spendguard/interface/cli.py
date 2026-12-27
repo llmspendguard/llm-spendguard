@@ -901,6 +901,9 @@ def cli_core_release(rest, cmd, argv):
         print(f"status : {'🔴 STALE' if st.get('stale') else ('🟢 up to date' if g else '⚪ no pointer yet')}")
         print(f"         {st.get('note')}")
         print(f"pointer: {st.get('pointer_path')}")
+        acceptance = st.get("acceptance")
+        if acceptance:
+            print(f"release acceptance: {acceptance['state'].replace('_', ' ')} — {acceptance['detail']}")
         from ..distribution import render_distribution_table
         print(render_distribution_table(attestation))
         return attestation["exit_code"]

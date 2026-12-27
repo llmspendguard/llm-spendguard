@@ -19,6 +19,7 @@ Record schema (the DATA CONTRACT — see validate()):
   price: {in_, out, cached_in, batch_in, batch_out, batch_cached_in?, source, verified} | null   price_error: str | null
   price_intervals: [{in_, out, ..., source, verified, valid_from, valid_until}] (optional)
   output_ceiling: {value: int|null, source: str|null}     context_window: {value: int|null, source, verified} | null
+  default_output_tokens: {value: int, source: str, verified: date} | null
   as_of: "YYYY-MM-DD" | null (last tracked price/capability change; nullable legacy during bootstrap rollout)
   provider_base: true (ONLY on the one reliable base model per provider — the tier-3 fallback target; absent else)
   reasoning: {floor: str|null, effort_ok: bool, reasoning_floor: str|null, reasons_by_default: bool,
@@ -132,6 +133,10 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "output_ceiling": ("dict", "required"),
     "output_ceiling.source": ("str", "required"),
     "output_ceiling.value": ("positive_int", "required"),
+    "default_output_tokens": ("dict", "optional"),
+    "default_output_tokens.value": ("positive_int", "required"),
+    "default_output_tokens.source": ("str", "required"),
+    "default_output_tokens.verified": ("date", "required"),
     "price": ("dict", "required"),
     "price.batch_cached_in": ("number", "optional"),
     "price.batch_in": ("number", "optional"),
@@ -149,6 +154,8 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "reasoning.default_effort": ("dict", "optional"),
     "reasoning.default_effort.value": ("str", "required"),
     "reasoning.default_effort.basis": ("str", "required"),
+    "reasoning.acceptance_output_tokens": ("positive_int", "optional"),
+    "reasoning.acceptance_output_basis": ("str", "optional"),
     "reasoning.reasons_by_default_basis": ("str", "optional"),
     "reasoning.effort_ok": ("bool", "required"),
     "reasoning.floor": ("str", "nullable"),
@@ -166,16 +173,16 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
 
 REASONING_STYLES = ("param", "suffix", "thinking", "none")   # enum domain for reasoning.style (DATA_CONTRACT)
 _REQUIRED_TOP = ("id", "provider")                            # a record must at least identify itself + its vendor
-_TRACKED_FIELDS = ("price", "price_intervals", "vision", "capabilities", "context_window", "output_ceiling")
+_TRACKED_FIELDS = ("price", "price_intervals", "vision", "capabilities", "context_window", "output_ceiling", "default_output_tokens")
 CATALOG_DEFAULT_FACT_OWNERS = {
     "id": "server", "provider": "server", "aliases": "server", "retired_alias_of": "server",
     "metered_id": "server", "lane_spellings": "server", "provider_base": "server",
     "reasoning": "server", "billing_exempt_reason": "server", "as_of": "server",
     "vision": "litellm", "capabilities": "litellm", "context_window": "litellm",
-    "output_ceiling": "litellm", "price": "price_author", "price_error": "price_author",
+    "output_ceiling": "litellm", "default_output_tokens": "seed", "price": "price_author", "price_error": "price_author",
     "price_intervals": "price_author", "successor": "seed", "capabilities.dispatch_id": "seed",
 }
-_CATALOG_MODEL_BEHAVIOR_FIELDS = ("output_ceiling", "context_window", "reasoning", "vision", "capabilities")
+_CATALOG_MODEL_BEHAVIOR_FIELDS = ("output_ceiling", "default_output_tokens", "context_window", "reasoning", "vision", "capabilities")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 BILLING_EXEMPT_REASON_FIELD = "billing_exempt_reason"
 CATALOG_UNIT_PRICES_FIELD = "unit_prices"
@@ -447,11 +454,11 @@ def _catalog_document_from_sqlite_bytes(raw):
 
 _CATALOG_STORAGE_FIELDS = (
     "id", "provider", "retired_alias_of", "metered_id", "price", "price_error",
-    "output_ceiling", "context_window", "as_of", "provider_base", "reasoning", "vision",
+    "output_ceiling", "default_output_tokens", "context_window", "as_of", "provider_base", "reasoning", "vision",
     "capabilities", "billing_exempt_reason",
     "price_intervals", "successor",
 )
-_CATALOG_JSON_FIELDS = frozenset(("price", "output_ceiling", "context_window", "reasoning", "capabilities", "price_intervals", "successor"))
+_CATALOG_JSON_FIELDS = frozenset(("price", "output_ceiling", "default_output_tokens", "context_window", "reasoning", "capabilities", "price_intervals", "successor"))
 _CATALOG_BOOLEAN_FIELDS = frozenset(("provider_base", "vision"))
 
 
@@ -1088,6 +1095,33 @@ def published_ceiling(model_id):
         return None
 
 
+def default_output_tokens(model_id):
+    """Provider's output-token default when the request omits a limit, if sourced in the catalog."""
+    behavior = catalog_model_behavior(model_id)
+    datum = (behavior or {}).get("default_output_tokens") or {}
+    value = datum.get("value")
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _validate_default_output_tokens_fact(record_id, datum, problems):
+    """Validate a sourced vendor default without adding branches to the catalog walk."""
+    if datum is None:
+        return
+    value = datum.get("value") if isinstance(datum, dict) else None
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0 or not datum.get("source") or not datum.get("verified"):
+        problems.append(f"{record_id}: default_output_tokens needs a positive value, source and verified date")
+
+
+def _validate_acceptance_reasoning_output_fact(record_id, reasoning, problems):
+    """Keep the acceptance declaration and its evidence together."""
+    if reasoning is None:
+        return
+    declared = reasoning.get("acceptance_output_tokens")
+    if declared is not None and (not isinstance(declared, int) or isinstance(declared, bool) or declared <= 0
+                                 or not reasoning.get("acceptance_output_basis")):
+        problems.append(f"{record_id}: reasoning.acceptance_output_tokens needs a positive count and basis")
+
+
 def context_window(model_id):
     """The curated INPUT context-window size (int tokens) for a model, or None when unknown/not-curated. This is the
     METERED API's window (provider-published, carried WITH source+verified provenance); a LANE's smaller practical
@@ -1412,6 +1446,7 @@ def validate_catalog(models=None, allow_legacy_missing_as_of=True):
         oc = (rec.get("output_ceiling") or {}).get("value")
         if oc is not None and not isinstance(oc, int):
             problems.append(f"{rid}: output_ceiling.value is {type(oc).__name__}, expected int|null")
+        _validate_default_output_tokens_fact(rid, rec.get("default_output_tokens"), problems)
         cw = rec.get("context_window")
         if isinstance(cw, dict):
             cwv = cw.get("value")
@@ -1422,6 +1457,7 @@ def validate_catalog(models=None, allow_legacy_missing_as_of=True):
         style = (rec.get("reasoning") or {}).get("style")
         if style is not None and style not in REASONING_STYLES:
             problems.append(f"{rid}: reasoning.style {style!r} not in {REASONING_STYLES}")
+        _validate_acceptance_reasoning_output_fact(rid, rec.get("reasoning"), problems)
         caps = rec.get("capabilities")
         if isinstance(caps, dict) and "embed_max_batch" in caps:
             emb = caps["embed_max_batch"]

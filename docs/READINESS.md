@@ -1,6 +1,6 @@
 # Readiness
 
-Definition revision: 10
+Definition revision: 11
 
 Square means every checklist item has a reviewed deterministic gate and every gate passes.
 `spendguard selfcheck` runs each gate and exits nonzero for FAIL or UNREVIEWED.
@@ -122,7 +122,7 @@ Objective offline fitness functions enforce the recorded scope and measured ratc
   Gate: `spendguard.architectural_fitness:run_architectural_fitness_gate`; inputs: `{"invariant": "duplication"}`.
   Review: Package-wide current duplication and documented detector settings are baseline data. Existing clones are debt tracked in docs/READINESS-FOLLOWUP.md, not a zero-duplication claim.
 
-- [ ] **architecture-dead-code** — Vulture definite unused variables and unreachable code require individually reviewed compatibility exceptions. Exceptions identify the source file, qualified symbol and Vulture message kind; new findings and stale or duplicate exceptions fail, while line shifts do not. Preserve each review reason when migrating identities (owner 2026-12-15 13:02: ship working behaviour, simplify iteratively).
+- [ ] **architecture-dead-code** — Vulture definite unused variables and unreachable code require individually reviewed compatibility exceptions.
   Gate: `spendguard.architectural_fitness:run_architectural_fitness_gate`; inputs: `{"invariant": "dead"}`.
   Review: The recorded 100% certainty subset is gated across the package. Exact allowlist entries carry reasons. Lower-confidence dead functions and dynamic callers are reviewed N/A pending caller review in docs/READINESS-FOLLOWUP.md.
 
@@ -149,3 +149,41 @@ Objective offline fitness functions enforce the recorded scope and measured ratc
 - [ ] **architecture-surface-parity** — Existing capability-surface-parity fitness function, also declared as surface-parity in Project invariants.
   Gate: `spendguard.capability_readiness_gates:run_capability_script_readiness_gate`; inputs: `{"scripts": ["tests/test_capability_surface_parity_guard.py"]}`.
   Review: Cites and reuses the existing parity gate; its projection/SSOT implementation is unchanged.
+
+## Release acceptance
+
+A release needs a green acceptance record for its exact commit and wheel. The run installs the built wheel in
+fresh environments and measures each promise below against real vendors. A promise that could not run is
+`not_evaluated`, which is not green. Only a waiver by name, with a reason and a person, stands in for a pass.
+The publish workflow refuses a tag whose message carries no matching record.
+A person who can push a release tag can also edit the workflow; forgery by that person is outside this gate's scope.
+
+1. `python scripts/ci/run_release_acceptance.py --commit <sha>` prints calls, separate estimated metered billing
+   and plan value, and estimated time; it spends nothing.
+2. Add `--confirm --max-metered-usd <budget>` to build the wheel, run pending `before_publish` rows and write the record and tag message.
+3. `git tag -a v<version> <sha> -F <tag message file>`; the file path is printed by step 2.
+4. After deploy, `python scripts/ci/run_release_acceptance.py --commit <sha> --phase after_deploy --confirm` records the rollout.
+   Until it is green, `spendguard release` reports the release as not accepted.
+
+A named waiver: `--waive <row> --waiver-reason <declared reason> --waived-by <name>`. Only the row and reason code are public.
+
+- **route-answers** (`before_publish`) — Every plan lane and every metered provider answers a one-line prompt from the installed package.
+  Rows: plan_lane on oldest and newest Python, metered_provider on newest Python. Measured by `spendguard.analyze.measurement.reliability:check_route_answers`.
+
+- **long-prompt-whole** (`before_publish`) — A long prompt reaches the model whole or is refused before the call with a clear error; it is never answered with its end missing.
+  Rows: plan_lane on newest Python. Measured by `spendguard.analyze.measurement.reliability:check_long_prompt_arrives_whole`.
+
+- **long-call-delivered** (`before_publish`) — A call estimated to run longer than 300 seconds completes within its configured grace or records the overrun, and its whole reply is delivered.
+  Rows: plan_lane on newest Python. Measured by `spendguard.analyze.measurement.reliability:check_long_call_is_delivered`.
+  Needs a declared per-lane deadline ceiling that honours the caller's timeout (`spendguard.store.configuration.config:lane_deadline_ceiling_s`); not evaluated where that is absent.
+
+- **agent-edits-and-runs** (`before_publish`) — Every vendor agent edits a file and runs a command in a scratch repository and its job ends done with a patch holding both; a job that produced nothing never ends done.
+  Rows: agentic_plan_lane on newest Python. Measured by `spendguard.analyze.measurement.reliability:check_agent_edits_and_runs`.
+  Needs the agent turn-completion status (`spendguard.generate.execution.subscription_cli_results:agent_turn_result`); not evaluated where that is absent.
+
+- **cut-off-call-contained** (`before_publish`) — After a metered call is cut off mid-reply other paid calls remain admitted while the first call is unfinished.
+  Rows: metered_api on newest Python. Measured by `spendguard.analyze.measurement.reliability:check_cut_off_call_is_contained`.
+  Needs the operation that closes one unfinished call (`spendguard.store.call_corpus.calls:settle_unfinished_call`); not evaluated where that is absent.
+
+- **fleet-converged** (`after_deploy`) — After deploy and distribute on this host, distribute and its check both exit 0 and every registered consumer reports the released version.
+  Rows: host on running Python. Measured by `spendguard.platform.release:check_fleet_is_converged`.

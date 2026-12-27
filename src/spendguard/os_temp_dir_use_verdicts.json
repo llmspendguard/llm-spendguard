@@ -432,5 +432,12 @@
     "callee": "tempfile.mkstemp",
     "verdict": "ephemeral_by_design",
     "reason": "A compressed segment is staged beside its destination, verified and durably linked before its source can be removed."
+  },
+  {
+    "module": "spendguard.platform.distribution",
+    "qualname": "perform_acceptance_rows",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "The directory holds installed wheel environments and per-row scratch repositories while checks run. Worker results, call IDs and evidence return in memory before cleanup; the release record is then written outside the temporary directory."
   }
 ]
