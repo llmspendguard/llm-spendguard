@@ -14,6 +14,7 @@ align_test_startup_home(prefix="sg-test-structure-counts-only-go-down-")
 import json
 from pathlib import Path
 import tempfile
+from unittest.mock import patch
 
 from spendguard.analyze.assurance import architectural_fitness as fitness
 from spendguard.analyze.assurance import capability_readiness as readiness
@@ -64,6 +65,7 @@ STRUCTURE_LOCAL_LOOKALIKE_IMPORT = "def import_module(name):\n    return name\ni
 STRUCTURE_ALIAS_COMPUTED_IMPORT = "from importlib import import_module as load\nload(name)\n"
 STRUCTURE_OTHER_COMPUTED_IMPORT = "import importlib\n\n\ndef load_fixture(other):\n    return importlib.import_module(other)\n"
 STRUCTURE_OTHER_COMPUTED_FILE = "checks/other_computed.py"
+STRUCTURE_VANISHING_FILE = "checks/vanishing_fixture.py"
 STRUCTURE_ABSOLUTE_HIGH_IMPORT = "import spendguard.high.high_worker\n"
 STRUCTURE_DYNAMIC_HIGH_IMPORT = "import importlib\nimportlib.import_module('spendguard.high.high_worker')\n"
 STRUCTURE_ALIAS_HIGH_IMPORT = "from importlib import import_module as load\nload('spendguard.high.high_worker')\n"
@@ -626,6 +628,50 @@ def test_missing_scan_root_or_record_fails_closed():
             assert STRUCTURE_SOURCE_SCOPE in refusal, refusal
 
 
+def test_listed_file_vanishes_but_remaining_scan_stays_available():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        write_structure_legacy_import_fixture(root)
+        write_structure_fixture_baseline(root, {})
+        fitness.regenerate_architectural_structure_count_baseline(
+            root, STRUCTURE_LEGACY_IMPORTS, scan_roots=(STRUCTURE_EXTRA_SCOPE,))
+        victim = root / STRUCTURE_VANISHING_FILE
+        victim.write_text("VALUE = 1\n")
+        original_read = Path.read_bytes
+
+        def remove_before_read(path):
+            if path == victim:
+                victim.unlink()
+            return original_read(path)
+
+        with patch.object(Path, "read_bytes", remove_before_read):
+            outcome = run_structure_count_gate(root, STRUCTURE_LEGACY_IMPORTS)
+        assert outcome.status == "PASS", structure_outcome_text(outcome)
+        assert STRUCTURE_OUTSIDE_FILE in fitness.collect_architectural_scan_units(root, STRUCTURE_EXTRA_SCOPE)[0]
+
+
+def test_listed_existing_unreadable_file_keeps_scan_unavailable():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        write_structure_legacy_import_fixture(root)
+        write_structure_fixture_baseline(root, {})
+        fitness.regenerate_architectural_structure_count_baseline(
+            root, STRUCTURE_LEGACY_IMPORTS, scan_roots=(STRUCTURE_EXTRA_SCOPE,))
+        victim = root / STRUCTURE_VANISHING_FILE
+        victim.write_text("VALUE = 1\n")
+        original_read = Path.read_bytes
+
+        def refuse_existing_read(path):
+            if path == victim:
+                raise PermissionError("fixture remains present")
+            return original_read(path)
+
+        with patch.object(Path, "read_bytes", refuse_existing_read):
+            unavailable = run_structure_count_gate(root, STRUCTURE_LEGACY_IMPORTS)
+        assert unavailable.status == "FAIL" and "unavailable" in unavailable.detail, structure_outcome_text(unavailable)
+        assert victim.is_file()
+
+
 def test_repository_structure_counts_pass_against_their_generated_record():
     _, items = readiness.load_capability_readiness_manifest()
     declared = {item.id: item for item in items}
@@ -659,5 +705,7 @@ if __name__ == "__main__":
     test_import_that_cannot_be_evaluated_is_reported_apart_from_pass_and_fail()
     test_layer_range_and_missing_layer_are_reported_as_not_evaluated()
     test_missing_scan_root_or_record_fails_closed()
+    test_listed_existing_unreadable_file_keeps_scan_unavailable()
+    test_listed_file_vanishes_but_remaining_scan_stays_available()
     test_repository_structure_counts_pass_against_their_generated_record()
     print("structure counts only go down: PASS")

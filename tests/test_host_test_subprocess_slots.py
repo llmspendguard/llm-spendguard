@@ -33,6 +33,8 @@ PIN_TIMEOUT_PROBE_WORKER = "timeout-probe"
 PIN_WORKER_COUNT = 4
 PIN_NESTED_COUNT = 2
 PIN_SUITE_FILE_COUNT = 3
+PIN_TESTS_OVERRIDE_ENV = "HOST_SLOT_PIN_TESTS_ROOT"
+PIN_REPOSITORY_ENV = "HOST_SLOT_PIN_REPOSITORY_ROOT"
 PIN_CHILD_SOURCE = '''import os
 from pathlib import Path
 import time
@@ -58,6 +60,7 @@ def host_slot_pin_worker(kind, script, result):
     sys.path.insert(0, str(PIN_TESTS_ROOT))
     sys.path.insert(0, str(PIN_TESTS_ROOT.parent))
     from scripts.test import chunked_suite
+    chunked_suite.TESTS = Path(os.environ[PIN_TESTS_OVERRIDE_ENV])
     if os.environ.get("HOST_SLOT_PIN_ACCOUNT_HOME"):
         from types import SimpleNamespace
         pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=os.environ["HOST_SLOT_PIN_ACCOUNT_HOME"])
@@ -86,6 +89,7 @@ def host_slot_pin_suite_worker(files):
     from unittest.mock import patch
     sys.path.insert(0, str(PIN_TESTS_ROOT.parent))
     from scripts.test import chunked_suite
+    chunked_suite.TESTS = Path(os.environ[PIN_TESTS_OVERRIDE_ENV])
     with (patch.object(chunked_suite, "_test_files", return_value=json.loads(files)),
           patch.object(chunked_suite, "defined_case_reachability_failures", return_value={}),
           patch.object(chunked_suite, "measure_isolated_runner_budget_scale", return_value=(None, 1.0)),
@@ -98,7 +102,7 @@ def host_slot_pin_suite_worker(files):
 
 class HostTestSubprocessSlotPins(unittest.TestCase):
     def setUp(self):
-        self.scratch = tempfile.TemporaryDirectory(dir=PIN_TESTS_ROOT)
+        self.scratch = tempfile.TemporaryDirectory()
         # The pytest runner adds longer scratch prefixes than chunked_suite does.
         # Select a short system temp root so its Unix sockets also fit on macOS.
         temp_roots = (Path(path).resolve() for path in tempfile._candidate_tempdir_list())
@@ -125,7 +129,7 @@ class HostTestSubprocessSlotPins(unittest.TestCase):
         self.gate_scratch.cleanup()
 
     def launch_pin_worker(self, identifier, kind="chunked", hold=True, capacity=PIN_CAPACITY,
-                          script=None, account_home=False, marker=None, pool_directory=None):
+                          script=None, account_home=False, marker=None, pool_directory=None, tests_root=None):
         env = os.environ.copy()
         env.pop("CI", None)
         env.update({"HOME": str(self.root), "SPENDGUARD_HOME": str(self.root / "state"),
@@ -134,6 +138,8 @@ class HostTestSubprocessSlotPins(unittest.TestCase):
                     "SPENDGUARD_TEST_HOST_SLOT_DIRECTORY": str(self.root / "pool"),
                     "SPENDGUARD_TEST_HOST_SLOTS": str(capacity),
                     "HOST_SLOT_PIN_DIRECTORY": str(self.root), "HOST_SLOT_PIN_ID": identifier,
+                    PIN_TESTS_OVERRIDE_ENV: str(tests_root or self.root),
+                    PIN_REPOSITORY_ENV: str(PIN_TESTS_ROOT.parent),
                     "HOST_SLOT_PIN_HOLD": PIN_HOLD_VALUE if hold else "release"})
         env.pop("SPENDGUARD_TEST_INHERITED_SLOT", None)
         if marker is not None:
@@ -166,7 +172,8 @@ class HostTestSubprocessSlotPins(unittest.TestCase):
         from scripts.test import chunked_suite
 
         worker, result = self.launch_pin_worker(
-            PIN_TIMEOUT_PROBE_WORKER, capacity=PIN_SINGLE_SLOT_CAPACITY, script=PIN_RUNNER_SCRIPT)
+            PIN_TIMEOUT_PROBE_WORKER, capacity=PIN_SINGLE_SLOT_CAPACITY,
+            script=PIN_RUNNER_SCRIPT, tests_root=PIN_TESTS_ROOT)
         # This worker runs an entire nested test file, including the runner's
         # timeout cleanup, after its own interpreter and slot bootstrap.
         deadline = (PIN_BOOTSTRAP_DEADLINE_S + chunked_suite.FILE_BUDGET_S
@@ -209,8 +216,9 @@ class HostTestSubprocessSlotPins(unittest.TestCase):
         nested.write_text("""import os
 from pathlib import Path
 import sys
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, os.environ['HOST_SLOT_PIN_REPOSITORY_ROOT'])
 from scripts.test import chunked_suite
+chunked_suite.TESTS = Path(os.environ['HOST_SLOT_PIN_TESTS_ROOT'])
 root = Path(os.environ['HOST_SLOT_PIN_DIRECTORY'])
 (root / 'nested.pid').write_text(str(os.getpid()))
 chunked_suite._run_one(str(root / 'nested_lifetime_leaf.py'), 1.0)
@@ -303,7 +311,7 @@ while not (root / 'background.ready').exists():
 
     def test_host_slot_pin_nested_runner_shares_outer_slot(self):
         nested = self.root / "nested.py"
-        nested.write_text('''import os\nfrom pathlib import Path\nfrom concurrent.futures import ThreadPoolExecutor\nimport sys\nsys.path.insert(0, str(Path(__file__).resolve().parents[2]))\nfrom scripts.test import chunked_suite\nroot = Path(os.environ["HOST_SLOT_PIN_DIRECTORY"])\nos.environ["HOST_SLOT_PIN_EXPECTED_SLOT"] = os.environ["SPENDGUARD_TEST_INHERITED_SLOT"]\nchild = str(root / "nested_leaf.py")\nwith ThreadPoolExecutor(max_workers=int(os.environ["HOST_SLOT_PIN_NESTED_COUNT"])) as pool:\n    results = list(pool.map(lambda _: chunked_suite._run_one(child, 1.0), range(int(os.environ["HOST_SLOT_PIN_NESTED_COUNT"]))))\nassert all(result[0] == 0 for result in results), results\n(root / "nested.finished").touch()\nwhile not (root / "release").exists():\n    __import__("time").sleep(float(os.environ["HOST_SLOT_PIN_POLL_INTERVAL"]))\n''')
+        nested.write_text('''import os\nfrom pathlib import Path\nfrom concurrent.futures import ThreadPoolExecutor\nimport sys\nsys.path.insert(0, os.environ['HOST_SLOT_PIN_REPOSITORY_ROOT'])\nfrom scripts.test import chunked_suite\nchunked_suite.TESTS = Path(os.environ['HOST_SLOT_PIN_TESTS_ROOT'])\nroot = Path(os.environ["HOST_SLOT_PIN_DIRECTORY"])\nos.environ["HOST_SLOT_PIN_EXPECTED_SLOT"] = os.environ["SPENDGUARD_TEST_INHERITED_SLOT"]\nchild = str(root / "nested_leaf.py")\nwith ThreadPoolExecutor(max_workers=int(os.environ["HOST_SLOT_PIN_NESTED_COUNT"])) as pool:\n    results = list(pool.map(lambda _: chunked_suite._run_one(child, 1.0), range(int(os.environ["HOST_SLOT_PIN_NESTED_COUNT"]))))\nassert all(result[0] == 0 for result in results), results\n(root / "nested.finished").touch()\nwhile not (root / "release").exists():\n    __import__("time").sleep(float(os.environ["HOST_SLOT_PIN_POLL_INTERVAL"]))\n''')
         (self.root / "nested_leaf.py").write_text(
             "import os\nassert os.environ['SPENDGUARD_TEST_INHERITED_SLOT'] == "
             "os.environ['HOST_SLOT_PIN_EXPECTED_SLOT']\n")
@@ -331,6 +339,7 @@ while not (root / 'background.ready').exists():
                     "TIKTOKEN_CACHE_DIR": str(self.cache),
                     "SPENDGUARD_GATE_TMPDIR_BASE": self.gate_scratch.name,
                     "SPENDGUARD_TEST_HOST_SLOTS": str(PIN_CAPACITY), "HOST_SLOT_PIN_DIRECTORY": str(self.root),
+                    PIN_TESTS_OVERRIDE_ENV: str(self.root), PIN_REPOSITORY_ENV: str(PIN_TESTS_ROOT.parent),
                     "HOST_SLOT_PIN_POLL_INTERVAL": str(PIN_POLL_INTERVAL_S)})
         for index in range(PIN_CAPACITY):
             env["HOST_SLOT_PIN_SUITE_ID"] = str(index)
