@@ -843,6 +843,46 @@ def check_directory_descriptor_resolution_failure_is_incomplete():
         assert any('relative open not resolvable' in reason for reason in evidence['reasons']), evidence
 
 
+def check_absolute_directory_listing_works_without_getcwd():
+    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+        directory = Path(fixture)
+        program = ("import os; "
+                   "os.getcwd = lambda: (_ for _ in ()).throw(OSError('cwd unavailable')); "
+                   f"assert os.listdir({str(directory)!r}) == []")
+        invoke_recording_probe(program, records)
+        evidence = collect_recording_probe(records)
+        assert str(directory.relative_to(RECORDING_REPO_ROOT)) in evidence['listed_directories'], evidence['reasons']
+        assert evidence['complete'], evidence['reasons']
+
+
+def check_relative_open_uses_known_call_time_directory():
+    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+        with tempfile.NamedTemporaryFile(dir=fixture) as data_file:
+            data_file.write(b'{}')
+            data_file.flush()
+            relative = Path(data_file.name).relative_to(RECORDING_REPO_ROOT)
+            program = ("import os; "
+                       "os.getcwd = lambda: (_ for _ in ()).throw(OSError('cwd unavailable')); "
+                       f"d = os.open({str(relative)!r}, os.O_RDONLY); os.close(d)")
+            invoke_recording_probe(program, records)
+            evidence = collect_recording_probe(records)
+            assert relative.as_posix() in evidence['opened_paths'], evidence['reasons']
+            assert evidence['complete'], evidence['reasons']
+
+
+def check_relative_open_after_unverified_directory_change_stays_incomplete():
+    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+        with tempfile.NamedTemporaryFile(dir=fixture) as data_file:
+            program = ("import os; "
+                       f"os.chdir({fixture!r}); "
+                       "os.getcwd = lambda: (_ for _ in ()).throw(OSError('cwd unavailable')); "
+                       f"d = os.open({Path(data_file.name).name!r}, os.O_RDONLY); os.close(d)")
+            invoke_recording_probe(program, records)
+            evidence = collect_recording_probe(records)
+            assert not evidence['complete']
+            assert any('relative open not resolvable' in reason for reason in evidence['reasons']), evidence['reasons']
+
+
 def check_recording_has_no_import_shadow_modules():
     import importlib.metadata
     names = set(sys.stdlib_module_names) | set(importlib.metadata.packages_distributions())
@@ -1120,6 +1160,9 @@ RECORDING_CONTRACT_CHECKS = (
     check_malformed_process_records_are_incomplete,
     check_directory_descriptor_open_evidence,
     check_directory_descriptor_resolution_failure_is_incomplete,
+    check_absolute_directory_listing_works_without_getcwd,
+    check_relative_open_uses_known_call_time_directory,
+    check_relative_open_after_unverified_directory_change_stays_incomplete,
     check_recorded_lazy_and_data_dependencies,
     check_recorded_python_descendant_dependencies,
     check_recorded_child_function_execution,

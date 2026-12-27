@@ -416,13 +416,21 @@ def dependency_descriptor_path(descriptor):
         return None
 
 
-def dependency_listed_directory(value):
+def dependency_listed_directory(value, known_cwd=None):
     """Return ``(repository directory or None, resolvable)`` for one listing's argument."""
     try:
         if isinstance(value, int):
             directory = dependency_descriptor_path(value)
         else:
-            directory = os.path.join(os.getcwd(), os.fsdecode(os.curdir if value is None else value))
+            argument = os.fsdecode(os.curdir if value is None else value)
+            if os.path.isabs(argument):
+                directory = argument
+            else:
+                try:
+                    current = os.getcwd()
+                except OSError:
+                    current = known_cwd
+                directory = None if current is None else os.path.join(current, argument)
     except OSError:
         directory = None
     return (None, False) if directory is None else (dependency_repository_path(directory), True)
@@ -533,6 +541,10 @@ def start_dependency_process_record(tracer, startup_gap):
 
     def begin_dependency_process_record(forked=False):
         state['active'] = False
+        try:
+            state['cwd'] = os.getcwd()
+        except OSError:
+            state['cwd'] = None
         if forked and 'journal' in state:
             state['journal'].close()
         # The parent may already be gone; the inherited state still names it.
@@ -582,7 +594,13 @@ def start_dependency_process_record(tracer, startup_gap):
             if isinstance(value, (str, bytes, os.PathLike)) and not os.path.isabs(value):
                 descriptor = getattr(open_context, 'dir_fd', None)
                 try:
-                    base = dependency_descriptor_path(descriptor) if descriptor is not None else os.getcwd()
+                    if descriptor is not None:
+                        base = dependency_descriptor_path(descriptor)
+                    else:
+                        try:
+                            base = os.getcwd()
+                        except OSError:
+                            base = state['cwd']
                 except OSError:
                     base = None
                 if base is None:
@@ -598,11 +616,14 @@ def start_dependency_process_record(tracer, startup_gap):
         elif event in DEPENDENCY_LISTING_EVENTS and args:
             if sys._getframe(1).f_globals.get('__name__') in DEPENDENCY_IMPORT_LISTING_MODULES:
                 return
-            listed, resolvable = dependency_listed_directory(args[0])
+            listed, resolvable = dependency_listed_directory(args[0], state['cwd'])
             if not resolvable:
                 note_dependency('gaps', 'directory listing not resolvable')
             elif listed:
                 note_dependency('listed', listed)
+        elif event in ('os.chdir', 'os.fchdir'):
+            # The audit fires before the change, and cannot prove that it succeeded.
+            state['cwd'] = None
         elif event == "subprocess.Popen" and args:
             target = "launches" if dependency_is_python_executable(args[0]) else "non_python_launches"
             note_dependency_launch(target, dependency_launch_details(event, args[0], args[1], args[3],
