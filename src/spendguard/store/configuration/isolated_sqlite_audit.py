@@ -1,6 +1,8 @@
-"""Confine SQLite opens during isolated test execution."""
+"""Confine store access during isolated and directly run tests."""
 
 import os
+import sys
+import threading
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -25,10 +27,100 @@ ISOLATED_SQLITE_IMPORT_HOME_ROOT = (
     if os.environ.get(ISOLATED_TEST_ENVIRONMENT_KEY)
     else None
 )
+ISOLATED_STORE_TEST_DIRECTORY_NAME = "tests"
+ISOLATED_STORE_TEST_SCRIPT_PREFIX = "test_"
+ISOLATED_STORE_TEST_SCRIPT_SUFFIX = ".py"
+ISOLATED_STORE_CHECKOUT_PARENT_DEPTH = 4
+ISOLATED_STORE_PATH_EVENTS = frozenset({
+    SQLITE_CONNECT_AUDIT_EVENT, "open", "os.mkdir", "os.remove", "os.unlink", "os.rename", "os.replace",
+    "os.rmdir", "shutil.rmtree", "os.scandir", "os.listdir", "os.link",
+    "os.symlink", "os.chmod", "os.chown", "os.truncate", "os.utime",
+    "os.chflags", "os.setxattr", "os.removexattr",
+})
+ISOLATED_STORE_DUAL_PATH_EVENTS = frozenset({"os.rename", "os.replace", "os.link", "os.symlink"})
+# A file audit callback runs inside the operation that raised its event. Tests
+# replace OS path functions, and symlink resolution can itself raise more file
+# events. Keep the original primitives and a per-thread re-entry marker before
+# installing the callback; a global marker would let another thread bypass it.
+ISOLATED_STORE_ORIGINAL_FSPATH = os.fspath
+ISOLATED_STORE_ORIGINAL_FSDECODE = os.fsdecode
+ISOLATED_STORE_ORIGINAL_ISABS = os.path.isabs
+ISOLATED_STORE_ORIGINAL_JOIN = os.path.join
+ISOLATED_STORE_ORIGINAL_REALPATH = os.path.realpath
+ISOLATED_STORE_ORIGINAL_GETCWD = os.getcwd
+ISOLATED_STORE_AUDIT_REENTRY = threading.local()
 
 
 class IsolatedSQLitePathError(RuntimeError):
     """An isolated test tried to open SQLite state outside its scratch roots."""
+
+
+class IsolatedStorePathError(IsolatedSQLitePathError):
+    """A test tried to access the account's store through a file primitive."""
+
+
+def directly_run_isolated_store_test():
+    """Recognize a script in this checkout's tests directory by its declared layout."""
+    if not sys.argv or not sys.argv[0]:
+        return False
+    try:
+        checkout = Path(__file__).resolve().parents[ISOLATED_STORE_CHECKOUT_PARENT_DEPTH]
+        tests = checkout / ISOLATED_STORE_TEST_DIRECTORY_NAME
+        script = Path(sys.argv[0]).resolve()
+    except (OSError, RuntimeError):
+        return False
+    return (script.parent == tests and script.name.startswith(ISOLATED_STORE_TEST_SCRIPT_PREFIX)
+            and script.name.endswith(ISOLATED_STORE_TEST_SCRIPT_SUFFIX))
+
+
+def isolated_store_audit_target(value):
+    """Resolve path-like audit arguments; descriptor integers have no path identity."""
+    if isinstance(value, int):
+        return None
+    try:
+        spelling = ISOLATED_STORE_ORIGINAL_FSDECODE(ISOLATED_STORE_ORIGINAL_FSPATH(value))
+        if not ISOLATED_STORE_ORIGINAL_ISABS(spelling):
+            try:
+                directory = ISOLATED_STORE_ORIGINAL_GETCWD()
+            except OSError:
+                # Without a working directory, a relative spelling cannot name the
+                # account store through that directory; let the file operation decide.
+                return None
+            spelling = ISOLATED_STORE_ORIGINAL_JOIN(directory, spelling)
+        return Path(ISOLATED_STORE_ORIGINAL_REALPATH(spelling))
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return None
+
+
+def isolated_store_refused_event_target(event, arguments):
+    """Find an account path, including symlinks, among an event's path arguments."""
+    values = arguments[:2] if event in ISOLATED_STORE_DUAL_PATH_EVENTS else arguments[:1]
+    for value in values:
+        target = (isolated_sqlite_target_path(value) if event == SQLITE_CONNECT_AUDIT_EVENT
+                  else isolated_store_audit_target(value))
+        # The account root was resolved before hook installation; compare the
+        # resolved identity so a link outside the root cannot conceal a file.
+        if target is not None and (target == ISOLATED_STORE_ACCOUNT_ROOT
+                                   or ISOLATED_STORE_ACCOUNT_ROOT in target.parents):
+            return target
+    return None
+
+
+def isolated_store_path_audit_hook(event, arguments):
+    """Refuse direct file access to the account store from a test process."""
+    if (event not in ISOLATED_STORE_PATH_EVENTS or not arguments
+            or getattr(ISOLATED_STORE_AUDIT_REENTRY, "active", False)):
+        return
+    ISOLATED_STORE_AUDIT_REENTRY.active = True
+    try:
+        refused_target = isolated_store_refused_event_target(event, arguments)
+    except Exception:
+        # Audit callbacks must not replace the file operation's own error.
+        return
+    finally:
+        ISOLATED_STORE_AUDIT_REENTRY.active = False
+    if refused_target is not None:
+        raise IsolatedStorePathError(f"test file access to account store refused: {event}: {refused_target}")
 
 
 def account_ledger_home():
@@ -150,3 +242,10 @@ def isolated_sqlite_connect_audit_hook(event, arguments):
     if not os.environ.get(ISOLATED_TEST_ENVIRONMENT_KEY):
         return
     validate_isolated_sqlite_open_path(arguments[0])
+
+
+if directly_run_isolated_store_test():
+    # Ordinary processes never install this file hook. Compute the account
+    # identity before installation, while resolution cannot enter our hook.
+    ISOLATED_STORE_ACCOUNT_ROOT = account_ledger_home()
+    sys.addaudithook(isolated_store_path_audit_hook)
