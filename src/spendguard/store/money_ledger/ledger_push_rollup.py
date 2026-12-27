@@ -7,6 +7,7 @@ from collections import Counter
 from decimal import Decimal
 
 from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
+from .ledger_writer_accessors import resolve_ledger_rollup_lock_settings
 from .ledger_rollup_capture import ROLLUP_STATE_TABLE, advance_closed_day_change_counter
 
 RECEIPT_EST_FILTER = "est_chat_usd IS NOT NULL AND billed = 0 AND COALESCE(is_meta,0)=0 AND COALESCE(status,'') NOT IN ('void','reversed')"
@@ -27,16 +28,17 @@ PUSH_ROLLUP_PROGRESS_STEPS = 1000
 
 @contextlib.contextmanager
 def deadline_guarded_rollup_sql(connection, deadline, steps):
-    """Tag interrupts caused by this deadline handler, leaving other failures intact."""
+    """Restore the caller's handler and tag only this deadline's interrupts."""
     expired = False
+    previous_progress = getattr(connection, "_ledger_progress", (None, 0))  # Managed connections track this callback.
 
     def poll_rollup_deadline():
         nonlocal expired
         expired = time.monotonic() >= deadline
         return int(expired)
 
-    connection.set_progress_handler(poll_rollup_deadline, steps)
     try:
+        connection.set_progress_handler(poll_rollup_deadline, steps)
         yield
     except sqlite3.OperationalError as error:
         if expired and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
@@ -44,7 +46,7 @@ def deadline_guarded_rollup_sql(connection, deadline, steps):
             error.maintenance_deadline_at = deadline
         raise
     finally:
-        connection.set_progress_handler(None, 0)
+        connection.set_progress_handler(*previous_progress)
 
 
 def _initialize_push_rollup(connection, money):
@@ -127,14 +129,16 @@ def _push_rollup_rebuild_day(connection, day, money):
 
 
 def maintain_daily_projection(context, boundary, deadline, day_limit, initialize, rebuild, state_table, dirty_table,
-                              progress=None, source_table="spend_events", source_time_column="day"):
+                              progress=None, source_table="spend_events", source_time_column="day", *, lock_settings):
     """Advance a projection's sweep and dirty repair in bounded day transactions."""
-    from .ledger_writer_accessors import resolve_active_ledger_writer_connection, run_wired_ledger_write
+    from .ledger_writer_accessors import (resolve_active_ledger_writer_connection, run_wired_ledger_write,
+                                          enter_isolated_nested_ledger_write)
     money = context._daily_rollup_money_columns
+    busy_timeout_ms = int(lock_settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S * lock_settings.LEDGER_TIMEOUT_MS_PER_S)
     def write_projection_unit(operation):
         connection = resolve_active_ledger_writer_connection(context.db_path)
-        with deadline_guarded_rollup_sql(connection, deadline, PUSH_ROLLUP_PROGRESS_STEPS):
-            connection.execute('BEGIN IMMEDIATE')
+        with (deadline_guarded_rollup_sql(connection, deadline, PUSH_ROLLUP_PROGRESS_STEPS),
+              enter_isolated_nested_ledger_write(connection, sqlite_busy_timeout_ms=busy_timeout_ms)):
             return operation(connection)
 
     initialized = run_wired_ledger_write(lambda: write_projection_unit(lambda connection: initialize(connection, money)),
@@ -182,7 +186,8 @@ def maintain_daily_projection(context, boundary, deadline, day_limit, initialize
 def maintain_push_rollup(context, boundary, deadline, day_limit, progress=None):
     """Advance the push projection under short per-day writer transactions."""
     return maintain_daily_projection(context, boundary, deadline, day_limit, _initialize_push_rollup,
-                                     _push_rollup_rebuild_day, PUSH_ROLLUP_STATE_TABLE, PUSH_ROLLUP_DIRTY_TABLE, progress)
+                                     _push_rollup_rebuild_day, PUSH_ROLLUP_STATE_TABLE, PUSH_ROLLUP_DIRTY_TABLE,
+                                     progress, lock_settings=resolve_ledger_rollup_lock_settings())
 
 
 def read_push_rollup(ledger, money_columns, boundary, request_maintenance, since=None):
