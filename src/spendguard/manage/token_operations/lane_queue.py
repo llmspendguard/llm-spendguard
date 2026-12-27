@@ -389,17 +389,39 @@ def migrate_from_ledger():
                               % ",".join(src_cols)).fetchall()
         moved = 0
         if live:
+            source_identity = str(pathlib.Path(ledger).expanduser().resolve())
             with _queue_op() as c:                               # ensures the new-db schema, then inserts
+                c.execute("CREATE TABLE IF NOT EXISTS lane_queue_migration_identity ("
+                          "source TEXT NOT NULL, source_id INTEGER NOT NULL, destination_id INTEGER NOT NULL, "
+                          "PRIMARY KEY(source,source_id))")
                 dst_cols = {r[1] for r in c.execute("PRAGMA table_info(lane_queue)")}
                 use = [col for col in src_cols if col in dst_cols and col != "id"]   # fresh ids in the new db
                 idx = [src_cols.index(col) for col in use]
-                c.executemany("INSERT INTO lane_queue (%s) VALUES (%s)" % (",".join(use), ",".join("?" * len(use))),
-                              [[row[i] for i in idx] for row in live])
-                moved = len(live)
+                for row in live:
+                    source_id = row[src_cols.index("id")]
+                    values = [row[i] for i in idx]
+                    mapped = c.execute("SELECT destination_id FROM lane_queue_migration_identity "
+                                       "WHERE source=? AND source_id=?", (source_identity, source_id)).fetchone()
+                    if mapped:
+                        actual = c.execute("SELECT %s FROM lane_queue WHERE id=?" % ",".join(use), mapped).fetchone()
+                        if actual != tuple(values):
+                            raise RuntimeError("queue_migration_destination_mismatch")
+                        continue
+                    inserted = c.execute("INSERT INTO lane_queue (%s) VALUES (%s)" %
+                                         (",".join(use), ",".join("?" * len(use))), values)
+                    c.execute("INSERT INTO lane_queue_migration_identity VALUES (?,?,?)",
+                              (source_identity, source_id, inserted.lastrowid))
+                    moved += 1
         from ...ledger_writer import run_ledger_write, current_ledger_writer_connection
 
         def drop_migrated_ledger_queue_table():
-            current_ledger_writer_connection(ledger).execute("DROP TABLE IF EXISTS lane_queue")
+            source = current_ledger_writer_connection(ledger)
+            source.execute("BEGIN IMMEDIATE")
+            current = source.execute("SELECT %s FROM lane_queue WHERE state NOT IN ('done','failed')"
+                                     % ",".join(src_cols)).fetchall()
+            if current != live:
+                raise RuntimeError("queue_migration_source_changed")
+            source.execute("DROP TABLE lane_queue")
 
         run_ledger_write(drop_migrated_ledger_queue_table, path=ledger)
         return {"moved": moved, "dropped": True,

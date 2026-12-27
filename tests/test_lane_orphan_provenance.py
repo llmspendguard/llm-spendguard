@@ -114,6 +114,40 @@ def test_lane_unreadable_environment_is_named_unknown():
             assert verdict[0] == "UNDETERMINED" and "environment" in verdict[3]
 
 
+def test_lane_context_only_procargs_error_is_undetermined():
+    from types import SimpleNamespace
+
+    def raise_lane_context_only_procargs_error():
+        try:
+            raise PermissionError("environment denied")
+        except PermissionError:
+            raise SystemError("procargs read failed")
+
+    rows = {TEST_ROOT: {"ppid": TEST_INIT, "sid": TEST_ROOT, "pgid": TEST_ROOT}}
+    process = SimpleNamespace(environ=raise_lane_context_only_procargs_error, cwd=lambda: None)
+    with patch.object(lane_orphan_provenance, "read_recorded_lane_group", return_value=None), \
+         patch.object(lane_orphan_provenance.psutil, "Process", return_value=process):
+        verdict = classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT})
+    assert verdict[0] == "UNDETERMINED"
+    assert "environment unreadable" in verdict[3]
+
+
+def test_lane_context_only_gone_process_is_ignored():
+    from types import SimpleNamespace
+
+    def raise_lane_context_only_gone_error():
+        try:
+            raise psutil.NoSuchProcess(TEST_ROOT)
+        except psutil.NoSuchProcess:
+            raise SystemError("procargs read failed")
+
+    rows = {TEST_ROOT: {"ppid": TEST_INIT, "sid": TEST_ROOT, "pgid": TEST_ROOT}}
+    process = SimpleNamespace(environ=raise_lane_context_only_gone_error, cwd=lambda: None)
+    with patch.object(lane_orphan_provenance, "read_recorded_lane_group", return_value=None), \
+         patch.object(lane_orphan_provenance.psutil, "Process", return_value=process):
+        assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}) is None
+
+
 if __name__ == "__main__":
     test_lane_unreadable_environment_is_named_unknown()
     test_terminal_archives_are_not_opened_for_lane_ownership()
@@ -123,4 +157,6 @@ if __name__ == "__main__":
     test_lane_runner_sets_owner_marker()
     test_unattributable_lane_inspection_is_undetermined()
     test_gone_lane_group_record_is_removed()
+    test_lane_context_only_procargs_error_is_undetermined()
+    test_lane_context_only_gone_process_is_ignored()
     print("lane provenance tests passed")

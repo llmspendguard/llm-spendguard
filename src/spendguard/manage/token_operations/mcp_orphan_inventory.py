@@ -10,6 +10,7 @@ import psutil
 from ...store.configuration import warn_once
 from ...store.configuration.codex_mcp_configuration import read_codex_mcp_configuration
 from .lane_orphan_provenance import classify_lane_orphan_provenance, sweep_stale_lane_group_records
+from .owner_liveness import foreign_process_error_origin
 from .process_group_reaper import reap_process_group_bounded
 
 MCP_INVENTORY_COMMAND_TIMEOUT_S = 10
@@ -43,14 +44,16 @@ def read_mcp_process_snapshot():
         except psutil.NoSuchProcess:
             continue
         except (psutil.Error, OSError, SystemError) as exc:
-            if isinstance(exc.__cause__, psutil.NoSuchProcess):
+            # A process exiting during psutil's procargs read can leave errno in context only.
+            underlying_error = foreign_process_error_origin(exc)
+            if isinstance(underlying_error, psutil.NoSuchProcess):
                 continue
-            if isinstance(exc, SystemError) and not isinstance(exc.__cause__, (psutil.Error, OSError)):
+            if isinstance(exc, SystemError) and not isinstance(underlying_error, (psutil.Error, OSError)):
                 raise
             argv = []
             argv_error = f"{type(exc).__name__}: {exc}"
-            if exc.__cause__ is not None:
-                argv_error += f" (cause: {type(exc.__cause__).__name__}: {exc.__cause__})"
+            if underlying_error is not None:
+                argv_error += f" (underlying: {type(underlying_error).__name__}: {underlying_error})"
         rows[pid] = {"pid": pid, "ppid": ppid, "pgid": pgid, "sid": 0, "rss": rss,
                      "argv": argv, "argv_error": argv_error}
     return rows
