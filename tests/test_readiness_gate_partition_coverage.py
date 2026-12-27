@@ -48,7 +48,7 @@ def verify_readiness_gate_partition_workflow(workflow, configuration, manifest):
     assert pre_job["strategy"]["matrix"]["group"] == list(configuration["pre_evidence_groups"])
     assert final_job["if"] == "always()"
     assert set(final_job["needs"]) == {READINESS_COVERAGE_PRE_JOB, READINESS_COVERAGE_EVIDENCE_JOB}
-    cache_reference = next(step for step in jobs["coverage"]["steps"]
+    cache_reference = next(step for step in jobs["tests-passed"]["steps"]
                            if step.get("name") == "Cache resolved environment and tiktoken vocabulary")
     for readiness_job in (pre_job, final_job, evidence_job):
         matching_caches = [step for step in readiness_job["steps"]
