@@ -17,6 +17,12 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - **Repository scans skip a file or folder that vanished after it was listed.**
 - **A compiled model catalog that does not match its source is no longer used.** The catalog is then read from its source,
   so an old copy can no longer hide newer models or prices. A corrupt compiled copy is handled the same way.
+- **A streamed reply cut off by the connection is recorded as unfinished,** with an estimated cost. It was recorded as
+  finished and billed, with a guessed output count. A stream the caller stops on purpose is a finished call with an
+  estimated cost.
+- **Calls follow the model names vendors serve today.** A short Anthropic API name resolves to the dated name the vendor
+  lists. A Gemini plan model that is no longer listed moves to its catalogued successor, with a notice to the caller.
+- **Gemini 4 and Gemini 3.8 Flash use Google's published prices,** and each call is priced by its own date.
 
 ### Added
 - **A release tag needs a green acceptance run for its exact commit and package.** The run calls real vendors with the
@@ -25,6 +31,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
   remaining paid checks by name. A model with no known output bound is replaced by one from the same vendor,
   and the estimate and the record name the replacement. The expected output is a setting,
   `release_acceptance.expected_output_tokens`.
+- **The acceptance run keeps the evidence of a failed check.** The whole reply is saved in a private file, and the estimate
+  names the checks that cannot run before anything is spent.
 
 ### Tests and CI
 - A pull request selects tests for its own changes, counted from where its branch started. Main, nightly and manual runs
