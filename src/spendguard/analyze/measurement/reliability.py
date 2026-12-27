@@ -1579,9 +1579,9 @@ ACCEPTANCE_NUMBER_UNITS = ("zero", "one", "two", "three", "four", "five", "six",
                            "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
                            "eighteen", "nineteen")
 ACCEPTANCE_NUMBER_TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
-ACCEPTANCE_LONG_CALL_WORDING = ("Write {sections} numbered sections on the history of timekeeping. Each section "
-                                "must be one line starting with its section number, a period, and {marker}, "
-                                "followed by one full sentence of about twenty words on the topic. Use no tools.")
+ACCEPTANCE_LONG_CALL_WORDING = ("Write {lines} numbered lines on the history of timekeeping, numbered from "
+                                "{start} to {end}. Each line must start with its number and a period and contain one full "
+                                "sentence of about twenty words on the topic. Use no tools.")
 
 
 def acceptance_number_in_words(value):
@@ -1615,7 +1615,7 @@ def acceptance_answer_prompt_maximum():
 
 
 def acceptance_long_call_wording_identity():
-    """Stable identity of the requested output shape, independent of marker and section count."""
+    """Stable identity of the requested output shape, independent of start and line count."""
     return hashlib.sha256(ACCEPTANCE_LONG_CALL_WORDING.encode("utf-8")).hexdigest()
 
 
@@ -1696,9 +1696,9 @@ def _acceptance_outcome(problem, detail, evidence):
     return {"state": "failed" if problem else "passed", "detail": problem or detail, "evidence": evidence}
 
 
-def _acceptance_reply_outcome(request, result, problem, detail, evidence, *, evaluated=True):
-    """Keep a failed reply in the private run record, never in the returned row or tag."""
-    if problem or not evaluated:
+def _acceptance_reply_outcome(request, result, problem, detail, evidence, *, evaluated=True, keep_reply=False):
+    """Keep selected replies in the private run record, never in the returned row or tag."""
+    if problem or not evaluated or keep_reply:
         reply = result.get("text") or ""
         if reply and request.get("record_directory"):
             from pathlib import Path
@@ -1773,46 +1773,113 @@ def check_long_prompt_arrives_whole(request):
 
 
 def check_long_call_is_delivered(request):
-    """A long call delivers its full reply and records any overrun of its estimated duration."""
+    """Measure a whole numbered reply, then at most one ceiling-bounded longer reply."""
     import math
+    import random
     import re
-    marker = _acceptance_marker()
+    from ...store.reference_data import model_catalog
+
     arguments = request["arguments"]
     minimum = arguments["minimum_seconds"]
     margin = arguments.get("duration_margin_factor", ACCEPTANCE_DEFAULT_DURATION_MARGIN)
-    measured_rate = arguments.get("measured_sections_per_second")
-    paragraphs = (math.ceil(minimum * measured_rate * margin) if measured_rate else
-                  math.ceil(arguments["paragraphs"] * margin))
-    prompt = ACCEPTANCE_LONG_CALL_WORDING.format(sections=paragraphs, marker=marker)
-    started = time.monotonic()
-    result, unavailable = _call_acceptance_route(request, prompt)
-    elapsed = time.monotonic() - started
+    headroom = arguments["output_headroom_share"]
+    start = random.SystemRandom().randint(ACCEPTANCE_FOUR_DIGIT_MINIMUM, ACCEPTANCE_FOUR_DIGIT_MAXIMUM)
+    prior_rate = arguments.get("measured_lines_per_second")
+    prior_tokens_per_line = arguments.get("measured_tokens_per_line")
+    prior_model = arguments.get("measured_model")
+    first_lines = arguments.get("first_line_count", arguments.get("paragraphs"))
+    if prior_rate and prior_tokens_per_line and prior_model:
+        prior_ceiling = model_catalog.published_ceiling(prior_model.split(":", 1)[-1])
+        if prior_ceiling:
+            requested = math.ceil(minimum * prior_rate * margin)
+            prior_ceiling_lines = math.floor(prior_ceiling * (1 - headroom) / prior_tokens_per_line)
+            if prior_ceiling_lines < 1:
+                return _acceptance_not_evaluated("published ceiling cannot fit one numbered line at the measured token rate")
+            first_lines = min(requested, prior_ceiling_lines)
+
+    # Parse only the declared numbered-line format. Prose is not judged, and a line that does not start with a
+    # four- or five-digit number (an opening sentence, a heading, a blank) is not part of the counted delivery.
+    line_pattern = re.compile(r"^[\s#>*_-]*(\d{4,})\b[\s.):*_\u2013\u2014-]*(.*?)\s*$")
+
+    def measured_call(lines):
+        prompt = ACCEPTANCE_LONG_CALL_WORDING.format(lines=lines, start=start, end=start + lines - 1)
+        begun = time.monotonic()
+        reply, unavailable = _call_acceptance_route(request, prompt)
+        elapsed = time.monotonic() - begun
+        if unavailable:
+            return None, unavailable, None, None
+        observed = []
+        for line in (reply.get("text") or "").splitlines():
+            match = line_pattern.fullmatch(line)
+            if match is not None:
+                observed.append(match.group(1) if match.group(2) else None)
+        problem = _acceptance_route_problem(request, reply)
+        if not problem and (reply.get("finish_reason") or "").lower() in ACCEPTANCE_TRUNCATED_FINISH_REASONS:
+            problem = "the route reported a cut-off reply"
+        if not problem and observed != [str(number) for number in range(start, start + lines)]:
+            problem = f"delivered {len(observed)} of {lines} numbered lines in sequence"
+        call = {"elapsed_s": elapsed, "reply_characters": len(reply.get("text") or ""),
+                "lines_requested": lines, "lines_delivered": len(observed), "start_number": start,
+                **_acceptance_call_evidence(reply)}
+        return reply, None, call, problem
+
+    first, unavailable, first_call, problem = measured_call(first_lines)
     if unavailable:
         return _acceptance_not_evaluated(unavailable)
-    evidence = {"elapsed_s": round(elapsed, 1), "reply_characters": len(result.get("text") or ""),
-                "sections_requested": paragraphs, "duration_margin_factor": margin,
-                "measured_sections_per_second": measured_rate,
+    first_tokens = first.get("out_tok")
+    tokens_per_line = first_tokens / first_lines if isinstance(first_tokens, (int, float)) and first_tokens > 0 else None
+    answered_model = first.get("model") or first.get("used_model")
+    ceiling = model_catalog.published_ceiling(answered_model.split(":", 1)[-1]) if answered_model else None
+    evidence = {**first_call, "calls": [first_call], "duration_margin_factor": margin,
+                "output_headroom_share": headroom, "measured_lines_per_second": prior_rate,
+                "published_output_ceiling": ceiling, "measured_tokens_per_line": tokens_per_line,
                 "long_call_wording_identity": acceptance_long_call_wording_identity(),
-                **_acceptance_call_evidence(result)}
-    problem = _acceptance_route_problem(request, result)
-    if not problem and (result.get("finish_reason") or "").lower() in ACCEPTANCE_TRUNCATED_FINISH_REASONS:
-        problem = "the route reported a cut-off reply"
-    grace = request["arguments"]["deadline_grace_seconds"]
-    evidence["duration_estimate_s"] = minimum
-    evidence["deadline_grace_s"] = grace
-    evidence["overrun_s"] = max(0.0, elapsed - minimum - grace)
-    if not problem:
-        numbered_lines = [list(re.finditer(r"(?<!\d)(\d+)\.\W*" + re.escape(marker) + r"(?=\W|$)", line))
-                          for line in result["text"].splitlines()]
-        observed = [int(match.group(1)) for matches in numbered_lines for match in matches]
-        evidence["sections_delivered"] = len(observed)
-        if observed != list(range(1, paragraphs + 1)) or any(len(matches) > 1 for matches in numbered_lines):
-            problem = f"delivered {len(observed)} of {paragraphs} numbered marker sections"
-    if not problem and elapsed <= minimum:
-        return _acceptance_reply_outcome(request, result, None,
-                                         f"call lasted {elapsed:.1f} s, below promised {minimum} s", evidence,
-                                         evaluated=False)
-    return _acceptance_reply_outcome(request, result, problem, f"delivered after {elapsed:.0f} s", evidence)
+                "duration_estimate_s": minimum, "deadline_grace_s": arguments["deadline_grace_seconds"],
+                "overrun_s": max(0.0, first_call["elapsed_s"] - minimum - arguments["deadline_grace_seconds"])}
+    if problem or first_call["elapsed_s"] > minimum:
+        evidence["decision_rule"] = "first_incomplete" if problem else "first_whole_over_minimum"
+        return _acceptance_reply_outcome(request, first, problem,
+                                         f"delivered after {first_call['elapsed_s']:.0f} s", evidence)
+
+    target_lines = math.ceil(minimum * first_lines / first_call["elapsed_s"] * margin) if first_call["elapsed_s"] > 0 else None
+    ceiling_lines = math.floor(ceiling * (1 - headroom) / tokens_per_line) if ceiling and tokens_per_line else None
+    second_lines = min(target_lines, ceiling_lines) if target_lines and ceiling_lines is not None else target_lines
+    evidence.update(ceiling_bound_lines=ceiling_lines, target_lines=target_lines)
+    first_saved = _acceptance_reply_outcome({**request, "id": request["id"] + "/first"}, first, None,
+                                            "first whole reply", first_call, keep_reply=True)
+    evidence["calls"][0] = first_saved["evidence"]
+    if not second_lines or second_lines < 1:
+        evidence["decision_rule"] = "second_size_unknown"
+        return _acceptance_reply_outcome(request, first, None, "could not size a second call", evidence, evaluated=False)
+    second, unavailable, second_call, problem = measured_call(second_lines)
+    if unavailable:
+        evidence["decision_rule"] = "second_unavailable"
+        return {**_acceptance_not_evaluated(unavailable), "evidence": evidence}
+    evidence["calls"].append(second_call)
+    evidence.update(elapsed_s=second_call["elapsed_s"], lines_requested=second_lines,
+                    lines_delivered=second_call["lines_delivered"], out_tok=second.get("out_tok"),
+                    overrun_s=max(0.0, second_call["elapsed_s"] - minimum - arguments["deadline_grace_seconds"]))
+    ceiling_bound = ceiling_lines is not None and second_lines == ceiling_lines and ceiling_lines < target_lines
+    if problem:
+        evidence["decision_rule"] = "second_incomplete"
+    elif second_call["elapsed_s"] > minimum:
+        evidence["decision_rule"] = "second_whole_over_minimum"
+    elif ceiling_bound and ceiling and tokens_per_line:
+        evidence["decision_rule"] = "ceiling_bound_whole"
+    else:
+        evidence["decision_rule"] = "second_whole_too_short"
+    passed_at_ceiling = evidence["decision_rule"] == "ceiling_bound_whole"
+    detail = (f"the longest reply this model may write was delivered whole in {second_call['elapsed_s']:.1f} s, "
+              "so no single reply of this model reaches the minimum" if passed_at_ceiling else
+              f"delivered after {second_call['elapsed_s']:.0f} s" if second_call["elapsed_s"] > minimum else
+              f"call lasted {second_call['elapsed_s']:.1f} s, below promised {minimum} s")
+    returned = _acceptance_reply_outcome({**request, "id": request["id"] + "/second"}, second, problem,
+                                         detail, evidence, evaluated=bool(problem or second_call["elapsed_s"] > minimum
+                                                                         or passed_at_ceiling), keep_reply=True)
+    if "reply_path" in returned["evidence"]:
+        evidence["calls"][-1] = {**second_call, "reply_path": returned["evidence"]["reply_path"],
+                                  "reply_sha256": returned["evidence"]["reply_sha256"]}
+    return returned
 
 
 def _acceptance_scratch_repository(folder):

@@ -612,7 +612,8 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
               "capped, so work routes to the other free lanes to preserve this plan's quota (e.g. 'claude-code' to keep "
               "the weekly window for the agent). Provider-agnostic. A proactively-shed lane that has no ready "
               "alternative KEEPS serving (it is available — shedding is a preference, not exhaustion). Empty = shed only "
-              "when actually capped/on overage."),
+              "when actually capped/on overage. The environment variable overrides the saved list for one process; "
+              "`none` there protects no lane."),
     dict(section="advisor", key="codex_daemon_broker_attach_timeout_s",
          store="config.json:advisor.codex_daemon_broker_attach_timeout_s", env=None,
          default=config.CODEX_BROKER_ATTACH_TIMEOUT_DEFAULT_S, kind="float", secret=False,

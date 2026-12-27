@@ -68,7 +68,7 @@
     {
       "id": "long-call-delivered",
       "phase": "before_publish",
-      "promise": "A call estimated to run longer than 300 seconds completes within its configured grace or records the overrun, and its whole reply is delivered.",
+      "promise": "A whole numbered reply exceeds the minimum duration, or a whole ceiling-bounded reply records why this model cannot reach it in one call.",
       "rows": [
         {
           "route_kind": "plan_lane",
@@ -86,16 +86,19 @@
         "timeout_s": 1500,
         "minimum_seconds": 300,
         "deadline_grace_seconds": 60,
-        "paragraphs": 400,
+        "first_line_count": 400,
+        "first_line_count_rationale": "A recorded 400-line reply lasted 175 seconds; this first call measures route speed before sizing the second.",
         "duration_margin_factor": 2.0,
-        "duration_margin_rationale": "Fastest observed 400 sections took 175 s; 2.0 x 175 = 350 s, 50 s above the 300 s minimum."
+        "duration_margin_rationale": "A second call targets twice the minimum at measured speed to leave room for route variation.",
+        "output_headroom_share": 0.05,
+        "output_headroom_rationale": "Reserve five percent of the published output ceiling for token-per-line variation while retaining duration room at the observed route speed."
       },
-      "check_timeout_s": 1800,
+      "check_timeout_s": 3300,
       "estimate": {
-        "calls": 1,
+        "calls": 2,
         "input_tokens": 300,
-        "output_tokens": 40000,
-        "seconds": 600
+        "output_tokens": 131072,
+        "seconds": 3000
       }
     },
     {

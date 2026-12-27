@@ -639,6 +639,9 @@ def escalation_baseline_epsilon():
         return 0.000001
 
 
+PROTECT_NO_LANE = "none"
+
+
 def shed_lanes():
     """The SET of lanes the operator marked to PROACTIVELY shed from (`advisor.shed_lanes`, a comma list) — the ONE
     place this knob is parsed, so EVERY router honours the SAME shed directive and they can never drift. A shed lane
@@ -646,10 +649,14 @@ def shed_lanes():
     quota — provider-agnostic, works for any lane. Empty set = shed only when a lane is actually capped/on overage.
     Readers: plan_admission._shed_set (the admission-control shed) AND route_utility.rank_lanes (the bandit/load-
     balance destination ranking) — before this was the SSOT, the bandit ignored the directive and kept routing ONTO a
-    shed lane, defeating the shed for every fungible call. Never raises — a shed read must not break routing."""
+    shed lane, defeating the shed for every fungible call. Never raises — a shed read must not break routing.
+    The declared environment variable overrides the saved list for one process and its children; the value `none`
+    protects no lane there, because an empty variable means unset."""
     try:
-        raw = str(_cfg_get("advisor", "shed_lanes", "") or "")
-        return {s.strip() for s in raw.split(",") if s.strip()}
+        # Before the schema is wired the saved list still applies: an early read must never drop the protection.
+        raw = (_cfg_get("advisor", "shed_lanes", "") if _declared_settings_registry is None else
+               declared_setting_value("advisor", "shed_lanes"))
+        return {s.strip() for s in str(raw or "").split(",") if s.strip()} - {PROTECT_NO_LANE}
     except Exception:
         return set()
 

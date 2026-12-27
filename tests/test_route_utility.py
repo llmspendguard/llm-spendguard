@@ -25,12 +25,12 @@ os.environ["SPENDGUARD_AVOID_CLAUDE_LANE"] = "off"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from spendguard import route_utility as ru, pricing, balances                           # noqa: E402
-from spendguard.store.configuration import config_store  # noqa: E402  — shed_lanes reads _cfg_get here, not on the facade
+from spendguard.store.configuration import config_store  # noqa: E402  — shed_lanes reads the saved settings here
 
-_base_cfg_get = config_store._cfg_get
-config_store._cfg_get = lambda section, key, default=None: (
-    "" if (section, key) == ("advisor", "shed_lanes") else _base_cfg_get(section, key, default)
-)
+os.environ.pop("SPENDGUARD_SHED_LANES", None)
+_host_saved_settings = config_store._cfg
+config_store._cfg = lambda: {**_host_saved_settings(), "advisor": {
+    key: value for key, value in (_host_saved_settings().get("advisor") or {}).items() if key != "shed_lanes"}}
 fails = []
 
 
@@ -98,15 +98,15 @@ finally:
     _cfg.shed_lanes = _o_shed
 
 # the SSOT PARSER itself (shared by plan_admission + the bandit): comma split, whitespace-trimmed, empties dropped.
-# shed_lanes() reads _cfg_get bare in config_store, so the override must land there, not on the facade binding.
-_o_cfgget = config_store._cfg_get
+# shed_lanes() reads the declared setting from the saved settings, so the override replaces those settings.
+_o_saved_settings = config_store._cfg
 try:
-    config_store._cfg_get = lambda sec, key, default=None: " claude-code , codex ,, " if (sec, key) == ("advisor", "shed_lanes") else default
+    config_store._cfg = lambda: {"advisor": {"shed_lanes": " claude-code , codex ,, "}}
     ck("config.shed_lanes parses a comma list, trims whitespace, drops empties", _cfg.shed_lanes() == {"claude-code", "codex"})
-    config_store._cfg_get = lambda sec, key, default=None: default
+    config_store._cfg = lambda: {}
     ck("config.shed_lanes unset → empty set (shed only when actually capped)", _cfg.shed_lanes() == set())
 finally:
-    config_store._cfg_get = _o_cfgget
+    config_store._cfg = _o_saved_settings
 
 print("\n-- (d) rank_metered: cheaper → higher (<1); sunk-pool-can't-pay excluded; on_demand never gated --")
 _costs = {"deepseek:deepseek-v4": 0.002, "moonshot:kimi-k2": 0.010, "openai:gpt-5-nano": 0.001, "gemini:g-flash": 0.05}

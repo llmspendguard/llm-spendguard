@@ -3526,13 +3526,16 @@ def estimate_release_acceptance(rows, promises):
             "expected_wall_seconds": _acceptance_expected_wall_seconds(rows, promises)}
 
 
-def run_acceptance_check(row, promise, program, folder, *, record_directory=None, measured_sections_per_second=None):
+def run_acceptance_check(row, promise, program, folder, *, record_directory=None, measured_lines_per_second=None,
+                         measured_tokens_per_line=None, measured_model=None):
     """Measure one row in its own process under the fresh environment, bounded by the declared check time."""
     from .distribution_user_site import distribution_clean_environment
     folder.mkdir()
     arguments = {**promise.arguments}
-    if measured_sections_per_second is not None:
-        arguments["measured_sections_per_second"] = measured_sections_per_second
+    if measured_lines_per_second is not None:
+        arguments["measured_lines_per_second"] = measured_lines_per_second
+        arguments["measured_tokens_per_line"] = measured_tokens_per_line
+        arguments["measured_model"] = measured_model
     request = {**row, "performer": promise.performer, "requires": promise.requires, "uses": promise.uses,
                "arguments": arguments, "workdir": str(folder), "result_prefix": ACCEPTANCE_RESULT_PREFIX,
                "record_directory": str(record_directory) if record_directory else None}
@@ -3564,17 +3567,22 @@ def perform_acceptance_row(row, promise, programs, root, version, *, record_dire
         elif isinstance(programs.get(row["python_edge"]), str):
             from spendguard.analyze.measurement.reliability import acceptance_long_call_wording_identity
             earlier = (prior_results or {}).get(row["id"], {}).get("evidence") or {}
-            sections, duration = earlier.get("sections_requested", promise.arguments.get("paragraphs")), earlier.get("elapsed_s")
+            sections, duration = earlier.get("lines_requested"), earlier.get("elapsed_s")
             same_wording = earlier.get("long_call_wording_identity") == acceptance_long_call_wording_identity()
             measured_rate = (sections / duration if same_wording and isinstance(sections, int)
                              and isinstance(duration, (int, float)) and duration > 0 else None)
+            measured_tokens_per_line = (earlier["out_tok"] / sections if measured_rate and
+                                        isinstance(earlier.get("out_tok"), (int, float)) and earlier["out_tok"] > 0 else None)
+            measured_model = earlier.get("model") or earlier.get("used_model") if same_wording else None
             folder = root / hashlib.sha256(row["id"].encode()).hexdigest()
             if record_directory is None and measured_rate is None:
                 result = run_acceptance_check(row, promise, programs[row["python_edge"]], folder)
             else:
                 result = run_acceptance_check(row, promise, programs[row["python_edge"]], folder,
                                               record_directory=record_directory,
-                                              measured_sections_per_second=measured_rate)
+                                              measured_lines_per_second=measured_rate,
+                                              measured_tokens_per_line=measured_tokens_per_line,
+                                              measured_model=measured_model)
         else:
             result = programs.get(row["python_edge"]) or {
                 "state": ACCEPTANCE_NOT_EVALUATED, "detail": "this host has only one supported Python version"}
