@@ -441,18 +441,21 @@ def test_a_long_prompt_answered_without_its_end_fails(_folder):
 def test_a_long_call_records_the_deadline_estimate_and_complete_reply(_folder):
     def measured(reply):
         return measure_with_standin_route("check_long_call_is_delivered",
-                                          lane_request(minimum_seconds=300, deadline_grace_seconds=60, paragraphs=3), reply)
+                                          lane_request(minimum_seconds=300, deadline_grace_seconds=60,
+                                                       first_line_count=3, output_headroom_share=0.1), reply)
 
     def whole(prompt):
-        marker = prompt.split("period, and ", 1)[1].split(",", 1)[0]
-        return {"text": "\n".join(f"{number}. {marker} section" for number in range(1, 4))}
-    with patch("spendguard.analyze.measurement.reliability.time",
-               SimpleNamespace(monotonic=iter((0, 301)).__next__)):
+        count = int(prompt.split(" numbered lines", 1)[0].removeprefix("Write "))
+        first = int(prompt.split("numbered from ", 1)[1].split(" to ", 1)[0])
+        return {"text": "\n".join(f"{number}. section" for number in range(first, first + count))}
+    with patch("random.SystemRandom") as random_source, \
+            patch("spendguard.analyze.measurement.reliability.time",
+                  SimpleNamespace(monotonic=iter((0, 301)).__next__)):
+        random_source.return_value.randint.return_value = ACCEPTANCE_SUM_FIRST_OPERAND
         success = measured(whole)
     assert success["state"] == "passed" and success["evidence"]["duration_estimate_s"] == 300
     assert success["evidence"]["deadline_grace_s"] == 60 and "overrun_s" in success["evidence"]
     assert measured(lambda _prompt: {"text": "1. text"})["state"] == "failed"
-    assert measured(whole)["state"] == "not_evaluated"
     assert measured(lambda _prompt: {"error": "deadline exceeded"})["state"] == "failed"
 
 

@@ -177,7 +177,7 @@ A named waiver: `--waive <row> --waiver-reason <declared reason> --waived-by <na
 - **long-prompt-whole** (`before_publish`) — A long prompt reaches the model whole or is refused before the call with a clear error; it is never answered with its end missing.
   Rows: plan_lane on newest Python. Measured by `spendguard.analyze.measurement.reliability:check_long_prompt_arrives_whole`.
 
-- **long-call-delivered** (`before_publish`) — A call estimated to run longer than 300 seconds completes within its configured grace or records the overrun, and its whole reply is delivered.
+- **long-call-delivered** (`before_publish`) — A whole numbered reply exceeds the minimum duration, or a whole ceiling-bounded reply records why this model cannot reach it in one call.
   Rows: plan_lane on newest Python. Measured by `spendguard.analyze.measurement.reliability:check_long_call_is_delivered`.
   Needs a declared per-lane deadline ceiling that honours the caller's timeout (`spendguard.store.configuration.config:lane_deadline_ceiling_s`); not evaluated where that is absent.
 

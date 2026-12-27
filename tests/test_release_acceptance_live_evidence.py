@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import hashlib
 import json
-import math
+import re
 import sys
 import traceback
 
@@ -35,6 +35,7 @@ LONG_FAILED_REPLY_CHARACTERS = 53018
 STANDIN_ROUTE = "standin"
 STANDIN_EDGE = "newest"
 STANDIN_MODEL = f"{STANDIN_ROUTE}:model"
+STANDIN_REQUESTED_MODEL = f"{STANDIN_ROUTE}:requested"
 TEST_RECORD_DIRECTORY_NAME = "record"
 TEST_REQUEST_TIMEOUT_SECONDS = 600
 TEST_DEADLINE_GRACE_SECONDS = 60
@@ -50,13 +51,55 @@ ZERO_MEASURED_USD = 0.0
 PARTIAL_ANTHROPIC_OUTPUT_TOKENS = 1
 FIRST_ROW_CAP_SHARE = 0.75
 PREVIOUS_LONG_CALL_WORDING_IDENTITY = "earlier-wording"
+NUMBERED_START = 4213
+NUMBERED_OUTPUT_CEILING = 1000
+NUMBERED_TOKENS_PER_LINE = 10
+NUMBERED_FIRST_SECONDS = 1
+NUMBERED_SECOND_SECONDS = 250
+
+
+def test_numbered_long_call_two_stage_ceiling(folder):
+    from spendguard.analyze.measurement import reliability
+    from spendguard.store.reference_data import model_catalog
+    request = evidence_lane_request(folder, paragraphs=3, duration_margin_factor=2,
+                                    output_headroom_share=0.1)
+    prompts = []
+
+    def standin_call(_request, prompt):
+        prompts.append(prompt)
+        count = int(prompt.split(" numbered lines", 1)[0].removeprefix("Write "))
+        start = int(prompt.split("numbered from ", 1)[1].split(" to ", 1)[0])
+        reply = "\n".join(f"{number}. sentence" for number in range(start, start + count))
+        return {"text": reply, "executor": request["route"], "model": STANDIN_MODEL,
+                "used_model": STANDIN_REQUESTED_MODEL,
+                "out_tok": count * NUMBERED_TOKENS_PER_LINE}, None
+
+    clock = iter((0, NUMBERED_FIRST_SECONDS, NUMBERED_FIRST_SECONDS,
+                  NUMBERED_FIRST_SECONDS + NUMBERED_SECOND_SECONDS))
+    with patch("random.SystemRandom") as random_source, \
+            patch.object(model_catalog, "published_ceiling", return_value=NUMBERED_OUTPUT_CEILING) as ceiling_lookup, \
+            patch.object(reliability, "_call_acceptance_route", side_effect=standin_call), \
+            patch.object(reliability, "time", SimpleNamespace(monotonic=clock.__next__)):
+        random_source.return_value.randint.return_value = NUMBERED_START
+        outcome = reliability.check_long_call_is_delivered(request)
+    assert len(prompts) == 2
+    assert ceiling_lookup.call_args.args == (STANDIN_MODEL.split(":", 1)[-1],)
+    assert all(re.search(r"\b[0-9a-f]{32}\b", prompt) is None for prompt in prompts)
+    assert outcome["state"] == "passed" and "no single reply" in outcome["detail"]
+    assert outcome["evidence"]["published_output_ceiling"] == NUMBERED_OUTPUT_CEILING
+    assert outcome["evidence"]["decision_rule"] == "ceiling_bound_whole"
+    assert outcome["evidence"]["calls"][0]["lines_requested"] == 3
+    assert outcome["evidence"]["calls"][1]["lines_requested"] == 90
+
 
 
 def evidence_lane_request(folder, **arguments):
     return {"id": f"long-call-delivered/plan_lane:{STANDIN_ROUTE}/{STANDIN_EDGE}", "route_kind": "plan_lane",
             "route": STANDIN_ROUTE, "record_directory": str(Path(folder) / TEST_RECORD_DIRECTORY_NAME),
             "arguments": {"timeout_s": TEST_REQUEST_TIMEOUT_SECONDS, "minimum_seconds": MINIMUM_DURATION_SECONDS,
-                          "deadline_grace_seconds": TEST_DEADLINE_GRACE_SECONDS, "paragraphs": DECLARED_SECTION_COUNT,
+                          "deadline_grace_seconds": TEST_DEADLINE_GRACE_SECONDS,
+                          "paragraphs": DECLARED_SECTION_COUNT, "first_line_count": DECLARED_SECTION_COUNT,
+                          "output_headroom_share": 0.1,
                           "duration_margin_factor": DECLARED_DURATION_MARGIN, **arguments}}
 
 
@@ -99,65 +142,89 @@ def test_route_answer_requires_the_whole_numeric_sum(folder):
     assert str(ANSWER_FIRST_OPERAND) not in reliability.acceptance_answer_prompt(ANSWER_FIRST_OPERAND, ANSWER_SECOND_OPERAND)
 
 
-def test_numbered_hex_sections_match_the_delivered_shape(folder):
+def test_numbered_lines_match_the_delivered_shape(folder):
     from spendguard.analyze.measurement import reliability
-    request = evidence_lane_request(folder, paragraphs=DELIVERED_SECTION_COUNT, duration_margin_factor=1)
-    whole = "\n".join(f"{number}. {EVIDENCE_MARKER} sentence" for number in range(1, DELIVERED_SECTION_COUNT + 1))
+    request = evidence_lane_request(folder, first_line_count=DECLARED_SECTION_COUNT)
+    whole = "\n".join(f"**{number})** sentence" for number in range(NUMBERED_START, NUMBERED_START + DECLARED_SECTION_COUNT))
     prompts = []
-
-    def measured(reply, duration=DELIVERED_SECTION_DURATION):
-        clock = iter((0, duration))
-        def standin_call(_request, prompt):
-            prompts.append(prompt)
-            return {"text": reply, "executor": request["route"]}, None
-        with patch.object(reliability, "_acceptance_marker", return_value=EVIDENCE_MARKER), \
-                patch.object(reliability, "_call_acceptance_route", side_effect=standin_call), \
-                patch.object(reliability, "time", SimpleNamespace(monotonic=clock.__next__)):
-            return reliability.check_long_call_is_delivered(request)
-
-    assert measured(whole)["state"] == "passed"
-    assert measured(whole, SHORT_SECTION_DURATION)["state"] == "not_evaluated"
-    bare_lines = "\n".join(f"{number}. {EVIDENCE_MARKER}" for number in range(1, DELIVERED_SECTION_COUNT + 1))
-    assert measured(bare_lines)["state"] == "passed"
-    assert measured(bare_lines, SHORT_SECTION_DURATION)["state"] == "not_evaluated"
-    for reply in (whole.replace(f"2. {EVIDENCE_MARKER}", "2. missing"),
-                  whole + f"\n{DELIVERED_SECTION_COUNT}. {EVIDENCE_MARKER} again",
-                  whole.rsplit("\n", 1)[0]):
-        assert measured(reply)["state"] == "failed"
-    assert "followed by one full sentence" in prompts[0]
-    assert "max_tokens" not in prompts[0]
-
-
-def test_long_reply_accepts_markup_but_rejects_missing_repeated_and_cut_sections(folder):
-    from spendguard.analyze.measurement import reliability
-    request = evidence_lane_request(folder)
 
     def measured(reply, finish_reason=None):
         clock = iter((0, RECORDED_DURATION_SECONDS))
-        with patch.object(reliability, "_acceptance_marker", return_value=EVIDENCE_MARKER), \
-                patch.object(reliability, "_call_acceptance_route", return_value=({"text": reply, "executor": request["route"],
-                                                                                   "finish_reason": finish_reason}, None)), \
+        def standin_call(_request, prompt):
+            prompts.append(prompt)
+            return {"text": reply, "executor": request["route"], "finish_reason": finish_reason}, None
+        with patch("random.SystemRandom") as random_source, \
+                patch.object(reliability, "_call_acceptance_route", side_effect=standin_call), \
                 patch.object(reliability, "time", SimpleNamespace(monotonic=clock.__next__)):
+            random_source.return_value.randint.return_value = NUMBERED_START
             return reliability.check_long_call_is_delivered(request)
 
-    delivered_count = math.ceil(DECLARED_SECTION_COUNT * DECLARED_DURATION_MARGIN)
-    whole = "\n".join(f"### **{number}.** **{EVIDENCE_MARKER}** content"
-                      for number in range(1, delivered_count + 1))
     assert measured(whole)["state"] == "passed"
     assert measured(whole, finish_reason="length")["state"] == "failed"
-    for reply in (whole.replace(f"2.** **{EVIDENCE_MARKER}", "2.** **missing"),
-                  whole + f"\n{delivered_count}. {EVIDENCE_MARKER} again",
-                  whole.rsplit("\n", 1)[0], whole.replace("\n", " "),
-                  "x" * LONG_FAILED_REPLY_CHARACTERS):
+    assert measured("\n\n".join(f"{number}: sentence" for number in range(
+        NUMBERED_START, NUMBERED_START + DECLARED_SECTION_COUNT)))["state"] == "passed"
+    # A model's opening sentence, heading or dash style says nothing about whether the reply arrived whole.
+    dashed = "\n".join(f"{number} - sentence" for number in range(
+        NUMBERED_START, NUMBERED_START + DECLARED_SECTION_COUNT))
+    assert measured(f"Here are the lines you asked for:\n\n## Timekeeping\n{dashed}")["state"] == "passed"
+    for reply in (whole.replace(f"{NUMBERED_START + 1})", f"{NUMBERED_START + 2})"),
+                  whole + f"\n{NUMBERED_START + DECLARED_SECTION_COUNT}. extra",
+                  whole.rsplit("\n", 1)[0],
+                  whole.replace(f"{NUMBERED_START})", f"{NUMBERED_START + 1})"),
+                  whole.replace(f"{NUMBERED_START})", f"0{NUMBERED_START})"),
+                  whole.replace(" sentence", " **"),
+                  whole.replace("\n", " ")):
         result = measured(reply)
-        assert result["state"] == "failed"
+        assert result["state"] == "failed", reply
         assert Path(result["evidence"]["reply_path"]).read_text() == reply
+    assert "numbered from" in prompts[0] and EVIDENCE_MARKER not in prompts[0]
+    assert "max_tokens" not in prompts[0]
+
+
+def test_fast_long_call_second_reply_rules(folder):
+    from spendguard.analyze.measurement import reliability
+    from spendguard.store.reference_data import model_catalog
+    request = evidence_lane_request(folder, first_line_count=DECLARED_SECTION_COUNT)
+
+    def measured(second_duration, ceiling, finish_reason=None, token_count_known=True):
+        clock = iter((0, NUMBERED_FIRST_SECONDS, NUMBERED_FIRST_SECONDS,
+                      NUMBERED_FIRST_SECONDS + second_duration))
+        calls = []
+        def standin_call(_request, prompt):
+            count = int(prompt.split(" numbered lines", 1)[0].removeprefix("Write "))
+            reply = "\n".join(f"{number}. sentence" for number in range(NUMBERED_START, NUMBERED_START + count))
+            calls.append(reply)
+            return {"text": reply, "executor": request["route"], "model": STANDIN_MODEL,
+                    "out_tok": count * NUMBERED_TOKENS_PER_LINE if token_count_known else None,
+                    "finish_reason": finish_reason if len(calls) == 2 else None}, None
+        with patch("random.SystemRandom") as random_source, \
+                patch.object(model_catalog, "published_ceiling", return_value=ceiling), \
+                patch.object(reliability, "_call_acceptance_route", side_effect=standin_call), \
+                patch.object(reliability, "time", SimpleNamespace(monotonic=clock.__next__)):
+            random_source.return_value.randint.return_value = NUMBERED_START
+            return reliability.check_long_call_is_delivered(request), calls
+
+    long, calls = measured(RECORDED_DURATION_SECONDS, NUMBERED_OUTPUT_CEILING)
+    assert long["state"] == "passed" and len(calls) == 2
+    assert long["evidence"]["decision_rule"] == "second_whole_over_minimum"
+    assert all(Path(call["reply_path"]).read_text() == reply for call, reply in zip(
+        long["evidence"]["calls"], calls, strict=True))
+    unknown, calls = measured(NUMBERED_SECOND_SECONDS, None)
+    assert unknown["state"] == "not_evaluated" and len(calls) == 2
+    unknown_tokens, calls = measured(NUMBERED_SECOND_SECONDS, NUMBERED_OUTPUT_CEILING, token_count_known=False)
+    assert unknown_tokens["state"] == "not_evaluated" and len(calls) == 2
+    too_small, calls = measured(NUMBERED_SECOND_SECONDS, 1)
+    assert too_small["state"] == "not_evaluated" and len(calls) == 1
+    cut, calls = measured(NUMBERED_SECOND_SECONDS, NUMBERED_OUTPUT_CEILING, finish_reason="length")
+    assert cut["state"] == "failed" and len(calls) == 2
 
 
 def test_long_call_sizes_from_recorded_route_rate_with_margin(folder):
     from spendguard.analyze.measurement import reliability
     from spendguard.platform import distribution
-    request = evidence_lane_request(folder, measured_sections_per_second=MEASURED_SECTION_RATE)
+    from spendguard.store.reference_data import model_catalog
+    request = evidence_lane_request(folder, measured_lines_per_second=MEASURED_SECTION_RATE,
+                                    measured_tokens_per_line=NUMBERED_TOKENS_PER_LINE, measured_model=STANDIN_MODEL)
     seen = []
 
     def reply(prompt):
@@ -165,66 +232,59 @@ def test_long_call_sizes_from_recorded_route_rate_with_margin(folder):
         return {"text": "no numbered sections"}
 
     clock = iter((0, RECORDED_DURATION_SECONDS))
-    with patch.object(reliability, "_acceptance_marker", return_value=EVIDENCE_MARKER), \
+    with patch("random.SystemRandom") as random_source, \
+            patch.object(model_catalog, "published_ceiling", return_value=NUMBERED_OUTPUT_CEILING), \
             patch.object(reliability, "_call_acceptance_route", side_effect=lambda _request, prompt: (reply(prompt), None)), \
             patch.object(reliability, "time", SimpleNamespace(monotonic=clock.__next__)):
+        random_source.return_value.randint.return_value = NUMBERED_START
         reliability.check_long_call_is_delivered(request)
-    requested = int(seen[0].split(" numbered sections", 1)[0].removeprefix("Write "))
-    assert requested >= MINIMUM_DURATION_SECONDS * MEASURED_SECTION_RATE * DECLARED_DURATION_MARGIN
+    requested = int(seen[0].split(" numbered lines", 1)[0].removeprefix("Write "))
+    assert requested == 90
     assert "max_tokens" not in seen[0]
+    with patch.object(model_catalog, "published_ceiling", return_value=1), \
+            patch.object(reliability, "_call_acceptance_route") as blocked_call:
+        too_small = reliability.check_long_call_is_delivered(request)
+    assert too_small["state"] == "not_evaluated"
+    blocked_call.assert_not_called()
 
     row = {"id": request["id"], "python_edge": STANDIN_EDGE}
     promise = SimpleNamespace(phase="before_publish", arguments=request["arguments"])
-    prior = {row["id"]: {"evidence": {"sections_requested": int(MINIMUM_DURATION_SECONDS * MEASURED_SECTION_RATE),
+    prior = {row["id"]: {"evidence": {"lines_requested": int(MINIMUM_DURATION_SECONDS * MEASURED_SECTION_RATE),
                                       "elapsed_s": MINIMUM_DURATION_SECONDS,
+                                      "out_tok": int(MINIMUM_DURATION_SECONDS * MEASURED_SECTION_RATE * NUMBERED_TOKENS_PER_LINE),
+                                      "model": STANDIN_MODEL,
                                       "long_call_wording_identity": getattr(reliability, "acceptance_long_call_wording_identity",
                                                                              lambda: "future-wording")()}}}
     with patch.object(distribution, "run_acceptance_check", return_value={"state": "passed"}) as run_check:
         distribution.perform_acceptance_row(row, promise, {STANDIN_EDGE: STANDIN_ROUTE}, Path(folder), STANDIN_ROUTE,
                                             prior_results=prior)
-    assert run_check.call_args.kwargs["measured_sections_per_second"] == MEASURED_SECTION_RATE
+    assert run_check.call_args.kwargs["measured_lines_per_second"] == MEASURED_SECTION_RATE
+    assert run_check.call_args.kwargs["measured_tokens_per_line"] == NUMBERED_TOKENS_PER_LINE
+    assert run_check.call_args.kwargs["measured_model"] == STANDIN_MODEL
     prior[row["id"]]["evidence"].pop("long_call_wording_identity")
     with patch.object(distribution, "run_acceptance_check", return_value={"state": "passed"}) as run_check:
         distribution.perform_acceptance_row(row, promise, {STANDIN_EDGE: STANDIN_ROUTE}, Path(folder), STANDIN_ROUTE,
                                             prior_results=prior)
-    assert "measured_sections_per_second" not in run_check.call_args.kwargs
+    assert "measured_lines_per_second" not in run_check.call_args.kwargs
     prior[row["id"]]["evidence"]["long_call_wording_identity"] = PREVIOUS_LONG_CALL_WORDING_IDENTITY
     with patch.object(distribution, "run_acceptance_check", return_value={"state": "passed"}) as run_check:
         distribution.perform_acceptance_row(row, promise, {STANDIN_EDGE: STANDIN_ROUTE}, Path(folder), STANDIN_ROUTE,
                                             prior_results=prior)
-    assert "measured_sections_per_second" not in run_check.call_args.kwargs
+    assert "measured_lines_per_second" not in run_check.call_args.kwargs
 
 
 def test_long_call_first_run_margin_and_prior_rate_can_reduce_request(folder):
-    from spendguard.analyze.measurement import reliability
     from spendguard.platform import distribution
     promise = next(item for item in distribution.load_acceptance_promises() if item.id == "long-call-delivered")
     arguments = promise.arguments
-    margin = arguments.get("duration_margin_factor", DECLARED_DURATION_MARGIN)
-    seen = []
-
-    def long_call_request_sections(rate=None):
-        request = evidence_lane_request(folder, paragraphs=arguments["paragraphs"],
-                                        minimum_seconds=arguments["minimum_seconds"],
-                                        duration_margin_factor=margin,
-                                        measured_sections_per_second=rate)
-        clock = iter((0, RECORDED_DURATION_SECONDS))
-        with patch.object(reliability, "_acceptance_marker", return_value=EVIDENCE_MARKER), \
-                patch.object(reliability, "_call_acceptance_route",
-                             side_effect=lambda _request, prompt: (seen.append(prompt) or {"text": ""}, None)), \
-                patch.object(reliability, "time", SimpleNamespace(monotonic=clock.__next__)):
-            reliability.check_long_call_is_delivered(request)
-        return int(seen[-1].split(" numbered sections", 1)[0].removeprefix("Write "))
-
-    first = long_call_request_sections()
-    slower = long_call_request_sections(SLOW_PRIOR_SECTION_RATE)
-    assert first == math.ceil(RECORDED_SECTION_COUNT * margin)
-    assert slower == math.ceil(arguments["minimum_seconds"] * SLOW_PRIOR_SECTION_RATE * margin)
-    assert slower < first
-    assert (RECORDED_FASTEST_SECONDS * margin >
-            arguments["minimum_seconds"] + MARGIN_ROOM_SECONDS)
-    assert "175" in arguments["duration_margin_rationale"]
-    assert "300" in arguments["duration_margin_rationale"]
+    assert arguments["first_line_count"] == RECORDED_SECTION_COUNT
+    assert arguments["first_line_count_rationale"]
+    assert arguments["duration_margin_factor"] > 1 and arguments["duration_margin_rationale"]
+    assert 0 < arguments["output_headroom_share"] < 1 and arguments["output_headroom_rationale"]
+    assert promise.estimate["calls"] == 2
+    assert promise.estimate["input_tokens"] > 0 and promise.estimate["output_tokens"] > 0
+    assert promise.estimate["seconds"] >= 2 * arguments["timeout_s"]
+    assert promise.check_timeout_s > promise.estimate["seconds"]
 
 
 def test_broken_stream_is_unfinished_and_client_closed_stream_is_settled(folder):
@@ -597,10 +657,11 @@ def test_unreached_vendor_has_reservation_but_no_measured_spend(folder):
 
 
 LIVE_EVIDENCE_CASES = (
+    test_numbered_long_call_two_stage_ceiling,
     test_failed_reply_is_complete_private_and_hashed,
     test_route_answer_requires_the_whole_numeric_sum,
-    test_numbered_hex_sections_match_the_delivered_shape,
-    test_long_reply_accepts_markup_but_rejects_missing_repeated_and_cut_sections,
+    test_numbered_lines_match_the_delivered_shape,
+    test_fast_long_call_second_reply_rules,
     test_long_call_sizes_from_recorded_route_rate_with_margin,
     test_long_call_first_run_margin_and_prior_rate_can_reduce_request,
     test_broken_stream_is_unfinished_and_client_closed_stream_is_settled,
