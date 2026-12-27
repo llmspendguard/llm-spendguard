@@ -6,11 +6,11 @@ import contextlib
 import io
 import json
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard import reliability
 
 TEST_MCP_SHORT_DEADLINE_S = 0.2
-TEST_HEALTH_WORKER_JOIN_TIMEOUT_S = 5
 
 
 def test_reliability_failed_resource_exit_codes():
@@ -268,7 +268,7 @@ def test_mcp_deadline_preserves_probe_exception():
             assert any("probe evidence" in reason for reason in response["outcome_reasons"])
             assert any("deadline" in reason for reason in response["outcome_reasons"])
             release.set()
-            assert finished.wait(TEST_HEALTH_WORKER_JOIN_TIMEOUT_S)
+            assert finished.wait(scaled_test_hang_guard_seconds())
     finally:
         release.set()
 
@@ -378,7 +378,7 @@ def test_mcp_deadline_preserves_health_failures_before_reconciliation():
                 "health write failed; results were not persisted", "health operation deadline exceeded"]
     finally:
         release.set()
-        assert finished.wait(TEST_HEALTH_WORKER_JOIN_TIMEOUT_S)
+        assert finished.wait(scaled_test_hang_guard_seconds())
 
 
 if __name__ == "__main__":

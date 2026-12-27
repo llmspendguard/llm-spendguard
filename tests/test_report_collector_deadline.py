@@ -11,38 +11,28 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
-import time
 from unittest.mock import patch
-from _runner_budget_calibration import (
-    RUNNER_BUDGET_SCALE_ENV,
-    runner_budget_scale_from_environment_or_measurement,
-)
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard import report
-
-# Parent-role scale, reused by the collector children through the environment so
-# every deadline below follows the measured machine speed instead of a fixed cap.
-runner_budget_scale = runner_budget_scale_from_environment_or_measurement()
-os.environ.setdefault(RUNNER_BUDGET_SCALE_ENV, str(runner_budget_scale))
-
+from spendguard.store import configuration
 
 CHILD_MODE_ARGUMENT = "--collector-deadline-child"
 OPENAI_SOURCE_NAME = "OpenAI"
 ANTHROPIC_SOURCE_NAME = "Anthropic"
 HANG_SOURCE_ARGUMENT_INDEX = 2
 INJECTED_COLLECTOR_DEADLINE_S = 0.15
-CHILD_TRACEBACK_DEADLINE_FACTOR = 10
-PARENT_PROCESS_DEADLINE_FACTOR = 20
-CHILD_ELAPSED_DEADLINE_FACTOR = 6
 EXPECTED_CHILD_RETURN_CODE = 0
 TEST_MONTH_START = "2026-10-01"
 HEALTHY_OPENAI_RESULT = ({"2026-10-01": 1.0}, 2)
 HEALTHY_ANTHROPIC_RESULT = ({"2026-10-01": 3.0}, {"model": 3.0})
 HEALTHY_GPU_RESULT = ({"2026-10-01": 4.0}, None)
 REAL_PULL_ERROR_MESSAGE = "real provider failure"
+HUNG_SOURCE_ENTERED = threading.Event()
 
 
 def _hang_forever(*_args, **_kwargs):
+    HUNG_SOURCE_ENTERED.set()
     threading.Event().wait()
 
 
@@ -67,19 +57,44 @@ def _run_hanging_child(hung_source_name):
     report.openai_by_day = _hang_forever if hung_source_name == OPENAI_SOURCE_NAME else _healthy_openai
     report.anth.cost_by_day = _hang_forever if hung_source_name == ANTHROPIC_SOURCE_NAME else _healthy_anthropic
     report.gpu_by_day = _healthy_gpu
-    faulthandler.dump_traceback_later(
-        INJECTED_COLLECTOR_DEADLINE_S * CHILD_TRACEBACK_DEADLINE_FACTOR,
-        exit=True,
-    )
-    started_at = time.monotonic()
+    original_executor_factory = configuration.new_package_exit_bounded_executor
+    original_future_result = concurrent.futures.Future.result
+    hung_futures = set()
+    bounded_wait_observed = threading.Event()
+
+    class ReadyReportExecutor:
+        def __init__(self, **kwargs):
+            self.delegate = original_executor_factory(**kwargs)
+
+        def submit(self, function, *args, **kwargs):
+            future = self.delegate.submit(function, *args, **kwargs)
+            if function is _hang_forever:
+                hung_futures.add(future)
+                assert HUNG_SOURCE_ENTERED.wait(scaled_test_hang_guard_seconds())
+            return future
+
+        def shutdown(self, **kwargs):
+            return self.delegate.shutdown(**kwargs)
+
+    faulthandler.dump_traceback_later(scaled_test_hang_guard_seconds(), exit=True)
+
+    def observe_report_future_result(future, timeout=None):
+        if future in hung_futures:
+            assert HUNG_SOURCE_ENTERED.is_set() and not future.done()
+            assert timeout is not None and 0 <= timeout <= INJECTED_COLLECTOR_DEADLINE_S, timeout
+            bounded_wait_observed.set()
+            raise concurrent.futures.TimeoutError()
+        return original_future_result(future)
+
     try:
-        report._fetch_sources_concurrently(TEST_MONTH_START)
+        with patch.object(configuration, "new_package_exit_bounded_executor", side_effect=ReadyReportExecutor), \
+             patch.object(concurrent.futures.Future, "result", observe_report_future_result):
+            report._fetch_sources_concurrently(TEST_MONTH_START)
     except report._WatchdogFired as watchdog_error:
-        elapsed_s = time.monotonic() - started_at
+        assert HUNG_SOURCE_ENTERED.is_set() and bounded_wait_observed.is_set()
         assert hung_source_name in str(watchdog_error), str(watchdog_error)
-        assert elapsed_s <= INJECTED_COLLECTOR_DEADLINE_S * CHILD_ELAPSED_DEADLINE_FACTOR * runner_budget_scale, elapsed_s
         faulthandler.cancel_dump_traceback_later()
-        print(f"{hung_source_name} bounded in {elapsed_s:.3f}s", flush=True)
+        print(f"{hung_source_name} collector deadline reported", flush=True)
         # The intentionally wedged executor thread remains alive after non-blocking shutdown, so bypass Python's
         # normal thread join at interpreter teardown. The collector-return assertion above is the behavior at issue.
         os._exit(EXPECTED_CHILD_RETURN_CODE)
@@ -88,7 +103,7 @@ def _run_hanging_child(hung_source_name):
 
 def _assert_hanging_scenarios_are_self_bounded():
     test_path = Path(__file__).resolve()
-    parent_timeout_s = INJECTED_COLLECTOR_DEADLINE_S * PARENT_PROCESS_DEADLINE_FACTOR * runner_budget_scale
+    parent_timeout_s = scaled_test_hang_guard_seconds()
     for hung_source_name in (OPENAI_SOURCE_NAME, ANTHROPIC_SOURCE_NAME):
         child_result = subprocess.run(
             [sys.executable, str(test_path), CHILD_MODE_ARGUMENT, hung_source_name],

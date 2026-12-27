@@ -11,6 +11,9 @@ RUNNER_YARDSTICK_MODULUS = 1_000_000_007
 RUNNER_YARDSTICK_BASELINE_S = 0.3443317089986522
 MIN_RUNNER_SCALE = 1.0
 RUNNER_BUDGET_SCALE_ENV = "SPENDGUARD_RUNNER_BUDGET_SCALE"
+# How long a test may wait for a step that has already been arranged to happen.
+# It only turns a hang into a failure; no assertion may depend on its length.
+TEST_HANG_GUARD_SECONDS = 30.0
 # The file-budget gate still rejects work beyond its calibrated duration.
 # An upper clamp made normal CPU work fail when controller contention exceeded it.
 
@@ -29,6 +32,11 @@ def effective_runner_budget_scale():
     if not math.isfinite(parsed_scale) or parsed_scale <= 0:
         raise RunnerBudgetCalibrationError(f"invalid runner budget scale: {raw_scale!r}")
     return max(MIN_RUNNER_SCALE, parsed_scale)
+
+
+def scaled_test_hang_guard_seconds():
+    """Return the shared hang guard for a wait whose outcome is asserted by order, not by speed."""
+    return TEST_HANG_GUARD_SECONDS * effective_runner_budget_scale()
 
 
 def runner_budget_scale_from_environment_or_measurement():

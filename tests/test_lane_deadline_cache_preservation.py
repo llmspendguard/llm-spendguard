@@ -5,6 +5,7 @@ align_test_startup_home(prefix="sg-lane-deadline-cache-")
 from unittest.mock import Mock, patch
 
 from _private_module_time import private_module_time
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from concurrent import futures
 import threading
@@ -13,7 +14,6 @@ from spendguard.platform import lanes
 
 LANE_FAILURE = "fixture probe timeout detail"
 LANE_DEADLINE_REASON = "overall deadline exceeded"
-LANE_TEST_WAIT_SECONDS = 5
 LANE_TEST_CLOCK_START = 0.0
 LANE_TEST_CLOCK_DEADLINE = 1.0
 
@@ -56,14 +56,14 @@ def test_lane_failure_is_shared_before_probe_collection_blocks():
         if reason == LANE_FAILURE:
             started.set()
             collection_ready.set()
-            release.wait()
+            assert release.wait(scaled_test_hang_guard_seconds())
 
     def wait_for_lane_failure_or_completion(pending, timeout=None):
         # Simulate deadline expiry only once the failure is shared; completion also
         # wakes collection so a missing observation fails the assertions.
         for future in pending:
             future.add_done_callback(lambda _future: (worker_finished.set(), collection_ready.set()))
-        collection_ready.wait()
+        assert collection_ready.wait(scaled_test_hang_guard_seconds())
         return real_wait(pending, timeout=0)
 
     class FailedProbe:
@@ -83,7 +83,7 @@ def test_lane_failure_is_shared_before_probe_collection_blocks():
             assert reasons == [LANE_FAILURE, LANE_DEADLINE_REASON]
     finally:
         release.set()
-        assert worker_finished.wait(LANE_TEST_WAIT_SECONDS)
+        assert worker_finished.wait(scaled_test_hang_guard_seconds())
 
 
 def test_lane_configuration_failure_is_shared_before_probe_runs():
@@ -117,7 +117,7 @@ def test_caught_lane_exception_is_shared_before_latency_measurement():
             return real_monotonic()
         if probe_failed.is_set():
             entered.set()
-            release.wait()
+            assert release.wait(scaled_test_hang_guard_seconds())
         return real_monotonic()
 
     def run_lane_worker():
@@ -131,12 +131,13 @@ def test_caught_lane_exception_is_shared_before_latency_measurement():
             clock.monotonic.side_effect = delayed_clock
             worker = threading.Thread(target=run_lane_worker)
             worker.start()
-            assert entered.wait(LANE_TEST_WAIT_SECONDS)
+            assert entered.wait(scaled_test_hang_guard_seconds())
             assert reasons == [f"RuntimeError: {LANE_FAILURE}"], reasons
     finally:
         release.set()
-        assert finished.wait(LANE_TEST_WAIT_SECONDS)
-        worker.join()
+        assert finished.wait(scaled_test_hang_guard_seconds())
+        worker.join(scaled_test_hang_guard_seconds())
+        assert not worker.is_alive()
 
 
 if __name__ == "__main__":

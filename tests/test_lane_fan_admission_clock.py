@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import concurrent.futures
 import threading
 import types
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 TASK_DEADLINE = 2.0
 LATE_ADMISSION = 6.0
@@ -48,12 +49,12 @@ def _run_admission_clock_fan(*, never_admitted, refuse_admission=False):
 
         def wait(self, timeout):
             if not self.released:
-                admission_waiting.wait()
-                first_replies.wait()
+                assert admission_waiting.wait(scaled_test_hang_guard_seconds())
+                assert first_replies.wait(scaled_test_hang_guard_seconds())
                 now[0] = LATE_ADMISSION
                 self.released = True
                 release_admission.set()
-            self.signal.wait()
+            assert self.signal.wait(scaled_test_hang_guard_seconds())
 
     class SimulatedFanTimeout(Exception):
         pass
@@ -62,8 +63,8 @@ def _run_admission_clock_fan(*, never_admitted, refuse_admission=False):
         if never_admitted:
             yield from concurrent.futures.as_completed(futures, timeout=timeout)
             return
-        admission_waiting.wait()
-        first_replies.wait()
+        assert admission_waiting.wait(scaled_test_hang_guard_seconds())
+        assert first_replies.wait(scaled_test_hang_guard_seconds())
         for future in futures:
             if future.done():
                 yield future
@@ -100,7 +101,7 @@ def _run_admission_clock_fan(*, never_admitted, refuse_admission=False):
         if waiting:
             state["waiting_budget"] = timeout
             admission_waiting.set()
-            release_admission.wait()
+            assert release_admission.wait(scaled_test_hang_guard_seconds())
             if now[0] >= timeout:
                 return None
         return 0.0
@@ -161,24 +162,29 @@ def test_refused_admission_cannot_later_commit():
                               monotonic=lambda: now[0])
     paused = threading.Event()
     resume = threading.Event()
+    completed = threading.Event()
     provider_calls = []
 
     def paused_worker():
-        assert clock.admission_remaining() > 0
-        paused.set()
-        resume.wait()
-        if clock.record_fan_admission(0):
-            provider_calls.append('called')
+        try:
+            assert clock.admission_remaining() > 0
+            paused.set()
+            assert resume.wait(scaled_test_hang_guard_seconds())
+            if clock.record_fan_admission(0):
+                provider_calls.append('called')
+        finally:
+            completed.set()
 
     worker = threading.Thread(target=paused_worker)
     worker.start()
     try:
-        assert paused.wait(TASK_DEADLINE)
+        assert paused.wait(scaled_test_hang_guard_seconds())
         now[0] = TASK_DEADLINE
         assert clock.expired(0) == 'dispatch_saturated'
     finally:
         resume.set()
-        worker.join(TASK_DEADLINE)
+        assert completed.wait(scaled_test_hang_guard_seconds())
+        worker.join(scaled_test_hang_guard_seconds())
     assert not worker.is_alive()
     assert provider_calls == []
     assert clock.expired(0) == 'dispatch_saturated'
@@ -196,7 +202,7 @@ def test_blocked_durable_admission_cannot_delay_expiry_or_dispatch():
 
     def durable_admission(index):
         entered.set()
-        resume.wait(TASK_DEADLINE)
+        assert resume.wait(scaled_test_hang_guard_seconds())
         return True
 
     clock = FanAdmissionClock([0], admission_bound=TASK_DEADLINE, execution_bound=TASK_DEADLINE,
@@ -214,17 +220,17 @@ def test_blocked_durable_admission_cannot_delay_expiry_or_dispatch():
     worker.start()
     checker = None
     try:
-        assert entered.wait(TASK_DEADLINE)
+        assert entered.wait(scaled_test_hang_guard_seconds())
         assert not clock.record_fan_admission(0)
         now[0] = TASK_DEADLINE
         checker = threading.Thread(target=check_expiry)
         checker.start()
-        assert expiry_done.wait(TASK_DEADLINE / 2), 'durable callback blocked clock expiry'
+        assert expiry_done.wait(scaled_test_hang_guard_seconds()), 'durable callback blocked clock expiry'
     finally:
         resume.set()
-        worker.join(TASK_DEADLINE)
+        worker.join(scaled_test_hang_guard_seconds())
         if checker is not None:
-            checker.join(TASK_DEADLINE)
+            checker.join(scaled_test_hang_guard_seconds())
     assert not worker.is_alive()
     assert checker is not None and not checker.is_alive()
     assert expiry == ['dispatch_saturated']
@@ -300,11 +306,11 @@ def test_stalled_prompt_cannot_dispatch_after_admission_deadline():
 
     def stalled_prompt(task):
         preparing.set()
-        resume.wait()
+        assert resume.wait(scaled_test_hang_guard_seconds())
         return task
 
     def expire_preparation():
-        assert preparing.wait(TASK_DEADLINE)
+        assert preparing.wait(scaled_test_hang_guard_seconds())
         now[0] = clocks[0].started + clocks[0].admission_bound
         clocks[0].event.set()
 
@@ -336,8 +342,8 @@ def test_stalled_prompt_cannot_dispatch_after_admission_deadline():
                                               prompt_for=stalled_prompt, deadline_s=TASK_DEADLINE, hedge_ms=0)
         finally:
             resume.set()
-            controller.join(TASK_DEADLINE)
-            assert released.wait(TASK_DEADLINE)
+            controller.join(scaled_test_hang_guard_seconds())
+            assert released.wait(scaled_test_hang_guard_seconds())
         assert not controller.is_alive()
         assert provider.call_count == 0
         assert rows[0]["reason"] == "dispatch_saturated", rows
@@ -361,14 +367,14 @@ def test_paused_local_worker_never_calls_after_coordinator_refusal():
 
             def paused_commit(index, execution_bound=None):
                 paused.set()
-                resume.wait()
+                assert resume.wait(scaled_test_hang_guard_seconds())
                 return original_commit(index, execution_bound)
             clock.record_fan_admission = paused_commit
             clocks.append(clock)
             return clock
 
         def expire_pending():
-            assert paused.wait(TASK_DEADLINE)
+            assert paused.wait(scaled_test_hang_guard_seconds())
             now[0] = clocks[0].started + clocks[0].admission_bound
             clocks[0].event.set()
 
@@ -402,8 +408,8 @@ def test_paused_local_worker_never_calls_after_coordinator_refusal():
                 assert rows[0]["reason"] == "dispatch_saturated", rows
             finally:
                 resume.set()
-                controller.join(TASK_DEADLINE)
-                assert worker_done.wait(TASK_DEADLINE)
+                controller.join(scaled_test_hang_guard_seconds())
+                assert worker_done.wait(scaled_test_hang_guard_seconds())
             assert not controller.is_alive()
             assert provider.call_count == 0
 

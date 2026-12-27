@@ -11,6 +11,7 @@ from threading import Event
 from unittest.mock import patch
 import builtins
 from types import SimpleNamespace
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard.manage.admission import billed_ceiling_scope as ceiling
 from spendguard.manage.admission import billed_ceiling_door as door
@@ -18,7 +19,6 @@ from spendguard.manage.admission import budget
 from spendguard.manage.admission import budget_ledger_access
 from spendguard.store import configuration, reference_data
 
-DELIVERY_WAIT_SECONDS = 5
 DELIVERY_WORKERS = 2
 DELIVERY_CEILING = 4
 DELIVERY_BOUND = 1
@@ -110,7 +110,7 @@ def check_billed_delivery_does_not_hold_registry():
     started, release = Event(), Event()
     def blocked_event(*args, **kwargs):
         started.set()
-        assert release.wait(DELIVERY_WAIT_SECONDS)
+        assert release.wait()
     def open_admit_and_close_other_scope():
         with ceiling.billed_request_ceiling(DELIVERY_CEILING):
             token = ceiling.reserve_billed_request("other", "model", DELIVERY_BOUND)
@@ -122,12 +122,12 @@ def check_billed_delivery_does_not_hold_registry():
         with ThreadPoolExecutor(max_workers=DELIVERY_WORKERS) as pool:
             future = pool.submit(ceiling.settle_billed_request, token, DELIVERY_ACTUAL, outcome="usage")
             try:
-                assert started.wait(DELIVERY_WAIT_SECONDS)
+                assert started.wait(scaled_test_hang_guard_seconds())
                 other = pool.submit(open_admit_and_close_other_scope)
-                other.result(timeout=DELIVERY_WAIT_SECONDS)
+                other.result(timeout=scaled_test_hang_guard_seconds())
             finally:
                 release.set()
-                future.result()
+        future.result(timeout=scaled_test_hang_guard_seconds())
     try:
         manager.__exit__(None, None, None)
     except ceiling.BilledBoundViolation:

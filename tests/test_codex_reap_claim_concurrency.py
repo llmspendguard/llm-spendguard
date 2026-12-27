@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import uuid
 import psutil
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
@@ -52,7 +53,7 @@ def check_reap_claim_concurrent_leases():
 
     def slow_claim_deletion(*_args, **_kwargs):
         entered.set()
-        assert release.wait(REAP_CLAIM_WAIT_S), "test did not release deletion"
+        assert release.wait(scaled_test_hang_guard_seconds()), "test did not release deletion"
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     def run_claim_reaper():
@@ -80,10 +81,10 @@ def check_reap_claim_concurrent_leases():
         reaper = threading.Thread(target=run_claim_reaper)
         reaper.start()
         try:
-            assert entered.wait(REAP_CLAIM_WAIT_S), "deletion did not start"
+            assert entered.wait(scaled_test_hang_guard_seconds()), "deletion did not start"
             writer = threading.Thread(target=register_other_claim_thread)
             writer.start()
-            completed_during_delete = finished.wait(REAP_CLAIM_WAIT_S / 2)
+            completed_during_delete = finished.wait(scaled_test_hang_guard_seconds())
             try:
                 delegate_jobs.register_codex_session_lease(target, os.getpid())
             except RuntimeError as error:
@@ -92,8 +93,8 @@ def check_reap_claim_concurrent_leases():
                 same_error = None
         finally:
             release.set()
-            reaper.join(REAP_CLAIM_WAIT_S)
-            writer.join(REAP_CLAIM_WAIT_S)
+            reaper.join(scaled_test_hang_guard_seconds())
+            writer.join(scaled_test_hang_guard_seconds())
         assert completed_during_delete, "different-thread lease waited for deletion"
         assert "other_error" not in results, results.get("other_error")
         assert same_error and "reaping" in same_error, same_error

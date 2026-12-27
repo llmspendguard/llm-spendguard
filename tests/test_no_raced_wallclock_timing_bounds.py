@@ -27,7 +27,6 @@ TIMING_RATCHET_DELTA_NAMES = frozenset({"elapsed", "duration", "took"})
 # Baseline debt, never an invitation to add new exceptions: this may ONLY shrink.
 TIMING_RATCHET_ALLOWLIST = {
     "test_delegate_timeout_kill.py": "Provider CLI cancellation deadline; separate delegate/vendor family, not yet migrated.",
-    "test_dispatch_governor_bounds_concurrency.py": "Dispatch concurrency queue refusal deadline; separate dispatch family, not yet migrated.",
     "test_lane_hedging.py": "Provider lane hedge promptness; separate dispatch/vendor family, not yet migrated.",
     "test_storm_coalescer.py": "Dispatch coalescing and drain deadlines; separate dispatch family, not yet migrated.",
 }
@@ -39,7 +38,6 @@ SHARED_TIME_PATCH_ALLOWLIST = {
     "test_queue_shared_maintenance_deadline.py": "One frozen tick is shared by the queue, snapshot, reclaim and ledger modules; no single module owns the clock.",
     "test_reclaim_confirmed_manifest_removal.py": "The fake tick spans four reclaim modules and the test's own stopwatch.",
     "test_reclaim_manifest_tick_budget.py": "The fake tick spans six reclaim and queue modules and the test's own stopwatch.",
-    "test_rollup_owner_tick.py": "Freezes the process clock on purpose, to prove the owner tick's own clock ignores it.",
     "test_slow_plan_route_call_finishes_once.py": "One moved clock must reach every lane adapter and the queue; it only runs forward from real time.",
     "test_storm_contract_fault_isolation.py": "Freezes the process clock on purpose, to prove the contract's own clock ignores it.",
 }

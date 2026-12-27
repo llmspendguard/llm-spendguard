@@ -18,8 +18,9 @@ from spendguard.manage.admission.spend_refusal_error import SpendGateRefused
 from spendguard.manage.token_operations.kimi_daemon import _KimiAcpDaemon
 
 from spendguard.manage.token_operations import process_group_reaper
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
-PREPARATION_WAIT_SECONDS = 5
+CODEX_EXECUTION_TIMEOUT_S = 5
 
 
 class LaneExecutorAdmissionBoundary(unittest.TestCase):
@@ -59,14 +60,14 @@ class LaneExecutorAdmissionBoundary(unittest.TestCase):
 
         def prepare(*_args, **_kwargs):
             entered.set()
-            if not release.wait(PREPARATION_WAIT_SECONDS):
+            if not release.wait(scaled_test_hang_guard_seconds()):
                 raise TimeoutError("test preparation did not resume")
             return None
 
         def execute():
             token = execution_accessors.bulk_fan_admission_context.set((None, lambda: not expired.is_set()))
             try:
-                codex_exec._run_cold_codex_with_reaper(["executable"], PREPARATION_WAIT_SECONDS, {},
+                codex_exec._run_cold_codex_with_reaper(["executable"], CODEX_EXECUTION_TIMEOUT_S, {},
                                                       tempfile.gettempdir())
             except BaseException as error:
                 failures.append(error)
@@ -79,11 +80,11 @@ class LaneExecutorAdmissionBoundary(unittest.TestCase):
             worker = threading.Thread(target=execute)
             worker.start()
             try:
-                self.assertTrue(entered.wait(PREPARATION_WAIT_SECONDS))
+                self.assertTrue(entered.wait(scaled_test_hang_guard_seconds()))
                 expired.set()
             finally:
                 release.set()
-                worker.join(PREPARATION_WAIT_SECONDS)
+                worker.join(scaled_test_hang_guard_seconds())
             self.assertFalse(worker.is_alive())
             self.assertEqual(len(failures), 1)
             self.assertIsInstance(failures[0], SpendGateRefused)

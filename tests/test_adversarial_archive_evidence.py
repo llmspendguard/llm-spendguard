@@ -6,6 +6,7 @@ align_test_startup_home(prefix="sg-test-adversarial-archive-evidence-", enabled=
 import socket
 import threading
 import tempfile
+import time
 import http.client
 import io
 import secrets
@@ -13,6 +14,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
+from _private_module_time import private_module_time
 
 from spendguard import codex_daemon_broker, codex_exec, execution_journal
 from spendguard.manage.token_operations import token_operations_accessors
@@ -78,12 +81,14 @@ def test_remote_codex_broker_keeps_partial_transport_evidence(tmp_path, monkeypa
                 "method": "run_warm", "kwargs": {"prompt": "offline fixture"}})
             response = codex_daemon_broker._receive_frame(client)
         assert response["result"]["error"]
-        thread.join(ARCHIVE_REPRO_WAIT_S)
+        thread.join(scaled_test_hang_guard_seconds())
+        assert not thread.is_alive()
         record = execution_journal.recover_durable_execution(execution_id)
         assert record["stdout"].encode() == ARCHIVE_REPRO_PARTIAL_OUTPUT, repr(record["stdout"])
     finally:
         client.close()
-        thread.join(ARCHIVE_REPRO_WAIT_S)
+        thread.join(scaled_test_hang_guard_seconds())
+        assert not thread.is_alive()
         execution_journal.terminalize_durable_execution(execution_id, "failure")
 
 
@@ -127,7 +132,7 @@ def test_broker_reader_retains_client_execution_store(tmp_path, monkeypatch):
 
             reader = threading.Thread(target=archive_repro_reader_without_dispatch_context)
             reader.start()
-            reader.join(ARCHIVE_REPRO_WAIT_S)
+            reader.join(scaled_test_hang_guard_seconds())
             assert not reader.is_alive()
             assert not capture_errors
             transport._leave_warm_evidence_scope(capture_id)
@@ -144,19 +149,35 @@ def test_broker_persistence_failure_roundtrip_keeps_exception_type(tmp_path, mon
     broker = codex_daemon_broker._CodexDaemonBroker(SimpleNamespace(
         CALL_TIMEOUT_S=ARCHIVE_REPRO_WAIT_S, run_warm=archive_repro_broker_disk_failure))
     client, server = socket.socketpair()
-    client_facade = SimpleNamespace(connect=lambda path: None, settimeout=client.settimeout,
+    client_facade = SimpleNamespace(connect=lambda path: None, settimeout=lambda timeout: None,
                                     sendall=client.sendall, recv=client.recv, close=client.close)
     monkeypatch.setattr(codex_daemon_broker.socket, "socket", lambda *args: client_facade)
+    monotonic_at_start = time.monotonic()
+    monkeypatch.setattr(codex_daemon_broker, "time", private_module_time(
+        codex_daemon_broker, monotonic=lambda: monotonic_at_start))
     broker._handler_slots.acquire()
     server_thread = threading.Thread(target=broker._serve_one, args=(server,))
     server_thread.start()
     try:
-        with pytest.raises(execution_journal.DurableExecutionPersistenceError) as surfaced:
-            broker._call_owner({"prompt": ARCHIVE_REPRO_PARTIAL_OUTPUT.decode()})
-        assert str(surfaced.value) == ARCHIVE_REPRO_PARTIAL_OUTPUT.decode()
+        response_complete = threading.Event()
+        surfaced = []
+
+        def read_broker_response():
+            try:
+                broker._call_owner({"prompt": ARCHIVE_REPRO_PARTIAL_OUTPUT.decode()})
+            except BaseException as error:
+                surfaced.append(error)
+            finally:
+                response_complete.set()
+
+        response_reader = threading.Thread(target=read_broker_response, daemon=True)
+        response_reader.start()
+        assert response_complete.wait(scaled_test_hang_guard_seconds())
+        assert len(surfaced) == 1 and isinstance(surfaced[0], execution_journal.DurableExecutionPersistenceError)
+        assert str(surfaced[0]) == ARCHIVE_REPRO_PARTIAL_OUTPUT.decode()
     finally:
         client.close()
-        server_thread.join(ARCHIVE_REPRO_WAIT_S)
+        server_thread.join(scaled_test_hang_guard_seconds())
         assert not server_thread.is_alive()
 
 

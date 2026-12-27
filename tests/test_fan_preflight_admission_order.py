@@ -5,12 +5,12 @@ align_test_startup_home(prefix="sg-fan-preflight-")
 
 from threading import Event, Thread
 from unittest.mock import MagicMock, patch, sentinel
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard import adapters, vendor_call
 from spendguard.generate.execution import execution_accessors
 
 TEST_DEADLINE = 1.0
-TEST_WAIT_SECONDS = 5.0
 TEST_MODEL = "openai:test-model"
 
 
@@ -52,7 +52,7 @@ def test_expired_during_preflight_never_starts_provider():
     def stalled_preflight(*args):
         events.append("preflight")
         preflight_entered.set()
-        if not release_preflight.wait(TEST_WAIT_SECONDS):
+        if not release_preflight.wait(scaled_test_hang_guard_seconds()):
             raise AssertionError("preflight was not released")
         return "served"
 
@@ -72,11 +72,11 @@ def test_expired_during_preflight_never_starts_provider():
         worker = Thread(target=invoke)
         worker.start()
         try:
-            assert preflight_entered.wait(TEST_WAIT_SECONDS)
+            assert preflight_entered.wait(scaled_test_hang_guard_seconds())
             expired.set()
         finally:
             release_preflight.set()
-            worker.join(TEST_WAIT_SECONDS)
+            worker.join(scaled_test_hang_guard_seconds())
         assert not worker.is_alive()
     assert events == ["preflight", "admission"], events
     client.chat.completions.with_raw_response.create.assert_not_called()

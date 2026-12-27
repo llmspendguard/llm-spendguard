@@ -36,7 +36,7 @@ import threading
 from pathlib import Path
 from unittest.mock import patch
 
-from _runner_budget_calibration import measure_isolated_runner_budget_scale
+from _runner_budget_calibration import measure_isolated_runner_budget_scale, scaled_test_hang_guard_seconds
 
 _, runner_budget_scale = measure_isolated_runner_budget_scale()
 
@@ -1424,8 +1424,11 @@ def test_exit_pool_queued_work_cancelled_at_exit_stop():
     running = pool.submit(blocked_call)
     assert started.wait(EXIT_THREAD_CHILD_WATCHDOG_S * runner_budget_scale)
     queued = pool.submit(lambda: "queued-ran")
+    queued_settled = threading.Event()
+    queued.add_done_callback(lambda _future: queued_settled.set())
     try:
         drive_only_pool_exit_stop(grace_s=0.05)
+        assert queued_settled.wait(scaled_test_hang_guard_seconds()), "queued cancellation helper did not finish"
         assert queued.cancelled(), "queued work that never started must be cancelled at the exit stop"
         try:
             queued.result()
@@ -1677,7 +1680,10 @@ def test_storm_realtime_request_resolved_when_exit_cancels_pool_call():
         # The second call's pool future exists and is QUEUED behind the blocked worker
         # before the stop — the cancellation is the stop's own, never a timing guess.
         assert second_submitted.wait(EXIT_THREAD_CHILD_WATCHDOG_S * runner_budget_scale)
+        realtime_settled = threading.Event()
+        rt_submissions[1].add_done_callback(lambda _future: realtime_settled.set())
         drive_only_pool_exit_stop(grace_s=0.05)
+        assert realtime_settled.wait(scaled_test_hang_guard_seconds()), "realtime cancellation helper did not finish"
         assert rt_submissions[1].cancelled(), "the stop did not cancel the queued realtime call"
         outcome = second.result(timeout=EXIT_POOL_PROBE_RESULT_WATCHDOG_S * runner_budget_scale)
         assert outcome["served_via"] == "error" and "cancelled at pool stop" in outcome["error"], outcome

@@ -67,11 +67,11 @@ def run_consumer_transport_parity():
         budget.record_charge(CONSUMER_TRANSPORT_PROVIDER, CONSUMER_TRANSPORT_MODEL,
                              CONSUMER_TRANSPORT_KIND, cost, conv_id=CONSUMER_TRANSPORT_CONVERSATION)
     expected_spend = ledger_read.read_conversation_spend_since(
-        CONSUMER_TRANSPORT_DAY, conv=CONSUMER_TRANSPORT_CONVERSATION, deadline_s=CONSUMER_TRANSPORT_DEADLINE_S)
+        CONSUMER_TRANSPORT_DAY, conv=CONSUMER_TRANSPORT_CONVERSATION)
     arguments = {"operation": "conversation-spend-since", "since": CONSUMER_TRANSPORT_DAY,
-                 "conv": CONSUMER_TRANSPORT_CONVERSATION, "deadline_s": CONSUMER_TRANSPORT_DEADLINE_S}
+                 "conv": CONSUMER_TRANSPORT_CONVERSATION}
     status, answer = consumer_transport_cli_result(["conversation-spend-since", "--since", CONSUMER_TRANSPORT_DAY,
-        "--conv", CONSUMER_TRANSPORT_CONVERSATION, "--deadline-s", str(CONSUMER_TRANSPORT_DEADLINE_S)])
+        "--conv", CONSUMER_TRANSPORT_CONVERSATION])
     assert status == 0 and answer == {"conversation_spend_since": expected_spend}
     assert consumer_transport_mcp_result(arguments)["structuredContent"] == answer
     # Omission must leave the library's config-backed default intact; explicit values pass unchanged.
@@ -80,7 +80,7 @@ def run_consumer_transport_parity():
             "--conv", CONSUMER_TRANSPORT_CONVERSATION])
         forwarded.assert_called_once_with(CONSUMER_TRANSPORT_DAY, conv=CONSUMER_TRANSPORT_CONVERSATION)
         forwarded.reset_mock()
-        consumer_transport_mcp_result({key: value for key, value in arguments.items() if key != "deadline_s"})
+        consumer_transport_mcp_result(arguments)
         forwarded.assert_called_once_with(CONSUMER_TRANSPORT_DAY, conv=CONSUMER_TRANSPORT_CONVERSATION)
         forwarded.reset_mock()
         consumer_transport_cli_result(["conversation-spend-since", "--since", CONSUMER_TRANSPORT_DAY,
@@ -88,13 +88,13 @@ def run_consumer_transport_parity():
         forwarded.assert_called_once_with(CONSUMER_TRANSPORT_DAY, conv=CONSUMER_TRANSPORT_CONVERSATION,
                                          deadline_s=CONSUMER_TRANSPORT_DEADLINE_S)
         forwarded.reset_mock()
-        consumer_transport_mcp_result(arguments)
+        consumer_transport_mcp_result(arguments | {"deadline_s": CONSUMER_TRANSPORT_DEADLINE_S})
         forwarded.assert_called_once_with(CONSUMER_TRANSPORT_DAY, conv=CONSUMER_TRANSPORT_CONVERSATION,
                                          deadline_s=CONSUMER_TRANSPORT_DEADLINE_S)
     with patch.object(budget, "spent_since", side_effect=ledger_read.LedgerQueryDeadline("injected deadline")):
         status, answer = consumer_transport_cli_result(["conversation-spend-since", "--since", CONSUMER_TRANSPORT_DAY,
             "--conv", CONSUMER_TRANSPORT_CONVERSATION])
-        mcp = consumer_transport_mcp_result(arguments)
+        mcp = consumer_transport_mcp_result(arguments | {"deadline_s": CONSUMER_TRANSPORT_DEADLINE_S})
         assert status != 0 and mcp["isError"] and answer == mcp["structuredContent"]
         assert answer["error_type"] == "LedgerQueryDeadline"
     metrics = ledger_read.ledger_read_metrics()

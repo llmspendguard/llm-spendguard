@@ -17,7 +17,7 @@ import threading
 import uuid
 from pathlib import Path
 from unittest.mock import Mock, patch
-from _runner_budget_calibration import effective_runner_budget_scale
+from _runner_budget_calibration import effective_runner_budget_scale, scaled_test_hang_guard_seconds
 
 from spendguard import config
 from spendguard.ledger import SpendLedger
@@ -127,7 +127,7 @@ def combined_child(limit, mutate):
                         round_barrier_arrivals += 1
                 if participate:
                     # SQLite parks closed db fds while the WAL writer pins the inode; round 1 must reach the full peak.
-                    round_barrier.wait(STRESS_WAIT_S)
+                    round_barrier.wait(scaled_test_hang_guard_seconds())
             slot = dispatch._acquire_xp(STRESS_KEY, STRESS_SLOT_LIMIT, STRESS_WAIT_S)
             try:
                 result = broker._call_owner({}, attempt_cap=1)
@@ -155,13 +155,13 @@ def combined_child(limit, mutate):
                 for worker in workers:
                     worker.start()
                 for worker in workers:
-                    worker.join(STRESS_WAIT_S)
+                    worker.join(scaled_test_hang_guard_seconds())
                 if any(worker.is_alive() for worker in workers):
                     raise AssertionError('worker did not complete')
                 if not mutate:
                     with ledger_connection._LEDGER_READ_POOL_CONDITION:
-                        ledger_connection._LEDGER_READ_POOL_CONDITION.wait_for(
-                            lambda: not reaper.pools, timeout=STRESS_WAIT_S)
+                        assert ledger_connection._LEDGER_READ_POOL_CONDITION.wait_for(
+                            lambda: not reaper.pools, timeout=scaled_test_hang_guard_seconds())
                 round_counts.append(combined_fd_count())
             round_barrier = None
         if not mutate:
@@ -178,7 +178,7 @@ def combined_child(limit, mutate):
             arrivals = threading.Barrier(STRESS_WORKERS + 1)
             original_record = ledger.record_event
             def signal_held_record(*args, **kwargs):
-                arrivals.wait(STRESS_WAIT_S)
+                arrivals.wait(scaled_test_hang_guard_seconds())
                 return original_record(*args, **kwargs)
             record_patch = patch.object(ledger, "record_event", side_effect=signal_held_record)
             record_patch.start()
@@ -186,8 +186,8 @@ def combined_child(limit, mutate):
             try:
                 for worker in held_workers:
                     worker.start()
-                arrivals.wait(STRESS_WAIT_S)
-                assert attempted_insert.wait(STRESS_WAIT_S), "ledger writer never attempted the held SQLite write"
+                arrivals.wait(scaled_test_hang_guard_seconds())
+                assert attempted_insert.wait(scaled_test_hang_guard_seconds()), "ledger writer never attempted the held SQLite write"
                 assert all(worker.is_alive() for worker in held_workers), "ledger write completed while lock was held"
                 held_count = combined_fd_count()
                 held_bound = STRESS_SQLITE_FDS_PER_CONNECTION * config.ledger_connection_limit() + STRESS_INFLIGHT_FDS_PER_WORKER * STRESS_WORKERS + STRESS_FIXED_OVERHEAD
@@ -196,14 +196,14 @@ def combined_child(limit, mutate):
                 holder.rollback()
                 holder.close()
                 for worker in held_workers:
-                    worker.join(STRESS_WAIT_S)
+                    worker.join(scaled_test_hang_guard_seconds())
                 owner.connection.set_trace_callback(None)
                 record_patch.stop()
                 socket_patch.stop()
             assert not any(worker.is_alive() for worker in held_workers)
             with ledger_connection._LEDGER_READ_POOL_CONDITION:
                 assert ledger_connection._LEDGER_READ_POOL_CONDITION.wait_for(
-                    lambda: not reaper.pools, timeout=STRESS_WAIT_S)
+                    lambda: not reaper.pools, timeout=scaled_test_hang_guard_seconds())
             held_after = combined_fd_count()
             assert held_after <= max(round_counts) + STRESS_SQLITE_FDS_PER_CONNECTION
         unexpected = [repr(error) for error in errors if not isinstance(error, str)]
@@ -222,7 +222,8 @@ def combined_child(limit, mutate):
         sampling.set()
         sampler.join()
         stop.set()
-        server.join(STRESS_WAIT_S)
+        server.join(scaled_test_hang_guard_seconds())
+        assert not server.is_alive()
         listener.close()
         for pool in retained:
             for connection, _ in pool.values():

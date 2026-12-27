@@ -4,10 +4,13 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-reliability-boundaries-")
 from unittest.mock import patch
+from concurrent.futures import wait as wait_for_finished_probes
 import contextlib
 import io
 import threading
 import time
+from _private_module_time import private_module_time
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard import reliability
 from spendguard.platform import platform_accessors
@@ -29,9 +32,23 @@ def test_reliability_reasons_keep_observation_order_and_deduplicate():
 def test_sweep_records_completed_metered_failure_before_lane_deadline():
     reasons = reliability.SweepReasonAccumulator()
     release = threading.Event()
+    lane_entered = threading.Event()
+    clock = [time.monotonic()]
+    wait_count = [0]
+
+    def wait_for_metered_then_lane(futures, timeout=None):
+        wait_count[0] += 1
+        if wait_count[0] == 1:
+            finished, unfinished = wait_for_finished_probes(futures, timeout=scaled_test_hang_guard_seconds())
+            assert not unfinished
+            return finished, unfinished
+        assert lane_entered.wait(scaled_test_hang_guard_seconds())
+        clock[0] += DEADLINE_SECONDS
+        return set(), set(futures)
 
     def blocked_lane_probe(**kwargs):
-        assert release.wait(PROBE_TIMEOUT_SECONDS)
+        lane_entered.set()
+        assert release.wait(scaled_test_hang_guard_seconds())
         return []
 
     row = {"reachable": False, "reason": FAILURE_REASON, "timed_out": False}
@@ -40,9 +57,11 @@ def test_sweep_records_completed_metered_failure_before_lane_deadline():
              patch.object(reliability, "sweep_estimate", return_value={}), \
              patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
              patch.object(reliability, "_probe_metered_one", return_value=("provider", row)), \
+             patch.object(reliability, "time", private_module_time(reliability, monotonic=lambda: clock[0])), \
+             patch("concurrent.futures.wait", side_effect=wait_for_metered_then_lane), \
              patch.object(platform_accessors, "resolve_register_consumer"), \
              patch.object(platform_accessors, "resolve_probe", side_effect=blocked_lane_probe):
-            result = reliability.sweep(run=True, deadline=time.monotonic() + DEADLINE_SECONDS, reasons=reasons)
+            result = reliability.sweep(run=True, deadline=clock[0] + DEADLINE_SECONDS, reasons=reasons)
         assert result["outcome_reasons"] == [FAILURE_REASON, DEADLINE_REASON], result
         assert reasons.snapshot_sweep_reasons() == [FAILURE_REASON, DEADLINE_REASON]
     finally:
@@ -52,10 +71,16 @@ def test_sweep_records_completed_metered_failure_before_lane_deadline():
 def test_metered_exception_survives_deadline_during_traceback_formatting():
     release = threading.Event()
     entered = threading.Event()
+    clock = [time.monotonic()]
+
+    def expire_after_traceback_entry(futures, timeout=None):
+        assert entered.wait(scaled_test_hang_guard_seconds())
+        clock[0] += DEADLINE_SECONDS
+        return set(), set(futures)
 
     def blocked_traceback():
         entered.set()
-        release.wait(PROBE_TIMEOUT_SECONDS)
+        assert release.wait(scaled_test_hang_guard_seconds())
         return "formatted traceback"
 
     try:
@@ -64,8 +89,10 @@ def test_metered_exception_survives_deadline_during_traceback_formatting():
              patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
              patch.object(platform_accessors, "resolve_register_consumer"), \
              patch.object(reliability._execution_accessors, "resolve_call", side_effect=TimeoutError("probe exception evidence")), \
+             patch.object(reliability, "time", private_module_time(reliability, monotonic=lambda: clock[0])), \
+             patch("concurrent.futures.wait", side_effect=expire_after_traceback_entry), \
              patch("traceback.format_exc", side_effect=blocked_traceback):
-            result = reliability.sweep(run=True, deadline=time.monotonic() + DEADLINE_SECONDS)
+            result = reliability.sweep(run=True, deadline=clock[0] + DEADLINE_SECONDS)
             assert entered.is_set()
             assert "probe exception evidence" in result["outcome_reasons"][0]
             assert result["outcome_reasons"][1] == DEADLINE_REASON
@@ -76,10 +103,16 @@ def test_metered_exception_survives_deadline_during_traceback_formatting():
 def test_metered_error_survives_deadline_during_failure_classification():
     release = threading.Event()
     entered = threading.Event()
+    clock = [time.monotonic()]
+
+    def expire_after_classification_entry(futures, timeout=None):
+        assert entered.wait(scaled_test_hang_guard_seconds())
+        clock[0] += DEADLINE_SECONDS
+        return set(), set(futures)
 
     def blocked_classification(*_args):
         entered.set()
-        release.wait(PROBE_TIMEOUT_SECONDS)
+        assert release.wait(scaled_test_hang_guard_seconds())
         return "indeterminate"
 
     try:
@@ -88,8 +121,10 @@ def test_metered_error_survives_deadline_during_failure_classification():
              patch.dict("sys.modules", {"anthropic": None, "openai": None}), \
              patch.object(platform_accessors, "resolve_register_consumer"), \
              patch.object(reliability._execution_accessors, "resolve_call", return_value={"error": FAILURE_REASON}), \
+             patch.object(reliability, "time", private_module_time(reliability, monotonic=lambda: clock[0])), \
+             patch("concurrent.futures.wait", side_effect=expire_after_classification_entry), \
              patch.object(reliability._execution_accessors, "resolve__exception_failure_kind", side_effect=blocked_classification):
-            result = reliability.sweep(run=True, deadline=time.monotonic() + DEADLINE_SECONDS)
+            result = reliability.sweep(run=True, deadline=clock[0] + DEADLINE_SECONDS)
             assert entered.is_set()
             assert result["outcome_reasons"] == [FAILURE_REASON, DEADLINE_REASON], result
     finally:
@@ -156,9 +191,13 @@ def test_remediation_exception_is_visible_while_logging_blocks():
     database = Mock()
     database.execute.return_value.fetchone.return_value = None
 
+    def finish_collection_after_logging_entry(futures, timeout=None):
+        assert entered.wait(scaled_test_hang_guard_seconds())
+        return set(), set(futures)
+
     def blocked_log(*args, **kwargs):
         entered.set()
-        release.wait(PROBE_TIMEOUT_SECONDS)
+        assert release.wait(scaled_test_hang_guard_seconds())
 
     result = {"lanes": {"lane": {"reachable": False, "reason": FAILURE_REASON}}, "metered": {}}
     try:
@@ -166,8 +205,9 @@ def test_remediation_exception_is_visible_while_logging_blocks():
              patch.object(reliability.config, "ledger_op", side_effect=lambda *args: contextlib.nullcontext(database)), \
              patch.object(adapters, "call", side_effect=RuntimeError("remediation exception evidence")), \
              patch.object(gate, "is_deliberate_stop", return_value=False), \
+             patch("concurrent.futures.wait", side_effect=finish_collection_after_logging_entry), \
              patch("logging.Logger.exception", side_effect=blocked_log):
-            reliability.remediate(result, model="model", deadline=time.monotonic() + DEADLINE_SECONDS, reasons=reasons)
+            reliability.remediate(result, model="model", reasons=reasons)
             assert entered.is_set()
             assert "remediation exception evidence" in reasons.snapshot_sweep_reasons()[0]
     finally:

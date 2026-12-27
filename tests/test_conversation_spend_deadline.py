@@ -13,7 +13,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from _pytest_fixture_bridge import run_pytest_style
-from _runner_budget_calibration import measure_isolated_runner_budget_scale
+from _runner_budget_calibration import measure_isolated_runner_budget_scale, scaled_test_hang_guard_seconds
+from _private_module_time import ledger_budget_clock
 
 _, runner_budget_scale = measure_isolated_runner_budget_scale()
 
@@ -86,17 +87,21 @@ def test_conversation_spend_deadline_slow_concurrent_recovery():
         with concurrent.futures.ThreadPoolExecutor(max_workers=CONVERSATION_FAULT_WORKERS) as pool:
             for future in [pool.submit(exercise_conversation_consumer_deadline)
                            for _ in range(CONVERSATION_FAULT_WORKERS)]:
-                future.result(timeout=CONVERSATION_FAULT_BOUND_S * runner_budget_scale)
+                future.result(timeout=scaled_test_hang_guard_seconds())
     assert config.ledger_connection_count() == baseline
-    assert budget.spent_since(CONVERSATION_FAULT_DAY, conv=CONVERSATION_FAULT_ID,
-                              deadline_s=CONVERSATION_FAULT_FAST_S) == CONVERSATION_FAULT_ROWS
+    clock_origin = time.monotonic()
+    with ledger_budget_clock(lambda: clock_origin, budget, budget_ledger_access):
+        assert budget.spent_since(CONVERSATION_FAULT_DAY, conv=CONVERSATION_FAULT_ID,
+                                  deadline_s=CONVERSATION_FAULT_FAST_S) == CONVERSATION_FAULT_ROWS
     assert config.ledger_connection_count() == baseline
 
 
 def test_conversation_spend_deadline_cold_read_never_initializes_writer():
     seed_conversation_consumer_fault_rows()
     # A write constructor may migrate and lock; a consumer must never enter it.
-    with patch.object(ledger.SpendLedger, "__init__", side_effect=AssertionError("write initialization")):
+    clock_origin = time.monotonic()
+    with ledger_budget_clock(lambda: clock_origin, budget, budget_ledger_access), \
+            patch.object(ledger.SpendLedger, "__init__", side_effect=AssertionError("write initialization")):
         assert budget.spent_since(CONVERSATION_FAULT_DAY, conv=CONVERSATION_FAULT_ID,
                                   deadline_s=CONVERSATION_FAULT_FAST_S) == CONVERSATION_FAULT_ROWS
 
@@ -193,16 +198,19 @@ def test_initialized_budget_owner_uses_projection_snapshot():
             assert reader._conn is not owner_facade._conn
             return reader
 
-        with patch.object(budget, "_ledger", side_effect=require_conversation_projection_snapshot) as owner_lookup:
+        clock_origin = time.monotonic()
+        with ledger_budget_clock(lambda: clock_origin, budget, budget_ledger_access), \
+                patch.object(budget, "_ledger", side_effect=require_conversation_projection_snapshot) as owner_lookup:
             ordinary = budget.spent_since(CONVERSATION_FAULT_DAY,
                                           deadline_s=CONVERSATION_FAULT_FAST_S)
             owner_lookup.assert_called_once_with()
         assert ordinary == CONVERSATION_FAULT_ROWS
-        assert budget.spent_since(CONVERSATION_FAULT_DAY, read_only=True,
-                                  deadline_s=CONVERSATION_FAULT_FAST_S) == ordinary
-        with patch.object(budget, "_ledger", side_effect=require_conversation_projection_snapshot):
-            assert spendguard.capability_ledger_read_ledger_read_read_spend_since(CONVERSATION_FAULT_DAY,
-                                               deadline_s=CONVERSATION_FAULT_FAST_S) == ordinary
+        with ledger_budget_clock(lambda: clock_origin, budget, budget_ledger_access):
+            assert budget.spent_since(CONVERSATION_FAULT_DAY, read_only=True,
+                                      deadline_s=CONVERSATION_FAULT_FAST_S) == ordinary
+            with patch.object(budget, "_ledger", side_effect=require_conversation_projection_snapshot):
+                assert spendguard.capability_ledger_read_ledger_read_read_spend_since(CONVERSATION_FAULT_DAY,
+                                                   deadline_s=CONVERSATION_FAULT_FAST_S) == ordinary
     finally:
         budget._reset_ledger()
 
@@ -258,8 +266,10 @@ def exercise_conversation_exclusive_lock_refusal(*, early_busy, deadline_s):
     finally:
         lock_connection.rollback()
         lock_connection.close()
-    assert budget.spent_since(CONVERSATION_FAULT_DAY, conv=CONVERSATION_FAULT_ID,
-                              deadline_s=CONVERSATION_FAULT_FAST_S) == CONVERSATION_FAULT_ROWS
+    clock_origin = time.monotonic()
+    with ledger_budget_clock(lambda: clock_origin, budget, budget_ledger_access):
+        assert budget.spent_since(CONVERSATION_FAULT_DAY, conv=CONVERSATION_FAULT_ID,
+                                  deadline_s=CONVERSATION_FAULT_FAST_S) == CONVERSATION_FAULT_ROWS
 
 
 def test_conversation_spend_deadline_exclusive_lock():
@@ -322,19 +332,21 @@ def test_conversation_spend_deadline_concurrent_admission_accounts_once():
     original_memory_tuning = config.budget_ledger_connection_memory
 
     def synchronize_conversation_connection_setup(connection, ceiling=None):
-        barrier.wait(timeout=CONVERSATION_FAULT_BOUND_S * runner_budget_scale)
+        barrier.wait(timeout=scaled_test_hang_guard_seconds())
         return original_memory_tuning(connection, ceiling=ceiling)
 
     handles = []
+    clock_origin = time.monotonic()
     try:
-        with patch.object(ledger_connection, "ledger_connection_limit", return_value=baseline + CONVERSATION_FAULT_WORKERS):
+        with ledger_budget_clock(lambda: clock_origin), \
+                patch.object(ledger_connection, "ledger_connection_limit", return_value=baseline + CONVERSATION_FAULT_WORKERS):
             with patch.object(ledger_connection, "budget_ledger_connection_memory", synchronize_conversation_connection_setup):
                 with concurrent.futures.ThreadPoolExecutor(max_workers=CONVERSATION_FAULT_WORKERS) as pool:
                     futures = [pool.submit(config.open_ledger_connection, config.db_path(), tune=False,
-                                           deadline_at=time.monotonic() + CONVERSATION_FAULT_FAST_S)
+                                           deadline_at=clock_origin + CONVERSATION_FAULT_FAST_S)
                                for _ in range(CONVERSATION_FAULT_WORKERS)]
                     for future in futures:
-                        handles.append(future.result(timeout=CONVERSATION_FAULT_FAST_S))
+                        handles.append(future.result(timeout=scaled_test_hang_guard_seconds()))
         assert config.ledger_connection_count() == baseline + CONVERSATION_FAULT_WORKERS
     finally:
         for handle in handles:

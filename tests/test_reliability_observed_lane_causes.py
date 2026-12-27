@@ -5,9 +5,9 @@ from _pytest_fixture_bridge import run_pytest_style
 import threading
 import time
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 from spendguard import reliability
 DEADLINE_SECONDS = 5.0
-PROBE_TIMEOUT_SECONDS = 10
 DEADLINE_REASON = "overall deadline exceeded"
 
 
@@ -22,9 +22,10 @@ def test_unfinished_lane_worker_preserves_typed_failure():
         return {"error": failure}
     def blocked_cache(*args):
         try:
-            release.wait(PROBE_TIMEOUT_SECONDS)
+            assert release.wait(scaled_test_hang_guard_seconds())
         finally:
             finished.set()
+
     try:
         with patch.object(reliability, "plan", return_value={"metered": [], "lanes": [("fixture", None)]}), \
              patch.object(reliability, "sweep_estimate", return_value={}), \
@@ -36,7 +37,7 @@ def test_unfinished_lane_worker_preserves_typed_failure():
         assert result["outcome_reasons"] == [failure, DEADLINE_REASON]
     finally:
         release.set()
-        assert finished.wait(PROBE_TIMEOUT_SECONDS)
+        assert finished.wait(scaled_test_hang_guard_seconds())
 
 
 def test_legacy_health_rows_without_causes_are_unreviewed():

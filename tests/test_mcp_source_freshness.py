@@ -13,6 +13,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard.interface import mcp_server
 from spendguard.platform import manifest, platform_accessors, release
@@ -139,7 +140,6 @@ def test_tracked_dirty_excludes_untracked_and_detects_tracked_changes(tmp_path):
         assert release._tracked_dirty()
 
 
-REGISTRATION_GUARD_WAIT_SECONDS = 5
 
 
 def test_consumer_registration_does_not_block_call_path():
@@ -147,10 +147,11 @@ def test_consumer_registration_does_not_block_call_path():
     release_worker = threading.Event()
     finished = threading.Event()
     previous_pid = adapters._consumer_registration_started_pid
+    guard_seconds = scaled_test_hang_guard_seconds()
 
     def block_registration_for_guard():
         entered.set()
-        release_worker.wait(REGISTRATION_GUARD_WAIT_SECONDS)
+        assert release_worker.wait(guard_seconds)
         finished.set()
 
     adapters._consumer_registration_started_pid = None
@@ -158,10 +159,10 @@ def test_consumer_registration_does_not_block_call_path():
         with patch.object(platform_accessors, "resolve_register_consumer", block_registration_for_guard), \
              patch.object(platform_accessors, "resolve_consumer_registered_here", return_value=True):
             adapters._start_consumer_registration()
-            assert entered.wait(REGISTRATION_GUARD_WAIT_SECONDS)
+            assert entered.wait(guard_seconds)
             assert not finished.is_set()
             release_worker.set()
-            assert finished.wait(REGISTRATION_GUARD_WAIT_SECONDS)
+            assert finished.wait(guard_seconds)
     finally:
         release_worker.set()
         adapters._consumer_registration_started_pid = previous_pid

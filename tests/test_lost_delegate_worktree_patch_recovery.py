@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 LOST_PATCH_SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
 LOST_PATCH_SOURCE_NAME = "source.txt"
@@ -28,7 +29,6 @@ LOST_PATCH_ENVELOPE_NAME = "envelope.json"
 LOST_PATCH_RECOVERY_LOCK_SUFFIX = ".recovery.lock"
 LOST_PATCH_LOCK_BLOCKED = "blocked"
 LOST_PATCH_OWNER_CODE = "import sys; sys.stdin.read()"
-LOST_PATCH_OWNER_WAIT_S = 10
 LOST_PATCH_GIT_ADD_ARGUMENTS = ("add", "-A")
 LOST_PATCH_LOCK_PROBE = """import errno, fcntl, sys
 with open(sys.argv[1], 'a') as fd:
@@ -104,7 +104,7 @@ def lost_patch_fixture_job_recovery(envelope):
             dead_owner_pid = owner.pid
         finally:
             owner.kill()
-            owner.wait(timeout=LOST_PATCH_OWNER_WAIT_S)
+            assert owner.wait(timeout=scaled_test_hang_guard_seconds()) < 0
     def lost_patch_fixture_finish(job_id, *, state, **kwargs):
         assert job_id == LOST_PATCH_JOB_ID
         row["state"] = state

@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 from spendguard.manage.admission import billed_ceiling_door
 from spendguard.manage.admission import billed_ceiling_scope as scope_module
@@ -37,7 +38,6 @@ MODEL_CEILINGS = (2, 3, 4)
 MODEL_BOUNDS = (1, 2)
 MODEL_ACTUALS = (0, 1, 2, 3)
 RANDOM_PROGRAM_STEPS = 30
-INTERLEAVING_EVENT_TIMEOUT_SECONDS = 10
 INTERLEAVING_SINK_WORKERS = 2
 MIN_SDK_OUTCOMES_PER_PROGRAM = 1
 MODEL_REPLAY_TIMEOUT_SECONDS = 60
@@ -352,27 +352,27 @@ def verify_billed_door_admission_open_order():
         active = original_active()
         checked.set()
         if not lock_owned[-1]:
-            assert resume.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+            assert resume.wait(scaled_test_hang_guard_seconds())
         return active
 
     def fake_provider_send(resource, **request):
         sent.set()
-        assert finish.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+        assert finish.wait(scaled_test_hang_guard_seconds())
         return request
 
     door = billed_ceiling_door.scoped_sdk_call_wrapper(fake_provider_send, lambda result: None, False)
     with patch.object(billed_ceiling_door, "current_billed_ceiling_active", inspect_ordered_door_check):
         with ThreadPoolExecutor(max_workers=MODEL_POOL_WORKERS) as executor:
             future = executor.submit(door, object())
-            assert checked.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+            assert checked.wait(scaled_test_hang_guard_seconds())
             try:
                 if lock_owned[-1]:
-                    assert sent.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+                    assert sent.wait(scaled_test_hang_guard_seconds())
                 with billed_request_ceiling(EMPTY_DOOR_CEILING) as scope:
                     resume.set()
-                    assert sent.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+                    assert sent.wait(scaled_test_hang_guard_seconds())
                     finish.set()
-                    assert future.result() == {}
+                    assert future.result(timeout=scaled_test_hang_guard_seconds()) == {}
                     assert lock_owned == [True], "door check is outside admission lock"
                     assert scope.billed_ceiling_snapshot()["admitted"] == 0
             finally:
@@ -391,20 +391,20 @@ def verify_billed_close_with_inflight_request(actual):
     def worker_settles_after_close():
         token = reserve_billed_request("in-flight", "model", PROBE_BOUND)
         admitted.set()
-        assert release.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+        assert release.wait(scaled_test_hang_guard_seconds())
         settle_billed_request(token, actual, outcome="unknown" if actual is None else "usage")
 
     with ThreadPoolExecutor(max_workers=MODEL_POOL_WORKERS) as executor:
         future = executor.submit(worker_settles_after_close)
         try:
-            assert admitted.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+            assert admitted.wait(scaled_test_hang_guard_seconds())
             assert oracle.admit("in-flight", [], PROBE_BOUND)
             manager.__exit__(None, None, None)
             oracle.scopes["concurrent"]["open"] = False
             MODEL_REACH.add("in-flight-at-close")
         finally:
             release.set()
-        future.result()
+        future.result(timeout=scaled_test_hang_guard_seconds())
     oracle.settle("in-flight", actual)
     check_scope_model_states(oracle, {"concurrent": scope})
 
@@ -491,7 +491,7 @@ def verify_billed_blocked_event_sink():
 
     def blocked_violation_sink(*args, **kwargs):
         entered.set()
-        release.wait()
+        assert release.wait()
         return original_sink(*args, **kwargs)
 
     def admit_and_open_other_scope():
@@ -508,14 +508,14 @@ def verify_billed_blocked_event_sink():
             with ThreadPoolExecutor(max_workers=INTERLEAVING_SINK_WORKERS) as executor:
                 future = executor.submit(settle_billed_request, token, PROBE_OVER_BOUND, outcome="usage")
                 try:
-                    assert entered.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+                    assert entered.wait(scaled_test_hang_guard_seconds())
                     other = executor.submit(admit_and_open_other_scope)
-                    assert progressed.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS), "registry locked during event write"
+                    assert progressed.wait(scaled_test_hang_guard_seconds()), "registry locked during event write"
                     MODEL_REACH.add("blocked-sink")
                 finally:
                     release.set()
-                future.result()
-                other.result()
+                future.result(timeout=scaled_test_hang_guard_seconds())
+                other.result(timeout=scaled_test_hang_guard_seconds())
         assert scope.billed_ceiling_snapshot()["bound_violation_count"] == 1
     finally:
         try:
@@ -657,7 +657,7 @@ def verify_billed_sequence_order():
     def reverse_delivery(*args, **kwargs):
         if args[1]["intent"] == "sequence-first":
             entered.set()
-            assert release.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+            assert release.wait(scaled_test_hang_guard_seconds())
         return sink(*args, **kwargs)
 
     manager = billed_request_ceiling(PROBE_CEILING)
@@ -669,11 +669,11 @@ def verify_billed_sequence_order():
             with ThreadPoolExecutor(max_workers=INTERLEAVING_SINK_WORKERS) as executor:
                 pending = executor.submit(settle_billed_request, first, PROBE_OVER_BOUND, outcome="usage")
                 try:
-                    assert entered.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+                    assert entered.wait(scaled_test_hang_guard_seconds())
                     settle_billed_request(second, PROBE_OVER_BOUND, outcome="usage")
                 finally:
                     release.set()
-                pending.result()
+                pending.result(timeout=scaled_test_hang_guard_seconds())
         records = read_billed_scope_violations(scope.scope_id)
         assert [record["intent"] for record in records] == ["sequence-first", "sequence-second"]
         assert [record["sequence"] for record in records] == [PROBE_BOUND, PROBE_OVER_BOUND]
