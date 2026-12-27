@@ -33,6 +33,7 @@ import contextvars
 import datetime
 import fcntl
 import functools
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -58,6 +59,9 @@ _CATALOG_STAGE_SUFFIX = ".price-author.tmp"
 _CATALOG_ENCODING = "utf-8"
 _CATALOG_BASE64_ENCODING = "ascii"
 _CATALOG_MEMORY_DATABASE = ":memory:"
+_CATALOG_BUILD_PROVENANCE_TABLE = "catalog_build_provenance"
+_CATALOG_BUILD_SEED_DIGEST_KEY = "seed_sha256"
+_CATALOG_FLOOR_CACHE_GENERATIONS = 8
 _CATALOG_JSON_INDENT = 2
 _CATALOG_LAYER_SEED = "seed"
 _CATALOG_LAYER_LOCAL = "local"
@@ -669,7 +673,7 @@ def _layer_catalog_overlay_record(lower, record):
     return merged
 
 
-@functools.lru_cache(maxsize=8)
+@functools.lru_cache(maxsize=_CATALOG_FLOOR_CACHE_GENERATIONS)
 def _merged_records(floor_b, legacy_overlay_b, local_b):
     """Merge catalog fields from the shipped floor and synced/override layers.
 
@@ -699,17 +703,22 @@ def _merged_records(floor_b, legacy_overlay_b, local_b):
     return merged
 
 
-@functools.lru_cache(maxsize=1)
 def _floor_bytes_from_packaged_seed():
     """Serialized SQLite bytes for the BASE catalog, built in memory from the packaged, reviewable catalog_seed.sql.
 
     The physical catalog.sqlite is an OPTIONAL build artifact (emitted by the wheel's build_py and by dev/test
     builds); an editable or CI install, or any import entry point outside the test harness (e.g. `spendguard pricing`),
     can run before it exists. The seed itself ALWAYS ships with the package, so the base is derived from it here — in
-    memory, never writing on import, so a read-only install is safe. Memoised once per process (the seed is immutable
-    in an install). Returns None only when the seed is absent. Unreadable or corrupt
+    memory, never writing on import, so a read-only install is safe. Memoised per seed file generation.
+    Returns None only when the seed is absent. Unreadable or corrupt
     layers fail closed rather than exposing an incomplete catalog."""
-    seed = _read_bytes(_catalog_bundle_paths(_CATALOG_LAYER_SEED)[1])
+    seed_path = _catalog_bundle_paths(_CATALOG_LAYER_SEED)[1]
+    return _floor_bytes_from_seed_signature(seed_path, _catalog_file_signature(seed_path))
+
+
+@functools.lru_cache(maxsize=_CATALOG_FLOOR_CACHE_GENERATIONS)
+def _floor_bytes_from_seed_signature(seed_path, seed_signature):
+    seed = _read_bytes(seed_path) if seed_signature is not None else None
     if seed is None:
         return None
     connection = sqlite3.connect(_CATALOG_MEMORY_DATABASE)
@@ -720,6 +729,37 @@ def _floor_bytes_from_packaged_seed():
         connection.close()
 
 
+def _catalog_file_signature(path):
+    try:
+        fact = path.stat()
+    except FileNotFoundError:
+        return None
+    return fact.st_ino, fact.st_size, fact.st_mtime_ns, fact.st_ctime_ns
+
+
+@functools.lru_cache(maxsize=_CATALOG_FLOOR_CACHE_GENERATIONS)
+def _verified_catalog_floor_bytes(seed_path, seed_signature, database_path, database_signature):
+    """Read a compiled floor only when its recorded content digest matches this seed generation."""
+    compiled = _read_bytes(database_path) if database_signature is not None else None
+    if seed_signature is None:
+        return compiled
+    if compiled is not None:
+        try:
+            connection = sqlite3.connect(_CATALOG_MEMORY_DATABASE)
+            try:
+                connection.deserialize(compiled)
+                row = connection.execute(
+                    f"SELECT value FROM {_CATALOG_BUILD_PROVENANCE_TABLE} WHERE key = ?",
+                    (_CATALOG_BUILD_SEED_DIGEST_KEY,)).fetchone()
+            finally:
+                connection.close()
+            if row and row[0] == hashlib.sha256(_read_bytes(seed_path)).hexdigest():
+                return compiled
+        except sqlite3.DatabaseError:
+            pass
+    return _floor_bytes_from_seed_signature(seed_path, seed_signature)
+
+
 def _floor_bytes():
     """The shipped BASE catalog bytes (T1 floor): the physical catalog.sqlite when present, else built from the
     packaged seed. All accessors use this one choke point; tests can override a
@@ -727,11 +767,9 @@ def _floor_bytes():
     override = _CATALOG_SOURCE_OVERRIDE.get()
     if override is not None:
         return json.dumps(override).encode(_CATALOG_ENCODING)
-    floor_path = _catalog_bundle_paths(_CATALOG_LAYER_SEED)[2]
-    floor_b = _read_bytes(floor_path)
-    if floor_b is None:
-        floor_b = _floor_bytes_from_packaged_seed()
-    return floor_b
+    _, seed_path, floor_path = _catalog_bundle_paths(_CATALOG_LAYER_SEED)
+    return _verified_catalog_floor_bytes(seed_path, _catalog_file_signature(seed_path),
+                                         floor_path, _catalog_file_signature(floor_path))
 
 
 def _load_records():
@@ -1628,7 +1666,8 @@ def catalog_health_layers():
 
 
 def _clear_catalog_generation_caches():
-    _floor_bytes_from_packaged_seed.cache_clear()
+    _floor_bytes_from_seed_signature.cache_clear()
+    _verified_catalog_floor_bytes.cache_clear()
     _merged_records.cache_clear()
     _merged_vendors.cache_clear()
 
@@ -1642,6 +1681,10 @@ def _prepare_catalog_bundle(document):
     connection = sqlite3.connect(_CATALOG_MEMORY_DATABASE)
     try:
         connection.executescript(seed)
+        connection.execute(f"CREATE TABLE {_CATALOG_BUILD_PROVENANCE_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        connection.execute(f"INSERT INTO {_CATALOG_BUILD_PROVENANCE_TABLE} (key, value) VALUES (?, ?)",
+                           (_CATALOG_BUILD_SEED_DIGEST_KEY, hashlib.sha256(seed.encode(_CATALOG_ENCODING)).hexdigest()))
+        connection.commit()
         database = connection.serialize()
     finally:
         connection.close()

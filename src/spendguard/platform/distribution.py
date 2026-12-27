@@ -3350,10 +3350,10 @@ def estimate_acceptance_row(row, promise):
     """Keep estimated plan value separate from estimated metered billing using input/output prices."""
     from spendguard.analyze.measurement.reliability import (acceptance_answer_prompt, acceptance_cutoff_prompts,
                                                            _acceptance_marker, acceptance_metered_target,
-                                                           acceptance_provider_model)
+                                                           acceptance_metered_model_choice, acceptance_model_output_bound,
+                                                           _metered_target)
     from ..store.reference_data import lane_spec, realtime_cost, route_lane_base
-    from ..store.reference_data.model_catalog import (context_window, default_output_tokens, model_record,
-                                                       published_ceiling)
+    from ..store.reference_data.model_catalog import context_window, model_record, published_ceiling
     calls = promise.estimate["calls"]
     tokens_in, tokens_out = (calls * promise.estimate[side] for side in ("input_tokens", "output_tokens"))
     estimate = {"id": row["id"], "calls": calls, "input_tokens": tokens_in, "output_tokens": tokens_out,
@@ -3367,20 +3367,32 @@ def estimate_acceptance_row(row, promise):
     if on_lane:
         provider, model = lane_spec(row["route"])["provider"], route_lane_base(row["route"])
     elif row["route_kind"] == "metered_provider":
-        provider, model = row["route"], acceptance_provider_model(row["route"])
+        provider = row["route"]
+        configured_model = _metered_target(provider)
+        model, replacement_reason = acceptance_metered_model_choice(provider, configured_model)
     else:
         provider, model = acceptance_metered_target() or (None, None)
+        configured_model = _metered_target(provider) if provider else None
+        model, replacement_reason = acceptance_metered_model_choice(provider, configured_model) if model else (None, None)
     if not on_lane and model:
+        from ..store.configuration import declared_setting_value
+        from ..store.configuration.config_schema import (RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_BASIS,
+                                                         RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_TOKENS_DEFAULT)
         reasoning = (model_record(model) or {}).get("reasoning") or {}
-        if reasoning.get("reasons_by_default"):
-            declared = reasoning.get("acceptance_output_tokens")
-            reason = reasoning.get("acceptance_output_basis")
-            if not isinstance(declared, int) or declared <= 0 or not reason:
-                return {**estimate, "model": f"{provider}:{model}",
-                        "note": "reasoning output declaration absent; metered row cannot start"}
-            tokens_out = calls * max(promise.estimate["output_tokens"], declared)
-            estimate.update(output_tokens=tokens_out, output_declaration_reason=reason)
-    note = ""
+        declared = reasoning.get("acceptance_output_tokens")
+        if not isinstance(declared, int) or isinstance(declared, bool) or declared <= 0:
+            declared = int(declared_setting_value("release_acceptance", "expected_output_tokens"))
+            basis = (RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_BASIS if declared == RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_TOKENS_DEFAULT
+                     else f"release_acceptance.expected_output_tokens override ({declared} output tokens); "
+                          f"reference basis: {RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_BASIS}")
+        else:
+            basis = reasoning.get("acceptance_output_basis") or f"model declaration ({declared} output tokens)"
+        expected_each = max(promise.estimate["output_tokens"], declared)
+        tokens_out = calls * expected_each
+        estimate.update(output_tokens=tokens_out,
+                        output_declaration_reason=(f"promise estimate ({promise.estimate['output_tokens']} output tokens)"
+                                                   if expected_each == promise.estimate["output_tokens"] else basis))
+    note = replacement_reason if not on_lane and replacement_reason else ""
     try:
         price = realtime_cost(f"{provider}:{model}", tokens_in, tokens_out) if model else None
     except Exception:
@@ -3390,16 +3402,17 @@ def estimate_acceptance_row(row, promise):
             price = _conservative_acceptance_catalog_value(provider, tokens_in, tokens_out)
         except ValueError as error:
             return {**estimate, "note": f"{provider}:{model} has no priced catalog fallback: {error}"}
-        note = f"{provider}:{model} unpriced; conservative catalog maximum estimate"
+        note = f"{note}; {provider}:{model} unpriced; conservative catalog maximum estimate" if note else f"{provider}:{model} unpriced; conservative catalog maximum estimate"
     estimate.update(model=f"{provider}:{model}" if model else None,
                     **{"plan_usd" if on_lane else "metered_usd": price}, note=note)
+    if not on_lane:
+        estimate.update(configured_model=f"{provider}:{configured_model}" if configured_model else None,
+                        model_replacement_reason=replacement_reason)
     if on_lane:
         return estimate
     if model is None:
         return {**estimate, "note": "no keyed metered target in this environment; catalog maximum unknown"}
-    default, ceiling, window = default_output_tokens(model), published_ceiling(model), context_window(model)
-    bound, kind = next(((value, label) for value, label in (
-        (default, "vendor_default"), (ceiling, "published_ceiling"), (window, "context_window")) if value), (None, None))
+    bound, kind = acceptance_model_output_bound(model)
     if bound is None:
         return {**estimate, "output_bound_kind": kind,
                 "note": f"{provider}:{model} has no catalog output bound; metered row cannot start"}
@@ -3414,7 +3427,8 @@ def estimate_acceptance_row(row, promise):
     input_bounds = [len(prompt.encode("utf-8")) + ACCEPTANCE_METERED_MESSAGE_FRAMING_TOKENS for prompt in prompts]
     limits = [bound] * calls
     if row["promise"] == ACCEPTANCE_CUTOFF_PROMISE_ID:
-        limits[0] = min(promise.arguments["output_tokens"], ceiling or window or promise.arguments["output_tokens"])
+        limits[0] = min(promise.arguments["output_tokens"], published_ceiling(model) or context_window(model)
+                        or promise.arguments["output_tokens"])
     bounds = [realtime_cost(f"{provider}:{model}", input_count, output)
               for input_count, output in zip(input_bounds, limits, strict=True)]
     if any(bound is None or bound <= 0 for bound in bounds):
@@ -3577,10 +3591,16 @@ def perform_acceptance_rows(rows, promises, *, wheel, pythons, version, max_mete
                                       f"metered maximum {maximum:.6f} plus spent {spent:.6f} exceeds cap {max_metered_usd:.6f}")
                             measured.append({**row, "state": ACCEPTANCE_NOT_EVALUATED,
                                              "detail": reason,
+                                             "model": estimate.get("model"),
+                                             "configured_model": estimate.get("configured_model"),
+                                             "model_replacement_reason": estimate.get("model_replacement_reason"),
                                              "measured_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
                             continue
                         result = perform_acceptance_row(row, promises[row["promise"]], programs, root, version)
                         if metered:
+                            result["model"] = estimate.get("model")
+                            result["configured_model"] = estimate.get("configured_model")
+                            result["model_replacement_reason"] = estimate.get("model_replacement_reason")
                             evidence = result.get("evidence") or {}
                             from ..store.reference_data import realtime_cost
                             calls = (evidence.get("paid_calls") if isinstance(evidence, dict) else None)

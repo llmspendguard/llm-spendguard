@@ -44,6 +44,19 @@ RELEASE_ACCEPTANCE_MAX_ROW_AGE_SECONDS_DEFAULT = 604800
 # tokens are output too, so the check uses the provider's complete usage count.
 # The factor is configurable beside the other release acceptance settings.
 from spendguard.manage.admission.bulkgate import RUNAWAY_FACTOR_DEFAULT as RELEASE_ACCEPTANCE_OUTPUT_RUNAWAY_MULTIPLE_DEFAULT
+# The fallback is the same recorded billed output count used by the curated catalog rows.
+# Metered checks use it when a host's local model has no acceptance declaration.
+# It is an expected usage baseline for the breaker, not an output limit sent to a provider.
+# A larger promise estimate still wins; a model declaration also wins when it is larger.
+# The single setting keeps unknown and non-reasoning defaults on the same conservative scale.
+# Plan-lane accounting remains a separate path and does not consume this setting.
+# Release operators can inspect the selected basis in each row's estimate.
+# Changing this value changes expected usage only; the catalog still supplies the maximum bound.
+RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_TOKENS_DEFAULT = 11176
+RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_BASIS = (
+    "Conservative release-check declaration from the 11,176 billed output tokens for a normal glm-5.2 "
+    "reasoning reply recorded in generate/execution/adapters.py; the one-word answer still consumes reasoning tokens."
+)
 
 _CONFIG_SCHEMA_BASE_SETTINGS = [
     # A row can be measured separately from its peers and reused while fresh.
@@ -59,6 +72,11 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
          env="SPENDGUARD_RELEASE_ACCEPTANCE_OUTPUT_RUNAWAY_MULTIPLE",
          default=RELEASE_ACCEPTANCE_OUTPUT_RUNAWAY_MULTIPLE_DEFAULT, kind="float", minimum=1,
          secret=False, desc="Stop later metered rows when measured output exceeds this multiple of declared output."),
+    dict(section="release_acceptance", key="expected_output_tokens",
+         store="config.json:release_acceptance.expected_output_tokens",
+         env="SPENDGUARD_RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_TOKENS",
+         default=RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_TOKENS_DEFAULT, kind="int", minimum=1,
+         secret=False, desc=RELEASE_ACCEPTANCE_EXPECTED_OUTPUT_BASIS),
     dict(section="session_facts", key="batch_bytes", store="config.json:session_facts.batch_bytes",
          env="SPENDGUARD_SESSION_FACT_BATCH_BYTES", default=config.SESSION_FACT_CHUNK_BYTES_DEFAULT,
          kind="int", minimum=1, secret=False, desc="Minimum accumulated transcript bytes before a batch checkpoint."),

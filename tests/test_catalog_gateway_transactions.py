@@ -5,9 +5,12 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-catalog-gateway-transactions-")
 import copy
 import base64
+import importlib.util
 import json
 import multiprocessing
 import os
+import sqlite3
+from unittest.mock import patch
 
 import pytest
 
@@ -17,6 +20,45 @@ CATALOG_TRANSACTION_TEST_REASON = "offline complete-generation transaction proof
 CATALOG_TRANSACTION_CRASH_STATUS = 73
 CATALOG_TRANSACTION_PROCESS_BUDGET = 20
 CATALOG_CORRUPT_LAYER_BYTES = b"not a catalog database"
+CATALOG_CONTENT_PROBE_TABLE = "catalog_content_identity_probe"
+CATALOG_IDENTITY_REPEATED_READS = 3
+
+
+def test_compiled_catalog_uses_seed_content_identity(tmp_path):
+    builder_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "scripts", "catalog", "build_catalog_db.py")
+    specification = importlib.util.spec_from_file_location("catalog_identity_test_builder", builder_path)
+    builder = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(builder)
+    with model_catalog.catalog_authoring_workspace(tmp_path):
+        _, seed, compiled = model_catalog._catalog_bundle_paths("seed")
+        builder.build_catalog_database(seed, compiled)
+        compiled_bytes = compiled.read_bytes()
+        assert model_catalog._floor_bytes() == compiled_bytes
+        before = {path.name: (path.stat().st_mtime_ns, path.read_bytes()) for path in tmp_path.iterdir()}
+        assert builder.ensure_catalog_database(seed, compiled) == compiled
+        with patch.object(model_catalog.hashlib, "sha256", side_effect=AssertionError("unchanged seed rehashed")):
+            for _ in range(CATALOG_IDENTITY_REPEATED_READS):
+                assert model_catalog._floor_bytes() == compiled_bytes
+        assert before == {path.name: (path.stat().st_mtime_ns, path.read_bytes()) for path in tmp_path.iterdir()}
+
+        compiled_mtime_ns = compiled.stat().st_mtime_ns
+        seed.write_text(seed.read_text() + f"\nCREATE TABLE {CATALOG_CONTENT_PROBE_TABLE} (marker TEXT);\n")
+        os.utime(seed, ns=(compiled_mtime_ns, compiled_mtime_ns))
+        before_stale_read = {path.name: (path.stat().st_mtime_ns, path.read_bytes()) for path in tmp_path.iterdir()}
+        assert model_catalog._floor_bytes() != compiled_bytes
+        assert before_stale_read == {path.name: (path.stat().st_mtime_ns, path.read_bytes())
+                                     for path in tmp_path.iterdir()}
+        builder.ensure_catalog_database(seed, compiled)
+        assert model_catalog._floor_bytes() == compiled.read_bytes()
+        with sqlite3.connect(compiled) as connection:
+            connection.execute(f"DROP TABLE {builder.CATALOG_BUILD_PROVENANCE_TABLE}")
+        before_legacy_read = {path.name: (path.stat().st_mtime_ns, path.read_bytes()) for path in tmp_path.iterdir()}
+        assert model_catalog._floor_bytes() != compiled.read_bytes()
+        assert before_legacy_read == {path.name: (path.stat().st_mtime_ns, path.read_bytes())
+                                      for path in tmp_path.iterdir()}
+        seed.unlink()
+        assert model_catalog._floor_bytes() == compiled.read_bytes()
+        assert builder.ensure_catalog_database(seed, compiled) == compiled
 
 
 def test_catalog_initial_reader_takes_generation_lock(tmp_path, monkeypatch):
@@ -52,12 +94,11 @@ def test_catalog_recovery_flushes_restoration_before_retiring_journal(tmp_path, 
 
 
 @pytest.mark.parametrize("reader_name", ["all_records", "catalog_floor_document", "unit_price_table"])
-def test_catalog_present_corrupt_database_refuses_fallback(tmp_path, reader_name):
+def test_catalog_present_corrupt_database_uses_seed(tmp_path, reader_name):
     with model_catalog.catalog_authoring_workspace(tmp_path):
         database = model_catalog._catalog_bundle_paths("seed")[2]
         database.write_bytes(CATALOG_CORRUPT_LAYER_BYTES)
-        with pytest.raises(model_catalog.CatalogLayerCorruptionError, match="catalog_layer_corrupt"):
-            getattr(model_catalog, reader_name)()
+        assert isinstance(getattr(model_catalog, reader_name)(), dict)
 
 
 def test_catalog_present_unreadable_layer_refuses_fallback(tmp_path, monkeypatch):

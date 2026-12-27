@@ -142,43 +142,58 @@ def main():
     with tempfile.TemporaryDirectory() as temporary_directory:
         temporary_root = pathlib.Path(temporary_directory)
         model_catalog.set_catalog_home_provider(lambda: temporary_root)
-
-        good_database = temporary_root / "catalog.sqlite"
-        build_catalog_database(CATALOG_SEED_PATH, good_database)
-        model_catalog._CATALOG_DATABASE_PATH = str(good_database)
-        _assert_equivalent(baseline_records, expected_price_table, expected_unit_prices)
-
-        # Mutation proof A: dropping one model INSERT must make the whole-catalog id-set assertion go RED.
-        missing_seed = temporary_root / "missing_model_seed.sql"
-        missing_seed.write_text(_seed_without_one_model(seed_text), encoding="utf-8")
-        missing_database = temporary_root / "missing_model.sqlite"
-        build_catalog_database(missing_seed, missing_database)
-        model_catalog._CATALOG_DATABASE_PATH = str(missing_database)
+        seed_under_test = temporary_root / model_catalog._CATALOG_SEED_FILENAME
+        seed_under_test.write_text(seed_text, encoding="utf-8")
+        workspace_token = model_catalog._CATALOG_WORKSPACE.set(str(temporary_root))
+        original_database_path = model_catalog._CATALOG_DATABASE_PATH
         try:
-            _assert_equivalent(baseline_records, expected_price_table, expected_unit_prices)
-        except AssertionError:
-            pass
-        else:
-            raise AssertionError("mutation proof failed: deleted model INSERT stayed GREEN")
-
-        # Mutation proof B: corrupting one authored input price must make field/price equality go RED.
-        corrupt_seed = temporary_root / "corrupt_price_seed.sql"
-        corrupt_seed.write_text(_seed_with_corrupt_price(seed_text, baseline_records), encoding="utf-8")
-        corrupt_database = temporary_root / "corrupt_price.sqlite"
-        build_catalog_database(corrupt_seed, corrupt_database)
-        model_catalog._CATALOG_DATABASE_PATH = str(corrupt_database)
-        try:
-            _assert_equivalent(baseline_records, expected_price_table, expected_unit_prices)
-        except AssertionError:
-            pass
-        else:
-            raise AssertionError("mutation proof failed: corrupted price stayed GREEN")
-
-        model_catalog._CATALOG_DATABASE_PATH = str(good_database)
-        _assert_equivalent(baseline_records, expected_price_table, expected_unit_prices)
+            _assert_catalog_mutations_detected(temporary_root, seed_under_test, seed_text, build_catalog_database,
+                                               baseline_records, expected_price_table, expected_unit_prices)
+        finally:
+            model_catalog._CATALOG_DATABASE_PATH = original_database_path
+            model_catalog._CATALOG_WORKSPACE.reset(workspace_token)
+            model_catalog._clear_catalog_generation_caches()
 
     print(f"PASS catalog equivalence ids={len(baseline_records)} mutation_missing=RED mutation_price=RED restored=GREEN")
     return 0
+
+
+def _assert_catalog_mutations_detected(temporary_root, seed_under_test, seed_text, build_catalog_database,
+                                       baseline_records, expected_price_table, expected_unit_prices):
+    """Pair each compiled mutation with its own seed, as the runtime now requires."""
+
+    good_database = temporary_root / "catalog.sqlite"
+    build_catalog_database(seed_under_test, good_database)
+    model_catalog._CATALOG_DATABASE_PATH = str(good_database)
+    _assert_equivalent(baseline_records, expected_price_table, expected_unit_prices)
+
+    # Mutation proof A: dropping one model INSERT must make the whole-catalog id-set assertion go RED.
+    seed_under_test.write_text(_seed_without_one_model(seed_text), encoding="utf-8")
+    missing_database = temporary_root / "missing_model.sqlite"
+    build_catalog_database(seed_under_test, missing_database)
+    model_catalog._CATALOG_DATABASE_PATH = str(missing_database)
+    try:
+        _assert_equivalent(baseline_records, expected_price_table, expected_unit_prices)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("mutation proof failed: deleted model INSERT stayed GREEN")
+
+    # Mutation proof B: corrupting one authored input price must make field/price equality go RED.
+    seed_under_test.write_text(_seed_with_corrupt_price(seed_text, baseline_records), encoding="utf-8")
+    corrupt_database = temporary_root / "corrupt_price.sqlite"
+    build_catalog_database(seed_under_test, corrupt_database)
+    model_catalog._CATALOG_DATABASE_PATH = str(corrupt_database)
+    try:
+        _assert_equivalent(baseline_records, expected_price_table, expected_unit_prices)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("mutation proof failed: corrupted price stayed GREEN")
+
+    seed_under_test.write_text(seed_text, encoding="utf-8")
+    model_catalog._CATALOG_DATABASE_PATH = str(good_database)
+    _assert_equivalent(baseline_records, expected_price_table, expected_unit_prices)
 
 
 if __name__ == "__main__":
