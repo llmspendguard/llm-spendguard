@@ -1,4 +1,5 @@
 """Resumable rebuilding of submission audit segment indexes."""
+from contextlib import closing
 import gzip
 import os
 from pathlib import Path
@@ -23,14 +24,14 @@ def maintain_packed_submission_audit_index(home):
     with gate_audit_lock(index):
         if not building.exists() and index.exists():
             try:
-                with sqlite3.connect(f"file:{index}?mode=ro", uri=True) as connection:
+                with closing(sqlite3.connect(f"file:{index}?mode=ro", uri=True)) as connection:
                     if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                         raise sqlite3.DatabaseError("index integrity check failed")
                     connection.execute("SELECT source, segment, ordinal FROM records LIMIT 1").fetchall()
                 return {"complete": True, "indexed": 0}
             except sqlite3.DatabaseError:
                 pass
-        with _submission_pack_connect(directory, building=True) as connection:
+        with closing(_submission_pack_connect(directory, building=True)) as connection, connection:
             indexed = {row[0] for row in connection.execute("SELECT segment FROM rebuild_segments")}
             pending = sorted(path for path in directory.glob("segment-*.jsonl.gz") if path.name not in indexed)
             if not pending and SUBMISSION_PACK_ACTIVE not in indexed and (directory / SUBMISSION_PACK_ACTIVE).exists():

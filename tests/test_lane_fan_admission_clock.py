@@ -20,7 +20,20 @@ def _run_admission_clock_fan(*, never_admitted, refuse_admission=False):
     admission_waiting = threading.Event()
     release_admission = threading.Event()
     first_replies = threading.Event()
-    state = {"dispatched": 0, "replied": 0, "waiting_budget": None}
+    state = {"dispatched": 0, "completed": 0, "waiting_budget": None}
+
+    class CompletionObservedExecutor(concurrent.futures.ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            future = super().submit(*args, **kwargs)
+
+            def record_completed_future(_future):
+                with lock:
+                    state["completed"] += 1
+                    if state["completed"] == len(TASKS) - 1:
+                        first_replies.set()
+
+            future.add_done_callback(record_completed_future)
+            return future
 
     class InjectedAdmissionEvent:
         def __init__(self):
@@ -57,7 +70,7 @@ def _run_admission_clock_fan(*, never_admitted, refuse_admission=False):
         now[0] += timeout
         raise SimulatedFanTimeout()
 
-    dependencies = types.SimpleNamespace(ThreadPoolExecutor=concurrent.futures.ThreadPoolExecutor,
+    dependencies = types.SimpleNamespace(ThreadPoolExecutor=CompletionObservedExecutor,
                                          TimeoutError=SimulatedFanTimeout,
                                          as_completed=simulated_as_completed)
     clock_type = getattr(lane_balance, "FanAdmissionClock", None)
@@ -74,10 +87,6 @@ def _run_admission_clock_fan(*, never_admitted, refuse_admission=False):
             refusal.reason = "dispatch_saturated"
             raise refusal
         assert lane_balance._execution_accessors.bulk_fan_admission_context.get()[1]()
-        with lock:
-            state["replied"] += 1
-            if state["replied"] == len(TASKS) - 1:
-                first_replies.set()
         return {"text": "served:" + prompt, "cost": 0.0, "model": model, "executor": "test-lane"}
 
     def dispatch_admission(provider, model, timeout, **kwargs):

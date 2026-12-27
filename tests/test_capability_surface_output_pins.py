@@ -11,10 +11,34 @@ import inspect
 import json
 from pathlib import Path
 import sys
-from types import MappingProxyType
+from types import MappingProxyType, UnionType
+from typing import Union, get_args, get_origin
 
 PIN_PATH = Path(__file__).parent / 'fixtures' / 'capability_surface_digests_e7bfc413.json'
 EDITABLE_CATALOGUE_RESOURCE = 'capability_catalog_editable.sqlite3'
+
+
+class PinnedOptionalAnnotation:
+    def __init__(self, item):
+        self.item = item
+
+    def __repr__(self):
+        return f'Optional[{inspect.formatannotation(self.item)}]'
+
+
+def canonicalize_capability_pin_signature(signature):
+    """Render declared optional annotations identically across Python minors."""
+    def normalize_annotation(annotation):
+        if get_origin(annotation) in (Union, UnionType):
+            members = get_args(annotation)
+            if len(members) == 2 and type(None) in members:
+                return PinnedOptionalAnnotation(next(member for member in members if member is not type(None)))
+        return annotation
+
+    parameters = [parameter.replace(annotation=normalize_annotation(parameter.annotation))
+                  for parameter in signature.parameters.values()]
+    return str(signature.replace(parameters=parameters,
+                                 return_annotation=normalize_annotation(signature.return_annotation)))
 
 
 def normalize_pinned_default(value):
@@ -39,6 +63,13 @@ def digest_capability_surface_outputs(outputs):
     return {name: hashlib.sha256(json.dumps(value, ensure_ascii=False,
                                            separators=(',', ':')).encode()).hexdigest()
             for name, value in outputs.items()}
+
+
+def split_pinned_parser_help(parser):
+    """Normalize only interpreter-specific usage wrapping; pin all remaining help."""
+    usage, complete = parser.format_usage(), parser.format_help()
+    assert complete.startswith(usage), complete
+    return [" ".join(usage.split()), complete[len(usage):]]
 
 
 def collect_capability_surface_output_pins():
@@ -76,7 +107,8 @@ def collect_capability_surface_output_pins():
                       for parameter in signature.parameters.values()]
         api_output[name] = {'capability': wrapper.capability.id, 'variant': asdict(wrapper.variant),
                             'documentation': wrapper.__doc__, 'mapping_defaults': defaults,
-                            'signature': str(signature.replace(parameters=parameters))}
+                            'signature': canonicalize_capability_pin_signature(
+                                signature.replace(parameters=parameters))}
     tools = {}
 
     class GeneratedSurfaceBindings:
@@ -106,8 +138,8 @@ def collect_capability_surface_output_pins():
             {name: dict(value) for name, value in CLI_COMMAND_GRAMMARS.items()},
         ],
         'cli_grouped_help': render_capability_cli_grouped_help(),
-        'cli_parser': root.format_help(),
-        'cli_command_help': {name: parser.format_help() for name, parser in choices.items()},
+        'cli_parser': split_pinned_parser_help(root),
+        'cli_command_help': {name: split_pinned_parser_help(parser) for name, parser in choices.items()},
         'reference': render_capability_reference(CAPABILITIES, routing_guidance=CAPABILITY_ROUTING_GUIDANCE),
         'scorecard': render_capability_scorecard(),
     }
@@ -134,5 +166,16 @@ def verify_capability_surface_output_pins():
     print('Complete generated surface output pins: PASS')
 
 
+def test_capability_help_pins_split_normalized_usage():
+    outputs = collect_capability_surface_output_pins()
+    root = outputs['cli_parser']
+    assert isinstance(root, list) and len(root) == 2
+    assert root[0].startswith('usage: ')
+    assert '\n' not in root[0]
+    assert root[1]
+    assert all(isinstance(value, list) and len(value) == 2 for value in outputs['cli_command_help'].values())
+
+
 if __name__ == '__main__':
+    test_capability_help_pins_split_normalized_usage()
     verify_capability_surface_output_pins()

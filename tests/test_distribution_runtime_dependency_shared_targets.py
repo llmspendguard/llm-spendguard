@@ -5,9 +5,12 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-distribution-runtime-dependency-")
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 from spendguard.platform import distribution
+import _distribution_runtime_dependency_fixture as dependency_fixture
 from _distribution_runtime_dependency_fixture import (
     DISTRIBUTION_PIN_NEW_VERSION, DISTRIBUTION_PIN_OLD_VERSION, distribution_fleet_real_venv_case,
 )
@@ -54,6 +57,23 @@ def test_distribution_shared_framework_target_proof():
 
 
 
+def test_copied_interpreter_site_stays_inside_fixture():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        consumer = root / 'consumer'
+        consumer.mkdir()
+        python = consumer / 'bin' / 'python'
+        for site, permitted in ((consumer / 'lib' / 'site-packages', True),
+                                (root / 'original' / 'site-packages', False)):
+            with patch.object(dependency_fixture, 'apply_fixture_command',
+                              return_value=SimpleNamespace(stdout=str(site))):
+                if permitted:
+                    dependency_fixture.require_fixture_site_inside_copy(python, consumer, {})
+                else:
+                    with pytest.raises(AssertionError, match='outside its fixture'):
+                        dependency_fixture.require_fixture_site_inside_copy(python, consumer, {})
+
+
 def test_distribution_shared_venv_site_preflight_proof():
     result, rows, pythons, versions, before, after = distribution_fleet_real_venv_case(
         [{0, 1}, {0}], shared_venv_site=True)
@@ -71,4 +91,5 @@ if __name__ == '__main__':
     test_distribution_missing_interpreter_holds_no_target()
     test_distribution_alias_installs_shared_target_once()
     test_distribution_shared_framework_target_proof()
+    test_copied_interpreter_site_stays_inside_fixture()
     test_distribution_shared_venv_site_preflight_proof()

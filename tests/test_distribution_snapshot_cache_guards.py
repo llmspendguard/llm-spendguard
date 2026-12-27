@@ -5,7 +5,6 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-distribution-snapshot-cache-guards-")
 import atexit
 from datetime import datetime, timedelta, timezone
-import errno
 import json
 import os
 from pathlib import Path
@@ -309,17 +308,16 @@ def guard_8_vanished_policy_is_omitted_from_probe_fingerprint(tmp_path):
     home.mkdir()
     vanished_entry = home / distribution.config.CONFIG_JSON.name
     vanished_entry.write_text("walked evidence")
-    real_path_stat = Path.stat
+    real_snapshot_exclusion = distribution.distribution_snapshot_excluded
 
-    def raise_for_vanished_distribution_snapshot_entry(path, *args, **kwargs):
-        if path == vanished_entry:
-            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
-        return real_path_stat(path, *args, **kwargs)
+    def remove_listed_entry_before_exclusion_check(directory, name):
+        (Path(directory) / name).unlink()
+        return real_snapshot_exclusion(directory, name)
 
     with patch.object(distribution.config, "HOME", home), \
-         patch.object(Path, "stat", raise_for_vanished_distribution_snapshot_entry):
+         patch.object(distribution, "distribution_snapshot_excluded", remove_listed_entry_before_exclusion_check):
         vanished_fingerprint = distribution.distribution_snapshot_fingerprint(home)
-    vanished_entry.unlink()
+    assert not vanished_entry.exists()
     with patch.object(distribution.config, "HOME", home):
         absent_fingerprint = distribution.distribution_snapshot_fingerprint(home)
     assert vanished_fingerprint == absent_fingerprint
