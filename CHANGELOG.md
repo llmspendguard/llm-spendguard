@@ -15,12 +15,16 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - **Ledger projection maintenance restores the caller's progress handler** and fails promptly on a held write lock.
 - **The process cleaner treats a process it cannot read as uncertain,** and a vanished process does not end its scan.
 - **Repository scans skip a file or folder that vanished after it was listed.**
+- **A compiled model catalog that does not match its source is no longer used.** The catalog is then read from its source,
+  so an old copy can no longer hide newer models or prices. A corrupt compiled copy is handled the same way.
 
 ### Added
 - **A release tag needs a green acceptance run for its exact commit and package.** The run calls real vendors with the
   built package. A paid check starts only when the amount spent plus the most that check could bill fits under the given
   cap. Each paid request is sent once, output is not limited, and output far above the declared amount stops the
-  remaining paid checks by name.
+  remaining paid checks by name. A model with no known output bound is replaced by one from the same vendor,
+  and the estimate and the record name the replacement. The expected output is a setting,
+  `release_acceptance.expected_output_tokens`.
 
 ### Tests and CI
 - A pull request selects tests for its own changes, counted from where its branch started. Main, nightly and manual runs
