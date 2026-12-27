@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 FILE_CONTAINMENT_STORE_NAME = ".spendguard"
 FILE_CONTAINMENT_DOCUMENT_NAME = "protected.txt"
 FILE_CONTAINMENT_LINK_NAME = "alias.txt"
@@ -40,6 +42,7 @@ import fcntl, os, pathlib, pwd, site, sqlite3, sys
 from types import SimpleNamespace
 pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=sys.argv[1])
 sys.argv[0] = sys.argv[2]
+sys.path.insert(0, str(pathlib.Path(sys.argv[2]).parents[1]))
 operation = sys.argv[4]
 target = pathlib.Path(sys.argv[3])
 if operation == 'slot_probe':
