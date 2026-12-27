@@ -25,6 +25,12 @@ from .lane_fan_coordination import (FanAdmissionClock, _fan_runtime_dependencies
 BulkResilienceRefused = bulk_resilience.BulkResilienceRefused
 
 
+def resolve_delegate_served_model(vendor, model, lane):
+    """Resolve a delegate's configured model through the shared vendor-call path."""
+    from ... import vendor_call as _delegate_vendor_call
+    return _delegate_vendor_call.resolve_delegate_model_successor(vendor, model, lane)
+
+
 def _lane_balance_quota_cost():
     """Load lane quota helpers when routing needs quota information."""
     from spendguard.analyze.treasury import lane_quota_cost

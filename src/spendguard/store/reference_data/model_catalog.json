@@ -1565,18 +1565,19 @@
         "cached_in": 0.075,
         "batch_in": 0.375,
         "batch_out": 1.875,
-        "source": "https://ai.google.dev/gemini-api/docs/pricing (Google Gemini published pricing)",
-        "verified": "2026-09-12"
+        "batch_cached_in": 0.0375,
+        "source": "https://aistudio.google.com/docs/pricing",
+        "verified": "2026-12-27"
       },
-      "price_error": "Price disputed as of 2026-12-11: LiteLLM reports $0.75/$3.75 input/output per million tokens; OpenRouter reports $0.825/$4.125 input/output per million tokens.",
+      "price_error": null,
       "output_ceiling": {
         "value": 65536,
         "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
       },
       "context_window": {
         "value": 1048576,
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash",
-        "verified": "2026-09-25"
+        "source": "https://aistudio.google.com/docs/models",
+        "verified": "2026-12-27"
       },
       "reasoning": {
         "floor": null,
@@ -1597,7 +1598,39 @@
         "tool_choice": true,
         "mode": "chat"
       },
-      "as_of": "2026-09-26"
+      "as_of": "2026-12-27",
+      "successor": {
+        "id": "gemini-helium",
+        "decided": "2026-12-27",
+        "scope": "plan_lane",
+        "basis": "Plan lane successor only: the plan tool no longer lists a 3.8 Flash id; Google describes Helium for high-volume workloads and parallel subagents, and Helium shares the lowest published Gemini 4 price. Google names no replacement. The metered 3.8 Flash API remains stable with no shutdown date. https://aistudio.google.com/docs/models https://aistudio.google.com/docs/pricing"
+      },
+      "price_intervals": [
+        {
+          "in_": 0.75,
+          "out": 3.75,
+          "cached_in": 0.075,
+          "batch_in": 0.375,
+          "batch_out": 1.875,
+          "batch_cached_in": 0.0375,
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-27",
+          "valid_from": "2026-09-12",
+          "valid_until": "2027-01-01"
+        },
+        {
+          "in_": 1.5,
+          "out": 7.5,
+          "cached_in": 0.15,
+          "batch_in": 0.75,
+          "batch_out": 3.75,
+          "batch_cached_in": 0.075,
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-27",
+          "valid_from": "2027-01-01",
+          "valid_until": null
+        }
+      ]
     },
     "glm-4.5": {
       "id": "glm-4.5",
@@ -3566,12 +3599,16 @@
       "retired_alias_of": null,
       "metered_id": "gemini-4-neon",
       "lane_spellings": {},
-      "as_of": "2026-12-11",
+      "as_of": "2026-12-27",
       "price": {
         "in_": 3.0,
         "out": 15.0,
-        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
-        "verified": "2026-12-11"
+        "cached_in": 0.15,
+        "batch_in": 1.5,
+        "batch_out": 7.5,
+        "batch_cached_in": 0.075,
+        "source": "https://aistudio.google.com/docs/pricing",
+        "verified": "2026-12-27"
       },
       "price_error": null,
       "capabilities": {
@@ -3587,14 +3624,49 @@
       },
       "context_window": {
         "value": 1048576,
-        "source": "litellm",
-        "verified": "2026-12-11"
+        "source": "https://aistudio.google.com/docs/models",
+        "verified": "2026-12-27"
       },
       "output_ceiling": {
-        "value": 1048576,
-        "source": "litellm"
+        "value": 65536,
+        "source": "https://aistudio.google.com/docs/models"
       },
-      "vision": true
+      "vision": true,
+      "price_intervals": [
+        {
+          "in_": 3.0,
+          "out": 15.0,
+          "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
+          "verified": "2026-12-11",
+          "valid_from": "2026-12-11",
+          "valid_until": "2026-12-27"
+        },
+        {
+          "in_": 3.0,
+          "out": 15.0,
+          "cached_in": 0.15,
+          "batch_in": 1.5,
+          "batch_out": 7.5,
+          "batch_cached_in": 0.075,
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-27",
+          "valid_from": "2026-12-27",
+          "valid_until": "2027-01-12"
+        },
+        {
+          "in_": 3.0,
+          "out": 15.0,
+          "cached_in": 0.15,
+          "batch_in": 1.5,
+          "batch_out": 7.5,
+          "batch_cached_in": 0.075,
+          "cache_write": 3.75,
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-27",
+          "valid_from": "2027-01-12",
+          "valid_until": null
+        }
+      ]
     },
     "glm-5.3-flash": {
       "id": "glm-5.3-flash",
@@ -3770,16 +3842,21 @@
           "gemini-4-hydrogen-xhigh"
         ]
       },
-      "price": null,
-      "price_error": "Price not verified in this catalog.",
+      "price": {
+        "in_": 1.5,
+        "out": 7.5,
+        "cached_in": 0.075,
+        "batch_in": 0.75,
+        "batch_out": 3.75,
+        "batch_cached_in": 0.0375,
+        "source": "https://aistudio.google.com/docs/pricing",
+        "verified": "2026-12-27"
+      },
+      "price_error": null,
       "context_window": {
         "value": 1048576,
-        "source": "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium",
-        "verified": "2026-12-20"
-      },
-      "output_ceiling": {
-        "value": 65536,
-        "source": "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium"
+        "source": "https://aistudio.google.com/docs/models",
+        "verified": "2026-12-27"
       },
       "reasoning": {
         "floor": null,
@@ -3792,14 +3869,44 @@
       "vision": true,
       "capabilities": {
         "mode": "chat",
-        "aliases_exempt_reason": "No distinct alias was established by supplied evidence."
+        "aliases_exempt_reason": "No distinct alias was established by supplied evidence.",
+        "output_ceiling_exempt_reason": "A maximum output field was not stated. https://aistudio.google.com/docs/pricing"
       },
-      "as_of": "2026-12-20"
+      "as_of": "2026-12-27",
+      "price_intervals": [
+        {
+          "in_": 1.5,
+          "out": 7.5,
+          "cached_in": 0.075,
+          "batch_in": 0.75,
+          "batch_out": 3.75,
+          "batch_cached_in": 0.0375,
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-27",
+          "valid_from": "2026-12-27",
+          "valid_until": "2027-01-12"
+        },
+        {
+          "in_": 1.5,
+          "out": 7.5,
+          "cached_in": 0.075,
+          "batch_in": 0.75,
+          "batch_out": 3.75,
+          "batch_cached_in": 0.0375,
+          "cache_write": 1.875,
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-27",
+          "valid_from": "2027-01-12",
+          "valid_until": null
+        }
+      ]
     },
     "gemini-helium": {
       "id": "gemini-helium",
       "provider": "gemini",
-      "aliases": [],
+      "aliases": [
+        "gemini-4-helium"
+      ],
       "retired_alias_of": null,
       "metered_id": "gemini-helium",
       "lane_spellings": {
@@ -3810,16 +3917,25 @@
           "gemini-helium-xhigh"
         ]
       },
-      "price": null,
-      "price_error": "Price not verified in this catalog.",
+      "price": {
+        "in_": 1.5,
+        "out": 7.5,
+        "cached_in": 0.075,
+        "batch_in": 0.75,
+        "batch_out": 3.75,
+        "batch_cached_in": 0.0375,
+        "source": "https://aistudio.google.com/docs/pricing",
+        "verified": "2026-12-27"
+      },
+      "price_error": null,
       "context_window": {
         "value": 1048576,
-        "source": "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium",
-        "verified": "2026-12-20"
+        "source": "https://aistudio.google.com/docs/models",
+        "verified": "2026-12-27"
       },
       "output_ceiling": {
         "value": 65536,
-        "source": "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium"
+        "source": "https://aistudio.google.com/docs/models"
       },
       "reasoning": {
         "floor": null,
@@ -3832,9 +3948,98 @@
       "vision": true,
       "capabilities": {
         "mode": "chat",
-        "aliases_exempt_reason": "No distinct alias was established by supplied evidence."
+        "aliases_exempt_reason": "No additional aliases were established. The API code is gemini-helium; gemini-4-helium is an alternate spelling in the live list. https://aistudio.google.com/docs/models"
       },
-      "as_of": "2026-12-20"
+      "as_of": "2026-12-27",
+      "price_intervals": [
+        {
+          "in_": 1.5,
+          "out": 7.5,
+          "cached_in": 0.075,
+          "batch_in": 0.75,
+          "batch_out": 3.75,
+          "batch_cached_in": 0.0375,
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-27",
+          "valid_from": "2026-12-27",
+          "valid_until": "2027-01-12"
+        },
+        {
+          "in_": 1.5,
+          "out": 7.5,
+          "cached_in": 0.075,
+          "batch_in": 0.75,
+          "batch_out": 3.75,
+          "batch_cached_in": 0.0375,
+          "cache_write": 1.875,
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-27",
+          "valid_from": "2027-01-12",
+          "valid_until": null
+        }
+      ]
+    },
+    "gemini-4-carbon": {
+      "id": "gemini-4-carbon",
+      "provider": "gemini",
+      "aliases": [],
+      "retired_alias_of": null,
+      "metered_id": "gemini-4-carbon",
+      "lane_spellings": {},
+      "as_of": "2026-12-27",
+      "price": {
+        "in_": 4.0,
+        "out": 20.0,
+        "cached_in": 0.2,
+        "batch_in": 2.0,
+        "batch_out": 10.0,
+        "batch_cached_in": 0.1,
+        "source": "https://aistudio.google.com/docs/pricing",
+        "verified": "2026-12-27"
+      },
+      "price_error": null,
+      "capabilities": {
+        "mode": "chat",
+        "aliases_exempt_reason": "No distinct alias was established by supplied evidence. https://aistudio.google.com/docs/models",
+        "reasoning_exempt_reason": "Reasoning configuration was not established by supplied evidence."
+      },
+      "context_window": {
+        "value": 1048576,
+        "source": "https://aistudio.google.com/docs/models",
+        "verified": "2026-12-27"
+      },
+      "output_ceiling": {
+        "value": 65536,
+        "source": "https://aistudio.google.com/docs/models"
+      },
+      "vision": true,
+      "price_intervals": [
+        {
+          "in_": 4.0,
+          "out": 20.0,
+          "cached_in": 0.2,
+          "batch_in": 2.0,
+          "batch_out": 10.0,
+          "batch_cached_in": 0.1,
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-27",
+          "valid_from": "2026-12-27",
+          "valid_until": "2027-01-12"
+        },
+        {
+          "in_": 4.0,
+          "out": 20.0,
+          "cached_in": 0.2,
+          "batch_in": 2.0,
+          "batch_out": 10.0,
+          "batch_cached_in": 0.1,
+          "cache_write": 5.0,
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-27",
+          "valid_from": "2027-01-12",
+          "valid_until": null
+        }
+      ]
     }
   }
 }

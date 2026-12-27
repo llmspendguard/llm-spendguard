@@ -589,10 +589,12 @@ def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creati
             pcache = pin                 # was `0.0` — a missing cache rate billed cache reads as FREE
     cached_in_tok = min(max(0, cached_in_tok), in_tok)   # cached can't exceed (or precede) the input
     fresh_in = in_tok - cached_in_tok
-    # cache CREATION (write) is a SEPARATE token class billed ~1.25x the base input rate (5-min cache) — omitting
-    # it undercounts cache-heavy spend. Defaults to 0, so every existing caller is unchanged; only callers that
-    # actually measure it (the realtime oracle reading Anthropic admin usage) pass it.
-    ccreate_cost = max(0, cache_creation_tok) * pin * CACHE_WRITE_5M_MULTIPLIER
+    # Cache creation is a separate token class. Use a dated catalog rate where one is published;
+    # otherwise estimate with the usual short-lived cache multiplier, so a call always has an amount.
+    write_rate = p.get("cache_write")
+    if write_rate is None:
+        write_rate = pin * CACHE_WRITE_5M_MULTIPLIER
+    ccreate_cost = max(0, cache_creation_tok) * write_rate
     return (fresh_in * pin + cached_in_tok * pcache + out_tok * pout + ccreate_cost) / 1_000_000
 
 

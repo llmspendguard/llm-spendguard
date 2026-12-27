@@ -14,6 +14,48 @@ measured_deadline_context = contextvars.ContextVar("measured_deadline_context", 
 applied_deadline_context = contextvars.ContextVar("applied_deadline_context", default=None)
 REPLY_AFTER_CALLER_DEADLINE = "reply_after_caller_deadline"
 
+_GEMINI_REASONING_TIERS = ("low", "medium", "high", "xhigh")
+GEMINI_DEFAULT_REASONING_TIER = "medium"
+
+
+def _split_gemini_reasoning(model_id):
+    """Parse the Gemini plan tool's declared effort suffix from a model spelling."""
+    for tier in _GEMINI_REASONING_TIERS:
+        suffix = "-" + tier
+        if model_id.endswith(suffix) and len(model_id) > len(suffix):
+            return model_id[:-len(suffix)], tier
+    return model_id, None
+
+
+def listed_gemini_tier(model_id, requested_tier, listing):
+    """Keep a Gemini family and choose its requested or nearest lower listed tier."""
+    base, existing = _split_gemini_reasoning(model_id)
+    wanted = requested_tier if requested_tier in _GEMINI_REASONING_TIERS else existing
+    if wanted not in _GEMINI_REASONING_TIERS:
+        wanted = GEMINI_DEFAULT_REASONING_TIER
+    available = {tier: f"{base}-{tier}" for tier in _GEMINI_REASONING_TIERS
+                 if f"{base}-{tier}" in listing}
+    if wanted in available:
+        return available[wanted], wanted
+    for tier in reversed(_GEMINI_REASONING_TIERS[:_GEMINI_REASONING_TIERS.index(wanted)]):
+        if tier in available:
+            return available[tier], tier
+    return None, None
+
+
+def resolve_unlisted_gemini_tier(base, requested_tier, composed, served, successor_id):
+    """Correct an effort spelling without changing families, or report the catalog hint."""
+    selected, selected_tier = listed_gemini_tier(base, requested_tier, served)
+    if selected:
+        import warnings
+        warnings.warn(f"[spendguard] Gemini lane tier {composed!r} is unserved; using {selected!r} "
+                      f"at {selected_tier} instead.", UserWarning, stacklevel=2)
+        return selected
+    from spendguard.manage.admission import LaneUnavailableRefusal
+    remedy = (f" Catalogued successor: {successor_id}; select it explicitly."
+              if successor_id else " No catalogued successor; select a served lane model.")
+    raise LaneUnavailableRefusal(f"Gemini lane does not list composed model {composed!r}." + remedy)
+
 
 def late_reply_disposition():
     """The ledger reason for a reply recorded after its call's deadline passed; empty while the call is in time."""
@@ -78,6 +120,7 @@ def _invoke_execution_resolver(resolver, error_message, args, kwargs):
     if resolver is None:
         raise RuntimeError(error_message)
     return resolver(*args, **kwargs)
+
 
 SPENDGUARD_IMPORT_NAME = "spendguard"
 LANE_MIN_TIMEOUT_S = 150.0

@@ -51,7 +51,7 @@ from .lane_health import (  # noqa: F401  (compatibility re-exports remain publi
 from .providers import (  # noqa: F401  (compatibility re-exports remain public from adapters)
     provider_for, register_provider, llm_capability_import_names, provider_base_model,
     safe_input_chars, _oai_compat_client, _sdk_client_max_retries, _sdk_timeout_cls, _http_timeout,
-    CONNECT_TIMEOUT_S, deadline_for, metered_fallback_id, _served_dated_id, _is_dated_variant,
+    CONNECT_TIMEOUT_S, deadline_for, metered_served_request, metered_fallback_id, _served_dated_id, _is_dated_variant,
     _split_gemini_reasoning, _compose_gemini_reasoning, _GEMINI_REASONING_TIERS,
     was_substituted, served_by, panel_providers, _cacheable_system,
 )
@@ -1004,11 +1004,14 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             _successor_executor = executor.strip().lower() if executor is not None else _executor()
             if metered_only or images or _successor_executor not in ("pool", _successor_lane):
                 _successor_lane = None
+            model, reasoning = metered_served_request(model, _successor_provider, _successor_lane, reasoning)
+            _successor_raw = model.split(":", 1)[-1]
             _successor_reason = _successor_vendor.known_unserved_reason(
-                _successor_provider, _successor_raw, target_lane=_successor_lane)
+                _successor_provider, _successor_raw, target_lane=_successor_lane, reasoning=reasoning)
             if _successor_reason and not _successor_forbidden:
                 _successor_id, _successor_notice = _successor_vendor.resolve_unserved_model(
-                    _successor_provider, _successor_raw, reason=_successor_reason, target_lane=_successor_lane)
+                    _successor_provider, _successor_raw, reason=_successor_reason, target_lane=_successor_lane,
+                    reasoning=reasoning)
                 if _successor_notice:
                     _resolved_from = model
                     _resolution = _successor_notice["basis"].removeprefix("substitute decision: ")
@@ -2062,9 +2065,9 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     _lane[0], "strict schema requires metered dispatch", model, allow_metered_fallback, intent=intent)
                 _lane = None
     if _lane is None and prov == "gemini":           # METERED namespace: effort is a PARAMETER, not an id suffix.
-        _bare, _tier = metered_fallback_id(prov, raw)  # an agy id (…-medium) 404s on the metered API — the ONE
-        if _tier:                                    # equivalence fn splits it so the bare id rides the request and
-            raw, base["model"], reasoning = _bare, _bare, (reasoning or _tier)   # the tier rides `reasoning` below
+        _bare, _tier = metered_fallback_id(prov, raw)  # the catalog also maps a lane base to a different API id.
+        if _bare != raw or _tier:
+            raw, base["model"], reasoning = _bare, _bare, (reasoning or _tier)
     if _lane:
         _shared_lane_quota_cost = _adapter_lane_quota_cost()
         lane_name, lane_mod = _lane
@@ -2667,6 +2670,9 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         from ... import vendor_call as _vc
     except Exception:
         _vc = None                                     # packaging edge — nothing to validate against; skip silently
+    if prov == "anthropic":
+        raw = _served_dated_id(prov, raw)
+        base["model"] = raw
     if _vc is not None:
         try:
             _status = _vc.served_check(prov, raw)

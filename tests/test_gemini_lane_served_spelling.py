@@ -68,19 +68,25 @@ def test_gemini_listed_dispatch_is_verified():
     refresh.assert_not_called()
 
 
-def test_unserved_gemini_reports_catalogued_successor_without_substitution():
+def test_unserved_gemini_uses_catalogued_successor_with_notice():
     from spendguard.store import reference_data
-    successor = "gemini-helium-high"
+    from spendguard.generate.execution import vendor_call
+    from spendguard.store.reference_data import models
+    successor = "gemini-helium-medium"
     with (patch.object(providers._reference_data_accessors, "resolve_lane_listing_model_ids",
                        return_value=[successor], create=True),
-          patch.object(reference_data, "model_record", return_value={"successor": {"id": successor}})):
-        try:
-            providers._compose_gemini_reasoning("gemini-3.8-flash", None)
-        except LaneUnavailableRefusal as error:
-            assert successor in str(error)
-            assert "select it explicitly" in str(error)
-        else:
-            raise AssertionError("unserved id did not report catalogued successor")
+          patch.object(providers._reference_data_accessors, "resolve_lane_model_ids", return_value=[]),
+          patch.object(providers._reference_data_accessors, "resolve_lane_model_for_tier", return_value=None),
+          patch.object(reference_data, "model_record", return_value={"successor": {"id": "gemini-helium"}}),
+          patch.object(models, "facts", return_value={}),
+          patch.object(models, "add_fact")):
+        reason = vendor_call.known_unserved_reason("gemini", "gemini-3.8-flash", target_lane="gemini")
+        used, notice = vendor_call.resolve_unserved_model("gemini", "gemini-3.8-flash",
+                                                          reason=reason, target_lane="gemini")
+    assert reason == "not_served_on_lane"
+    assert used == successor, (used, notice)
+    assert notice["model_used"] == successor
+    assert notice["basis"].startswith("catalog:")
 
 
 def test_ready_gemini_candidates_resolve_to_listed_ids():
@@ -128,6 +134,6 @@ if __name__ == "__main__":
     test_gemini_missing_listing_composes_for_unverified_dispatch()
     test_gemini_unverified_dispatch_records_and_requests_refresh()
     test_gemini_listed_dispatch_is_verified()
-    test_unserved_gemini_reports_catalogued_successor_without_substitution()
+    test_unserved_gemini_uses_catalogued_successor_with_notice()
     test_ready_gemini_candidates_resolve_to_listed_ids()
     test_eval_judge_rejects_unserved_composed_spelling_before_lane_work()
