@@ -47,7 +47,8 @@ def read_active_servability_marks(lane, int_config, ttl_default, *, marks=None):
     return active, expired
 
 
-def merge_servability_marks_with_audit(lane, served, rejected, provider_lanes, asof=None, *, basis=None):
+def merge_servability_marks_with_audit(lane, served, rejected, provider_lanes, asof=None, *, basis=None,
+                                       listing_ids=None):
     """Write one ledger record for each state transition before merging catalog sets."""
     from spendguard.store.call_corpus import resolve_calls_record_call
     from spendguard.store.reference_data import resolve_merge_lane_observation
@@ -58,7 +59,7 @@ def merge_servability_marks_with_audit(lane, served, rejected, provider_lanes, a
                                          "spendguard:lane-unserved-cleared", outcome="gate_refused",
                                          disposition_reason=basis or ("lane model marked unserved" if marked else
                                          "lane model unserved mark cleared"))
-    return resolve_merge_lane_observation(lane, served, rejected, asof=asof,
+    return resolve_merge_lane_observation(lane, served, rejected, asof=asof, listing_ids=listing_ids,
                                                       audit_transition=audit_lane_mark_transition)
 
 

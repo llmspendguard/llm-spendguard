@@ -15,6 +15,11 @@ import pytest
 import test_runner as runner
 
 from _runner_budget_calibration import runner_budget_scale_from_environment_or_measurement
+from scripts.test.chunked_suite import (
+    GATE_AMBIENT_TIKTOKEN_CACHE_DIRECTORY,
+    GATE_TIKTOKEN_CACHE_DIRECTORY,
+    prepare_chunked_tiktoken_cache,
+)
 
 # Every wait below follows the measured machine speed (no fixed cap): a busy host
 # stretches the runner's subprocess and coverage-writer work the same way the
@@ -36,6 +41,7 @@ def await_runner_writer_condition(predicate):
 
 def configure_runner_writer_probe(tmp_path, monkeypatch, *, hold, recording=True):
     from scripts.test import test_dependency_recording as recorder
+    prepare_chunked_tiktoken_cache(GATE_AMBIENT_TIKTOKEN_CACHE_DIRECTORY or GATE_TIKTOKEN_CACHE_DIRECTORY)
     monkeypatch.setattr(recorder, "DEPENDENCY_REPO_ROOT", tmp_path)
     ready = tmp_path / "writer.ready"
     release = tmp_path / "writer.release"

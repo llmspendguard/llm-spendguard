@@ -1095,7 +1095,7 @@ def cli_core_price(rest, cmd, argv):
         if not r or r[0].startswith("-"):
             print("usage: spendguard price <model> --in <$/1M> --out <$/1M> --source '<url or invoice>' "
                   "--verified YYYY-MM-DD "
-                  "[--provider <name>] [--batch-in X] [--batch-out Y] [--cached-in Z]")
+                  "[--provider <name>] [--batch-in X] [--batch-out Y] [--cached-in Z] [--batch-cached-in Z]")
             return 2
         model = r[0]
         from .cli_arguments import cli_option_value_after
@@ -1105,11 +1105,14 @@ def cli_core_price(rest, cmd, argv):
                 cli_option_value_after(r, registered_cli_option_token('price/--out')), cli_option_value_after(r, registered_cli_option_token('price/--source'), ""),
                 batch_in=cli_option_value_after(r, registered_cli_option_token('price/--batch-in')), batch_out=cli_option_value_after(r, registered_cli_option_token('price/--batch-out')),
                 cached_in=cli_option_value_after(r, registered_cli_option_token('price/--cached-in')),
+                batch_cached_in=cli_option_value_after(r, registered_cli_option_token('price/--batch-cached-in')),
                 verified=cli_option_value_after(r, registered_cli_option_token('price/--verified')))
         except ValueError as e:
             print(f"refused: {e}")
             return 2
         print(f"priced {model}: ${entry['in_']}/1M in · ${entry['out']}/1M out  (source: {entry['_source']})")
+        if entry.get('_kept_rate_classes'):
+            print(f"  kept rate classes: {', '.join(entry['_kept_rate_classes'])}")
         print(f"  authored in {path}; the in-memory price table refreshes on the next read.")
         print(f"  Past UNPRICED rows for {model}")
         print("  can be re-costed with `spendguard reprice --model %s`." % model)
