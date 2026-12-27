@@ -14,15 +14,18 @@ _abort_current_ledger_writer_transaction = None
 _ledger_connection_commit_deferred = None
 _require_ledger_writer_request_live = None
 _isolate_nested_ledger_write = None
+# Rollup settings belong to the writer, while projection contexts vary by caller.
+_ledger_rollup_lock_settings = None
 
 
 def set_ledger_writer_accessors(current_connection, run_write, deadline_lock,
                                 abort_transaction, commit_deferred,
-                                require_request_live, isolate_nested_write):
+                                require_request_live, isolate_nested_write, rollup_lock_settings):
     """Injected once by ledger_writer with its connection/lock/commit surface."""
+    # Keep rollup configuration beside the writer operations that consume it.
     global _current_ledger_writer_connection, _run_ledger_write, _deadline_ledger_writer_lock
     global _abort_current_ledger_writer_transaction, _ledger_connection_commit_deferred
-    global _require_ledger_writer_request_live, _isolate_nested_ledger_write
+    global _require_ledger_writer_request_live, _isolate_nested_ledger_write, _ledger_rollup_lock_settings
     _current_ledger_writer_connection = current_connection
     _run_ledger_write = run_write
     _deadline_ledger_writer_lock = deadline_lock
@@ -30,6 +33,16 @@ def set_ledger_writer_accessors(current_connection, run_write, deadline_lock,
     _ledger_connection_commit_deferred = commit_deferred
     _require_ledger_writer_request_live = require_request_live
     _isolate_nested_ledger_write = isolate_nested_write
+    _ledger_rollup_lock_settings = rollup_lock_settings
+
+
+def resolve_ledger_rollup_lock_settings():
+    """Return the writer's configured lock settings after its accessors are wired."""
+    # A missing writer import is a wiring error, never a request for a default.
+    # Each projection wrapper forwards this same configured object explicitly.
+    if _ledger_rollup_lock_settings is None:
+        raise RuntimeError("import spendguard before resolving ledger rollup lock settings")
+    return _ledger_rollup_lock_settings
 
 
 def resolve_active_ledger_writer_connection(*args, **kwargs):

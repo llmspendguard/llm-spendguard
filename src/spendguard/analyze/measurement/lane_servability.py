@@ -286,6 +286,57 @@ def _resolve_servability_lane_module(lane):
     return None
 
 
+def finalize_reprobe_recovery(lane, rejected, recorded_success, out):
+    """Finish a recovery after the successful probes have durable call rows.
+
+    Keep the catalog mark if the audited transition fails. The caller can report
+    the observed success separately, while admission still treats the model as
+    unserved until the background owner can complete the transition.
+
+    The catalog transition handles the successful set together, because its
+    served and rejected lists must remain complementary. Alert clearing runs
+    afterward and is reported per model; a broken alert cannot roll back a
+    committed catalog recovery.
+
+    A caller may inspect recovered for safe routing, observed_success for a
+    vendor-health signal, and maintenance_gaps for the repair queue. These
+    fields deliberately retain different facts from the same probe cycle.
+    The call rows are written before any mark is cleared, keeping the
+    observable order aligned with the stored admission decision.
+    No maintenance exception escapes this finalization step after the vendor
+    has already answered the probe.
+    This keeps recovery reporting independent of a broken catalog or alert
+    writer, while the persistent mark stays conservative.
+    A future maintenance pass can retry that durable transition.
+    The current response still carries the original vendor observation.
+    Neither outcome is inferred from the other.
+    """
+    from . import reliability
+    from ...store.reference_data import reference_data_accessors
+
+    if not recorded_success:
+        return
+    # Every recorded success is offered in one catalog transaction. A failed
+    # transaction leaves those models marked and reports one shared gap.
+    try:
+        served = list(reference_data_accessors.resolve_lane_model_ids(lane) or [])
+        remaining = sorted(set(rejected) - set(recorded_success))
+        audit_merge_lane_marks(lane, served + recorded_success, remaining)
+    except Exception as exc:
+        out["maintenance_gaps"].append({"step": "clear_marks", "error_class": type(exc).__name__})
+        out["still"].extend(recorded_success)
+        return
+    out["recovered"] = recorded_success
+    # Banner clearing is secondary to the catalog transition. Its failure is
+    # visible but does not undo a recovery already committed to the catalog.
+    for model in recorded_success:
+        try:
+            reliability.note_lane_model_ok(lane, model)
+        except Exception as exc:
+            out["maintenance_gaps"].append({"model": model, "step": "clear_alert",
+                                            "error_class": type(exc).__name__})
+
+
 def reprobe_rejected(lane):
     """RECOVERY probe: for each model this lane is MEASURED unserved (catalog.lane_unserved_ids), send ONE $0 lane call
     to test whether it serves AGAIN. This is the self-heal a transient outage needs — once a drop is recorded, the
@@ -293,15 +344,28 @@ def reprobe_rejected(lane):
     this: a sustained-but-transient outage recorded as a drop on 2026-10-06, then recovered). A successful probe moves
     the model served→out of the unserved set and clears its shift banner; a still-failing probe (a genuine
     deterministic 400, or a continuing outage) leaves it rejected, to be re-probed next time. Returns
-    {"recovered", "still", "probed"}. Ledger failures propagate so recovery cannot be silently claimed."""
-    from . import reliability
+    {"recovered", "still", "probed", "observed_success", "maintenance_gaps"}. A successful
+    reply remains visible when its evidence or mark maintenance fails, without claiming recovery."""
     from ...store.reference_data import reference_data_accessors
     from spendguard.store.call_corpus import call_corpus_accessors as corpus
 
-    out = {"recovered": [], "still": [], "probed": 0}
+    out = {"recovered": [], "still": [], "probed": 0,
+           "observed_success": [], "maintenance_gaps": []}
+    # These lists represent different stages of the probe lifecycle:
+    # observed_success records what the lane actually returned;
+    # recorded_success contains replies with a durable call row;
+    # recovered contains only models whose catalog mark was cleared.
+    # Each later stage is a subset of the preceding one, so consumers can
+    # distinguish a working lane from incomplete evidence maintenance.
+    recorded_success = []
+    # Resolve the rejected snapshot once for this run. New marks appearing
+    # during a probe are protected by the catalog's audited merge semantics.
+    # The snapshot defines the exact models attempted in this cycle.
     rejected = list(reference_data_accessors.resolve_lane_unserved_ids(lane) or [])
     if not rejected:
         return out
+    # A missing executor is an untestable lane, not evidence of recovery.
+    # Preserve the durable marks so dispatch continues to avoid those pairs.
     mod = _resolve_servability_lane_module(lane)
     if mod is None or not hasattr(mod, "run_prompt"):
         return out
@@ -321,21 +385,36 @@ def reprobe_rejected(lane):
             finally:
                 lane_dispatch.resolve_release_explicit_lane(lane)
         except Exception:
+            # Admission or transport can fail independently for each model.
+            # An unfinished attempt never prevents the next probe.
             out["still"].append(model)
             continue
         if not result.get("text") or result.get("error"):
+            # The probe itself supplied no usable success evidence. This model
+            # remains marked and can be tried again by a later maintenance run.
             out["still"].append(model)
             continue
         # Record the successful probe before clearing the durable mark.
-        corpus.resolve_calls_record_call(provider=provider, model=model, kind="subscription", cost=0.0,
-                                         in_tok=int(result.get("in_tok") or 0), out_tok=result.get("out_tok"),
-                                         latency=result.get("latency"), intent="spendguard:lane-reprobe",
-                                         executor=lane, outcome="ok", served_call_row=False)
-        out["recovered"].append(model)
-        reliability.note_lane_model_ok(lane, model)
-    if out["recovered"]:
-        served = list(reference_data_accessors.resolve_lane_model_ids(lane) or [])
-        audit_merge_lane_marks(lane, served + out["recovered"], out["still"])
+        # A lost call row cannot be used to claim audited recovery. Continue
+        # probing the remaining models even if this model's write fails.
+        out["observed_success"].append(model)
+        try:
+            corpus.resolve_calls_record_call(provider=provider, model=model, kind="subscription", cost=0.0,
+                                             in_tok=int(result.get("in_tok") or 0), out_tok=result.get("out_tok"),
+                                             latency=result.get("latency"), intent="spendguard:lane-reprobe",
+                                             executor=lane, outcome="ok", served_call_row=False)
+        except Exception as exc:
+            # A failed row write leaves admission conservative for this model.
+            # The remote success remains in the result for diagnostics, while
+            # the next model still gets its own independent probe attempt.
+            out["maintenance_gaps"].append({"model": model, "step": "record_success",
+                                            "error_class": type(exc).__name__})
+            out["still"].append(model)
+            continue
+        recorded_success.append(model)
+    finalize_reprobe_recovery(lane, rejected, recorded_success, out)
+    # The result preserves observed and committed stages independently, so a
+    # maintenance gap never turns a successful probe into a false failure.
     return out
 
 
@@ -397,7 +476,8 @@ def expire_lane_unserved_marks(lane):
     return expire_servability_marks(lane, _int_cfg, _servability_provider_lanes, _LANE_MARK_TTL_HOURS_DEFAULT)
 
 
-def audit_merge_lane_marks(lane, served, rejected, asof=None, *, basis=None):
+def audit_merge_lane_marks(lane, served, rejected, asof=None, *, basis=None, listing_ids=None):
     """Write one ledger record for each state transition before merging catalog sets."""
     from ._lane_servability_evidence import merge_servability_marks_with_audit
-    return merge_servability_marks_with_audit(lane, served, rejected, _servability_provider_lanes, asof=asof, basis=basis)
+    return merge_servability_marks_with_audit(lane, served, rejected, _servability_provider_lanes,
+                                               asof=asof, basis=basis, listing_ids=listing_ids)

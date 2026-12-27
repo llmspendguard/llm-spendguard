@@ -195,7 +195,12 @@ def isolate_nested_ledger_write(connection, *, sql_connection=None, acquire_sqli
                 sqlite3.Connection.execute(native_connection, f"PRAGMA busy_timeout={previous_timeout}")
     savepoint_name = LEDGER_NESTED_SAVEPOINT_PREFIX + str(next(_ledger_nested_savepoint_sequence))
     previous_defer = ledger_connection_commit_deferred(connection)
-    connection._ledger_bulk_commit_deferred = True
+    # Plain SQLite connections cannot hold the commit-deferral marker; their
+    # savepoint still protects the nested write and is cleaned up below.
+    # Wrapped ledger connections retain the marker across nested scopes.
+    tracks_commit_deferral = hasattr(connection, "__dict__")
+    if tracks_commit_deferral:
+        connection._ledger_bulk_commit_deferred = True
     try:
         statement_connection.execute(f"SAVEPOINT {savepoint_name}")
         try:
@@ -220,7 +225,8 @@ def isolate_nested_ledger_write(connection, *, sql_connection=None, acquire_sqli
                 getattr(connection, "_ledger_writer_schema_keys", set()).clear()
             raise
     finally:
-        connection._ledger_bulk_commit_deferred = previous_defer
+        if tracks_commit_deferral:
+            connection._ledger_bulk_commit_deferred = previous_defer
 
 
 def ledger_bulk_scope_matches(path):
@@ -907,5 +913,5 @@ ledger_write_decorators.set_decorator_is_deliberate_stop_provider(
 ledger_writer_accessors.set_ledger_writer_accessors(
     current_ledger_writer_connection, run_ledger_write, deadline_ledger_writer_lock,
     abort_current_ledger_writer_transaction, ledger_connection_commit_deferred,
-    require_ledger_writer_request_live, isolate_nested_ledger_write,
+    require_ledger_writer_request_live, isolate_nested_ledger_write, config,
 )
