@@ -11,10 +11,34 @@ import inspect
 import json
 from pathlib import Path
 import sys
-from types import MappingProxyType
+from types import MappingProxyType, UnionType
+from typing import Union, get_args, get_origin
 
 PIN_PATH = Path(__file__).parent / 'fixtures' / 'capability_surface_digests_e7bfc413.json'
 EDITABLE_CATALOGUE_RESOURCE = 'capability_catalog_editable.sqlite3'
+
+
+class PinnedOptionalAnnotation:
+    def __init__(self, item):
+        self.item = item
+
+    def __repr__(self):
+        return f'Optional[{inspect.formatannotation(self.item)}]'
+
+
+def canonicalize_capability_pin_signature(signature):
+    """Render declared optional annotations identically across Python minors."""
+    def normalize_annotation(annotation):
+        if get_origin(annotation) in (Union, UnionType):
+            members = get_args(annotation)
+            if len(members) == 2 and type(None) in members:
+                return PinnedOptionalAnnotation(next(member for member in members if member is not type(None)))
+        return annotation
+
+    parameters = [parameter.replace(annotation=normalize_annotation(parameter.annotation))
+                  for parameter in signature.parameters.values()]
+    return str(signature.replace(parameters=parameters,
+                                 return_annotation=normalize_annotation(signature.return_annotation)))
 
 
 def normalize_pinned_default(value):
@@ -83,7 +107,8 @@ def collect_capability_surface_output_pins():
                       for parameter in signature.parameters.values()]
         api_output[name] = {'capability': wrapper.capability.id, 'variant': asdict(wrapper.variant),
                             'documentation': wrapper.__doc__, 'mapping_defaults': defaults,
-                            'signature': str(signature.replace(parameters=parameters))}
+                            'signature': canonicalize_capability_pin_signature(
+                                signature.replace(parameters=parameters))}
     tools = {}
 
     class GeneratedSurfaceBindings:

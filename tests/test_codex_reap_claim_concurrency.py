@@ -142,8 +142,9 @@ def check_reap_claim_dead_owner_recovery():
     job_id, target = create_reap_claim_fixture()
     with tempfile.TemporaryDirectory() as directory:
         stderr_path = Path(directory) / "owner-stderr"
-        ready, sender = multiprocessing.Pipe(duplex=False)
-        owner = multiprocessing.Process(target=install_claim_before_reaper_is_killed,
+        context = multiprocessing.get_context("spawn")
+        ready, sender = context.Pipe(duplex=False)
+        owner = context.Process(target=install_claim_before_reaper_is_killed,
                                         args=(target, sender))
         start_reap_claim_owner_capturing_stderr(owner, stderr_path)
         sender.close()
@@ -180,8 +181,9 @@ def fail_reap_claim_owner_for_stderr(stderr_path, sender):
 def check_reap_claim_owner_exit_reports_stderr():
     with tempfile.TemporaryDirectory() as directory:
         stderr_path = Path(directory) / "owner-stderr"
-        ready, sender = multiprocessing.Pipe(duplex=False)
-        owner = multiprocessing.Process(target=fail_reap_claim_owner_for_stderr, args=(stderr_path, sender))
+        context = multiprocessing.get_context("spawn")
+        ready, sender = context.Pipe(duplex=False)
+        owner = context.Process(target=fail_reap_claim_owner_for_stderr, args=(stderr_path, sender))
         start_reap_claim_owner_capturing_stderr(owner, stderr_path)
         sender.close()
         try:

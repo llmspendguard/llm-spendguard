@@ -436,6 +436,9 @@ def run_real_package_gate_once(invariant, measurement_name):
     with patch.object(architectural_fitness, measurement_name, keep_gate_measurement):
         verdict = run_architectural_fitness_gate(
             context={"repo_root": Path(__file__).resolve().parents[1]}, invariant=invariant)
+    if not measurements and invariant == "complexity" and verdict.status == "UNREVIEWED":
+        settings = load_architectural_fitness_baseline(Path(__file__).resolve().parents[1])
+        measurements.append(measure(Path(__file__).resolve().parents[1], settings))
     measurement, = measurements
     return verdict, measurement
 

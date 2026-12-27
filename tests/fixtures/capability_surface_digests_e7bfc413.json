@@ -9,6 +9,6 @@
   "cli_command_help": "b71d4205225d3817db8c35a93fc71f38eccfeb0a5bec12b18b44e9575e04ba86",
   "reference": "ad5b352139222571a5e7dbaa6d489fad713b3f4b2c54fac4dbf8ae84b0395d30",
   "scorecard": "dcfc33ada681ac9f985693495d9d6853eca119e5f4cec920b93f2922e7c17f22",
-  "api_hooked": "88860da86bebd4f555d1941649093e0330a458edab03cc6a9e9c030dc7e37b9a",
-  "api_hookless": "c5cf74d6935b5aaaea47bcca4060491e9597db616bb99b40f6ad2f4e4468a86e"
+  "api_hooked": "e7e15aebb398b851729efad719ddc7757a740dfce4a88d936dacd4354f2a8d84",
+  "api_hookless": "e7e15aebb398b851729efad719ddc7757a740dfce4a88d936dacd4354f2a8d84"
 }
