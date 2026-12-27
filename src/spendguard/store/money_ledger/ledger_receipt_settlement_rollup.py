@@ -3,6 +3,8 @@ from datetime import date, timedelta
 import sqlite3
 
 from spendguard.store.reference_data import NANO_USD_PER_USD
+# Resolve writer-owned settings here; projection contexts do not share a settings shape.
+from .ledger_writer_accessors import resolve_ledger_rollup_lock_settings
 from spendguard.store.spend_search import (attach_call_time_disclosure, attach_direct_call_time_disclosure,
                                           bind_ledger_time_bound, ledger_nullable_call_time_predicate,
                                           normalize_ledger_time_bound)
@@ -72,7 +74,8 @@ def maintain_receipt_settlement_rollup(context, boundary, deadline, day_limit, p
     return maintain_daily_projection(context, boundary, deadline, day_limit, _initialize_receipt_settlement_rollup,
                                      _rebuild_receipt_settlement_day, RECEIPT_SETTLEMENT_STATE_TABLE,
                                      RECEIPT_SETTLEMENT_DIRTY_TABLE, progress, RECEIPT_SETTLEMENT_SOURCE_TABLE,
-                                     RECEIPT_SETTLEMENT_TIME_COLUMN)
+                                     RECEIPT_SETTLEMENT_TIME_COLUMN,
+                                     lock_settings=resolve_ledger_rollup_lock_settings())
 
 
 def receipt_settlement_rollup_ready(connection, boundary):

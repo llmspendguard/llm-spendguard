@@ -7,6 +7,8 @@ from decimal import Decimal
 import sqlite3
 
 from spendguard.store.reference_data import NANO_USD_PER_USD
+# Resolve writer-owned settings here; projection contexts do not share a settings shape.
+from .ledger_writer_accessors import resolve_ledger_rollup_lock_settings
 from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
 from .ledger_push_rollup import (RECEIPT_EST_FILTER, ReceiptRollupNotReady, daily_projection_is_ready,
                                  initialize_daily_projection_state, maintain_daily_projection)
@@ -110,7 +112,8 @@ def maintain_receipt_est_rollup(context, boundary, deadline, day_limit, progress
     return maintain_daily_projection(context, boundary, deadline, day_limit, _initialize_receipt_est_rollup,
                                      lambda connection, day, money: _rebuild_receipt_est_rollup_day(
                                          connection, day, money, context._COUNTABLE),
-                                     RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE, progress)
+                                     RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE, progress,
+                                     lock_settings=resolve_ledger_rollup_lock_settings())
 
 
 def read_receipt_est_rollup(ledger, month_start, month_end, boundary, request_maintenance, *, basis=False, selected_project=None):

@@ -3,6 +3,8 @@ import datetime
 import sqlite3
 
 from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
+# Resolve writer-owned settings here; projection contexts do not share a settings shape.
+from .ledger_writer_accessors import resolve_ledger_rollup_lock_settings
 from .ledger_money_aggregation import LLM_USD_COLS, _DecSum
 from .ledger_push_rollup import ReceiptRollupNotReady, initialize_daily_projection_state, maintain_daily_projection
 
@@ -53,7 +55,8 @@ def maintain_project_spend_rollup(context, boundary, deadline, day_limit, progre
     return maintain_daily_projection(context, boundary, deadline, day_limit, _initialize_project_spend_rollup,
                                      lambda connection, day, money: _rebuild_project_spend_day(
                                          connection, day, money, context._daily_rollup_nano_expression),
-                                     PROJECT_SPEND_STATE_TABLE, PROJECT_SPEND_DIRTY_TABLE, progress)
+                                     PROJECT_SPEND_STATE_TABLE, PROJECT_SPEND_DIRTY_TABLE, progress,
+                                     lock_settings=resolve_ledger_rollup_lock_settings())
 
 
 def require_project_spend_coverage(connection, boundary, since=None, until=None, *,

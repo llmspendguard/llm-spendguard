@@ -3,6 +3,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from spendguard.store.reference_data import NANO_USD_PER_USD
+# Resolve writer-owned settings here; projection contexts do not share a settings shape.
+from .ledger_writer_accessors import resolve_ledger_rollup_lock_settings
 from .ledger_project_spend_rollup import require_project_spend_coverage
 from .ledger_push_rollup import (RECEIPT_EST_FILTER, ReceiptRollupNotReady,
                                  initialize_daily_projection_state, maintain_daily_projection)
@@ -51,7 +53,8 @@ def _rebuild_project_est_day(connection, day, money):
 def maintain_project_est_rollup(context, boundary, deadline, day_limit, progress=None):
     """Advance estimate backfill and correction repairs under the shared writer lease."""
     return maintain_daily_projection(context, boundary, deadline, day_limit, _initialize_project_est_rollup,
-                                     _rebuild_project_est_day, PROJECT_EST_STATE_TABLE, PROJECT_EST_DIRTY_TABLE, progress)
+                                     _rebuild_project_est_day, PROJECT_EST_STATE_TABLE, PROJECT_EST_DIRTY_TABLE,
+                                     progress, lock_settings=resolve_ledger_rollup_lock_settings())
 
 
 def read_project_est_rollup(connection, since, until, boundary, project=None):
