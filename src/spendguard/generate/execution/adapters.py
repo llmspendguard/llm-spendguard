@@ -2356,7 +2356,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             return {**base, "lane_recovery": _recovery.events, "text": s["text"], "in_tok": s.get("in_tok", 0), "out_tok": s.get("out_tok", 0),
                     "latency": s.get("latency", 0.0), "cost": 0.0, "executor": lane_name,
                     "effort": _applied_eff, "finish_reason": s.get("finish_reason"), "error": None,
-                    "in_tok_basis": s.get("in_tok_basis"), "prompt_consumption": s.get("prompt_consumption"),
+                    "output_limit_sent": s.get("output_limit_sent"), "in_tok_basis": s.get("in_tok_basis"), "prompt_consumption": s.get("prompt_consumption"),
                     "prompt_messages": s.get("prompt_messages", 1),
                     "vendor_turns": s.get("vendor_turns"),
                     "listing_unverified": _listing_unverified}
@@ -3716,7 +3716,10 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
                 from ... import dispatch as _dsp       # this vendor's dynamic connection window (universal — NOT subtyped);
                 _dsp.shrink_connection_window(_window_key)   # the single window-LOSS point (its own handler propagates a stop)
             return {**r, "truncated": None}                   # an errored call was not truncated, it failed
-        trunc = bulkgate.resolve_is_truncated(r.get("finish_reason"), r.get("out_tok"), budget)
+        # A limit that was never sent cannot have cut the reply. Most plan routes have no output limit and only estimate
+        # the reply size, so a plan route's reply is compared with the limit that route says it sent, or with none.
+        _limit_sent = r.get("output_limit_sent") if _window_key == f"lane:{_executor}" else budget
+        trunc = bulkgate.resolve_is_truncated(r.get("finish_reason"), r.get("out_tok"), _limit_sent)
         # REASONING MODELS SPEND THE BUDGET WHERE YOU CANNOT SEE IT. On gpt-5/o-series the hidden reasoning
         # tokens are billed against max_tokens, so a cap that looks generous — 4000 — can be consumed
         # entirely by reasoning, and what comes back is a well-formed response whose visible text is "".
@@ -3741,7 +3744,7 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
                 # genuine tiny output it would drag the learned recommend DOWN and the class would re-fire low forever;
                 # censoring it lets the successful heal's large out_tok become the recommend the next call starts from.
                 _fr = "length" if r.get("empty_answer") else r.get("finish_reason")
-                bulkgate.resolve_note_response(_sig_key, model, r.get("out_tok"), max_tokens=budget,
+                bulkgate.resolve_note_response(_sig_key, model, r.get("out_tok"), max_tokens=_limit_sent,
                                        finish_reason=_fr)   # per-model key (see _sig_key above)
                 # GUARDRAIL E — PER-CALL RUNAWAY BREAKER. out_tok many times the class's MEASURED p99 (norm read
                 # PRE-call as _mx0, so the runaway can't inflate its own baseline) is a runaway the loose reasoning
