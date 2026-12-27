@@ -11,12 +11,15 @@ import threading
 import textwrap
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
+from concurrent.futures import ThreadPoolExecutor
 
 from _private_module_time import private_module_time
+from _runner_budget_calibration import effective_runner_budget_scale
 
 from spendguard.manage.token_operations import lane_queue
 
 DEFERRAL_TEST_BUDGET_SECONDS = 0.05
+MAINTENANCE_WRITER_GUARD_SECONDS = 30
 
 
 def check_background_maintenance_status():
@@ -72,7 +75,9 @@ def test_maintenance_retries_immediate_locked_error():
     error.sqlite_errorcode = sqlite3.SQLITE_LOCKED
     connection = MagicMock(in_transaction=False)
     operation = MagicMock(side_effect=[error, 1, 0])
-    result = lane_queue.run_maintenance_batches(operation, 1.0, connection=connection)
+    with patch.object(lane_queue, "time", private_module_time(
+            lane_queue, monotonic=Mock(return_value=0.0), sleep=Mock())):
+        result = lane_queue.run_maintenance_batches(operation, 1.0, connection=connection)
     assert result["moved"] == 1
     assert result["remaining"] == 0
     assert operation.call_count == 3
@@ -80,12 +85,14 @@ def test_maintenance_retries_immediate_locked_error():
 
 
 def test_maintenance_waits_for_concurrent_writer_then_succeeds():
+    """A batch blocked by a writer completes after that writer releases its lock."""
     with tempfile.TemporaryDirectory() as directory:
         path = str(Path(directory) / "writer.sqlite")
         with sqlite3.connect(path) as setup:
             setup.execute("CREATE TABLE items (value INTEGER)")
         writer_holds_lock = threading.Event()
         release_writer = threading.Event()
+        lock_contention_seen = threading.Event()
         def hold_writer_transaction():
             with sqlite3.connect(path) as writer:
                 writer.execute("INSERT INTO items VALUES (1)")
@@ -93,26 +100,67 @@ def test_maintenance_waits_for_concurrent_writer_then_succeeds():
                 release_writer.wait()
         writer_thread = threading.Thread(target=hold_writer_transaction)
         writer_thread.start()
-        budget_seconds = 2.0
-        release_delay_seconds = 0.05
+        guard_seconds = MAINTENANCE_WRITER_GUARD_SECONDS * effective_runner_budget_scale()
         try:
-            assert writer_holds_lock.wait(budget_seconds)
-            timer = threading.Timer(release_delay_seconds, release_writer.set)
-            timer.start()
-            with sqlite3.connect(path, isolation_level=None) as maintenance:
-                operations = iter((True, False))
-                def insert_after_writer():
-                    if next(operations):
-                        return maintenance.execute("INSERT INTO items VALUES (2)").rowcount
-                    return 0
-                result = lane_queue.run_maintenance_batches(insert_after_writer, budget_seconds, connection=maintenance)
-                assert result["moved"] == 1
-                assert result["remaining"] == 0
-                assert maintenance.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 2
-            timer.join()
+            assert writer_holds_lock.wait(guard_seconds), "writer did not acquire its transaction lock"
+
+            def run_contending_maintenance():
+                with sqlite3.connect(path, isolation_level=None, timeout=0) as maintenance:
+                    inserted = [False]
+
+                    class ImmediateContentionConnection:
+                        @property
+                        def in_transaction(self):
+                            return maintenance.in_transaction
+
+                        def execute(self, statement):
+                            if statement.startswith("PRAGMA busy_timeout="):
+                                return maintenance.execute("PRAGMA busy_timeout=0")
+                            return maintenance.execute(statement)
+
+                        def rollback(self):
+                            return maintenance.rollback()
+
+                    def insert_after_writer():
+                        if not inserted[0]:
+                            try:
+                                count = maintenance.execute("INSERT INTO items VALUES (2)").rowcount
+                            except sqlite3.OperationalError as error:
+                                if error.sqlite_errorcode == sqlite3.SQLITE_BUSY:
+                                    lock_contention_seen.set()
+                                raise
+                            inserted[0] = True
+                            return count
+                        return 0
+
+                    with patch.object(lane_queue, "time", private_module_time(
+                            lane_queue, monotonic=Mock(return_value=0.0))):
+                        result = lane_queue.run_maintenance_batches(
+                            insert_after_writer, guard_seconds, connection=ImmediateContentionConnection())
+                return result
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                try:
+                    completed = pool.submit(run_contending_maintenance)
+                    assert lock_contention_seen.wait(guard_seconds), "maintenance never met the writer's lock"
+                    assert writer_holds_lock.is_set() and not release_writer.is_set()
+                    release_writer.set()
+                    try:
+                        result = completed.result(timeout=guard_seconds)
+                    except TimeoutError as error:
+                        if completed.done():
+                            raise
+                        raise AssertionError("maintenance did not finish after writer release") from error
+                    assert result["moved"] == 1
+                    assert result["remaining"] == 0
+                finally:
+                    release_writer.set()
+            with sqlite3.connect(path) as verification:
+                assert verification.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 2
         finally:
             release_writer.set()
-            writer_thread.join()
+            writer_thread.join(guard_seconds)
+            assert not writer_thread.is_alive(), "writer did not finish after release"
 
 
 def test_ledger_maintenance_records_bounded_metadata_backfill():
