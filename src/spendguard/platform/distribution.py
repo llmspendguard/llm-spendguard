@@ -21,7 +21,9 @@ import fcntl
 import io
 import shutil
 import signal
+import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -52,7 +54,7 @@ WHEEL_SOURCE_ROOT = "src/"
 WHEEL_IDENTITY_METADATA_FIELDS = ("Name", "Version", "Requires-Python")
 WHEEL_BUILD_GENERATOR_FIELD = "Generator:"
 SQLITE_FILE_HEADER = b"SQLite format 3\x00"
-CATALOG_COMPILER_CACHE_KEY_STATEMENT = """INSERT INTO "compile_meta" VALUES('source_content_hash',"""
+CATALOG_COMPILER_CACHE_KEY = "source_content_hash"
 ACCEPTANCE_METERED_MESSAGE_FRAMING_TOKENS = 4096
 ACCEPTANCE_ROUTE_ANSWERS_PROMISE_ID = "route-answers"
 ACCEPTANCE_CUTOFF_PROMISE_ID = "cut-off-call-contained"
@@ -160,6 +162,53 @@ def read_acceptance_attestation(tag_message):
     return attested
 
 
+def _wheel_sqlite_row_bytes(row):
+    """Frame each SQLite value by storage class and exact payload length."""
+    encoded = bytearray()
+    for value in row:
+        if value is None:
+            storage_class, payload = b"N", b""
+        elif isinstance(value, int):
+            storage_class, payload = b"I", str(value).encode("ascii")
+        elif isinstance(value, float):
+            storage_class, payload = b"R", struct.pack("!d", value)
+        elif isinstance(value, str):
+            storage_class, payload = b"T", value.encode("utf-8", "surrogateescape")
+        else:
+            storage_class, payload = b"B", bytes(value)
+        encoded.extend(storage_class)
+        encoded.extend(str(len(payload)).encode("ascii"))
+        encoded.extend(b":")
+        encoded.extend(payload)
+    return bytes(encoded)
+
+
+def _wheel_sqlite_content_identity(content):
+    """Hash SQLite schema and row multisets, independent of file layout."""
+    digest = hashlib.sha256()
+    with contextlib.closing(sqlite3.connect(":memory:")) as connection:
+        connection.text_factory = lambda raw: raw.decode("utf-8", "surrogateescape")
+        connection.deserialize(content)
+        connection.execute("PRAGMA query_only=ON")
+        schema = connection.execute("SELECT type, name, tbl_name, sql FROM sqlite_master").fetchall()
+        for encoded in sorted(_wheel_sqlite_row_bytes(row) for row in schema):
+            digest.update(b"S")
+            digest.update(_wheel_sqlite_row_bytes((encoded,)))
+        for table in sorted(row[1] for row in schema if row[0] == "table"):
+            quoted = '"' + table.replace('"', '""') + '"'
+            cursor = connection.execute(f"SELECT * FROM {quoted}")
+            columns = [description[0] for description in cursor.description]
+            cache_key_position = columns.index("key") if table == "compile_meta" and "key" in columns else None
+            rows = (_wheel_sqlite_row_bytes(row) for row in cursor
+                    if cache_key_position is None or row[cache_key_position] != CATALOG_COMPILER_CACHE_KEY)
+            digest.update(b"T")
+            digest.update(_wheel_sqlite_row_bytes((table,)))
+            for encoded in sorted(rows):
+                digest.update(b"R")
+                digest.update(_wheel_sqlite_row_bytes((encoded,)))
+    return digest.hexdigest()
+
+
 def _wheel_member_identity(name, content):
     """Hash every wheel member except RECORD and the build tool's WHEEL version line."""
     if name.endswith(".dist-info/RECORD"):
@@ -167,6 +216,8 @@ def _wheel_member_identity(name, content):
     if name.endswith(".dist-info/WHEEL"):
         content = b"".join(line for line in content.splitlines(keepends=True)
                            if not line.startswith(WHEEL_BUILD_GENERATOR_FIELD.encode()))
+    if content.startswith(SQLITE_FILE_HEADER):
+        return _wheel_sqlite_content_identity(content)
     return hashlib.sha256(content).hexdigest()
 
 
