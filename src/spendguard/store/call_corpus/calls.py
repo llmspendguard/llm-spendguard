@@ -1077,17 +1077,17 @@ def _highest_catalog_limits(provider):
     catalogue, so a missing fact can only raise the bound.
     """
     from spendguard.store.reference_data import model_catalog, pricing
-    records = model_catalog.all_records()
     limits = {}
     for scope, own in ((f"{provider}'s catalogue entries", provider), ("the whole catalogue", None)):
         cards = [card for card in pricing.PRICING.values() if own is None or card.get("provider") == own]
-        models = [model for model, record in records.items() if own is None or record.get("provider") == own]
-        for name, values in (("in_", [card.get("in_") for card in cards]), ("out", [card.get("out") for card in cards]),
-                             ("ceiling", map(model_catalog.published_ceiling, models)),
-                             ("window", map(model_catalog.context_window, models))):
+        for name, values in (("in_", [card.get("in_") for card in cards]), ("out", [card.get("out") for card in cards])):
             highest = max((value for value in values if value), default=None)
             if highest is not None:
                 limits.setdefault(name, (highest, scope))
+    for name in ("ceiling", "window"):
+        highest = model_catalog.highest_catalog_output_limit(provider, name)
+        if highest is not None:
+            limits[name] = highest
     return limits
 
 

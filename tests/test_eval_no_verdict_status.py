@@ -24,7 +24,8 @@ def test_eval_no_verdict_has_null_score_and_recorded_verdict():
         RuntimeError, OUTPUT_CAP)
     assert verdict["status"] == "could-not-run"
     assert verdict["pass"] is None and verdict["score"] is None
-    assert "unknown_judge_input_limit" in verdict["failure"] and JUDGE in verdict["failure"]
+    assert "unknown_judge_input_limit" in verdict["failure"]
+    assert verdict["model"] == JUDGE and verdict["error_class"] == "ValueError"
     assert records[0][0][2] is None and records[0][1]["score"] is None
 
 

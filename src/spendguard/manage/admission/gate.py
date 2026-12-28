@@ -359,14 +359,18 @@ def _estimate_openai_jsonl(data: bytes, intent=None, declared_out=None):
         slot[1] += measured["out_tok"]
         slot[2] += measured["ceiling_out"]
         slot[3] = max(slot[3], measured["request_max"])
-    cost = sum(pricing.batch_cost(m, counts[0], counts[1], provider="openai") for m, counts in by_model.items())
+    prices = {m: pricing.price_or_estimated_bound(m, "openai") for m in by_model}
+    cost = sum(pricing.price_card_token_cost(prices[m][0], counts[0], counts[1], 0, True)
+               for m, counts in by_model.items())
     # WORST CASE — every request to its SEND ceiling. For the SEPARATE ceiling guard (_worst_case_check), never the estimate.
-    worst_case_cost = sum(pricing.batch_cost(m, counts[0], counts[2], provider="openai") for m, counts in by_model.items())
+    worst_case_cost = sum(pricing.price_card_token_cost(prices[m][0], counts[0], counts[2], 0, True)
+                          for m, counts in by_model.items())
     for row_model, counts in by_model.items():
         implausible = _warn_implausible(row_model, counts[0], 1, per_item_max=(counts[3] or None)) or implausible
     return dict(provider="openai", model=model, requests=n, in_tok=in_tok, out_tok=out, cost=cost,
                 out_basis=out_basis, ceiling_out=ceiling_out, worst_case_cost=worst_case_cost,
-                implausible=implausible, mixed_models=len(by_model) > 1)
+                implausible=implausible, mixed_models=len(by_model) > 1,
+                price_basis={m: basis for m, (_, basis) in prices.items() if basis})
 
 
 def _estimate_anthropic_requests(requests, intent=None, declared_out=None):
@@ -411,15 +415,19 @@ def _estimate_anthropic_requests(requests, intent=None, declared_out=None):
     # THE ESTIMATE BASIS (what the job will PLAUSIBLY emit) — measured(intent) → measured(model) → declared → ceiling,
     # per request × count. This is DISTINCT from the ceiling we SEND: using the ceiling as the estimate over-stated by
     # ~100x and made a $ cap unusable for authorization. out_basis names the basis honestly (no more 'caller-cap' lie).
-    cost = sum(pricing.batch_cost(m, counts[0], counts[1], provider="anthropic") for m, counts in by_model.items())
+    prices = {m: pricing.price_or_estimated_bound(m, "anthropic") for m in by_model}
+    cost = sum(pricing.price_card_token_cost(prices[m][0], counts[0], counts[1], 0, True)
+               for m, counts in by_model.items())
     # WORST CASE — every request runs to its SEND ceiling. Priced for the SEPARATE ceiling guard (_worst_case_check), a
     # backstop that still catches a genuinely runaway request set; NEVER the authorization estimate.
-    worst_case_cost = sum(pricing.batch_cost(m, counts[0], counts[2], provider="anthropic") for m, counts in by_model.items())
+    worst_case_cost = sum(pricing.price_card_token_cost(prices[m][0], counts[0], counts[2], 0, True)
+                          for m, counts in by_model.items())
     for row_model, counts in by_model.items():
         implausible = _warn_implausible(row_model, counts[0], 1, per_item_max=(counts[3] or None)) or implausible
     return dict(provider="anthropic", model=model, requests=n, in_tok=in_tok, out_tok=out, cost=cost,
                 out_basis=out_basis, skipped_no_params=skipped, ceiling_out=ceiling_out, worst_case_cost=worst_case_cost,
-                implausible=implausible, mixed_models=len(by_model) > 1)
+                implausible=implausible, mixed_models=len(by_model) > 1,
+                price_basis={m: basis for m, (_, basis) in prices.items() if basis})
 
 
 def estimate_message_batch(requests, intent=None, declared_out=None):
@@ -1184,7 +1192,13 @@ _rt_record = _admission_accessors.resolve__rt_record
 def _rt_precheck(provider, model, in_tok, est_out):
     try:
         # pass provider: a bare model id hosted by several vendors prices to the WRONG vendor without it (pricing._vendor_qualified)
-        est = pricing.realtime_cost(model, in_tok, est_out, provider=provider) if model else 0.0
+        try:
+            est = pricing.realtime_cost(model, in_tok, est_out, provider=provider) if model else 0.0
+            basis = None
+        except pricing.PriceUnknownError:
+            est, basis = pricing.estimated_model_token_cost(model, provider, in_tok, est_out)
+        if basis:
+            _gate_warn_once(f"[spend_gate] {model}: {basis}")
         _rt_precheck_usd(provider, model, est)
     except pricing.PriceUnknownError as error:
         _handle_unpriced_estimate(error, surface="realtime", model=model)
@@ -3194,6 +3208,12 @@ def _print_doctor_executor_pool_health(settlement_backlog):
               "and were recorded as finished (this process)")
 
 
+def _print_served_model_vendor_check_notice(pending):
+    count = sum(len(models) for models in pending.values())
+    if count:
+        print(f"  catalog   : {count} served models need vendor check; `spendguard check-prices` lists them")
+
+
 def control_gate_runtime(cmd: str = "status", live: bool = False):
     """Render gate status and return the diagnostic contract.
 
@@ -3576,7 +3596,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                 pass
             try:                                          # PRICE-TABLE FRESHNESS: pricing.freshness() computes it but
                 from ... import pricing as _pr              # nothing surfaced it — a stale $/token silently misprices
-                _v, _age, _stale = _pr.freshness()        # every estimate until someone notices. doctor is where it shows.
+                _v, _age, _stale, _pending = _pr.freshness()  # every estimate until someone notices.
                 if _age is None:
                     print(f"  pricing   : ⚪ curated verify date unparseable ({_v})")
                 elif _stale:
@@ -3585,6 +3605,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                           f"cross-check` to corroborate against LiteLLM + OpenRouter")
                 else:
                     print(f"  pricing   : 🟢 curated prices verified {_v} ({_age}d old, < {_pr.STALE_AFTER_DAYS}d)")
+                _print_served_model_vendor_check_notice(_pending)
             except Exception:
                 pass
             try:                                          # import-name shadowing: reported HERE (the diagnostic

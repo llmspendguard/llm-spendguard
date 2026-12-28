@@ -247,3 +247,16 @@ def merge_synced_catalog_layer(models):
 
     model_catalog.author_catalog_records(_apply_synced_catalog_records, reason=CATALOG_SYNC_AUTHOR_REASON)
     return model_catalog.CatalogOverlaySyncCount(len(set(accepted) - set(skipped)), len(set(skipped)))
+
+
+def sync_provisional_served_catalog_layer():
+    """Refresh missing served rows using only the cached vendor list and downloaded price table."""
+    from .catalog import _load_catalog
+    from . import reference_data_accessors
+
+    data = _load_catalog() or {}
+    table = reference_data_accessors.resolve_pricing_breadth_snapshot()
+    if not data.get("models") or not table:
+        return {"skipped": "served list or price table unavailable"}
+    added = model_catalog.merge_provisional_served_catalog_records(data["models"], table, _catalog_local_author_ids)
+    return {"added": len(added), "models": added}

@@ -1521,22 +1521,31 @@ def acceptance_provider_model(provider):
     return acceptance_metered_model_choice(provider, _metered_target(provider))[0]
 
 
-def acceptance_model_output_bound(model):
-    """Return the first positive catalog bound for an acceptance send, with its recorded kind."""
-    from ...store.reference_data.model_catalog import context_window, default_output_tokens, published_ceiling
+def acceptance_model_output_bound(model, provider=None):
+    """Return a recorded output bound or the largest catalog bound for cost estimation."""
+    from ...store.reference_data.model_catalog import (context_window, default_output_tokens,
+                                                        highest_catalog_output_limit, published_ceiling)
 
     bounds = ((default_output_tokens(model), "vendor_default"),
               (published_ceiling(model), "published_ceiling"),
               (context_window(model), "context_window"))
-    return next(((value, label) for value, label in bounds
-                 if isinstance(value, int) and not isinstance(value, bool) and value > 0), (None, None))
+    known = next(((value, label) for value, label in bounds
+                  if isinstance(value, int) and not isinstance(value, bool) and value > 0), None)
+    if known:
+        return known
+    for field in ("ceiling", "window"):
+        estimate = highest_catalog_output_limit(provider, field)
+        if estimate is not None:
+            value, scope = estimate
+            return value, f"estimated {field} from highest in {scope}; add a sourced catalog fact"
+    return None, None
 
 
 def acceptance_metered_model_choice(provider, configured_model):
     """Keep a bounded configured model, else minimize this vendor's combined input/output rate."""
     from ...store.reference_data.model_catalog import all_records, price_for_date_from_record
 
-    if not configured_model or acceptance_model_output_bound(configured_model)[0] is not None:
+    if not configured_model or acceptance_model_output_bound(configured_model, provider)[0] is not None:
         return configured_model, None
     candidates = []
     for identifier, record in all_records().items():

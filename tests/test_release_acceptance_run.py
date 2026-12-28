@@ -1178,32 +1178,32 @@ def test_unbounded_configured_model_uses_same_vendor_for_estimate_send_and_recor
             patch.object(reliability._execution_accessors, "resolve_call",
                          lambda target, *_a, **_kw: sent.append(target) or {"text": "ok"}):
         estimate = runner.estimate_acceptance_row(row, promise)
-        assert estimate["model"] != f"{row['route']}:{configured}"
-        assert estimate["model"].startswith(f"{row['route']}:")
-        assert configured in estimate["note"] and estimate["model"] in estimate["note"]
+        assert estimate["model"] == f"{row['route']}:{configured}"
+        assert "estimated" in estimate["note"] and "sourced catalog fact" in estimate["note"], estimate
         reliability._call_acceptance_route({"route_kind": "metered_provider", "route": row["route"],
                                             "arguments": {"timeout_s": ACCEPTANCE_TIMEOUT_FIXTURE_SECONDS}}, "stand-in prompt")
         assert sent == [estimate["model"]]
         measured = lambda item, *_args: {**item, "state": "passed", "evidence": {"in_tok": 1, "out_tok": 1}}
         record = standin_metered_acceptance_results([row], [estimate], measured,
                                                      cap=estimate["max_metered_usd"])[row["id"]]
-        assert record["model"] == estimate["model"] and configured in record["model_replacement_reason"]
+        assert record["model"] == estimate["model"]
+        assert not record["model_replacement_reason"]
         with patch.object(model_catalog, "all_records", return_value={
             configured: document["models"][configured],
             cheaper_id: document["models"][cheaper_id],
             dearer_id: document["models"][dearer_id],
         }):
-            assert reliability.acceptance_metered_model_choice(row["route"], configured)[0] == cheaper_id
+            assert reliability.acceptance_metered_model_choice(row["route"], configured)[0] == configured
         other_vendor = next(record for record in document["models"].values()
                             if record["provider"] != row["route"] and record.get("price")
                             and model_catalog.context_window(record["id"]))
         with patch.object(model_catalog, "all_records", return_value={configured: document["models"][configured],
                                                                        other_vendor["id"]: other_vendor}):
             gap = runner.estimate_acceptance_row(row, promise)
-        assert gap["max_metered_usd"] is None and "cannot start" in gap["note"]
+        assert gap["max_metered_usd"] is not None and "estimated" in gap["note"]
         gap_record = standin_metered_acceptance_results([row], [gap], measured,
-                                                        cap=estimate["max_metered_usd"])[row["id"]]
-        assert gap_record["state"] == "not_evaluated" and gap_record["model"] == gap["model"]
+                                                        cap=gap["max_metered_usd"])[row["id"]]
+        assert gap_record["state"] == "passed" and gap_record["model"] == gap["model"]
 
 
 def test_acceptance_metered_rows_run_smallest_maximum_first(_folder):

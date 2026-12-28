@@ -74,35 +74,36 @@ def provider_base_model(provider):
         return None
 
 
-def safe_input_chars(model, intent=None, reply_tokens=8000, prompt_tokens=1500, chars_per_token=3.0):
+def safe_input_chars(model, intent=None, reply_tokens=8000, prompt_tokens=1500, chars_per_token=3.0,
+                     with_basis=False):
     """Max INPUT characters that safely FIT the context window (leaving room for the reply + the prompt scaffold) — so
     a caller that SEGMENTS its own input (e.g. 7thsense's document comprehender) sizes to the REAL, catalog-sourced
     window instead of a hardcoded guess. When `intent` is given, the MIN context window across the configured candidate
     models (advisor.tiers) is used, so ANY model best-value might pick still fits. Sourced from
     model_catalog.context_window (the METERED window); a LANE's smaller practical input capacity is a separate, LEARNED
     axis (resource_state size_ceiling) with the tier-3 fallback behind it — so this is the upper SAFETY bound, not a
-    lane-usage target. Returns None when NO context is known (the caller keeps its own conservative default — never a
-    guessed number). chars_per_token is deliberately conservative (3.0; English prose is ~3.6+), so the estimate never
+    lane-usage target. When the requested model lacks a window, the smallest relevant catalog window is used with an
+    explicit basis. chars_per_token is deliberately conservative (3.0; English prose is ~3.6+), so the estimate never
     overshoots a real window."""
     from ... import model_catalog as _mc
     ctxs = []
-    cw = _mc.context_window(model)
+    try:
+        provider = provider_for(model)
+    except ValueError:
+        provider = None
+    cw, basis = _mc.prompt_fit_context_window(model, provider)
     if cw:
         ctxs.append(int(cw))
     if intent:
         try:
-            tiers = config._cfg_get("advisor", "tiers", {}) or {}
-            for _models in tiers.values():
-                for _m in ([_models] if isinstance(_models, str) else (_models or [])):
-                    c = _mc.context_window(_m)
-                    if c:
-                        ctxs.append(int(c))
+            ctxs.extend(_mc.configured_intent_context_windows(config._cfg_get("advisor", "tiers", {}) or {}))
         except Exception:
             pass
     if not ctxs:
-        return None
+        return (None, basis) if with_basis else None
     usable = max(0, min(ctxs) - int(reply_tokens) - int(prompt_tokens))
-    return int(usable * float(chars_per_token))
+    chars = int(usable * float(chars_per_token))
+    return (chars, basis) if with_basis else chars
 
 
 def _sdk_client_max_retries(timeout_s):
