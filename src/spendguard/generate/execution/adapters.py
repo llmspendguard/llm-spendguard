@@ -27,17 +27,67 @@ from .schema import (  # noqa: F401  (compatibility re-exports remain public fro
     SchemaNotStrictExpressible,
     SCHEMA_JSON_OBJECT,
     OPENAI_STRICT_MAX_ENUM_VALUES,
-    SDK_CONTRACT_UNAVAILABLE_REASON,
     strict_enum_total,
     strict_map_violation,
     json_schema_request,
     schema_capability,
-    generation_support_details,
-    generation_support,
     _openai_strict,
     structured_reply,
     _schema_kind,
 )
+from .vendor_call import anthropic_message_reply
+SDK_CONTRACT_UNAVAILABLE_REASON = "provider SDK generation contract unavailable; requested knobs were not sent"
+
+
+def generation_support_details(provider, model):
+    """The subset of GEN_KNOBS (temperature, top_p, seed) that `provider`/`model`'s METERED API actually honors — the
+    SSOT that maps the caller's ONE standardized determinism surface onto each vendor's real capability, so the same
+    `adapters.call(..., measurement=True, temperature=0, seed=…)` is correct across providers and a knob the vendor
+    cannot take is RECORDED as dropped, never a silent 400 and never silently ignored. A FACT about the vendor API
+    (like schema_capability), not a judgement:
+      • `seed` is an OpenAI (the real 'openai' provider) parameter; anthropic and the other OpenAI-compatible vendors
+        (gemini/zai/moonshot/deepseek) have no seed field, so seed is unsupported there.
+      • `temperature`/`top_p` are sampling knobs a REASONING model rejects or constrains (OpenAI 400s 'temperature
+        does not support 0 with this model'; anthropic ties temperature to the thinking budget), so they are dropped
+        for a reasoning model (reasons_by_default) and determinism there rests on seed where the vendor has it.
+    Returns ``(supported, unavailable_reason)``; the caller records both any dropped knobs and why the installed
+    SDK contract could not be inspected.  The reason is None when the contract was inspectable."""
+    from ... import models as _gm
+    support = set()
+    if not _gm.reasons_by_default(model):                 # non-reasoning: sampling knobs are honored
+        support |= {"temperature", "top_p"}
+    if provider == "openai":                              # seed is OpenAI-only (compat/anthropic have no seed param)
+        support.add("seed")
+    unavailable_reason = None
+    if provider == "anthropic":
+        # The SDK's stream surface is narrower than messages.create in some releases.  In particular, 1.15.0
+        # rejects sampling knobs in Python before opening a request.  The gate wrapper preserves __wrapped__, so
+        # inspect.signature follows through to the installed SDK's real contract.  Intersecting with that contract
+        # keeps this version-independent and records unsupported requested knobs through gen_params_dropped.
+        try:
+            import inspect
+            import anthropic
+            stream_parameters = inspect.signature(anthropic.resources.messages.Messages.stream).parameters
+            support &= set(stream_parameters)
+        except (ImportError, AttributeError, TypeError, ValueError):
+            support.clear()                               # cannot prove the SDK accepts a knob → never send it
+            unavailable_reason = SDK_CONTRACT_UNAVAILABLE_REASON
+    # SUBTRACT knobs the vendor has TOLD us it does not honor — a measured 400 like '`temperature` is deprecated for
+    # this model' recorded as a model fact (models.mark_gen_unsupported), so the SSOT reflects REALITY instead of an
+    # assumption and NEVER advertises a knob that 400s. Claude 5 (e.g. claude-haiku-5-5) deprecated BOTH temperature
+    # and top_p (measured 2026-10-09); the 400 path self-records any future model the same way.
+    try:
+        support -= _gm.unsupported_gen_knobs(model)
+    except Exception:
+        pass
+    return support, unavailable_reason
+
+
+def generation_support(provider, model):
+    """Backward-compatible supported-knob view; observability is consumed by the metered call boundary."""
+    return generation_support_details(provider, model)[0]
+
+
 from .lane_health import (  # noqa: F401  (compatibility re-exports remain public from adapters)
     _raise_no_metered_fallback_refusal,
     _pool_cooldown_s, _max_quota_cool_s,
@@ -2752,10 +2802,12 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 pass                                   # even the warning path must not break the dispatch
     t0 = None
     _cache_read = _cache_write = 0        # prompt-cache usage (read / write tokens), captured per provider below
+    _anthropic_reply_error = None
     _effort_sent = None                   # the reasoning_effort ACTUALLY sent — OpenAI-compat only (set in that branch);
     #                                       anthropic uses a thinking BUDGET, not this param, so it stays None here.
     _eff_requested = None                  # the reasoning tier the CALLER asked for (for the per-call guardrail-A surface)
     _eff_unhonored = False                 # True when that pin could not be honored (minimal→a still-reasoning floor)
+    _anthropic_schema_fallback_reason = None
     try:
         sdk_import_started = time.monotonic()
         if spec["kind"] == "anthropic":
@@ -2810,12 +2862,24 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             from ... import models as _mdl
             _tb = _mdl.thinking_budget(raw, reasoning, max_tokens) if reasoning else None
             if schema is not None:
-                kw.update(json_schema_request("anthropic", schema))
-                if _tb:
+                _schema_request = json_schema_request("anthropic", schema, model=raw)
+                _anthropic_schema_fallback_reason = _schema_request.pop("_schema_fallback_reason", None)
+                _schema_prompt = _schema_request.pop("_schema_prompt", None)
+                if _schema_prompt:
+                    _body = kw["messages"][-1]["content"]
+                    if isinstance(_body, list):
+                        _body[0]["text"] += "\n" + _schema_prompt
+                    else:
+                        kw["messages"][-1]["content"] = _body + "\n" + _schema_prompt
+                kw.update(_schema_request)
+                if _tb and "tool_choice" in _schema_request:
                     config.warn_once("[spendguard] anthropic extended thinking is suppressed under a forced-tool "
                                      "schema (they conflict) — call %r WITHOUT schema to use thinking" % raw)
+                elif _tb:
+                    kw["thinking"] = {"type": "enabled", "budget_tokens": _tb}
             elif _tb:
                 kw["thinking"] = {"type": "enabled", "budget_tokens": _tb}
+            _mdl.apply_call_params(raw, kw, dialect="anthropic")
             # STREAM, always. The SDK REFUSES a non-streaming request whose max_tokens implies a run over ten
             # minutes ("Streaming is required for operations that may take longer than 10 minutes"), and the
             # threshold is the SDK's, not ours — guessing it would be a magic number that silently rots when
@@ -2907,11 +2971,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         _execution_accessors.provider_retry_evidence.reset(_retry_token)
                 else:
                     raise
-            # With a forced tool the answer arrives as tool_use.input, not as text — reading only text blocks
-            # would return "" and look exactly like the empty-response failure.
-            tu = [b for b in m.content if getattr(b, "type", None) == "tool_use"]
-            text = (json.dumps(tu[0].input) if tu
-                    else "".join(b.text for b in m.content if getattr(b, "type", None) == "text"))
+            text, _anthropic_reply_error = anthropic_message_reply(m)
+            _effort_sent = (kw.get("output_config") or {}).get("effort")
             # Anthropic reports cache usage SEPARATELY: input_tokens is the FRESH (uncached) input; a cache READ and a
             # cache WRITE are their own counts. Total read-side input = fresh + cache_read (the write is priced apart).
             _cache_read = int(getattr(m.usage, "cache_read_input_tokens", 0) or 0)
@@ -3346,7 +3407,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 # GUARDRAIL A per-call surface: the caller's requested tier, the effort truly chosen, and whether the pin
                 # could NOT be honored — so spendrails/warden can READ and ABORT on it per call, not just via the counter.
                 "requested_effort": _eff_requested, "chosen_effort": _effort_sent, "effort_unhonored": _eff_unhonored,
-                "finish_reason": _finish, "executor": "api", "error": None}   # metered API path — say so, like a lane says its name
+                "finish_reason": _finish, "executor": "api", "error": _anthropic_reply_error,
+                "schema_fallback_reason": _anthropic_schema_fallback_reason}   # metered API path
     except Exception as e:
         # A DELIBERATE STOP (a spend refusal like EffortNotHonored, a drawn-on-purpose deadline, a containment stop)
         # must PROPAGATE out of the metered path — never be swallowed into the {error, error_type} dict below, which a

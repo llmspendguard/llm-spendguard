@@ -42,7 +42,7 @@ LAYERING_FIELD_PROVENANCE = "field_provenance"
 # Every numeric price field the catalogue record carries, read from the catalogue's own data contract.
 LAYERING_RATE_FIELDS = tuple(sorted(
     name.split(".", 1)[1] for name, (kind, _presence) in model_catalog.MODEL_CATALOG_COMPLETENESS_CONTRACT.items()
-    if name.startswith(LAYERING_SINGLE_PRICE + ".") and kind == "number"))
+    if name.startswith(LAYERING_SINGLE_PRICE + ".") and name.count(".") == 1 and kind == "number"))
 # The fields the cost formula reads for each token type; each must be one the contract names.
 INPUT_RATE, OUTPUT_RATE, CACHE_READ_RATE = "in_", "out", "cached_in"
 BATCH_INPUT_RATE, BATCH_OUTPUT_RATE, BATCH_CACHE_READ_RATE = "batch_in", "batch_out", "batch_cached_in"

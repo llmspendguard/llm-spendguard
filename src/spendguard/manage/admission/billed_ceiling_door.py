@@ -244,7 +244,13 @@ def _eval_pricing_request(judge, prompt, schema, output_cap):
                   if cacheable_system(_EVAL_SYS) else _EVAL_SYS)
         request = {"model": raw, "max_tokens": output_cap, "system": system,
                    "messages": [{"role": "user", "content": prompt}]}
-        request.update(json_schema_request(provider, schema))
+        schema_request = json_schema_request(provider, schema, model=raw)
+        schema_prompt = schema_request.pop("_schema_prompt", None)
+        schema_request.pop("_schema_fallback_reason", None)
+        if schema_prompt:
+            request["messages"][-1]["content"] += "\n" + schema_prompt
+        request.update(schema_request)
+        apply_model_call_params(raw, request, dialect="anthropic")
     else:
         request = {"model": raw, "max_tokens": output_cap,
                    "messages": [{"role": "system", "content": _EVAL_SYS},

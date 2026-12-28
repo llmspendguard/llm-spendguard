@@ -29,6 +29,8 @@ PROBE_CAP = 16
 OPENAI_MODEL = CATALOG["gpt-5-mini"]["id"]
 PROBE_TEXT = "offline request"
 BATCH_ID = "offline-batch"
+BATCH_CREATED_AT = "2025-01-01T00:00:00Z"
+BATCH_EXPIRES_AT = "2025-01-02T00:00:00Z"
 EVENT = {"type": "message_start", "message": {"id": "msg_offline", "type": "message", "role": "assistant", "model": PROBE_MODEL, "content": [], "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 0}}}
 
 
@@ -61,7 +63,7 @@ def test_long_batch_probe_real_sdk(mode="apply"):
         requests_seen.append(payload)
         if "requests" in payload:
             assert json.dumps(payload["requests"], separators=(",", ":")).encode() == original
-            return httpx.Response(200, json={"id": BATCH_ID, "type": "message_batch", "processing_status": "in_progress", "request_counts": {"processing": 1, "succeeded": 0, "errored": 0, "canceled": 0, "expired": 0}, "created_at": "2025-01-01T00:00:00Z", "expires_at": "2025-01-02T00:00:00Z", "archived_at": None, "cancel_initiated_at": None, "ended_at": None, "results_url": None})
+            return httpx.Response(200, json={"id": BATCH_ID, "type": "message_batch", "processing_status": "in_progress", "request_counts": {"processing": 1, "succeeded": 0, "errored": 0, "canceled": 0, "expired": 0}, "created_at": BATCH_CREATED_AT, "expires_at": BATCH_EXPIRES_AT, "archived_at": None, "cancel_initiated_at": None, "ended_at": None, "results_url": None})
         assert payload.get("stream") is True, payload
         assert payload["max_tokens"] == PROBE_CAP and payload["model"] == PROBE_MODEL, payload
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=event_stream)
@@ -187,6 +189,35 @@ def test_preflight_gate_path():
     assert callable(gate._est_anth_msg) and callable(gate._rt_precheck) and callable(gate._record_rt)
 
 
+def test_refusing_model_batch_wire_uses_json_format():
+    model = CATALOG["claude-opus-5-6"]["id"]
+    schema = {"type": "object", "required": ["answer"],
+              "properties": {"answer": {"type": "string"}}}
+    rows, _ = submit.build_message_batch_requests([PROBE_TEXT], model, schema=schema)
+    observed = []
+
+    def serve_batch(request):
+        observed.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": BATCH_ID, "type": "message_batch", "processing_status": "in_progress",
+            "request_counts": {"processing": 1, "succeeded": 0, "errored": 0, "canceled": 0, "expired": 0},
+            "created_at": BATCH_CREATED_AT, "expires_at": BATCH_EXPIRES_AT,
+            "archived_at": None, "cancel_initiated_at": None, "ended_at": None, "results_url": None,
+        })
+
+    client = anthropic.Anthropic(api_key=uuid.uuid4().hex, max_retries=0,
+                                 http_client=httpx.Client(transport=httpx.MockTransport(serve_batch)))
+    try:
+        client.messages.batches.create(requests=rows)
+    finally:
+        client.close()
+    assert len(observed) == 1
+    params = observed[0]["requests"][0]["params"]
+    assert "tool_choice" not in params
+    assert params["output_config"]["format"]["type"] == "json_schema"
+    assert params["output_config"]["effort"] == "medium"
+
+
 def main():
     for mode in ("apply", ""):
         test_long_batch_probe_real_sdk(mode)
@@ -195,6 +226,7 @@ def main():
     test_uncapped_anthropic_probe()
     test_preflight_hint_origin_and_identity()
     test_preflight_gate_path()
+    test_refusing_model_batch_wire_uses_json_format()
     print("OK test_batch_preflight_accepts_long_output_request")
 
 

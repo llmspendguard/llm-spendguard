@@ -90,6 +90,10 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.embed_max_batch.source": ("str", "required"),
     "capabilities.embed_max_batch.value": ("positive_int", "required"),
     "capabilities.function_calling": ("bool", "optional"),
+    "capabilities.forced_tool_choice": ("dict", "optional"),
+    "capabilities.forced_tool_choice.value": ("bool", "required"),
+    "capabilities.forced_tool_choice.source": ("str", "required"),
+    "capabilities.forced_tool_choice.verified": ("date", "required"),
     "capabilities.image_input": ("dict", "optional"),
     "capabilities.image_input.formats": ("list", "required"),
     "capabilities.image_input.header": ("dict", "required"),
@@ -147,6 +151,19 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "price.batch_out": ("number", "optional"),
     "price.cached_in": ("number", "optional"),
     "price.cache_write": ("number", "optional"),
+    "price.cache_write_1h": ("number", "optional"),
+    "price.long_context": ("dict", "optional"),
+    "price.long_context.threshold_prompt_tokens": ("positive_int", "required"),
+    "price.long_context.in_": ("number", "required"),
+    "price.long_context.out": ("number", "required"),
+    "price.long_context.cached_in": ("number", "required"),
+    "price.long_context.cache_write": ("number", "required"),
+    "price.long_context.cache_write_1h": ("number", "required"),
+    "price.long_context.batch_in": ("number", "required"),
+    "price.long_context.batch_out": ("number", "required"),
+    "price.long_context.batch_cached_in": ("number", "required"),
+    "price.long_context.source": ("str", "required"),
+    "price.long_context.verified": ("date", "required"),
     "price.in_": ("number", "required"),
     "price.out": ("number", "required"),
     "price.source": ("str", "required"),
@@ -1367,6 +1384,63 @@ def model_capability(model_id, name):
     return None
 
 
+def anthropic_forced_tool_choice_fact(model_id):
+    """Sourced per-model forced-tool permission, or None when no catalog fact exists."""
+    record = model_record(model_id)
+    if not record or record.get("provider") != "anthropic":
+        return None
+    fact = (record.get("capabilities") or {}).get("forced_tool_choice")
+    return fact.get("value") if isinstance(fact, dict) and isinstance(fact.get("value"), bool) else None
+
+
+ANTHROPIC_LOCAL_ONLY_SCHEMA_KEYS = frozenset((
+    "minLength", "maxLength", "pattern", "minimum", "maximum", "exclusiveMinimum",
+    "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "uniqueItems",
+    "minProperties", "maxProperties",
+))
+ANTHROPIC_PRESERVED_SCHEMA_KEYS = frozenset((
+    "type", "properties", "required", "additionalProperties", "items", "enum", "description", "nonempty",
+))
+
+
+def anthropic_json_format_node_violation(schema, path):
+    """Explain a constraint the JSON output grammar cannot preserve."""
+    unsupported = ANTHROPIC_LOCAL_ONLY_SCHEMA_KEYS.intersection(schema)
+    if unsupported:
+        return "%s uses locally validated constraint %s" % (path, sorted(unsupported)[0])
+    unfamiliar = set(schema).difference(ANTHROPIC_PRESERVED_SCHEMA_KEYS)
+    if unfamiliar:
+        return "%s uses an unverified schema keyword %s" % (path, sorted(unfamiliar)[0])
+    if "type" in schema and not isinstance(schema["type"], str):
+        return "%s uses a non-scalar type declaration" % path
+    if "items" in schema and not isinstance(schema["items"], dict):
+        return "%s uses non-schema array items" % path
+    if schema.get("additionalProperties") is True or isinstance(schema.get("additionalProperties"), dict):
+        return "%s permits dynamic keys" % path
+    if schema.get("type") == "object":
+        properties = schema.get("properties") or {}
+        optional = set(properties).difference(schema.get("required") or ())
+        if optional:
+            return "%s has optional property %s" % (path, sorted(optional)[0])
+    return None
+
+
+def anthropic_json_format_violation(schema, path="$"):
+    """Find the first schema rule requiring prompt output and local validation."""
+    if not isinstance(schema, dict):
+        return None
+    violation = anthropic_json_format_node_violation(schema, path)
+    if violation:
+        return violation
+    for key, child in (schema.get("properties") or {}).items():
+        violation = anthropic_json_format_violation(child, "%s.%s" % (path, key))
+        if violation:
+            return violation
+    if isinstance(schema.get("items"), dict):
+        return anthropic_json_format_violation(schema["items"], path + "[]")
+    return None
+
+
 def as_price_table():
     """The catalog projected in memory: {provider: {model_id: {in_, out, cached_in, batch_in,
     batch_out, [batch_cached_in], _source}}}. The ONE place that knows how a catalog record becomes a price row —
@@ -1379,7 +1453,8 @@ def as_price_table():
         if p.get("in_") is None:
             continue
         prov = rec.get("provider") or "?"
-        row = {k: p[k] for k in ("in_", "out", "cached_in", "batch_in", "batch_out", "batch_cached_in") if k in p and p[k] is not None}
+        row = {k: p[k] for k in ("in_", "out", "cached_in", "cache_write", "cache_write_1h",
+                                 "batch_in", "batch_out", "batch_cached_in", "long_context") if k in p and p[k] is not None}
         src = p.get("source")
         if src:
             row["_source"] = src

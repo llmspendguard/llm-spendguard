@@ -804,9 +804,9 @@ def build_message_batch_requests(tasks, model, *, system=None, max_out=None, sch
     authority (dialect='anthropic') so a caller can never send a model-wrong param; `custom_id` is preserved VERBATIM
     (the caller's mapping key, returned on each result line); `system` rides the Anthropic TOP-LEVEL `system` param
     (NOT a system-role message — that is the Messages-API shape); structured output rides the SAME
-    adapters.json_schema_request('anthropic', …) forced-tool binding the realtime path uses (refused up front with
-    SchemaNotStrictExpressible if strict mode can't serve it — a batch cannot heal per row, so an unservable schema
-    would fail EVERY request). A task may override system/schema/schema_name; absent keys fall back to the shared
+    json_schema_request('anthropic', …) selection the realtime path uses: a catalog-permitted forced tool,
+    JSON output, or a full-schema prompt with local validation when the grammar cannot preserve the shape.
+    A task may override system/schema/schema_name; absent keys fall back to the shared
     arguments. spendguard OWNS the output budget: max_tokens is adapters.output_budget(model) (the model CEILING — and
     Anthropic REQUIRES max_tokens, so it is always present), the caller's `max_out` is warned+ignored (billed on ACTUAL
     tokens, so the ceiling is free and no reasoning/JSON reply can silently truncate). Refuses a non-Anthropic model
@@ -840,7 +840,10 @@ def build_message_batch_requests(tasks, model, *, system=None, max_out=None, sch
             params["system"] = t_system        # Anthropic: system is a TOP-LEVEL param, not a system-role message
         models.apply_call_params(model, params, dialect="anthropic")
         if t_schema is not None:
-            params.update(execution_accessors.resolve_json_schema_request("anthropic", t_schema, name=t_name))   # forced tool (enforces shape)
+            # The helper calls the same schema builder as realtime and eval;
+            # its prompt fallback is inserted into this row's user message.
+            from .vendor_call import merge_anthropic_batch_schema
+            merge_anthropic_batch_schema(params, t_schema, t_name, raw_model)
         requests.append({"custom_id": cid, "params": params})
     if not requests:
         raise ValueError("no tasks to submit (each task = a prompt string or a {custom_id, content} object)")

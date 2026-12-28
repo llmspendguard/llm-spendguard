@@ -61,7 +61,8 @@ def _baseline_price_table(records):
             omitted_ids.append(record_id)
             continue
         row = {key: price[key] for key in (
-            "in_", "out", "cached_in", "batch_in", "batch_out", "batch_cached_in"
+            "in_", "out", "cached_in", "cache_write", "cache_write_1h",
+            "batch_in", "batch_out", "batch_cached_in", "long_context"
         ) if key in price and price[key] is not None}
         if price.get("source"):
             row["_source"] = price["source"]

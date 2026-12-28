@@ -14,7 +14,7 @@ import httpx
 import httpx2
 import openai
 
-from spendguard.generate.execution import providers
+from spendguard.generate.execution import adapters, providers
 from spendguard import model_catalog
 from spendguard.manage.admission import bulkgate
 from spendguard.manage.admission.billed_ceiling_door import plan_actual_eval_billed
@@ -114,8 +114,8 @@ def test_eval_real_openai_door(mode):
         client.close()
 
 
-def test_eval_real_anthropic_door():
-    model = bulkgate.gate_eval_model()
+def test_eval_real_anthropic_door(model=None):
+    model = model or bulkgate.gate_eval_model()
     assert providers.provider_for(model) == "anthropic", model
     sample = [{"input": _INPUT, "output": _OUTPUT}]
     estimate = estimate_eval_billed_cost(_BAR, [_INPUT], model, output_chars=len(_OUTPUT), model=model)
@@ -143,11 +143,16 @@ def test_eval_real_anthropic_door():
     key = uuid.uuid4().hex
     client = anthropic.Anthropic(api_key=key, max_retries=0, http_client=httpx2.Client(transport=httpx2.MockTransport(respond)))
     try:
-        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": key}), patch.object(anthropic, "Anthropic", return_value=client):
+        env = {"ANTHROPIC_API_KEY": key, "GATE_META_BUDGET": str(max(config_store.meta_cap(), estimate["strict"]))}
+        with patch.dict(os.environ, env), patch.object(anthropic, "Anthropic", return_value=client):
             verdict = bulkgate.eval_job(uuid.uuid4().hex, _BAR, sample, model=model,
                                        approved_eval_billed_usd=estimate["strict"])
         assert verdict["pass"] and len(hits) == 1 and verdict["eval_scope_admitted"] == 1, verdict
         assert all(hits[0].get(key) == value for key, value in planned.items()), (hits[0], planned)
+        if model == "claude-opus-5-6":
+            assert "tool_choice" not in hits[0], hits[0]
+            assert hits[0]["output_config"]["format"]["type"] == "json_schema", hits[0]
+            assert hits[0]["output_config"]["effort"] == "medium", hits[0]
         assert estimate["strict"] >= verdict["eval_planned_strict_usd"] >= verdict["eval_scope_settled_usd"] > 0
         assert math.isclose(verdict["eval_scope_settled_usd"],
                             pricing.realtime_cost(model, input_bound, hits[0]["max_tokens"] - 1, provider="anthropic"))
@@ -173,6 +178,43 @@ def test_eval_unboundable_provider():
                                    model=model, approved_eval_billed_usd=0)
     assert not verdict["pass"] and verdict["failure"] == estimate["reason"], verdict
     print("PASS real eval unboundable provider")
+
+
+def test_anthropic_dynamic_map_completes_with_local_validation():
+    model = "claude-opus-5-6"
+    contract = {"type": "object", "additionalProperties": {"type": "string"}}
+    answer = {"generated_key": "value"}
+    hits = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        hits.append(body)
+        events = [
+            {"type": "message_start", "message": {"id": uuid.uuid4().hex, "type": "message", "role": "assistant",
+                "content": [], "model": model, "stop_reason": None, "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 1}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": json.dumps(answer)}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                "usage": {"output_tokens": 1}},
+            {"type": "message_stop"},
+        ]
+        content = "".join("event: " + event["type"] + "\ndata: " + json.dumps(event) + "\n\n" for event in events)
+        return httpx2.Response(200, text=content, headers={"content-type": "text/event-stream"})
+
+    key = uuid.uuid4().hex
+    client = anthropic.Anthropic(api_key=key, max_retries=0, http_client=httpx2.Client(transport=httpx2.MockTransport(respond)))
+    try:
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": key}), patch.object(anthropic, "Anthropic", return_value=client):
+            result = adapters.call("anthropic:" + model, _INPUT, schema=contract,
+                                   metered_only=True, no_substitution=True)
+        assert result.get("error") is None and result.get("parsed") == answer, result
+        assert result["schema_fallback_reason"] and len(hits) == 1
+        assert "tool_choice" not in hits[0] and "format" not in hits[0].get("output_config", {})
+        assert json.loads(hits[0]["messages"][-1]["content"].splitlines()[-1]) == contract
+    finally:
+        client.close()
 
 
 def test_eval_chunk_boundary_real_openai(storm=False):
@@ -269,6 +311,8 @@ if __name__ == "__main__":
         test_eval_real_openai_door(test_mode)
 
     test_eval_real_anthropic_door()
+    test_eval_real_anthropic_door("claude-opus-5-6")
     test_eval_unboundable_provider()
+    test_anthropic_dynamic_map_completes_with_local_validation()
     test_eval_chunk_boundary_real_openai()
     test_eval_chunk_boundary_real_openai(storm=True)

@@ -1,7 +1,9 @@
 """Derive schema capabilities and generation support, enforce strict-schema expressibility (including the SchemaNotStrictExpressible failure), and parse structured replies."""
 import json
+import warnings
 
 from .execution_accessors import SCHEMA_STRICT
+from ...store.reference_data import anthropic_json_format_violation
 
 
 class SchemaNotStrictExpressible(ValueError):
@@ -20,6 +22,7 @@ class SchemaNotStrictExpressible(ValueError):
 # cannot heal per row, so a schema over this limit fails EVERY row of every batch built from it — measured on a
 # consumer: 12 of 12 batches, 0 completed, 100% `invalid_request_error`, for weeks, read downstream as "empty".
 OPENAI_STRICT_MAX_ENUM_VALUES = 1000
+
 
 
 def strict_enum_total(schema):
@@ -62,10 +65,10 @@ def strict_map_violation(schema, _path="$"):
     return None
 
 
-def json_schema_request(kind, schema, name="result"):
+def json_schema_request(kind, schema, name="result", *, model=None, output_config=None):
     """Per-vendor kwargs that make the VENDOR enforce the shape, instead of a prompt asking politely.
 
-      anthropic → a forced tool call: the model must emit tool_use conforming to input_schema
+      anthropic → a forced tool for models whose catalog fact permits it; otherwise JSON text output
       openai    → response_format json_schema with strict=True
       others (OpenAI-compatible: GLM, Kimi, DeepSeek…) → response_format json_object, which guarantees
                   parseable JSON but NOT the shape — so the local validator still has to run. Claiming
@@ -82,11 +85,8 @@ def json_schema_request(kind, schema, name="result"):
     shape, because the compat path told them "return JSON" and never told them WHICH json."""
     if not isinstance(schema, dict):
         return {}
-    if schema_capability(kind) == SCHEMA_STRICT and kind == "anthropic":
-        return {"tools": [{"name": name, "description": "Return the result in this exact shape.",
-                           "input_schema": _provider_schema(schema)},
-                          ],
-                "tool_choice": {"type": "tool", "name": name}}
+    if kind == "anthropic":
+        return anthropic_schema_request_for_model(schema, name, model, output_config)
     if schema_capability(kind) == SCHEMA_STRICT and kind == "openai":
         _v = strict_map_violation(schema)
         if _v:
@@ -116,10 +116,40 @@ def json_schema_request(kind, schema, name="result"):
                               "no code fence, no explanation.\n" + json.dumps(_provider_schema(schema))}
 
 
+def anthropic_schema_request_for_model(schema, name, model, output_config):
+    """Select the Anthropic wire shape using the catalog's tri-state forced-tool fact."""
+    from ...store.reference_data import anthropic_forced_tool_choice_fact, model_default_effort_fact
+    forced_tool_allowed = anthropic_forced_tool_choice_fact(model) if model else None
+    if forced_tool_allowed is True:
+        # This branch preserves the historical forced-tool request exactly.
+        return {"tools": [{"name": name, "description": "Return the result in this exact shape.",
+                           "input_schema": _provider_schema(schema)}],
+                "tool_choice": {"type": "tool", "name": name}}
+    if forced_tool_allowed is None:
+        warnings.warn("[spendguard] Anthropic forced-tool fact missing for %r; using JSON output" % model,
+                      UserWarning, stacklevel=2)
+    violation = anthropic_json_format_violation(schema)
+    if violation:
+        # A dynamic-key map has no fixed key inventory, so a closed grammar
+        # would silently empty it. Send the full schema and validate locally.
+        reason = "%s cannot be expressed by Anthropic JSON output" % violation
+        warnings.warn("[spendguard] %s; asking in the prompt and validating locally" % reason,
+                      UserWarning, stacklevel=2)
+        return {"_schema_prompt": "Return ONLY JSON conforming to this schema. No prose or code fence.\n"
+                                  + json.dumps(_provider_schema(schema)),
+                "_schema_fallback_reason": reason}
+    config = dict(output_config or {})
+    default_effort = model_default_effort_fact(model) if model else None
+    if default_effort:
+        config.setdefault("effort", default_effort["value"])
+    config["format"] = {"type": "json_schema", "schema": _openai_strict(schema)}
+    return {"output_config": config}
+
+
 # THE provider → JSON-schema DIALECT, in ONE place. json_schema_request TAKES the dialect; this DECIDES it from the
 # provider, so the realtime call sites (anthropic @ _call_once and the openai/compat one) and the capability router
-# below can never disagree about which vendor enforces a shape. anthropic = forced tool, openai = strict
-# response_format (both ENFORCE the shape); every other OpenAI-compatible vendor (zai/moonshot/deepseek/gemini) =
+# below can never disagree about which vendor enforces a shape. Anthropic chooses a per-model forced tool or
+# JSON output where expressible; OpenAI uses strict response_format. Other OpenAI-compatible vendors =
 # json_object (parseable JSON only — the shape is validated locally by output_contract, not enforced by the vendor).
 def _schema_kind(provider):
     if provider == "anthropic":
@@ -140,58 +170,6 @@ def schema_capability(provider):
     strict capability even for a strict-capable vendor — which is exactly why a strict schema on a prompt-only lane
     must route to that vendor's metered path (the capability-aware auto-route)."""
     return SCHEMA_STRICT if _schema_kind(provider) in ("anthropic", "openai") else SCHEMA_JSON_OBJECT
-
-
-SDK_CONTRACT_UNAVAILABLE_REASON = "provider SDK generation contract unavailable; requested knobs were not sent"
-
-
-def generation_support_details(provider, model):
-    """The subset of GEN_KNOBS (temperature, top_p, seed) that `provider`/`model`'s METERED API actually honors — the
-    SSOT that maps the caller's ONE standardized determinism surface onto each vendor's real capability, so the same
-    `adapters.call(..., measurement=True, temperature=0, seed=…)` is correct across providers and a knob the vendor
-    cannot take is RECORDED as dropped, never a silent 400 and never silently ignored. A FACT about the vendor API
-    (like schema_capability), not a judgement:
-      • `seed` is an OpenAI (the real 'openai' provider) parameter; anthropic and the other OpenAI-compatible vendors
-        (gemini/zai/moonshot/deepseek) have no seed field, so seed is unsupported there.
-      • `temperature`/`top_p` are sampling knobs a REASONING model rejects or constrains (OpenAI 400s 'temperature
-        does not support 0 with this model'; anthropic ties temperature to the thinking budget), so they are dropped
-        for a reasoning model (reasons_by_default) and determinism there rests on seed where the vendor has it.
-    Returns ``(supported, unavailable_reason)``; the caller records both any dropped knobs and why the installed
-    SDK contract could not be inspected.  The reason is None when the contract was inspectable."""
-    from ... import models as _gm
-    support = set()
-    if not _gm.reasons_by_default(model):                 # non-reasoning: sampling knobs are honored
-        support |= {"temperature", "top_p"}
-    if provider == "openai":                              # seed is OpenAI-only (compat/anthropic have no seed param)
-        support.add("seed")
-    unavailable_reason = None
-    if provider == "anthropic":
-        # The SDK's stream surface is narrower than messages.create in some releases.  In particular, 1.15.0
-        # rejects sampling knobs in Python before opening a request.  The gate wrapper preserves __wrapped__, so
-        # inspect.signature follows through to the installed SDK's real contract.  Intersecting with that contract
-        # keeps this version-independent and records unsupported requested knobs through gen_params_dropped.
-        try:
-            import inspect
-            import anthropic
-            stream_parameters = inspect.signature(anthropic.resources.messages.Messages.stream).parameters
-            support &= set(stream_parameters)
-        except (ImportError, AttributeError, TypeError, ValueError):
-            support.clear()                               # cannot prove the SDK accepts a knob → never send it
-            unavailable_reason = SDK_CONTRACT_UNAVAILABLE_REASON
-    # SUBTRACT knobs the vendor has TOLD us it does not honor — a measured 400 like '`temperature` is deprecated for
-    # this model' recorded as a model fact (models.mark_gen_unsupported), so the SSOT reflects REALITY instead of an
-    # assumption and NEVER advertises a knob that 400s. Claude 5 (e.g. claude-haiku-5-5) deprecated BOTH temperature
-    # and top_p (measured 2026-10-09); the 400 path self-records any future model the same way.
-    try:
-        support -= _gm.unsupported_gen_knobs(model)
-    except Exception:
-        pass
-    return support, unavailable_reason
-
-
-def generation_support(provider, model):
-    """Backward-compatible supported-knob view; observability is consumed by the metered call boundary."""
-    return generation_support_details(provider, model)[0]
 
 
 def _provider_schema(schema):

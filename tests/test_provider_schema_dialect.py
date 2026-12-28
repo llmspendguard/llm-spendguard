@@ -33,7 +33,7 @@ CONTRACT = {"type": "object", "required": ["issues"],
 
 def test_our_private_keyword_never_reaches_any_provider():
     requests = {kind: json_schema_request(kind, CONTRACT) for kind in ("anthropic", "openai", "compat")}
-    schemas = [requests["anthropic"]["tools"][0]["input_schema"],
+    schemas = [requests["anthropic"]["output_config"]["format"]["schema"],
                requests["openai"]["response_format"]["json_schema"]["schema"],
                json.loads(requests["compat"]["_schema_prompt"].splitlines()[-1])]
     for schema in schemas:
@@ -67,7 +67,10 @@ def test_compat_endpoints_are_TOLD_the_shape_not_just_told_to_use_json():
     req = json_schema_request("compat", CONTRACT)
     assert req["response_format"] == {"type": "json_object"}
     assert "_schema_prompt" in req, "a compat endpoint's only channel for the shape is the prompt"
-    assert json.loads(req["_schema_prompt"].splitlines()[-1]) == json_schema_request("anthropic", CONTRACT)["tools"][0]["input_schema"]
+    shape = json.loads(req["_schema_prompt"].splitlines()[-1])
+    assert shape["required"] == CONTRACT["required"]
+    assert shape["properties"]["issues"]["items"]["properties"] == CONTRACT["properties"]["issues"]["items"]["properties"]
+    assert "nonempty" not in shape["properties"]["issues"]["items"]
 
 
 def test_the_schema_prompt_is_never_sent_as_an_api_parameter():
@@ -80,7 +83,62 @@ def test_the_schema_prompt_is_never_sent_as_an_api_parameter():
     assert "_schema_prompt" not in sent, "the private prompt key reached the provider wire"
     system_messages = [m.get("content", "") for m in sent.get("messages", []) if m.get("role") == "system"]
     assert system_messages and json.loads(system_messages[0].splitlines()[-1]) == \
-        json_schema_request("anthropic", CONTRACT)["tools"][0]["input_schema"]
+       json.loads(json_schema_request("compat", CONTRACT)["_schema_prompt"].splitlines()[-1])
+
+
+def test_anthropic_model_fact_selects_the_wire_shape():
+    refusing = json_schema_request("anthropic", CONTRACT, model="claude-opus-5-6")
+    assert "tool_choice" not in refusing
+    assert refusing["output_config"]["format"]["type"] == "json_schema"
+    accepting = json_schema_request("anthropic", CONTRACT, model="claude-haiku-4-5")
+    assert accepting == {"tools": [{"name": "result", "description": "Return the result in this exact shape.",
+                                    "input_schema": json.loads(json_schema_request("compat", CONTRACT)["_schema_prompt"].splitlines()[-1])}],
+                         "tool_choice": {"type": "tool", "name": "result"}}
+
+
+def test_anthropic_dynamic_map_requests_prompt_validation():
+    contract = {"type": "object", "additionalProperties": {"type": "string"}}
+    request = json_schema_request("anthropic", contract, model="claude-opus-5-6",
+                                  output_config={"effort": "high"})
+    assert not ({"tool_choice", "output_config"} & set(request))
+    assert request["_schema_fallback_reason"]
+    assert json.loads(request["_schema_prompt"].splitlines()[-1]) == contract
+
+
+def test_anthropic_json_format_closes_nested_objects():
+    request = json_schema_request("anthropic", CONTRACT, model="claude-opus-5-6")
+    schema = request["output_config"]["format"]["schema"]
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["issues"]["items"]["additionalProperties"] is False
+
+
+def test_anthropic_unsupported_constraint_and_optional_field_fall_back():
+    constrained = {"type": "object", "required": ["answer"],
+                   "properties": {"answer": {"type": "string", "minLength": 1}}}
+    optional = {"type": "object", "properties": {"answer": {"type": "string"}}}
+    for contract in (constrained, optional):
+        request = json_schema_request("anthropic", contract, model="claude-opus-5-6")
+        assert "output_config" not in request and "tool_choice" not in request
+        assert request["_schema_fallback_reason"]
+        assert json.loads(request["_schema_prompt"].splitlines()[-1]) == contract
+
+
+def test_anthropic_unverified_schema_keyword_falls_back_without_losing_the_contract():
+    contract = {"oneOf": [{"type": "string"}, {"type": "integer"}]}
+    request = json_schema_request("anthropic", contract, model="claude-opus-5-6")
+    assert "output_config" not in request and "tool_choice" not in request
+    assert "oneOf" in request["_schema_fallback_reason"]
+    assert json.loads(request["_schema_prompt"].splitlines()[-1]) == contract
+
+
+def test_anthropic_format_survives_later_effort_update():
+    from spendguard.store.reference_data.models import apply_call_params
+    request = {"model": "claude-opus-5-6", "max_tokens": 128_000}
+    request.update(json_schema_request("anthropic", CONTRACT, model=request["model"],
+                                       output_config={"effort": "high"}))
+    apply_call_params(request["model"], request, dialect="anthropic")
+    assert request["output_config"]["effort"] == "high"
+    assert request["output_config"]["format"]["type"] == "json_schema"
 
 
 if __name__ == "__main__":

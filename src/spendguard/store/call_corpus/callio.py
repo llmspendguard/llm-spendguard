@@ -491,7 +491,10 @@ def fetch_anthropic(client, batch_id, intent, model, cap, sample_n, jsonl_inputs
         r = res.result
         if getattr(r, "type", None) != "succeeded":
             continue
-        txt = "".join(blk.text for blk in r.message.content if getattr(blk, "type", None) == "text")
+        from spendguard.generate.execution import anthropic_message_reply
+        txt, reply_error = anthropic_message_reply(r.message)
+        if reply_error:
+            continue
         out_tok = getattr(getattr(r.message, "usage", None), "output_tokens", None)
         try:                                              # batch-LINE truncation: anthropic stop_reason states the fact
             import spendguard.manage.admission.admission_accessors as bulkgate
@@ -848,6 +851,7 @@ def collect_message_batch(batch_ids, intent, model, require_ready=True, record_i
     record_io=True also captures each succeeded row into the (intent, model) quality corpus with REAL in_tok+out_tok
     (idempotent on batch+custom_id, so re-collecting never double-counts)."""
     client = _anthropic_client()
+    from spendguard.generate.execution import anthropic_message_reply
     if isinstance(batch_ids, str):
         batch_ids = [batch_ids]
     ids = [b for b in (batch_ids or []) if b]
@@ -873,14 +877,7 @@ def collect_message_batch(batch_ids, intent, model, require_ready=True, record_i
                 out["failed"][cid] = str(err) if err is not None else (rtype or "unknown")
                 continue
             msg = getattr(r, "message", None)
-            tool_input, texts = None, []
-            for blk in (getattr(msg, "content", None) or []):
-                bt = getattr(blk, "type", None)
-                if bt == "tool_use":                 # a forced-tool/schema result — the structured object is the answer
-                    tool_input = getattr(blk, "input", None)
-                elif bt == "text":
-                    texts.append(getattr(blk, "text", "") or "")
-            text = json.dumps(tool_input) if tool_input is not None else "".join(texts)
+            text, reply_error = anthropic_message_reply(msg)
             usage = getattr(msg, "usage", None)
             # Anthropic reports input_tokens as the FRESH (uncached) input; a cache READ is a SEPARATE count. The total
             # read-side input is fresh + cache_read — the SAME normalization the realtime path applies (adapters._call_once:
@@ -897,6 +894,9 @@ def collect_message_batch(batch_ids, intent, model, require_ready=True, record_i
             batch_in_tok = _sum_reported_token_count(batch_in_tok, in_tok)
             batch_out_tok = _sum_reported_token_count(batch_out_tok, out_tok)
             batch_cache_read += cache_read
+            if reply_error:
+                out["failed"][cid] = reply_error
+                continue
             if record_io:                            # REAL both axes (fetch_anthropic records out_tok only)
                 record_io_sample(intent, "anthropic", model, bid, cid, "", text, in_tok=in_tok, out_tok=out_tok)
             out["results"][cid] = text

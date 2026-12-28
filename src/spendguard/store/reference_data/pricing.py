@@ -567,6 +567,9 @@ _GENUINE_PRICING_COST = _cost
 
 def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok=0):
     """Apply the canonical token cost formula to a resolved price card."""
+    long_context = p.get("long_context")
+    if isinstance(long_context, dict) and in_tok + max(0, cache_creation_tok) > long_context["threshold_prompt_tokens"]:
+        p = {**p, **long_context}
     if batch:
         pin, pout = p["batch_in"], p["batch_out"]
         # THE SECOND COPY OF AN INVENTED RATE, and the more consequential one: this function prices ACTUAL

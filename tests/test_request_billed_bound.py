@@ -52,6 +52,35 @@ def test_bound_refusals_and_complete_content():
             raise AssertionError("Expected unknown price refusal")
 
 
+def test_structured_output_vendor_prompt_is_bounded_by_context_window():
+    from spendguard.generate.execution.schema import json_schema_request
+    from spendguard.store.reference_data import model_catalog
+
+    model = "claude-opus-5-6"
+    request = {"model": model, "messages": [{"role": "user", "content": "hello"}], "max_tokens": 128_000}
+    request.update(json_schema_request("anthropic", {"type": "object", "properties": {
+        "answer": {"type": "string"}}, "required": ["answer"]}, model=model))
+    dollars = bound.strict_request_billed_bound(model, "anthropic", request)
+    rates = bound.pricing.price(model, provider="anthropic")
+    window = model_catalog.context_window(model)
+    upper_input = window * max(rates["in_"], rates["cached_in"], rates["cache_write_1h"])
+    upper_output = request["max_tokens"] * rates["out"]
+    assert dollars > (upper_input + upper_output) / bound.pricing.ONE_MILLION
+
+
+def test_catalog_long_context_rate_applies_to_entire_request():
+    model = "claude-haiku-5-5"
+    rates = bound.pricing.price(model, provider="anthropic")
+    tier = rates["long_context"]
+    threshold = tier["threshold_prompt_tokens"]
+    below = bound.pricing.realtime_cost(model, threshold, 1, provider="anthropic")
+    above = bound.pricing.realtime_cost(model, threshold + 1, 1, provider="anthropic")
+    assert below == (threshold * rates["in_"] + rates["out"]) / bound.pricing.ONE_MILLION
+    assert above == ((threshold + 1) * tier["in_"] + tier["out"]) / bound.pricing.ONE_MILLION
+
+
 if __name__ == "__main__":
     test_bound_refusals_and_complete_content()
+    test_structured_output_vendor_prompt_is_bounded_by_context_window()
+    test_catalog_long_context_rate_applies_to_entire_request()
     print("PASS strict request billed bound")
