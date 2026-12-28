@@ -35,6 +35,7 @@ from spendguard.generate.execution import execution_accessors as _execution_acce
 
 from .capability_cli_parsing import add_registered_cli_argument
 import json
+import contextvars
 import logging
 import os
 import sys
@@ -59,6 +60,8 @@ MCP_READ_ONLY_ATTESTATION_HEADER_VALUE = "supported"
 HTTP_CONTENT_TYPE_HEADER = "Content-Type"
 HTTP_CONTENT_LENGTH_HEADER = "Content-Length"
 JSON_CONTENT_TYPE = "application/json"
+_MCP_USE_SURFACE = contextvars.ContextVar("spendguard_mcp_surface", default="mcp-stdio")
+_MCP_USE_CLIENT = contextvars.ContextVar("spendguard_mcp_client", default=None)
 
 
 class DrainableThreadedHTTPServer:
@@ -1205,6 +1208,46 @@ def _tool_result(payload, is_error=False):
 
 def _capture_mcp_request_handler(tools):
     def handle(req):
+        from ..store.configuration import begin_use, finish_use, use_argument_metadata
+        from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_request_scope as ledger_request_scope
+        from spendguard.platform import release_version
+        from ..egress import redact
+        method = req.get("method") if isinstance(req, dict) else None
+        params = (req.get("params") or {}) if isinstance(req, dict) else {}
+        name = params.get("name") if isinstance(params, dict) else None
+        known_method = method in ("initialize", "initialized", "notifications/initialized",
+                                  "ping", "tools/list", "tools/call")
+        known_tool = method == "tools/call" and isinstance(name, str) and name in tools
+        operation = name if known_tool else method if known_method and method != "tools/call" else "(unknown)"
+        arguments = use_argument_metadata(params.get("arguments") or {}) if known_tool else {}
+        if operation == "(unknown)":
+            arguments["operation"] = {"length": len(name if method == "tools/call" and isinstance(name, str)
+                                                    else method if isinstance(method, str) else "")}
+        client_info = params.get("clientInfo") if method == "initialize" and isinstance(params, dict) else None
+        client_name = client_info.get("name") if isinstance(client_info, dict) else _MCP_USE_CLIENT.get()
+        surface = _MCP_USE_SURFACE.get()
+        http_status = (HTTPStatus.ACCEPTED if isinstance(req, dict) and "id" not in req
+                       else HTTPStatus.OK) if surface == "mcp-http" else None
+        state = begin_use(surface, operation, arguments, client_name=client_name,
+                          version=release_version, error_scrubber=redact, serving_request=True)
+        try:
+            response = _dispatch_mcp_request(req, ledger_request_scope())
+            if response is None:
+                finish_use(state, "ok", http_status=http_status)
+            elif "error" in response:
+                code = response["error"]["code"]
+                finish_use(state, "not found" if code in (-32601, -32602) else "failed",
+                           http_status=http_status, error=ValueError("request failed"))
+            elif response.get("result", {}).get("isError"):
+                finish_use(state, "failed", http_status=http_status, error=RuntimeError("tool error"))
+            else:
+                finish_use(state, "ok", http_status=http_status)
+            return response
+        except BaseException as exc:
+            finish_use(state, "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed", error=exc)
+            raise
+
+    def _dispatch_mcp_request(req, request_ledger_scope):
         """One JSON-RPC request dict → its response dict, or None for a notification (no id → no reply). Pure and
         side-effect-free apart from the tool call itself, so the whole protocol is testable without a live pipe."""
         if not isinstance(req, dict) or req.get("jsonrpc") != "2.0":
@@ -1212,6 +1255,8 @@ def _capture_mcp_request_handler(tools):
         method, rid = req.get("method"), req.get("id")
         is_notification = "id" not in req
         if method == "initialize":
+            if not isinstance(req.get("params") or {}, dict):
+                return _err(rid, -32602, "invalid params")
             from spendguard.platform._version import __version__
             from spendguard.platform import platform_accessors as _platform_accessors
             client_ver = (req.get("params") or {}).get("protocolVersion")
@@ -1281,8 +1326,7 @@ def _capture_mcp_request_handler(tools):
                 return _err(rid, -32602, f"unknown tool {name!r} — have: {', '.join(tools)}")
             _d, _s, fn = entry
             try:
-                from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_request_scope as ledger_request_scope
-                with ledger_request_scope():
+                with request_ledger_scope:
                     payload = fn(params.get("arguments") or {})
                 return _ok(rid, _tool_result(payload))
             except Exception as e:
@@ -1382,6 +1426,7 @@ def serve_stdio(inp=None, outp=None):
     outp = outp or sys.stdout
     respawn_on_deploy = _auto_respawn_enabled()
     announced = False
+    client_name = None
     for line in _mcp_stdio_input_lines(inp):
         if line is None:
             if _auto_respawn_enabled() and _platform_accessors.resolve_should_respawn():
@@ -1394,7 +1439,16 @@ def serve_stdio(inp=None, outp=None):
         except Exception as e:
             outp.write(json.dumps(_err(None, -32700, f"parse error: {e}")) + "\n"); outp.flush()
             continue
-        resp = handle(req)
+        if isinstance(req, dict) and req.get("method") == "initialize":
+            params = req.get("params")
+            client_info = params.get("clientInfo") if isinstance(params, dict) else None
+            if isinstance(client_info, dict):
+                client_name = client_info.get("name")
+        client_token = _MCP_USE_CLIENT.set(client_name)
+        try:
+            resp = handle(req)
+        finally:
+            _MCP_USE_CLIENT.reset(client_token)
         if resp is not None:
             outp.write(json.dumps(resp, default=str) + "\n"); outp.flush()
         if respawn_on_deploy and _platform_accessors.resolve_should_respawn():
@@ -1511,18 +1565,28 @@ def build_mcp_http_handler():
     from http.server import BaseHTTPRequestHandler
 
     class _Handler(BaseHTTPRequestHandler):
-        def log_message(self, *a):            # quiet — no stderr access log per request
+        def log_message(self, *a):            # structured use records live in the configured home
             pass
 
         def do_HEAD(self):
             """Advertise a mutation-free attestation protocol without dispatch or self-heal."""
-            if self.path.rstrip("/") != "/mcp":
-                self.send_response(HTTPStatus.NOT_FOUND)
+            from ..store.configuration import begin_use, finish_use
+            from spendguard.platform import release_version
+            from ..egress import redact
+            state = begin_use("mcp-http", "HEAD", {"route": {"length": len(self.path)}},
+                              version=release_version, error_scrubber=redact, serving_request=True)
+            status = HTTPStatus.OK if self.path.rstrip("/") == "/mcp" else HTTPStatus.NOT_FOUND
+            try:
+                self.send_response(status)
+                if status == HTTPStatus.OK:
+                    self.send_header(MCP_READ_ONLY_ATTESTATION_HEADER, MCP_READ_ONLY_ATTESTATION_HEADER_VALUE)
+                self.send_header(HTTP_CONTENT_LENGTH_HEADER, str(0))
+                self.end_headers()
+            except BaseException as exc:
+                finish_use(state, "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed", error=exc)
+                raise
             else:
-                self.send_response(HTTPStatus.OK)
-                self.send_header(MCP_READ_ONLY_ATTESTATION_HEADER, MCP_READ_ONLY_ATTESTATION_HEADER_VALUE)
-            self.send_header(HTTP_CONTENT_LENGTH_HEADER, str(0))
-            self.end_headers()
+                finish_use(state, "ok" if status == HTTPStatus.OK else "not found", http_status=status)
 
         def _send(self, body, code=HTTPStatus.OK):
             data = (body or "").encode("utf-8")
@@ -1547,17 +1611,30 @@ def build_mcp_http_handler():
             self.end_headers()
 
         def do_POST(self):
+            from ..store.configuration import begin_use, finish_use
+            from spendguard.platform import release_version
+            from ..egress import redact
             if self.path.rstrip("/") != "/mcp":
+                state = begin_use("mcp-http", "POST", {"route": {"length": len(self.path)}},
+                                  version=release_version, error_scrubber=redact, serving_request=True)
                 self._send(json.dumps(_err(None, -32601, "not found: POST /mcp")), HTTPStatus.NOT_FOUND)
+                finish_use(state, "not found", http_status=HTTPStatus.NOT_FOUND)
                 return
             try:
                 n = int(self.headers.get(HTTP_CONTENT_LENGTH_HEADER) or 0)
                 req = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
             except Exception as e:
+                state = begin_use("mcp-http", "POST /mcp", version=release_version, error_scrubber=redact,
+                                  serving_request=True)
                 self._send(json.dumps(_err(None, -32700, f"parse error: {e}")))
+                finish_use(state, "failed", http_status=HTTPStatus.OK, error=e)
                 return
-            with _mcp_http_request_ledger_lifetime(self.connection):
-                resp = mcp_http_transport_response(req, handle(req))
+            token = _MCP_USE_SURFACE.set("mcp-http")
+            try:
+                with _mcp_http_request_ledger_lifetime(self.connection):
+                    resp = mcp_http_transport_response(req, handle(req))
+            finally:
+                _MCP_USE_SURFACE.reset(token)
             if isinstance(req, dict) and JSON_RPC_ID_MEMBER not in req:
                 self._send_accepted()          # NEVER a 200 with an empty application/json body (kills strict rmcp)
             else:

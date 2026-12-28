@@ -1,6 +1,17 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "attach_use_call_id": "spendguard.store.configuration.use_log:attach_use_call_id",
+    "begin_use": "spendguard.store.configuration.use_log:begin_use",
+    "cli_use_argument_metadata": "spendguard.store.configuration.use_log:cli_use_argument_metadata",
+    "finish_use": "spendguard.store.configuration.use_log:finish_use",
+    "latest_use_log_timestamp": "spendguard.store.configuration.use_log:latest_use_log_timestamp",
+    "logged_web_request": "spendguard.store.configuration.use_log:logged_web_request",
+    "read_use_log": "spendguard.store.configuration.use_log:read_use_log",
+    "use_argument_metadata": "spendguard.store.configuration.use_log:use_argument_metadata",
+    "use_log_failure": "spendguard.store.configuration.use_log:use_log_failure",
+    "use_log_path": "spendguard.store.configuration.use_log:use_log_path",
+    "USE_LOG_FILENAME": "spendguard.store.configuration.config_store:USE_LOG_FILENAME",
     "CODEX_EXEC_WORK_DIRECTORY_PREFIX": "spendguard.store.configuration.config_store:CODEX_EXEC_WORK_DIRECTORY_PREFIX",
     "iter_unique_tar_members": "spendguard.store.configuration.tar_member_index:iter_unique_tar_members",
     "home_dir": "spendguard.store.configuration.config_accessors:home_dir",

@@ -55,7 +55,7 @@ once (and periodically) to refresh; that's the primary freshness mechanism — `
 **Where everything lives.** `pip install llm-spendguard` installs only the **code** (into your environment's
 `site-packages`). All of your **config + data** lives under **`~/.spendguard/`** (override with `SPENDGUARD_HOME`) —
 created by `spendguard init` and at runtime, **never by pip**. You only ever edit **two** files; the rest is
-auto-generated (logs, ledger, caches) and safe to ignore or delete.
+auto-generated (logs, ledger, caches). Keep the ledger and audit logs for their records.
 
 | file | what it is | you edit? |
 |---|---|---|
@@ -66,8 +66,14 @@ auto-generated (logs, ledger, caches) and safe to ignore or delete.
 | `prices.json` | your price overrides (optional; wins over the shipped table) | optional |
 | `spend.db` | the SQLite spend ledger (when `budget.backend=sqlite`) | auto |
 | `gate_log.jsonl` · `realtime_log.jsonl` · `report.log` | audit logs | auto |
+| `use_log.jsonl` · `use_log.jsonl.N.gz` | retained product-use starts and outcomes; numbered compressed segments are never age-pruned | auto |
 | `identity.json` · `*_state.json` · `*_cache.json` | contributor id + caches/state | auto |
 | `disabled` | kill-switch flag (`spendguard off` touches it) | auto |
+
+The command line, MCP stdio and HTTP tool handlers, and web HTTP handler append to the same private use log.
+`spendguard use-log` reads it, including compressed segments and unfinished starts. Records contain option names,
+numeric and boolean values, text lengths, outcomes, and linked ledger call IDs; they omit prompt and header values.
+`spendguard doctor` reports the log path, last record time, and any write failure.
 
 A real **environment variable always overrides** the files (so prod / CI / secret-managers Just Work), and
 `spendguard config` prints the resolved value + source for every setting. The two files you edit:

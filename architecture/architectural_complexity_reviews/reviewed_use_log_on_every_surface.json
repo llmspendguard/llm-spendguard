@@ -1,0 +1,23 @@
+{
+  "justification": "The use log adds one new file that records every command, tool call and web request with bounded reads and writes; the web handler gains the wrapper that records its requests. An unused forwarding module is removed.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/interface/serve.py": {
+      "old": {
+        "max_cc": 10,
+        "mi": 54.771829894576925
+      },
+      "new": {
+        "max_cc": 10,
+        "mi": 54.02781197777693
+      }
+    },
+    "src/spendguard/store/configuration/use_log.py": {
+      "old": null,
+      "new": {
+        "max_cc": 16,
+        "mi": 14.639371331423542
+      }
+    }
+  }
+}

@@ -19,7 +19,7 @@ import sys
 import time
 from typing import Any
 
-from spendguard.store.configuration import active_spendguard_home
+from spendguard.store.configuration import USE_LOG_FILENAME, active_spendguard_home
 
 def __getattr__(name):
     """Keep historical exports available without loading reclaim machinery on startup."""
@@ -61,7 +61,7 @@ RECLAIM_DEFAULT_PROTECTION = {
         "capability_index.db", "gate_log.jsonl", "conv_index.json",
     ],
     "protected_directories": ["snapshots"],
-    "live_state_pattern": r"^.+\.json~?$",
+    "live_state_pattern": rf"^(?:.+\.json~?|{re.escape(USE_LOG_FILENAME)}(?:\.lock|\.[1-9][0-9]*\.(?:gz|pending))?)$",
 }
 RECLAIM_LSOF_EXECUTABLE_DEFAULT = "lsof"
 RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT = 0
