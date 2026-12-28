@@ -17,9 +17,10 @@ class UnboundedRequestCost(ValueError):
 _TEXT_REQUEST_FIELDS = frozenset({
     "model", "messages", "system", "max_tokens", "max_completion_tokens", "max_output_tokens",
     "temperature", "top_p", "top_k", "stop", "stop_sequences", "stream", "stream_options",
-    "tools", "tool_choice", "parallel_tool_calls", "response_format", "metadata", "user",
+    "tools", "tool_choice", "output_config", "parallel_tool_calls", "response_format", "metadata", "user",
     "reasoning_effort", "thinking", "seed", "frequency_penalty", "presence_penalty", "logit_bias",
     "logprobs", "top_logprobs", "n", "store", "service_tier",
+    "prompt_cache_options",
 })
 _TEXT_BLOCK_TYPES = frozenset({"text", "tool_use", "tool_result"})
 _OUTPUT_CAP_FIELDS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
@@ -48,8 +49,20 @@ def _require_boundable_request_shape(provider, request):
         raise UnboundedRequestCost("unknown_price", "service tier has no established rate")
     if request.get("n", 1) != 1:
         raise UnboundedRequestCost("unsupported_content", "multiple completions are not bounded")
+    _require_boundable_prompt_cache_options(provider, request.get("prompt_cache_options"))
     _require_boundable_messages(request)
     _require_boundable_tools(provider, request)
+
+
+def _require_boundable_prompt_cache_options(provider, cache_options):
+    """Reject cache modes and lifetimes whose wire behavior is not priced here."""
+    if cache_options is not None:
+        if provider != "openai" or not isinstance(cache_options, dict):
+            raise UnboundedRequestCost("unsupported_content", "unsupported prompt cache options")
+        if set(cache_options) - {"mode", "ttl"} or cache_options.get("mode") not in (None, "implicit", "explicit"):
+            raise UnboundedRequestCost("unsupported_content", "unsupported prompt cache options")
+        if cache_options.get("ttl") not in (None, "30m", "12h"):
+            raise UnboundedRequestCost("unsupported_content", "unsupported prompt cache lifetime")
 
 
 def _require_boundable_messages(request):
@@ -94,7 +107,116 @@ def _request_bound_with_optional_basis(bound, rate_basis, with_basis):
     return (bound, rate_basis) if with_basis else bound
 
 
-def strict_request_billed_bound(model: str, provider: str, request: dict, *, with_basis=False):
+def _bounded_structured_format_input(provider, request, input_tokens):
+    """Add the measured allowance for Anthropic and the same estimate elsewhere."""
+    format_sent = ((provider == "anthropic" and (request.get("output_config") or {}).get("format"))
+                   or (provider != "anthropic" and (request.get("response_format") or {}).get("type") == "json_schema"))
+    if not format_sent:
+        return input_tokens
+    from .model_catalog import ANTHROPIC_FORMAT_PROMPT_ALLOWANCE_TOKENS
+    return input_tokens + ANTHROPIC_FORMAT_PROMPT_ALLOWANCE_TOKENS
+
+
+def _request_nested_dicts(node):
+    """Visit each object in the request's nested wire shape."""
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _request_nested_dicts(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _request_nested_dicts(value)
+
+
+def _request_cache_ttl(request):
+    """Read explicit Anthropic cache markers from the bounded request tree."""
+    ttl = None
+    for node in _request_nested_dicts(request):
+        marker = node.get("cache_control")
+        if marker is None:
+            continue
+        if (not isinstance(marker, dict) or marker.get("type") != "ephemeral"
+                or marker.get("ttl") not in (None, "5m", "1h")):
+            raise UnboundedRequestCost("unsupported_content", "unsupported cache marker")
+        ttl = "1h" if marker.get("ttl") == "1h" else ttl or "5m"
+    return ttl
+
+
+def _require_boundable_openai_breakpoint(marker):
+    if (not isinstance(marker, dict) or marker.get("mode") != "explicit"
+            or marker.get("ttl") not in (None, "30m", "12h")
+            or set(marker) - {"mode", "ttl"}):
+        raise UnboundedRequestCost("unsupported_content", "unsupported cache breakpoint")
+
+
+def _request_openai_breakpoint_ttl(request, cache_options):
+    """Find the longest lifetime an explicit OpenAI breakpoint can write."""
+    ttl = None
+    for node in _request_nested_dicts(request):
+        marker = node.get("prompt_cache_breakpoint")
+        if marker is None:
+            continue
+        _require_boundable_openai_breakpoint(marker)
+        effective_ttl = marker.get("ttl") or cache_options.get("ttl") or "30m"
+        ttl = "12h" if effective_ttl == "12h" else ttl or "30m"
+    return ttl
+
+
+def _request_cache_write_key(provider, cache_ttl, cache_options):
+    """Map the requested lifetime onto the catalogue's distinct write price."""
+    if provider == "openai" and (cache_ttl == "12h" or cache_options.get("mode") != "explicit"
+                                 and cache_options.get("ttl") == "12h"):
+        return "cache_write_12h"
+    if cache_ttl == "1h":
+        return "cache_write_1h"
+    return "cache_write"
+
+
+def _request_may_write_cache(rates, cache_ttl, cache_options):
+    """Use the recorded model behavior; unknown behavior retains the safe write bound."""
+    if cache_options.get("mode") == "explicit":
+        return cache_ttl is not None
+    behavior = rates.get("cache_write_behavior")
+    return (cache_ttl is not None or behavior == "implicit"
+            or behavior is None and rates.get("cache_write") is not None)
+
+
+def _request_prompt_tier_rates(rates, input_tokens):
+    """Use the future catalogue tier selector when present, then the current tier shape."""
+    prompt_tier = getattr(pricing, "price_card_rates_for_prompt", None)
+    if prompt_tier is not None:
+        return prompt_tier(rates, input_tokens)
+    long_context = rates.get("long_context")
+    return ({**rates, **long_context} if isinstance(long_context, dict)
+            and input_tokens > long_context["threshold_prompt_tokens"] else rates)
+
+
+def _nonnegative_request_token_rates(*rates):
+    """Reject malformed catalogue rates before reserving the cost ceiling."""
+    if any(rate < 0 for rate in rates):
+        raise UnboundedRequestCost("unknown_price", "invalid rate")
+
+
+def _request_upper_token_rates(rates, provider, request, input_tokens):
+    """Choose the reachable price tier and input token classes for this request."""
+    rates = _request_prompt_tier_rates(rates, input_tokens)
+    fresh_rate = Fraction(str(rates["in_"]))
+    cached_rate = Fraction(str(rates.get("cached_in") or rates["in_"]))
+    cache_options = request.get("prompt_cache_options") or {}
+    cache_ttl = (_request_cache_ttl(request) if provider == "anthropic"
+                 else _request_openai_breakpoint_ttl(request, cache_options))
+    cache_key = _request_cache_write_key(provider, cache_ttl, cache_options)
+    may_write = _request_may_write_cache(rates, cache_ttl, cache_options)
+    if may_write and rates.get(cache_key) is None:
+        raise UnboundedRequestCost("unknown_price", "cache write rate for requested lifetime is unknown")
+    write_rate = Fraction(str(rates[cache_key])) if may_write else None
+    output_rate = Fraction(str(rates["out"]))
+    _nonnegative_request_token_rates(fresh_rate, cached_rate, output_rate,
+                                     *(() if write_rate is None else (write_rate,)))
+    return max(fresh_rate, cached_rate, *(() if write_rate is None else (write_rate,))), output_rate
+
+
+def strict_request_billed_bound(model: str, provider: str, request: dict, *, with_basis=False) -> float:
     """Return an upward-rounded realtime dollar bound for one supported text request.
 
     Unsupported request shapes and providers without established reasoning-cap behavior raise
@@ -114,14 +236,9 @@ def strict_request_billed_bound(model: str, provider: str, request: dict, *, wit
         rates, rate_basis = pricing.price_or_estimated_bound(model, provider)
         if rates.get("provider") != provider:
             raise UnboundedRequestCost("unknown_price", "model price is not provider-qualified")
-        fresh_rate = Fraction(str(rates["in_"]))
-        cached_rate = Fraction(str(rates.get("cached_in") or rates["in_"]))
-        write_rate = max(Fraction(str(rates.get("cache_write") or rates["in_"])),
-                         fresh_rate * Fraction(str(pricing.CACHE_WRITE_1H_MULTIPLIER)))
-        output_rate = Fraction(str(rates["out"]))
-        if any(rate < 0 for rate in (fresh_rate, cached_rate, write_rate, output_rate)):
-            raise UnboundedRequestCost("unknown_price", "invalid rate")
-        exact = (Fraction(input_tokens) * max(fresh_rate, cached_rate, write_rate)
+        input_tokens = _bounded_structured_format_input(provider, request, input_tokens)
+        input_rate, output_rate = _request_upper_token_rates(rates, provider, request, input_tokens)
+        exact = (Fraction(input_tokens) * input_rate
                  + Fraction(cap) * output_rate) / Fraction(pricing.ONE_MILLION)
         bound = math.nextafter(float(exact), math.inf)
         return _request_bound_with_optional_basis(bound, rate_basis, with_basis)

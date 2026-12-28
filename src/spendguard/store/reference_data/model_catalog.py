@@ -90,6 +90,14 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.embed_max_batch.source": ("str", "required"),
     "capabilities.embed_max_batch.value": ("positive_int", "required"),
     "capabilities.function_calling": ("bool", "optional"),
+    "capabilities.forced_tool_choice": ("dict", "optional"),
+    "capabilities.forced_tool_choice.value": ("bool", "required"),
+    "capabilities.forced_tool_choice.source": ("str", "required"),
+    "capabilities.forced_tool_choice.verified": ("date", "required"),
+    "capabilities.structured_output_earlier_rules": ("dict", "optional"),
+    "capabilities.structured_output_earlier_rules.value": ("bool", "required"),
+    "capabilities.structured_output_earlier_rules.source": ("str", "required"),
+    "capabilities.structured_output_earlier_rules.verified": ("date", "required"),
     "capabilities.image_input": ("dict", "optional"),
     "capabilities.image_input.formats": ("list", "required"),
     "capabilities.image_input.header": ("dict", "required"),
@@ -101,6 +109,9 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.image_input.min_side_px": ("positive_int", "required"),
     "capabilities.image_input.source": ("str", "required"),
     "capabilities.image_input.token_rule_basis": ("str", "nullable"),
+    "capabilities.image_input_source": ("str", "optional"),
+    "capabilities.image_rules_absent_reason": ("str", "optional"),
+    "capabilities.lane_use_absent_reason": ("str", "optional"),
     "capabilities.long_context": ("dict", "optional"),
     "capabilities.long_context.header": ("dict", "required"),
     "capabilities.long_context.source": ("str", "required"),
@@ -111,6 +122,7 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.mode_verified": ("date", "optional"),
     "capabilities.aliases_exempt_reason": ("str", "optional"),
     "capabilities.reasoning_exempt_reason": ("str", "optional"),
+    "capabilities.reasoning_efforts_absent_reason": ("str", "optional"),
     # A chat model whose provider publishes NO authoritative output-token max declares that here (a non-empty,
     # reviewed reason). The completeness audit then exempts output_ceiling for it (it floors at runtime) instead of
     # fabricating a ceiling value — empty > wrong. Sits beside capabilities.mode, which already gates field
@@ -119,6 +131,10 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.parallel_function_calling": ("bool", "optional"),
     "capabilities.pdf_input": ("bool", "optional"),
     "capabilities.prompt_caching": ("bool", "optional"),
+    "capabilities.implicit_cache_writes": ("dict", "optional"),
+    "capabilities.implicit_cache_writes.value": ("bool", "required"),
+    "capabilities.implicit_cache_writes.source": ("str", "required"),
+    "capabilities.implicit_cache_writes.verified": ("date", "required"),
     "capabilities.question_context_tokens": ("positive_int", "optional"),
     "capabilities.regional_endpoint": ("dict", "optional"),
     "capabilities.regional_endpoint.host": ("str", "required"),
@@ -127,7 +143,9 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.released": ("date", "optional"),
     "capabilities.release_source": ("str", "optional"),
     "capabilities.response_schema": ("bool", "optional"),
+    "capabilities.source": ("str", "optional"),
     "capabilities.tool_choice": ("bool", "optional"),
+    "capabilities.verified": ("date", "optional"),
     "context_window": ("dict", "required"),
     "context_window.source": ("str", "required"),
     "context_window.value": ("positive_int", "required"),
@@ -139,6 +157,7 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "output_ceiling": ("dict", "required"),
     "output_ceiling.source": ("str", "required"),
     "output_ceiling.value": ("positive_int", "required"),
+    "output_ceiling.verified": ("date", "optional"),
     "default_output_tokens": ("dict", "optional"),
     "default_output_tokens.value": ("positive_int", "required"),
     "default_output_tokens.source": ("str", "required"),
@@ -149,6 +168,20 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "price.batch_out": ("number", "optional"),
     "price.cached_in": ("number", "optional"),
     "price.cache_write": ("number", "optional"),
+    "price.cache_write_1h": ("number", "optional"),
+    "price.cache_write_12h": ("number", "optional"),
+    "price.long_context": ("dict", "optional"),
+    "price.long_context.threshold_prompt_tokens": ("positive_int", "required"),
+    "price.long_context.in_": ("number", "required"),
+    "price.long_context.out": ("number", "required"),
+    "price.long_context.cached_in": ("number", "required"),
+    "price.long_context.cache_write": ("number", "required"),
+    "price.long_context.cache_write_1h": ("number", "required"),
+    "price.long_context.batch_in": ("number", "required"),
+    "price.long_context.batch_out": ("number", "required"),
+    "price.long_context.batch_cached_in": ("number", "required"),
+    "price.long_context.source": ("str", "required"),
+    "price.long_context.verified": ("date", "required"),
     "price.in_": ("number", "required"),
     "price.out": ("number", "required"),
     "price.source": ("str", "required"),
@@ -161,6 +194,7 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "reasoning.default_effort": ("dict", "optional"),
     "reasoning.default_effort.value": ("str", "required"),
     "reasoning.default_effort.basis": ("str", "required"),
+    "reasoning.default_effort.verified": ("date", "optional"),
     "reasoning.acceptance_output_tokens": ("positive_int", "optional"),
     "reasoning.acceptance_output_basis": ("str", "optional"),
     "reasoning.reasons_by_default_basis": ("str", "optional"),
@@ -169,7 +203,9 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "reasoning.reasoning_floor": ("str", "nullable"),
     "reasoning.reasons_by_default": ("bool", "required"),
     "reasoning.style": ("str", "required"),
+    "reasoning.source": ("str", "optional"),
     "reasoning.tokens_param": ("str", "required"),
+    "reasoning.verified": ("date", "optional"),
     "retired_alias_of": ("str", "nullable"),
     "successor": ("dict", "optional"),
     "successor.id": ("str", "required"),
@@ -1669,6 +1705,65 @@ def model_capability(model_id, name):
     return None
 
 
+def anthropic_forced_tool_choice_fact(model_id):
+    """Sourced per-model forced-tool permission, or None when no catalog fact exists."""
+    record = model_record(model_id)
+    if not record or record.get("provider") != "anthropic":
+        return None
+    fact = (record.get("capabilities") or {}).get("forced_tool_choice")
+    return fact.get("value") if isinstance(fact, dict) and isinstance(fact.get("value"), bool) else None
+
+
+# count_tokens measurements on 2026-12-28, with compact schema byte counts
+# 107/211/1700: Opus 5.6 added 81/65/-567 tokens; Opus 5.5 added
+# 82/37/-666; Haiku 4.5 added 34/-14/-735. The measured maximum is
+# 82 above serialized schema bytes. The named allowance includes a 46-token
+# margin and is used as an estimate for providers without their own measurement.
+ANTHROPIC_FORMAT_PROMPT_ALLOWANCE_TOKENS = 128
+
+
+def anthropic_json_format_node_violation(schema, path):
+    """Explain a shape the closed Anthropic grammar cannot represent."""
+    if ((schema.get("type") == "object" or "properties" in schema)
+            and (("additionalProperties" in schema and schema["additionalProperties"] is not False)
+                 or not schema.get("properties"))):
+        return "%s permits dynamic keys" % path
+    ref = schema.get("$ref")
+    if ref is not None and (not isinstance(ref, str) or not ref.startswith("#/")):
+        return "%s uses an external or root reference" % path
+    if any(key in schema for key in ("not", "if", "then", "else", "dependentSchemas", "patternProperties")):
+        return "%s uses a shape combinator the grammar cannot represent" % path
+    return None
+
+
+def anthropic_json_format_violation(schema, path="$"):
+    """Find the first shape requiring prompt output and local validation."""
+    if not isinstance(schema, dict):
+        return None
+    violation = anthropic_json_format_node_violation(schema, path)
+    if violation:
+        return violation
+    for key, child in (schema.get("properties") or {}).items():
+        violation = anthropic_json_format_violation(child, "%s.%s" % (path, key))
+        if violation:
+            return violation
+    if isinstance(schema.get("items"), dict):
+        violation = anthropic_json_format_violation(schema["items"], path + "[]")
+        if violation:
+            return violation
+    for key in ("anyOf", "oneOf", "allOf"):
+        for index, child in enumerate(schema.get(key) or ()):
+            violation = anthropic_json_format_violation(child, "%s.%s[%s]" % (path, key, index))
+            if violation:
+                return violation
+    for key in ("$defs", "definitions"):
+        for child_name, child in (schema.get(key) or {}).items():
+            violation = anthropic_json_format_violation(child, "%s.%s.%s" % (path, key, child_name))
+            if violation:
+                return violation
+    return None
+
+
 def as_price_table():
     """The catalog projected in memory: {provider: {model_id: {in_, out, cached_in, batch_in,
     batch_out, [batch_cached_in], _source}}}. The ONE place that knows how a catalog record becomes a price row —
@@ -1681,7 +1776,11 @@ def as_price_table():
         if p.get("in_") is None:
             continue
         prov = rec.get("provider") or "?"
-        row = {k: p[k] for k in ("in_", "out", "cached_in", "batch_in", "batch_out", "batch_cached_in") if k in p and p[k] is not None}
+        row = {k: p[k] for k in ("in_", "out", "cached_in", "cache_write", "cache_write_1h", "cache_write_12h",
+                                 "batch_in", "batch_out", "batch_cached_in", "long_context") if k in p and p[k] is not None}
+        implicit_writes = (rec.get("capabilities") or {}).get("implicit_cache_writes")
+        if isinstance(implicit_writes, dict):
+            row["cache_write_behavior"] = "implicit" if implicit_writes["value"] else "explicit"
         src = p.get("source")
         if src:
             row["_source"] = src

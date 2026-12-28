@@ -447,7 +447,7 @@ def _catalog_price(model: str, as_of=None) -> Optional[dict]:
     ceiling-only entry has no `in_`), so the caller falls through to the breadth/fallback path unchanged."""
     from . import model_catalog
 
-    def _norm_price_row(p, provider):
+    def _norm_price_row(p, record):
         if not p or p.get("in_") is None:          # catalog entry with no usable rate (price_error/ceiling-only)
             return None
         row = {
@@ -456,13 +456,16 @@ def _catalog_price(model: str, as_of=None) -> Optional[dict]:
         }
         if row.get("source") and not row.get("_source"):
             row["_source"] = row.pop("source")      # catalog authors `source`; the pricing layer reads `_source`
-        row["provider"] = provider
+        row["provider"] = record.get("provider")
+        implicit_writes = (record.get("capabilities") or {}).get("implicit_cache_writes")
+        if isinstance(implicit_writes, dict):
+            row["cache_write_behavior"] = "implicit" if implicit_writes["value"] else "explicit"
         return row
 
     candidate = model
     while True:
         record = model_catalog.model_record(candidate) or {}
-        row = _norm_price_row(model_catalog.price_for_date_from_record(record, as_of), record.get("provider"))
+        row = _norm_price_row(model_catalog.price_for_date_from_record(record, as_of), record)
         if row:
             return row
         base = re.sub(r"-(?:\d{4}-\d{2}-\d{2}|\d{8}|preview|latest|v\d+)$", "", candidate)
@@ -471,13 +474,13 @@ def _catalog_price(model: str, as_of=None) -> Optional[dict]:
         candidate = base
     for rec in model_catalog.all_records().values():
         if model in (rec.get("aliases") or []):
-            row = _norm_price_row(model_catalog.price_for_date_from_record(rec, as_of), rec["provider"])
+            row = _norm_price_row(model_catalog.price_for_date_from_record(rec, as_of), rec)
             if row:
                 return row
     mapped = _semantic_catalog_map(model)
     if mapped:
         record = model_catalog.model_record(mapped) or {}
-        row = _norm_price_row(model_catalog.price_for_date_from_record(record, as_of), record.get("provider"))
+        row = _norm_price_row(model_catalog.price_for_date_from_record(record, as_of), record)
         if row:
             return row
     return None
@@ -561,7 +564,7 @@ def price_or_estimated_bound(model, provider):
         candidates = [card for card in cards if card.get("in_") is not None and card.get("out") is not None]
         if not candidates:
             continue
-        fields = ("in_", "out", "cached_in", "cache_write")
+        fields = ("in_", "out", "cached_in", "cache_write", "cache_write_1h", "cache_write_12h")
         bound = {field: max((card.get(field) or 0 for card in candidates), default=0) for field in fields}
         bound["batch_in"] = max((card.get("batch_in") or card["in_"] for card in candidates), default=0)
         bound["batch_out"] = max((card.get("batch_out") or card["out"] for card in candidates), default=0)
@@ -586,6 +589,9 @@ _GENUINE_PRICING_COST = _cost
 
 def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok=0):
     """Apply the canonical token cost formula to a resolved price card."""
+    long_context = p.get("long_context")
+    if isinstance(long_context, dict) and in_tok + max(0, cache_creation_tok) > long_context["threshold_prompt_tokens"]:
+        p = {**p, **long_context}
     if batch:
         pin, pout = p["batch_in"], p["batch_out"]
         # THE SECOND COPY OF AN INVENTED RATE, and the more consequential one: this function prices ACTUAL

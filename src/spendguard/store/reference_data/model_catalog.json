@@ -545,7 +545,17 @@
         "pdf_input": true,
         "prompt_caching": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        }
       },
       "as_of": "2026-11-14"
     },
@@ -594,7 +604,17 @@
         "pdf_input": true,
         "prompt_caching": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": false,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        }
       },
       "as_of": "2026-11-14"
     },
@@ -648,7 +668,17 @@
         "pdf_input": true,
         "prompt_caching": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        }
       },
       "as_of": "2026-11-14"
     },
@@ -693,7 +723,12 @@
       "as_of": "2026-11-14",
       "vision": true,
       "capabilities": {
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        }
       },
       "successor": {
         "id": "claude-opus-5-5",
@@ -742,7 +777,12 @@
       "as_of": "2026-11-14",
       "vision": true,
       "capabilities": {
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        }
       },
       "successor": {
         "id": "claude-opus-5-5",
@@ -795,7 +835,17 @@
         "pdf_input": true,
         "prompt_caching": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        }
       },
       "as_of": "2026-11-14"
     },
@@ -844,7 +894,17 @@
         "pdf_input": true,
         "prompt_caching": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        }
       },
       "as_of": "2026-11-14"
     },
@@ -893,7 +953,17 @@
         "pdf_input": true,
         "prompt_caching": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        }
       },
       "as_of": "2026-11-14"
     },
@@ -946,7 +1016,17 @@
         "pdf_input": true,
         "prompt_caching": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        }
       },
       "as_of": "2026-11-14"
     },
@@ -995,7 +1075,17 @@
         "pdf_input": true,
         "prompt_caching": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        }
       },
       "as_of": "2026-11-14"
     },
@@ -1040,7 +1130,12 @@
       "as_of": "2026-11-14",
       "vision": true,
       "capabilities": {
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        }
       },
       "successor": {
         "id": "claude-sonnet-5-5",
@@ -1093,7 +1188,17 @@
         "pdf_input": true,
         "prompt_caching": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        }
       },
       "as_of": "2026-11-14",
       "successor": {
@@ -1147,7 +1252,17 @@
         "pdf_input": true,
         "prompt_caching": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        }
       },
       "as_of": "2026-11-14"
     },
@@ -1195,7 +1310,17 @@
         "pdf_input": true,
         "prompt_caching": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        }
       },
       "as_of": "2026-11-14"
     },
@@ -2604,7 +2729,9 @@
         "batch_in": 0.1,
         "batch_out": 0.6,
         "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "cache_write": 0.25,
+        "cache_write_12h": 0.5
       },
       "price_error": null,
       "output_ceiling": {
@@ -2633,7 +2760,12 @@
         "prompt_caching": true,
         "parallel_function_calling": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "implicit_cache_writes": {
+          "value": true,
+          "source": "https://developers.openai.com/api/docs/guides/prompt-caching",
+          "verified": "2026-12-28"
+        }
       },
       "as_of": "2026-11-14"
     },
@@ -2658,7 +2790,9 @@
         "batch_in": 2.0,
         "batch_out": 10.0,
         "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "cache_write": 5.0,
+        "cache_write_12h": 10.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -2686,7 +2820,12 @@
         "prompt_caching": true,
         "parallel_function_calling": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "implicit_cache_writes": {
+          "value": true,
+          "source": "https://developers.openai.com/api/docs/guides/prompt-caching",
+          "verified": "2026-12-28"
+        }
       },
       "as_of": "2026-11-14"
     },
@@ -3069,7 +3208,9 @@
         "out": 10.0,
         "batch_out": 5.0,
         "source": "https://developers.openai.com/api/docs/pricing — Standard <=272K: Input $2.00 / Output $10.00 / Cached $0.10. Batch = 50% of Standard (batch_in $1.00 / batch_out $5.00), verified against the live Batch tab 2026-11-19 (prior seed wrongly recorded batch=standard).",
-        "verified": "2026-11-19"
+        "verified": "2026-11-19",
+        "cache_write": 2.5,
+        "cache_write_12h": 5.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -3098,7 +3239,12 @@
         "prompt_caching": true,
         "parallel_function_calling": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "implicit_cache_writes": {
+          "value": true,
+          "source": "https://developers.openai.com/api/docs/guides/prompt-caching",
+          "verified": "2026-12-28"
+        }
       }
     },
     "gpt-6-sol": {
@@ -3117,7 +3263,9 @@
         "out": 10.0,
         "batch_out": 5.0,
         "source": "https://developers.openai.com/api/docs/pricing — Standard <=272K tier: Input $2.00 / Output $10.00 / Cached input $0.20. Batch = 50% of Standard (batch_in $1.00 / batch_out $5.00), verified against the live Batch tab 2026-11-18 (prior seed wrongly recorded batch=standard). Cache-write $2.50; >272K input: 2x input/cache + 1.5x output; Regional +10%; Fast 2x. Superseded by gpt-6.1-sol; kept for records that still name it.",
-        "verified": "2026-11-18"
+        "verified": "2026-11-18",
+        "cache_write": 2.5,
+        "cache_write_12h": 5.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -3146,7 +3294,12 @@
         "prompt_caching": true,
         "parallel_function_calling": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "implicit_cache_writes": {
+          "value": true,
+          "source": "https://developers.openai.com/api/docs/guides/prompt-caching",
+          "verified": "2026-12-28"
+        }
       }
     },
     "gpt-6-luna": {
@@ -3166,7 +3319,9 @@
         "out": 0.5,
         "batch_out": 0.25,
         "source": "https://developers.openai.com/api/docs/pricing — Standard <=272K tier: Input $0.10 / Output $0.50 / Cached input $0.01. Batch = 50% of Standard (batch_in $0.05 / batch_out $0.25), verified against the live Batch tab 2026-11-18 (prior seed wrongly recorded batch=standard). Cache-write $0.125; eligible background requests 30% below Standard (2h window) / 40% below (8h window); >272K input: 2x input/cache + 1.5x output. Snapshot gpt-6-luna.",
-        "verified": "2026-11-18"
+        "verified": "2026-11-18",
+        "cache_write": 0.125,
+        "cache_write_12h": 0.25
       },
       "price_error": null,
       "output_ceiling": {
@@ -3196,7 +3351,12 @@
         "prompt_caching": true,
         "parallel_function_calling": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "implicit_cache_writes": {
+          "value": true,
+          "source": "https://developers.openai.com/api/docs/guides/prompt-caching",
+          "verified": "2026-12-28"
+        }
       }
     },
     "gpt-6-astra": {
@@ -3216,7 +3376,9 @@
         "out": 50.0,
         "batch_out": 25.0,
         "source": "https://developers.openai.com/api/docs/pricing (+ https://developers.openai.com/api/docs/models/gpt-6-astra) — fetched 2026-10-13; Standard <=272K tier; sol/luna batch=standard (no published discount), astra batch=50%",
-        "verified": "2026-10-13"
+        "verified": "2026-10-13",
+        "cache_write": 12.5,
+        "cache_write_12h": 25.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -3245,7 +3407,12 @@
         "prompt_caching": true,
         "parallel_function_calling": true,
         "tool_choice": true,
-        "mode": "chat"
+        "mode": "chat",
+        "implicit_cache_writes": {
+          "value": true,
+          "source": "https://developers.openai.com/api/docs/guides/prompt-caching",
+          "verified": "2026-12-28"
+        }
       }
     },
     "grok-4.5": {
@@ -3430,7 +3597,17 @@
         "prompt_caching": true,
         "tool_choice": true,
         "aliases_exempt_reason": "No distinct alias was established by supplied evidence.",
-        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed."
+        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed.",
+        "forced_tool_choice": {
+          "value": false,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        }
       },
       "context_window": {
         "value": 1000000,
@@ -3470,7 +3647,17 @@
         "prompt_caching": true,
         "tool_choice": true,
         "aliases_exempt_reason": "No distinct alias was established by supplied evidence.",
-        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed."
+        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed.",
+        "forced_tool_choice": {
+          "value": false,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        }
       },
       "context_window": {
         "value": 1000000,
@@ -3713,7 +3900,9 @@
         "batch_in": 1.0,
         "batch_out": 5.0,
         "cached_in": 0.1,
-        "batch_cached_in": 0.05
+        "batch_cached_in": 0.05,
+        "cache_write": 2.5,
+        "cache_write_12h": 5.0
       },
       "price_error": null,
       "capabilities": {
@@ -3725,7 +3914,12 @@
         "parallel_function_calling": true,
         "tool_choice": true,
         "aliases_exempt_reason": "No distinct alias was established by supplied evidence.",
-        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed."
+        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed.",
+        "implicit_cache_writes": {
+          "value": true,
+          "source": "https://developers.openai.com/api/docs/guides/prompt-caching",
+          "verified": "2026-12-28"
+        }
       },
       "context_window": {
         "value": 922000,
@@ -4040,6 +4234,317 @@
           "valid_until": null
         }
       ]
+    },
+    "claude-opus-5-6": {
+      "id": "claude-opus-5-6",
+      "provider": "anthropic",
+      "metered_id": "claude-opus-5-6",
+      "aliases": [],
+      "retired_alias_of": null,
+      "lane_spellings": {},
+      "as_of": "2026-12-28",
+      "price": {
+        "in_": 4,
+        "out": 20,
+        "cached_in": 0.2,
+        "cache_write": 5,
+        "cache_write_1h": 8,
+        "batch_in": 2,
+        "batch_out": 10,
+        "batch_cached_in": 0.1,
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+        "verified": "2026-12-28"
+      },
+      "price_error": null,
+      "context_window": {
+        "value": 1000000,
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28"
+      },
+      "output_ceiling": {
+        "value": 128000,
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28"
+      },
+      "reasoning": {
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28",
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_tokens",
+        "style": "param",
+        "default_effort": {
+          "value": "medium",
+          "basis": "https://platform.claude.com/docs/en/models/overview",
+          "verified": "2026-12-28"
+        }
+      },
+      "capabilities": {
+        "mode": "chat",
+        "response_schema": true,
+        "function_calling": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "aliases_exempt_reason": "The published API alias is the pinned model ID.",
+        "image_input_source": "https://platform.claude.com/docs/en/models/overview",
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28",
+        "image_rules_absent_reason": "The model overview confirms image input but does not state per-image limits.",
+        "lane_use_absent_reason": "The model overview does not establish a subscription CLI spelling.",
+        "reasoning_efforts_absent_reason": "The linked effort page was not included in the saved evidence.",
+        "forced_tool_choice": {
+          "value": false,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "implicit_cache_writes": {
+          "value": false,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+          "verified": "2026-12-28"
+        }
+      },
+      "vision": true
+    },
+    "claude-sonnet-5-6": {
+      "id": "claude-sonnet-5-6",
+      "provider": "anthropic",
+      "metered_id": "claude-sonnet-5-6",
+      "aliases": [],
+      "retired_alias_of": null,
+      "lane_spellings": {},
+      "as_of": "2026-12-28",
+      "price": {
+        "in_": 2,
+        "out": 10,
+        "cached_in": 0.1,
+        "cache_write": 2.5,
+        "cache_write_1h": 4,
+        "batch_in": 1,
+        "batch_out": 5,
+        "batch_cached_in": 0.05,
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+        "verified": "2026-12-28"
+      },
+      "price_error": null,
+      "context_window": {
+        "value": 1000000,
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28"
+      },
+      "output_ceiling": {
+        "value": 128000,
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28"
+      },
+      "reasoning": {
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28",
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_tokens",
+        "style": "param",
+        "default_effort": {
+          "value": "medium",
+          "basis": "https://platform.claude.com/docs/en/models/overview",
+          "verified": "2026-12-28"
+        }
+      },
+      "capabilities": {
+        "mode": "chat",
+        "response_schema": true,
+        "function_calling": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "aliases_exempt_reason": "The published API alias is the pinned model ID.",
+        "image_input_source": "https://platform.claude.com/docs/en/models/overview",
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28",
+        "image_rules_absent_reason": "The model overview confirms image input but does not state per-image limits.",
+        "lane_use_absent_reason": "The model overview does not establish a subscription CLI spelling.",
+        "reasoning_efforts_absent_reason": "The linked effort page was not included in the saved evidence.",
+        "forced_tool_choice": {
+          "value": false,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "implicit_cache_writes": {
+          "value": false,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+          "verified": "2026-12-28"
+        }
+      },
+      "vision": true
+    },
+    "claude-haiku-5-5": {
+      "id": "claude-haiku-5-5",
+      "provider": "anthropic",
+      "metered_id": "claude-haiku-5-5",
+      "aliases": [],
+      "retired_alias_of": null,
+      "lane_spellings": {},
+      "as_of": "2026-12-28",
+      "price": {
+        "in_": 0.1,
+        "out": 0.5,
+        "cached_in": 0.01,
+        "cache_write": 0.125,
+        "cache_write_1h": 0.2,
+        "batch_in": 0.05,
+        "batch_out": 0.25,
+        "batch_cached_in": 0.005,
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+        "verified": "2026-12-28",
+        "long_context": {
+          "threshold_prompt_tokens": 100000,
+          "in_": 0.5,
+          "out": 2.5,
+          "cached_in": 0.05,
+          "cache_write": 0.625,
+          "cache_write_1h": 1,
+          "batch_in": 0.25,
+          "batch_out": 1.25,
+          "batch_cached_in": 0.025,
+          "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "price_error": null,
+      "context_window": {
+        "value": 1000000,
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28"
+      },
+      "output_ceiling": {
+        "value": 128000,
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28"
+      },
+      "reasoning": {
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28",
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_tokens",
+        "style": "param",
+        "default_effort": {
+          "value": "medium",
+          "basis": "https://platform.claude.com/docs/en/models/overview",
+          "verified": "2026-12-28"
+        }
+      },
+      "capabilities": {
+        "mode": "chat",
+        "response_schema": true,
+        "function_calling": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "aliases_exempt_reason": "The published API alias is the pinned model ID.",
+        "image_input_source": "https://platform.claude.com/docs/en/models/overview",
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28",
+        "image_rules_absent_reason": "The model overview confirms image input but does not state per-image limits.",
+        "lane_use_absent_reason": "The model overview does not establish a subscription CLI spelling.",
+        "reasoning_efforts_absent_reason": "The linked effort page was not included in the saved evidence.",
+        "forced_tool_choice": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        },
+        "implicit_cache_writes": {
+          "value": false,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+          "verified": "2026-12-28"
+        }
+      },
+      "vision": true
+    },
+    "claude-fable-5-2": {
+      "id": "claude-fable-5-2",
+      "provider": "anthropic",
+      "metered_id": "claude-fable-5-2",
+      "aliases": [],
+      "retired_alias_of": null,
+      "lane_spellings": {},
+      "as_of": "2026-12-28",
+      "price": {
+        "in_": 8,
+        "out": 40,
+        "cached_in": 0.2,
+        "cache_write": 10,
+        "cache_write_1h": 16,
+        "batch_in": 4,
+        "batch_out": 20,
+        "batch_cached_in": 0.1,
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+        "verified": "2026-12-28"
+      },
+      "price_error": null,
+      "context_window": {
+        "value": 1000000,
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28"
+      },
+      "output_ceiling": {
+        "value": 128000,
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28"
+      },
+      "reasoning": {
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28",
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_tokens",
+        "style": "param",
+        "default_effort": {
+          "value": "high",
+          "basis": "https://platform.claude.com/docs/en/models/overview",
+          "verified": "2026-12-28"
+        }
+      },
+      "capabilities": {
+        "mode": "chat",
+        "response_schema": true,
+        "function_calling": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "aliases_exempt_reason": "The published API alias is the pinned model ID.",
+        "image_input_source": "https://platform.claude.com/docs/en/models/overview",
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "verified": "2026-12-28",
+        "image_rules_absent_reason": "The model overview confirms image input but does not state per-image limits.",
+        "lane_use_absent_reason": "The model overview does not establish a subscription CLI spelling.",
+        "reasoning_efforts_absent_reason": "The linked effort page was not included in the saved evidence.",
+        "forced_tool_choice": {
+          "value": false,
+          "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
+        },
+        "implicit_cache_writes": {
+          "value": false,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+          "verified": "2026-12-28"
+        }
+      },
+      "vision": true
     }
   }
 }

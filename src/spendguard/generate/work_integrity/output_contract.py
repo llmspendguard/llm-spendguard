@@ -182,9 +182,49 @@ def _check_schema(obj, schema, path="$"):
     (minItems·maxItems·uniqueItems) / object bounds (minProperties·maxProperties·additionalProperties) / properties /
     items. It holds a $0-LANE reply to the SAME declared limits its metered twin gets from the provider's strict mode,
     so a DECLARED constraint (an enum, a range, a forbidden extra key) is never silently passed as 'shape ok'. It is
-    deliberately not spec-complete: the structural COMBINATORS it cannot faithfully validate locally
-    (oneOf/anyOf/allOf/not/if-then-else/$ref) are routed to the metered strict path by needs_enforcement rather than
-    silently ignored here. Raises ValueError naming the exact path that failed."""
+    also checks oneOf/anyOf/allOf and local references against the original root. Other schema features
+    remain outside this local subset. Raises ValueError naming the path that failed."""
+    return _check_schema_node(obj, schema, path, schema, frozenset())
+
+
+def _check_schema_node(obj, schema, path, root, active_refs):
+    """Validate a schema node while retaining the caller's original reference root."""
+    if not isinstance(schema, dict):
+        if schema is False:
+            raise ValueError(f"{path}: false schema rejects every value")
+        return
+    ref = schema.get("$ref")
+    if ref is not None:
+        if not isinstance(ref, str) or not ref.startswith("#/"):
+            raise ValueError(f"{path}: external or root reference cannot be checked locally")
+        if (ref, id(obj)) in active_refs:
+            raise ValueError(f"{path}: recursive reference cannot be checked locally")
+        target = root
+        for part in ref[2:].split("/"):
+            key = part.replace("~1", "/").replace("~0", "~")
+            if not isinstance(target, dict) or key not in target:
+                raise ValueError(f"{path}: unresolved reference {ref!r}")
+            target = target[key]
+        _check_schema_node(obj, target, path, root, active_refs | {(ref, id(obj))})
+    for keyword in ("allOf", "anyOf", "oneOf"):
+        if keyword not in schema:
+            continue
+        branches = schema[keyword]
+        if not isinstance(branches, list):
+            raise ValueError(f"{path}: malformed {keyword} in contract")
+        passed = 0
+        for branch in branches:
+            try:
+                _check_schema_node(obj, branch, path, root, active_refs)
+            except ValueError:
+                continue
+            passed += 1
+        if keyword == "allOf" and passed != len(branches):
+            raise ValueError(f"{path}: failed allOf")
+        if keyword == "anyOf" and passed == 0:
+            raise ValueError(f"{path}: failed anyOf")
+        if keyword == "oneOf" and passed != 1:
+            raise ValueError(f"{path}: matched {passed} oneOf branches")
     t = schema.get("type")
     if t:
         # `type` is EITHER a single JSON type name OR a UNION — a LIST of names, the value matching ANY of them
@@ -254,7 +294,7 @@ def _check_schema(obj, schema, path="$"):
                                  f"{sorted(_extra)} (additionalProperties is false)")
             if isinstance(_ap, dict):
                 for k in _extra:
-                    _check_schema(obj[k], _ap, f"{path}.{k}")
+                    _check_schema_node(obj[k], _ap, f"{path}.{k}", root, active_refs)
     for k in schema.get("required") or ():
         # A required/nonempty ENTRY is a JSON object KEY, so it must be a string. A caller that passed a non-string
         # (e.g. a nested list — `required: [["a"]]`) would make `k in obj` / `obj.get(k)` below try to HASH that value
@@ -278,10 +318,10 @@ def _check_schema(obj, schema, path="$"):
                              f"0/\"\"/[] is absence, not an answer")
     for k, sub in (schema.get("properties") or {}).items():
         if isinstance(obj, dict) and k in obj:
-            _check_schema(obj[k], sub, f"{path}.{k}")
+            _check_schema_node(obj[k], sub, f"{path}.{k}", root, active_refs)
     if schema.get("items") and isinstance(obj, (list, tuple)):
         for i, v in enumerate(obj):
-            _check_schema(v, schema["items"], f"{path}[{i}]")
+            _check_schema_node(v, schema["items"], f"{path}[{i}]", root, active_refs)
 
 
 def needs_enforcement(contract):
@@ -296,10 +336,7 @@ def needs_enforcement(contract):
         return False                                   # 'json' / key-list / callable → lenient, prompt+validate is fine
     if contract.get("required") or contract.get("nonempty"):
         return True
-    # Structural COMBINATORS output_contract cannot faithfully validate LOCALLY (oneOf/anyOf/allOf/not/if-then-else, or a
-    # $ref that would need resolving) belong on the metered strict path too: a lane's prompt+validate would SILENTLY
-    # under-enforce them (pass a reply that violates the combinator, since _check_schema does not evaluate them). Route
-    # to enforce so the provider's strict mode holds the shape.
+    # Structural combinators still prefer the metered strict path when it is available.
     if any(k in contract for k in ("oneOf", "anyOf", "allOf", "not", "if", "$ref")):
         return True
     for sub in (contract.get("properties") or {}).values():

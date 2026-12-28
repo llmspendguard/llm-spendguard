@@ -34,6 +34,7 @@ from _script_checks import record_script_check
 from spendguard import submit, gate                        # noqa: E402
 
 MODEL = "claude-haiku-4-5"
+REFUSING_MODEL = "claude-opus-5-6"
 
 
 def _install_fake(create_raises=None):
@@ -67,8 +68,23 @@ def main():
         ["classify this"], MODEL,
         schema={"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]})
     sp = sreqs[0]["params"]
-    record_script_check(fails, "schema → params carries forced tool `tools`", isinstance(sp.get("tools"), list) and bool(sp["tools"]), str(sp.get("tools")))
-    record_script_check(fails, "schema → params carries `tool_choice`", bool(sp.get("tool_choice")), str(sp.get("tool_choice")))
+    record_script_check(fails, "schema → params carries enforced JSON format",
+                        sp.get("output_config", {}).get("format", {}).get("type") == "json_schema",
+                        str(sp.get("output_config")))
+    record_script_check(fails, "schema → params closes declared properties",
+                        sp.get("output_config", {}).get("format", {}).get("schema", {}).get("additionalProperties") is False,
+                        str(sp.get("output_config")))
+
+    refusing_requests, _ = submit.build_message_batch_requests(
+        ["classify this"], REFUSING_MODEL,
+        schema={"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]})
+    refusing_params = refusing_requests[0]["params"]
+    record_script_check(fails, "forced-tool-refusing model has no forced tool choice",
+                        "tool_choice" not in refusing_params, str(refusing_params.get("tool_choice")))
+    record_script_check(fails, "batch JSON format and default effort survive together",
+                        refusing_params.get("output_config", {}).get("format", {}).get("type") == "json_schema"
+                        and refusing_params.get("output_config", {}).get("effort") == "medium",
+                        str(refusing_params.get("output_config")))
 
     # 1b) a PROVIDER-PREFIXED model id is STRIPPED to the bare id the vendor API accepts — the batch-404 bug:
     #     'anthropic:claude-haiku-4-5' reached the API verbatim and every request 404'd. Realtime strips it; batch must too.

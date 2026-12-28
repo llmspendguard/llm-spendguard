@@ -49,6 +49,31 @@ from ... import config
 # refused, truncated, schema, unfunded, deadline) are not in RETRYABLE and break on the first occurrence regardless.
 IN_PROCESS_RETRY_ATTEMPTS = 3
 
+def anthropic_message_reply(message):
+    """Read both Anthropic reply shapes; a cutoff or refusal is never complete."""
+    reason = getattr(message, "stop_reason", None)
+    if reason in ("max_tokens", "refusal", "pause_turn"):
+        return None, "Anthropic reply stopped with %s" % reason
+    blocks = getattr(message, "content", None) or ()
+    tool_inputs = [getattr(block, "input", None) for block in blocks
+                   if getattr(block, "type", None) == "tool_use"]
+    if tool_inputs:
+        return json.dumps(tool_inputs[0]), None
+    return "".join(getattr(block, "text", "") or "" for block in blocks
+                   if getattr(block, "type", None) == "text"), None
+
+
+def merge_anthropic_batch_schema(params, schema, name, model):
+    """Put the shared schema request and any full prompt fallback into a batch row."""
+    from .schema import json_schema_request
+    schema_request = json_schema_request("anthropic", schema, name=name, model=model,
+                                         output_config=params.get("output_config"))
+    schema_prompt = schema_request.pop("_schema_prompt", None)
+    schema_request.pop("_schema_fallback_reason", None)
+    if schema_prompt:
+        params["messages"][-1]["content"] += "\n" + schema_prompt
+    params.update(schema_request)
+
 _lock = threading.RLock()
 _warned_successor_pairs = set()
 # The shed-to-metered + deadline-split policy for a saturated $0 lane lives in ONE place — dispatch.admit (shared by
