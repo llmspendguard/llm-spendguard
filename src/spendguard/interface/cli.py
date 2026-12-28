@@ -1392,13 +1392,17 @@ def cli_core_keys(rest, cmd, argv):
 
 def cli_core_check_prices(rest, cmd, argv):
         from .. import pricing as p
-        v, days, stale = p.freshness()
+        v, days, stale, pending = p.freshness()
         flag = f"  ⚠️ STALE (>{p.STALE_AFTER_DAYS}d) — re-verify against the source below" if stale else "  (fresh)"
         print(f"prices verified {v} ({days} days ago){flag}")
         print(f"  source : {p.PRICING_SOURCE}")
         print("  config : spendguard price <model> --in <rate> --out <rate> --source <URL> --verified YYYY-MM-DD")
         for prov, models in sorted(p.providers().items()):
             print(f"  {prov}: {len(models)} models")
+        count = sum(len(models) for models in pending.values())
+        print(f"  served models needing vendor check: {count}")
+        for provider, models in pending.items():
+            print(f"    {provider}: {', '.join(models)}")
         from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError
         try:                                              # capability coverage/completeness pointer (full detail: `metadata`)
             from .. import metadata_audit as _ma

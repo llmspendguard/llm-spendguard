@@ -269,11 +269,12 @@ def plan_actual_eval_billed(bar, sample, judge, shared_context=""):
         components = []
         for part in plan["requests"]:
             provider, raw, request = _eval_pricing_request(judge, part["prompt"], part["schema"], output_cap)
-            amount = strict_request_billed_bound(raw, provider, request)
+            amount, price_basis = strict_request_billed_bound(raw, provider, request, with_basis=True)
             components.append({"kind": part["kind"], "strict": amount, "request": request,
-                               "provider": provider, "model": raw})
+                               "provider": provider, "model": raw, "price_basis": price_basis})
         total = math.nextafter(math.fsum(c["strict"] for c in components), math.inf)
-        return {"strict": total, "reason": None, "plan": plan, "components": components}
+        return {"strict": total, "reason": None, "plan": plan, "components": components,
+                "size_basis": plan["size_basis"], "price_basis": components[0]["price_basis"]}
     except UnboundedRequestCost as exc:
         return {"strict": None, "reason": exc.reason, "plan": None, "components": []}
     except (ValueError, TypeError, KeyError) as exc:
@@ -313,7 +314,8 @@ def _eval_estimate_components(priced, judge):
         cap = resolve_output_budget(judge)
         out, basis = expected_output_tokens(judge, max_tokens=cap)
         inp = max(1, round(len(json.dumps(request, ensure_ascii=False)) / provider_char_ratio(entry["provider"])))
-        estimate = realtime_cost(entry["model"], inp, out, provider=entry["provider"])
+        estimate = (entry["strict"] if priced.get("price_basis") else
+                    realtime_cost(entry["model"], inp, out, provider=entry["provider"]))
         expected += estimate
         components.append({"kind": entry["kind"], "strict": entry["strict"], "expected": estimate,
                            "expected_output_basis": basis})
@@ -383,4 +385,5 @@ def estimate_eval_billed_cost(bar, task_inputs, judged_model, *, output_chars=No
             "expected_basis": "estimate: calibrated provider characters per token", "request_counts": counts, "eval_model": judge,
             "largest_request_strict": largest if largest is not None else max((entry["strict"] for entry in components), default=None),
             "components": components, "output_size_basis": "characters" if output_chars is not None else "assumed",
+            "size_basis": priced.get("size_basis"), "price_basis": priced.get("price_basis"),
             "reason": priced["reason"]}

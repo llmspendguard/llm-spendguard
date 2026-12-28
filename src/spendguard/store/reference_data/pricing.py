@@ -27,6 +27,7 @@ from typing import Optional
 # Authored multipliers and provenance live with all other price data in the catalog.
 from . import model_catalog as _price_catalog
 from .pricing_accessors import set_pricing_accessors
+from . import reference_data_accessors as _pricing_reference_accessors
 
 
 def _catalog_home_from_config():
@@ -124,6 +125,9 @@ def _load_pricing_breadth_snapshot():
         import sys
         sys.stderr.write(f"[pricing] GAP unreadable breadth cache {path}: {error}\n")
         return {}
+
+
+_pricing_reference_accessors.set_pricing_breadth_snapshot_resolver(_load_pricing_breadth_snapshot)
 
 
 PRICING_BREADTH_SNAPSHOT = _load_pricing_breadth_snapshot()
@@ -367,15 +371,18 @@ def providers():
 
 
 def freshness(today=None):
-    """(verified_date, days_old, is_stale) — is the price table older than stale_after_days?"""
+    """Return price age, stale status, and cached served IDs awaiting vendor checks for CLI/API/MCP."""
     import datetime
+    from .catalog import _load_catalog
+    from .model_catalog import served_models_without_vendor_check
     today = today or datetime.date.today()
+    pending = served_models_without_vendor_check((_load_catalog() or {}).get("models") or {})
     try:
         v = datetime.date.fromisoformat(PRICING_VERIFIED)
         days = (today - v).days
-        return PRICING_VERIFIED, days, days > STALE_AFTER_DAYS
+        return PRICING_VERIFIED, days, days > STALE_AFTER_DAYS, pending
     except Exception:
-        return PRICING_VERIFIED, None, False
+        return PRICING_VERIFIED, None, False, pending
 
 
 def normalize(model: str) -> str:
@@ -383,25 +390,7 @@ def normalize(model: str) -> str:
     or -YYYYMMDD Anthropic), a '-latest' alias, and the '-codex' coding variant. Codex variants (gpt-5.5-codex,
     gpt-5-codex) bill at their base GPT's published token rates — OpenAI prices codex at the base model — so this
     is a verified alias, not a guess; an explicit PRICING entry still wins (see price())."""
-    if model is None:
-        raise ValueError("model is None")
-    m = model.strip()
-    if m.startswith("ft:"):
-        # fine-tuned ids are ft:BASE[:org][::job] — the PRICE identity is ft:<canonical BASE>. The org/job
-        # suffix never changes the rate; the ft prefix ALWAYS does (ft inference bills above base, so
-        # resolving to the bare base would systematically under-price — see price()).
-        base = m.split(":", 2)[1]
-        return "ft:" + normalize(base)
-    m = re.sub(r"-\d{4}-\d{2}-\d{2}$|-\d{8}$", "", m)
-    m = re.sub(r"-latest$", "", m)
-    m = re.sub(r"-codex$", "", m)
-    # Reasoning-EFFORT suffix (…-minimal/-low/-medium/-high/-xhigh/-max/-none): effort changes how MANY tokens a
-    # call spends, never the $/token RATE, so it prices at the base model. spendguard appends this suffix itself —
-    # e.g. the Gemini lane's `gemini-3.7-flash-low` bills at `gemini-3.7-flash` rates. An explicit PRICING entry for
-    # the suffixed id still wins (price() consults it before normalize), so a model whose real name ends this way
-    # is unaffected as long as it is priced directly.
-    m = re.sub(r"-(minimal|low|medium|high|xhigh|max|none)$", "", m)
-    return m
+    return _price_catalog.canonical_priced_variant_id(model)
 
 
 def _vendor_qualified(m, provider=None, exact_only=False):
@@ -523,7 +512,7 @@ def price(model: str, provider: str = None, *, as_of=None) -> dict:
     if as_of is not None:
         raise PriceUnknownError(
             f"No catalog price interval covers {model!r} on {str(as_of)[:10]}; refusing a current-rate fallback")
-    if model in PRICING:                          # an explicit verified entry (codex/dated/o-series) wins
+    if model in PRICING and (provider is None or PRICING[model].get("provider") == provider):
         return PRICING[model]
     # NB: a NAMED provider that doesn't publish the id falls through to the cross-vendor scan below, which resolves an
     # UNAMBIGUOUS single-vendor entry (and RAISES when vendors DISAGREE — the ambiguity guard). This lenient "a pinned
@@ -533,7 +522,7 @@ def price(model: str, provider: str = None, *, as_of=None) -> dict:
     if v:
         return v
     m = normalize(model)
-    if m in PRICING:
+    if m in PRICING and (provider is None or PRICING[m].get("provider") == provider):
         return PRICING[m]
     v = _vendor_qualified(m, provider)            # normalized (dated snapshot stripped) against the same layer
     if v:
@@ -556,6 +545,36 @@ def price(model: str, provider: str = None, *, as_of=None) -> dict:
         f"or model_catalog.author_catalog_records(layer='seed') — DO NOT guess a "
         f"price — or run `spendguard sync-prices` if it is a vendor-hosted breadth id the LiteLLM layer carries."
     )
+
+
+def price_or_estimated_bound(model, provider):
+    """Return a known rate or a conservative provider-scoped rate card with a plain basis."""
+    try:
+        known = price(model, provider=provider)
+        if provider is None or known.get("provider") in (None, provider):
+            return known, None
+    except PriceUnknownError:
+        pass
+    for scope, cards in ((f"{provider} catalog and synced prices",
+                         [card for card in PRICING.values() if card.get("provider") == provider]),
+                         ("all catalog and synced prices", list(PRICING.values()))):
+        candidates = [card for card in cards if card.get("in_") is not None and card.get("out") is not None]
+        if not candidates:
+            continue
+        fields = ("in_", "out", "cached_in", "cache_write")
+        bound = {field: max((card.get(field) or 0 for card in candidates), default=0) for field in fields}
+        bound["batch_in"] = max((card.get("batch_in") or card["in_"] for card in candidates), default=0)
+        bound["batch_out"] = max((card.get("batch_out") or card["out"] for card in candidates), default=0)
+        bound["provider"] = provider
+        return bound, (f"estimated price from highest {scope} per-token rates; "
+                       "add a sourced price fact through model catalog authoring or sync")
+    raise PriceUnknownError(f"no catalog or synced prices available to estimate {model!r}")
+
+
+def estimated_model_token_cost(model, provider, in_tok, out_tok, *, batch=False):
+    """Price a proposed call with a known card or conservative catalog rates, retaining its basis."""
+    card, basis = price_or_estimated_bound(model, provider)
+    return price_card_token_cost(card, in_tok, out_tok, 0, batch), basis
 
 
 def _cost(model, in_tok, out_tok, cached_in_tok, batch, provider=None, cache_creation_tok=0):

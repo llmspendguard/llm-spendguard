@@ -534,7 +534,7 @@ def _eval_prompt_fits(judge, prompt, schema):
     reply = resolve_output_budget(judge)
     limit = resolve_safe_input_chars(judge, reply_tokens=reply, prompt_tokens=0)
     if limit is None:
-        raise ValueError("unknown_judge_input_limit")
+        raise ValueError("no catalog chat context_window available for a prompt-fitting estimate")
     # Include system and schema in the same character budget as the prompt.
     return len(_EVAL_SYS + json.dumps(schema) + prompt) <= limit and judge_lane_prompt_fits(judge, prompt)
 

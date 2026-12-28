@@ -1,4 +1,4 @@
-"""Unknown prices follow the owner's uncapped admission and capped refusal policy."""
+"""Unknown model rates are estimated; genuinely unpriced batch units retain cap policy."""
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-unpriced-admission-")
@@ -48,11 +48,22 @@ def assert_unpriced_gate_policy(call, surface):
                 assert "not captured" in message.lower() and "price" in message.lower(), message
 
 
+def assert_estimated_realtime_gate_policy(call):
+    for capped in (False, True):
+        with unpriced_admission_context(capped), \
+             patch.object(pricing, "estimated_model_token_cost", wraps=pricing.estimated_model_token_cost) as estimated, \
+             patch.object(gate, "_rt_precheck_usd", wraps=gate._rt_precheck_usd) as prechecked, \
+             contextlib.redirect_stderr(io.StringIO()):
+            call()
+            estimated.assert_called()
+            prechecked.assert_called()
+
+
 def test_realtime_typed_unpriced_follows_cap_policy():
     with patch.object(pricing, "realtime_cost", side_effect=pricing.PriceUnknownError(UNPRICED_TEST_MODEL)), \
          patch.object(gate, "_autotune"), patch.object(gate, "_inject_usage"):
-        assert_unpriced_gate_policy(
-            lambda: gate._rt_precheck_guard(lambda _: (UNPRICED_TEST_MODEL, 1, 1), {}), "realtime")
+        assert_estimated_realtime_gate_policy(
+            lambda: gate._rt_precheck_guard(lambda _: (UNPRICED_TEST_MODEL, 1, 1), {}))
 
 
 def test_unpriced_covering_cap_sources():

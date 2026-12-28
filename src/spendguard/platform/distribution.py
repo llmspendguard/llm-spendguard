@@ -3487,7 +3487,7 @@ def estimate_acceptance_row(row, promise):
         return estimate
     if model is None:
         return {**estimate, "note": "no keyed metered target in this environment; catalog maximum unknown"}
-    bound, kind = acceptance_model_output_bound(model)
+    bound, kind = acceptance_model_output_bound(model, provider)
     if bound is None:
         return {**estimate, "output_bound_kind": kind,
                 "note": f"{provider}:{model} has no catalog output bound; metered row cannot start"}
@@ -3504,12 +3504,23 @@ def estimate_acceptance_row(row, promise):
     if row["promise"] == ACCEPTANCE_CUTOFF_PROMISE_ID:
         limits[0] = min(promise.arguments["output_tokens"], published_ceiling(model) or context_window(model)
                         or promise.arguments["output_tokens"])
-    bounds = [realtime_cost(f"{provider}:{model}", input_count, output)
-              for input_count, output in zip(input_bounds, limits, strict=True)]
+    from ..store.reference_data import route_price_unknown_error
+    priced_bounds = []
+    for input_count, output in zip(input_bounds, limits, strict=True):
+        try:
+            cost = realtime_cost(f"{provider}:{model}", input_count, output)
+            priced_bounds.append((cost, None))
+        except route_price_unknown_error:
+            cost = _conservative_acceptance_catalog_value(provider, input_count, output)
+            priced_bounds.append((cost, "estimated price from the highest provider catalog rates; add a sourced price fact"))
+    bounds = [cost for cost, _ in priced_bounds]
+    rate_basis = next((basis for _, basis in priced_bounds if basis), None)
     if any(bound is None or bound <= 0 for bound in bounds):
         return {**estimate, "note": f"{provider}:{model} has no priced catalog bound; metered row cannot start"}
+    estimated_bound_note = kind if kind not in ("vendor_default", "published_ceiling", "context_window") else None
     return {**estimate, "max_metered_usd": sum(bounds), "max_input_tokens": max(input_bounds),
-            "max_output_tokens": bound, "output_bound_kind": kind, "paid_call_bounds": bounds}
+            "max_output_tokens": bound, "output_bound_kind": kind, "paid_call_bounds": bounds,
+            "note": "; ".join(part for part in (note, estimated_bound_note, rate_basis) if part)}
 
 
 def _conservative_acceptance_catalog_value(provider, tokens_in, tokens_out):

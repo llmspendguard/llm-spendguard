@@ -203,12 +203,9 @@ def sdk_door_unbounded_request_reasons_test():
     legacy_cap = {**no_cap, "max_tokens": _CAP}
     try:
         with patch.object(gate, "_disabled", return_value=True):
-            for request, reason, price in ((no_cap, "missing_output_cap", _RATES),
-                                           (legacy_cap, "reasoning_outside_cap", _RATES),
-                                           (_REQUEST, "unknown_price", None)):
-                price_error = pricing.PriceUnknownError("fixture")
-                with patch.object(pricing, "price", side_effect=price_error if price is None else None,
-                                  return_value=price):
+            for request, reason in ((no_cap, "missing_output_cap"),
+                                    (legacy_cap, "reasoning_outside_cap")):
+                with patch.object(pricing, "price", return_value=_RATES):
                     with billed_request_ceiling(_CAP) as scope:
                         try:
                             client.chat.completions.create(**request)
@@ -217,6 +214,16 @@ def sdk_door_unbounded_request_reasons_test():
                         else:
                             raise AssertionError(f"unbounded request sent: {reason}")
                         assert not hits and scope.billed_ceiling_snapshot()["refused"] == 1
+            with patch.object(pricing, "price", side_effect=pricing.PriceUnknownError("fixture")):
+                estimated = strict_request_billed_bound(_MODEL, "openai", _REQUEST)
+                with billed_request_ceiling(estimated) as scope:
+                    try:
+                        client.chat.completions.create(**_REQUEST)
+                    except AssertionError as exc:
+                        assert "reached the SDK transport" in str(exc)
+                    else:
+                        raise AssertionError("estimated request did not reach SDK transport")
+                    assert len(hits) == 1 and scope.billed_ceiling_snapshot()["admitted"] == 1
     finally:
         client.close()
 

@@ -107,6 +107,8 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.long_context.value": ("positive_int", "required"),
     "capabilities.ltsafe_support_until": ("date", "optional"),
     "capabilities.mode": ("str", "required"),
+    "capabilities.mode_source": ("str", "optional"),
+    "capabilities.mode_verified": ("date", "optional"),
     "capabilities.aliases_exempt_reason": ("str", "optional"),
     "capabilities.reasoning_exempt_reason": ("str", "optional"),
     # A chat model whose provider publishes NO authoritative output-token max declares that here (a non-empty,
@@ -1175,6 +1177,137 @@ def context_window(model_id):
         return int(v) if v else None
     except (TypeError, ValueError):
         return None
+
+
+def prompt_fit_context_window(model_id, provider=None):
+    """Return a prompt-fitting window and its basis, using the smallest relevant chat window when unknown."""
+    known = context_window(model_id)
+    if known is not None:
+        return known, f"catalog context_window for {model_id}"
+    records = all_records()
+    own_provider = provider or (model_record(model_id) or {}).get("provider")
+    scopes = ([(f"{own_provider} chat models", own_provider)] if own_provider else [])
+    scopes.append(("all catalog chat models", None))
+    for scope, selected_provider in scopes:
+        windows = [context_window(identifier) for identifier, record in records.items()
+                   if (record.get("capabilities") or {}).get("mode") == "chat"
+                   and not record.get("retired_alias_of") and not record.get("successor")
+                   and (selected_provider is None or record.get("provider") == selected_provider)]
+        smallest = min((window for window in windows if window is not None), default=None)
+        if smallest is not None:
+            return smallest, (f"estimated context_window from smallest {scope} window; "
+                              "add a sourced context_window fact through model catalog authoring or sync")
+    return None, "no catalog chat context_window available for an estimate"
+
+
+PROVISIONAL_CATALOG_SOURCE = "LiteLLM cached snapshot; not vendor-checked"
+
+
+def served_models_without_vendor_check(served):
+    """Group cached served IDs with no vendor-checked record, with chat models first."""
+    records = all_records()
+    result = {}
+    for provider, identifiers in sorted(served.items()):
+        pending = []
+        for identifier in identifiers:
+            record = catalog_record_from_snapshot(identifier, records)
+            if record is None:
+                pending.append((identifier, None))
+                continue
+            price = record.get("price") or {}
+            if str(price.get("source") or record.get("price_error") or "").startswith(PROVISIONAL_CATALOG_SOURCE):
+                pending.append((identifier, (record.get("capabilities") or {}).get("mode")))
+        if pending:
+            result[provider] = [identifier for identifier, _mode in sorted(
+                pending, key=lambda item: (item[1] != "chat", item[0]))]
+    return result
+
+
+def merge_provisional_served_catalog_records(served, table, local_author_ids):
+    """Add exact provider-matched served IDs from the downloaded table without replacing authored facts."""
+    rates = table.get("models") or {}
+    providers = table.get("providers") or {}
+    contexts = table.get("context") or {}
+    capabilities = table.get("capabilities") or {}
+    observed = str(table.get("_fetched") or "").split("T", 1)[0]
+    if not observed or not table.get("_source") or not isinstance(rates, dict) or not isinstance(providers, dict):
+        raise ValueError("cached LiteLLM table lacks source, date, or model maps")
+    source = f"{PROVISIONAL_CATALOG_SOURCE}: {table['_source']}"
+    added = []
+
+    def _apply_provisional_served_records(document, snapshot):
+        rows = document.setdefault("models", {})
+        owners = local_author_ids(document)
+        for provider, identifiers in served.items():
+            for identifier in identifiers:
+                if identifier in owners or catalog_record_from_snapshot(identifier, snapshot):
+                    continue
+                base_identifier = canonical_priced_variant_id(identifier)
+                if base_identifier != identifier and catalog_record_from_snapshot(base_identifier, snapshot):
+                    continue
+                exact = next((key for key in (identifier, f"{provider}/{identifier}", f"{provider}.{identifier}")
+                              if providers.get(key) == provider), None)
+                price = rates.get(exact)
+                limits = contexts.get(exact) or {}
+                row = {"id": identifier, "provider": provider, "metered_id": identifier,
+                       "aliases": [], "as_of": observed}
+                if isinstance(price, dict) and price.get("in_") is not None and price.get("out") is not None:
+                    row["price"] = {**price, "source": source, "verified": observed}
+                else:
+                    gap = "exact provider-matched model row missing" if exact is None else "token rate missing"
+                    row["price_error"] = f"{source}: {gap}"
+                for key, field in (("max_input_tokens", "context_window"),
+                                   ("max_output_tokens", "output_ceiling")):
+                    value = limits.get(key)
+                    if isinstance(value, int) and value > 0:
+                        row[field] = {"value": value, "source": source, "verified": observed}
+                mode = (capabilities.get(exact) or {}).get("mode")
+                if mode:
+                    row["capabilities"] = {"mode": mode, "mode_source": source,
+                                           "mode_verified": observed}
+                rows[identifier] = row
+                added.append(identifier)
+
+    author_catalog_records(_apply_provisional_served_records, reason=PROVISIONAL_CATALOG_SOURCE)
+    return added
+
+
+
+
+def configured_intent_context_windows(tiers):
+    """Known context windows among configured model candidates, for a shared minimum fit budget."""
+    models = (model for candidates in tiers.values()
+              for model in ([candidates] if isinstance(candidates, str) else (candidates or [])))
+    return [int(window) for model in models if (window := context_window(model))]
+
+
+def canonical_priced_variant_id(model):
+    """Parse dated and rate-equivalent variant spellings into the priced base ID."""
+    if model is None:
+        raise ValueError("model is None")
+    value = model.strip()
+    if value.startswith("ft:"):
+        base = value.split(":", 2)[1]
+        return "ft:" + canonical_priced_variant_id(base)
+    value = re.sub(r"-\d{4}-\d{2}-\d{2}$|-\d{8}$", "", value)
+    value = re.sub(r"-latest$", "", value)
+    value = re.sub(r"-codex$", "", value)
+    return re.sub(r"-(minimal|low|medium|high|xhigh|max|none)$", "", value)
+
+
+def highest_catalog_output_limit(provider, field):
+    """Return the largest recorded output limit, preferring the provider's records."""
+    resolvers = {"ceiling": published_ceiling, "window": context_window}
+    resolver = resolvers[field]
+    records = all_records()
+    for scope, selected_provider in ((f"{provider}'s catalogue entries", provider),
+                                     ("the whole catalogue", None)):
+        models = (identifier for identifier, record in records.items()
+                  if selected_provider is None or record.get("provider") == selected_provider)
+        highest = max((value for identifier in models if (value := resolver(identifier)) is not None), default=None)
+        if highest is not None:
+            return highest, scope
+    return None
 
 
 def embedding_models(provider=None):

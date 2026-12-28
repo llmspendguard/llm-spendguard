@@ -97,12 +97,12 @@ print("-- freshness(): days-old + stale flag vs STALE_AFTER_DAYS --")
 _v, _s = P.PRICING_VERIFIED, P.STALE_AFTER_DAYS
 try:
     P.PRICING_VERIFIED, P.STALE_AFTER_DAYS = "2026-01-01", 45
-    _, days, stale = P.freshness(today=datetime.date(2026, 1, 10))
+    _, days, stale, _pending = P.freshness(today=datetime.date(2026, 1, 10))
     check("9 days old → not stale", days == 9 and stale is False)
-    _, days2, stale2 = P.freshness(today=datetime.date(2026, 6, 1))
+    _, days2, stale2, _pending = P.freshness(today=datetime.date(2026, 6, 1))
     check("151 days old → stale", days2 == 151 and stale2 is True)
     P.PRICING_VERIFIED = "not-a-date"
-    _, days3, stale3 = P.freshness(today=datetime.date(2026, 6, 1))
+    _, days3, stale3, _pending = P.freshness(today=datetime.date(2026, 6, 1))
     check("unparseable verified date → (None, False)", days3 is None and stale3 is False)
 finally:
     P.PRICING_VERIFIED, P.STALE_AFTER_DAYS = _v, _s

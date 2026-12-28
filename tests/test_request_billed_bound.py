@@ -44,12 +44,10 @@ def test_bound_refusals_and_complete_content():
             else:
                 raise AssertionError(f"Expected refusal: {reason}")
     with patch.object(bound.pricing, "price", side_effect=bound.pricing.PriceUnknownError("missing")):
-        try:
-            bound.strict_request_billed_bound(_TEST_MODEL, _TEST_PROVIDER, _TEST_REQUEST)
-        except bound.UnboundedRequestCost as exc:
-            assert exc.reason == "unknown_price"
-        else:
-            raise AssertionError("Expected unknown price refusal")
+        estimated, basis = bound.strict_request_billed_bound(
+            _TEST_MODEL, _TEST_PROVIDER, _TEST_REQUEST, with_basis=True)
+        assert estimated > 0
+        assert "estimated price" in basis and _TEST_PROVIDER in basis
 
 
 if __name__ == "__main__":

@@ -52,7 +52,9 @@ try:
     record_script_check(fails, "served + priced → usable", by["gemini:gemini-real"]["usable"] is True)
     record_script_check(fails, "STALE → NOT usable as-written, but the correction is named",
        by["gemini:gemini-stale"]["usable"] is False and by["gemini:gemini-stale"]["corrected"] == "gemini-fixed")
-    record_script_check(fails, "served but UNPRICED → NOT usable", by["openai:gpt-unpriced"]["usable"] is False)
+    record_script_check(fails, "served with estimated price → usable with basis",
+       by["openai:gpt-unpriced"]["usable"] is True
+       and "estimated price" in by["openai:gpt-unpriced"]["note"])
     record_script_check(fails, "UNCHECKED + priced → usable (a can't-know is not a no)", by["openai:gpt-uncheck"]["usable"] is True)
     record_script_check(fails, "empty spec → surfaced 'empty' row, not usable", by[""]["served"] == "empty" and by[""]["usable"] is False)
     record_script_check(fails, "no provider → surfaced 'unknown-provider' row", by[":orphan"]["served"] == "unknown-provider")

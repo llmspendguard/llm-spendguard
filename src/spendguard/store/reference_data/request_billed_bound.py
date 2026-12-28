@@ -89,11 +89,16 @@ def _request_output_cap(provider, request):
     return cap
 
 
-def strict_request_billed_bound(model: str, provider: str, request: dict) -> float:
+def _request_bound_with_optional_basis(bound, rate_basis, with_basis):
+    """Keep the original numeric door while letting planners retain an estimate's provenance."""
+    return (bound, rate_basis) if with_basis else bound
+
+
+def strict_request_billed_bound(model: str, provider: str, request: dict, *, with_basis=False):
     """Return an upward-rounded realtime dollar bound for one supported text request.
 
-    Unknown rates, unsupported request shapes, and providers without established reasoning-cap
-    behavior raise UnboundedRequestCost with a named ``reason``.
+    Unsupported request shapes and providers without established reasoning-cap behavior raise
+    UnboundedRequestCost with a named ``reason``. Unknown model rates use a catalog bound.
     """
     _require_boundable_request_shape(provider, request)
     if request.get("model") != model:
@@ -104,8 +109,9 @@ def strict_request_billed_bound(model: str, provider: str, request: dict) -> flo
         input_tokens = len(payload.encode("utf-8"))
     except (TypeError, ValueError, UnicodeError) as exc:
         raise UnboundedRequestCost("unsupported_content", "request is not serializable text") from exc
+    # Rate uncertainty changes the price bound, while the request-shape checks above still guard the wire payload.
     try:
-        rates = pricing.price(model, provider=provider)
+        rates, rate_basis = pricing.price_or_estimated_bound(model, provider)
         if rates.get("provider") != provider:
             raise UnboundedRequestCost("unknown_price", "model price is not provider-qualified")
         fresh_rate = Fraction(str(rates["in_"]))
@@ -117,7 +123,8 @@ def strict_request_billed_bound(model: str, provider: str, request: dict) -> flo
             raise UnboundedRequestCost("unknown_price", "invalid rate")
         exact = (Fraction(input_tokens) * max(fresh_rate, cached_rate, write_rate)
                  + Fraction(cap) * output_rate) / Fraction(pricing.ONE_MILLION)
-        return math.nextafter(float(exact), math.inf)
+        bound = math.nextafter(float(exact), math.inf)
+        return _request_bound_with_optional_basis(bound, rate_basis, with_basis)
     except UnboundedRequestCost:
         raise
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
