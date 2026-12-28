@@ -185,7 +185,7 @@ class DeferredHttpUse:
     def __enter__(self):
         return self
 
-    def __exit__(self, exc_type, exc, traceback):
+    def __exit__(self, _exc_type, exc, _traceback):
         if self.state is None:
             self.begin()
         if exc is not None:
