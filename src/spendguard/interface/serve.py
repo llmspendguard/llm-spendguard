@@ -22,8 +22,13 @@ from .capability_cli_parsing import add_registered_cli_argument
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from ..platform import release
+from ..platform import release, release_version
+from ..egress import redact
+from ..store.configuration import logged_web_request
 from .mcp_server import DrainableThreadedHTTPServer
+
+WEB_GET_ROUTES = ("/health", "/metadata")
+WEB_POST_ROUTES = ("/ask", "/embed")
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
@@ -48,6 +53,7 @@ def _requires_token(host):
 
 class _AskHTTPHandler(BaseHTTPRequestHandler):
     def _send_json(self, code, obj):
+        self._use_status = code
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -61,9 +67,10 @@ class _AskHTTPHandler(BaseHTTPRequestHandler):
             return True
         return self.headers.get("Authorization", "") == f"Bearer {tok}"
 
-    def log_message(self, *a):   # quiet: never log request lines — a prompt could ride the path/query
+    def log_message(self, *a):   # structured use records live in the configured home
         pass
 
+    @logged_web_request(WEB_GET_ROUTES, version=release_version, error_scrubber=redact)
     def do_GET(self):
         if not self._authed():
             return self._send_json(401, {"error": "unauthorized — Authorization: Bearer <SPENDGUARD_SERVE_TOKEN>"})
@@ -75,18 +82,24 @@ class _AskHTTPHandler(BaseHTTPRequestHandler):
             return self._send_json(200, metadata_audit.backbone_health())
         return self._send_json(404, {"error": f"no route {self.path} — GET /health · /metadata · POST /ask · /embed"})
 
+    @logged_web_request(WEB_POST_ROUTES, version=release_version, error_scrubber=redact, deferred=True)
     def do_POST(self):
         if not self._authed():
             return self._send_json(401, {"error": "unauthorized"})
-        if self.path not in ("/ask", "/embed"):
+        if self.path not in WEB_POST_ROUTES:
             return self._send_json(404, {"error": f"no route {self.path} — POST /ask · /embed"})
+        n = 0
         try:
             n = int(self.headers.get("Content-Length") or 0)
             if n > _MAX_BODY:
+                self._begin_logged_web_use({"body": {"length": n}})
                 return self._send_json(413, {"error": f"body too large (> {_MAX_BODY} bytes)"})
             req = json.loads(self.rfile.read(n) or b"{}")
         except Exception as e:
+            self._begin_logged_web_use({"body": {"length": n}})
             return self._send_json(400, {"error": f"bad JSON body: {e}"})
+        from ..store.configuration import use_argument_metadata
+        self._begin_logged_web_use(use_argument_metadata(req) if isinstance(req, dict) else {"body": {"length": n}})
         return self._handle_ask(req) if self.path == "/ask" else self._handle_embed(req)
 
     def _handle_ask(self, req):

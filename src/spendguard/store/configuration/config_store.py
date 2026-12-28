@@ -49,6 +49,9 @@ class SingleInstanceLockUnavailableError(RuntimeError):
 
 FLAG = HOME / "disabled"                      # persistent kill switch (touch to disable)
 LOG = HOME / "gate_log.jsonl"                 # batch-gate audit trail
+USE_LOG_FILENAME = "use_log.jsonl"
+USE_LOG_MAX_BYTES_DEFAULT = 8 * 1024 * 1024
+USE_LOG_MAX_BYTES_ENVIRONMENT_KEY = "SPENDGUARD_USE_LOG_MAX_BYTES"
 ANTHROPIC_CACHE = HOME / "anthropic_usage_cache.json"
 RT_LOG = HOME / "realtime_log.jsonl"          # real-time spend log (per-day-per-model rollup)
 

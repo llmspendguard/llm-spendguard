@@ -402,15 +402,40 @@ def main(argv=None):
     line instead of a raw traceback: `spendguard report` on a fresh install used to dump 14 lines ending in
     `KeyMissing`, while the reconcile branch caught the identical condition properly. A first run must never look
     like a crash — that is the whole first impression."""
+    from ..store.configuration import begin_use, cli_use_argument_metadata, finish_use
+    from spendguard.platform import release_version
+    from ..egress import redact
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    command = arguments[0] if arguments else "status"
+    known_command = command in _all_commands() or command in ("--help", "-h", "help", "--commands")
+    metadata = cli_use_argument_metadata(arguments[1:])
+    if not known_command:
+        metadata["operation"] = {"length": len(command)}
+    use = begin_use("cli", command if known_command else "(unknown)", metadata,
+                    version=release_version, error_scrubber=redact)
     try:
-        return _dispatch(argv)
+        result = _dispatch(arguments)
+        exit_code = 0 if result is None else int(result) if isinstance(result, bool) else result
+        finish_use(use, "ok" if exit_code == 0 else "not found" if exit_code == 2 and
+                   not known_command else "failed", exit_code=exit_code)
+        return result
     except RuntimeError as e:                             # KeyMissing subclasses RuntimeError
         print(f"spendguard: {e}", file=sys.stderr)
+        finish_use(use, "failed", exit_code=1, error=e)
         return 1
     except KeyboardInterrupt:
+        finish_use(use, "interrupted", exit_code=130)
         return 130
     except BrokenPipeError:                               # `spendguard report | head` — not an error
+        finish_use(use, "ok", exit_code=0)
         return 0
+    except SystemExit as exc:
+        code = 0 if exc.code is None else exc.code if isinstance(exc.code, int) else 1
+        finish_use(use, "ok" if code == 0 else "failed", exit_code=code, error=exc if code else None)
+        raise
+    except BaseException as exc:
+        finish_use(use, "failed", exit_code=1, error=exc)
+        raise
 
 
 def _dispatch(argv=None):
@@ -444,7 +469,14 @@ def _dispatch(argv=None):
         try:
             with reference_data.catalog_read_only_inspection():
                 _wire_every_domain_accessor_resolver()
-                return cli_core_status(rest, cmd, argv)
+                result = cli_core_status(rest, cmd, argv)
+                from ..store.configuration import use_log_failure, use_log_path
+                from ..store.configuration import latest_use_log_timestamp
+                latest = latest_use_log_timestamp()
+                print(f"  use log: on — {use_log_path()} (last record: {latest})")
+                if use_log_failure():
+                    print(f"  use log warning: {use_log_failure()}")
+                return result
         except reference_data.CatalogRecoveryNeeded as exc:
             from ..analyze.measurement import derive_health_outcome
             outcome = derive_health_outcome([

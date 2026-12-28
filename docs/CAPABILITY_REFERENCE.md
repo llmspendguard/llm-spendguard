@@ -331,8 +331,9 @@ Each absence below carries the registry's reviewed reason.
 | C303 | Close one named unfinished call with its measured usage or an upper bound (dry run by default). | settle-call | spendguard.store.call_corpus.calls:settle_unfinished_call | capability_settle_call_store_call_corpus_calls_settle_unfinished_call | [spendguard.store.call_corpus.calls:settle_unfinished_call](#core-cd66de4dfc9f9e58de61dc5a05fd5fded8c41f8a82c9b16d06dd0879126da498) |
 | C304 | List calls whose final cost is still unknown, read-only. | unfinished-calls | spendguard.store.call_corpus.calls:list_unfinished_calls | capability_unfinished_calls_store_call_corpus_calls_list_unfinished_calls | [spendguard.store.call_corpus.calls:list_unfinished_calls](#core-d02cda7307374162aa9f8eb16333ad822ae27463dae92a5a8a7e6eb9844924fb) |
 | C305 | Measure how much text one plan route carries whole. | lane-carried-size | spendguard.analyze.measurement.lane_servability:measure_lane_carried_size | capability_lane_carried_size_analyze_measurement_lane_servability_measure_lane_carried_size | [spendguard.analyze.measurement.lane_servability:measure_lane_carried_size](#core-a16c25eec6db7b9a4198df33cc037bf60aa9c14aed8c2935aa4d0108a803efb6) |
+| C306 | Read recorded product uses, including unfinished uses and compressed segments. | use-log | spendguard.store.configuration.use_log:read_use_log | capability_use_log_store_configuration_use_log_read_use_log | [spendguard.store.configuration.use_log:read_use_log](#core-df6cd3ef5c6ed3e7e1b574d0a6a70e36eafd6c976ed90e407e626e3f990e75a9) |
 
-Counts: ABSENT 114; DELIBERATE 114; PRESENT 801
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 804
 
 ## Capability parameter contracts
 
@@ -2321,6 +2322,12 @@ Without confirm it returns an estimate only: bytes, estimated input tokens, esti
 | planted_codes | int | yes | required | Number of random codes spread evenly through the prompt. More codes locate a cut more closely. |
 | model | str | no | '' | Model to ask for on that route. Empty uses the model configured for the route. |
 | confirm | bool | no | False | Make the one real call and store the result. Without it only an estimate is returned and nothing is sent. |
+
+### C306: Read recorded product uses, including unfinished uses and compressed segments.
+
+Every filter is optional; matched counts all matching uses before the newest limit is applied. Unreadable lines are reported separately.
+
+Takes no parameters.
 
 ## Programmatic core contracts
 
@@ -8171,6 +8178,25 @@ Return the positive integer process ledger connection ceiling, derived live from
 Takes no parameters.
 
 Returns: `int`
+
+<a id="core-df6cd3ef5c6ed3e7e1b574d0a6a70e36eafd6c976ed90e407e626e3f990e75a9"></a>
+
+### `spendguard.store.configuration.use_log:read_use_log`
+
+Source: `src/spendguard/store/configuration/use_log.py`
+
+Read matched use records, newest last, including compressed history and unfinished starts.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| since | str \| None | no | None | Inclusive UTC timestamp at or after which a use started. |
+| until | str \| None | no | None | Inclusive UTC timestamp at or before which a use started. |
+| surface | str \| None | no | None | Exact recorded surface: cli, mcp-stdio, mcp-http, or web. |
+| operation | str \| None | no | None | Exact recorded command, tool, or route name. |
+| outcome | str \| None | no | None | Exact outcome, including unfinished for a use with no end line. |
+| limit | int \| None | no | None | Return the newest number of matching uses; matched still counts all matches. |
+
+Returns: `dict`
 
 <a id="core-6c6b2218af3a699d533d98b68e9ca821a54406c3180c55c90c7c687adf5f80be"></a>
 

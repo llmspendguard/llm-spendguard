@@ -913,6 +913,8 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
         # Reuse alone must leave quality unjudged; the compatibility entrypoint never infers a verdict.
         if chain and prompt:
             _link_used(chain, prompt)
+        from spendguard.store.configuration import attach_use_call_id
+        attach_use_call_id(cid)
         return cid
     except Exception:
         config.rollback_ledger_conn("calls")   # a failed write left a txn open on the REUSED pooled conn holding the
@@ -989,6 +991,8 @@ def insert(provider, model, kind, cost, in_tok=0, out_tok=0, ts=None, intent=Non
         _stamp_call_process_provenance(_calls_db(), cid)
         _stamp_call_price_rates(_calls_db(), cid, model, kind, ts)
         _calls_db().commit()
+    from spendguard.store.configuration import attach_use_call_id
+    attach_use_call_id(cid)
     return cid
 
 

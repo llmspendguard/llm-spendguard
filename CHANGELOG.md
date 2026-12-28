@@ -6,6 +6,9 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 0.16.97 was tagged but never published. This release contains everything listed under 0.16.97, and the fixes below.
 
+### Added
+- **Every command, MCP tool, and web request records a local use.** Starts and outcomes, safe argument metadata, and linked ledger call IDs are retained in private, compressed JSONL segments; `use-log` reads them across Python, CLI, and MCP.
+
 ### Fixed
 - **The Claude plan route detects a reply split across messages.** It raises a known model's output ceiling and reports a split reply as cut off instead of returning its last piece as a complete answer.
 - **A release with a waived check can be published.** The publish check accepted such a release and then stopped with an
