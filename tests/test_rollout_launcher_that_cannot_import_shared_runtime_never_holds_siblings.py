@@ -13,7 +13,9 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-rollout-unimportable-launcher-", enabled=__name__ == "__main__")
 
 import contextlib
+from concurrent.futures import ProcessPoolExecutor
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import shlex
@@ -53,6 +55,39 @@ standin_hook = os.path.join(os.environ.get({USER_SITE_VARIABLE!r}, ""), "usercus
 if not sys.flags.isolated and os.path.isfile(standin_hook):
     exec(compile(open(standin_hook).read(), standin_hook, "exec"), dict(__name__="usercustomize"))
 '''
+MAX_ROLLOUT_SCENARIO_WORKERS = 4
+ROLLOUT_SCENARIO_START_METHOD = "fork"
+STANDIN_LOADER_STARTUP_MODULE = "rollout_standin_loader_startup"
+
+_SHARED_ROLLOUT_BUILD = None
+
+
+def shared_rollout_build(requirements):
+    """Reuse immutable fixture wheels and a launcher interpreter across rollout cases."""
+    global _SHARED_ROLLOUT_BUILD
+    if _SHARED_ROLLOUT_BUILD is None:
+        temporary = tempfile.TemporaryDirectory()
+        root = Path(temporary.name).resolve()
+        scratch = root / "scratch-python"
+        subprocess.run([sys.executable, "-m", "venv", str(scratch)], check=True, capture_output=True,
+                       timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)
+        scratch_python = scratch / "bin" / "python"
+        purelib = subprocess.run([str(scratch_python), "-I", "-c",
+                                  "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                                 check=True, capture_output=True, text=True,
+                                 timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S).stdout.strip()
+        # A base interpreter may import its own sitecustomize before the venv's. A .pth
+        # executes from this venv's site directory even when that name is already taken.
+        (Path(purelib) / f"{STANDIN_LOADER_STARTUP_MODULE}.py").write_text(LOADER_STARTUP)
+        (Path(purelib) / f"{STANDIN_LOADER_STARTUP_MODULE}.pth").write_text(
+            f"import {STANDIN_LOADER_STARTUP_MODULE}\n")
+        _SHARED_ROLLOUT_BUILD = (temporary, scratch_python, {})
+    temporary, scratch_python, wheels = _SHARED_ROLLOUT_BUILD
+    requirements = tuple(requirements)
+    if requirements not in wheels:
+        wheel_root = Path(tempfile.mkdtemp(dir=temporary.name))
+        wheels[requirements] = build_selected_runtime_fixture_wheel(wheel_root, requirements)
+    return scratch_python, *wheels[requirements]
 
 
 class SharedRuntimeRollout(SharedSiteRollout):
@@ -63,16 +98,7 @@ class SharedRuntimeRollout(SharedSiteRollout):
         self.cache = root / "wheel-cache"
         self.cache.mkdir()
         build_selected_runtime_dependency_wheel(self.cache, COMPILED_DEPENDENCY)
-        self.wheel, self.wheel_version = build_selected_runtime_fixture_wheel(root, (COMPILED_DEPENDENCY,))
-        scratch = root / "scratch-python"
-        subprocess.run([sys.executable, "-m", "venv", str(scratch)], check=True, capture_output=True,
-                       timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)
-        self.scratch_python = scratch / "bin" / "python"
-        purelib = subprocess.run([str(self.scratch_python), "-I", "-c",
-                                  "import sysconfig; print(sysconfig.get_path('purelib'))"],
-                                 check=True, capture_output=True, text=True,
-                                 timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S).stdout.strip()
-        (Path(purelib) / "sitecustomize.py").write_text(LOADER_STARTUP)
+        self.scratch_python, self.wheel, self.wheel_version = shared_rollout_build((COMPILED_DEPENDENCY,))
         self.user_site = root / "user-site"
         self.user_site.mkdir()
         self.without_pip = set()
@@ -118,10 +144,17 @@ def shared_runtime_rollout(rollout_kind=SharedRuntimeRollout):
                 os.chmod(directory, 0o755)
 
 
+def assert_standin_loader_refuses_dependency(failing):
+    started = subprocess.run([failing, "-I", "-c", f"import {COMPILED_DEPENDENCY}"],
+                             capture_output=True, text=True, timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)
+    assert started.returncode != 0 and LOADER_REFUSAL in started.stderr, started.stderr
+
+
 def verify_launchers_that_import_the_runtime_move(failing_name, working_names):
     with shared_runtime_rollout() as rollout:
         failing = rollout.add_launcher(failing_name, refuses=COMPILED_DEPENDENCY)
         working = [rollout.add_launcher(name) for name in working_names]
+        assert_standin_loader_refuses_dependency(failing)
         before, before_rows = rollout.run(dry_run=True)
         # Before the first apply no runtime is staged: the site would move, and no import is claimed either way.
         assert before_rows[min(failing, *working)]["action_taken"] == "would-arm-user-hook-no-pip", before_rows
@@ -175,9 +208,10 @@ class TwoMachineRollout(SharedRuntimeRollout):
 
     def __init__(self, root):
         super().__init__(root)
+        self._loaded_runtime_cache = {}
         for dependency in (FIRST_MACHINE_DEPENDENCY, SECOND_MACHINE_DEPENDENCY):
             build_selected_runtime_dependency_wheel(self.cache, dependency)
-        self.wheel, self.wheel_version = build_selected_runtime_fixture_wheel(root, (
+        _python, self.wheel, self.wheel_version = shared_rollout_build((
             f'{FIRST_MACHINE_DEPENDENCY}; platform_machine == "{FIRST_MACHINE}"',
             f'{SECOND_MACHINE_DEPENDENCY}; platform_machine == "{SECOND_MACHINE}"'))
         # The product's installer resolves the user site itself; the stand-ins keep it inside this root.
@@ -189,9 +223,23 @@ class TwoMachineRollout(SharedRuntimeRollout):
         self.user_site.mkdir(parents=True)
 
     def loaded_runtime(self, python):
-        started = subprocess.run([str(python), "-c", LOADED_RUNTIME_PROBE], capture_output=True, text=True,
-                                 timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)
-        return json.loads(started.stdout) if started.returncode == 0 else (None, None)
+        if python not in self._loaded_runtime_cache:
+            started = subprocess.run([str(python), "-c", LOADED_RUNTIME_PROBE], capture_output=True, text=True,
+                                     timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)
+            self._loaded_runtime_cache[python] = (json.loads(started.stdout) if started.returncode == 0
+                                                  else (None, None))
+        return self._loaded_runtime_cache[python]
+
+    def run(self, **mode):
+        # Apply can fold, restore, install, or refresh a hook; check and dry-run are read-only.
+        changes_startup = not (mode.get("check") or mode.get("dry_run"))
+        if changes_startup:
+            self._loaded_runtime_cache.clear()
+        try:
+            return super().run(**mode)
+        finally:
+            if changes_startup:
+                self._loaded_runtime_cache.clear()
 
     def probe(self, python, policy):
         observed = super().probe(python, policy)
@@ -202,12 +250,15 @@ class TwoMachineRollout(SharedRuntimeRollout):
 
     def install_framework(self, python, *_arguments):
         # A venv ignores its user site, so the product's own start-up check cannot see this hook.
-        with patch.object(setup, "_startup_gate_active", return_value=True), \
-             patch.object(setup, "_sdk_gate_states", return_value=dict.fromkeys(setup._GATED_SDKS, "absent")):
-            assert distribution_user_site.install_selected_distribution_user_hook(
-                python, self.wheel, self.wheel_version, self.root / "runtimes", setup._install_hook_source_path,
-                SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S, wheel_cache=self.cache) == 0
-        return super().install_framework(python)
+        try:
+            with patch.object(setup, "_startup_gate_active", return_value=True), \
+                 patch.object(setup, "_sdk_gate_states", return_value=dict.fromkeys(setup._GATED_SDKS, "absent")):
+                assert distribution_user_site.install_selected_distribution_user_hook(
+                    python, self.wheel, self.wheel_version, self.root / "runtimes", setup._install_hook_source_path,
+                    SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S, wheel_cache=self.cache) == 0
+            return super().install_framework(python)
+        finally:
+            self._loaded_runtime_cache.clear()
 
 
 def verify_each_machine_starts_from_its_own_runtime(first_name, second_name):
@@ -280,11 +331,20 @@ def test_interpreter_that_was_never_identified_still_holds():
 
 
 if __name__ == "__main__":
-    test_launchers_that_import_the_runtime_move_when_a_later_sibling_cannot()
-    test_launchers_that_import_the_runtime_move_when_the_first_sibling_cannot()
-    test_site_is_untouched_when_no_launcher_imports_the_runtime()
-    test_launchers_with_different_running_machines_each_converge_on_their_own_runtime()
-    test_launcher_without_a_runtime_of_its_own_is_reported_in_every_mode()
-    test_launcher_that_cannot_stage_its_runtime_holds_no_sibling()
-    test_interpreter_that_was_never_identified_still_holds()
+    shared_rollout_build((COMPILED_DEPENDENCY,))
+    shared_rollout_build((f'{FIRST_MACHINE_DEPENDENCY}; platform_machine == "{FIRST_MACHINE}"',
+                          f'{SECOND_MACHINE_DEPENDENCY}; platform_machine == "{SECOND_MACHINE}"'))
+    with ProcessPoolExecutor(max_workers=MAX_ROLLOUT_SCENARIO_WORKERS,
+                             mp_context=multiprocessing.get_context(ROLLOUT_SCENARIO_START_METHOD)) as pool:
+        cases = [
+            pool.submit(test_launchers_that_import_the_runtime_move_when_a_later_sibling_cannot),
+            pool.submit(test_launchers_that_import_the_runtime_move_when_the_first_sibling_cannot),
+            pool.submit(test_site_is_untouched_when_no_launcher_imports_the_runtime),
+            pool.submit(test_launchers_with_different_running_machines_each_converge_on_their_own_runtime),
+            pool.submit(test_launcher_without_a_runtime_of_its_own_is_reported_in_every_mode),
+            pool.submit(test_launcher_that_cannot_stage_its_runtime_holds_no_sibling),
+            pool.submit(test_interpreter_that_was_never_identified_still_holds),
+        ]
+        for case in cases:
+            case.result()
     print("OK each launcher starts from its own runtime, and one without is reported and holds no sibling")
