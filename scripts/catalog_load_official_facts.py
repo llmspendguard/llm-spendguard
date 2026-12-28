@@ -23,6 +23,13 @@ FACT_PRICE_KEYS = {
     "batch_cache_write_1h": "batch_cache_write_1h",
     "batch_cache_write_12h": "batch_cache_write_12h",
 }
+FACT_DURATION_RATE_KEYS = {"30m": "cache_write", "12h": "cache_write_12h"}
+FACT_REVIEWED_RATE_ALIASES = {
+    "explicit_cache_read": "cached_in",
+    "explicit_cache_creation": "cache_write",
+    "non_thinking_output": "out",
+    "batch_non_thinking_output": "batch_out",
+}
 FACT_PRICEABLE_KINDS = frozenset(("chat", "agent", "embedding", "moderation"))
 FACT_TOKEN_INPUT_ONLY_KINDS = frozenset(("embedding", "moderation"))
 TOKENS_PER_THOUSAND = 1000
@@ -54,6 +61,47 @@ def catalog_fact_positive_integer(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
+def catalog_fact_declared_rate_fields(fact):
+    """Project every numeric token rate in the reviewed source's declared shapes."""
+    rates = {}
+    for source_key, destination in FACT_PRICE_KEYS.items():
+        rate = catalog_fact_number(fact.get(source_key))
+        if rate is not None:
+            if destination in rates and rates[destination] != rate:
+                raise ValueError(f"Conflicting source rates for {destination}")
+            rates[destination] = rate
+    duration_rates = fact.get("cache_write_rates") or {}
+    for duration, destination in FACT_DURATION_RATE_KEYS.items():
+        rate = catalog_fact_number(duration_rates.get(duration))
+        if rate is not None:
+            if destination in rates and rates[destination] != rate:
+                raise ValueError(f"Conflicting source rates for {destination}")
+            rates[destination] = rate
+    return rates
+
+
+def catalog_assert_declared_rates_reached_card(identifier, declared, actual, scope):
+    """Fail the import before authoring when a source rate disappears."""
+    missing = [(field, rate, (actual or {}).get(field))
+               for field, rate in declared.items() if (actual or {}).get(field) != rate]
+    if missing:
+        raise ValueError(f"{identifier}: {scope} source prices not in catalogue: {missing}")
+
+
+def catalog_reviewed_price_dict_rates(published):
+    """Project the catalogue-compatible rates in a reviewed price comparison."""
+    rates = catalog_fact_declared_rate_fields(published)
+    for source_key, destination in FACT_REVIEWED_RATE_ALIASES.items():
+        rate = catalog_fact_number(published.get(source_key))
+        if rate is not None:
+            rates[destination] = rate
+    if "cached_in" not in rates:
+        rate = catalog_fact_number(published.get("implicit_cached_input"))
+        if rate is not None:
+            rates["cached_in"] = rate
+    return rates
+
+
 def catalog_fact_price_card(fact, verified, inclusive_tiers):
     kind = fact.get("kind")
     if kind not in FACT_PRICEABLE_KINDS:
@@ -67,20 +115,15 @@ def catalog_fact_price_card(fact, verified, inclusive_tiers):
         return None
     card = {"in_": input_rate, "out": output_rate, "source": source,
             "verified": verified}
-    for source_key, destination in FACT_PRICE_KEYS.items():
-        rate = catalog_fact_number(fact.get(source_key))
-        if rate is not None:
-            card[destination] = rate
+    card.update(catalog_fact_declared_rate_fields(fact))
+    if catalog_fact_number((fact.get("cache_write_rates") or {}).get("30m")) is not None:
+        card["cache_write_duration"] = "30m"
     card["not_offered_rate_classes"] = sorted(
         rate_class for rate_class in model_catalog.CATALOG_OPTIONAL_RATE_CLASSES
         if rate_class not in card)
     long_fact = fact.get("long_context")
     if isinstance(long_fact, dict):
-        long_rates = {}
-        for source_key, destination in FACT_PRICE_KEYS.items():
-            rate = catalog_fact_number(long_fact.get(source_key))
-            if rate is not None:
-                long_rates[destination] = rate
+        long_rates = catalog_fact_declared_rate_fields(long_fact)
         threshold = next((catalog_fact_positive_integer(long_fact.get(key)) for key in
                           ("threshold_prompt_tokens", "threshold_input_tokens_exclusive",
                            "threshold_input_tokens", "threshold_tokens")
@@ -132,7 +175,9 @@ def catalog_record_from_fact(fact, provider, verified, inclusive_tiers):
               "retired_alias_of": None, "metered_id": identifier,
               "lane_spellings": {}, "as_of": verified,
               "capabilities": capabilities,
-              "price": price, "price_error": None if price else
+              "price": price, "price_error": None if price else (
+                  f"No official token price was established as of {verified}; source: {source}; "
+                  f"reviewed gaps: {fact.get('gaps')}") if kind in FACT_PRICEABLE_KINDS else
               f"The stated billing unit or rate is not representable by the token price card: {source}",
               "reasoning": {"floor": None, "effort_ok": bool(fact.get("reasoning_efforts")),
                             "reasoning_floor": None, "reasons_by_default": False,
@@ -181,6 +226,8 @@ def merge_catalog_fact_record(existing, incoming, verified):
     elif new_price:
         merged["price"] = new_price
         merged["price_error"] = None
+    elif old_price is None:
+        merged["price_error"] = incoming["price_error"]
     if new_price:
         merged.pop("billing_exempt_reason", None)
     if new_price and "long_prompt" in new_price:
@@ -207,7 +254,9 @@ def apply_reviewed_catalog_difference(record, difference, records, verified, inc
                         if rate_key not in excluded:
                             excluded.append(rate_key)
         elif catalog_fact_number(value) is not None:
-            card = record.setdefault("price", {})
+            if record.get("price") is None:
+                record["price"] = {}
+            card = record["price"]
             card[rate_key] = value
             if rate_key in card.get("not_offered_rate_classes", ()):
                 card["not_offered_rate_classes"].remove(rate_key)
@@ -260,6 +309,13 @@ def apply_reviewed_catalog_difference(record, difference, records, verified, inc
                                         "input": card["in_"], "output": card["out"],
                                         "long_context": value}, verified, inclusive_tiers)
         if tier and tier.get("long_prompt"):
+            previous_rates = (card.get("long_prompt") or {}).get("rates") or {}
+            tier["long_prompt"]["rates"] = {**previous_rates, **tier["long_prompt"]["rates"]}
+            unavailable = value.get("unavailable_rate_classes") or []
+            if unavailable:
+                tier["long_prompt"]["not_offered_rate_classes"] = unavailable
+                for rate_class in unavailable:
+                    tier["long_prompt"]["rates"].pop(rate_class, None)
             card["long_prompt"] = tier["long_prompt"]
         return
     if field in ("context", "max_input") and catalog_fact_positive_integer(value):
@@ -413,12 +469,52 @@ def load_catalog_official_facts(facts_path, verified, exclusions, inclusive_tier
                 else:
                     records[identifier] = incoming
                     additions.append(identifier)
+                declared = catalog_fact_declared_rate_fields(fact)
+                if fact.get("kind") in FACT_PRICEABLE_KINDS:
+                    catalog_assert_declared_rates_reached_card(
+                        identifier, declared, records[identifier].get("price"), "base")
+                long_fact = fact.get("long_context")
+                if isinstance(long_fact, dict) and fact.get("kind") in FACT_PRICEABLE_KINDS:
+                    long_declared = catalog_fact_declared_rate_fields(long_fact)
+                    long_actual = ((records[identifier].get("price") or {}).get("long_prompt") or {}).get("rates")
+                    catalog_assert_declared_rates_reached_card(
+                        identifier, long_declared, long_actual, "long prompt")
         for payload in facts.values():
             for difference in payload.get("differences", []):
                 identifier = difference.get("id")
                 if identifier in records:
                     apply_reviewed_catalog_difference(records[identifier], difference, records,
                                                       verified, inclusive_tiers)
+                    field, value = difference.get("field", ""), difference.get("page")
+                    if field.startswith("price.") and catalog_fact_number(value) is not None:
+                        destination = field.partition(".")[2]
+                        catalog_assert_declared_rates_reached_card(
+                            identifier, {destination: value}, records[identifier].get("price"), field)
+                    elif (field in ("input", "cached_input", "batch_input", "batch_output") or
+                          (field == "output" and difference.get("ours") ==
+                           (records[identifier].get("price") or {}).get("out"))) and \
+                            catalog_fact_number(value) is not None:
+                        destination = FACT_PRICE_KEYS[field]
+                        catalog_assert_declared_rates_reached_card(
+                            identifier, {destination: value}, records[identifier].get("price"), field)
+                    elif field == "long_context" and isinstance(value, dict):
+                        long_actual = ((records[identifier].get("price") or {}).get("long_prompt") or {}).get("rates")
+                        catalog_assert_declared_rates_reached_card(
+                            identifier, catalog_fact_declared_rate_fields(value), long_actual, field)
+                    elif field == "price" and isinstance(value, dict):
+                        published = (value.get("peak") or value.get("international") or
+                                     value.get("international_through_256k") or value)
+                        if isinstance(published, dict):
+                            catalog_assert_declared_rates_reached_card(
+                                identifier, catalog_reviewed_price_dict_rates(published),
+                                records[identifier].get("price"), "price")
+                        tier_key = next((key for key in value if re.search(r"above_\d+k", key)), None)
+                        if tier_key and isinstance(value[tier_key], dict):
+                            long_actual = (((records[identifier].get("price") or {})
+                                            .get("long_prompt") or {}).get("rates"))
+                            catalog_assert_declared_rates_reached_card(
+                                identifier, catalog_reviewed_price_dict_rates(value[tier_key]),
+                                long_actual, tier_key)
         for identifier in additions:
             record = records[identifier]
             capabilities = record.get("capabilities", {})

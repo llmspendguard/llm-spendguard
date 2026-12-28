@@ -1462,10 +1462,20 @@ def _validate_catalog_long_prompt_rate(record_id, card):
     if not isinstance(rates, dict):
         problems.append(f"{record_id}: price.long_prompt rates must be an object")
     else:
+        unavailable = tier.get("not_offered_rate_classes", [])
+        if not isinstance(unavailable, list) or any(
+                key not in ("in_", "out", "cached_in", "cache_write", "cache_write_1h",
+                            "cache_write_12h", "batch_in", "batch_out", "batch_cached_in",
+                            "batch_cache_write", "batch_cache_write_1h", "batch_cache_write_12h")
+                for key in unavailable):
+            problems.append(f"{record_id}: price.long_prompt.not_offered_rate_classes is invalid")
+            unavailable = []
         for key in ("in_", "out", "cached_in", "cache_write", "cache_write_1h", "cache_write_12h", "batch_in", "batch_out",
                     "batch_cached_in", "batch_cache_write", "batch_cache_write_1h", "batch_cache_write_12h"):
-            if card.get(key) is not None and not isinstance(rates.get(key), (int, float)):
+            if card.get(key) is not None and key not in unavailable and not isinstance(rates.get(key), (int, float)):
                 problems.append(f"{record_id}: price.long_prompt.rates.{key} must be numeric")
+            if key in unavailable and key in rates:
+                problems.append(f"{record_id}: price.long_prompt.rates.{key} conflicts with not offered")
         for key, rate in rates.items():
             if not isinstance(rate, (int, float)) or isinstance(rate, bool) or rate < 0:
                 problems.append(f"{record_id}: price.long_prompt.rates.{key} must be a nonnegative number")

@@ -517,8 +517,10 @@
         "batch_in": 5.0,
         "batch_out": 25.0,
         "batch_cached_in": 0.5,
-        "source": "https://platform.claude.com/docs/en/about-claude/pricing (fetched 2026-09-14): $10/$50 per 1M in/out, cache-read $1 (0.1x base), batch $5/$25. batch_cached_in = cached_in x 0.5 (caching multipliers stack with the Batch API discount, per the page).",
-        "verified": "2026-09-12"
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 12.5,
+        "cache_write_1h": 20.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -566,8 +568,10 @@
         "batch_in": 5.0,
         "batch_out": 25.0,
         "batch_cached_in": 0.125,
-        "source": "https://platform.claude.com/docs/en/about-claude/pricing (fetched 2026-09-14): $10/$50 per 1M in/out. Cache-read $0.25 = 0.025x base (Fable 5.1 & Mythos 5.1 ONLY; every other model is the standard 0.1x, per the page footnote), NOT the $1 a default in_ x 0.1 would give. Batch $5/$25; batch_cached_in = 0.025x x 0.5 = 0.125.",
-        "verified": "2026-09-12"
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 12.5,
+        "cache_write_1h": 20.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -672,8 +676,10 @@
         "batch_in": 7.5,
         "batch_out": 37.5,
         "batch_cached_in": 0.75,
-        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
-        "verified": "2026-09-12"
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 18.75,
+        "cache_write_1h": 30.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -721,8 +727,10 @@
         "batch_in": 7.5,
         "batch_out": 37.5,
         "batch_cached_in": 0.75,
-        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
-        "verified": "2026-09-12"
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 18.75,
+        "cache_write_1h": 30.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -771,8 +779,10 @@
         "batch_in": 2.5,
         "batch_out": 12.5,
         "batch_cached_in": 0.25,
-        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
-        "verified": "2026-09-12"
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 6.25,
+        "cache_write_1h": 10.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -823,8 +833,10 @@
         "batch_in": 2.5,
         "batch_out": 12.5,
         "batch_cached_in": 0.25,
-        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
-        "verified": "2026-09-12"
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 6.25,
+        "cache_write_1h": 10.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -872,8 +884,10 @@
         "batch_in": 2.5,
         "batch_out": 12.5,
         "batch_cached_in": 0.25,
-        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
-        "verified": "2026-09-12"
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 6.25,
+        "cache_write_1h": 10.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -925,8 +939,10 @@
         "batch_in": 2.5,
         "batch_out": 12.5,
         "batch_cached_in": 0.25,
-        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
-        "verified": "2026-09-12"
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 6.25,
+        "cache_write_1h": 10.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -974,8 +990,10 @@
         "batch_in": 2.5,
         "batch_out": 12.5,
         "batch_cached_in": 0.25,
-        "source": "https://platform.claude.com/docs/en/about-claude/pricing (fetched 2026-09-14): $5/$25 per 1M in/out, cache-read $0.50 (0.1x base), batch $2.50/$12.50 — identical to Claude Opus 4.5-4.8. batch_cached_in = cached_in x 0.5 (stacking documented on the page). Corroborates the 2026-09-12 vendor-page note (opus 5/25).",
-        "verified": "2026-09-12"
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 6.25,
+        "cache_write_1h": 10.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -1023,8 +1041,10 @@
         "batch_in": 1.5,
         "batch_out": 7.5,
         "batch_cached_in": 0.15,
-        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
-        "verified": "2026-09-12"
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 3.75,
+        "cache_write_1h": 6.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -1072,8 +1092,10 @@
         "batch_in": 1.5,
         "batch_out": 7.5,
         "batch_cached_in": 0.15,
-        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
-        "verified": "2026-09-12"
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 3.75,
+        "cache_write_1h": 6.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -1130,8 +1152,10 @@
         "batch_in": 1.5,
         "batch_out": 7.5,
         "batch_cached_in": 0.15,
-        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
-        "verified": "2026-09-12"
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 3.75,
+        "cache_write_1h": 6.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -1178,9 +1202,11 @@
         "cached_in": 0.2,
         "batch_in": 1.0,
         "batch_out": 5.0,
-        "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
         "verified": "2026-12-28",
-        "batch_cached_in": 0.1
+        "batch_cached_in": 0.1,
+        "cache_write": 2.5,
+        "cache_write_1h": 4.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -2385,8 +2411,8 @@
         "cached_in": 0.25,
         "batch_in": 1.25,
         "batch_out": 7.5,
-        "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12",
+        "source": "https://developers.openai.com/api/docs/pricing.md",
+        "verified": "2026-12-28",
         "long_prompt": {
           "threshold_prompt_tokens": 272000,
           "counts": "input_and_cache_creation",
@@ -2395,11 +2421,13 @@
             "out": 22.5,
             "cached_in": 0.5,
             "batch_in": 2.5,
-            "batch_out": 11.25
+            "batch_out": 11.25,
+            "batch_cached_in": 0.25
           },
-          "source": "https://developers.openai.com/api/docs/models/gpt-5.4",
+          "source": "https://developers.openai.com/api/docs/pricing.md",
           "verified": "2026-12-28"
-        }
+        },
+        "batch_cached_in": 0.13
       },
       "price_error": null,
       "output_ceiling": {
@@ -2448,8 +2476,9 @@
         "cached_in": 0.075,
         "batch_in": 0.375,
         "batch_out": 2.25,
-        "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12"
+        "source": "https://developers.openai.com/api/docs/pricing.md",
+        "verified": "2026-12-28",
+        "batch_cached_in": 0.0375
       },
       "price_error": null,
       "output_ceiling": {
@@ -2498,8 +2527,9 @@
         "cached_in": 0.02,
         "batch_in": 0.1,
         "batch_out": 0.625,
-        "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12"
+        "source": "https://developers.openai.com/api/docs/pricing.md",
+        "verified": "2026-12-28",
+        "batch_cached_in": 0.01
       },
       "price_error": null,
       "output_ceiling": {
@@ -2552,8 +2582,8 @@
         "cached_in": 0.5,
         "batch_in": 2.5,
         "batch_out": 15.0,
-        "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12",
+        "source": "https://developers.openai.com/api/docs/pricing.md",
+        "verified": "2026-12-28",
         "long_prompt": {
           "threshold_prompt_tokens": 272000,
           "counts": "input_and_cache_creation",
@@ -2562,11 +2592,13 @@
             "out": 45.0,
             "cached_in": 1.0,
             "batch_in": 5.0,
-            "batch_out": 22.5
+            "batch_out": 22.5,
+            "batch_cached_in": 0.5
           },
-          "source": "https://developers.openai.com/api/docs/models/gpt-5.5",
+          "source": "https://developers.openai.com/api/docs/pricing.md",
           "verified": "2026-12-28"
-        }
+        },
+        "batch_cached_in": 0.25
       },
       "price_error": null,
       "output_ceiling": {
@@ -2618,7 +2650,21 @@
         "verified": "2026-09-12",
         "not_offered_rate_classes": [
           "cached_in"
-        ]
+        ],
+        "long_prompt": {
+          "threshold_prompt_tokens": 272000,
+          "counts": "input_and_cache_creation",
+          "rates": {
+            "in_": 60.0,
+            "out": 270.0
+          },
+          "source": "https://developers.openai.com/api/docs/pricing.md",
+          "verified": "2026-12-28",
+          "not_offered_rate_classes": [
+            "batch_in",
+            "batch_out"
+          ]
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -2670,7 +2716,7 @@
         "cached_in": 0.02,
         "batch_in": 0.1,
         "batch_out": 0.6,
-        "source": "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
+        "source": "https://developers.openai.com/api/docs/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 0.25,
         "cache_write_duration": "30m",
@@ -2679,15 +2725,23 @@
           "counts": "input_and_cache_creation",
           "rates": {
             "in_": 0.4,
-            "out": 1.7999999999999998,
+            "out": 1.8,
             "cached_in": 0.04,
             "batch_in": 0.2,
-            "batch_out": 0.8999999999999999,
-            "cache_write": 0.5
+            "batch_out": 0.9,
+            "cache_write": 0.5,
+            "cache_write_12h": 1.0,
+            "batch_cached_in": 0.02,
+            "batch_cache_write": 0.25,
+            "batch_cache_write_12h": 0.5
           },
-          "source": "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
+          "source": "https://developers.openai.com/api/docs/pricing.md",
           "verified": "2026-12-28"
-        }
+        },
+        "cache_write_12h": 0.5,
+        "batch_cached_in": 0.01,
+        "batch_cache_write": 0.125,
+        "batch_cache_write_12h": 0.25
       },
       "price_error": null,
       "output_ceiling": {
@@ -2740,7 +2794,7 @@
         "cached_in": 0.5,
         "batch_in": 2.5,
         "batch_out": 15,
-        "source": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
+        "source": "https://developers.openai.com/api/docs/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 6.25,
         "cache_write_12h": 12.5,
@@ -2749,17 +2803,23 @@
           "threshold_prompt_tokens": 272000,
           "counts": "input_and_cache_creation",
           "rates": {
-            "in_": 10,
+            "in_": 10.0,
             "out": 45.0,
             "cached_in": 1.0,
             "batch_in": 5.0,
             "batch_out": 22.5,
             "cache_write": 12.5,
-            "cache_write_12h": 25.0
+            "cache_write_12h": 25.0,
+            "batch_cached_in": 0.5,
+            "batch_cache_write": 6.25,
+            "batch_cache_write_12h": 12.5
           },
-          "source": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
+          "source": "https://developers.openai.com/api/docs/pricing.md",
           "verified": "2026-12-28"
-        }
+        },
+        "batch_cached_in": 0.25,
+        "batch_cache_write": 3.125,
+        "batch_cache_write_12h": 6.25
       },
       "price_error": null,
       "output_ceiling": {
@@ -2807,8 +2867,10 @@
         "cached_in": 0.3,
         "batch_in": 3.0,
         "batch_out": 15.0,
-        "source": "https://platform.kimi.ai/docs/pricing/chat-k3.md (fetched 2026-08-04): in cache-miss $3.00/1M, cache-hit $0.30/1M, out $15.00/1M. Batch API does NOT support kimi-k3 (batch.md lists only k2.7-code/k2.6/k2.5), so batch rates are set to STANDARD — never discounted for a mode the model cannot use.",
-        "verified": "2026-09-12"
+        "source": "https://platform.kimi.ai/docs/pricing/chat",
+        "verified": "2026-12-28",
+        "cache_write": 3.0,
+        "cache_write_1h": 6.0
       },
       "price_error": null,
       "context_window": {
@@ -3191,7 +3253,7 @@
         "batch_in": 1.0,
         "out": 10.0,
         "batch_out": 5.0,
-        "source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+        "source": "https://developers.openai.com/api/docs/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 2.5,
         "cache_write_duration": "30m",
@@ -3204,11 +3266,19 @@
             "batch_in": 2.0,
             "out": 15.0,
             "batch_out": 7.5,
-            "cache_write": 5.0
+            "cache_write": 5.0,
+            "cache_write_12h": 10.0,
+            "batch_cached_in": 0.1,
+            "batch_cache_write": 2.5,
+            "batch_cache_write_12h": 5.0
           },
-          "source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+          "source": "https://developers.openai.com/api/docs/pricing.md",
           "verified": "2026-12-28"
-        }
+        },
+        "cache_write_12h": 5.0,
+        "batch_cached_in": 0.05,
+        "batch_cache_write": 1.25,
+        "batch_cache_write_12h": 2.5
       },
       "price_error": null,
       "output_ceiling": {
@@ -3255,8 +3325,31 @@
         "batch_in": 1.0,
         "out": 10.0,
         "batch_out": 5.0,
-        "source": "https://developers.openai.com/api/docs/pricing — Standard <=272K tier: Input $2.00 / Output $10.00 / Cached input $0.20. Batch = 50% of Standard (batch_in $1.00 / batch_out $5.00), verified against the live Batch tab 2026-11-18 (prior seed wrongly recorded batch=standard). Cache-write $2.50; >272K input: 2x input/cache + 1.5x output; Regional +10%; Fast 2x. Superseded by gpt-6.1-sol; kept for records that still name it.",
-        "verified": "2026-11-18"
+        "source": "https://developers.openai.com/api/docs/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 2.5,
+        "cache_write_12h": 5.0,
+        "batch_cached_in": 0.1,
+        "batch_cache_write": 1.25,
+        "batch_cache_write_12h": 2.5,
+        "long_prompt": {
+          "threshold_prompt_tokens": 272000,
+          "counts": "input_and_cache_creation",
+          "rates": {
+            "in_": 4.0,
+            "out": 15.0,
+            "cached_in": 0.4,
+            "cache_write": 5.0,
+            "cache_write_12h": 10.0,
+            "batch_in": 2.0,
+            "batch_out": 7.5,
+            "batch_cached_in": 0.2,
+            "batch_cache_write": 2.5,
+            "batch_cache_write_12h": 5.0
+          },
+          "source": "https://developers.openai.com/api/docs/pricing.md",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -3304,7 +3397,7 @@
         "batch_in": 0.05,
         "out": 0.5,
         "batch_out": 0.25,
-        "source": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+        "source": "https://developers.openai.com/api/docs/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 0.125,
         "cache_write_12h": 0.25,
@@ -3323,11 +3416,13 @@
             "cache_write": 0.25,
             "cache_write_12h": 0.5,
             "batch_cache_write": 0.125,
-            "batch_cache_write_12h": 0.25
+            "batch_cache_write_12h": 0.25,
+            "batch_cached_in": 0.01
           },
-          "source": "https://developers.openai.com/api/docs/pricing",
+          "source": "https://developers.openai.com/api/docs/pricing.md",
           "verified": "2026-12-28"
-        }
+        },
+        "batch_cached_in": 0.005
       },
       "price_error": null,
       "output_ceiling": {
@@ -3376,8 +3471,31 @@
         "batch_in": 5.0,
         "out": 50.0,
         "batch_out": 25.0,
-        "source": "https://developers.openai.com/api/docs/pricing (+ https://developers.openai.com/api/docs/models/gpt-6-astra) — fetched 2026-10-13; Standard <=272K tier; sol/luna batch=standard (no published discount), astra batch=50%",
-        "verified": "2026-10-13"
+        "source": "https://developers.openai.com/api/docs/pricing.md",
+        "verified": "2026-12-28",
+        "cache_write": 12.5,
+        "cache_write_12h": 25.0,
+        "batch_cached_in": 0.5,
+        "batch_cache_write": 6.25,
+        "batch_cache_write_12h": 12.5,
+        "long_prompt": {
+          "threshold_prompt_tokens": 272000,
+          "counts": "input_and_cache_creation",
+          "rates": {
+            "in_": 20.0,
+            "out": 75.0,
+            "cached_in": 2.0,
+            "cache_write": 25.0,
+            "cache_write_12h": 50.0,
+            "batch_in": 10.0,
+            "batch_out": 37.5,
+            "batch_cached_in": 1.0,
+            "batch_cache_write": 12.5,
+            "batch_cache_write_12h": 25.0
+          },
+          "source": "https://developers.openai.com/api/docs/pricing.md",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -3624,12 +3742,14 @@
       "price": {
         "in_": 4.0,
         "out": 20.0,
-        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. OpenRouter uses a dot in the version where Anthropic/LiteLLM uses a dash; same provider, family and version identify the same model. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence. https://platform.claude.com/docs/en/about-claude/pricing (verified 2026-12-16): 5m/1h cache writes $5/$8 per MTok; cache hits and batch input/output per published table; batch cache hits apply the documented stacking rule.",
-        "verified": "2026-12-16",
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
         "cached_in": 0.2,
         "batch_in": 2.0,
         "batch_out": 10.0,
-        "batch_cached_in": 0.1
+        "batch_cached_in": 0.1,
+        "cache_write": 5.0,
+        "cache_write_1h": 8.0
       },
       "price_error": null,
       "capabilities": {
@@ -3664,12 +3784,14 @@
       "price": {
         "in_": 2.0,
         "out": 10.0,
-        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. OpenRouter uses a dot in the version where Anthropic/LiteLLM uses a dash; same provider, family and version identify the same model. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence. https://platform.claude.com/docs/en/about-claude/pricing (verified 2026-12-16): 5m/1h cache writes $2.50/$4 per MTok; cache hits and batch input/output per published table; batch cache hits apply the documented stacking rule.",
-        "verified": "2026-12-16",
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "verified": "2026-12-28",
         "cached_in": 0.1,
         "batch_in": 1.0,
         "batch_out": 5.0,
-        "batch_cached_in": 0.05
+        "batch_cached_in": 0.05,
+        "cache_write": 2.5,
+        "cache_write_1h": 4.0
       },
       "price_error": null,
       "capabilities": {
@@ -4852,7 +4974,7 @@
         "vendor_model_source": "https://docs.z.ai/guides/llm/glm-5-turbo"
       },
       "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://docs.z.ai/guides/llm/glm-5-turbo",
+      "price_error": "No official token price was established as of 2026-12-28; source: https://docs.z.ai/guides/llm/glm-5-turbo; reviewed gaps: ['The official pricing page has no glm-5-turbo row; no token price was established.', 'The guide uses K notation without an exact integer definition.', 'No model-specific accepted reasoning_effort values, batch rates, cache-write rates, long-context tier, alias, or lifecycle status were established.']",
       "reasoning": {
         "floor": null,
         "effort_ok": false,
@@ -4991,8 +5113,14 @@
         "vendor_status_source": "https://platform.kimi.ai/docs/models",
         "vendor_model_source": "https://platform.kimi.ai/docs/pricing/chat"
       },
-      "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://platform.kimi.ai/docs/pricing/chat",
+      "price": {
+        "in_": 0.95,
+        "source": "https://platform.kimi.ai/docs/pricing/chat",
+        "verified": "2026-12-28",
+        "out": 4.0,
+        "cached_in": 0.16
+      },
+      "price_error": null,
       "context_window": {
         "value": 262144,
         "source": "https://platform.kimi.ai/docs/pricing/chat",
@@ -5024,8 +5152,14 @@
         "vendor_status_source": "https://platform.kimi.ai/docs/models",
         "vendor_model_source": "https://platform.kimi.ai/docs/pricing/chat"
       },
-      "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://platform.kimi.ai/docs/pricing/chat",
+      "price": {
+        "in_": 0.95,
+        "source": "https://platform.kimi.ai/docs/pricing/chat",
+        "verified": "2026-12-28",
+        "out": 4.0,
+        "cached_in": 0.19
+      },
+      "price_error": null,
       "context_window": {
         "value": 262144,
         "source": "https://platform.kimi.ai/docs/pricing/chat",
@@ -5057,8 +5191,14 @@
         "vendor_status_source": "https://platform.kimi.ai/docs/models",
         "vendor_model_source": "https://platform.kimi.ai/docs/api/models-overview"
       },
-      "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://platform.kimi.ai/docs/api/models-overview",
+      "price": {
+        "in_": 1.9,
+        "source": "https://platform.kimi.ai/docs/pricing/chat",
+        "verified": "2026-12-28",
+        "out": 8.0,
+        "cached_in": 0.38
+      },
+      "price_error": null,
       "context_window": {
         "value": 262144,
         "source": "https://platform.kimi.ai/docs/api/models-overview",
@@ -5098,7 +5238,7 @@
       "price": {
         "in_": 2.0,
         "out": 10.0,
-        "source": "https://platform.kimi.ai/",
+        "source": "https://platform.kimi.ai/docs/pricing/chat",
         "verified": "2026-12-28",
         "cached_in": 0.2,
         "cache_write": 2.0,
@@ -5110,9 +5250,9 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "cache_write_12h",
-          "cache_write_1h"
-        ]
+          "cache_write_12h"
+        ],
+        "cache_write_1h": 4.0
       },
       "price_error": null,
       "context_window": {
@@ -5155,7 +5295,7 @@
       "price": {
         "in_": 4.0,
         "out": 20.0,
-        "source": "https://platform.kimi.ai/",
+        "source": "https://platform.kimi.ai/docs/pricing/chat",
         "verified": "2026-12-28",
         "cached_in": 0.2,
         "cache_write": 4.0,
@@ -5167,9 +5307,9 @@
           "batch_cached_in",
           "batch_in",
           "batch_out",
-          "cache_write_12h",
-          "cache_write_1h"
-        ]
+          "cache_write_12h"
+        ],
+        "cache_write_1h": 8.0
       },
       "price_error": null,
       "context_window": {
@@ -5214,7 +5354,7 @@
       "price": {
         "in_": 0.3,
         "out": 1.2,
-        "source": "https://platform.kimi.ai/",
+        "source": "https://platform.kimi.ai/docs/pricing/chat",
         "verified": "2026-12-28",
         "cached_in": 0.006,
         "cache_write": 0.3,
@@ -5226,9 +5366,9 @@
           "batch_cached_in",
           "batch_in",
           "batch_out",
-          "cache_write_12h",
-          "cache_write_1h"
-        ]
+          "cache_write_12h"
+        ],
+        "cache_write_1h": 0.6
       },
       "price_error": null,
       "context_window": {
@@ -5262,7 +5402,7 @@
         "vendor_model_source": "https://aistudio.google.com/docs/models/antigravity-preview-05-2026"
       },
       "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://aistudio.google.com/docs/models/antigravity-preview-05-2026",
+      "price_error": "No official token price was established as of 2026-12-28; source: https://aistudio.google.com/docs/models/antigravity-preview-05-2026; reviewed gaps: No fixed per-token model rate; underlying model and tool charges vary.",
       "context_window": {
         "value": 1048576,
         "source": "https://aistudio.google.com/docs/models/antigravity-preview-05-2026",
@@ -5299,7 +5439,7 @@
         "vendor_model_source": "https://aistudio.google.com/docs/models/antigravity-preview-09-2026"
       },
       "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://aistudio.google.com/docs/models/antigravity-preview-09-2026",
+      "price_error": "No official token price was established as of 2026-12-28; source: https://aistudio.google.com/docs/models/antigravity-preview-09-2026; reviewed gaps: No fixed per-token model rate; underlying model and tool charges vary.",
       "context_window": {
         "value": 1048576,
         "source": "https://aistudio.google.com/docs/models/antigravity-preview-09-2026",
@@ -5336,7 +5476,7 @@
         "vendor_model_source": "https://aistudio.google.com/docs/models/deep-research-max-preview-04-2026"
       },
       "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://aistudio.google.com/docs/models/deep-research-max-preview-04-2026",
+      "price_error": "No official token price was established as of 2026-12-28; source: https://aistudio.google.com/docs/models/deep-research-max-preview-04-2026; reviewed gaps: No fixed per-token model rate; underlying model and tool charges vary.",
       "context_window": {
         "value": 1048576,
         "source": "https://aistudio.google.com/docs/models/deep-research-max-preview-04-2026",
@@ -5373,7 +5513,7 @@
         "vendor_model_source": "https://aistudio.google.com/docs/models/deep-research-preview-04-2026"
       },
       "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://aistudio.google.com/docs/models/deep-research-preview-04-2026",
+      "price_error": "No official token price was established as of 2026-12-28; source: https://aistudio.google.com/docs/models/deep-research-preview-04-2026; reviewed gaps: No fixed per-token model rate; underlying model and tool charges vary.",
       "context_window": {
         "value": 1048576,
         "source": "https://aistudio.google.com/docs/models/deep-research-preview-04-2026",
@@ -5412,7 +5552,7 @@
         "vendor_model_source": "https://aistudio.google.com/docs/models/gemini-2.5-computer-use-preview-10-2025"
       },
       "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://aistudio.google.com/docs/models/gemini-2.5-computer-use-preview-10-2025",
+      "price_error": "No official token price was established as of 2026-12-28; source: https://aistudio.google.com/docs/models/gemini-2.5-computer-use-preview-10-2025; reviewed gaps: No current callable endpoint or price.",
       "context_window": {
         "value": 128000,
         "source": "https://aistudio.google.com/docs/models/gemini-2.5-computer-use-preview-10-2025",
@@ -5942,7 +6082,7 @@
         "vendor_model_source": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-preview"
       },
       "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-preview",
+      "price_error": "No official token price was established as of 2026-12-28; source: https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-preview; reviewed gaps: No current callable endpoint or price.",
       "context_window": {
         "value": 1048576,
         "source": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-preview",
@@ -6825,7 +6965,7 @@
         "vendor_model_source": "https://aistudio.google.com/docs/models#latest"
       },
       "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://aistudio.google.com/docs/models#latest",
+      "price_error": "No official token price was established as of 2026-12-28; source: https://aistudio.google.com/docs/models#latest; reviewed gaps: No model-specific official price, limits, or exact alias mapping stated.",
       "reasoning": {
         "floor": null,
         "effort_ok": false,
@@ -6852,7 +6992,7 @@
         "vendor_model_source": "https://aistudio.google.com/docs/models#latest"
       },
       "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://aistudio.google.com/docs/models#latest",
+      "price_error": "No official token price was established as of 2026-12-28; source: https://aistudio.google.com/docs/models#latest; reviewed gaps: No model-specific official price, limits, or exact alias mapping stated.",
       "reasoning": {
         "floor": null,
         "effort_ok": false,
@@ -7130,7 +7270,7 @@
         "vendor_model_source": "https://aistudio.google.com/docs/models#latest"
       },
       "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://aistudio.google.com/docs/models#latest",
+      "price_error": "No official token price was established as of 2026-12-28; source: https://aistudio.google.com/docs/models#latest; reviewed gaps: No model-specific official price, limits, or exact alias mapping stated.",
       "reasoning": {
         "floor": null,
         "effort_ok": false,
@@ -7311,7 +7451,7 @@
         "vendor_model_source": "https://aistudio.google.com/docs/pricing#gemma-4"
       },
       "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://aistudio.google.com/docs/pricing#gemma-4",
+      "price_error": "No official token price was established as of 2026-12-28; source: https://aistudio.google.com/docs/pricing#gemma-4; reviewed gaps: Pricing is Gemma 4 family-level; no paid tier or per-ID limit page opened.",
       "reasoning": {
         "floor": null,
         "effort_ok": false,
@@ -7338,7 +7478,7 @@
         "vendor_model_source": "https://aistudio.google.com/docs/pricing#gemma-4"
       },
       "price": null,
-      "price_error": "The stated billing unit or rate is not representable by the token price card: https://aistudio.google.com/docs/pricing#gemma-4",
+      "price_error": "No official token price was established as of 2026-12-28; source: https://aistudio.google.com/docs/pricing#gemma-4; reviewed gaps: Pricing is Gemma 4 family-level; no paid tier or per-ID limit page opened.",
       "reasoning": {
         "floor": null,
         "effort_ok": false,
@@ -7970,7 +8110,7 @@
       "price": {
         "in_": 2,
         "out": 12,
-        "source": "https://developers.openai.com/api/docs/models/gpt-5.6-terra",
+        "source": "https://developers.openai.com/api/docs/pricing.md",
         "verified": "2026-12-28",
         "cached_in": 0.2,
         "batch_in": 1,
@@ -7980,27 +8120,30 @@
           "threshold_prompt_tokens": 272000,
           "counts": "input_and_cache_creation",
           "rates": {
-            "in_": 4,
+            "in_": 4.0,
             "out": 18.0,
             "cached_in": 0.4,
-            "batch_in": 2,
+            "batch_in": 2.0,
             "batch_out": 9.0,
             "batch_cached_in": 0.2,
-            "cache_write": 5.0
+            "cache_write": 5.0,
+            "cache_write_12h": 10.0,
+            "batch_cache_write": 2.5,
+            "batch_cache_write_12h": 5.0
           },
-          "source": "https://developers.openai.com/api/docs/models/gpt-5.6-terra",
+          "source": "https://developers.openai.com/api/docs/pricing.md",
           "verified": "2026-12-28"
         },
         "cache_write": 2.5,
         "cache_write_duration": "30m",
         "not_offered_rate_classes": [
           "audio_in",
-          "batch_cache_write",
-          "batch_cache_write_12h",
           "batch_cache_write_1h",
-          "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "cache_write_12h": 5.0,
+        "batch_cache_write": 1.25,
+        "batch_cache_write_12h": 2.5
       },
       "price_error": null,
       "context_window": {
@@ -8360,7 +8503,7 @@
       "price": {
         "in_": 8,
         "out": 40,
-        "source": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+        "source": "https://developers.openai.com/api/docs/pricing.md",
         "verified": "2026-12-28",
         "cached_in": 0.4,
         "batch_in": 4,
@@ -8370,16 +8513,18 @@
           "threshold_prompt_tokens": 272000,
           "counts": "input_and_cache_creation",
           "rates": {
-            "in_": 16,
+            "in_": 16.0,
             "out": 60.0,
             "cached_in": 0.8,
-            "batch_in": 8,
+            "batch_in": 8.0,
             "batch_out": 30.0,
             "batch_cached_in": 0.4,
-            "cache_write": 20,
-            "cache_write_12h": 40
+            "cache_write": 20.0,
+            "cache_write_12h": 40.0,
+            "batch_cache_write": 10.0,
+            "batch_cache_write_12h": 20.0
           },
-          "source": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+          "source": "https://developers.openai.com/api/docs/pricing.md",
           "verified": "2026-12-28"
         },
         "cache_write": 10,
@@ -8387,11 +8532,11 @@
         "cache_write_duration": "30m",
         "not_offered_rate_classes": [
           "audio_in",
-          "batch_cache_write",
-          "batch_cache_write_12h",
           "batch_cache_write_1h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_cache_write": 5.0,
+        "batch_cache_write_12h": 10.0
       },
       "price_error": null,
       "context_window": {

@@ -5,6 +5,8 @@ align_test_startup_home(prefix=__name__)
 
 from unittest.mock import patch
 import json
+import sys
+from pathlib import Path
 
 from spendguard.store.reference_data import model_catalog, pricing, request_billed_bound
 
@@ -23,6 +25,8 @@ LONG_PROMPT_TEST_HIGH_MULTIPLIER = 5
 LONG_PROMPT_TEST_PROVIDERS = ("anthropic", "openai", "xai", "gemini", "qwen")
 LONG_PROMPT_CATALOG_PROVIDERS = ("openai", "xai", "gemini", "qwen")
 LONG_PROMPT_TEST_MODEL = "long-prompt-fixture"
+LONG_PROMPT_OFFICIAL_EXPECTATIONS = Path(__file__).with_name("fixtures") / "catalog_long_prompt_official_expectations.json"
+LONG_PROMPT_IMPORTER_DIRECTORY = Path(__file__).resolve().parents[1] / "scripts"
 
 
 def test_long_prompt_tiers_per_request():
@@ -38,6 +42,9 @@ def test_long_prompt_tiers_per_request():
             "batch_in": LONG_PROMPT_TEST_BATCH_INPUT,
             "batch_out": LONG_PROMPT_TEST_BATCH_OUTPUT,
             "batch_cached_in": LONG_PROMPT_TEST_BATCH_CACHED,
+            "batch_cache_write": LONG_PROMPT_TEST_WRITE,
+            "batch_cache_write_1h": LONG_PROMPT_TEST_WRITE_1H,
+            "batch_cache_write_12h": LONG_PROMPT_TEST_WRITE_12H,
             "long_prompt": {
                 "threshold_prompt_tokens": LONG_PROMPT_TEST_THRESHOLD,
                 "counts": "input_and_cache_creation",
@@ -51,6 +58,9 @@ def test_long_prompt_tiers_per_request():
                     "batch_in": LONG_PROMPT_TEST_BATCH_INPUT * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
                     "batch_out": LONG_PROMPT_TEST_BATCH_OUTPUT * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
                     "batch_cached_in": LONG_PROMPT_TEST_BATCH_CACHED * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
+                    "batch_cache_write": LONG_PROMPT_TEST_WRITE * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
+                    "batch_cache_write_1h": LONG_PROMPT_TEST_WRITE_1H * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
+                    "batch_cache_write_12h": LONG_PROMPT_TEST_WRITE_12H * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
                 },
                 "source": "fixture source",
                 "verified": "2026-12-28",
@@ -134,8 +144,83 @@ def test_catalog_long_prompt_boundaries():
                     assert actual == expected, (provider, model, batch, prompt, actual, expected)
 
 
+def test_packaged_catalog_covers_published_long_prompt_rates():
+    documented = json.loads(LONG_PROMPT_OFFICIAL_EXPECTATIONS.read_text())
+    catalog = model_catalog.catalog_seed_document()["models"]
+    for identifier in documented["premium_models"]:
+        card = catalog[identifier]["price"]
+        assert card.get("long_prompt"), identifier
+        assert card["long_prompt"]["rates"]["in_"] > card["in_"], identifier
+    for identifier, record in catalog.items():
+        if record["provider"] not in documented["providers"] or not record.get("price"):
+            continue
+        card = record["price"]
+        tier = card.get("long_prompt")
+        if tier is None:
+            continue
+        for rate_class in ("in_", "out", "cached_in", "cache_write", "cache_write_1h",
+                           "cache_write_12h", "batch_in", "batch_out", "batch_cached_in",
+                           "batch_cache_write", "batch_cache_write_1h",
+                           "batch_cache_write_12h"):
+            if rate_class in card and rate_class not in tier.get("not_offered_rate_classes", ()):
+                assert rate_class in tier["rates"], (identifier, rate_class)
+
+
+def test_importer_reports_dropped_source_price_fields():
+    sys.path.insert(0, str(LONG_PROMPT_IMPORTER_DIRECTORY))
+    try:
+        from catalog_load_official_facts import (catalog_assert_declared_rates_reached_card,
+                                                 catalog_fact_declared_rate_fields,
+                                                 catalog_reviewed_price_dict_rates)
+    finally:
+        sys.path.remove(str(LONG_PROMPT_IMPORTER_DIRECTORY))
+    source = {"input": LONG_PROMPT_TEST_INPUT,
+              "cache_write_rates": {"30m": LONG_PROMPT_TEST_WRITE,
+                                    "12h": LONG_PROMPT_TEST_WRITE_12H}}
+    declared = catalog_fact_declared_rate_fields(source)
+    assert declared == {"in_": LONG_PROMPT_TEST_INPUT,
+                        "cache_write": LONG_PROMPT_TEST_WRITE,
+                        "cache_write_12h": LONG_PROMPT_TEST_WRITE_12H}
+    try:
+        catalog_assert_declared_rates_reached_card(
+            LONG_PROMPT_TEST_MODEL, declared,
+            {"in_": LONG_PROMPT_TEST_INPUT}, "base")
+    except ValueError as error:
+        assert "cache_write" in str(error)
+        assert "cache_write_12h" in str(error)
+    else:
+        raise AssertionError("Missing source rates were not reported")
+    reviewed = catalog_reviewed_price_dict_rates({
+        "input": LONG_PROMPT_TEST_INPUT,
+        "explicit_cache_read": LONG_PROMPT_TEST_WRITE,
+        "implicit_cached_input": LONG_PROMPT_TEST_WRITE_12H,
+    })
+    assert reviewed == {"in_": LONG_PROMPT_TEST_INPUT,
+                        "cached_in": LONG_PROMPT_TEST_WRITE}
+    try:
+        catalog_assert_declared_rates_reached_card(
+            LONG_PROMPT_TEST_MODEL, reviewed, {"in_": LONG_PROMPT_TEST_INPUT}, "reviewed price")
+    except ValueError as error:
+        assert "cached_in" in str(error)
+    else:
+        raise AssertionError("Reviewed price rates were not reported")
+
+
+def test_unpriced_catalog_records_explain_official_gap():
+    documented = json.loads(LONG_PROMPT_OFFICIAL_EXPECTATIONS.read_text())
+    catalog = model_catalog.catalog_seed_document()["models"]
+    for identifier in documented["unpriced_models"]:
+        record = catalog[identifier]
+        assert record["price"] is None
+        assert "No official token price was established" in record["price_error"]
+        assert record["as_of"] in record["price_error"]
+
+
 if __name__ == "__main__":
     test_long_prompt_tiers_per_request()
     test_strict_bound_uses_high_tier_when_possible()
     test_long_prompt_inclusive_threshold()
     test_catalog_long_prompt_boundaries()
+    test_packaged_catalog_covers_published_long_prompt_rates()
+    test_importer_reports_dropped_source_price_fields()
+    test_unpriced_catalog_records_explain_official_gap()

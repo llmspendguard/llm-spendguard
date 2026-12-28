@@ -605,15 +605,21 @@ def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creati
             pcache = pin                 # was `0.0` — a missing cache rate billed cache reads as FREE
     cached_in_tok = min(max(0, cached_in_tok), in_tok)   # cached can't exceed (or precede) the input
     fresh_in = in_tok - cached_in_tok
-    # Cache creation is a separate token class. Use a dated catalog rate where one is published;
-    # otherwise estimate with the usual short-lived cache multiplier, so a call always has an amount.
+    # Cache creation is a separate token class. A published batch write rate wins;
+    # otherwise apply the card's batch input ratio to its published regular write rate.
+    # This keeps Anthropic's documented batch discount on cache writes when the
+    # catalogue publishes regular cache writes but no separate batch write column.
     write_rate = p.get("batch_cache_write") if batch else None
+    if write_rate is None and batch and p.get("cache_write") is not None and p.get("in_"):
+        write_rate = p["cache_write"] * pin / p["in_"]
     if write_rate is None:
         write_rate = p.get("cache_write")
     if write_rate is None:
         write_rate = pin * CACHE_WRITE_5M_MULTIPLIER
     ccreate_cost = max(0, cache_creation_tok) * write_rate
     write_1h_rate = p.get("batch_cache_write_1h") if batch else None
+    if write_1h_rate is None and batch and p.get("cache_write_1h") is not None and p.get("in_"):
+        write_1h_rate = p["cache_write_1h"] * pin / p["in_"]
     if write_1h_rate is None:
         write_1h_rate = p.get("cache_write_1h")
     if write_1h_rate is None:
@@ -641,7 +647,10 @@ def price_card_rates_for_prompt(card, input_tokens, cache_creation_tokens=0):
     if prompt_tokens < threshold or (prompt_tokens == threshold and
                                     not long_prompt.get("threshold_inclusive", False)):
         return card
-    return {**card, **long_prompt["rates"]}
+    selected = {**card, **long_prompt["rates"]}
+    for rate_class in long_prompt.get("not_offered_rate_classes", ()):
+        selected.pop(rate_class, None)
+    return selected
 
 
 # THE ONE IN-PROCESS REGISTRY OF MODELS WE COULD NOT PRICE. reconcile_anthropic kept a private
