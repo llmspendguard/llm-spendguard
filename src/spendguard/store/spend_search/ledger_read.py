@@ -1814,11 +1814,15 @@ def read_ledger_event(event_id, path=None, table=LEDGER_EVENTS_TABLE):
 
 
 def read_recent_calls(since=None, until=None, where=None, limit=None, path=None):
+    from .call_time_boundary import ledger_recent_call_time_seek_predicate
     since = normalize_ledger_time_bound(since, "since")
     until = normalize_ledger_time_bound(until, "until", "<=")
     since_text = bind_ledger_time_bound(since)
     predicates, parameters = [], []
     if since is not None:
+        seek_fragment, seek_params = ledger_recent_call_time_seek_predicate("ts", since_text)
+        predicates.append(seek_fragment)
+        parameters.extend(seek_params)
         fragment, bound_params = ledger_nullable_call_time_predicate("ts", since, ">=", bound_text=since_text)
         predicates.append(fragment)
         parameters.extend(bound_params)

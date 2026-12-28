@@ -47,6 +47,15 @@ def _call_boundary_midnight_day(bound):
     return day
 
 
+def ledger_recent_call_time_seek_predicate(column, bound_text):
+    """An indexed lexical floor for an inclusive calls read at UTC midnight.
+
+    The original predicate still runs after the seek: arbitrary timestamp
+    spellings between the day and the bound retain their old comparison result.
+    """
+    return f"{column} >= ?", (_call_boundary_midnight_day(bound_text) or bound_text,)
+
+
 def ledger_time_boundary_predicate(column, bound):
     """Return SQL and parameters for a normalized calls timestamp comparison."""
     # At UTC midnight the short day string represents the same instant.

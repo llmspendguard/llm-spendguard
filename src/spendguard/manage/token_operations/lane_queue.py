@@ -49,6 +49,7 @@ import traceback
 import uuid
 
 from ... import config
+from spendguard.store.money_ledger.schema_indexes import install_search_index_if_needed, maintain_call_search_index
 
 _MAINTENANCE_STATUS_DEADLINE = contextvars.ContextVar("maintenance_status_deadline", default=None)
 _RECEIPT_QUEUE_READ_STRICT = contextvars.ContextVar("receipt_queue_read_strict", default=False)
@@ -64,6 +65,38 @@ RECEIPT_MAINTENANCE_SHARE = 0.25
 MAINTENANCE_LOCK_RETRY_SECONDS = 0.05
 QUEUE_ARCHIVE_INDEX_PREFIX = "queue_archive_index_"
 QUEUE_ARCHIVE_FILENAME = "lane_queue_archive.jsonl"
+QUEUE_LEASE_ORDER_SQL = ("priority DESC, (sla_class='realtime') DESC, "
+                         "(deadline_ts IS NULL) ASC, deadline_ts ASC, id ASC")
+QUEUE_SEARCH_INDEX_DEFINITIONS = (
+    ("lane_queue_pick", "CREATE INDEX IF NOT EXISTS lane_queue_pick ON lane_queue("
+     "state, " + QUEUE_LEASE_ORDER_SQL + ")"),
+    ("lane_queue_intent_pick", "CREATE INDEX IF NOT EXISTS lane_queue_intent_pick ON lane_queue("
+     "state, intent, " + QUEUE_LEASE_ORDER_SQL + ")"),
+    ("lane_queue_state_deadline", "CREATE INDEX IF NOT EXISTS lane_queue_state_deadline "
+     "ON lane_queue(state, deadline_ts)"),
+    ("lane_queue_state_lease_until", "CREATE INDEX IF NOT EXISTS lane_queue_state_lease_until "
+     "ON lane_queue(state, lease_until)"),
+)
+
+
+def maintain_queue_search_index(connection):
+    """Build one missing ordered queue index under the background owner."""
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_queue'").fetchone() is None:
+        return {"status": "complete", "built": None}
+    for name, definition in QUEUE_SEARCH_INDEX_DEFINITIONS:
+        if install_search_index_if_needed(connection, name, definition):
+            return {"status": "progress", "built": name}
+    return {"status": "complete", "built": None}
+
+
+def maintain_queue_search_index_from_owner(deadline_at):
+    """Open the queue file only after the serialized maintenance owner wins."""
+    queue_path = pathlib.Path(config.lane_queue_db_path())
+    if not queue_path.exists():
+        return {"status": "complete", "built": None}
+    with contextlib.closing(config.open_ledger_maintenance_connection(
+            queue_path, read_only=False, timeout=max(0.0, deadline_at - time.monotonic()))) as connection:
+        return maintain_queue_search_index(connection)
 
 QUEUE_SETTLEMENT_RETRY_SECONDS = 0.05
 LEASE_S_DEFAULT = 300.0         # a leased task must settle within this window or it is reclaimed (worker presumed dead)
@@ -209,7 +242,9 @@ def _ensure_queue_schema(c):
     from .lane_queue_collection import ensure_queue_collection_schema
     ensure_queue_collection_schema(c)
     # index the lease hot-path (pick highest-priority oldest pending) so a deep backlog stays cheap to poll.
-    c.execute("CREATE INDEX IF NOT EXISTS lane_queue_pick ON lane_queue(state, priority DESC, id)")
+    if c.execute("SELECT 1 FROM lane_queue LIMIT 1").fetchone() is None:
+        for search_index_name, search_index_sql in QUEUE_SEARCH_INDEX_DEFINITIONS:
+            install_search_index_if_needed(c, search_index_name, search_index_sql)
     # index the PURGE path (terminal rows older than a cutoff). Without this, purge narrowed by state then SCANNED
     # every terminal row comparing updated_ts — on 137k terminal rows in a 2.7GB table that read most of the file
     # under the write lock every drain cycle (measured 2026-10-08). (state, updated_ts) makes it a bounded range scan.
@@ -962,8 +997,7 @@ def lease(n, worker=None, lease_s=None, row_ids=None):
                 # before batch, then the TIGHTEST deadline (deadline_ts ASC, nulls last), then oldest. So a realtime
                 # item with a near SLA deadline preempts a batch backfill within the same capacity — 'what is needed
                 # in the time that is available'. The order is TOTAL (id ASC breaks every tie), so leasing is stable.
-                _ORDER = ("priority DESC, (sla_class='realtime') DESC, (deadline_ts IS NULL) ASC, deadline_ts ASC, "
-                          "id ASC")
+                _ORDER = QUEUE_LEASE_ORDER_SQL
                 # Parked rows are eligible only after their defer window passes.
                 _ready = "(defer_until IS NULL OR defer_until<=?)"
                 if row_ids is not None:
@@ -2811,6 +2845,14 @@ def maintain_retired_ledger_storage(*, deadline_at=None):
     try:
         results = {}
         failures = []
+        if time.monotonic() < deadline_at:
+            try:
+                results["call_search_index"] = run_recorded_background_maintenance(
+                    "call_search_indexes", lambda: maintain_call_search_index(connection))
+            except Exception as error:
+                if connection.in_transaction:
+                    connection.rollback()
+                failures.append(error)
         for name, field, operation in (
                 ("retired_rollup_journal", "retired_rollup_rows", drain_retired_rollup_journal_batch),
                 ("retained_call_content", "content_rows", migrate_retained_content_batch),
@@ -2883,7 +2925,8 @@ def _run_queue_background_maintenance_locked(*, deadline_at):
         receipt_due = (receipt_deferred or not last_refresh
                        or (_utcnow() - datetime.datetime.fromisoformat(last_refresh)).total_seconds() >= interval)
         backfill_result = {"status": "deferred"}
-        for name, operation in (("lane_listing_refresh", lambda: maintain_requested_lane_listing(deadline_at=deadline_at)),
+        for name, operation in (("queue_search_indexes", lambda: maintain_queue_search_index_from_owner(deadline_at)),
+                                ("lane_listing_refresh", lambda: maintain_requested_lane_listing(deadline_at=deadline_at)),
                                 ("ledger_space", lambda: maintain_ledger_space_report(
                                     budget_seconds=max(0.0, deadline_at - time.monotonic()),
                                     full_tick_available=True)),
