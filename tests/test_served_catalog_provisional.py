@@ -23,6 +23,14 @@ FIXTURE_RATE_OUTPUT = 3.0
 FIXTURE_WINDOW = 50000
 FIXTURE_OUTPUT = 10000
 FIXTURE_SOURCE = "fixture vendor page"
+FIXTURE_REFRESH_ID = "fixture-served-refresh"
+FIXTURE_RANK_ID = "fixture-served-rank"
+FIXTURE_CURATED_ID = "fixture-served-curated"
+FIXTURE_OLD_RATE = 2.0
+FIXTURE_NEW_RATE = 4.0
+FIXTURE_VENDOR_RATE = 7.0
+FIXTURE_OVERRIDE_RATE = 9.0
+FIXTURE_PROVISIONAL_SOURCE = "LiteLLM cached snapshot; not vendor-checked"
 
 
 def _write_served_and_table(ids, table):
@@ -78,7 +86,7 @@ def test_daily_cached_merge_preserves_authorship_and_unknown_facts():
              "capabilities": {identifier: {"mode": "chat"} for identifier in ids if identifier != FIXTURE_ABSENT_TABLE_ID}}
     _write_served_and_table(ids, table)
     result = _run_daily_catalog_phase()
-    assert result["added"] == 3, result
+    assert result["added"] == 4, result
     record = model_catalog.model_record(FIXTURE_SERVED_ID)
     assert record["price"]["in_"] == FIXTURE_RATE_INPUT
     assert record["price"]["verified"] == today and "not vendor-checked" in record["price"]["source"]
@@ -87,6 +95,7 @@ def test_daily_cached_merge_preserves_authorship_and_unknown_facts():
     assert pricing.price(FIXTURE_SERVED_ID, provider=FIXTURE_PROVIDER)["out"] == FIXTURE_RATE_OUTPUT
     authored = model_catalog.model_record(FIXTURE_AUTHORED_ID)
     assert authored["price"]["source"] == FIXTURE_SOURCE
+    assert authored["capabilities"]["mode"] == "chat"
     missing = model_catalog.model_record(FIXTURE_MISSING_RATE_ID)
     assert missing["price_error"] and missing.get("price") is None and missing.get("output_ceiling") is None
     absent = model_catalog.model_record(FIXTURE_ABSENT_TABLE_ID)
@@ -96,11 +105,146 @@ def test_daily_cached_merge_preserves_authorship_and_unknown_facts():
     assert pending.index(FIXTURE_SERVED_ID) < pending.index(FIXTURE_ABSENT_TABLE_ID)
     assert pending.index(FIXTURE_MISSING_RATE_ID) < pending.index(FIXTURE_ABSENT_TABLE_ID)
     assert model_catalog.model_record(dated) is None
-    assert _run_daily_catalog_phase()["added"] == 0
+    local = Path(model_catalog.catalog_authoring_path())
+    assert FIXTURE_SERVED_ID in model_catalog.catalog_document_from_bytes(local.read_bytes(), local)["models"]
+    repeated = _run_daily_catalog_phase()
+    assert repeated["added"] == 0, repeated
     (config.HOME / pricing.LITELLM_BREADTH_FILENAME).write_text("broken table")
     assert _run_daily_catalog_phase().get("skipped")
     assert catalog.live_model_ids(FIXTURE_PROVIDER) == ids
 
 
+def _fixture_table(identifier, rate, day, *, included=True):
+    return {"_fetched": f"{day}T00:00:00+00:00", "_source": FIXTURE_SOURCE,
+            "providers": {identifier: FIXTURE_PROVIDER} if included else {},
+            "models": {identifier: {"in_": rate, "out": rate}} if included else {},
+            "context": {identifier: {"max_input_tokens": FIXTURE_WINDOW,
+                                     "max_output_tokens": FIXTURE_OUTPUT}} if included else {},
+            "capabilities": {identifier: {"mode": "chat"}} if included else {}}
+
+
+def test_provisional_refresh_retains_history_and_noop_file():
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    yesterday = (today - datetime.timedelta(days=1)).isoformat()
+    current = today.isoformat()
+    served = [FIXTURE_REFRESH_ID]
+    _write_served_and_table(served, _fixture_table(FIXTURE_REFRESH_ID, FIXTURE_OLD_RATE, yesterday))
+    assert _run_daily_catalog_phase()["added"] == 1
+    path = Path(model_catalog.catalog_authoring_path())
+    _write_served_and_table(served, _fixture_table(FIXTURE_REFRESH_ID, FIXTURE_NEW_RATE, current))
+    assert _run_daily_catalog_phase()["added"] == 1
+    record = model_catalog.model_record(FIXTURE_REFRESH_ID)
+    assert model_catalog.price_for_date_from_record(record, yesterday)["in_"] == FIXTURE_OLD_RATE
+    assert model_catalog.price_for_date_from_record(record, current)["in_"] == FIXTURE_NEW_RATE
+    assert FIXTURE_REFRESH_ID in pricing.freshness()[3][FIXTURE_PROVIDER]
+    before = path.read_bytes(), path.stat().st_mtime_ns
+    assert _run_daily_catalog_phase()["added"] == 0
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+    _write_served_and_table(served, _fixture_table(FIXTURE_REFRESH_ID, FIXTURE_NEW_RATE, current, included=False))
+    assert _run_daily_catalog_phase()["added"] == 0
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+    vendor = {"id": FIXTURE_REFRESH_ID, "provider": FIXTURE_PROVIDER,
+              "price": {"in_": FIXTURE_VENDOR_RATE, "out": FIXTURE_VENDOR_RATE,
+                        "source": FIXTURE_SOURCE, "verified": current}}
+    with model_catalog.catalog_source_override({"models": {FIXTURE_REFRESH_ID: vendor}}):
+        assert model_catalog.model_record(FIXTURE_REFRESH_ID)["price"]["in_"] == FIXTURE_VENDOR_RATE
+        assert _run_daily_catalog_phase()["added"] == 1
+        assert FIXTURE_REFRESH_ID not in model_catalog.catalog_document_from_bytes(path.read_bytes(), path)["models"]
+
+
+def test_vendor_facts_beat_provisional_and_authored_override():
+    day = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    provisional = {"id": FIXTURE_RANK_ID, "provider": FIXTURE_PROVIDER,
+                   "price": {"in_": FIXTURE_OLD_RATE, "out": FIXTURE_OLD_RATE,
+                             "cached_in": FIXTURE_OLD_RATE, "source": FIXTURE_PROVISIONAL_SOURCE,
+                             "verified": day},
+                   "context_window": {"value": FIXTURE_WINDOW, "source": FIXTURE_PROVISIONAL_SOURCE},
+                   "output_ceiling": {"value": FIXTURE_OUTPUT, "source": FIXTURE_PROVISIONAL_SOURCE},
+                   "capabilities": {"mode": "chat", "mode_source": FIXTURE_PROVISIONAL_SOURCE},
+                   "price_error": f"{FIXTURE_PROVISIONAL_SOURCE}: old gap"}
+    vendor = {"id": FIXTURE_RANK_ID, "provider": FIXTURE_PROVIDER,
+              "price": {"in_": FIXTURE_VENDOR_RATE, "out": FIXTURE_VENDOR_RATE,
+                        "source": FIXTURE_SOURCE, "verified": day},
+              "context_window": {"value": FIXTURE_WINDOW + 1, "source": FIXTURE_SOURCE},
+              "output_ceiling": {"value": FIXTURE_OUTPUT + 1, "source": FIXTURE_SOURCE},
+              "capabilities": {"mode": "completion", "mode_source": FIXTURE_SOURCE},
+              "price_error": "vendor checked gap"}
+    with model_catalog.catalog_source_override({"models": {FIXTURE_RANK_ID: vendor}}):
+        def write_provisional(document, _snapshot):
+            document.setdefault("models", {})[FIXTURE_RANK_ID] = provisional
+        model_catalog.author_catalog_records(write_provisional, reason=FIXTURE_SOURCE)
+        record = model_catalog.model_record(FIXTURE_RANK_ID)
+        assert record["price"]["in_"] == FIXTURE_VENDOR_RATE
+        assert "cached_in" not in record["price"]
+        assert record["context_window"] == vendor["context_window"]
+        assert record["output_ceiling"] == vendor["output_ceiling"]
+        assert record["capabilities"]["mode"] == vendor["capabilities"]["mode"]
+        assert record["price_error"] == vendor["price_error"]
+        _write_served_and_table([FIXTURE_RANK_ID], _fixture_table(FIXTURE_RANK_ID, FIXTURE_OLD_RATE, day))
+        _run_daily_catalog_phase()
+        local = Path(model_catalog.catalog_authoring_path())
+        assert FIXTURE_RANK_ID not in model_catalog.catalog_document_from_bytes(local.read_bytes(), local)["models"]
+        def write_override(document, _snapshot):
+            authored = dict(provisional)
+            authored["price"] = {"in_": FIXTURE_OVERRIDE_RATE, "out": FIXTURE_OVERRIDE_RATE,
+                                 "source": "person authored", "verified": day}
+            authored["context_window"] = {"value": FIXTURE_WINDOW + 2,
+                                          "source": "person authored", "authority": "authored"}
+            authored["output_ceiling"] = {"value": FIXTURE_OUTPUT + 2,
+                                          "source": "person authored", "authority": "authored"}
+            authored["capabilities"] = {"mode": "chat", "mode_source": "person authored",
+                                         "authority": "authored"}
+            authored["price_error"] = "person authored gap"
+            document["models"][FIXTURE_RANK_ID] = authored
+            document["_local_price_authors"] = [FIXTURE_RANK_ID]
+        model_catalog.author_catalog_records(write_override, reason=FIXTURE_SOURCE)
+        record = model_catalog.model_record(FIXTURE_RANK_ID)
+        assert record["price"]["in_"] == FIXTURE_OVERRIDE_RATE
+        assert record["context_window"]["value"] == FIXTURE_WINDOW + 2
+        assert record["output_ceiling"]["value"] == FIXTURE_OUTPUT + 2
+        assert record["capabilities"]["mode"] == "chat"
+        assert record["price_error"] == "person authored gap"
+        _run_daily_catalog_phase()
+        assert FIXTURE_RANK_ID in model_catalog.catalog_document_from_bytes(local.read_bytes(), local)["models"]
+
+
+def test_curated_vendor_replaces_provisional_facts_in_local_layer():
+    day = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    provisional = {"id": FIXTURE_CURATED_ID, "provider": FIXTURE_PROVIDER,
+                   "price": {"in_": FIXTURE_OLD_RATE, "out": FIXTURE_OLD_RATE,
+                             "cached_in": FIXTURE_OLD_RATE, "source": FIXTURE_PROVISIONAL_SOURCE,
+                             "verified": day},
+                   "context_window": {"value": FIXTURE_WINDOW, "source": FIXTURE_PROVISIONAL_SOURCE},
+                   "output_ceiling": {"value": FIXTURE_OUTPUT, "source": FIXTURE_PROVISIONAL_SOURCE},
+                   "capabilities": {"mode": "chat", "mode_source": FIXTURE_PROVISIONAL_SOURCE},
+                   "price_error": f"{FIXTURE_PROVISIONAL_SOURCE}: old gap"}
+    vendor = {"id": FIXTURE_CURATED_ID, "provider": FIXTURE_PROVIDER,
+              "price": {"in_": FIXTURE_VENDOR_RATE, "out": FIXTURE_VENDOR_RATE,
+                        "source": FIXTURE_SOURCE, "verified": day},
+              "context_window": {"value": FIXTURE_WINDOW + 1, "source": FIXTURE_SOURCE},
+              "output_ceiling": {"value": FIXTURE_OUTPUT + 1, "source": FIXTURE_SOURCE},
+              "capabilities": {"mode": "completion", "mode_source": FIXTURE_SOURCE}}
+
+    def write_provisional(document, _snapshot):
+        document.setdefault("models", {})[FIXTURE_CURATED_ID] = provisional
+
+    model_catalog.author_catalog_records(write_provisional, reason=FIXTURE_SOURCE)
+    catalog_price_authoring.merge_synced_catalog_layer({FIXTURE_CURATED_ID: vendor})
+    record = model_catalog.model_record(FIXTURE_CURATED_ID)
+    assert record["price"]["in_"] == FIXTURE_VENDOR_RATE
+    assert "cached_in" not in record["price"]
+    assert record["context_window"] == vendor["context_window"]
+    assert record["output_ceiling"] == vendor["output_ceiling"]
+    assert record["capabilities"]["mode"] == vendor["capabilities"]["mode"]
+    assert "price_error" not in record
+    _write_served_and_table([FIXTURE_CURATED_ID], _fixture_table(FIXTURE_CURATED_ID, FIXTURE_NEW_RATE, day))
+    assert _run_daily_catalog_phase()["added"] == 0
+    assert model_catalog.model_record(FIXTURE_CURATED_ID)["price"]["in_"] == FIXTURE_VENDOR_RATE
+    assert _run_daily_catalog_phase()["added"] == 0
+
+
 if __name__ == "__main__":
+    test_vendor_facts_beat_provisional_and_authored_override()
+    test_curated_vendor_replaces_provisional_facts_in_local_layer()
+    test_provisional_refresh_retains_history_and_noop_file()
     test_daily_cached_merge_preserves_authorship_and_unknown_facts()

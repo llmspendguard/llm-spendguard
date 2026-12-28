@@ -308,6 +308,9 @@ def tracked_catalog_payload(record):
 
 def merge_curated_sourced_facts(existing, incoming, model_id, field_path="", *, upstream="server"):
     """Merge independently owned facts, retaining provenance and reporting refusals."""
+    mode_override = _merge_curated_capability_mode_override(existing, incoming, model_id, field_path, upstream)
+    if mode_override is not None:
+        return mode_override
     if isinstance(existing, dict) and isinstance(incoming, dict) and not existing.get("source"):
         merged = copy.deepcopy(existing)
         for field, value in incoming.items():
@@ -331,7 +334,23 @@ def merge_curated_sourced_facts(existing, incoming, model_id, field_path="", *, 
                 else:
                     print(f"catalog fact refused: {model_id}: {child_path}: owner={owner}, incoming={upstream}",
                           file=sys.stderr)
+        if not field_path:
+            lower_price = _catalog_record_price_fact(existing)
+            upper_price = _catalog_record_price_fact(incoming)
+            if lower_price and upper_price and (_catalog_fact_authority(lower_price)
+                    != _catalog_fact_authority(upper_price)) and (
+                    catalog_fact_is_provisional(lower_price) or catalog_fact_is_provisional(upper_price)):
+                winner = existing if _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(lower_price)) > (
+                    _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(upper_price))) else incoming
+                for price_field in CATALOG_PRICE_FACT_FIELDS:
+                    merged.pop(price_field, None)
+                    if price_field in winner:
+                        merged[price_field] = copy.deepcopy(winner[price_field])
         return merged
+    if (isinstance(existing, dict) and isinstance(incoming, dict)
+            and catalog_fact_is_provisional(existing) and incoming.get(CATALOG_FACT_SOURCE_FIELD)
+            and not catalog_fact_is_provisional(incoming)):
+        return copy.deepcopy(incoming)
     source = existing.get("source") if isinstance(existing, dict) else None
     owner = source or CATALOG_DEFAULT_FACT_OWNERS.get(field_path, CATALOG_DEFAULT_FACT_OWNERS[field_path.split(".")[0]])
     writer = upstream
@@ -343,6 +362,28 @@ def merge_curated_sourced_facts(existing, incoming, model_id, field_path="", *, 
     if isinstance(existing, dict) and "value" in existing:
         return {**copy.deepcopy(existing), "value": copy.deepcopy(incoming)}
     return copy.deepcopy(incoming)
+
+
+def _merge_curated_capability_mode_override(existing, incoming, model_id, field_path, upstream):
+    """Replace an entire capability mode fact when its authority changes."""
+    if (field_path != "capabilities" or not isinstance(existing, dict) or not isinstance(incoming, dict)
+            or not existing.get("mode_source") or not incoming.get("mode_source")):
+        return None
+    lower_mode = {"source": existing["mode_source"], CATALOG_FACT_AUTHORITY_FIELD:
+                  existing.get(CATALOG_FACT_AUTHORITY_FIELD)}
+    upper_mode = {"source": incoming["mode_source"], CATALOG_FACT_AUTHORITY_FIELD:
+                  incoming.get(CATALOG_FACT_AUTHORITY_FIELD)}
+    if (_catalog_fact_authority(lower_mode) == _catalog_fact_authority(upper_mode)
+            or not (catalog_fact_is_provisional(lower_mode) or catalog_fact_is_provisional(upper_mode))):
+        return None
+    remainder = merge_curated_sourced_facts(
+        {key: value for key, value in existing.items() if key not in CATALOG_MODE_FACT_FIELDS},
+        {key: value for key, value in incoming.items() if key not in CATALOG_MODE_FACT_FIELDS},
+        model_id, field_path, upstream=upstream)
+    winner = existing if _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(lower_mode)) > (
+        _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(upper_mode))) else incoming
+    return {**remainder, **{key: copy.deepcopy(value) for key, value in winner.items()
+                           if key in CATALOG_MODE_FACT_FIELDS}}
 
 
 def merge_upstream_catalog_updates(models, updates, today, upstream):
@@ -483,10 +524,46 @@ CATALOG_PRICE_RATE_FIELDS = frozenset(
     field.removeprefix("price.") for field, (kind, _presence) in MODEL_CATALOG_COMPLETENESS_CONTRACT.items()
     if field.startswith("price.") and kind == "number")
 CATALOG_OPTIONAL_RATE_CLASSES = tuple(sorted(CATALOG_PRICE_RATE_FIELDS - {"in_", "out"}))
+CATALOG_PRICE_FACT_FIELDS = ("price", "price_intervals", "price_error")
+CATALOG_FACT_AUTHORITY_FIELD = "authority"
+CATALOG_MODE_FACT_FIELDS = frozenset(("mode", "mode_source", "mode_verified", CATALOG_FACT_AUTHORITY_FIELD))
+CATALOG_LOCAL_AUTHOR_IDS_KEY = "_local_price_authors"
+PROVISIONAL_CATALOG_SOURCE = "LiteLLM cached snapshot; not vendor-checked"
+PROVISIONAL_CATALOG_AUTHORITY = "provisional"
 
 
-def _catalog_overlay_fact_rejects_incoming(existing, incoming):
+def catalog_fact_is_provisional(fact):
+    """Classify legacy and current cached facts at the single provenance boundary."""
+    if isinstance(fact, dict):
+        source = fact.get(CATALOG_FACT_SOURCE_FIELD) or fact.get("mode_source")
+    else:
+        source = fact
+    return isinstance(source, str) and source.startswith(PROVISIONAL_CATALOG_SOURCE)
+
+
+def _catalog_fact_authority(fact, *, authored=False):
+    if authored or (isinstance(fact, dict) and fact.get(CATALOG_FACT_AUTHORITY_FIELD) == PROVENANCE_AUTHORED):
+        return PROVENANCE_AUTHORED
+    sourced = fact if not isinstance(fact, dict) or fact.get(CATALOG_FACT_SOURCE_FIELD) else None
+    return PROVISIONAL_CATALOG_AUTHORITY if catalog_fact_is_provisional(sourced) else PROVENANCE_SOURCED
+
+
+_CATALOG_AUTHORITY_ORDER = (PROVISIONAL_CATALOG_AUTHORITY, PROVENANCE_SOURCED, PROVENANCE_AUTHORED)
+
+
+def _catalog_record_price_fact(record):
+    if not isinstance(record, dict):
+        return None
+    return (record.get("price") or (record.get(CATALOG_DATED_PRICE_CARDS_FIELD) or [None])[-1]
+            or record.get("price_error"))
+
+
+def _catalog_overlay_fact_rejects_incoming(existing, incoming, *, lower_authored=False, upper_authored=False):
     """Whether a sourced lower fact wins whole over a dictionary overlay fact."""
+    lower_rank = _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(existing, authored=lower_authored))
+    upper_rank = _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(incoming, authored=upper_authored))
+    if lower_rank != upper_rank:
+        return lower_rank > upper_rank
     if existing.get(CATALOG_FACT_SOURCE_FIELD):
         if not incoming.get(CATALOG_FACT_SOURCE_FIELD):
             return True
@@ -501,7 +578,7 @@ def _catalog_overlay_fact_rejects_incoming(existing, incoming):
     return False
 
 
-def _merge_catalog_overlay_fact(existing, incoming):
+def _merge_catalog_overlay_fact(existing, incoming, *, lower_authored=False, upper_authored=False):
     """Keep known facts; sourced facts outrank unsourced or older sourced facts.
 
     Null means unknown. Nested fields retain their lower-layer values when
@@ -510,12 +587,24 @@ def _merge_catalog_overlay_fact(existing, incoming):
     if incoming is None:
         return copy.deepcopy(existing)
     if isinstance(existing, dict) and isinstance(incoming, dict):
-        if _catalog_overlay_fact_rejects_incoming(existing, incoming):
+        if _catalog_overlay_fact_rejects_incoming(
+                existing, incoming, lower_authored=lower_authored, upper_authored=upper_authored):
             return copy.deepcopy(existing)
+        if (existing.get("source") and incoming.get("source")
+                and _catalog_fact_authority(existing, authored=lower_authored)
+                != _catalog_fact_authority(incoming, authored=upper_authored)
+                and (catalog_fact_is_provisional(existing) or catalog_fact_is_provisional(incoming))):
+            return copy.deepcopy(incoming)
         merged = copy.deepcopy(existing)
         for key, value in incoming.items():
+            if key in {"mode", "mode_source", "mode_verified"} and "mode_source" in existing and "mode_source" in incoming:
+                if _catalog_overlay_fact_rejects_incoming(
+                        {"source": existing["mode_source"]}, {"source": incoming["mode_source"]},
+                        lower_authored=lower_authored, upper_authored=upper_authored):
+                    continue
             if key in merged:
-                merged[key] = _merge_catalog_overlay_fact(merged[key], value)
+                merged[key] = _merge_catalog_overlay_fact(
+                    merged[key], value, lower_authored=lower_authored, upper_authored=upper_authored)
             elif value is not None:
                 merged[key] = copy.deepcopy(value)
         return merged
@@ -571,6 +660,11 @@ def _catalog_lower_price_spans(lower_record):
 
 def _layer_catalog_price_card_fields(lower_card, upper_card):
     """Keep upper rates where set; add per-rate origins only when a rate was inherited."""
+    if (_catalog_fact_authority(lower_card) != _catalog_fact_authority(upper_card)
+            and (catalog_fact_is_provisional(lower_card) or catalog_fact_is_provisional(upper_card))):
+        winner = (lower_card if _catalog_overlay_fact_rejects_incoming(lower_card, upper_card)
+                  else upper_card)
+        return copy.deepcopy(winner)
     layered = copy.deepcopy(upper_card)
     provenance = copy.deepcopy(upper_card.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) or {})
     inherited_rate = False
@@ -646,12 +740,13 @@ def _layer_single_catalog_price_over_dated_cards(lower_record, upper_record):
     return [*earlier, *_layer_dated_catalog_price_cards(lower_record, [upper_card])]
 
 
-def _layer_catalog_overlay_record(lower, record):
+def _layer_catalog_overlay_record(lower, record, *, lower_authored=False, upper_authored=False):
     """One overlay record over the layers below it: facts by field, dated price cards by field and by date.
 
     A list replaces the lower list whole in the fact merge, so the overlay's dated price cards are layered
     over the lower price first; the fact merge then decides, as for any record, what the overlay contributes.
     """
+    raw_record = record
     dated_cards = record.get(CATALOG_DATED_PRICE_CARDS_FIELD) if isinstance(record, dict) else None
     if dated_cards and isinstance(dated_cards, list) and isinstance(lower, dict):
         record = {**record, CATALOG_DATED_PRICE_CARDS_FIELD: _layer_dated_catalog_price_cards(lower, dated_cards)}
@@ -661,14 +756,31 @@ def _layer_catalog_overlay_record(lower, record):
         if layered_cards is not None:
             record = {**record, CATALOG_DATED_PRICE_CARDS_FIELD: layered_cards}
     merged = _merge_catalog_overlay_fact(lower, record)
+    lower_price_fact = _catalog_record_price_fact(lower)
+    upper_price_fact = _catalog_record_price_fact(raw_record)
+    if lower_price_fact and upper_price_fact:
+        lower_rank = _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(
+            lower_price_fact, authored=lower_authored))
+        upper_rank = _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(
+            upper_price_fact, authored=upper_authored))
+        if lower_rank != upper_rank and (catalog_fact_is_provisional(lower_price_fact)
+                                         or catalog_fact_is_provisional(upper_price_fact)):
+            winner = lower if lower_rank > upper_rank else raw_record
+            for field in CATALOG_PRICE_FACT_FIELDS:
+                merged.pop(field, None)
+            for field in CATALOG_PRICE_FACT_FIELDS:
+                if field in winner:
+                    merged[field] = copy.deepcopy(winner[field])
     lower_price = lower.get("price") if isinstance(lower, dict) else None
     upper_price = record.get("price") if isinstance(record, dict) else None
     if isinstance(lower_price, dict) and isinstance(upper_price, dict):
         merged_price = merged["price"]
-        accepted_upper = ({} if _catalog_overlay_fact_rejects_incoming(lower_price, upper_price)
+        accepted_upper = ({} if _catalog_overlay_fact_rejects_incoming(
+            lower_price, upper_price, lower_authored=lower_authored, upper_authored=upper_authored)
                           else upper_price)
-        provenance = _layer_catalog_price_card_fields(
-            lower_price, accepted_upper).get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD)
+        provenance = (_layer_catalog_price_card_fields(lower_price, accepted_upper)
+                      .get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD)
+                      if accepted_upper else None)
         if provenance:
             merged_price[CATALOG_PRICE_FIELD_PROVENANCE_FIELD] = provenance
     if dated_cards and isinstance(lower, dict) and not lower.get(CATALOG_DATED_PRICE_CARDS_FIELD):
@@ -688,9 +800,11 @@ def _merged_records(floor_b, legacy_overlay_b, local_b):
     ≤8 blobs held; the hot accessor path re-parses only on a genuine content change."""
     floor = _parse_models(floor_b)
     merged = copy.deepcopy(floor)
-    for overlay in (_parse_models(legacy_overlay_b), _parse_models(local_b)):
+    local_authors = set(_catalog_document_or_empty(local_b).get(CATALOG_LOCAL_AUTHOR_IDS_KEY, ()))
+    for overlay, is_local in ((_parse_models(legacy_overlay_b), False), (_parse_models(local_b), True)):
         for identifier, record in overlay.items():
-            merged[identifier] = _layer_catalog_overlay_record(merged.get(identifier, {}), record)
+            merged[identifier] = _layer_catalog_overlay_record(
+                merged.get(identifier, {}), record, upper_authored=is_local and identifier in local_authors)
     for identifier, record in merged.items():
         record = dict(record)
         record.pop("successor", None)
@@ -1060,6 +1174,7 @@ def price_for_date_from_record(record, on_date=None):
         for candidate in candidates:
             start = candidate.get("valid_from") or candidate.get("verified")
             if (candidate is matches[0] or not candidate.get("source") or not start or start > target
+                    or _catalog_fact_authority(candidate) != _catalog_fact_authority(selected)
                     or candidate.get(field) is None
                     or any(candidate.get(base) != selected.get(base) for base in ("in_", "out"))):
                 continue
@@ -1200,9 +1315,6 @@ def prompt_fit_context_window(model_id, provider=None):
     return None, "no catalog chat context_window available for an estimate"
 
 
-PROVISIONAL_CATALOG_SOURCE = "LiteLLM cached snapshot; not vendor-checked"
-
-
 def served_models_without_vendor_check(served):
     """Group cached served IDs with no vendor-checked record, with chat models first."""
     records = all_records()
@@ -1214,8 +1326,8 @@ def served_models_without_vendor_check(served):
             if record is None:
                 pending.append((identifier, None))
                 continue
-            price = record.get("price") or {}
-            if str(price.get("source") or record.get("price_error") or "").startswith(PROVISIONAL_CATALOG_SOURCE):
+            price_fact = _catalog_record_price_fact(record)
+            if catalog_fact_is_provisional(price_fact) or catalog_fact_is_provisional(record.get("price_error")):
                 pending.append((identifier, (record.get("capabilities") or {}).get("mode")))
         if pending:
             result[provider] = [identifier for identifier, _mode in sorted(
@@ -1223,8 +1335,35 @@ def served_models_without_vendor_check(served):
     return result
 
 
+def _refresh_provisional_price_from_table(row, previous, price, source, observed, not_offered, identifier):
+    """Update one cached price, retaining its prior dated rate when the snapshot changes."""
+    if not isinstance(price, dict) or price.get("in_") is None or price.get("out") is None:
+        if not previous:
+            row["price_error"] = f"{source}: token rate missing"
+        return
+    card = {**price, "source": source, "verified": observed}
+    current = price_for_date_from_record(previous) if previous else None
+    price_is_provisional = not previous or (catalog_fact_is_provisional(current)
+                                           or catalog_fact_is_provisional(previous.get("price_error")))
+    if not price_is_provisional or (current and all(
+            current.get(field) == card.get(field) for field in CATALOG_PRICE_RATE_FIELDS)):
+        return
+    if current and observed > (current.get("valid_from") or current.get("verified") or ""):
+        intervals = copy.deepcopy(row.get("price_intervals") or [_legacy_catalog_price_as_open_card(row)])
+        intervals[-1]["valid_until"] = observed
+        intervals.append({**card, "valid_from": observed})
+        row.pop("price", None)
+        row["price_intervals"] = intervals
+    elif row.get("price_intervals"):
+        row["price_intervals"][-1] = {**card, "valid_from": row["price_intervals"][-1]["valid_from"]}
+    else:
+        row["price"] = card
+    row.pop("price_error", None)
+    not_offered[identifier] = set(CATALOG_OPTIONAL_RATE_CLASSES) - set(card)
+
+
 def merge_provisional_served_catalog_records(served, table, local_author_ids):
-    """Add exact provider-matched served IDs from the downloaded table without replacing authored facts."""
+    """Refresh cached served facts, retaining dated prices and removing superseded rows."""
     rates = table.get("models") or {}
     providers = table.get("providers") or {}
     contexts = table.get("context") or {}
@@ -1233,43 +1372,73 @@ def merge_provisional_served_catalog_records(served, table, local_author_ids):
     if not observed or not table.get("_source") or not isinstance(rates, dict) or not isinstance(providers, dict):
         raise ValueError("cached LiteLLM table lacks source, date, or model maps")
     source = f"{PROVISIONAL_CATALOG_SOURCE}: {table['_source']}"
-    added = []
+    changed = []
+    not_offered = {}
+    floor_b, overlay_b, _local_b = _catalog_layered_bytes()
+    vendor_records = _parse_models(floor_b)
+    for vendor_id, vendor_row in _parse_models(overlay_b).items():
+        if not (catalog_fact_is_provisional(vendor_row.get("price"))
+                or catalog_fact_is_provisional(vendor_row.get("price_error"))
+                or any(catalog_fact_is_provisional(card) for card in vendor_row.get("price_intervals", ()))):
+            vendor_records[vendor_id] = _layer_catalog_overlay_record(vendor_records.get(vendor_id, {}), vendor_row)
 
     def _apply_provisional_served_records(document, snapshot):
         rows = document.setdefault("models", {})
         owners = local_author_ids(document)
+        for identifier, row in list(rows.items()):
+            if identifier in owners or not (catalog_fact_is_provisional(row.get("price"))
+                                              or catalog_fact_is_provisional(row.get("price_error"))
+                                              or any(catalog_fact_is_provisional(card)
+                                                     for card in row.get("price_intervals", ()))):
+                continue
+            vendor = catalog_record_from_snapshot(identifier, vendor_records)
+            if vendor and (vendor.get("price") or vendor.get("price_intervals") or vendor.get("price_error")):
+                del rows[identifier]
+                changed.append(identifier)
         for provider, identifiers in served.items():
             for identifier in identifiers:
-                if identifier in owners or catalog_record_from_snapshot(identifier, snapshot):
+                if identifier not in rows and catalog_record_from_snapshot(identifier, vendor_records):
                     continue
                 base_identifier = canonical_priced_variant_id(identifier)
                 if base_identifier != identifier and catalog_record_from_snapshot(base_identifier, snapshot):
                     continue
+                previous = rows.get(identifier)
                 exact = next((key for key in (identifier, f"{provider}/{identifier}", f"{provider}.{identifier}")
                               if providers.get(key) == provider), None)
+                if previous and exact is None:
+                    continue
                 price = rates.get(exact)
                 limits = contexts.get(exact) or {}
-                row = {"id": identifier, "provider": provider, "metered_id": identifier,
-                       "aliases": [], "as_of": observed}
-                if isinstance(price, dict) and price.get("in_") is not None and price.get("out") is not None:
-                    row["price"] = {**price, "source": source, "verified": observed}
+                row = copy.deepcopy(previous) if previous else {
+                    "id": identifier, "provider": provider, "metered_id": identifier, "aliases": [], "as_of": observed}
+                before = copy.deepcopy(row)
+                if exact is None and not previous:
+                    row["price_error"] = f"{source}: exact provider-matched model row missing"
                 else:
-                    gap = "exact provider-matched model row missing" if exact is None else "token rate missing"
-                    row["price_error"] = f"{source}: {gap}"
+                    _refresh_provisional_price_from_table(
+                        row, previous, price, source, observed, not_offered, identifier)
                 for key, field in (("max_input_tokens", "context_window"),
                                    ("max_output_tokens", "output_ceiling")):
                     value = limits.get(key)
-                    if isinstance(value, int) and value > 0:
+                    existing_fact = row.get(field)
+                    if (isinstance(value, int) and value > 0
+                            and (not existing_fact or catalog_fact_is_provisional(existing_fact))
+                            and (existing_fact or {}).get("value") != value):
                         row[field] = {"value": value, "source": source, "verified": observed}
                 mode = (capabilities.get(exact) or {}).get("mode")
-                if mode:
+                existing_mode = row.get("capabilities") or {}
+                if (mode and (not existing_mode.get("mode_source") or catalog_fact_is_provisional(
+                        {"mode_source": existing_mode["mode_source"]})) and existing_mode.get("mode") != mode):
                     row["capabilities"] = {"mode": mode, "mode_source": source,
                                            "mode_verified": observed}
-                rows[identifier] = row
-                added.append(identifier)
+                if row != before or not previous:
+                    row["as_of"] = observed
+                    rows[identifier] = row
+                    changed.append(identifier)
 
-    author_catalog_records(_apply_provisional_served_records, reason=PROVISIONAL_CATALOG_SOURCE)
-    return added
+    author_catalog_records(_apply_provisional_served_records, reason=PROVISIONAL_CATALOG_SOURCE,
+                           not_offered_rate_classes=not_offered, skip_unchanged=True)
+    return changed
 
 
 
@@ -1867,7 +2036,7 @@ def _publish_catalog_bundle(paths, payloads):
 
 
 def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL,
-                           not_offered_rate_classes=None):
+                           not_offered_rate_classes=None, skip_unchanged=False):
     """Atomically author a catalog, regenerating its SQL and SQLite with parity.
 
     ``mutator(document, snapshot)`` runs under the writer lock. ``document`` is
@@ -1898,6 +2067,8 @@ def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL,
         working = copy.deepcopy(document)
         result = mutator(working, snapshot)
         document = working if result is None else result
+        if skip_unchanged and document == catalog_document_from_bytes(original, paths[0]):
+            return str(paths[0])
         declarations = not_offered_rate_classes or {}
         for identifier, record in document.get("models", {}).items():
             previous = records.get(identifier)
@@ -1915,6 +2086,8 @@ def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL,
                     card.pop(CATALOG_PRICE_FIELD_PROVENANCE_FIELD, None)
                 prior = price_for_date_from_record(previous, card.get("valid_from") or card.get("verified")) if previous else None
                 if not prior:
+                    continue
+                if catalog_fact_is_provisional(prior) and not catalog_fact_is_provisional(card):
                     continue
                 if all(prior.get(key) == card.get(key) for key in ("in_", "out")):
                     continue
