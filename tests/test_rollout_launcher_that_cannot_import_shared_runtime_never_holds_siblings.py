@@ -54,6 +54,32 @@ if not sys.flags.isolated and os.path.isfile(standin_hook):
     exec(compile(open(standin_hook).read(), standin_hook, "exec"), dict(__name__="usercustomize"))
 '''
 
+_SHARED_ROLLOUT_BUILD = None
+
+
+def shared_rollout_build(requirements):
+    """Reuse immutable fixture wheels and a launcher interpreter across rollout cases."""
+    global _SHARED_ROLLOUT_BUILD
+    if _SHARED_ROLLOUT_BUILD is None:
+        temporary = tempfile.TemporaryDirectory()
+        root = Path(temporary.name).resolve()
+        scratch = root / "scratch-python"
+        subprocess.run([sys.executable, "-m", "venv", str(scratch)], check=True, capture_output=True,
+                       timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)
+        scratch_python = scratch / "bin" / "python"
+        purelib = subprocess.run([str(scratch_python), "-I", "-c",
+                                  "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                                 check=True, capture_output=True, text=True,
+                                 timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S).stdout.strip()
+        (Path(purelib) / "sitecustomize.py").write_text(LOADER_STARTUP)
+        _SHARED_ROLLOUT_BUILD = (temporary, scratch_python, {})
+    temporary, scratch_python, wheels = _SHARED_ROLLOUT_BUILD
+    requirements = tuple(requirements)
+    if requirements not in wheels:
+        wheel_root = Path(tempfile.mkdtemp(dir=temporary.name))
+        wheels[requirements] = build_selected_runtime_fixture_wheel(wheel_root, requirements)
+    return scratch_python, *wheels[requirements]
+
 
 class SharedRuntimeRollout(SharedSiteRollout):
     """Launchers of one install and one user site, preflighted by the product's own code."""
@@ -63,16 +89,7 @@ class SharedRuntimeRollout(SharedSiteRollout):
         self.cache = root / "wheel-cache"
         self.cache.mkdir()
         build_selected_runtime_dependency_wheel(self.cache, COMPILED_DEPENDENCY)
-        self.wheel, self.wheel_version = build_selected_runtime_fixture_wheel(root, (COMPILED_DEPENDENCY,))
-        scratch = root / "scratch-python"
-        subprocess.run([sys.executable, "-m", "venv", str(scratch)], check=True, capture_output=True,
-                       timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)
-        self.scratch_python = scratch / "bin" / "python"
-        purelib = subprocess.run([str(self.scratch_python), "-I", "-c",
-                                  "import sysconfig; print(sysconfig.get_path('purelib'))"],
-                                 check=True, capture_output=True, text=True,
-                                 timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S).stdout.strip()
-        (Path(purelib) / "sitecustomize.py").write_text(LOADER_STARTUP)
+        self.scratch_python, self.wheel, self.wheel_version = shared_rollout_build((COMPILED_DEPENDENCY,))
         self.user_site = root / "user-site"
         self.user_site.mkdir()
         self.without_pip = set()
@@ -175,9 +192,10 @@ class TwoMachineRollout(SharedRuntimeRollout):
 
     def __init__(self, root):
         super().__init__(root)
+        self._loaded_runtime_cache = {}
         for dependency in (FIRST_MACHINE_DEPENDENCY, SECOND_MACHINE_DEPENDENCY):
             build_selected_runtime_dependency_wheel(self.cache, dependency)
-        self.wheel, self.wheel_version = build_selected_runtime_fixture_wheel(root, (
+        _python, self.wheel, self.wheel_version = shared_rollout_build((
             f'{FIRST_MACHINE_DEPENDENCY}; platform_machine == "{FIRST_MACHINE}"',
             f'{SECOND_MACHINE_DEPENDENCY}; platform_machine == "{SECOND_MACHINE}"'))
         # The product's installer resolves the user site itself; the stand-ins keep it inside this root.
@@ -189,9 +207,12 @@ class TwoMachineRollout(SharedRuntimeRollout):
         self.user_site.mkdir(parents=True)
 
     def loaded_runtime(self, python):
-        started = subprocess.run([str(python), "-c", LOADED_RUNTIME_PROBE], capture_output=True, text=True,
-                                 timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)
-        return json.loads(started.stdout) if started.returncode == 0 else (None, None)
+        if python not in self._loaded_runtime_cache:
+            started = subprocess.run([str(python), "-c", LOADED_RUNTIME_PROBE], capture_output=True, text=True,
+                                     timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)
+            self._loaded_runtime_cache[python] = (json.loads(started.stdout) if started.returncode == 0
+                                                  else (None, None))
+        return self._loaded_runtime_cache[python]
 
     def probe(self, python, policy):
         observed = super().probe(python, policy)
@@ -207,6 +228,7 @@ class TwoMachineRollout(SharedRuntimeRollout):
             assert distribution_user_site.install_selected_distribution_user_hook(
                 python, self.wheel, self.wheel_version, self.root / "runtimes", setup._install_hook_source_path,
                 SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S, wheel_cache=self.cache) == 0
+        self._loaded_runtime_cache.clear()
         return super().install_framework(python)
 
 
