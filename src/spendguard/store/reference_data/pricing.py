@@ -82,7 +82,7 @@ AMBIGUOUS_BARE = set()
 
 
 def _rate_key(rates):
-    """The billing identity of a rate card. Two entries are the same money iff these four numbers match.
+    """The billing identity of a rate card, including cache and prompt tiers.
 
     Exact comparison of published $/token from a fixed schema — arithmetic, not a judgement about meaning.
     It lives here because BOTH the loader (deciding whether a bare id is ambiguous) and _vendor_qualified
@@ -90,7 +90,11 @@ def _rate_key(rates):
     with two inline tuples. One of them could drift from the other and nothing would notice: the loader
     would collapse a collision the resolver considered ambiguous, and the resolver's guard would never
     fire."""
-    return (rates.get("in_"), rates.get("out"), rates.get("batch_in"), rates.get("batch_out"))
+    tier = rates.get("long_prompt") or {}
+    return (rates.get("in_"), rates.get("out"), rates.get("cached_in"), rates.get("cache_write"),
+            rates.get("batch_in"), rates.get("batch_out"), rates.get("batch_cached_in"),
+            tier.get("threshold_prompt_tokens"), tier.get("counts"),
+            json.dumps(tier.get("rates"), sort_keys=True))
 
 
 def user_prices_path():
@@ -567,6 +571,7 @@ _GENUINE_PRICING_COST = _cost
 
 def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok=0):
     """Apply the canonical token cost formula to a resolved price card."""
+    p = price_card_rates_for_prompt(p, in_tok, cache_creation_tok)
     if batch:
         pin, pout = p["batch_in"], p["batch_out"]
         # THE SECOND COPY OF AN INVENTED RATE, and the more consequential one: this function prices ACTUAL
@@ -595,7 +600,20 @@ def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creati
     if write_rate is None:
         write_rate = pin * CACHE_WRITE_5M_MULTIPLIER
     ccreate_cost = max(0, cache_creation_tok) * write_rate
-    return (fresh_in * pin + cached_in_tok * pcache + out_tok * pout + ccreate_cost) / 1_000_000
+    return (fresh_in * pin + cached_in_tok * pcache + out_tok * pout + ccreate_cost) / ONE_MILLION
+
+
+def price_card_rates_for_prompt(card, input_tokens, cache_creation_tokens=0):
+    """Select the whole-request rate tier from prompt tokens, including cache reads and writes."""
+    long_prompt = card.get("long_prompt")
+    if not long_prompt:
+        return card
+    if long_prompt.get("counts") != "input_and_cache_creation":
+        raise ValueError("unsupported long-prompt token accounting")
+    threshold = long_prompt["threshold_prompt_tokens"]
+    if input_tokens + max(0, cache_creation_tokens) <= threshold:
+        return card
+    return {**card, **long_prompt["rates"]}
 
 
 # THE ONE IN-PROCESS REGISTRY OF MODELS WE COULD NOT PRICE. reconcile_anthropic kept a private
@@ -669,7 +687,7 @@ _GENUINE_REALTIME_COST = realtime_cost
 
 def estimate(model: str, n: int, avg_in: int, avg_out: int, batch: bool = True) -> float:
     """Pre-flight cost ($) for `n` requests of `avg_in`/`avg_out` tokens each."""
-    return _cost(model, n * avg_in, n * avg_out, 0, batch=batch)
+    return n * _cost(model, avg_in, avg_out, 0, batch=batch)
 
 
 def verify_pricing():

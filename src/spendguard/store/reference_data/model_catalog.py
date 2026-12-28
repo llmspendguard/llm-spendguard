@@ -148,6 +148,7 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "price.cached_in": ("number", "optional"),
     "price.cache_write": ("number", "optional"),
     "price.in_": ("number", "required"),
+    "price.long_prompt": ("dict", "optional"),
     "price.out": ("number", "required"),
     "price.source": ("str", "required"),
     "price.verified": ("date", "required"),
@@ -1379,7 +1380,8 @@ def as_price_table():
         if p.get("in_") is None:
             continue
         prov = rec.get("provider") or "?"
-        row = {k: p[k] for k in ("in_", "out", "cached_in", "batch_in", "batch_out", "batch_cached_in") if k in p and p[k] is not None}
+        row = {k: p[k] for k in ("in_", "out", "cached_in", "cache_write", "batch_in", "batch_out",
+                                 "batch_cached_in", "long_prompt") if k in p and p[k] is not None}
         src = p.get("source")
         if src:
             row["_source"] = src
@@ -1408,6 +1410,45 @@ def _validate_catalog_price_intervals(record_id, intervals):
     if intervals[-1].get("valid_until") is not None:
         problems.append(f"{record_id}: price_intervals has no open current interval")
     return problems
+
+
+def _validate_catalog_long_prompt_rate(record_id, card):
+    """Reject incomplete or unproven whole-request rate tiers."""
+    if not isinstance(card, dict) or "long_prompt" not in card:
+        return []
+    tier = card["long_prompt"]
+    if not isinstance(tier, dict):
+        return [f"{record_id}: price.long_prompt must be an object"]
+    problems = []
+    threshold = tier.get("threshold_prompt_tokens")
+    if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold <= 0:
+        problems.append(f"{record_id}: price.long_prompt threshold must be positive integer")
+    if tier.get("counts") != "input_and_cache_creation":
+        problems.append(f"{record_id}: price.long_prompt counts must include cached input and cache writes")
+    rates = tier.get("rates")
+    if not isinstance(rates, dict):
+        problems.append(f"{record_id}: price.long_prompt rates must be an object")
+    else:
+        for key in ("in_", "out", "cached_in", "cache_write", "batch_in", "batch_out",
+                    "batch_cached_in"):
+            if card.get(key) is not None and not isinstance(rates.get(key), (int, float)):
+                problems.append(f"{record_id}: price.long_prompt.rates.{key} must be numeric")
+        for key, rate in rates.items():
+            if not isinstance(rate, (int, float)) or isinstance(rate, bool) or rate < 0:
+                problems.append(f"{record_id}: price.long_prompt.rates.{key} must be a nonnegative number")
+    if not isinstance(tier.get("source"), str) or not tier["source"].strip():
+        problems.append(f"{record_id}: price.long_prompt.source is required")
+    try:
+        datetime.date.fromisoformat(tier["verified"])
+    except (KeyError, TypeError, ValueError):
+        problems.append(f"{record_id}: price.long_prompt.verified must be a date")
+    return problems
+
+
+def _validate_catalog_long_prompt_cards(record_id, record):
+    """Validate optional prompt tiers on a current card and its dated intervals."""
+    cards = [record.get("price"), *(record.get("price_intervals") or [])]
+    return [problem for card in cards for problem in _validate_catalog_long_prompt_rate(record_id, card)]
 
 
 def _validate_catalog_successor(record_id, record, models):
@@ -1480,6 +1521,7 @@ def validate_catalog(models=None, allow_legacy_missing_as_of=True):
                 if parsed_as_of > today:
                     problems.append(f"{rid}: as_of {as_of!r} is in the future")
         p = rec.get("price")
+        problems.extend(_validate_catalog_long_prompt_cards(rid, rec))
         if p is not None:
             for k in ("in_", "out", "cached_in", "batch_in", "batch_out"):
                 v = p.get(k)

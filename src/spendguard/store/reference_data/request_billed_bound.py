@@ -105,7 +105,7 @@ def strict_request_billed_bound(model: str, provider: str, request: dict) -> flo
     except (TypeError, ValueError, UnicodeError) as exc:
         raise UnboundedRequestCost("unsupported_content", "request is not serializable text") from exc
     try:
-        rates = pricing.price(model, provider=provider)
+        rates = pricing.price_card_rates_for_prompt(pricing.price(model, provider=provider), input_tokens)
         if rates.get("provider") != provider:
             raise UnboundedRequestCost("unknown_price", "model price is not provider-qualified")
         fresh_rate = Fraction(str(rates["in_"]))
