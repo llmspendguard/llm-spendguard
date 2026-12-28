@@ -2,6 +2,14 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.99] — 2026-12-28
+
+0.16.98 was tagged but never published. This release contains everything listed under 0.16.98, and the fix below.
+
+### Fixed
+- **Release acceptance matches packages built from the same commit on different machines.** Generated SQLite members
+  are identified by their schema and rows, excluding only the compiler's source cache key.
+
 ## [0.16.98] — 2026-12-27
 
 0.16.97 was tagged but never published. This release contains everything listed under 0.16.97, and the fixes below.

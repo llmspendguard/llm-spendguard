@@ -223,7 +223,7 @@ def test_wheel_identity_follows_content_and_not_build_metadata(folder):
             connection.execute("INSERT INTO facts VALUES ('added')")
             connection.commit()
             assert distribution._wheel_member_identity("spendguard/c.sqlite3", connection.serialize()) != catalogs[-1]
-    assert catalogs[0] != catalogs[1]
+    assert catalogs[0] == catalogs[1]
     second = runner.read_wheel_identity(rebuilt)
     assert first["sha256"] != second["sha256"] and first["content_sha256"] == second["content_sha256"]
     with zipfile.ZipFile(rebuilt, "a") as target:
@@ -244,6 +244,82 @@ def test_wheel_identity_follows_content_and_not_build_metadata(folder):
         assert "duplicate wheel member" in str(error)
     else:
         raise AssertionError("duplicate wheel member was accepted")
+
+
+def serialized_acceptance_catalog(*, page_size=4096, cache_key="first", facts=(("alpha", 1), ("beta", 2)),
+                                  fact_type="BLOB", extra_schema="", schema_version="1", version_stamp=None):
+    """Build a disposable SQLite member with controlled logical content and physical layout."""
+    from contextlib import closing
+    import sqlite3
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.execute(f"PRAGMA page_size={page_size}")
+        connection.executescript(f"CREATE TABLE compile_meta (key TEXT PRIMARY KEY, value TEXT);"
+                                 f"CREATE TABLE facts (name TEXT, value {fact_type}); {extra_schema}")
+        connection.executemany("INSERT INTO compile_meta VALUES (?, ?)",
+                               (("schema_version", schema_version), ("source_content_hash", cache_key)))
+        connection.executemany("INSERT INTO facts VALUES (?, ?)", facts)
+        connection.commit()
+        content = connection.serialize()
+    return content if version_stamp is None else content[:96] + version_stamp + content[100:]
+
+
+def test_sqlite_wheel_identity_ignores_layout_and_compiler_cache_key(folder):
+    from spendguard.platform import distribution
+    member = "spendguard/interface/capability_catalog.sqlite3"
+    first = serialized_acceptance_catalog()
+    rebuilt = serialized_acceptance_catalog(page_size=8192, cache_key="second",
+                                            facts=(("beta", 2), ("alpha", 1)),
+                                            version_stamp=b"\x00\x00\x00\x01")
+    assert first != rebuilt
+    assert distribution._wheel_member_identity(member, first) == distribution._wheel_member_identity(member, rebuilt)
+
+
+def test_sqlite_wheel_identity_tracks_schema_rows_types_and_other_metadata(folder):
+    from spendguard.platform import distribution
+    member = "spendguard/interface/capability_catalog.sqlite3"
+    original = distribution._wheel_member_identity(member, serialized_acceptance_catalog())
+    variants = (
+        serialized_acceptance_catalog(facts=(("alpha", 1), ("beta", 2), ("gamma", 3))),
+        serialized_acceptance_catalog(facts=(("alpha", 1), ("beta", 3))),
+        serialized_acceptance_catalog(facts=(("alpha", 1), ("beta", 2), ("beta", 2))),
+        serialized_acceptance_catalog(fact_type="TEXT"),
+        serialized_acceptance_catalog(extra_schema="CREATE INDEX facts_name_index ON facts(name);"),
+        serialized_acceptance_catalog(facts=(("alpha", "1"), ("beta", 2))),
+        serialized_acceptance_catalog(schema_version="2"),
+    )
+    assert all(distribution._wheel_member_identity(member, variant) != original for variant in variants)
+    try:
+        distribution._wheel_member_identity(member, distribution.SQLITE_FILE_HEADER + b"not a database")
+    except Exception:
+        pass
+    else:
+        raise AssertionError("an unreadable SQLite member was accepted")
+
+
+def test_attestation_accepts_rebuilt_sqlite_wheel_and_refuses_changed_row(folder):
+    _, runner, _ = acceptance_modules()
+    release = StandinRelease(folder)
+    member = "spendguard/interface/capability_catalog.sqlite3"
+
+    def write_catalog_wheel(content):
+        with zipfile.ZipFile(release.wheel) as source:
+            members = {name: source.read(name) for name in source.namelist() if name != member}
+        members[member] = content
+        with zipfile.ZipFile(release.wheel, "w") as target:
+            for name, data in members.items():
+                target.writestr(name, data)
+
+    write_catalog_wheel(serialized_acceptance_catalog())
+    record = green_record(release)
+    message = Path(folder) / "tag-message"
+    message.write_text(runner.render_acceptance_attestation(record))
+    created_at = datetime.now(timezone.utc).isoformat()
+    write_catalog_wheel(serialized_acceptance_catalog(page_size=8192, cache_key="second",
+                                                      facts=(("beta", 2), ("alpha", 1)),
+                                                      version_stamp=b"\x00\x00\x00\x01"))
+    assert runner.verify_acceptance_attestation(message, release.wheel, release.commit, created_at)["state"] == "accepted"
+    write_catalog_wheel(serialized_acceptance_catalog(facts=(("alpha", 1), ("beta", 3))))
+    assert runner.verify_acceptance_attestation(message, release.wheel, release.commit, created_at)["state"] == "refused"
 
 
 def test_verdict_refuses_another_commit_another_wheel_and_every_unmeasured_row(folder):
@@ -1270,6 +1346,9 @@ ACCEPTANCE_CASES = (
     test_a_wheel_that_does_not_install_fails_every_row_and_one_python_is_not_two,
     test_a_wheel_that_is_not_the_commits_source_is_refused,
     test_wheel_identity_follows_content_and_not_build_metadata,
+    test_sqlite_wheel_identity_ignores_layout_and_compiler_cache_key,
+    test_sqlite_wheel_identity_tracks_schema_rows_types_and_other_metadata,
+    test_attestation_accepts_rebuilt_sqlite_wheel_and_refuses_changed_row,
     test_verdict_refuses_another_commit_another_wheel_and_every_unmeasured_row,
     test_a_written_waiver_for_a_named_promise_is_accepted_and_kept,
     test_estimate_makes_no_call_and_never_reads_an_unknown_price_as_zero,
