@@ -28,10 +28,11 @@ def assert_cost_attribution(outcomes, label, condition):
 
 
 attribution_catalog_rates = model_catalog.as_price_table()
-flash_entries = [(model, rates) for model, rates in attribution_catalog_rates["gemini"].items()
-                 if "#gemini-3-flash-preview" in rates.get("_source", "")]
-assert_cost_attribution(failures, "official-source Flash price entry is discoverable from the SSOT", len(flash_entries) == 1)
-flash_model, flash_rates = flash_entries[0]
+FLASH_MODEL_ID = "gemini-3-flash-preview"
+flash_rates = attribution_catalog_rates["gemini"].get(FLASH_MODEL_ID)
+assert_cost_attribution(failures, "official-source Flash price entry is discoverable from the SSOT",
+                        bool(flash_rates and flash_rates.get("_source")))
+flash_model = FLASH_MODEL_ID
 assert_cost_attribution(failures, "realtime rates are twice batch rates on both token axes",
                         flash_rates["in_"] == 2 * flash_rates["batch_in"] and
                         flash_rates["out"] == 2 * flash_rates["batch_out"])

@@ -92,8 +92,11 @@ def _rate_key(rates):
     fire."""
     tier = rates.get("long_prompt") or {}
     return (rates.get("in_"), rates.get("out"), rates.get("cached_in"), rates.get("cache_write"),
+        rates.get("cache_write_1h"), rates.get("cache_write_12h"),
+        rates.get("batch_cache_write"), rates.get("batch_cache_write_1h"),
+        rates.get("batch_cache_write_12h"),
             rates.get("batch_in"), rates.get("batch_out"), rates.get("batch_cached_in"),
-            tier.get("threshold_prompt_tokens"), tier.get("counts"),
+            tier.get("threshold_prompt_tokens"), tier.get("threshold_inclusive"), tier.get("counts"),
             json.dumps(tier.get("rates"), sort_keys=True))
 
 
@@ -145,15 +148,16 @@ def _fill_derived_rates(rates, provider, conversion):
     in_ = rates.get("in_")
     if in_ is None:
         return rates
+    not_offered = rates.get("not_offered_rate_classes") or ()
     out = rates.get("out")
     batch_fraction = conversion["batch_fraction_by_provider"].get(
         (provider or "").strip().lower(), conversion["batch_fraction_default"]
     )
-    if rates.get("cached_in") is None:
+    if rates.get("cached_in") is None and "cached_in" not in not_offered:
         rates["cached_in"] = round(in_ * conversion["cache_read_fraction_default"], 6)
-    if rates.get("batch_in") is None:
+    if rates.get("batch_in") is None and "batch_in" not in not_offered:
         rates["batch_in"] = round(in_ * batch_fraction, 6)
-    if out is not None and rates.get("batch_out") is None:
+    if out is not None and rates.get("batch_out") is None and "batch_out" not in not_offered:
         rates["batch_out"] = round(out * batch_fraction, 6)
     return rates
 
@@ -169,7 +173,10 @@ def _derive_catalog_pricing_state(snapshot=None):
     for provider, rows in model_catalog.as_price_table().items():
         for model, row in rows.items():
             qualified = f"{provider}/{model}"
-            rates = _fill_derived_rates({**prices.get(qualified, {}), **row, "provider": provider}, provider, conversion)
+            rates = {**prices.get(qualified, {}), **row, "provider": provider}
+            for absent_rate in row.get("not_offered_rate_classes", ()):
+                rates.pop(absent_rate, None)
+            rates = _fill_derived_rates(rates, provider, conversion)
             prices[qualified] = rates
             previous = prices.get(model)
             if previous is not None and providers.get(model) != provider and _rate_key(previous) != _rate_key(rates):
@@ -477,6 +484,8 @@ def _catalog_price(model: str, as_of=None) -> Optional[dict]:
     candidate = model
     while True:
         record = model_catalog.model_record(candidate) or {}
+        if record.get("retired_alias_of") and not record.get("price"):
+            record = model_catalog.model_record(record["retired_alias_of"]) or {}
         row = _norm_price_row(model_catalog.price_for_date_from_record(record, as_of), record.get("provider"))
         if row:
             return row
@@ -569,9 +578,11 @@ def _cost(model, in_tok, out_tok, cached_in_tok, batch, provider=None, cache_cre
 _GENUINE_PRICING_COST = _cost
 
 
-def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok=0):
+def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok=0,
+                          cache_creation_1h_tok=0, cache_creation_12h_tok=0):
     """Apply the canonical token cost formula to a resolved price card."""
-    p = price_card_rates_for_prompt(p, in_tok, cache_creation_tok)
+    p = price_card_rates_for_prompt(p, in_tok, cache_creation_tok + cache_creation_1h_tok +
+                                    cache_creation_12h_tok)
     if batch:
         pin, pout = p["batch_in"], p["batch_out"]
         # THE SECOND COPY OF AN INVENTED RATE, and the more consequential one: this function prices ACTUAL
@@ -596,11 +607,26 @@ def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creati
     fresh_in = in_tok - cached_in_tok
     # Cache creation is a separate token class. Use a dated catalog rate where one is published;
     # otherwise estimate with the usual short-lived cache multiplier, so a call always has an amount.
-    write_rate = p.get("cache_write")
+    write_rate = p.get("batch_cache_write") if batch else None
+    if write_rate is None:
+        write_rate = p.get("cache_write")
     if write_rate is None:
         write_rate = pin * CACHE_WRITE_5M_MULTIPLIER
     ccreate_cost = max(0, cache_creation_tok) * write_rate
-    return (fresh_in * pin + cached_in_tok * pcache + out_tok * pout + ccreate_cost) / ONE_MILLION
+    write_1h_rate = p.get("batch_cache_write_1h") if batch else None
+    if write_1h_rate is None:
+        write_1h_rate = p.get("cache_write_1h")
+    if write_1h_rate is None:
+        write_1h_rate = pin * CACHE_WRITE_1H_MULTIPLIER
+    ccreate_1h_cost = max(0, cache_creation_1h_tok) * write_1h_rate
+    write_12h_rate = p.get("batch_cache_write_12h") if batch else None
+    if write_12h_rate is None:
+        write_12h_rate = p.get("cache_write_12h")
+    if cache_creation_12h_tok and write_12h_rate is None:
+        raise ValueError("no authoritative 12-hour cache-write rate")
+    ccreate_12h_cost = max(0, cache_creation_12h_tok) * (write_12h_rate or 0)
+    return (fresh_in * pin + cached_in_tok * pcache + out_tok * pout + ccreate_cost +
+            ccreate_1h_cost + ccreate_12h_cost) / ONE_MILLION
 
 
 def price_card_rates_for_prompt(card, input_tokens, cache_creation_tokens=0):
@@ -611,7 +637,9 @@ def price_card_rates_for_prompt(card, input_tokens, cache_creation_tokens=0):
     if long_prompt.get("counts") != "input_and_cache_creation":
         raise ValueError("unsupported long-prompt token accounting")
     threshold = long_prompt["threshold_prompt_tokens"]
-    if input_tokens + max(0, cache_creation_tokens) <= threshold:
+    prompt_tokens = input_tokens + max(0, cache_creation_tokens)
+    if prompt_tokens < threshold or (prompt_tokens == threshold and
+                                    not long_prompt.get("threshold_inclusive", False)):
         return card
     return {**card, **long_prompt["rates"]}
 
@@ -704,9 +732,9 @@ def verify_pricing():
 
 # Expose pricing's cost math + cache/unit constants + the unpriced-model error to modules that must not
 # import pricing — breaks the cost_integrity→pricing cycle.
-set_pricing_accessors(batch_cost, realtime_cost, price, CACHE_WRITE_5M_MULTIPLIER,
-                      CACHE_WRITE_1H_MULTIPLIER, ONE_MILLION, PriceUnknownError,
-                      cost_or_unpriced, normalize, PRICING_SOURCE, PRICING_VERIFIED)
+set_pricing_accessors(batch_cost, realtime_cost, price, PriceUnknownError,
+                      cost_or_unpriced, normalize, PRICING_SOURCE, PRICING_VERIFIED,
+                      price_card_token_cost)
 
 
 def main():
@@ -714,7 +742,9 @@ def main():
     print(f"Canonical OpenAI pricing  (source: {PRICING_SOURCE}, verified {PRICING_VERIFIED})")
     print(f"{'model':<24}{'rt_in':>8}{'rt_out':>9}{'batch_in':>10}{'batch_out':>11}")
     for m, p in PRICING.items():
-        print(f"{m:<24}{p['in_']:>8.3f}{p['out']:>9.3f}{p['batch_in']:>10.3f}{p['batch_out']:>11.3f}")
+        batch_input = f"{p['batch_in']:.3f}" if p.get("batch_in") is not None else "—"
+        batch_output = f"{p['batch_out']:.3f}" if p.get("batch_out") is not None else "—"
+        print(f"{m:<24}{p['in_']:>8.3f}{p['out']:>9.3f}{batch_input:>10}{batch_output:>11}")
     print("\nself-check: OK  (gpt-5.5 batch = $2.50 in / $15.00 out per 1M)")
     # worked example so the magnitude is obvious
     # ONE_MILLION is the UNIT these rates are quoted in, not an estimate of a job — this line

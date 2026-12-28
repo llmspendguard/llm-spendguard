@@ -108,7 +108,10 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.ltsafe_support_until": ("date", "optional"),
     "capabilities.mode": ("str", "required"),
     "capabilities.aliases_exempt_reason": ("str", "optional"),
+    "capabilities.batch_api_exempt_reason": ("str", "optional"),
+    "capabilities.context_window_exempt_reason": ("str", "optional"),
     "capabilities.reasoning_exempt_reason": ("str", "optional"),
+    "capabilities.reasoning_efforts": ("list", "optional"),
     # A chat model whose provider publishes NO authoritative output-token max declares that here (a non-empty,
     # reviewed reason). The completeness audit then exempts output_ceiling for it (it floors at runtime) instead of
     # fabricating a ceiling value — empty > wrong. Sits beside capabilities.mode, which already gates field
@@ -124,6 +127,12 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.regional_endpoint.source": ("str", "required"),
     "capabilities.released": ("date", "optional"),
     "capabilities.release_source": ("str", "optional"),
+    "capabilities.vendor_status": ("str", "optional"),
+    "capabilities.vendor_model_source": ("str", "optional"),
+    "capabilities.vendor_status_source": ("str", "optional"),
+    "capabilities.shutdown_date": ("date", "optional"),
+    "capabilities.vendor_successor_id": ("str", "optional"),
+    "capabilities.served_successor_id": ("str", "optional"),
     "capabilities.response_schema": ("bool", "optional"),
     "capabilities.tool_choice": ("bool", "optional"),
     "context_window": ("dict", "required"),
@@ -142,13 +151,21 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "default_output_tokens.source": ("str", "required"),
     "default_output_tokens.verified": ("date", "required"),
     "price": ("dict", "required"),
+    "price.audio_in": ("number", "optional"),
     "price.batch_cached_in": ("number", "optional"),
+    "price.batch_cache_write": ("number", "optional"),
+    "price.batch_cache_write_1h": ("number", "optional"),
+    "price.batch_cache_write_12h": ("number", "optional"),
     "price.batch_in": ("number", "optional"),
     "price.batch_out": ("number", "optional"),
     "price.cached_in": ("number", "optional"),
     "price.cache_write": ("number", "optional"),
+    "price.cache_write_duration": ("str", "optional"),
+    "price.cache_write_1h": ("number", "optional"),
+    "price.cache_write_12h": ("number", "optional"),
     "price.in_": ("number", "required"),
     "price.long_prompt": ("dict", "optional"),
+    "price.not_offered_rate_classes": ("list", "optional"),
     "price.out": ("number", "required"),
     "price.source": ("str", "required"),
     "price.verified": ("date", "required"),
@@ -246,7 +263,8 @@ def latest_gemini_flash_base_id(models):
     """
     version_ids = {}
     for record_id, record in models.items():
-        if record.get("provider") != GEMINI_FLASH_CATALOG_PROVIDER:
+        if (record.get("provider") != GEMINI_FLASH_CATALOG_PROVIDER or
+                (record.get("capabilities") or {}).get("mode", "chat") != "chat"):
             continue
         family_match = GEMINI_FLASH_BASE_SHAPE.fullmatch(record_id)
         if family_match is None:
@@ -660,9 +678,17 @@ def _layer_catalog_overlay_record(lower, record):
         if layered_cards is not None:
             record = {**record, CATALOG_DATED_PRICE_CARDS_FIELD: layered_cards}
     merged = _merge_catalog_overlay_fact(lower, record)
+    if merged.get("retired_alias_of"):
+        merged["price"] = None
+        merged.pop("price_intervals", None)
+        merged.pop("provider_base", None)
+    merged_price = merged.get("price") if isinstance(merged, dict) else None
+    if isinstance(merged_price, dict):
+        for rate_class in merged_price.get(CATALOG_PRICE_NOT_OFFERED_FIELD, ()):
+            merged_price.pop(rate_class, None)
     lower_price = lower.get("price") if isinstance(lower, dict) else None
     upper_price = record.get("price") if isinstance(record, dict) else None
-    if isinstance(lower_price, dict) and isinstance(upper_price, dict):
+    if isinstance(merged_price, dict) and isinstance(lower_price, dict) and isinstance(upper_price, dict):
         merged_price = merged["price"]
         accepted_upper = ({} if _catalog_overlay_fact_rejects_incoming(lower_price, upper_price)
                           else upper_price)
@@ -1078,6 +1104,8 @@ def price_for_date_from_record(record, on_date=None):
         undated = record.get(CATALOG_UNDATED_LOWER_PRICE_FIELD)
         if isinstance(undated, dict):
             selected = _layer_catalog_price_card_fields(undated, selected)
+    for rate_class in selected.get(CATALOG_PRICE_NOT_OFFERED_FIELD, ()):
+        selected.pop(rate_class, None)
     return selected
 
 
@@ -1376,12 +1404,17 @@ def as_price_table():
     omitted (an unpriced model is a gap, never a $0 row)."""
     out = {}
     for rid, rec in _load_records().items():
+        if rec.get("retired_alias_of"):
+            continue
         p = price_for_date_from_record(rec) or {}
         if p.get("in_") is None:
             continue
         prov = rec.get("provider") or "?"
-        row = {k: p[k] for k in ("in_", "out", "cached_in", "cache_write", "batch_in", "batch_out",
-                                 "batch_cached_in", "long_prompt") if k in p and p[k] is not None}
+        row = {k: p[k] for k in ("in_", "out", "cached_in", "cache_write", "cache_write_duration",
+                                 "cache_write_1h", "cache_write_12h", "batch_in", "batch_out",
+                                 "batch_cached_in", "batch_cache_write", "batch_cache_write_1h",
+                                 "batch_cache_write_12h", "long_prompt", "not_offered_rate_classes")
+               if k in p and p[k] is not None}
         src = p.get("source")
         if src:
             row["_source"] = src
@@ -1429,8 +1462,8 @@ def _validate_catalog_long_prompt_rate(record_id, card):
     if not isinstance(rates, dict):
         problems.append(f"{record_id}: price.long_prompt rates must be an object")
     else:
-        for key in ("in_", "out", "cached_in", "cache_write", "batch_in", "batch_out",
-                    "batch_cached_in"):
+        for key in ("in_", "out", "cached_in", "cache_write", "cache_write_1h", "cache_write_12h", "batch_in", "batch_out",
+                    "batch_cached_in", "batch_cache_write", "batch_cache_write_1h", "batch_cache_write_12h"):
             if card.get(key) is not None and not isinstance(rates.get(key), (int, float)):
                 problems.append(f"{record_id}: price.long_prompt.rates.{key} must be numeric")
         for key, rate in rates.items():

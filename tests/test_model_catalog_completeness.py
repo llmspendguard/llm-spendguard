@@ -14,7 +14,7 @@ import pytest
 from spendguard import model_catalog
 
 CATALOG_AUDIT_EMPTY_VALUES = (None, "", [], {})
-CATALOG_AUDIT_NON_CHAT_MODES = ("embedding",)
+CATALOG_AUDIT_NON_CHAT_MODES = ("embedding", "moderation", "agent", "audio", "image", "video", "live", "other")
 CATALOG_AUDIT_CHAT_FIELDS = ("output_ceiling", "reasoning", "vision")
 CATALOG_AUDIT_EXEMPT_FIELDS = ("metered_id", "price", "output_ceiling", "context_window", "reasoning", "vision")
 CATALOG_AUDIT_ZERO = 0
@@ -55,7 +55,11 @@ def catalog_audit_path_applies(record, path, contract):
     if isinstance(capabilities, dict) and root in ("aliases", "reasoning") \
             and capabilities.get(f"{root}_exempt_reason"):
         return False
-    if root == "price" and record.get("price_error") and not record.get("price"):
+    if root == "context_window" and isinstance(capabilities, dict) \
+            and capabilities.get("context_window_exempt_reason"):
+        return False
+    if root == "price" and (record.get("price_error") or record.get("retired_alias_of")) \
+            and not record.get("price"):
         return False
     if mode in CATALOG_AUDIT_NON_CHAT_MODES and root in CATALOG_AUDIT_CHAT_FIELDS:
         return False
@@ -162,7 +166,14 @@ class ModelCatalogCompletenessProof(unittest.TestCase):
                     continue
                 if record.get("capabilities", {}).get("mode") not in ("chat", "text"):
                     continue
+                if record.get("retired_alias_of"):
+                    continue
                 exemption = CATALOG_BATCH_API_EXEMPTIONS.get(model_id)
+                record_exemption = record.get("capabilities", {}).get("batch_api_exempt_reason")
+                if record_exemption:
+                    self.assertIn("https://", record_exemption)
+                    datetime.date.fromisoformat(record["as_of"])
+                    continue
                 if exemption:
                     self.assertTrue(all(exemption.get(field) for field in ("reason", "source", "verified")))
                     datetime.date.fromisoformat(exemption["verified"])
@@ -239,7 +250,8 @@ class ModelCatalogCompletenessProof(unittest.TestCase):
             gaps, _ = inspect_catalog_audit_cells({model_id: altered}, contract)
             self.assertTrue(any(gap.startswith(f"{model_id}: {field} (") for gap in gaps))
         model_id = next(key for key, record in runtime.items()
-                        if record.get("price_error") and not record.get("price"))
+                        if record.get("price_error") and not record.get("price")
+                        and not record.get("billing_exempt_reason"))
         altered = copy.deepcopy(runtime[model_id])
         altered["price_error"] = None
         for price_present, price_gap in ((False, "missing"), (True, "empty/null")):

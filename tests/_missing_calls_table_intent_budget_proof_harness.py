@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 MISSING_CALLS_SOURCE = pathlib.Path(importlib.util.find_spec('spendguard').origin).resolve()
-MISSING_CALLS_MODEL = 'gpt-5-nano'
+MISSING_CALLS_MODEL = 'gpt-6-luna'
 MISSING_CALLS_ANTHROPIC_MODEL = 'claude-haiku-4-5'
 MISSING_CALLS_INTENT = 'missing-calls:proof'
 MISSING_CALLS_PROMPT = 'offline proof'
@@ -42,7 +42,7 @@ MISSING_CALLS_KEY = uuid.uuid4().hex
 MISSING_CALLS_FILE = 'file-' + uuid.uuid4().hex
 MISSING_CALLS_BATCH = 'batch-' + uuid.uuid4().hex
 MISSING_CALLS_RESPONSE = 'response-' + uuid.uuid4().hex
-MISSING_CALLS_TABLES = {'estimate': 'gate_ledger', 'batch1': 'gate_ledger', 'registered': 'batch_jobs', 'adapter400': 'spend_events', 'unlabelled_realtime': 'gate_calls', 'unlabelled_batch': 'spend_events', 'unlabelled_anthropic_batch': 'gate_calls', 'adoption': 'batch_jobs', 'pending': 'offload_pending', 'reconciled': 'spend_events', 'violation': 'billed_violation_events', 'deadletter': 'spend_events', 'legacy': 'spend_events'}
+MISSING_CALLS_TABLES = {'estimate': 'gate_ledger', 'batch1': 'gate_ledger', 'registered': 'batch_jobs', 'adapter400': 'spend_events', 'unlabelled_realtime': 'gate_calls', 'unlabelled_batch': 'gate_calls', 'unlabelled_anthropic_batch': 'gate_calls', 'adoption': 'batch_jobs', 'pending': 'offload_pending', 'reconciled': 'spend_events', 'violation': 'billed_violation_events', 'deadletter': 'spend_events', 'legacy': 'spend_events'}
 MISSING_CALLS_STATES = ('estimate', 'batch1', 'registered', 'adapter400', 'unlabelled_realtime', 'unlabelled_batch', 'unlabelled_anthropic_batch', 'adoption', 'pending', 'reconciled', 'violation', 'deadletter', 'marker', 'corrupt', 'cap', 'present', 'legacy')
 
 

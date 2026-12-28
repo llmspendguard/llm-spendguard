@@ -92,11 +92,9 @@ def test_gemini_published_prices_context_and_output_limits():
         assert card["source"] == PRICE_SOURCE
         assert record["context_window"]["value"] == GEMINI_CONTEXT_TOKENS
         assert record["context_window"]["source"] == MODEL_SOURCE
-        if model_id != HYDROGEN:
-            assert record["output_ceiling"]["value"] == GEMINI_FOUR_OUTPUT_TOKENS
-            assert record["output_ceiling"]["source"] == MODEL_SOURCE
-        else:
-            assert "output_ceiling" not in record
+        assert record["output_ceiling"]["value"] == GEMINI_FOUR_OUTPUT_TOKENS
+        assert record["output_ceiling"]["source"] == (
+            f"{MODEL_SOURCE}/{HYDROGEN}" if model_id == HYDROGEN else MODEL_SOURCE)
 
 
 def test_gemini_flash_dated_prices_use_call_date():

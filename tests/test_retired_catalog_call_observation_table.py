@@ -181,7 +181,8 @@ def run_isolated_retired_catalog_case(condition):
     with tempfile.TemporaryDirectory(prefix='spendguard-agent-case-') as home:
         env = dict(os.environ, SPENDGUARD_HOME=home, SPENDGUARD_CALLS='1', GATE_RT_BUDGET=str(CEILING))
         result = subprocess.run([sys.executable, __file__, '--case', json.dumps(condition)],
-                                env=env, capture_output=True, text=True, check=True)
+                                env=env, capture_output=True, text=True, check=False)
+        assert result.returncode == 0, (condition, result.stderr[-1200:])
         return json.loads(result.stdout.splitlines()[-1])
 
 

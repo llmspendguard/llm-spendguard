@@ -6,7 +6,7 @@ align_test_startup_home(prefix=__name__)
 from unittest.mock import patch
 import json
 
-from spendguard.store.reference_data import pricing, request_billed_bound
+from spendguard.store.reference_data import model_catalog, pricing, request_billed_bound
 
 
 LONG_PROMPT_TEST_THRESHOLD = 100
@@ -14,11 +14,14 @@ LONG_PROMPT_TEST_INPUT = 1
 LONG_PROMPT_TEST_OUTPUT = 2
 LONG_PROMPT_TEST_CACHED = 0.1
 LONG_PROMPT_TEST_WRITE = 1.25
+LONG_PROMPT_TEST_WRITE_1H = 2
+LONG_PROMPT_TEST_WRITE_12H = 3
 LONG_PROMPT_TEST_BATCH_INPUT = 0.5
 LONG_PROMPT_TEST_BATCH_OUTPUT = 1
 LONG_PROMPT_TEST_BATCH_CACHED = 0.05
 LONG_PROMPT_TEST_HIGH_MULTIPLIER = 5
 LONG_PROMPT_TEST_PROVIDERS = ("anthropic", "openai", "xai", "gemini", "qwen")
+LONG_PROMPT_CATALOG_PROVIDERS = ("openai", "xai", "gemini", "qwen")
 LONG_PROMPT_TEST_MODEL = "long-prompt-fixture"
 
 
@@ -30,6 +33,8 @@ def test_long_prompt_tiers_per_request():
             "out": LONG_PROMPT_TEST_OUTPUT,
             "cached_in": LONG_PROMPT_TEST_CACHED,
             "cache_write": LONG_PROMPT_TEST_WRITE,
+            "cache_write_1h": LONG_PROMPT_TEST_WRITE_1H,
+            "cache_write_12h": LONG_PROMPT_TEST_WRITE_12H,
             "batch_in": LONG_PROMPT_TEST_BATCH_INPUT,
             "batch_out": LONG_PROMPT_TEST_BATCH_OUTPUT,
             "batch_cached_in": LONG_PROMPT_TEST_BATCH_CACHED,
@@ -41,6 +46,8 @@ def test_long_prompt_tiers_per_request():
                     "out": LONG_PROMPT_TEST_OUTPUT * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
                     "cached_in": LONG_PROMPT_TEST_CACHED * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
                     "cache_write": LONG_PROMPT_TEST_WRITE * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
+                    "cache_write_1h": LONG_PROMPT_TEST_WRITE_1H * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
+                    "cache_write_12h": LONG_PROMPT_TEST_WRITE_12H * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
                     "batch_in": LONG_PROMPT_TEST_BATCH_INPUT * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
                     "batch_out": LONG_PROMPT_TEST_BATCH_OUTPUT * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
                     "batch_cached_in": LONG_PROMPT_TEST_BATCH_CACHED * LONG_PROMPT_TEST_HIGH_MULTIPLIER,
@@ -62,6 +69,17 @@ def test_long_prompt_tiers_per_request():
                 expected = ((prompt - prompt // 2) * input_rate + (prompt // 2) * cached_rate
                             + 3 * output_rate + rates["cache_write"]) / pricing.ONE_MILLION
                 assert actual == expected, (provider, batch, prompt, actual, expected)
+                with_long_writes = pricing.price_card_token_cost(
+                    card, prompt, 3, prompt // 2, batch,
+                    cache_creation_1h_tok=1, cache_creation_12h_tok=1)
+                long_write_rates = pricing.price_card_rates_for_prompt(card, prompt, 2)
+                expected_long_writes = (
+                    (prompt - prompt // 2) * (long_write_rates["batch_in"] if batch else long_write_rates["in_"])
+                    + (prompt // 2) * (long_write_rates["batch_cached_in"] if batch else long_write_rates["cached_in"])
+                    + 3 * (long_write_rates["batch_out"] if batch else long_write_rates["out"])
+                    + long_write_rates["cache_write_1h"] + long_write_rates["cache_write_12h"]
+                ) / pricing.ONE_MILLION
+                assert with_long_writes == expected_long_writes
         with patch.object(pricing, "price", return_value=card):
             per_call = pricing.price_card_token_cost(card, LONG_PROMPT_TEST_THRESHOLD - 1, 3, 0, True)
             assert pricing.estimate(LONG_PROMPT_TEST_MODEL, 2, LONG_PROMPT_TEST_THRESHOLD - 1, 3) == 2 * per_call
@@ -84,6 +102,40 @@ def test_strict_bound_uses_high_tier_when_possible():
     assert upper >= (input_bound * 12.5 + 4 * 10) / pricing.ONE_MILLION
 
 
+def test_long_prompt_inclusive_threshold():
+    card = {"in_": 1, "out": 2, "long_prompt": {
+        "threshold_prompt_tokens": LONG_PROMPT_TEST_THRESHOLD,
+        "threshold_inclusive": True, "counts": "input_and_cache_creation",
+        "rates": {"in_": 5, "out": 10}}}
+    assert pricing.price_card_rates_for_prompt(card, LONG_PROMPT_TEST_THRESHOLD)["in_"] == 5
+    assert pricing.price_card_rates_for_prompt(card, LONG_PROMPT_TEST_THRESHOLD - 1)["in_"] == 1
+
+
+def test_catalog_long_prompt_boundaries():
+    catalog_rates = model_catalog.as_price_table()
+    for provider in LONG_PROMPT_CATALOG_PROVIDERS:
+        tier_cards = [(model, card) for model, card in catalog_rates[provider].items()
+                      if card.get("long_prompt")]
+        assert tier_cards, provider
+        for model, card in tier_cards:
+            tier = card["long_prompt"]
+            threshold = tier["threshold_prompt_tokens"]
+            for prompt in (threshold - 1, threshold, threshold + 1):
+                high = prompt > threshold or (prompt == threshold and tier.get("threshold_inclusive"))
+                rates = tier["rates"] if high else card
+                for batch in (False, True):
+                    input_key = "batch_in" if batch else "in_"
+                    output_key = "batch_out" if batch else "out"
+                    if input_key not in rates or output_key not in rates:
+                        continue
+                    expected = (prompt * rates[input_key] + rates[output_key]) / pricing.ONE_MILLION
+                    actual = (pricing.batch_cost(model, prompt, 1, provider=provider) if batch else
+                              pricing.realtime_cost(model, prompt, 1, provider=provider))
+                    assert actual == expected, (provider, model, batch, prompt, actual, expected)
+
+
 if __name__ == "__main__":
     test_long_prompt_tiers_per_request()
     test_strict_bound_uses_high_tier_when_possible()
+    test_long_prompt_inclusive_threshold()
+    test_catalog_long_prompt_boundaries()

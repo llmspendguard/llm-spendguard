@@ -29,6 +29,7 @@ _INPUT = "Evaluate this source."
 _OUTPUT = "A complete answer."
 _BAR = "The answer must address the source."
 _RESULT = {"pass": True, "score": 1, "rationale": "The answer addresses the source."}
+TEST_MODES = ("clean", "preflight", "rate_limit", "truncated", "empty", "timeout", "overflow", "violation")
 
 
 def _eval_test_openai_model():
@@ -74,8 +75,12 @@ def test_eval_real_openai_door(mode):
     key = uuid.uuid4().hex
     client = openai.OpenAI(api_key=key, max_retries=0, http_client=httpx.Client(transport=httpx.MockTransport(respond)))
     signature = uuid.uuid4().hex
+    meta_budget = max(
+        estimate["strict"], config_store.meta_cap(),
+        pricing.realtime_cost(model, model_catalog.context_window(model), pricing.max_output_tokens(model)),
+    ) * len(TEST_MODES) * (len(TEST_MODES) + len(sample) + len(planned))
     try:
-        with patch.dict(os.environ, {"OPENAI_API_KEY": key}), patch.object(openai, "OpenAI", return_value=client):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": key, "GATE_META_BUDGET": str(meta_budget)}), patch.object(openai, "OpenAI", return_value=client):
             ceiling = 0.0 if mode == "preflight" else estimate["strict"]
             try:
                 verdict = bulkgate.eval_job(signature, _BAR, sample, model=model, approved_eval_billed_usd=ceiling)
@@ -142,8 +147,12 @@ def test_eval_real_anthropic_door():
 
     key = uuid.uuid4().hex
     client = anthropic.Anthropic(api_key=key, max_retries=0, http_client=httpx2.Client(transport=httpx2.MockTransport(respond)))
+    meta_budget = max(
+        estimate["strict"], config_store.meta_cap(),
+        pricing.realtime_cost(model, model_catalog.context_window(model), pricing.max_output_tokens(model)),
+    ) * (len(TEST_MODES) + len(sample) + len(planned))
     try:
-        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": key}), patch.object(anthropic, "Anthropic", return_value=client):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": key, "GATE_META_BUDGET": str(meta_budget)}), patch.object(anthropic, "Anthropic", return_value=client):
             verdict = bulkgate.eval_job(uuid.uuid4().hex, _BAR, sample, model=model,
                                        approved_eval_billed_usd=estimate["strict"])
         assert verdict["pass"] and len(hits) == 1 and verdict["eval_scope_admitted"] == 1, verdict
@@ -242,7 +251,9 @@ def test_eval_chunk_boundary_real_openai(storm=False):
             billed.clear()
             # The simulated, saturated token usage can exceed the default meta budget;
             # the per-eval reservation ceiling remains active and is the subject here.
-            meta_budget = max(estimate["strict"], config_store.meta_cap()) * (boundary + 2)
+            whole_window_cost = pricing.realtime_cost(
+                model, model_catalog.context_window(model), pricing.max_output_tokens(model))
+            meta_budget = max(estimate["strict"], config_store.meta_cap(), whole_window_cost) * (boundary + 2) * len(TEST_MODES)
             env = {"OPENAI_API_KEY": key, "GATE_META_BUDGET": str(meta_budget)}
             with patch.dict(os.environ, env), patch.object(openai, "OpenAI", return_value=client):
                 verdict = bulkgate.eval_job(uuid.uuid4().hex, _BAR, sample, model=model,
@@ -265,7 +276,7 @@ def test_eval_chunk_boundary_real_openai(storm=False):
 
 
 if __name__ == "__main__":
-    for test_mode in ("clean", "preflight", "rate_limit", "truncated", "empty", "timeout", "overflow", "violation"):
+    for test_mode in TEST_MODES:
         test_eval_real_openai_door(test_mode)
 
     test_eval_real_anthropic_door()

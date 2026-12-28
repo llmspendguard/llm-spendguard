@@ -89,6 +89,29 @@ def _request_output_cap(provider, request):
     return cap
 
 
+def _request_upper_token_rates(model, provider, input_tokens):
+    """Choose the catalog tier for the entire request before calculating an exact bound.
+
+    The serialized request size is a conservative input-token ceiling. At a tier boundary,
+    pricing selects the higher card for every token. Input may be a fresh token, a cache
+    read, or a cache write; the largest documented rate bounds all three without having
+    to infer the provider's cache split. The result remains a rate pair so Fraction can
+    round the final bound upward instead of rounding intermediate floating-point costs.
+    """
+    rates = pricing.price_card_rates_for_prompt(pricing.price(model, provider=provider), input_tokens)
+    if rates.get("provider") != provider:
+        raise UnboundedRequestCost("unknown_price", "model price is not provider-qualified")
+    fresh_rate = Fraction(str(rates["in_"]))
+    cached_rate = Fraction(str(rates.get("cached_in") or rates["in_"]))
+    write_rate = max(Fraction(str(rates.get("cache_write_12h") or rates.get("cache_write_1h") or
+                                  rates.get("cache_write") or rates["in_"])),
+                     fresh_rate * Fraction(str(pricing.CACHE_WRITE_1H_MULTIPLIER)))
+    output_rate = Fraction(str(rates["out"]))
+    if any(rate < 0 for rate in (fresh_rate, cached_rate, write_rate, output_rate)):
+        raise UnboundedRequestCost("unknown_price", "invalid rate")
+    return max(fresh_rate, cached_rate, write_rate), output_rate
+
+
 def strict_request_billed_bound(model: str, provider: str, request: dict) -> float:
     """Return an upward-rounded realtime dollar bound for one supported text request.
 
@@ -105,17 +128,8 @@ def strict_request_billed_bound(model: str, provider: str, request: dict) -> flo
     except (TypeError, ValueError, UnicodeError) as exc:
         raise UnboundedRequestCost("unsupported_content", "request is not serializable text") from exc
     try:
-        rates = pricing.price_card_rates_for_prompt(pricing.price(model, provider=provider), input_tokens)
-        if rates.get("provider") != provider:
-            raise UnboundedRequestCost("unknown_price", "model price is not provider-qualified")
-        fresh_rate = Fraction(str(rates["in_"]))
-        cached_rate = Fraction(str(rates.get("cached_in") or rates["in_"]))
-        write_rate = max(Fraction(str(rates.get("cache_write") or rates["in_"])),
-                         fresh_rate * Fraction(str(pricing.CACHE_WRITE_1H_MULTIPLIER)))
-        output_rate = Fraction(str(rates["out"]))
-        if any(rate < 0 for rate in (fresh_rate, cached_rate, write_rate, output_rate)):
-            raise UnboundedRequestCost("unknown_price", "invalid rate")
-        exact = (Fraction(input_tokens) * max(fresh_rate, cached_rate, write_rate)
+        input_rate, output_rate = _request_upper_token_rates(model, provider, input_tokens)
+        exact = (Fraction(input_tokens) * input_rate
                  + Fraction(cap) * output_rate) / Fraction(pricing.ONE_MILLION)
         return math.nextafter(float(exact), math.inf)
     except UnboundedRequestCost:
