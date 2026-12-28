@@ -2955,22 +2955,52 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             except Exception as error:
                 if _adapter_healing_refused_after_admission(error):
                     raise
-                # FAIL-OPEN once: strip the two OPTIONAL enrichments a model/endpoint might reject — a cached system
-                # BLOCK (→ plain string) and the THINKING budget (→ drop it) — so a caching or thinking hiccup can
-                # never break the call. If neither was set, there is nothing to relax → re-raise the real error.
-                _retry, _relaxed = dict(kw), False
-                if isinstance(_retry.get("system"), list):
-                    _retry["system"] = system; _relaxed = True
-                if "thinking" in _retry:
-                    _retry.pop("thinking"); _relaxed = True
-                if _relaxed:
+                _format = (kw.get("output_config") or {}).get("format")
+                if (schema is not None and _format and getattr(error, "status_code", None) == 400
+                        and "Schema is too complex for compilation" in str(error)):
+                    _retry = dict(kw)
+                    _config = dict(_retry["output_config"])
+                    _config.pop("format")
+                    if _config:
+                        _retry["output_config"] = _config
+                    else:
+                        _retry.pop("output_config")
+                    _retry["messages"] = [dict(message) for message in kw["messages"]]
+                    _body = _retry["messages"][-1]["content"]
+                    _schema_instruction = ("Return ONLY JSON conforming to this schema. No prose or code fence.\n"
+                                           + json.dumps(schema, ensure_ascii=False))
+                    if isinstance(_body, list):
+                        _body = [dict(block) for block in _body]
+                        _body[0]["text"] += "\n" + _schema_instruction
+                    else:
+                        _body += "\n" + _schema_instruction
+                    _retry["messages"][-1]["content"] = _body
+                    _anthropic_schema_fallback_reason = "Anthropic schema too complex for compilation (HTTP 400)"
+                    config.warn_once("[spendguard] Anthropic schema too complex for compilation; "
+                                     "retrying once with the whole schema in the prompt and checking locally")
                     _retry_token = _execution_accessors.provider_retry_evidence.set(error)
                     try:
                         m = _anth_msg(_retry)
                     finally:
                         _execution_accessors.provider_retry_evidence.reset(_retry_token)
+                    # A second compilation failure is propagated; no silent format removal.
                 else:
-                    raise
+                # FAIL-OPEN once: strip the two OPTIONAL enrichments a model/endpoint might reject — a cached system
+                # BLOCK (→ plain string) and the THINKING budget (→ drop it) — so a caching or thinking hiccup can
+                # never break the call. If neither was set, there is nothing to relax → re-raise the real error.
+                    _retry, _relaxed = dict(kw), False
+                    if isinstance(_retry.get("system"), list):
+                        _retry["system"] = system; _relaxed = True
+                    if "thinking" in _retry:
+                        _retry.pop("thinking"); _relaxed = True
+                    if _relaxed:
+                        _retry_token = _execution_accessors.provider_retry_evidence.set(error)
+                        try:
+                            m = _anth_msg(_retry)
+                        finally:
+                            _execution_accessors.provider_retry_evidence.reset(_retry_token)
+                    else:
+                        raise
             text, _anthropic_reply_error = anthropic_message_reply(m)
             _effort_sent = (kw.get("output_config") or {}).get("effort")
             # Anthropic reports cache usage SEPARATELY: input_tokens is the FRESH (uncached) input; a cache READ and a
@@ -3400,6 +3430,11 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             cost = pricing.realtime_cost(raw, in_tok, out_tok, cached_in_tok=_cache_read, cache_creation_tok=_cache_write, provider=prov)
         except Exception:
             cost = None  # model not in price table → shown as n/a
+        if prov == "anthropic" and schema is not None and _anthropic_reply_error is None:
+            from ... import output_contract as _anthropic_original_contract
+            _shape_ok, _, _shape_why = _anthropic_original_contract.check_item(text, schema)
+            if not _shape_ok:
+                _anthropic_reply_error = "Original schema violation: " + _shape_why
         return {**base, "text": text, "in_tok": in_tok, "out_tok": out_tok, "latency": dt, "cost": cost,
                 "cache_read_tok": _cache_read, "cache_write_tok": _cache_write,   # prompt-cache usage (feeds the receipt + reconcile)
                 "effort": _effort_sent,   # the reasoning_effort ACTUALLY sent (post heal/drop) = chosen_effort — the metered

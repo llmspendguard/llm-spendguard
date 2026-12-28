@@ -92,7 +92,8 @@ record_script_check(fails, "vision returns call's result dict", r.get("text") ==
 # ── the TOTAL-ENUM limit: counted the way the provider counts (every occurrence), refused before any request ──
 print("-- strict enum total --")
 _E = lambda n: {"type": "string", "enum": ["v%d" % j for j in range(n)]}   # noqa: E731
-FOUR_SHARED = {"type": "object", "properties": {"a": _E(256), "b": _E(256), "c": _E(256), "d": _E(256)},
+FOUR_SHARED = {"type": "object", "additionalProperties": False,
+               "properties": {"a": _E(256), "b": _E(256), "c": _E(256), "d": _E(256)},
                "required": ["a", "b", "c", "d"]}                                  # the real consumer case: 4 × 256
 record_script_check(fails, "four fields sharing a 256-value enum count as 1024, not 256 (each occurrence counts — that is what the 400 said)",
    adapters.strict_enum_total(FOUR_SHARED) == 1024)
@@ -112,7 +113,7 @@ AT_LIMIT = {"type": "object", "properties": {"a": _E(250), "b": _E(250), "c": _E
 record_script_check(fails, "exactly AT the limit is accepted ('at most' is inclusive)",
    "response_format" in json_schema_request("openai", AT_LIMIT))
 record_script_check(fails, "the limit is OpenAI's — the anthropic binding of the same schema is not refused",
-   "tools" in json_schema_request("anthropic", FOUR_SHARED))
+   "output_config" in json_schema_request("anthropic", FOUR_SHARED, model="claude-opus-5-6"))
 
 print(("[OK]" if not fails else "[FAIL]") + " vision entry + strict-map guard: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

@@ -20,6 +20,7 @@ from spendguard.manage.admission import bulkgate
 from spendguard.manage.admission.billed_ceiling_door import plan_actual_eval_billed
 from spendguard.manage.admission.billed_ceiling_scope import BilledBoundViolation
 from spendguard.manage.admission import estimate_eval_billed_cost
+from spendguard.manage.admission import budget
 from spendguard.store.configuration import config_store
 from spendguard.store.reference_data import models, pricing
 
@@ -143,7 +144,8 @@ def test_eval_real_anthropic_door(model=None):
     key = uuid.uuid4().hex
     client = anthropic.Anthropic(api_key=key, max_retries=0, http_client=httpx2.Client(transport=httpx2.MockTransport(respond)))
     try:
-        env = {"ANTHROPIC_API_KEY": key, "GATE_META_BUDGET": str(max(config_store.meta_cap(), estimate["strict"]))}
+        meta_budget = budget.meta_spent_today() + estimate["strict"]
+        env = {"ANTHROPIC_API_KEY": key, "GATE_META_BUDGET": str(max(config_store.meta_cap(), meta_budget))}
         with patch.dict(os.environ, env), patch.object(anthropic, "Anthropic", return_value=client):
             verdict = bulkgate.eval_job(uuid.uuid4().hex, _BAR, sample, model=model,
                                        approved_eval_billed_usd=estimate["strict"])

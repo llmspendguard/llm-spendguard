@@ -191,7 +191,7 @@ def test_preflight_gate_path():
 
 def test_refusing_model_batch_wire_uses_json_format():
     model = CATALOG["claude-opus-5-6"]["id"]
-    schema = {"type": "object", "required": ["answer"],
+    schema = {"type": "object", "additionalProperties": False, "required": ["answer"],
               "properties": {"answer": {"type": "string"}}}
     rows, _ = submit.build_message_batch_requests([PROBE_TEXT], model, schema=schema)
     observed = []

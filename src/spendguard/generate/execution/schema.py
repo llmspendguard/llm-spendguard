@@ -117,18 +117,28 @@ def json_schema_request(kind, schema, name="result", *, model=None, output_confi
 
 
 def anthropic_schema_request_for_model(schema, name, model, output_config):
-    """Select the Anthropic wire shape using the catalog's tri-state forced-tool fact."""
-    from ...store.reference_data import anthropic_forced_tool_choice_fact, model_default_effort_fact
-    forced_tool_allowed = anthropic_forced_tool_choice_fact(model) if model else None
-    if forced_tool_allowed is True:
+    """Select the Anthropic wire shape from catalog facts, preserving expressible rules."""
+    from ...store.reference_data import model_default_effort_fact, model_record
+    capabilities = ((model_record(model) or {}).get("capabilities") or {}) if model else {}
+    forced_tool_allowed = ((capabilities.get("forced_tool_choice") or {}).get("value")
+                           if model else True)
+    format_fact = capabilities.get("response_schema")
+    earlier_rules = (capabilities.get("structured_output_earlier_rules") or {}).get("value") is True
+    if forced_tool_allowed is True and format_fact is not True:
         # This branch preserves the historical forced-tool request exactly.
         return {"tools": [{"name": name, "description": "Return the result in this exact shape.",
                            "input_schema": _provider_schema(schema)}],
                 "tool_choice": {"type": "tool", "name": name}}
-    if forced_tool_allowed is None:
+    if forced_tool_allowed is None and format_fact is not True:
         warnings.warn("[spendguard] Anthropic forced-tool fact missing for %r; using JSON output" % model,
                       UserWarning, stacklevel=2)
-    violation = anthropic_json_format_violation(schema)
+    violation = (anthropic_json_format_violation(schema)
+                 or _anthropic_reference_violation(schema))
+    if not violation:
+        try:
+            format_schema = _anthropic_format_schema(schema, earlier_rules=earlier_rules)
+        except SchemaNotStrictExpressible as exc:
+            violation = str(exc)
     if violation:
         # A dynamic-key map has no fixed key inventory, so a closed grammar
         # would silently empty it. Send the full schema and validate locally.
@@ -142,8 +152,125 @@ def anthropic_schema_request_for_model(schema, name, model, output_config):
     default_effort = model_default_effort_fact(model) if model else None
     if default_effort:
         config.setdefault("effort", default_effort["value"])
-    config["format"] = {"type": "json_schema", "schema": _openai_strict(schema)}
+    config["format"] = {"type": "json_schema", "schema": format_schema}
     return {"output_config": config}
+
+
+ANTHROPIC_FORMAT_ENFORCED_KEYS = frozenset((
+    "type", "properties", "required", "additionalProperties", "items", "enum", "const",
+    "anyOf", "allOf", "$ref", "$defs", "definitions", "default", "description", "title",
+    "pattern", "minLength", "maxLength", "minItems", "format",
+))
+ANTHROPIC_FORMAT_STRING_FORMATS = frozenset((
+    "date-time", "time", "date", "duration", "email", "hostname", "uri",
+    "ipv4", "ipv6", "uuid",
+))
+_JSON_SCHEMA_TYPE_VALUES = {
+    "integer": frozenset(("integer",)), "number": frozenset(("integer", "number")),
+    "string": frozenset(("string",)), "object": frozenset(("object",)),
+    "array": frozenset(("array",)), "boolean": frozenset(("boolean",)),
+    "null": frozenset(("null",)),
+}
+
+
+def _anthropic_one_of_disjoint(branches):
+    """Prove oneOf and anyOf equivalent from disjoint declared JSON types."""
+    used = set()
+    for branch in branches:
+        if not isinstance(branch, dict) or "type" not in branch:
+            return False
+        names = branch["type"] if isinstance(branch["type"], list) else [branch["type"]]
+        types = set().union(*(_JSON_SCHEMA_TYPE_VALUES.get(name, frozenset()) for name in names))
+        if not types or used.intersection(types):
+            return False
+        used.update(types)
+    return bool(branches)
+
+
+def _anthropic_reference_violation(schema):
+    """Resolve local references and detect cycles before submitting a grammar."""
+    root = schema
+    def _walk_anthropic_schema_references(node, active, seen):
+        if not isinstance(node, dict):
+            return None
+        ref = node.get("$ref")
+        if ref is not None:
+            if not isinstance(ref, str) or not ref.startswith("#/"):
+                return "external or root $ref cannot be compiled"
+            target = root
+            for part in ref[2:].split("/"):
+                key = part.replace("~1", "/").replace("~0", "~")
+                if not isinstance(target, dict) or key not in target:
+                    return "unresolved $ref %s" % ref
+                target = target[key]
+            if ref in active:
+                return "recursive $ref %s" % ref
+            if ref not in seen:
+                why = _walk_anthropic_schema_references(target, active | {ref}, seen | {ref})
+                if why:
+                    return why
+        for key in ("properties", "$defs", "definitions"):
+            for child in (node.get(key) or {}).values():
+                why = _walk_anthropic_schema_references(child, active, seen)
+                if why:
+                    return why
+        for key in ("items", "additionalProperties"):
+            if isinstance(node.get(key), dict):
+                why = _walk_anthropic_schema_references(node[key], active, seen)
+                if why:
+                    return why
+        for key in ("anyOf", "oneOf", "allOf"):
+            for child in node.get(key) or ():
+                why = _walk_anthropic_schema_references(child, active, seen)
+                if why:
+                    return why
+        return None
+    return _walk_anthropic_schema_references(root, frozenset(), frozenset())
+
+
+def _anthropic_format_schema(schema, *, earlier_rules=False):
+    """Keep vendor-enforced rules and describe locally enforced rules at their node."""
+    if not isinstance(schema, dict):
+        return schema
+    if ("anyOf" in schema or "oneOf" in schema) and any(
+            key in schema for key in ("type", "properties", "items", "$ref")):
+        raise SchemaNotStrictExpressible("anyOf shares a node with structural keywords")
+    if "oneOf" in schema and not _anthropic_one_of_disjoint(schema["oneOf"]):
+        raise SchemaNotStrictExpressible("oneOf branches are not proven disjoint")
+    if "allOf" in schema and len(schema["allOf"]) >= 2 and any(
+            isinstance(branch, dict) and any(key in branch for key in ("$ref", "anyOf", "allOf"))
+            for branch in schema["allOf"]):
+        raise SchemaNotStrictExpressible("allOf has a direct reference or combinator branch")
+    out = {}
+    local_rules = {}
+    for key, value in schema.items():
+        if key == "oneOf":
+            out["anyOf"] = [_anthropic_format_schema(branch, earlier_rules=earlier_rules) for branch in value]
+        elif key == "minItems" and value not in (0, 1):
+            local_rules[key] = value
+        elif key == "format" and value not in ANTHROPIC_FORMAT_STRING_FORMATS:
+            local_rules[key] = value
+        elif key == "enum" and any(isinstance(item, (dict, list)) for item in value):
+            local_rules[key] = value
+        elif key not in ANTHROPIC_FORMAT_ENFORCED_KEYS:
+            local_rules[key] = value
+        elif key in ("properties", "$defs", "definitions") and isinstance(value, dict):
+            names = list(value)
+            if key == "properties" and earlier_rules:
+                required = set(schema.get("required") or ())
+                names.sort(key=lambda name: name not in required)
+            out[key] = {name: _anthropic_format_schema(value[name], earlier_rules=earlier_rules)
+                        for name in names}
+        elif key in ("anyOf", "allOf") and isinstance(value, list):
+            out[key] = [_anthropic_format_schema(child, earlier_rules=earlier_rules) for child in value]
+        elif key == "items" and isinstance(value, dict):
+            out[key] = _anthropic_format_schema(value, earlier_rules=earlier_rules)
+        else:
+            out[key] = value
+    if local_rules:
+        instruction = "Locally checked original schema rules: " + json.dumps(local_rules, ensure_ascii=False, sort_keys=True)
+        out["description"] = (out.get("description", "") + "\n" + instruction).strip()
+    return out
 
 
 # THE provider → JSON-schema DIALECT, in ONE place. json_schema_request TAKES the dialect; this DECIDES it from the

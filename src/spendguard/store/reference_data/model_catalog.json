@@ -550,6 +550,11 @@
           "value": true,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
           "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
         }
       },
       "as_of": "2026-11-14"
@@ -603,6 +608,11 @@
         "forced_tool_choice": {
           "value": false,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
           "verified": "2026-12-28"
         }
       },
@@ -662,6 +672,11 @@
         "forced_tool_choice": {
           "value": true,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
           "verified": "2026-12-28"
         }
       },
@@ -825,6 +840,11 @@
           "value": true,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
           "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
         }
       },
       "as_of": "2026-11-14"
@@ -879,6 +899,11 @@
           "value": true,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
           "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
         }
       },
       "as_of": "2026-11-14"
@@ -932,6 +957,11 @@
         "forced_tool_choice": {
           "value": true,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
           "verified": "2026-12-28"
         }
       },
@@ -991,6 +1021,11 @@
           "value": true,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
           "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
         }
       },
       "as_of": "2026-11-14"
@@ -1044,6 +1079,11 @@
         "forced_tool_choice": {
           "value": true,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
           "verified": "2026-12-28"
         }
       },
@@ -1153,6 +1193,11 @@
           "value": true,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
           "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
         }
       },
       "as_of": "2026-11-14",
@@ -1212,6 +1257,11 @@
           "value": true,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
           "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
         }
       },
       "as_of": "2026-11-14"
@@ -1264,6 +1314,11 @@
         "forced_tool_choice": {
           "value": true,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
           "verified": "2026-12-28"
         }
       },
@@ -3505,6 +3560,11 @@
           "value": false,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
           "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
         }
       },
       "context_window": {
@@ -3549,6 +3609,11 @@
         "forced_tool_choice": {
           "value": false,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
           "verified": "2026-12-28"
         }
       },
@@ -4331,6 +4396,11 @@
           "value": true,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
           "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
+          "verified": "2026-12-28"
         }
       },
       "vision": true
@@ -4397,6 +4467,11 @@
         "forced_tool_choice": {
           "value": false,
           "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use",
+          "verified": "2026-12-28"
+        },
+        "structured_output_earlier_rules": {
+          "value": true,
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models",
           "verified": "2026-12-28"
         }
       },

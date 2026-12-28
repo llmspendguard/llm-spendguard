@@ -94,6 +94,10 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.forced_tool_choice.value": ("bool", "required"),
     "capabilities.forced_tool_choice.source": ("str", "required"),
     "capabilities.forced_tool_choice.verified": ("date", "required"),
+    "capabilities.structured_output_earlier_rules": ("dict", "optional"),
+    "capabilities.structured_output_earlier_rules.value": ("bool", "required"),
+    "capabilities.structured_output_earlier_rules.source": ("str", "required"),
+    "capabilities.structured_output_earlier_rules.verified": ("date", "required"),
     "capabilities.image_input": ("dict", "optional"),
     "capabilities.image_input.formats": ("list", "required"),
     "capabilities.image_input.header": ("dict", "required"),
@@ -105,6 +109,9 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.image_input.min_side_px": ("positive_int", "required"),
     "capabilities.image_input.source": ("str", "required"),
     "capabilities.image_input.token_rule_basis": ("str", "nullable"),
+    "capabilities.image_input_source": ("str", "optional"),
+    "capabilities.image_rules_absent_reason": ("str", "optional"),
+    "capabilities.lane_use_absent_reason": ("str", "optional"),
     "capabilities.long_context": ("dict", "optional"),
     "capabilities.long_context.header": ("dict", "required"),
     "capabilities.long_context.source": ("str", "required"),
@@ -113,6 +120,7 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.mode": ("str", "required"),
     "capabilities.aliases_exempt_reason": ("str", "optional"),
     "capabilities.reasoning_exempt_reason": ("str", "optional"),
+    "capabilities.reasoning_efforts_absent_reason": ("str", "optional"),
     # A chat model whose provider publishes NO authoritative output-token max declares that here (a non-empty,
     # reviewed reason). The completeness audit then exempts output_ceiling for it (it floors at runtime) instead of
     # fabricating a ceiling value — empty > wrong. Sits beside capabilities.mode, which already gates field
@@ -129,7 +137,9 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.released": ("date", "optional"),
     "capabilities.release_source": ("str", "optional"),
     "capabilities.response_schema": ("bool", "optional"),
+    "capabilities.source": ("str", "optional"),
     "capabilities.tool_choice": ("bool", "optional"),
+    "capabilities.verified": ("date", "optional"),
     "context_window": ("dict", "required"),
     "context_window.source": ("str", "required"),
     "context_window.value": ("positive_int", "required"),
@@ -141,6 +151,7 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "output_ceiling": ("dict", "required"),
     "output_ceiling.source": ("str", "required"),
     "output_ceiling.value": ("positive_int", "required"),
+    "output_ceiling.verified": ("date", "optional"),
     "default_output_tokens": ("dict", "optional"),
     "default_output_tokens.value": ("positive_int", "required"),
     "default_output_tokens.source": ("str", "required"),
@@ -176,6 +187,7 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "reasoning.default_effort": ("dict", "optional"),
     "reasoning.default_effort.value": ("str", "required"),
     "reasoning.default_effort.basis": ("str", "required"),
+    "reasoning.default_effort.verified": ("date", "optional"),
     "reasoning.acceptance_output_tokens": ("positive_int", "optional"),
     "reasoning.acceptance_output_basis": ("str", "optional"),
     "reasoning.reasons_by_default_basis": ("str", "optional"),
@@ -184,7 +196,9 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "reasoning.reasoning_floor": ("str", "nullable"),
     "reasoning.reasons_by_default": ("bool", "required"),
     "reasoning.style": ("str", "required"),
+    "reasoning.source": ("str", "optional"),
     "reasoning.tokens_param": ("str", "required"),
+    "reasoning.verified": ("date", "optional"),
     "retired_alias_of": ("str", "nullable"),
     "successor": ("dict", "optional"),
     "successor.id": ("str", "required"),
@@ -1393,40 +1407,29 @@ def anthropic_forced_tool_choice_fact(model_id):
     return fact.get("value") if isinstance(fact, dict) and isinstance(fact.get("value"), bool) else None
 
 
-ANTHROPIC_LOCAL_ONLY_SCHEMA_KEYS = frozenset((
-    "minLength", "maxLength", "pattern", "minimum", "maximum", "exclusiveMinimum",
-    "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "uniqueItems",
-    "minProperties", "maxProperties",
-))
-ANTHROPIC_PRESERVED_SCHEMA_KEYS = frozenset((
-    "type", "properties", "required", "additionalProperties", "items", "enum", "description", "nonempty",
-))
+# count_tokens measurements on 2026-12-28, with compact schema byte counts
+# 107/211/1700: Opus 5.6 added 81/65/-567 tokens; Opus 5.5 added
+# 82/37/-666; Haiku 4.5 added 34/-14/-735. The measured maximum is
+# 82 above serialized schema bytes. The named allowance includes a 46-token
+# margin and is used as an estimate for providers without their own measurement.
+ANTHROPIC_FORMAT_PROMPT_ALLOWANCE_TOKENS = 128
 
 
 def anthropic_json_format_node_violation(schema, path):
-    """Explain a constraint the JSON output grammar cannot preserve."""
-    unsupported = ANTHROPIC_LOCAL_ONLY_SCHEMA_KEYS.intersection(schema)
-    if unsupported:
-        return "%s uses locally validated constraint %s" % (path, sorted(unsupported)[0])
-    unfamiliar = set(schema).difference(ANTHROPIC_PRESERVED_SCHEMA_KEYS)
-    if unfamiliar:
-        return "%s uses an unverified schema keyword %s" % (path, sorted(unfamiliar)[0])
-    if "type" in schema and not isinstance(schema["type"], str):
-        return "%s uses a non-scalar type declaration" % path
-    if "items" in schema and not isinstance(schema["items"], dict):
-        return "%s uses non-schema array items" % path
-    if schema.get("additionalProperties") is True or isinstance(schema.get("additionalProperties"), dict):
+    """Explain a shape the closed Anthropic grammar cannot represent."""
+    if ((schema.get("type") == "object" or "properties" in schema)
+            and schema.get("additionalProperties", True) is not False):
         return "%s permits dynamic keys" % path
-    if schema.get("type") == "object":
-        properties = schema.get("properties") or {}
-        optional = set(properties).difference(schema.get("required") or ())
-        if optional:
-            return "%s has optional property %s" % (path, sorted(optional)[0])
+    ref = schema.get("$ref")
+    if ref is not None and (not isinstance(ref, str) or not ref.startswith("#/")):
+        return "%s uses an external or root reference" % path
+    if any(key in schema for key in ("not", "if", "then", "else", "dependentSchemas", "patternProperties")):
+        return "%s uses a shape combinator the grammar cannot represent" % path
     return None
 
 
 def anthropic_json_format_violation(schema, path="$"):
-    """Find the first schema rule requiring prompt output and local validation."""
+    """Find the first shape requiring prompt output and local validation."""
     if not isinstance(schema, dict):
         return None
     violation = anthropic_json_format_node_violation(schema, path)
@@ -1437,7 +1440,19 @@ def anthropic_json_format_violation(schema, path="$"):
         if violation:
             return violation
     if isinstance(schema.get("items"), dict):
-        return anthropic_json_format_violation(schema["items"], path + "[]")
+        violation = anthropic_json_format_violation(schema["items"], path + "[]")
+        if violation:
+            return violation
+    for key in ("anyOf", "oneOf", "allOf"):
+        for index, child in enumerate(schema.get(key) or ()):
+            violation = anthropic_json_format_violation(child, "%s.%s[%s]" % (path, key, index))
+            if violation:
+                return violation
+    for key in ("$defs", "definitions"):
+        for child_name, child in (schema.get(key) or {}).items():
+            violation = anthropic_json_format_violation(child, "%s.%s.%s" % (path, key, child_name))
+            if violation:
+                return violation
     return None
 
 

@@ -89,41 +89,51 @@ def _request_output_cap(provider, request):
     return cap
 
 
-def _bounded_anthropic_structured_input(model, provider, request, input_tokens):
-    """A vendor-added grammar prompt cannot exceed the recorded input context window."""
-    # Anthropic says structured output adds a hidden system prompt but gives no
-    # token count for it. Pricing only the serialized request would therefore
-    # claim an upper bound smaller than a possible bill. A successful request
-    # cannot consume more input than the recorded model context window, so use
-    # that entire window when format is present. Unknown window means no bound.
-    if provider != "anthropic" or not (request.get("output_config") or {}).get("format"):
+def _bounded_structured_format_input(provider, request, input_tokens):
+    """Add the measured allowance for Anthropic and the same estimate elsewhere."""
+    format_sent = ((provider == "anthropic" and (request.get("output_config") or {}).get("format"))
+                   or (provider != "anthropic" and (request.get("response_format") or {}).get("type") == "json_schema"))
+    if not format_sent:
         return input_tokens
-    from .model_catalog import model_record
-    record = model_record(model) or {}
-    window = (record.get("context_window") or {}).get("value")
-    if not _positive_request_cap(window):
-        raise UnboundedRequestCost("unknown_input_window", "structured-output prompt overhead lacks a bounded context window")
-    return max(input_tokens, window)
+    from .model_catalog import ANTHROPIC_FORMAT_PROMPT_ALLOWANCE_TOKENS
+    return input_tokens + ANTHROPIC_FORMAT_PROMPT_ALLOWANCE_TOKENS
 
 
-def _strict_request_rate_bound(rates, input_tokens, cap):
-    """Price all input at the most expensive supported cache and context tier."""
-    # Haiku's long-context tier has higher input, output, and cache rates.
-    # A strict ceiling cannot rely on a guessed prompt-token threshold: the
-    # vendor's hidden prompt could cross it. Charge the full request at the
-    # highest applicable tier and the highest input cache state. Fraction
-    # keeps decimal rate arithmetic exact until the final upward float step.
+def _request_cache_ttl(request):
+    """Read explicit Anthropic cache markers from the bounded request tree."""
+    ttl = None
+    def _visit_explicit_request_cache_marker(node):
+        nonlocal ttl
+        if isinstance(node, dict):
+            marker = node.get("cache_control")
+            if isinstance(marker, dict) and marker.get("type") == "ephemeral":
+                ttl = "1h" if marker.get("ttl") == "1h" else ttl or "5m"
+            for value in node.values():
+                _visit_explicit_request_cache_marker(value)
+        elif isinstance(node, list):
+            for value in node:
+                _visit_explicit_request_cache_marker(value)
+    _visit_explicit_request_cache_marker(request)
+    return ttl
+
+
+def _strict_request_rate_bound(rates, input_tokens, cap, cache_ttl=None):
+    """Price only the context and cache tiers that the request can reach."""
     long_context = rates.get("long_context")
-    if isinstance(long_context, dict):
+    if isinstance(long_context, dict) and input_tokens > long_context["threshold_prompt_tokens"]:
         rates = {**rates, **long_context}
     fresh_rate = Fraction(str(rates["in_"]))
     cached_rate = Fraction(str(rates.get("cached_in") or rates["in_"]))
-    write_rate = max(Fraction(str(rates.get("cache_write_1h") or rates.get("cache_write") or rates["in_"])),
-                     fresh_rate * Fraction(str(pricing.CACHE_WRITE_1H_MULTIPLIER)))
+    cache_key = "cache_write_1h" if cache_ttl == "1h" else "cache_write"
+    cache_multiplier = (pricing.CACHE_WRITE_1H_MULTIPLIER if cache_ttl == "1h"
+                        else pricing.CACHE_WRITE_5M_MULTIPLIER)
+    write_rate = (Fraction(str(rates.get(cache_key))) if rates.get(cache_key) is not None
+                  else fresh_rate * Fraction(str(cache_multiplier)))
     output_rate = Fraction(str(rates["out"]))
     if any(rate < 0 for rate in (fresh_rate, cached_rate, write_rate, output_rate)):
         raise UnboundedRequestCost("unknown_price", "invalid rate")
-    exact = (Fraction(input_tokens) * max(fresh_rate, cached_rate, write_rate)
+    input_rate = max(fresh_rate, cached_rate, write_rate) if cache_ttl else max(fresh_rate, cached_rate)
+    exact = (Fraction(input_tokens) * input_rate
              + Fraction(cap) * output_rate) / Fraction(pricing.ONE_MILLION)
     return math.nextafter(float(exact), math.inf)
 
@@ -147,8 +157,9 @@ def strict_request_billed_bound(model: str, provider: str, request: dict) -> flo
         rates = pricing.price(model, provider=provider)
         if rates.get("provider") != provider:
             raise UnboundedRequestCost("unknown_price", "model price is not provider-qualified")
-        input_tokens = _bounded_anthropic_structured_input(model, provider, request, input_tokens)
-        return _strict_request_rate_bound(rates, input_tokens, cap)
+        input_tokens = _bounded_structured_format_input(provider, request, input_tokens)
+        return _strict_request_rate_bound(rates, input_tokens, cap,
+                                          _request_cache_ttl(request) if provider == "anthropic" else None)
     except UnboundedRequestCost:
         raise
     except (KeyError, TypeError, ValueError, OverflowError) as exc:

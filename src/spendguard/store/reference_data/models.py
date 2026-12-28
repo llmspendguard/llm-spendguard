@@ -14,6 +14,7 @@ import json
 import re
 from spendguard.store.money_ledger.ledger_write_decorators import serialize_ledger_function
 
+
 # ordered family rules — first match wins; later stored facts override fields
 _RULES = [
     # VERIFIED 2026-06-14: the literal "no reasoning" value DIFFERS by model and the wrong one is a hard 400.
@@ -54,20 +55,9 @@ _RULES = [
 
 
 def _db():
-    # reuse the learn db connection (shared sqlite); a tiny model_facts table
+    # Reuse learn's pooled connection, whose schema includes model_facts.
     from ... import learn
-    _initialize_model_facts()
     return learn
-
-
-@serialize_ledger_function
-def _initialize_model_facts():
-    from ... import learn
-    with learn._lock:
-        learn._insights_db().execute("""CREATE TABLE IF NOT EXISTS model_facts(
-            model TEXT, key TEXT, value TEXT, confidence REAL, source TEXT, verified INTEGER, ts TEXT,
-            PRIMARY KEY (model, key))""")
-        learn._insights_db().commit()
 
 
 def _family(model):
