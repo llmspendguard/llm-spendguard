@@ -7,6 +7,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 0.16.97 was tagged but never published. This release contains everything listed under 0.16.97, and the fixes below.
 
 ### Fixed
+- **The Claude plan route detects a reply split across messages.** It raises a known model's output ceiling and reports a split reply as cut off instead of returning its last piece as a complete answer.
 - **A release with a waived check can be published.** The publish check accepted such a release and then stopped with an
   error while printing the waiver, because the public tag leaves out who waived it.
 - **A long reply from a plan route is no longer thrown away.** Most plan routes take no output limit, but a reply whose

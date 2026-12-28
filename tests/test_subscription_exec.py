@@ -52,9 +52,10 @@ with patch.dict(os.environ):
     os.environ[KEY_ENV] = "sk-test-not-real"
 
     r = se.run_prompt("evidence table…", system="You are the advisor.")
-    record_script_check(fails, "headless one-shot: -p + json output + --max-turns 1 (no agent loop)",
+    # Stream records expose additional assistant messages before the final result.
+    record_script_check(fails, "headless one-shot: -p + stream-json output + --max-turns 1 (no agent loop)",
        seen["cmd"][0].endswith("claude") and seen["cmd"][1] == "-p"
-       and "--max-turns" in seen["cmd"] and "json" in seen["cmd"])
+       and "--max-turns" in seen["cmd"] and "stream-json" in seen["cmd"] and "--verbose" in seen["cmd"])
     record_script_check(fails, "no model requested → no --model flag (CLI default)", "--model" not in seen["cmd"])
     record_script_check(fails, "system prompt rides --append-system-prompt", "--append-system-prompt" in seen["cmd"])
     record_script_check(fails, "the provider key env var is STRIPPED from the child (plan login only, never metered)",

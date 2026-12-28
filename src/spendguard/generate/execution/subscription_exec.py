@@ -5,7 +5,7 @@ latency-tolerant — exactly what an Anthropic Max plan covers at zero marginal 
 `advisor.executor = claude-code`, adapters.call routes those prompts through a ONE-SHOT headless
 Claude Code session instead of the SDK:
 
-  • `claude -p … --output-format json --max-turns 1` — a pure completion: no agent loop, no tools,
+  • `claude -p … --output-format stream-json --verbose --max-turns 1` — a pure completion: no agent loop, no tools,
     no persistent conversation (nothing polluted, nothing retained beyond the normal session log);
   • ANTHROPIC_API_KEY is STRIPPED from the child env — the CLI runs on the PLAN login, so the call
     can never silently become a metered API charge;
@@ -19,7 +19,6 @@ Doctrine note: prompt-mode ONLY. The meta tasks keep meaning→LLM / mechanics�
 code reads the corpus and writes the sqlite; this executor never gets tool access to do so itself.
 """
 
-from spendguard.platform import iter_jsonl_records
 import json
 import shutil
 import subprocess
@@ -196,14 +195,15 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     from .lane_health import refuse_uncarriable_lane_prompt
     if refusal := refuse_uncarriable_lane_prompt("claude-code", prompt, system, as_argument=True):
         return refusal
-    cmd = [exe, "-p", prompt, "--output-format", "json", "--max-turns", "1", *_MINIMAL_COLD_START]
+    cmd = [exe, "-p", prompt, "--output-format", "stream-json", "--verbose", "--max-turns", "1",
+           *_MINIMAL_COLD_START]
     alias = _model_alias(model)
     if alias:
         cmd += ["--model", alias]
     if system:
         cmd += ["--append-system-prompt", system]
-    from ... import config
-    env = config.lane_exec_env(exe)   # strip EVERY provider's metered key/auth-token/base-url and expose its runtime
+    from . import adapters
+    env = adapters.claude_plan_child_env(exe, model)   # strip EVERY provider's metered key/auth-token/base-url and expose its runtime
     #                                   serves this; the claude-code lane must never fall back onto a metered
     #                                   ANTHROPIC key (that would bill Claude for "$0 plan" work), nor carry another
     #                                   provider's key. (config.lane_plan_env centralizes what _PLAN_STRIP_ENV did.)
@@ -234,7 +234,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         return {"error": r.stderr or r.stdout or "claude exited non-zero", "stderr": r.stderr,
                 "stdout": r.stdout, "exit_status": r.returncode}
     try:
-        d = json.loads(list(iter_jsonl_records(r.stdout.strip()))[-1])
+        d, split = adapters.claude_plan_stream_result(r.stdout)
     except Exception:
         return {"error": "unparseable claude -p output", "stdout": r.stdout, "stderr": r.stderr,
                 "exit_status": r.returncode}
@@ -275,6 +275,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         _estimated = True
     res = {"text": text, "in_tok": _in, "out_tok": _out, "latency": time.monotonic() - t0, "error": None,
            "in_tok_basis": vendor_input_token_basis(_in_cli) or IN_TOK_SPENDGUARD_ESTIMATE}
+    res.update(adapters.claude_plan_finish_reason_fields(d, split))
     if _estimated:
         res["tok_estimated"] = True
     return res

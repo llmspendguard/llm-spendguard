@@ -57,6 +57,46 @@ from .providers import (  # noqa: F401  (compatibility re-exports remain public 
     was_substituted, served_by, panel_providers, _cacheable_system,
 )
 
+CLAUDE_PROGRAM_DEFAULT_OUTPUT_TOKENS = 64_000
+CLAUDE_PROGRAM_OUTPUT_CEILING_ENV = "CLAUDE_CODE_MAX_OUTPUT_TOKENS"
+
+
+def claude_plan_child_env(executable, model):
+    """Give only this Claude child a published ceiling, never below its observed program default."""
+    env = config.lane_exec_env(executable)
+    ceiling = pricing.max_output_tokens(model)
+    env.pop(CLAUDE_PROGRAM_OUTPUT_CEILING_ENV, None)
+    if ceiling is not None and ceiling >= CLAUDE_PROGRAM_DEFAULT_OUTPUT_TOKENS:
+        env[CLAUDE_PROGRAM_OUTPUT_CEILING_ENV] = str(ceiling)
+    return env
+
+
+def claude_plan_stream_result(stdout):
+    """Keep the final result record and detect distinct text-bearing assistant messages before it."""
+    from spendguard.platform import iter_jsonl_records
+
+    records = list(iter_jsonl_records(stdout.strip()))
+    result = json.loads(records[-1])
+    if not isinstance(result, dict):
+        raise ValueError("Claude result record is not an object")
+    message_ids = set()
+    for record in records[:-1]:
+        event = json.loads(record)
+        if not isinstance(event, dict) or event.get("type") != "assistant":
+            continue
+        message = event.get("message") or {}
+        if isinstance(message, dict) and message.get("id") and any(
+                isinstance(part, dict) and part.get("type") == "text" and part.get("text")
+                for part in message.get("content") or ()):
+            message_ids.add(message["id"])
+    return result, len(message_ids) > 1
+
+
+def claude_plan_finish_reason_fields(result, split):
+    """Mark a split as cut off even when streamed assistant stop reasons are null."""
+    reason = "max_tokens" if split else (result.get("stop_reason") or result.get("finish_reason"))
+    return {"finish_reason": reason} if reason else {}
+
 LANE_MIN_REMAINING_TIMEOUT_S = 0.001
 _LANE_INFLIGHT_LOCK = threading.Lock()
 _LANE_INFLIGHT_COUNTS = {}
