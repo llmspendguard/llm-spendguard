@@ -79,6 +79,32 @@ def _host_child_http_request(process, port, path, *, data=None):
                 pass
 
 
+def _wait_for_host_child_request_ends(process, expected_count):
+    """Wait until every served request has its end record, so the interrupt never races a request."""
+    deadline = time.monotonic() + HOST_CHILD_TIMEOUT_SECONDS
+    while sum(event["event"] == "end" for event in _host_child_events(process.pid)) < expected_count:
+        assert process.poll() is None, f"host child exited early: {process.returncode}"
+        assert time.monotonic() < deadline, _host_child_events(process.pid)
+        time.sleep(HOST_CHILD_RETRY_WAIT_SECONDS)
+
+
+def _interrupt_host_child(process):
+    """Interrupt the host command; when it does not stop, fail with the stack of each of its threads."""
+    process.send_signal(signal.SIGINT)
+    try:
+        return process.communicate(timeout=HOST_CHILD_TIMEOUT_SECONDS)[1]
+    except subprocess.TimeoutExpired:
+        exit_code = process.poll()
+        process.send_signal(signal.SIGABRT)
+        try:
+            errors = process.communicate(timeout=HOST_CHILD_TIMEOUT_SECONDS)[1]
+        except subprocess.TimeoutExpired as still_open:
+            process.kill()
+            errors = still_open.stderr or b""
+        raise AssertionError("host child did not stop after SIGINT; exit code before the dump: "
+                             f"{exit_code}\n{errors.decode(errors='replace')}") from None
+
+
 def _assert_host_child_events(events, operation, expected_requests):
     starts = [event for event in events if event["event"] == "start"]
     ends = [event for event in events if event["event"] == "end"]
@@ -115,7 +141,8 @@ def test_real_stdio_mcp_command_records_host_and_requests():
 
 def test_real_http_mcp_command_records_host_and_requests():
     port = _host_child_port()
-    env = {**os.environ, "SPENDGUARD_CODEX_DAEMON": "0", "SPENDGUARD_MCP_AUTO_RESPAWN": "0"}
+    env = {**os.environ, "SPENDGUARD_CODEX_DAEMON": "0", "SPENDGUARD_MCP_AUTO_RESPAWN": "0",
+           "PYTHONFAULTHANDLER": "1"}
     process = subprocess.Popen([sys.executable, "-m", "spendguard", "mcp", "--http", "--port", str(port)],
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
     try:
@@ -124,14 +151,14 @@ def test_real_http_mcp_command_records_host_and_requests():
         assert status == HTTPStatus.OK and json.loads(body)["id"] == 1
         missing_status, _ = _host_child_http_request(process, port, HOST_CHILD_MISSING_ROUTE, data=b"{}")
         assert missing_status == HTTPStatus.NOT_FOUND
+        _wait_for_host_child_request_ends(process, 2)
         events = _host_child_events(process.pid)
         assert [(event["surface"], event["operation"]) for event in events if event["event"] == "start"] == [
             ("cli", "mcp"), ("mcp-http", "tools/list"), ("mcp-http", "POST")], events
         assert not any(event["event"] == "end" and event["use_id"] == events[0]["use_id"]
                        for event in events), events
     finally:
-        process.send_signal(signal.SIGINT)
-        _, errors = process.communicate(timeout=HOST_CHILD_TIMEOUT_SECONDS)
+        errors = _interrupt_host_child(process)
     assert process.returncode == 130, errors.decode(errors="replace")
     _assert_host_child_events(_host_child_events(process.pid), "mcp", [
         ("mcp-http", "tools/list", "ok"), ("mcp-http", "POST", "not found")])
@@ -140,20 +167,21 @@ def test_real_http_mcp_command_records_host_and_requests():
 def test_real_web_command_records_host_and_requests():
     port = _host_child_port()
     process = subprocess.Popen([sys.executable, "-m", "spendguard", "serve", "--port", str(port)],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                               env={**os.environ, "PYTHONFAULTHANDLER": "1"})
     try:
         status, body = _host_child_http_request(process, port, HOST_CHILD_WEB_HEALTH_ROUTE)
         assert status == HTTPStatus.OK and json.loads(body)["ok"] is True
         missing_status, _ = _host_child_http_request(process, port, HOST_CHILD_MISSING_ROUTE)
         assert missing_status == HTTPStatus.NOT_FOUND
+        _wait_for_host_child_request_ends(process, 2)
         events = _host_child_events(process.pid)
         assert [(event["surface"], event["operation"]) for event in events if event["event"] == "start"] == [
             ("cli", "serve"), ("web", HOST_CHILD_WEB_HEALTH_ROUTE), ("web", "(unknown)")], events
         assert not any(event["event"] == "end" and event["use_id"] == events[0]["use_id"]
                        for event in events), events
     finally:
-        process.send_signal(signal.SIGINT)
-        _, errors = process.communicate(timeout=HOST_CHILD_TIMEOUT_SECONDS)
+        errors = _interrupt_host_child(process)
     assert process.returncode == 0, errors.decode(errors="replace")
     _assert_host_child_events(_host_child_events(process.pid), "serve", [
         ("web", HOST_CHILD_WEB_HEALTH_ROUTE, "ok"), ("web", "(unknown)", "not found")])
