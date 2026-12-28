@@ -124,14 +124,12 @@ def anthropic_schema_request_for_model(schema, name, model, output_config):
                            if model else True)
     format_fact = capabilities.get("response_schema")
     earlier_rules = (capabilities.get("structured_output_earlier_rules") or {}).get("value") is True
-    if forced_tool_allowed is True and format_fact is not True:
-        # This branch preserves the historical forced-tool request exactly.
-        return {"tools": [{"name": name, "description": "Return the result in this exact shape.",
-                           "input_schema": _provider_schema(schema)}],
-                "tool_choice": {"type": "tool", "name": name}}
-    if forced_tool_allowed is None and format_fact is not True:
-        warnings.warn("[spendguard] Anthropic forced-tool fact missing for %r; using JSON output" % model,
-                      UserWarning, stacklevel=2)
+    config = dict(output_config or {})
+    default_effort = model_default_effort_fact(model) if model else None
+    if default_effort:
+        config.setdefault("effort", default_effort["value"])
+    if forced_tool_allowed is not False and format_fact is not True:
+        return anthropic_forced_tool_request(schema, name, config)
     violation = (anthropic_json_format_violation(schema)
                  or _anthropic_reference_violation(schema))
     if not violation:
@@ -140,20 +138,63 @@ def anthropic_schema_request_for_model(schema, name, model, output_config):
         except SchemaNotStrictExpressible as exc:
             violation = str(exc)
     if violation:
-        # A dynamic-key map has no fixed key inventory, so a closed grammar
-        # would silently empty it. Send the full schema and validate locally.
+        # Preserve the forced-tool guarantee on every model that accepts it.
+        # Only a model that refuses forced tools needs the prompt fallback.
         reason = "%s cannot be expressed by Anthropic JSON output" % violation
+        if forced_tool_allowed is not False:
+            return anthropic_forced_tool_request(schema, name, config)
         warnings.warn("[spendguard] %s; asking in the prompt and validating locally" % reason,
                       UserWarning, stacklevel=2)
-        return {"_schema_prompt": "Return ONLY JSON conforming to this schema. No prose or code fence.\n"
-                                  + json.dumps(_provider_schema(schema)),
-                "_schema_fallback_reason": reason}
-    config = dict(output_config or {})
-    default_effort = model_default_effort_fact(model) if model else None
-    if default_effort:
-        config.setdefault("effort", default_effort["value"])
+        result = {"_schema_prompt": "Return ONLY JSON conforming to this schema. No prose or code fence.\n"
+                                    + json.dumps(_provider_schema(schema)),
+                  "_schema_fallback_reason": reason}
+        if config:
+            result["output_config"] = config
+        return result
     config["format"] = {"type": "json_schema", "schema": format_schema}
     return {"output_config": config}
+
+
+def anthropic_forced_tool_request(schema, name, output_config=None):
+    """Build the forced-tool shape shared by ordinary requests and compilation fallbacks."""
+    request = {"tools": [{"name": name, "description": "Return the result in this exact shape.",
+                          "input_schema": _provider_schema(schema)}],
+               "tool_choice": {"type": "tool", "name": name}}
+    if output_config:
+        request["output_config"] = output_config
+    return request
+
+
+def anthropic_compilation_retry_request(request, schema, model):
+    """Preserve the strongest available schema enforcement after a grammar compilation 400."""
+    from ...store.reference_data import model_record
+    retry = dict(request)
+    output_config = dict(retry["output_config"])
+    output_config.pop("format")
+    if output_config:
+        retry["output_config"] = output_config
+    else:
+        retry.pop("output_config")
+    forced_allowed = (((model_record(model) or {}).get("capabilities") or {}).get(
+        "forced_tool_choice") or {}).get("value") is not False
+    if forced_allowed:
+        retry.update(anthropic_forced_tool_request(schema, "result"))
+        retry.pop("thinking", None)
+        return retry, "Anthropic schema too complex for compilation; forced tool used"
+    retry["messages"] = [dict(message) for message in request["messages"]]
+    body = retry["messages"][-1]["content"]
+    instruction = ("Return ONLY JSON conforming to this schema. No prose or code fence.\n"
+                   + json.dumps(schema, ensure_ascii=False))
+    if isinstance(body, list):
+        body = [dict(block) for block in body]
+        body[0]["text"] += "\n" + instruction
+    else:
+        body += "\n" + instruction
+    retry["messages"][-1]["content"] = body
+    warnings.warn("[spendguard] Anthropic schema too complex for compilation; "
+                  "retrying once with the whole schema in the prompt and checking locally",
+                  UserWarning, stacklevel=2)
+    return retry, "Anthropic schema too complex for compilation (HTTP 400)"
 
 
 ANTHROPIC_FORMAT_ENFORCED_KEYS = frozenset((
@@ -267,6 +308,9 @@ def _anthropic_format_schema(schema, *, earlier_rules=False):
             out[key] = _anthropic_format_schema(value, earlier_rules=earlier_rules)
         else:
             out[key] = value
+    if (schema.get("type") == "object" or "properties" in schema) and schema.get("properties") \
+            and "additionalProperties" not in schema:
+        out["additionalProperties"] = False
     if local_rules:
         instruction = "Locally checked original schema rules: " + json.dumps(local_rules, ensure_ascii=False, sort_keys=True)
         out["description"] = (out.get("description", "") + "\n" + instruction).strip()

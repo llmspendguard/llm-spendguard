@@ -1418,7 +1418,8 @@ ANTHROPIC_FORMAT_PROMPT_ALLOWANCE_TOKENS = 128
 def anthropic_json_format_node_violation(schema, path):
     """Explain a shape the closed Anthropic grammar cannot represent."""
     if ((schema.get("type") == "object" or "properties" in schema)
-            and schema.get("additionalProperties", True) is not False):
+            and (("additionalProperties" in schema and schema["additionalProperties"] is not False)
+                 or not schema.get("properties"))):
         return "%s permits dynamic keys" % path
     ref = schema.get("$ref")
     if ref is not None and (not isinstance(ref, str) or not ref.startswith("#/")):

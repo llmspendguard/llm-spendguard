@@ -794,7 +794,7 @@ def submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning="mini
 _ANTHROPIC_BATCH_REQUEST_CAP = 100_000
 
 
-def build_message_batch_requests(tasks, model, *, system=None, max_out=None, schema=None, schema_name="result"):
+def build_message_batch_requests(tasks, model, *, system=None, max_out=None, schema=None, schema_name="result", effort=None):
     """Build the INLINE request list for the Anthropic Message Batches API FROM an in-memory task list — the Anthropic
     twin of build_chat_batch_jsonl. Unlike OpenAI (a .jsonl FILE uploaded first), Anthropic takes requests INLINE:
     a list of {custom_id, params}, where params is a full Messages body. Returns (requests, n).
@@ -826,9 +826,11 @@ def build_message_batch_requests(tasks, model, *, system=None, max_out=None, sch
             cid = str(t.get("custom_id", "task-%d" % i))
             content = t.get("content")
             t_system, t_schema, t_name = t.get("system", system), t.get("schema", schema), t.get("schema_name", schema_name)
+            t_effort = t.get("effort", effort)
         else:
             cid, content = "task-%d" % i, t
             t_system, t_schema, t_name = system, schema, schema_name
+            t_effort = effort
         if content is None:
             raise ValueError('each batch task must be a prompt string or a {"custom_id","content"[,…]} object; '
                              'got one with no "content"')
@@ -838,6 +840,8 @@ def build_message_batch_requests(tasks, model, *, system=None, max_out=None, sch
         params = {"model": raw_model, "max_tokens": out_cap, "messages": [{"role": "user", "content": str(content)}]}
         if t_system:
             params["system"] = t_system        # Anthropic: system is a TOP-LEVEL param, not a system-role message
+        if t_effort is not None:
+            params["output_config"] = {"effort": t_effort}
         models.apply_call_params(model, params, dialect="anthropic")
         if t_schema is not None:
             # The helper calls the same schema builder as realtime and eval;
@@ -850,7 +854,7 @@ def build_message_batch_requests(tasks, model, *, system=None, max_out=None, sch
     return requests, len(requests)
 
 
-def submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None, expected_out_tokens=None,
+def submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None, expected_out_tokens=None, effort=None,
                          cap_dollars=None, submit=True, request_cap=_ANTHROPIC_BATCH_REQUEST_CAP, intent=None,
                          preflight=True, shard_size=None, force=False):
     """Submit a list of tasks to the Anthropic Message Batches API (~half realtime, 29-day result window) — the
@@ -886,6 +890,7 @@ def submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None
     if shard_size and shard_size > 0 and len(items) > shard_size:   # fan into shards → a LIST of batch ids (not one)
         return _fan_submit_shards(items, shard_size, cap_dollars, lambda shard, cap: submit_message_batch(
             shard, model, system=system, schema=schema, max_out=max_out, expected_out_tokens=expected_out_tokens,
+            effort=effort,
             cap_dollars=cap, submit=submit, request_cap=request_cap, intent=intent, preflight=preflight,
             force=force))
     base = {"batch_id": None, "requests": len(items), "estimate": None, "error": None}
@@ -908,7 +913,8 @@ def submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None
     _call_corpus_accessors.resolve_calls_current().pop("batch_expected_out", None)
     _call_corpus_accessors.resolve_calls_set_context(intent=intent, batch_expected_out=expected_out_tokens, defer_batch_booking=True)
     try:
-        requests, n = build_message_batch_requests(items, model, system=system, max_out=max_out, schema=schema)
+        requests, n = build_message_batch_requests(items, model, system=system, max_out=max_out, schema=schema,
+                                                   effort=effort)
         est = gate.resolve_estimate_message_batch(requests, intent=intent, declared_out=expected_out_tokens)
         out = {**base, "requests": n, "estimate": est}
         global_cap = gate.resolve__cap()                      # the global GATE_CAP — named alongside the caller cap so neither surprises

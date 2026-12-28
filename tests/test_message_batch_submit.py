@@ -68,8 +68,12 @@ def main():
         ["classify this"], MODEL,
         schema={"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]})
     sp = sreqs[0]["params"]
-    record_script_check(fails, "schema → params carries forced tool `tools`", isinstance(sp.get("tools"), list) and bool(sp["tools"]), str(sp.get("tools")))
-    record_script_check(fails, "schema → params carries `tool_choice`", bool(sp.get("tool_choice")), str(sp.get("tool_choice")))
+    record_script_check(fails, "schema → params carries enforced JSON format",
+                        sp.get("output_config", {}).get("format", {}).get("type") == "json_schema",
+                        str(sp.get("output_config")))
+    record_script_check(fails, "schema → params closes declared properties",
+                        sp.get("output_config", {}).get("format", {}).get("schema", {}).get("additionalProperties") is False,
+                        str(sp.get("output_config")))
 
     refusing_requests, _ = submit.build_message_batch_requests(
         ["classify this"], REFUSING_MODEL,

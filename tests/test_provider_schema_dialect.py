@@ -97,24 +97,80 @@ def test_anthropic_model_fact_selects_the_wire_shape():
     from unittest.mock import patch
     from spendguard.store import reference_data
     original = reference_data.model_record
+    original_effort = reference_data.model_default_effort_fact
     tool_only_model = uuid.uuid4().hex
+    default_effort = original_effort("claude-opus-5-6")
     def tool_only_record(model):
         if model == tool_only_model:
             return {"provider": "anthropic", "capabilities": {"forced_tool_choice": {"value": True}}}
         return original(model)
-    with patch.object(reference_data, "model_record", side_effect=tool_only_record):
+    def tool_only_effort(model):
+        return default_effort if model == tool_only_model else original_effort(model)
+    with patch.object(reference_data, "model_record", side_effect=tool_only_record), \
+            patch.object(reference_data, "model_default_effort_fact", side_effect=tool_only_effort):
         tool_request = json_schema_request("anthropic", CONTRACT, model=tool_only_model)
+        explicit_tool_request = json_schema_request("anthropic", CONTRACT, model=tool_only_model,
+                                                    output_config={"effort": "high"})
     assert tool_request["tool_choice"] == {"type": "tool", "name": "result"}
+    assert tool_request["output_config"]["effort"] == default_effort["value"]
+    assert explicit_tool_request["output_config"]["effort"] == "high"
 
 
 def test_anthropic_dynamic_map_requests_prompt_validation():
     for contract in ({"type": "object", "additionalProperties": {"type": "string"}},
-                     {"type": "object", "properties": {"known": {"type": "string"}}}):
+                     {"type": "object", "properties": {"known": {"type": "string"}},
+                      "additionalProperties": True},
+                     {"type": "object"}):
         request = json_schema_request("anthropic", contract, model="claude-opus-5-6",
                                       output_config={"effort": "high"})
-        assert not ({"tool_choice", "output_config"} & set(request))
+        assert "tool_choice" not in request
+        assert request["output_config"]["effort"] == "high"
+        assert "format" not in request["output_config"]
         assert request["_schema_fallback_reason"]
         assert json.loads(request["_schema_prompt"].splitlines()[-1]) == contract
+
+
+def test_anthropic_absent_additional_properties_close_declared_nodes():
+    contract = {"type": "object", "properties": {"items": {"type": "array", "items": {
+        "type": "object", "properties": {"label": {"type": "string"}}}}},
+        "$defs": {"nested": {"type": "object", "properties": {"value": {"type": "integer"}}}}}
+    for model in ("claude-opus-5-6", "claude-haiku-4-5"):
+        request = json_schema_request("anthropic", contract, model=model)
+        sent = request["output_config"]["format"]["schema"]
+        assert sent["additionalProperties"] is False
+        assert sent["properties"]["items"]["items"]["additionalProperties"] is False
+        assert sent["$defs"]["nested"]["additionalProperties"] is False
+        assert "_schema_prompt" not in request
+
+
+def test_anthropic_inexpressible_uses_forced_tool_when_catalog_permits():
+    from spendguard.generate.execution.submit import build_message_batch_requests
+    import uuid
+    shapes = ({"type": "object", "additionalProperties": True,
+               "properties": {"known": {"type": "string"}}},
+              {"type": "object"},
+              {"type": "object", "additionalProperties": {"type": "string"}},
+              {"$ref": "external_schema"})
+    for contract in shapes:
+        accepting = json_schema_request("anthropic", contract, model="claude-haiku-4-5")
+        refusing = json_schema_request("anthropic", contract, model="claude-opus-5-6")
+        assert accepting["tool_choice"] == {"type": "tool", "name": "result"}
+        assert accepting["tools"][0]["input_schema"] == contract
+        assert "_schema_prompt" not in accepting
+        assert "tool_choice" not in refusing and refusing["_schema_fallback_reason"]
+        unknown = json_schema_request("anthropic", contract, model=uuid.uuid4().hex)
+        assert unknown["tool_choice"] == {"type": "tool", "name": "result"}
+        for model, expected in (("claude-haiku-4-5", "tool"), ("claude-opus-5-6", "prompt")):
+            rows, _ = build_message_batch_requests(["grade"], model, schema=contract)
+            params = rows[0]["params"]
+            if expected == "tool":
+                assert params["tool_choice"] == {"type": "tool", "name": "result"}
+                assert params["tools"][0]["input_schema"] == contract
+            else:
+                assert "tool_choice" not in params
+                assert json.dumps(contract) in params["messages"][0]["content"]
+                from spendguard.store.reference_data import model_default_effort_fact
+                assert params["output_config"]["effort"] == model_default_effort_fact(model)["value"]
 
 
 def test_anthropic_json_format_closes_nested_objects():
@@ -241,6 +297,48 @@ def test_anthropic_compilation_400_retries_once_with_whole_schema():
     assert rejected["error"] and "maximum" in rejected["error"]
 
 
+def test_anthropic_compilation_400_retries_with_forced_tool_when_accepted():
+    import anthropic
+    import uuid
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from spendguard.generate.execution import adapters
+
+    contract = {"type": "object", "properties": {"score": {"type": "number"}}}
+    wire = []
+    class CompilationRejection(Exception):
+        status_code = 400
+    class ToolStream:
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            return False
+        def get_final_message(self):
+            return SimpleNamespace(content=[SimpleNamespace(type="tool_use", input={"score": 4})],
+                                   usage=SimpleNamespace(input_tokens=10, output_tokens=5), stop_reason="tool_use")
+    class ToolMessages:
+        def stream(self, **kwargs):
+            wire.append(kwargs)
+            if len(wire) == 1:
+                raise CompilationRejection("Schema is too complex for compilation")
+            return ToolStream()
+    class ToolClient:
+        def __init__(self, **_kwargs):
+            self.messages = ToolMessages()
+        def close(self):
+            pass
+    with patch.object(anthropic, "Anthropic", ToolClient), \
+            patch.object(adapters.config, "api_key", return_value=uuid.uuid4().hex):
+        result = adapters.call("anthropic:claude-haiku-4-5", "grade", schema=contract,
+                               metered_only=True, no_substitution=True)
+    assert len(wire) == 2
+    assert wire[0]["output_config"]["format"]["type"] == "json_schema"
+    assert wire[1]["tool_choice"] == {"type": "tool", "name": "result"}
+    assert wire[1]["tools"][0]["input_schema"] == contract
+    assert "format" not in wire[1].get("output_config", {})
+    assert result["text"] == '{"score": 4}' and not result["error"]
+
+
 def test_anthropic_format_survives_later_effort_update():
     from spendguard.store.reference_data.models import apply_call_params
     request = {"model": "claude-opus-5-6", "max_tokens": 128_000}
@@ -249,6 +347,68 @@ def test_anthropic_format_survives_later_effort_update():
     apply_call_params(request["model"], request, dialect="anthropic")
     assert request["output_config"]["effort"] == "high"
     assert request["output_config"]["format"]["type"] == "json_schema"
+
+
+def test_anthropic_live_and_batch_effort_and_local_violation():
+    import anthropic
+    import uuid
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from spendguard.generate.execution import adapters
+    from spendguard.generate.execution.submit import build_message_batch_requests
+    from spendguard.store.call_corpus import call_corpus_accessors
+    from spendguard.store.reference_data import model_default_effort_fact
+
+    model = "claude-opus-5-6"
+    contract = {"type": "object", "properties": {"score": {"type": "number", "maximum": 5}},
+                "required": ["score"]}
+    calls = []
+    class RecordedStream:
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            return False
+        def get_final_message(self):
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text='{"score": 6}')],
+                                   usage=SimpleNamespace(input_tokens=10, output_tokens=5), stop_reason="end_turn")
+    class RecordedMessages:
+        def stream(self, **kwargs):
+            calls.append(kwargs)
+            return RecordedStream()
+    class RecordedClient:
+        def __init__(self, **_kwargs):
+            self.messages = RecordedMessages()
+        def close(self):
+            pass
+
+    image = {"data_uri": "data:image/png;base64,aGVsbG8=", "media_type": "image/png",
+             "b64": "aGVsbG8=", "w": 1, "h": 1}
+    with patch.object(anthropic, "Anthropic", RecordedClient), \
+            patch.object(adapters.config, "api_key", return_value=uuid.uuid4().hex), \
+            patch.object(call_corpus_accessors, "resolve_calls_record_call",
+                         wraps=call_corpus_accessors.resolve_calls_record_call) as record_call:
+        default_result = adapters.call("anthropic:" + model, "grade", schema=contract,
+                                       metered_only=True, no_substitution=True)
+        explicit_result = adapters.call("anthropic:" + model, "grade", schema=contract, reasoning="high",
+                                        metered_only=True, no_substitution=True)
+        image_result = adapters.call("anthropic:" + model, "grade", schema=contract, images=[image],
+                                     metered_only=True, no_substitution=True)
+    assert record_call.call_count == 3
+    assert len(calls) == 3, calls
+    default_effort = model_default_effort_fact(model)["value"]
+    assert calls[0]["output_config"]["effort"] == default_effort
+    assert calls[1]["output_config"]["effort"] == "high"
+    assert "thinking" not in calls[1]
+    assert calls[2]["output_config"]["format"] == calls[0]["output_config"]["format"]
+    assert any(block["type"] == "image" for block in calls[2]["messages"][0]["content"])
+    for result in (default_result, explicit_result, image_result):
+        assert result["text"] == '{"score": 6}' and result["in_tok"] == 10 and result["out_tok"] == 5
+        assert result["cost"] is not None and result["cost"] > 0
+        assert result["schema_violation"] and "maximum" in result["error"]
+    default_batch, _ = build_message_batch_requests(["grade"], model, schema=contract)
+    explicit_batch, _ = build_message_batch_requests(["grade"], model, schema=contract, effort="high")
+    assert default_batch[0]["params"]["output_config"] == calls[0]["output_config"]
+    assert explicit_batch[0]["params"]["output_config"] == calls[1]["output_config"]
 
 
 if __name__ == "__main__":
