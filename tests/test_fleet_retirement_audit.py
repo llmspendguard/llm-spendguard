@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-fleet-retirement-audit-")
 import os
+from pathlib import Path
 import sqlite3
 import sys
 import tempfile
@@ -21,6 +22,8 @@ from spendguard import config, fleet
 FLEET_LARGE_DEVICE_IDENTITY = 1 << 63
 DEAD_PID = 81901
 LIVE_PID = 81902
+WAL_VANISH_BEFORE_STAT_PID = 81903
+WAL_VANISH_BEFORE_READ_PID = 81904
 IDENTITY_TIME = "1234"
 RETIREMENT_SCALE_COUNT = 400
 RETIREMENT_SCALE_SECONDS = 5
@@ -192,6 +195,56 @@ def test_fleet_snapshot_retry_and_named_exhaustion():
         assert fleet.fleet_summary()["unreviewed"] > 0
 
 
+def _assert_fleet_read_only_snapshot_survives_wal_vanish(method_name, pid):
+    with tempfile.TemporaryDirectory(dir=config.HOME) as registry_home, \
+         patch.object(config, "HOME", Path(registry_home)):
+        fleet._fleet_db().close()
+        registry = config.HOME / "fleet.db"
+        wal = registry.with_name(registry.name + "-wal")
+        writer = sqlite3.connect(registry)
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("INSERT INTO consumers(pid,pid_create_time) VALUES(?,?)", (pid, IDENTITY_TIME))
+        writer.commit()
+        assert wal.exists()
+
+        original = getattr(fleet.pathlib.Path, method_name)
+        vanished = False
+
+        def vanish_after_look(path, *args, **kwargs):
+            nonlocal vanished
+            if method_name == "exists":
+                result = original(path, *args, **kwargs)
+                if path == wal and result and not vanished:
+                    vanished = True
+                    writer.close()
+                    wal.unlink(missing_ok=True)
+                return result
+            if path == wal and not vanished:
+                vanished = True
+                writer.close()
+                wal.unlink(missing_ok=True)
+            return original(path, *args, **kwargs)
+
+        try:
+            with patch.object(fleet.pathlib.Path, method_name, new=vanish_after_look):
+                snapshot = fleet._fleet_db(read_only=True)
+            try:
+                assert vanished
+                assert snapshot.execute("SELECT pid FROM consumers WHERE pid=?", (pid,)).fetchall() == [(pid,)]
+            finally:
+                snapshot.close()
+        finally:
+            writer.close()
+
+
+def test_fleet_snapshot_wal_vanishes_between_exists_and_stat():
+    _assert_fleet_read_only_snapshot_survives_wal_vanish("exists", WAL_VANISH_BEFORE_STAT_PID)
+
+
+def test_fleet_snapshot_wal_vanishes_between_stat_and_read():
+    _assert_fleet_read_only_snapshot_survives_wal_vanish("read_bytes", WAL_VANISH_BEFORE_READ_PID)
+
+
 def test_fleet_large_device_registration_and_retirement():
     root = config.HOME / "large-device-environment"
     root.mkdir()
@@ -251,4 +304,6 @@ if __name__ == "__main__":
     test_shared_interpreter_requires_matching_environment_and_safe_deregistration()
     test_deregistration_reports_deleted_registration_identity()
     test_fleet_snapshot_retry_and_named_exhaustion()
+    test_fleet_snapshot_wal_vanishes_between_exists_and_stat()
+    test_fleet_snapshot_wal_vanishes_between_stat_and_read()
     print("OK test_fleet_retirement_audit: 5 tests passed")

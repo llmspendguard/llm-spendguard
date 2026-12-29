@@ -314,11 +314,14 @@ def install_periodic_launchd_fleet_jobs(*, authority=None, installed=None):
 
 def sqlite_snapshot_source_evidence(path):
     """Compare file identity and complete contents without treating reads as writes."""
-    if not path.exists():
+    try:
+        if not path.exists():
+            return None
+        identity = path.stat()
+        return ((identity.st_dev, identity.st_ino, identity.st_size,
+                 identity.st_mtime_ns, identity.st_ctime_ns), path.read_bytes())
+    except FileNotFoundError:
         return None
-    identity = path.stat()
-    return ((identity.st_dev, identity.st_ino, identity.st_size,
-             identity.st_mtime_ns, identity.st_ctime_ns), path.read_bytes())
 
 
 def _fleet_db(read_only=False):
