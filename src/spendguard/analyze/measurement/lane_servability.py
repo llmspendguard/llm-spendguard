@@ -603,10 +603,13 @@ def _send_carried_size_probe(route, provider, model, probe):
     return {"status": status, "measurement": measurement}
 
 
-def measure_lane_carried_size(route: str, prompt_bytes: int, planted_codes: int, model: str = "",
-                              confirm: bool = False) -> dict:
+def measure_lane_carried_size(route: str, prompt_bytes: int = None, planted_codes: int = None, model: str = "",
+                              confirm: bool = False, text: str = None, text_file: str = None) -> dict:
     """Measure how much text one plan route carries whole, with synthetic text and planted random codes.
 
+    Exact text may be supplied directly or read from a file (use '-' for standard input). This returns the
+    production carriage decision and its source without sending anything. The byte-count form retains its synthetic
+    probe estimate and optional confirmed measurement.
     Without `confirm` nothing is sent: the reply holds the size, the estimated tokens and the estimated plan price.
     With `confirm` one real call goes through the normal call path, and what arrived is stored with its date. A cut
     prompt sets the route's carrying limit, which every later call and every route choice then uses.
@@ -624,6 +627,23 @@ def measure_lane_carried_size(route: str, prompt_bytes: int, planted_codes: int,
     if not model:
         raise ValueError(f"no model is configured for {route!r}; pass one")
     model = model.split(":", 1)[-1]
+    if text is not None or text_file is not None:
+        if text is not None and text_file is not None:
+            raise ValueError("pass text or text_file, not both")
+        if prompt_bytes is not None or planted_codes is not None or confirm:
+            raise ValueError("exact text cannot be combined with a synthetic probe or confirm")
+        if text_file is not None:
+            import sys
+            from pathlib import Path
+            text = sys.stdin.read() if text_file == "-" else Path(text_file).read_text(encoding="utf-8")
+        carriage = decide_lane_prompt_carriage(route, text, model=model)
+        return {"status": "size_answer", "route": route, "model": model,
+                "prompt_bytes": carriage.prompt_bytes, "prompt_chars": carriage.prompt_chars,
+                "would_travel_as": carriage.how, "reason": carriage.limit_source,
+                "limit_bytes": carriage.limit_bytes, "limit_chars": carriage.limit_chars,
+                "limit_unit": carriage.limit_unit}
+    if prompt_bytes is None or planted_codes is None:
+        raise ValueError("synthetic probe requires prompt_bytes and planted_codes")
     probe = _carried_size_probe_text(prompt_bytes, planted_codes)
     tokens = count_text_tokens(probe[0], provider=provider, model=model)
     plan_price, api_equivalent, price_basis = _estimated_plan_price(route, model, provider, tokens)

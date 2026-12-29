@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from _script_checks import record_script_check  # noqa: E402
 
 from spendguard import lane_balance, adapters, pricing, crossllm, gate as sg
+from spendguard.store.reference_data import model_catalog
 
 fails = []
 
@@ -47,10 +48,15 @@ _calls.clear()
 rows = lane_balance.bulk_delegate(list(VENDORS), "panel", images_for=lambda t: IMG,
                                   model_for=lambda t: t, prompt_for=lambda t: "LABEL THIS IMAGE", force=True)
 models = sorted(c["model"] for c in _calls)
-record_script_check(fails, "one call per vendor, each on its OWN model", models == sorted(VENDORS) and len(_calls) == 3)
+expected_models = []
+for vendor, model in (entry.split(":", 1) for entry in VENDORS):
+    successor = (model_catalog.model_record(model) or {}).get("successor") or {}
+    served = successor.get("id", model) if successor.get("scope") != "plan_lane" else model
+    expected_models.append(f"{vendor}:{served}")
+record_script_check(fails, "one call per vendor, each on its OWN model", models == sorted(expected_models) and len(_calls) == 3)
 record_script_check(fails, "every vendor gets the SHARED prompt (prompt_for), not the task id", all(c["prompt"] == "LABEL THIS IMAGE" for c in _calls))
 record_script_check(fails, "every vendor gets the images", all(c["images"] == IMG for c in _calls))
-record_script_check(fails, "results are per-vendor, in vendor order", [r["model"] for r in rows] == VENDORS)
+record_script_check(fails, "results are per-vendor, in vendor order", [r["model"] for r in rows] == expected_models)
 
 # ── per-vendor KEYING + RESUME: the same prompt on 3 vendors → 3 distinct checkpoint entries (not 1 collision),
 #    and a re-run with that checkpoint re-pays NOBODY ──

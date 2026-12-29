@@ -1,0 +1,1273 @@
+{
+  "openai": {
+    "differences": [
+      {
+        "id": "gpt-5.4",
+        "field": "context",
+        "page": 922000,
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.4"
+      },
+      {
+        "id": "gpt-5.5",
+        "field": "context",
+        "page": 922000,
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.5"
+      },
+      {
+        "id": "gpt-5.5-pro",
+        "field": "context",
+        "page": 922000,
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.5-pro"
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "field": "context",
+        "page": 922000,
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.1-sol"
+      },
+      {
+        "id": "gpt-6-luna",
+        "field": "context",
+        "page": 922000,
+        "url": "https://developers.openai.com/api/docs/models/gpt-6-luna"
+      },
+      {
+        "id": "gpt-5.4",
+        "field": "long_prompt_multipliers",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "multipliers": {
+            "in_": 2,
+            "out": 1.5,
+            "cached_in": 2,
+            "batch_in": 2,
+            "batch_out": 1.5,
+            "batch_cached_in": 2
+          }
+        },
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.4"
+      },
+      {
+        "id": "gpt-5.5",
+        "field": "long_prompt_multipliers",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "multipliers": {
+            "in_": 2,
+            "out": 1.5,
+            "cached_in": 2,
+            "batch_in": 2,
+            "batch_out": 1.5,
+            "batch_cached_in": 2
+          }
+        },
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.5"
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "field": "price.cache_write",
+        "page": 0.25,
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.6-luna"
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "field": "cache_write_duration",
+        "page": "30m",
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.6-luna"
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "field": "long_prompt_multipliers",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "multipliers": {
+            "in_": 2,
+            "out": 1.5,
+            "cached_in": 2,
+            "cache_write": 2,
+            "batch_in": 2,
+            "batch_out": 1.5,
+            "batch_cached_in": 2
+          }
+        },
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.6-luna"
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "field": "price.cache_write",
+        "page": 6.25,
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.6-sol"
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "field": "price.cache_write_12h",
+        "page": 12.5,
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.6-sol"
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "field": "cache_write_duration",
+        "page": "30m",
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.6-sol"
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "field": "long_prompt_multipliers",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "multipliers": {
+            "in_": 2,
+            "out": 1.5,
+            "cached_in": 2,
+            "cache_write": 2,
+            "cache_write_12h": 2,
+            "batch_in": 2,
+            "batch_out": 1.5,
+            "batch_cached_in": 2
+          }
+        },
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.6-sol"
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "field": "price.cache_write",
+        "page": 2.5,
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.6-terra"
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "field": "cache_write_duration",
+        "page": "30m",
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.6-terra"
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "field": "long_prompt_multipliers",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "multipliers": {
+            "in_": 2,
+            "out": 1.5,
+            "cached_in": 2,
+            "cache_write": 2,
+            "batch_in": 2,
+            "batch_out": 1.5,
+            "batch_cached_in": 2
+          }
+        },
+        "url": "https://developers.openai.com/api/docs/models/gpt-5.6-terra"
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "field": "price.cache_write",
+        "page": 2.5,
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.1-sol"
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "field": "cache_write_duration",
+        "page": "30m",
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.1-sol"
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "field": "long_prompt_multipliers",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "multipliers": {
+            "in_": 2,
+            "out": 1.5,
+            "cached_in": 2,
+            "cache_write": 2,
+            "batch_in": 2,
+            "batch_out": 1.5,
+            "batch_cached_in": 2
+          }
+        },
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.1-sol"
+      },
+      {
+        "id": "gpt-6.2-sol",
+        "field": "price.cache_write",
+        "page": 2.5,
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
+      },
+      {
+        "id": "gpt-6.2-sol",
+        "field": "price.cache_write_12h",
+        "page": 5,
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
+      },
+      {
+        "id": "gpt-6.2-sol",
+        "field": "price.batch_cache_write",
+        "page": 1.25,
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "id": "gpt-6.2-sol",
+        "field": "price.batch_cache_write_12h",
+        "page": 2.5,
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "id": "gpt-6.2-sol",
+        "field": "cache_write_duration",
+        "page": "30m",
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
+      },
+      {
+        "id": "gpt-6.2-sol",
+        "field": "long_prompt_multipliers",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "multipliers": {
+            "in_": 2,
+            "out": 1.5,
+            "cached_in": 2,
+            "cache_write": 2,
+            "cache_write_12h": 2,
+            "batch_in": 2,
+            "batch_out": 1.5,
+            "batch_cached_in": 2,
+            "batch_cache_write": 2,
+            "batch_cache_write_12h": 2
+          }
+        },
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "id": "gpt-6.1-terra",
+        "field": "price.cache_write",
+        "page": 1.25,
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.1-terra"
+      },
+      {
+        "id": "gpt-6.1-terra",
+        "field": "price.cache_write_12h",
+        "page": 2.5,
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.1-terra"
+      },
+      {
+        "id": "gpt-6.1-terra",
+        "field": "price.batch_cache_write",
+        "page": 0.625,
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "id": "gpt-6.1-terra",
+        "field": "price.batch_cache_write_12h",
+        "page": 1.25,
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "id": "gpt-6.1-terra",
+        "field": "cache_write_duration",
+        "page": "30m",
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.1-terra"
+      },
+      {
+        "id": "gpt-6.1-terra",
+        "field": "long_prompt_multipliers",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "multipliers": {
+            "in_": 2,
+            "out": 1.5,
+            "cached_in": 2,
+            "cache_write": 2,
+            "cache_write_12h": 2,
+            "batch_in": 2,
+            "batch_out": 1.5,
+            "batch_cached_in": 2,
+            "batch_cache_write": 2,
+            "batch_cache_write_12h": 2
+          }
+        },
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "id": "gpt-6-luna",
+        "field": "price.cache_write",
+        "page": 0.125,
+        "url": "https://developers.openai.com/api/docs/models/gpt-6-luna"
+      },
+      {
+        "id": "gpt-6-luna",
+        "field": "price.cache_write_12h",
+        "page": 0.25,
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "id": "gpt-6-luna",
+        "field": "price.batch_cache_write",
+        "page": 0.0625,
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "id": "gpt-6-luna",
+        "field": "price.batch_cache_write_12h",
+        "page": 0.125,
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "id": "gpt-6-luna",
+        "field": "cache_write_duration",
+        "page": "30m",
+        "url": "https://developers.openai.com/api/docs/models/gpt-6-luna"
+      },
+      {
+        "id": "gpt-6-luna",
+        "field": "long_prompt_multipliers",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "multipliers": {
+            "in_": 2,
+            "out": 1.5,
+            "cached_in": 2,
+            "cache_write": 2,
+            "cache_write_12h": 2,
+            "batch_in": 2,
+            "batch_out": 1.5,
+            "batch_cached_in": 2,
+            "batch_cache_write": 2,
+            "batch_cache_write_12h": 2
+          }
+        },
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "id": "gpt-6.2-astra",
+        "field": "price.cache_write",
+        "page": 10,
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.2-astra"
+      },
+      {
+        "id": "gpt-6.2-astra",
+        "field": "price.cache_write_12h",
+        "page": 20,
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.2-astra"
+      },
+      {
+        "id": "gpt-6.2-astra",
+        "field": "cache_write_duration",
+        "page": "30m",
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.2-astra"
+      },
+      {
+        "id": "gpt-6.2-astra",
+        "field": "long_prompt_multipliers",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "multipliers": {
+            "in_": 2,
+            "out": 1.5,
+            "cached_in": 2,
+            "cache_write": 2,
+            "cache_write_12h": 2,
+            "batch_in": 2,
+            "batch_out": 1.5,
+            "batch_cached_in": 2
+          }
+        },
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.2-astra"
+      },
+      {
+        "id": "gpt-6.3-astra",
+        "field": "price.cache_write",
+        "page": 10,
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+      },
+      {
+        "id": "gpt-6.3-astra",
+        "field": "price.cache_write_12h",
+        "page": 20,
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+      },
+      {
+        "id": "gpt-6.3-astra",
+        "field": "price.batch_cache_write",
+        "page": 5,
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "id": "gpt-6.3-astra",
+        "field": "price.batch_cache_write_12h",
+        "page": 10,
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "id": "gpt-6.3-astra",
+        "field": "cache_write_duration",
+        "page": "30m",
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+      },
+      {
+        "id": "gpt-6.3-astra",
+        "field": "long_prompt_multipliers",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "multipliers": {
+            "in_": 2,
+            "out": 1.5,
+            "cached_in": 2,
+            "cache_write": 2,
+            "cache_write_12h": 2,
+            "batch_in": 2,
+            "batch_out": 1.5,
+            "batch_cached_in": 2,
+            "batch_cache_write": 2,
+            "batch_cache_write_12h": 2
+          }
+        },
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "id": "gpt-6-astra",
+        "field": "price.cache_write",
+        "page": 12.5,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6-astra",
+        "field": "price.cache_write_12h",
+        "page": 25.0,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "field": "price.cache_write_12h",
+        "page": 5.0,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6-sol",
+        "field": "price.cache_write",
+        "page": 2.5,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6-sol",
+        "field": "price.cache_write_12h",
+        "page": 5.0,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "field": "price.cache_write_12h",
+        "page": 5.0,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "field": "price.cache_write_12h",
+        "page": 0.5,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6-luna",
+        "field": "price.batch_cached_in",
+        "page": 0.005,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6.2-astra",
+        "field": "price.batch_cache_write",
+        "page": 5.0,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6.2-astra",
+        "field": "price.batch_cache_write_12h",
+        "page": 10.0,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6-astra",
+        "field": "price.batch_cached_in",
+        "page": 0.5,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6-astra",
+        "field": "price.batch_cache_write",
+        "page": 6.25,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6-astra",
+        "field": "price.batch_cache_write_12h",
+        "page": 12.5,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "field": "price.batch_cached_in",
+        "page": 0.05,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "field": "price.batch_cache_write",
+        "page": 1.25,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "field": "price.batch_cache_write_12h",
+        "page": 2.5,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6-sol",
+        "field": "price.batch_cached_in",
+        "page": 0.1,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6-sol",
+        "field": "price.batch_cache_write",
+        "page": 1.25,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6-sol",
+        "field": "price.batch_cache_write_12h",
+        "page": 2.5,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "field": "price.batch_cached_in",
+        "page": 0.25,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "field": "price.batch_cache_write",
+        "page": 3.125,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "field": "price.batch_cache_write_12h",
+        "page": 6.25,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "field": "price.batch_cache_write",
+        "page": 1.25,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "field": "price.batch_cache_write_12h",
+        "page": 2.5,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "field": "price.batch_cached_in",
+        "page": 0.01,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "field": "price.batch_cache_write",
+        "page": 0.125,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "field": "price.batch_cache_write_12h",
+        "page": 0.25,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.5",
+        "field": "price.batch_cached_in",
+        "page": 0.25,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.4",
+        "field": "price.batch_cached_in",
+        "page": 0.13,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.4-mini",
+        "field": "price.batch_cached_in",
+        "page": 0.0375,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.4-nano",
+        "field": "price.batch_cached_in",
+        "page": 0.01,
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.4",
+        "field": "long_context",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "input": 5.0,
+          "output": 22.5,
+          "cached_input": 0.5,
+          "batch_input": 2.5,
+          "batch_output": 11.25,
+          "batch_cached_input": 0.25,
+          "unavailable_rate_classes": []
+        },
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.5",
+        "field": "long_context",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "input": 10.0,
+          "output": 45.0,
+          "cached_input": 1.0,
+          "batch_input": 5.0,
+          "batch_output": 22.5,
+          "batch_cached_input": 0.5,
+          "unavailable_rate_classes": []
+        },
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.5-pro",
+        "field": "long_context",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "input": 60.0,
+          "output": 270.0,
+          "unavailable_rate_classes": [
+            "batch_in",
+            "batch_out"
+          ]
+        },
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "field": "long_context",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "input": 0.4,
+          "output": 1.8,
+          "cached_input": 0.04,
+          "cache_write_30m": 0.5,
+          "cache_write_12h": 1.0,
+          "batch_input": 0.2,
+          "batch_output": 0.9,
+          "batch_cached_input": 0.02,
+          "batch_cache_write_30m": 0.25,
+          "batch_cache_write_12h": 0.5,
+          "unavailable_rate_classes": []
+        },
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "field": "long_context",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "input": 10.0,
+          "output": 45.0,
+          "cached_input": 1.0,
+          "cache_write_30m": 12.5,
+          "cache_write_12h": 25.0,
+          "batch_input": 5.0,
+          "batch_output": 22.5,
+          "batch_cached_input": 0.5,
+          "batch_cache_write_30m": 6.25,
+          "batch_cache_write_12h": 12.5,
+          "unavailable_rate_classes": []
+        },
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "field": "long_context",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "input": 4.0,
+          "output": 18.0,
+          "cached_input": 0.4,
+          "cache_write_30m": 5.0,
+          "cache_write_12h": 10.0,
+          "batch_input": 2.0,
+          "batch_output": 9.0,
+          "batch_cached_input": 0.2,
+          "batch_cache_write_30m": 2.5,
+          "batch_cache_write_12h": 5.0,
+          "unavailable_rate_classes": []
+        },
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6-astra",
+        "field": "long_context",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "input": 20.0,
+          "output": 75.0,
+          "cached_input": 2.0,
+          "cache_write_30m": 25.0,
+          "cache_write_12h": 50.0,
+          "batch_input": 10.0,
+          "batch_output": 37.5,
+          "batch_cached_input": 1.0,
+          "batch_cache_write_30m": 12.5,
+          "batch_cache_write_12h": 25.0,
+          "unavailable_rate_classes": []
+        },
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6-luna",
+        "field": "long_context",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "input": 0.2,
+          "output": 0.75,
+          "cached_input": 0.02,
+          "cache_write_30m": 0.25,
+          "cache_write_12h": 0.5,
+          "batch_input": 0.1,
+          "batch_output": 0.375,
+          "batch_cached_input": 0.01,
+          "batch_cache_write_30m": 0.125,
+          "batch_cache_write_12h": 0.25,
+          "unavailable_rate_classes": []
+        },
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6-sol",
+        "field": "long_context",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "input": 4.0,
+          "output": 15.0,
+          "cached_input": 0.4,
+          "cache_write_30m": 5.0,
+          "cache_write_12h": 10.0,
+          "batch_input": 2.0,
+          "batch_output": 7.5,
+          "batch_cached_input": 0.2,
+          "batch_cache_write_30m": 2.5,
+          "batch_cache_write_12h": 5.0,
+          "unavailable_rate_classes": []
+        },
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "field": "long_context",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "input": 4.0,
+          "output": 15.0,
+          "cached_input": 0.2,
+          "cache_write_30m": 5.0,
+          "cache_write_12h": 10.0,
+          "batch_input": 2.0,
+          "batch_output": 7.5,
+          "batch_cached_input": 0.1,
+          "batch_cache_write_30m": 2.5,
+          "batch_cache_write_12h": 5.0,
+          "unavailable_rate_classes": []
+        },
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      },
+      {
+        "id": "gpt-6.2-astra",
+        "field": "long_context",
+        "page": {
+          "threshold_prompt_tokens": 272000,
+          "input": 16.0,
+          "output": 60.0,
+          "cached_input": 0.8,
+          "cache_write_30m": 20.0,
+          "cache_write_12h": 40.0,
+          "batch_input": 8.0,
+          "batch_output": 30.0,
+          "batch_cached_input": 0.4,
+          "batch_cache_write_30m": 10.0,
+          "batch_cache_write_12h": 20.0,
+          "unavailable_rate_classes": []
+        },
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      }
+    ]
+  },
+  "xai": {
+    "aliases": [
+      {
+        "id": "grok-4.20-0309-non-reasoning",
+        "aliases": [
+          "grok-4.20-non-reasoning",
+          "grok-4.20-non-reasoning-latest",
+          "grok-4.20-beta-non-reasoning",
+          "grok-4.20-beta-latest-non-reasoning",
+          "grok-4.20-experimental-beta-0304-non-reasoning",
+          "grok-4.20-experimental-beta-non-reasoning-latest",
+          "grok-4.20-beta-0309-non-reasoning",
+          "grok-4.20-non-reasoning-gv2"
+        ],
+        "url": "https://docs.grok.com/developers/models/grok-4.20-0309-non-reasoning.md"
+      },
+      {
+        "id": "grok-4.20-0309-reasoning",
+        "aliases": [
+          "grok-4.20-reasoning-latest",
+          "grok-4.20",
+          "grok-4.20-reasoning",
+          "grok-4.20-0309",
+          "grok-4.20-beta-0309-reasoning",
+          "grok-4.20-beta",
+          "grok-4.20-beta-0309",
+          "grok-4.20-beta-latest",
+          "grok-4.20-beta-latest-reasoning",
+          "grok-4.20-beta-reasoning",
+          "grok-4.20-experimental-beta-0304-reasoning",
+          "grok-4.20-experimental-beta-0304",
+          "grok-4.20-experimental-beta-reasoning-latest",
+          "grok-4.20-experimental-beta-latest",
+          "grok-4.20-reasoning-gv2"
+        ],
+        "url": "https://docs.grok.com/developers/models/grok-4.20-0309-reasoning.md"
+      },
+      {
+        "id": "grok-4.20-multi-agent-0309",
+        "aliases": [
+          "grok-4.20-multi-agent",
+          "grok-4.20-multi-agent-latest",
+          "grok-4.20-multi-agent-beta-latest",
+          "grok-4.20-multi-agent-experimental-beta-0304",
+          "grok-4.20-multi-agent-experimental-beta-latest",
+          "grok-4.20-multi-agent-beta-0309"
+        ],
+        "url": "https://docs.grok.com/developers/models/grok-4.20-multi-agent-0309.md"
+      },
+      {
+        "id": "grok-4.3",
+        "aliases": [
+          "grok-4.3-latest"
+        ],
+        "url": "https://docs.grok.com/developers/models/grok-4.3.md"
+      },
+      {
+        "id": "grok-4.5",
+        "aliases": [
+          "grok-4.5-latest",
+          "grok-build-latest"
+        ],
+        "url": "https://docs.grok.com/developers/models/grok-4.5.md"
+      },
+      {
+        "id": "grok-4.6",
+        "aliases": [
+          "grok-4.6-latest"
+        ],
+        "url": "https://docs.grok.com/developers/release-notes.md"
+      },
+      {
+        "id": "grok-4.7",
+        "aliases": [
+          "grok-4.7-latest"
+        ],
+        "url": "https://docs.grok.com/developers/release-notes.md"
+      }
+    ]
+  },
+  "deepseek": {
+    "differences": [
+      {
+        "id": "deepseek-flash",
+        "field": "provider_base",
+        "page": true,
+        "url": "https://api-docs.deepseek.com/quick_start/pricing/"
+      }
+    ]
+  },
+  "gemini": {
+    "differences": [
+      {
+        "id": "gemini-3.1-flash-lite",
+        "field": "status",
+        "page": {
+          "state": "current",
+          "shutdown_date": null
+        },
+        "url": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite"
+      },
+      {
+        "id": "gemini-3.1-flash-lite-preview",
+        "field": "status",
+        "page": {
+          "state": "shut_down",
+          "shutdown_date": "2026-05-25",
+          "successor": "gemini-3.1-flash-lite"
+        },
+        "url": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-preview"
+      },
+      {
+        "id": "gemini-2.5-computer-use-preview-10-2025",
+        "field": "status",
+        "page": {
+          "state": "shut_down",
+          "shutdown_date": "2026-07-28",
+          "successor": "gemini-3.8-flash"
+        },
+        "url": "https://aistudio.google.com/docs/models/gemini-2.5-computer-use-preview-10-2025"
+      },
+      {
+        "id": "gemini-2.5-flash-preview-tts",
+        "field": "status",
+        "page": {
+          "state": "scheduled_shutdown",
+          "shutdown_date": "2027-01-30"
+        },
+        "url": "https://aistudio.google.com/docs/models/gemini-2.5-flash-preview-tts"
+      },
+      {
+        "id": "gemini-3.1-flash-tts-preview",
+        "field": "status",
+        "page": {
+          "state": "scheduled_shutdown",
+          "shutdown_date": "2027-01-30"
+        },
+        "url": "https://aistudio.google.com/docs/models/gemini-3.1-flash-tts-preview"
+      }
+    ]
+  },
+  "moonshot": {
+    "differences": [
+      {
+        "id": "kimi-k3.2-flash",
+        "field": "max_output",
+        "page": null,
+        "url": "https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart"
+      },
+      {
+        "id": "kimi-k3.1-pro",
+        "field": "max_output",
+        "page": null,
+        "url": "https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart"
+      },
+      {
+        "id": "kimi-k3.1-pro-highspeed",
+        "field": "max_output",
+        "page": null,
+        "url": "https://platform.kimi.ai/docs/api/models-overview"
+      },
+      {
+        "id": "kimi-k3",
+        "field": "max_output",
+        "page": null,
+        "url": "https://platform.kimi.ai/docs/models"
+      },
+      {
+        "id": "kimi-k3.2-flash",
+        "field": "price.cache_write_1h",
+        "page": 0.6,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      },
+      {
+        "id": "kimi-k3.1-pro",
+        "field": "price.cache_write_1h",
+        "page": 4.0,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      },
+      {
+        "id": "kimi-k3.1-pro-highspeed",
+        "field": "price.cache_write_1h",
+        "page": 8.0,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      },
+      {
+        "id": "kimi-k3",
+        "field": "price.cache_write",
+        "page": 3.0,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      },
+      {
+        "id": "kimi-k3",
+        "field": "price.cache_write_1h",
+        "page": 6.0,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      },
+      {
+        "id": "kimi-k2.7-code",
+        "field": "price.in_",
+        "page": 0.95,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      },
+      {
+        "id": "kimi-k2.7-code",
+        "field": "price.out",
+        "page": 4.0,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      },
+      {
+        "id": "kimi-k2.7-code",
+        "field": "price.cached_in",
+        "page": 0.19,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      },
+      {
+        "id": "kimi-k2.7-code-highspeed",
+        "field": "price.in_",
+        "page": 1.9,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      },
+      {
+        "id": "kimi-k2.7-code-highspeed",
+        "field": "price.out",
+        "page": 8.0,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      },
+      {
+        "id": "kimi-k2.7-code-highspeed",
+        "field": "price.cached_in",
+        "page": 0.38,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      },
+      {
+        "id": "kimi-k2.6",
+        "field": "price.in_",
+        "page": 0.95,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      },
+      {
+        "id": "kimi-k2.6",
+        "field": "price.out",
+        "page": 4.0,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      },
+      {
+        "id": "kimi-k2.6",
+        "field": "price.cached_in",
+        "page": 0.16,
+        "url": "https://platform.kimi.ai/docs/pricing/chat"
+      }
+    ]
+  },
+  "anthropic": {
+    "differences": [
+      {
+        "id": "claude-haiku-4-5",
+        "field": "price",
+        "page": {
+          "input": 1,
+          "output": 5,
+          "cached_input": 0.1,
+          "cache_write_5m": 1.25,
+          "cache_write_1h": 2,
+          "batch_input": 0.5,
+          "batch_output": 2.5,
+          "batch_cached_input": 0.05
+        },
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing"
+      },
+      {
+        "id": "claude-haiku-4-5-20251001",
+        "field": "same_as",
+        "page": "claude-haiku-4-5",
+        "url": "https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions"
+      },
+      {
+        "id": "claude-opus-4-5-20251101",
+        "field": "same_as",
+        "page": "claude-opus-4-5",
+        "url": "https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions"
+      },
+      {
+        "id": "claude-fable-5-1",
+        "field": "price.cache_write",
+        "page": 12.5,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-fable-5-1",
+        "field": "price.cache_write_1h",
+        "page": 20.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-fable-5",
+        "field": "price.cache_write",
+        "page": 12.5,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-fable-5",
+        "field": "price.cache_write_1h",
+        "page": 20.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-5-5",
+        "field": "price.cache_write",
+        "page": 5.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-5-5",
+        "field": "price.cache_write_1h",
+        "page": 8.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-5",
+        "field": "price.cache_write",
+        "page": 6.25,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-5",
+        "field": "price.cache_write_1h",
+        "page": 10.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-4-8",
+        "field": "price.cache_write",
+        "page": 6.25,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-4-8",
+        "field": "price.cache_write_1h",
+        "page": 10.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-4-7",
+        "field": "price.cache_write",
+        "page": 6.25,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-4-7",
+        "field": "price.cache_write_1h",
+        "page": 10.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-4-6",
+        "field": "price.cache_write",
+        "page": 6.25,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-4-6",
+        "field": "price.cache_write_1h",
+        "page": 10.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-4-5",
+        "field": "price.cache_write",
+        "page": 6.25,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-4-5",
+        "field": "price.cache_write_1h",
+        "page": 10.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-4-1",
+        "field": "price.cache_write",
+        "page": 18.75,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-4-1",
+        "field": "price.cache_write_1h",
+        "page": 30.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-4-0",
+        "field": "price.cache_write",
+        "page": 18.75,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-opus-4-0",
+        "field": "price.cache_write_1h",
+        "page": 30.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-sonnet-5-5",
+        "field": "price.cache_write",
+        "page": 2.5,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-sonnet-5-5",
+        "field": "price.cache_write_1h",
+        "page": 4.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-sonnet-5",
+        "field": "price.cache_write",
+        "page": 2.5,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-sonnet-5",
+        "field": "price.cache_write_1h",
+        "page": 4.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-sonnet-4-6",
+        "field": "price.cache_write",
+        "page": 3.75,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-sonnet-4-6",
+        "field": "price.cache_write_1h",
+        "page": 6.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-sonnet-4-5",
+        "field": "price.cache_write",
+        "page": 3.75,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-sonnet-4-5",
+        "field": "price.cache_write_1h",
+        "page": 6.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-sonnet-4-0",
+        "field": "price.cache_write",
+        "page": 3.75,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      },
+      {
+        "id": "claude-sonnet-4-0",
+        "field": "price.cache_write_1h",
+        "page": 6.0,
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      }
+    ]
+  }
+}

@@ -24,6 +24,7 @@ import hashlib
 import functools
 import json
 import os
+import sys
 import random
 import concurrent.futures as cf
 import contextvars
@@ -48,6 +49,31 @@ from ... import config
 # a queued call therefore gets up to (in-process 3) x (queue 10) tries. DETERMINISTIC failures (payload_rejected,
 # refused, truncated, schema, unfunded, deadline) are not in RETRYABLE and break on the first occurrence regardless.
 IN_PROCESS_RETRY_ATTEMPTS = 3
+
+def anthropic_message_reply(message):
+    """Read both Anthropic reply shapes; a cutoff or refusal is never complete."""
+    reason = getattr(message, "stop_reason", None)
+    if reason in ("max_tokens", "refusal", "pause_turn"):
+        return None, "Anthropic reply stopped with %s" % reason
+    blocks = getattr(message, "content", None) or ()
+    tool_inputs = [getattr(block, "input", None) for block in blocks
+                   if getattr(block, "type", None) == "tool_use"]
+    if tool_inputs:
+        return json.dumps(tool_inputs[0]), None
+    return "".join(getattr(block, "text", "") or "" for block in blocks
+                   if getattr(block, "type", None) == "text"), None
+
+
+def merge_anthropic_batch_schema(params, schema, name, model):
+    """Put the shared schema request and any full prompt fallback into a batch row."""
+    from .schema import json_schema_request
+    schema_request = json_schema_request("anthropic", schema, name=name, model=model,
+                                         output_config=params.get("output_config"), route="batch_messages")
+    schema_prompt = schema_request.pop("_schema_prompt", None)
+    schema_request.pop("_schema_fallback_reason", None)
+    if schema_prompt:
+        params["messages"][-1]["content"] += "\n" + schema_prompt
+    params.update(schema_request)
 
 _lock = threading.RLock()
 _warned_successor_pairs = set()
@@ -762,7 +788,12 @@ def known_unserved_reason(vendor, requested, target_lane=None, reasoning=None):
 
     bare = requested.split(":", 1)[-1]
     record = model_record(bare) or {}
-    if record.get("retired_alias_of") or record.get("retired"):
+    import datetime
+    capabilities = record.get("capabilities") or {}
+    if (record.get("retired_alias_of") or record.get("retired") or
+            (capabilities.get("shutdown_date") and
+             capabilities["shutdown_date"] <= datetime.datetime.now(datetime.timezone.utc).date().isoformat()) or
+            capabilities.get("served_successor_id")):
         return "retired"
     if target_lane and bare in (reference_data_accessors.resolve_lane_unserved_ids(target_lane) or ()):
         return "not_served_on_lane"
@@ -843,9 +874,13 @@ def warn_successor_substitution(notice):
         if pair in _warned_successor_pairs:
             return
         _warned_successor_pairs.add(pair)
-    warnings.warn(f"[spendguard] {pair[0]} was replaced by {pair[1]}: {notice['reason']} "
-                  f"({notice['basis']}); price delta per Mtok: {notice['price_delta_per_mtok']}",
-                  UserWarning, stacklevel=2)
+    message = (f"[spendguard] {pair[0]} was replaced by {pair[1]}: {notice['reason']} "
+               f"({notice['basis']}); price delta per Mtok: {notice['price_delta_per_mtok']}")
+    try:
+        warnings.warn(message, UserWarning, stacklevel=2)
+    except UserWarning:
+        # Warning promotion is a caller diagnostic policy, not a transport failure.
+        print(message, file=sys.stderr)
 
 
 def resolve_delegate_model_successor(vendor, model, lane):
@@ -951,6 +986,11 @@ def served_substitute(vendor, requested, *, target_lane=None, force=False, reaso
         _models.add_fact(requested, "served_substitute", successor, confidence=0.9,
                          source=f"catalog successor :: {reason}", verified=False)
         return successor, reason
+    if not target_lane and successor:
+        from spendguard.store.reference_data import model_record
+        successor_record = model_record(successor) or {}
+        if successor_record.get("provider") == vendor:
+            return successor, "vendor-named catalog successor; live model listing unavailable"
     if rec is not None and rec[0] and not rejected_reason:
         return rec[0], reason
     if rec is not None and not rec[0] and not target_lane and not force:

@@ -15,8 +15,8 @@ _lock = new_fork_reset_ledger_state(globals(), "_lock", threading.RLock)
 
 def _ensure_insights_schema(c):
     """Create the insights table (+ living-insight migration columns), graph_nodes / graph_edges (+ indexes), and
-    seg_attribution (+ migration + index). Idempotent; run once per pooled connection by config.pooled_ledger_conn.
-    Other modules (history, models, conv) add THEIR OWN tables on this same connection where they use it."""
+    seg_attribution (+ migration + index) and model facts. Idempotent; run once per pooled connection by
+    config.pooled_ledger_conn. Other modules (history, conv) add their own tables on this same connection."""
     c.execute("""CREATE TABLE IF NOT EXISTS insights(
         id TEXT PRIMARY KEY, ts TEXT, intent TEXT, lesson TEXT,
         evidence TEXT, source TEXT, confidence REAL)""")
@@ -69,6 +69,12 @@ def _ensure_insights_schema(c):
               "(hash TEXT PRIMARY KEY, is_ask INT, model TEXT, ts TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS evidence_class "
               "(hash TEXT PRIMARY KEY, spend_evidence INT, kind TEXT, cost_lesson INT, model TEXT, ts TEXT)")
+    # Model facts use this pooled insights connection. Create their table here so
+    # readers can use it before any model-facts writer has run. The primary key
+    # replaces an older fact for the same model and fact name.
+    c.execute("""CREATE TABLE IF NOT EXISTS model_facts(
+        model TEXT, key TEXT, value TEXT, confidence REAL, source TEXT, verified INTEGER, ts TEXT,
+        PRIMARY KEY (model, key))""")
     c.commit()
 
 

@@ -11,16 +11,17 @@ import textwrap
 import unittest
 
 from spendguard.generate.execution.embed_batch_row_validation import EMBED_BATCH_ROW_SCHEMAS
-from spendguard.generate.work_integrity.output_contract import _check_schema
+from spendguard.generate.work_integrity.output_contract import _check_schema, _check_schema_node
 
 _MUTATED_KEYWORD = "finite"
 
 
 def embed_checker_accessed_keywords():
     """Read keyword accesses from the checker's actual implementation, not a parallel list."""
-    tree = ast.parse(textwrap.dedent(inspect.getsource(_check_schema)))
+    trees = [ast.parse(textwrap.dedent(inspect.getsource(checker)))
+             for checker in (_check_schema, _check_schema_node)]
     keywords = set()
-    for node in ast.walk(tree):
+    for node in (node for tree in trees for node in ast.walk(tree)):
         key = None
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == "schema"

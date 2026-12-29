@@ -703,6 +703,16 @@ _RT_TELL = re.compile(r"chat\.completions\.create|messages\.create|--workers|wor
                       r"\$\d+\.\d{2,}", re.I)   # realtime tells INCL a printed $ cost (result-described runs)
 
 
+def reconstruction_model_cost_with_basis(model, in_tok, out_tok):
+    """Price a reconstruction call and retain provenance when a catalog estimate is needed."""
+    from ... import pricing
+
+    try:
+        return pricing.realtime_cost(model, in_tok, out_tok), None
+    except pricing.PriceUnknownError:
+        return pricing.estimated_model_token_cost(model, None, in_tok, out_tok)
+
+
 def reconstruct_realtime_llm_sync(run=False, sids=None, max_sessions=None, max_chars=14000,
                              find_model=None, consolidate_model=None, model_org_hints=None, max_chunks=None,
                              since=None, drop_batch_context=True):
@@ -728,7 +738,7 @@ def reconstruct_realtime_llm_sync(run=False, sids=None, max_sessions=None, max_c
         chunks = chunks[:max_chunks]
     find_in = sum(max(1, len(_RT_FIND_SYS + ex) // 4) for _, ex in chunks)
     try:
-        est = pricing.realtime_cost(fm, find_in, 200 * max(1, len(chunks)))
+        est, find_price_basis = reconstruction_model_cost_with_basis(fm, find_in, 200 * max(1, len(chunks)))
     except pricing.PriceUnknownError as exc:
         return {"mode": "refused", "chunks": len(chunks), "dropped_batch_context": dropped_batch,
                 "since": since, "find_model": fm, "consolidate_model": cm,
@@ -736,7 +746,8 @@ def reconstruct_realtime_llm_sync(run=False, sids=None, max_sessions=None, max_c
                 "gaps": [{"kind": REALTIME_FIND_PRICE_GAP_KIND, "model": fm, "error": str(exc)}]}
     if not run:
         return {"mode": "estimate", "chunks": len(chunks), "dropped_batch_context": dropped_batch, "since": since,
-                "find_model": fm, "consolidate_model": cm, "find_input_tokens": find_in, "est_find_usd": round(est, 2)}
+                "find_model": fm, "consolidate_model": cm, "find_input_tokens": find_in,
+                "est_find_usd": round(est, 2), "find_price_basis": find_price_basis}
     frags = []                                             # STAGE 1 — FIND (read every chunk)
     for sid, ex in chunks:
         with _call_corpus_accessors.resolve_calls_context(intent="spendguard:realtime_find"):
@@ -777,12 +788,14 @@ def reconstruct_realtime_llm_sync(run=False, sids=None, max_sessions=None, max_c
                 usd, basis = 0.0, "printed"
         else:
             try:
-                usd = round(pricing.realtime_cost(ms, int(rn.get("total_in") or 0), int(rn.get("total_out") or 0)), 2)
+                usd, basis = reconstruction_model_cost_with_basis(
+                    ms, int(rn.get("total_in") or 0), int(rn.get("total_out") or 0))
+                usd = round(usd, 2)
             except pricing.PriceUnknownError as exc:
                 price_gaps.append({"kind": REALTIME_RUN_PRICE_GAP_KIND, "model": ms,
                                    "error": str(exc), "run": dict(rn)})
                 continue
-            basis = "estimated"
+            basis = basis or "estimated"
         if usd <= 0:
             continue
         sid0 = (rn.get("sessions") or [None])[0]

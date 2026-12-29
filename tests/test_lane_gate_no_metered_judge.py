@@ -15,7 +15,7 @@ from spendguard.manage.admission.spend_refusal_error import SpendGateRefused  # 
 bulkgate._eval_prompt_fits = lambda model, prompt, schema: True
 judge_model = "openai:gpt-5.5"
 adapters._LANES.pop("openai", None)
-adapters._lane_for = lambda provider: None
+adapters._lane_for = lambda provider, **_kwargs: None
 bulkgate._execution_accessors.resolve_call = lambda model, prompt, **kwargs: adapters._call_once(
     model, prompt, max_tokens=kwargs["max_tokens"], no_metered_fallback=kwargs["no_metered_fallback"])
 try:

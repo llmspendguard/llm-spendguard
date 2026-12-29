@@ -164,9 +164,22 @@ _JSON_TYPES = {"object": dict, "array": (list, tuple), "string": str, "number": 
 # passed the contract and became 1 downstream — a validator that lets the wrong type through is worse than
 # none, because the caller stops checking. JSON Schema treats them as distinct types and so does this.
 _BOOL_EXCLUDED = ("integer", "number")
+_EVALUATED_SCHEMA_KEYS = frozenset((
+    "$schema", "$id", "$ref", "$defs", "definitions", "title", "description", "default", "examples",
+    "readOnly", "writeOnly", "deprecated", "type", "required", "nonempty", "properties",
+    "additionalProperties", "patternProperties", "propertyNames", "items", "prefixItems",
+    "enum", "const", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+    "minLength", "maxLength", "pattern", "minItems", "maxItems", "uniqueItems", "minProperties",
+    "maxProperties", "allOf", "anyOf", "oneOf", "not", "if", "then", "else",
+    "dependentRequired", "dependentSchemas", "contains", "minContains", "maxContains",
+))
 
 
 _EMPTY_VALUES = (0, 0.0, "", [], {}, None, False)
+
+
+class SchemaEvaluationError(ValueError):
+    """The declared schema cannot be evaluated completely by this local checker."""
 
 
 def _is_empty(v):
@@ -182,9 +195,103 @@ def _check_schema(obj, schema, path="$"):
     (minItems·maxItems·uniqueItems) / object bounds (minProperties·maxProperties·additionalProperties) / properties /
     items. It holds a $0-LANE reply to the SAME declared limits its metered twin gets from the provider's strict mode,
     so a DECLARED constraint (an enum, a range, a forbidden extra key) is never silently passed as 'shape ok'. It is
-    deliberately not spec-complete: the structural COMBINATORS it cannot faithfully validate locally
-    (oneOf/anyOf/allOf/not/if-then-else/$ref) are routed to the metered strict path by needs_enforcement rather than
-    silently ignored here. Raises ValueError naming the exact path that failed."""
+    also checks oneOf/anyOf/allOf and local references against the original root. Other schema features
+    remain outside this local subset. Raises ValueError naming the path that failed."""
+    _assert_schema_evaluable(schema, path, schema)
+    return _check_schema_node(obj, schema, path, schema, frozenset())
+
+
+def _assert_schema_evaluable(schema, path, root):
+    """Reject unsupported assertions anywhere, including an unselected combinator branch."""
+    if not isinstance(schema, dict):
+        return
+    unknown = set(schema) - _EVALUATED_SCHEMA_KEYS
+    if unknown:
+        raise SchemaEvaluationError(f"{path}: unevaluated schema keyword(s): {sorted(unknown)}")
+    ref = schema.get("$ref")
+    if ref is not None:
+        if not isinstance(ref, str) or not ref.startswith("#/"):
+            raise SchemaEvaluationError(f"{path}: external or root reference cannot be checked locally")
+        target = root
+        for part in ref[2:].split("/"):
+            key = part.replace("~1", "/").replace("~0", "~")
+            if not isinstance(target, dict) or key not in target:
+                raise SchemaEvaluationError(f"{path}: unresolved reference {ref!r}")
+            target = target[key]
+    for key in ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas"):
+        for name, child in (schema.get(key) or {}).items():
+            _assert_schema_evaluable(child, f"{path}.{key}.{name}", root)
+    for key in ("items", "additionalProperties", "propertyNames", "contains", "not", "if", "then", "else"):
+        if isinstance(schema.get(key), dict):
+            _assert_schema_evaluable(schema[key], f"{path}.{key}", root)
+    for key in ("allOf", "anyOf", "oneOf", "prefixItems"):
+        for index, child in enumerate(schema.get(key) or ()):
+            _assert_schema_evaluable(child, f"{path}.{key}[{index}]", root)
+
+
+def _check_schema_node(obj, schema, path, root, active_refs):
+    """Validate a schema node while retaining the caller's original reference root."""
+    if not isinstance(schema, dict):
+        if schema is False:
+            raise ValueError(f"{path}: false schema rejects every value")
+        return
+    unknown = set(schema) - _EVALUATED_SCHEMA_KEYS
+    if unknown:
+        raise SchemaEvaluationError(f"{path}: unevaluated schema keyword(s): {sorted(unknown)}")
+    ref = schema.get("$ref")
+    if ref is not None:
+        if not isinstance(ref, str) or not ref.startswith("#/"):
+            raise SchemaEvaluationError(f"{path}: external or root reference cannot be checked locally")
+        if (ref, id(obj)) in active_refs:
+            raise SchemaEvaluationError(f"{path}: recursive reference cannot be checked locally")
+        target = root
+        for part in ref[2:].split("/"):
+            key = part.replace("~1", "/").replace("~0", "~")
+            if not isinstance(target, dict) or key not in target:
+                raise SchemaEvaluationError(f"{path}: unresolved reference {ref!r}")
+            target = target[key]
+        _check_schema_node(obj, target, path, root, active_refs | {(ref, id(obj))})
+    for keyword in ("allOf", "anyOf", "oneOf"):
+        if keyword not in schema:
+            continue
+        branches = schema[keyword]
+        if not isinstance(branches, list):
+            raise ValueError(f"{path}: malformed {keyword} in contract")
+        passed = 0
+        for branch in branches:
+            try:
+                _check_schema_node(obj, branch, path, root, active_refs)
+            except SchemaEvaluationError:
+                raise
+            except ValueError:
+                continue
+            passed += 1
+        if keyword == "allOf" and passed != len(branches):
+            raise ValueError(f"{path}: failed allOf")
+        if keyword == "anyOf" and passed == 0:
+            raise ValueError(f"{path}: failed anyOf")
+        if keyword == "oneOf" and passed != 1:
+            raise ValueError(f"{path}: matched {passed} oneOf branches")
+    if "not" in schema:
+        try:
+            _check_schema_node(obj, schema["not"], path, root, active_refs)
+        except SchemaEvaluationError:
+            raise
+        except ValueError:
+            pass
+        else:
+            raise ValueError(f"{path}: matched forbidden not branch")
+    if "if" in schema:
+        try:
+            _check_schema_node(obj, schema["if"], path, root, active_refs)
+        except SchemaEvaluationError:
+            raise
+        except ValueError:
+            conditional = schema.get("else")
+        else:
+            conditional = schema.get("then")
+        if conditional is not None:
+            _check_schema_node(obj, conditional, path, root, active_refs)
     t = schema.get("type")
     if t:
         # `type` is EITHER a single JSON type name OR a UNION — a LIST of names, the value matching ANY of them
@@ -241,20 +348,53 @@ def _check_schema(obj, schema, path="$"):
             raise ValueError(f"{path}: {len(obj)} items > maxItems {schema['maxItems']}")
         if schema.get("uniqueItems") and len(obj) != len({json.dumps(x, sort_keys=True, default=str) for x in obj}):
             raise ValueError(f"{path}: items are not unique (uniqueItems)")
+        if "contains" in schema:
+            matches = 0
+            for index, item in enumerate(obj):
+                try:
+                    _check_schema_node(item, schema["contains"], f"{path}[{index}]", root, active_refs)
+                except SchemaEvaluationError:
+                    raise
+                except ValueError:
+                    continue
+                matches += 1
+            if matches < schema.get("minContains", 1) or matches > schema.get("maxContains", float("inf")):
+                raise ValueError(f"{path}: contains matched {matches} items")
+        for index, item_schema in enumerate(schema.get("prefixItems") or ()):
+            if index < len(obj):
+                _check_schema_node(obj[index], item_schema, f"{path}[{index}]", root, active_refs)
     if isinstance(obj, dict):                                            # object bounds + additionalProperties
         if "minProperties" in schema and len(obj) < schema["minProperties"]:
             raise ValueError(f"{path}: {len(obj)} properties < minProperties {schema['minProperties']}")
         if "maxProperties" in schema and len(obj) > schema["maxProperties"]:
             raise ValueError(f"{path}: {len(obj)} properties > maxProperties {schema['maxProperties']}")
+        for dependency, names in (schema.get("dependentRequired") or {}).items():
+            if dependency in obj:
+                for name in names:
+                    if name not in obj:
+                        raise ValueError(f"{path}: property {dependency!r} requires {name!r}")
+        for dependency, dependent_schema in (schema.get("dependentSchemas") or {}).items():
+            if dependency in obj:
+                _check_schema_node(obj, dependent_schema, path, root, active_refs)
+        for name in obj:
+            if "propertyNames" in schema:
+                _check_schema_node(name, schema["propertyNames"], f"{path}.{name}", root, active_refs)
+        pattern_properties = schema.get("patternProperties") or {}
+        matched_patterns = set()
+        for pattern, child_schema in pattern_properties.items():
+            for name, value in obj.items():
+                if re.search(pattern, name):
+                    _check_schema_node(value, child_schema, f"{path}.{name}", root, active_refs)
+                    matched_patterns.add(name)
         _ap = schema.get("additionalProperties", True)                   # absent/True = allow; False = forbid; dict = validate each extra
         if _ap is not True:
-            _extra = [k for k in obj if k not in (schema.get("properties") or {})]
+            _extra = [k for k in obj if k not in (schema.get("properties") or {}) and k not in matched_patterns]
             if _ap is False and _extra:
                 raise ValueError(f"{path}: unexpected propert{'y' if len(_extra) == 1 else 'ies'} "
                                  f"{sorted(_extra)} (additionalProperties is false)")
             if isinstance(_ap, dict):
                 for k in _extra:
-                    _check_schema(obj[k], _ap, f"{path}.{k}")
+                    _check_schema_node(obj[k], _ap, f"{path}.{k}", root, active_refs)
     for k in schema.get("required") or ():
         # A required/nonempty ENTRY is a JSON object KEY, so it must be a string. A caller that passed a non-string
         # (e.g. a nested list — `required: [["a"]]`) would make `k in obj` / `obj.get(k)` below try to HASH that value
@@ -278,10 +418,12 @@ def _check_schema(obj, schema, path="$"):
                              f"0/\"\"/[] is absence, not an answer")
     for k, sub in (schema.get("properties") or {}).items():
         if isinstance(obj, dict) and k in obj:
-            _check_schema(obj[k], sub, f"{path}.{k}")
-    if schema.get("items") and isinstance(obj, (list, tuple)):
+            _check_schema_node(obj[k], sub, f"{path}.{k}", root, active_refs)
+    if "items" in schema and isinstance(obj, (list, tuple)):
         for i, v in enumerate(obj):
-            _check_schema(v, schema["items"], f"{path}[{i}]")
+            if i < len(schema.get("prefixItems") or ()):
+                continue
+            _check_schema_node(v, schema["items"], f"{path}[{i}]", root, active_refs)
 
 
 def needs_enforcement(contract):
@@ -296,10 +438,7 @@ def needs_enforcement(contract):
         return False                                   # 'json' / key-list / callable → lenient, prompt+validate is fine
     if contract.get("required") or contract.get("nonempty"):
         return True
-    # Structural COMBINATORS output_contract cannot faithfully validate LOCALLY (oneOf/anyOf/allOf/not/if-then-else, or a
-    # $ref that would need resolving) belong on the metered strict path too: a lane's prompt+validate would SILENTLY
-    # under-enforce them (pass a reply that violates the combinator, since _check_schema does not evaluate them). Route
-    # to enforce so the provider's strict mode holds the shape.
+    # Structural combinators still prefer the metered strict path when it is available.
     if any(k in contract for k in ("oneOf", "anyOf", "allOf", "not", "if", "$ref")):
         return True
     for sub in (contract.get("properties") or {}).values():

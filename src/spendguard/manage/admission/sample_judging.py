@@ -124,14 +124,13 @@ def _build_sample_judge_requests(judge, bar, sample, prompt_fits, eval_schema, s
 
 
 def _plan_sample_judge_requests(judge, bar, sample, prompt_fits, eval_schema, shared_context=""):
-    try:
-        return _build_sample_judge_requests(judge, bar, sample, prompt_fits, eval_schema, shared_context)
-    except ValueError as exc:
-        if str(exc) != "unknown_judge_input_limit":
-            raise
-        return {"method": None, "requests": [], "failure": (
-            f"unknown_judge_input_limit: catalog context_window fact missing for {judge!r}; "
-            "add a sourced context_window fact through the model catalog authoring or sync path")}
+    from spendguard.generate.execution import resolve_safe_input_chars
+    sized = resolve_safe_input_chars(judge, reply_tokens=0, prompt_tokens=0,
+                                     chars_per_token=1, with_basis=True)
+    basis = sized[1] if isinstance(sized, tuple) else None
+    plan = _build_sample_judge_requests(judge, bar, sample, prompt_fits, eval_schema, shared_context)
+    plan["size_basis"] = basis
+    return plan
 
 
 def _eval_chunk_criterion(eligibility, bar):

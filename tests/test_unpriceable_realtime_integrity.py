@@ -24,6 +24,8 @@ INTEGRITY_FAULT_KIND = "realtime"
 INTEGRITY_FAULT_CALLS = 1
 INTEGRITY_FAULT_TOKENS = 1
 INTEGRITY_ZERO_COST = 0.0
+INTEGRITY_KNOWN_CARD = {"in_": INTEGRITY_ZERO_COST, "out": INTEGRITY_ZERO_COST,
+                        "cached_in": INTEGRITY_ZERO_COST, "provider": "openai"}
 INTEGRITY_CONCURRENT_SCANS = 4
 INTEGRITY_RECONSTRUCTION_GAP = "token_cost_reconstruction_unavailable"
 INTEGRITY_TRACEBACK_MARKER = "Traceback"
@@ -47,7 +49,7 @@ INTEGRITY_FAULT_ROWS = tuple(
 def inject_realtime_integrity_unknown_price(model, *args, **kwargs):
     if model == INTEGRITY_UNKNOWN_MODEL:
         raise pricing.PriceUnknownError(model)
-    return INTEGRITY_ZERO_COST
+    return INTEGRITY_KNOWN_CARD
 
 
 def run_concurrent_unpriceable_integrity_scan(_scan):
@@ -68,7 +70,7 @@ integrity_log_output = io.StringIO()
 integrity_log_handler = logging.StreamHandler(integrity_log_output)
 cost_integrity.COST_INTEGRITY_LOGGER.addHandler(integrity_log_handler)
 try:
-    with patch.object(pricing_accessors, "priced_realtime_cost", side_effect=inject_realtime_integrity_unknown_price) as integrity_price:
+    with patch.object(pricing_accessors, "priced_model_rates", side_effect=inject_realtime_integrity_unknown_price) as integrity_price:
         with ThreadPoolExecutor(max_workers=INTEGRITY_CONCURRENT_SCANS) as integrity_scan_pool:
             integrity_scan_results = list(integrity_scan_pool.map(
                 run_concurrent_unpriceable_integrity_scan, range(INTEGRITY_CONCURRENT_SCANS)))

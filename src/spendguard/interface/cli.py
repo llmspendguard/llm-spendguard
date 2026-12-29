@@ -961,7 +961,11 @@ def cli_core_migrate(rest, cmd, argv):
 def cli_core_providers(rest, cmd, argv):
         from .. import pricing as p
         for prov, models in sorted(p.providers().items()):
-            print(f"{prov} ({len(models)}): {', '.join(sorted(models))}")
+            displayed = []
+            for model in sorted(models):
+                state = (p.price(model, provider=prov).get("batch_state") or {}).get("state", "not_stated")
+                displayed.append(f"{model} [Batch: {state}]")
+            print(f"{prov} ({len(models)}): {', '.join(displayed)}")
         return 0
 
 
@@ -1145,6 +1149,8 @@ def cli_core_price(rest, cmd, argv):
         print(f"priced {model}: ${entry['in_']}/1M in · ${entry['out']}/1M out  (source: {entry['_source']})")
         if entry.get('_kept_rate_classes'):
             print(f"  kept rate classes: {', '.join(entry['_kept_rate_classes'])}")
+        if entry.get("batch_notice"):
+            print(f"  {entry['batch_notice']}")
         print(f"  authored in {path}; the in-memory price table refreshes on the next read.")
         print(f"  Past UNPRICED rows for {model}")
         print("  can be re-costed with `spendguard reprice --model %s`." % model)
@@ -1392,13 +1398,17 @@ def cli_core_keys(rest, cmd, argv):
 
 def cli_core_check_prices(rest, cmd, argv):
         from .. import pricing as p
-        v, days, stale = p.freshness()
+        v, days, stale, pending = p.freshness()
         flag = f"  ⚠️ STALE (>{p.STALE_AFTER_DAYS}d) — re-verify against the source below" if stale else "  (fresh)"
         print(f"prices verified {v} ({days} days ago){flag}")
         print(f"  source : {p.PRICING_SOURCE}")
         print("  config : spendguard price <model> --in <rate> --out <rate> --source <URL> --verified YYYY-MM-DD")
         for prov, models in sorted(p.providers().items()):
             print(f"  {prov}: {len(models)} models")
+        count = sum(len(models) for models in pending.values())
+        print(f"  served models needing vendor check: {count}")
+        for provider, models in pending.items():
+            print(f"    {provider}: {', '.join(models)}")
         from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError
         try:                                              # capability coverage/completeness pointer (full detail: `metadata`)
             from .. import metadata_audit as _ma

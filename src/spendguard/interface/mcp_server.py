@@ -276,7 +276,8 @@ def _catalogue():
             pricing.note_unpriced(model)
             continue
         out.append(dict(id=f"{provider}:{model}", model=model, provider=provider,
-                        in_usd_per_m=rates.get("in_"), out_usd_per_m=rates.get("out"), source="curated"))
+                        in_usd_per_m=rates.get("in_"), out_usd_per_m=rates.get("out"),
+                        batch_state=rates.get("batch_state"), source="curated"))
     return sorted(out, key=lambda row: (row["provider"] or "~", row["model"]))
 
 

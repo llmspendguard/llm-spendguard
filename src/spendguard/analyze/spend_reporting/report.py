@@ -332,7 +332,7 @@ def generate_report(a):
     mt, mw, mm = (gate.resolve_meta_spent_since(tstr), gate.resolve_meta_spent_since(week_start), gate.resolve_meta_spent_since(month_start))
     if mt or mw or mm:
         print(f"{'spendguard meta (advisor)':<30}{'$%.2f' % mt:>11}{'$%.2f' % mw:>12}{'$%.2f' % mm:>12}   (own cap; not in TOTAL)")
-    _v, _days, _stale = pricing.freshness()
+    _v, _days, _stale, _pending = pricing.freshness()
     if _stale:
         print(f"  ⚠️ PRICE TABLE STALE: verified {_v} ({_days}d ago). Re-verify vs {pricing.PRICING_SOURCE} and update prices.json (`spendguard check-prices`).")
     if anth.UNKNOWN_MODELS:

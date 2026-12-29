@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from spendguard import adapters, storm_route, storm_submit
 from spendguard.storm_coalescer import StormCoalescer
 
-STORM_GUARD_MODEL = "openai:gpt-5-mini"
+STORM_GUARD_MODEL = "openai:gpt-6.1-terra"
 STORM_GUARD_INTENT = "test:storm-contract-fault-isolation"
 STORM_GUARD_SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}},
                       "required": ["ok"], "additionalProperties": False}

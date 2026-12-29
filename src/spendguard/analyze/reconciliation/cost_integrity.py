@@ -18,18 +18,28 @@ _CEIL_EPS = 1e-6     # relative float-rounding tolerance comparing cost to the c
 
 def _max_token_cost(model, in_tok, out_tok, batch):
     """The MAXIMUM cost the pricing model can assign to these tokens: every input token billed as a cache WRITE at
-    the largest write multiplier the model defines (pricing accessor's one-hour multiplier), output at list. No honest
+    the largest documented cache-write rate for the model, with output at list. No honest
     call can cost more, so a recorded cost above this is a provable token UNDER-RECORDING — not a judgement. None
     when the model is unpriced (the bound is unknowable). Decomposed via the public cost fns (input-only + output-
     only) so it tracks their real rates for realtime vs batch without re-deriving the per-model price table."""
     if in_tok is None or out_tok is None:
         return None
-    fn = pricing_accessors.priced_batch_cost if batch else pricing_accessors.priced_realtime_cost
-    in_only = fn(model, int(in_tok), 0)
-    out_only = fn(model, 0, int(out_tok))
-    if in_only is None or out_only is None:
+    try:
+        card = pricing_accessors.priced_model_rates(model)
+        tokens = int(in_tok)
+        candidates = [pricing_accessors.priced_card_token_cost(card, tokens, int(out_tok), 0, batch,
+                                                                model=model)]
+        for duration in ("5m", "1h", "12h"):
+            kwargs = {"cache_creation_tok" if duration == "5m" else
+                      f"cache_creation_{duration}_tok": tokens}
+            try:
+                candidates.append(pricing_accessors.priced_card_token_cost(
+                    card, 0, int(out_tok), 0, batch, model=model, **kwargs))
+            except (ValueError, pricing_accessors.price_unknown_error_type()):
+                continue
+    except pricing_accessors.price_unknown_error_type():
         return None
-    return float(in_only) * float(pricing_accessors.cache_write_1h_multiplier()) + float(out_only)
+    return max(candidates)
 
 
 def _reconstruct_split_token_cost(model, in_tok, out_tok, cache_read_tok, cache_write_tok, batch,
@@ -43,20 +53,16 @@ def _reconstruct_split_token_cost(model, in_tok, out_tok, cache_read_tok, cache_
     if any(value is None or not math.isfinite(float(value)) or float(value) < 0 for value in counts):
         raise ValueError(f"Incomplete or invalid token axes: {counts!r}")
     rates = pricing_accessors.priced_model_rates(model, as_of=charge_date) if recorded_rates is None else recorded_rates
-    input_key, output_key = ("batch_in", "batch_out") if batch else ("in_", "out")
     read_key = "batch_cached_in" if batch else "cached_in"
-    input_rate, output_rate = rates[input_key], rates[output_key]
-    read_rate = rates[read_key] if cache_read_tok else 0
-    write_rate = rates.get("cache_write")
-    if write_rate is None:
-        if cache_write_tok and rates.get("provider") != "anthropic":
-            raise ValueError(f"No authoritative cache-write rate for {model!r}: {rates!r}")
-        write_rate = input_rate * pricing_accessors.cache_write_5m_multiplier()
-    components = tuple(float(tokens) * float(rate) / pricing_accessors.one_million()
-                       for tokens, rate in zip(counts, (input_rate, output_rate, read_rate, write_rate)))
-    if not all(math.isfinite(component) and component >= 0 for component in components):
-        raise ValueError(f"Invalid priced token components: {components!r}")
-    return sum(components)
+    if cache_read_tok:
+        rates[read_key]
+    if cache_write_tok and rates.get("cache_write") is None and rates.get("provider") != "anthropic":
+        raise ValueError(f"No authoritative cache-write rate for {model!r}: {rates!r}")
+    cost = pricing_accessors.priced_card_token_cost(
+        rates, in_tok + cache_read_tok, out_tok, cache_read_tok, batch, cache_write_tok, model=model)
+    if not math.isfinite(cost) or cost < 0:
+        raise ValueError(f"Invalid priced token cost: {cost!r}")
+    return cost
 
 
 def _recorded_token_rates_from_axes(kind, stamped_axes):
@@ -94,7 +100,7 @@ def classify_impossible_cost_buckets(rows, *, gaps=None):
                 unpriced += 1
                 if gaps is not None:
                     gaps.append({**identity, "gap": "token_cost_reconstruction_unavailable",
-                                 "error": "pricing returned no token cost"})
+                                 "error": f"pricing returned no token cost for {model!r}"})
                 continue
             lc = float(ledger_cost)
             if not math.isfinite(lc) or lc < 0:

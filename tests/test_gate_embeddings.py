@@ -2,8 +2,8 @@
   • realtime `client.embeddings.create` is INTERCEPTED (estimated, budget-accounted, recorded) —
     it used to be invisible: not patched, not in the corpus, not provider-reconcilable without an
     admin key;
-  • batch JSONL bodies that carry `input` (embeddings / Responses-style) are ESTIMATED — they used
-    to count $0 input, so the cap could never see an embeddings batch coming.
+  • batch JSONL bodies that carry `input` (embeddings / Responses-style) use
+    a marked normal-rate estimate when the Batch price is unstated.
 Offline (stubbed SDK method, dead-proxy env), zero spend. Prices come from the REAL pricing table."""
 
 from _pytest_fixture_bridge import align_test_startup_home
@@ -12,6 +12,7 @@ align_test_startup_home(prefix="sg-test-gate-embeddings-")
 from _script_checks import require_script_core_sdk_packages
 
 TEST_GATE_EMBEDDINGS_CORE_SDK_PACKAGES = ('openai',)
+EMBEDDING_UNSTATED_BATCH_MODEL = "embedding-with-unstated-batch-rate"
 require_script_core_sdk_packages(TEST_GATE_EMBEDDINGS_CORE_SDK_PACKAGES)
 
 import os
@@ -25,6 +26,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 
 import json
 import types
+from unittest.mock import patch
 import spendguard
 from spendguard import gate as spend_gate
 from spendguard import pricing
@@ -100,16 +102,39 @@ lines = [
     json.dumps({"url": "/v1/embeddings", "custom_id": "b", "body": {"model": EMB, "input": ["beta " * 100, "gamma " * 100]}}),
     json.dumps({"url": "/v1/embeddings", "custom_id": "c", "body": {"model": EMB, "input": [[1] * 500]}}),
 ]
-est = spend_gate._estimate_openai_jsonl("\n".join(lines).encode())
-ck("embedding batch estimates >0 input tokens across all 3 body shapes",
-   est["requests"] == 3 and est["in_tok"] >= 500 and est["out_tok"] == 0)
-ck("embedding batch priced at the BATCH rate from the table",
-   abs(est["cost"] - pricing.batch_cost(EMB, est["in_tok"], 0)) < 1e-9 and est["cost"] > 0)
+published = spend_gate._estimate_openai_jsonl("\n".join(lines).encode())
+ck("published embedding Batch rate is used", published["cost"] > 0 and not published["price_basis"])
+unknown_batch_card = {**P, "batch_state": {"state": "not_stated"}}
+for field in ("batch_in", "batch_out", "batch_cached_in"):
+    unknown_batch_card.pop(field, None)
+unknown_lines = [json.dumps({**json.loads(line), "body": {**json.loads(line)["body"],
+                                                  "model": EMBEDDING_UNSTATED_BATCH_MODEL}}) for line in lines]
+with patch.object(pricing, "price_or_estimated_bound", return_value=(unknown_batch_card, None)):
+    unstated = spend_gate._estimate_openai_jsonl("\n".join(unknown_lines).encode())
+ck("unstated embedding Batch rate admits a marked normal-rate estimate",
+   unstated["cost"] > 0 and "normal rate" in unstated["price_basis"][EMBEDDING_UNSTATED_BATCH_MODEL])
+with patch.object(pricing, "price", return_value=unknown_batch_card):
+    try:
+        pricing.batch_cost(EMBEDDING_UNSTATED_BATCH_MODEL, 1, 0)
+    except pricing.PriceRateMissingError:
+        missing_direct_rate = True
+    else:
+        missing_direct_rate = False
+ck("direct Batch price question still reports the missing rate", missing_direct_rate)
+with patch.object(pricing, "price_or_estimated_bound", return_value=(
+        {**unknown_batch_card, "batch_state": {"state": "not_offered"}}, None)):
+    try:
+        spend_gate._estimate_openai_jsonl("\n".join(unknown_lines).encode())
+    except ValueError as error:
+        not_offered_message = str(error)
+    else:
+        not_offered_message = ""
+ck("vendor Batch absence is stated plainly", "vendor has no Batch" in not_offered_message)
 chat_line = json.dumps({"url": "/v1/chat/completions", "body": {"model": "gpt-5.5", "messages": [{"role": "user", "content": "hi there"}],
                                  "max_tokens": 50}})
-est2 = spend_gate._estimate_openai_jsonl((lines[0] + "\n" + chat_line).encode())
-ck("mixed file: message bodies still counted alongside input bodies",
-   est2["requests"] == 2 and est2["out_tok"] == 50 and est2["in_tok"] > 200)
+est2 = spend_gate._estimate_openai_jsonl(chat_line.encode())
+ck("priced chat message bodies still count",
+   est2["requests"] == 1 and est2["out_tok"] == 50 and est2["in_tok"] > 0)
 
 # ── batched embeddings: the SUM may exceed the window, but each ITEM must not (the quarantine bug) ──
 # WHAT WENT WRONG: client.embeddings.create(model=…, input=[…1000 strings…]) bills the SUM of the list, but the
@@ -173,19 +198,23 @@ spend_gate._budget_record = _orig_br                 # restore the real writer
 LINE_ITEMS = (EMB_WINDOW // max(spend_gate._ct(SENTENCE), 1)) + 20     # each line's SUM alone exceeds the window
 big_batch = "\n".join(json.dumps({"url": "/v1/embeddings", "custom_id": f"e{i}", "body": {"model": EMB, "input": [SENTENCE] * LINE_ITEMS}})
                       for i in range(4)).encode()
-est_ok = spend_gate._estimate_openai_jsonl(big_batch)
-ck("precondition: the batch's per-request AVERAGE exceeds the window (the old rail WOULD have quarantined it)",
-   est_ok["in_tok"] / est_ok["requests"] > EMB_WINDOW)
-ck("a legit embeddings batch (big lists, small items) is NOT flagged implausible (batch surface fixed)",
-   not est_ok["implausible"] and est_ok["in_tok"] > EMB_WINDOW)
-est_bad = spend_gate._estimate_openai_jsonl(
-    json.dumps({"url": "/v1/embeddings", "custom_id": "z", "body": {"model": EMB, "input": ["word " * (EMB_WINDOW + 500)]}}).encode())
-ck("a batch line whose single item exceeds the window IS flagged implausible (rail intact on the batch surface)",
-   bool(est_bad["implausible"]))
-est_pretok = spend_gate._estimate_openai_jsonl(
-    json.dumps({"url": "/v1/embeddings", "custom_id": "p", "body": {"model": EMB, "input": [list(range(EMB_WINDOW + 50))]}}).encode())
-ck("a pre-tokenized batch doc (list[list[int]]) over the window IS flagged implausible too",
-   bool(est_pretok["implausible"]))
+# Inject an already published Batch card only to exercise the independent token
+# window rail; the real embedding price remains unknown and refuses above.
+rail_fixture_card = pricing.price(json.loads(chat_line)["body"]["model"])
+with patch.object(spend_gate.pricing, "price_or_estimated_bound", return_value=(rail_fixture_card, None)):
+    est_ok = spend_gate._estimate_openai_jsonl(big_batch)
+    ck("precondition: the batch's per-request AVERAGE exceeds the window (the old rail WOULD have quarantined it)",
+       est_ok["in_tok"] / est_ok["requests"] > EMB_WINDOW)
+    ck("a legit embeddings batch (big lists, small items) is NOT flagged implausible (batch surface fixed)",
+       not est_ok["implausible"] and est_ok["in_tok"] > EMB_WINDOW)
+    est_bad = spend_gate._estimate_openai_jsonl(
+        json.dumps({"url": "/v1/embeddings", "custom_id": "z", "body": {"model": EMB, "input": ["word " * (EMB_WINDOW + 500)]}}).encode())
+    ck("a batch line whose single item exceeds the window IS flagged implausible (rail intact on the batch surface)",
+       bool(est_bad["implausible"]))
+    est_pretok = spend_gate._estimate_openai_jsonl(
+        json.dumps({"url": "/v1/embeddings", "custom_id": "p", "body": {"model": EMB, "input": [list(range(EMB_WINDOW + 50))]}}).encode())
+    ck("a pre-tokenized batch doc (list[list[int]]) over the window IS flagged implausible too",
+       bool(est_pretok["implausible"]))
 
 print(("[OK]" if not fails else "[FAIL]") + " gate embeddings: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

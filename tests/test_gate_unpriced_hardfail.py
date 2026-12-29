@@ -18,7 +18,7 @@ for name in list(sys.modules):
         del sys.modules[name]
 
 from spendguard import gate, pricing  # noqa: E402
-from test_gate_unpriced_admission import UNPRICED_TEST_MODEL, assert_unpriced_gate_policy  # noqa: E402
+from test_gate_unpriced_admission import UNPRICED_TEST_MODEL, assert_estimated_realtime_gate_policy  # noqa: E402
 
 fails = []
 
@@ -33,7 +33,7 @@ model = "totally-unknown-hardfail-test"
 for forced in (False, True):
     with patch.dict(os.environ, {"GATE_FORCE": "1" if forced else "0"}), \
          patch.object(pricing, "realtime_cost", side_effect=pricing.PriceUnknownError(UNPRICED_TEST_MODEL)):
-        assert_unpriced_gate_policy(lambda: gate._rt_precheck("openai", UNPRICED_TEST_MODEL, 100, 10), "realtime")
+        assert_estimated_realtime_gate_policy(lambda: gate._rt_precheck("openai", UNPRICED_TEST_MODEL, 100, 10))
 
 with patch.dict(os.environ, {"GATE_FORCE": "0"}), \
      patch.object(pricing, "realtime_cost", return_value=0.0), \

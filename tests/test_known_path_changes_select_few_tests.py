@@ -28,6 +28,7 @@ VERSION_HELPER = 'tests/_version_helper.py'
 VERSION_HELPER_USER = 'tests/test_uses_version_helper.py'
 CHANGELOG_READER = 'tests/test_reads_changelog.py'
 RECORD_READER = 'tests/test_reads_records.py'
+CATALOG_REVIEW_TEST = 'tests/test_catalog_batch_state_contract.py'
 PRODUCT_TEST = 'tests/test_runs_product.py'
 INCOMPLETE_TEST = 'tests/test_incomplete_record.py'
 UNRELATED_TESTS = tuple(f'tests/test_unrelated_{number}.py' for number in range(20))
@@ -46,7 +47,7 @@ class ScratchSelectionRepository:
         self.git('init', '-q', '-b', 'main')
         existing = [directory + 'existing.json' for directory in RECORD_DIRECTORIES]
         self.suite = sorted({*policy.CORE_TEST_REASONS, VERSION_NAMER, VERSION_HELPER_USER, CHANGELOG_READER,
-                             RECORD_READER, PRODUCT_TEST, INCOMPLETE_TEST, *UNRELATED_TESTS})
+                             RECORD_READER, CATALOG_REVIEW_TEST, PRODUCT_TEST, INCOMPLETE_TEST, *UNRELATED_TESTS})
         self.paths = {test: [VERSION_FILE, test] for test in self.suite}
         self.paths[CHANGELOG_READER].append(CHANGELOG)
         self.paths[RECORD_READER] += existing
@@ -110,6 +111,20 @@ def test_added_record_selects_only_the_tests_that_read_its_directory():
             repository.write({added: '{}\n'})
             assert_selected_exactly(repository.select(), RECORD_READER)
             (repository.root / added).unlink()
+    scratch_selection_case(case)
+
+
+def test_added_catalog_review_artifacts_select_the_review_contract():
+    def case(repository):
+        files = {directory + 'review.json': '{}\n'
+                 for directory in policy.SELECTION_DECLARED_PATH_TESTS}
+        files.update({directory + 'report.md': '# Report\n'
+                      for directory in policy.SELECTION_DECLARED_PATH_TESTS})
+        repository.write(files)
+        assert_selected_exactly(repository.select(), CATALOG_REVIEW_TEST)
+        repository.commit(files)
+        repository.write({path: content + 'updated\n' for path, content in files.items()})
+        assert_selected_exactly(repository.select(), CATALOG_REVIEW_TEST)
     scratch_selection_case(case)
 
 
@@ -185,6 +200,7 @@ def test_declared_paths_match_the_repository():
 if __name__ == '__main__':
     failures = 0
     for check in (test_added_record_selects_only_the_tests_that_read_its_directory,
+                  test_added_catalog_review_artifacts_select_the_review_contract,
                   test_version_and_changelog_change_selects_only_their_readers,
                   test_unpublished_merge_base_map_uses_the_nearest_recorded_ancestor,
                   test_any_other_version_file_change_selects_every_test_that_loads_it,

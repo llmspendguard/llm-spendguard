@@ -64,9 +64,23 @@ def test_partial_sourced_facts_keep_known_nested_fields():
     assert merged_price["out"] == 2
 
 
+def test_local_opus_record_inherits_packaged_structured_output_facts():
+    identifier = "claude-opus-5-6"
+    local = {"models": {identifier: {"id": identifier, "provider": "anthropic",
+                                     "price": {"in_": 4, "out": 20, "source": "vendor",
+                                               "verified": "2026-12-28"}}}}
+    with TemporaryDirectory(prefix=__name__) as directory, patch.object(config, "HOME", Path(directory)):
+        Path(model_catalog.catalog_authoring_path()).write_text(json.dumps(local))
+        record = model_catalog.model_record(identifier)
+        assert record["context_window"]["value"] == 1_000_000
+        assert model_catalog.anthropic_forced_tool_choice_fact(identifier) is False
+        assert record["price"]["cache_write_1h"] == 8
+
+
 if __name__ == "__main__":
     test_overlay_unknown_fields_keep_shipped_facts()
     test_overlay_sourced_freshness_and_unsourced_precedence()
     test_null_price_keeps_shipped_price()
     test_partial_sourced_facts_keep_known_nested_fields()
+    test_local_opus_record_inherits_packaged_structured_output_facts()
     print("catalog overlay field merge: PASS")

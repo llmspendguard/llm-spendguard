@@ -39,6 +39,8 @@ KIMI_SERVER_TOKEN_FILENAME = "server.token"
 KIMI_SERVER_INSTANCE_SUFFIX = ".json"
 KIMI_SERVER_URL_SCHEME = "http"
 KIMI_PROCESS_EXISTENCE_SIGNAL = 0
+KIMI_STACK_OVERFLOW_DIAGNOSTIC = "RangeError: Maximum call stack size exceeded"
+KIMI_REGEX_STACK_OVERFLOW_DIAGNOSTIC = "Invalid regular expression: Maximum call stack size exceeded"
 from .lane_work_directories import KIMI_WORK_DIRECTORY_PREFIX
 
 
@@ -193,6 +195,15 @@ def kimi_prompt_travels_as_argument(model):
     return not (_daemon_enabled() and _warm_model_eligible(model))
 
 
+def kimi_prompt_command(executable, prompt, model):
+    """Build the cold CLI command used both for execution and its argument-space ceiling."""
+    command = [executable, "-p", prompt, "--output-format", "stream-json"]
+    alias = _kimi_model_alias(model)
+    if alias:
+        command += ["-m", alias]
+    return command
+
+
 def _kimi_model_alias(model):
     """Requested model id → the Kimi Code CLI -m alias, by EXACT identity against the plan's DECLARED models (looked
     up live from config.toml): the alias key (kimi-code/k3), its bare `model` field (k3), or the requested id with a
@@ -241,6 +252,10 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     if not exe:
         return {"error": "kimi CLI not found"}
     full = (f"{system.strip()}\n\n{prompt}" if system else prompt)
+    from .lane_health import refuse_uncarriable_lane_prompt
+    if refusal := refuse_uncarriable_lane_prompt("kimi-code", full, model=model, as_argument=(
+            agentic or kimi_prompt_travels_as_argument(model))):
+        return refusal
     # ACP has a neutral workspace and cannot execute a delegated repo-editing job.
     if not agentic and not kimi_prompt_travels_as_argument(model):
         from ... import kimi_daemon
@@ -275,13 +290,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             timeout = max(0.0, task_deadlines.execution_deadline - time.monotonic())
             if timeout <= 0:
                 return {"error": "kimi task deadline expired"}
-    from .lane_health import refuse_uncarriable_lane_prompt
-    if refusal := refuse_uncarriable_lane_prompt("kimi-code", full, as_argument=True):
-        return refusal
-    cmd = [exe, "-p", full, "--output-format", "stream-json"]
-    alias = _kimi_model_alias(model)
-    if alias:
-        cmd += ["-m", alias]
+    cmd = kimi_prompt_command(exe, full, model)
     from ... import config
     env = config.lane_exec_env(exe)   # strip EVERY provider's metered key and expose the CLI's co-located runtime; a
     #                                   kimi lane must never carry MOONSHOT_API_KEY (that would bill the metered API)
@@ -312,6 +321,15 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         )
         r = decode_lane_completed_output(r)
         if r.returncode != 0:
+            diagnostic_lines = {line.strip() for output in (r.stderr, r.stdout)
+                                for line in (output or "").splitlines()}
+            if diagnostic_lines.intersection((KIMI_STACK_OVERFLOW_DIAGNOSTIC,
+                                              KIMI_REGEX_STACK_OVERFLOW_DIAGNOSTIC)):
+                from spendguard.manage.token_operations import LANE_PROMPT_OVER_CARRYING_LIMIT
+                return {"error": "kimi rejected the prompt at its program argument and environment limit",
+                        "reason": LANE_PROMPT_OVER_CARRYING_LIMIT, "prompt_bytes": len(full.encode("utf-8")),
+                        "carrying_limit_source": "kimi program stack overflow diagnostic",
+                        "stderr": r.stderr, "stdout": r.stdout, "exit_status": r.returncode}
             return {"error": r.stderr or r.stdout or "kimi exited non-zero", "stderr": r.stderr,
                     "stdout": r.stdout, "exit_status": r.returncode}
         text = _kimi_assistant_text(r.stdout)

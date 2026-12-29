@@ -45,7 +45,14 @@ import tempfile
 from spendguard.store.configuration import sync_published_directory as _catalog_sync_directory
 
 from .catalog_provenance import PROVENANCE_AUTHORED, PROVENANCE_SOURCED
-from .catalog_seed_rendering import CatalogUnsupportedModelFields, render_catalog_seed
+from .catalog_seed_rendering import (
+    BATCH_ALL_RATE_FIELDS as CATALOG_ALL_BATCH_RATE_FIELDS,
+    BATCH_RATE_FIELDS as CATALOG_BATCH_RATE_FIELDS,
+    BATCH_STATE_NOT_STATED, BATCH_STATE_PUBLISHED,
+    catalog_batch_state_problems,
+    CatalogUnsupportedModelFields,
+    render_catalog_seed,
+)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _CATALOG_JSON_FILENAME = "model_catalog.json"
@@ -90,6 +97,14 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.embed_max_batch.source": ("str", "required"),
     "capabilities.embed_max_batch.value": ("positive_int", "required"),
     "capabilities.function_calling": ("bool", "optional"),
+    "capabilities.forced_tool_choice": ("dict", "optional"),
+    "capabilities.forced_tool_choice.value": ("bool", "required"),
+    "capabilities.forced_tool_choice.source": ("str", "required"),
+    "capabilities.forced_tool_choice.verified": ("date", "required"),
+    "capabilities.structured_output_earlier_rules": ("dict", "optional"),
+    "capabilities.structured_output_earlier_rules.value": ("bool", "required"),
+    "capabilities.structured_output_earlier_rules.source": ("str", "required"),
+    "capabilities.structured_output_earlier_rules.verified": ("date", "required"),
     "capabilities.image_input": ("dict", "optional"),
     "capabilities.image_input.formats": ("list", "required"),
     "capabilities.image_input.header": ("dict", "required"),
@@ -101,14 +116,23 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.image_input.min_side_px": ("positive_int", "required"),
     "capabilities.image_input.source": ("str", "required"),
     "capabilities.image_input.token_rule_basis": ("str", "nullable"),
+    "capabilities.image_input_source": ("str", "optional"),
+    "capabilities.image_rules_absent_reason": ("str", "optional"),
+    "capabilities.lane_use_absent_reason": ("str", "optional"),
     "capabilities.long_context": ("dict", "optional"),
     "capabilities.long_context.header": ("dict", "required"),
     "capabilities.long_context.source": ("str", "required"),
     "capabilities.long_context.value": ("positive_int", "required"),
     "capabilities.ltsafe_support_until": ("date", "optional"),
     "capabilities.mode": ("str", "required"),
+    "capabilities.mode_source": ("str", "optional"),
+    "capabilities.mode_verified": ("date", "optional"),
     "capabilities.aliases_exempt_reason": ("str", "optional"),
+    "capabilities.batch_api_exempt_reason": ("str", "optional"),
+    "capabilities.context_window_exempt_reason": ("str", "optional"),
     "capabilities.reasoning_exempt_reason": ("str", "optional"),
+    "capabilities.reasoning_efforts_absent_reason": ("str", "optional"),
+    "capabilities.reasoning_efforts": ("list", "optional"),
     # A chat model whose provider publishes NO authoritative output-token max declares that here (a non-empty,
     # reviewed reason). The completeness audit then exempts output_ceiling for it (it floors at runtime) instead of
     # fabricating a ceiling value — empty > wrong. Sits beside capabilities.mode, which already gates field
@@ -117,6 +141,10 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.parallel_function_calling": ("bool", "optional"),
     "capabilities.pdf_input": ("bool", "optional"),
     "capabilities.prompt_caching": ("bool", "optional"),
+    "capabilities.implicit_cache_writes": ("dict", "optional"),
+    "capabilities.implicit_cache_writes.value": ("bool", "required"),
+    "capabilities.implicit_cache_writes.source": ("str", "required"),
+    "capabilities.implicit_cache_writes.verified": ("date", "required"),
     "capabilities.question_context_tokens": ("positive_int", "optional"),
     "capabilities.regional_endpoint": ("dict", "optional"),
     "capabilities.regional_endpoint.host": ("str", "required"),
@@ -124,8 +152,28 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.regional_endpoint.source": ("str", "required"),
     "capabilities.released": ("date", "optional"),
     "capabilities.release_source": ("str", "optional"),
+    "capabilities.vendor_status": ("str", "optional"),
+    "capabilities.vendor_model_source": ("str", "optional"),
+    "capabilities.unit_not_stored": ("dict", "optional"),
+    "capabilities.unit_not_stored.rates": ("dict", "required"),
+    "capabilities.unit_not_stored.source": ("str", "required"),
+    "capabilities.unit_not_stored.verified": ("date", "required"),
+    "capabilities.token_rates_not_stored": ("dict", "optional"),
+    "capabilities.token_rates_not_stored.input_per_million_tokens": ("number", "required"),
+    "capabilities.token_rates_not_stored.source": ("str", "required"),
+    "capabilities.token_rates_not_stored.verified": ("date", "required"),
+    "capabilities.time_of_day_rate_not_stored": ("dict", "optional"),
+    "capabilities.time_of_day_rate_not_stored.rates": ("dict", "required"),
+    "capabilities.time_of_day_rate_not_stored.source": ("str", "required"),
+    "capabilities.time_of_day_rate_not_stored.verified": ("date", "required"),
+    "capabilities.vendor_status_source": ("str", "optional"),
+    "capabilities.shutdown_date": ("date", "optional"),
+    "capabilities.vendor_successor_id": ("str", "optional"),
+    "capabilities.served_successor_id": ("str", "optional"),
     "capabilities.response_schema": ("bool", "optional"),
+    "capabilities.source": ("str", "optional"),
     "capabilities.tool_choice": ("bool", "optional"),
+    "capabilities.verified": ("date", "optional"),
     "context_window": ("dict", "required"),
     "context_window.source": ("str", "required"),
     "context_window.value": ("positive_int", "required"),
@@ -137,17 +185,41 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "output_ceiling": ("dict", "required"),
     "output_ceiling.source": ("str", "required"),
     "output_ceiling.value": ("positive_int", "required"),
+    "output_ceiling.verified": ("date", "optional"),
     "default_output_tokens": ("dict", "optional"),
     "default_output_tokens.value": ("positive_int", "required"),
     "default_output_tokens.source": ("str", "required"),
     "default_output_tokens.verified": ("date", "required"),
     "price": ("dict", "required"),
+    "price.audio_in": ("number", "optional"),
     "price.batch_cached_in": ("number", "optional"),
+    "price.batch_cache_write": ("number", "optional"),
+    "price.batch_cache_write_1h": ("number", "optional"),
+    "price.batch_cache_write_12h": ("number", "optional"),
     "price.batch_in": ("number", "optional"),
     "price.batch_out": ("number", "optional"),
+    "price.batch_state": ("dict", "optional"),
+    "price.batch_state.state": ("str", "required"),
+    "price.batch_state.source": ("str", "required"),
+    "price.batch_state.support_source": ("str", "optional"),
+    "price.batch_state.verified": ("date", "required"),
+    "price.batch_state.rates": ("dict", "optional"),
+    **{f"price.batch_state.{group}.{field}": ("dict", "optional")
+       for group in ("rates", "long_rates") for field in CATALOG_ALL_BATCH_RATE_FIELDS},
+    **{f"price.batch_state.{group}.{field}.{part}": (kind, "optional")
+       for group in ("rates", "long_rates") for field in CATALOG_ALL_BATCH_RATE_FIELDS
+       for part, kind in (("kind", "str"), ("cell", "str"), ("sentence", "str"),
+                          ("multiplier", "number"), ("base", "str"), ("source", "str"),
+                          ("verified", "date"))},
+    "price.batch_state.long_rates": ("dict", "optional"),
     "price.cached_in": ("number", "optional"),
     "price.cache_write": ("number", "optional"),
+    "price.cache_write_duration": ("str", "optional"),
+    "price.cache_write_1h": ("number", "optional"),
+    "price.cache_write_12h": ("number", "optional"),
     "price.in_": ("number", "required"),
+    "price.long_prompt": ("dict", "optional"),
+    "price.not_offered_rate_classes": ("list", "optional"),
     "price.out": ("number", "required"),
     "price.source": ("str", "required"),
     "price.verified": ("date", "required"),
@@ -159,6 +231,7 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "reasoning.default_effort": ("dict", "optional"),
     "reasoning.default_effort.value": ("str", "required"),
     "reasoning.default_effort.basis": ("str", "required"),
+    "reasoning.default_effort.verified": ("date", "optional"),
     "reasoning.acceptance_output_tokens": ("positive_int", "optional"),
     "reasoning.acceptance_output_basis": ("str", "optional"),
     "reasoning.reasons_by_default_basis": ("str", "optional"),
@@ -167,7 +240,9 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "reasoning.reasoning_floor": ("str", "nullable"),
     "reasoning.reasons_by_default": ("bool", "required"),
     "reasoning.style": ("str", "required"),
+    "reasoning.source": ("str", "optional"),
     "reasoning.tokens_param": ("str", "required"),
+    "reasoning.verified": ("date", "optional"),
     "retired_alias_of": ("str", "nullable"),
     "successor": ("dict", "optional"),
     "successor.id": ("str", "required"),
@@ -176,6 +251,17 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "successor.scope": ("str", "optional"),
     "vision": ("bool", "required"),
 }
+
+# The rate names are the same declared Batch classes that the seed renderer validates.
+for _catalog_batch_basis_group in ("rates", "long_rates"):
+    for _catalog_batch_rate_name in CATALOG_ALL_BATCH_RATE_FIELDS:
+        _catalog_basis_path = f"price.batch_state.{_catalog_batch_basis_group}.{_catalog_batch_rate_name}"
+        MODEL_CATALOG_COMPLETENESS_CONTRACT[_catalog_basis_path] = ("dict", "optional")
+        for _catalog_basis_part, _catalog_basis_type in (
+                ("kind", "str"), ("cell", "str"), ("sentence", "str"),
+                ("multiplier", "number"), ("base", "str")):
+            MODEL_CATALOG_COMPLETENESS_CONTRACT[f"{_catalog_basis_path}.{_catalog_basis_part}"] = (
+                _catalog_basis_type, "required" if _catalog_basis_part == "kind" else "optional")
 
 REASONING_STYLES = ("param", "suffix", "thinking", "none")   # enum domain for reasoning.style (DATA_CONTRACT)
 CATALOG_PLAN_LANE_SUCCESSOR_SCOPE = "plan_lane"
@@ -245,7 +331,8 @@ def latest_gemini_flash_base_id(models):
     """
     version_ids = {}
     for record_id, record in models.items():
-        if record.get("provider") != GEMINI_FLASH_CATALOG_PROVIDER:
+        if (record.get("provider") != GEMINI_FLASH_CATALOG_PROVIDER or
+                (record.get("capabilities") or {}).get("mode", "chat") != "chat"):
             continue
         family_match = GEMINI_FLASH_BASE_SHAPE.fullmatch(record_id)
         if family_match is None:
@@ -306,6 +393,9 @@ def tracked_catalog_payload(record):
 
 def merge_curated_sourced_facts(existing, incoming, model_id, field_path="", *, upstream="server"):
     """Merge independently owned facts, retaining provenance and reporting refusals."""
+    mode_override = _merge_curated_capability_mode_override(existing, incoming, model_id, field_path, upstream)
+    if mode_override is not None:
+        return mode_override
     if isinstance(existing, dict) and isinstance(incoming, dict) and not existing.get("source"):
         merged = copy.deepcopy(existing)
         for field, value in incoming.items():
@@ -329,7 +419,23 @@ def merge_curated_sourced_facts(existing, incoming, model_id, field_path="", *, 
                 else:
                     print(f"catalog fact refused: {model_id}: {child_path}: owner={owner}, incoming={upstream}",
                           file=sys.stderr)
+        if not field_path:
+            lower_price = _catalog_record_price_fact(existing)
+            upper_price = _catalog_record_price_fact(incoming)
+            if lower_price and upper_price and (_catalog_fact_authority(lower_price)
+                    != _catalog_fact_authority(upper_price)) and (
+                    catalog_fact_is_provisional(lower_price) or catalog_fact_is_provisional(upper_price)):
+                winner = existing if _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(lower_price)) > (
+                    _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(upper_price))) else incoming
+                for price_field in CATALOG_PRICE_FACT_FIELDS:
+                    merged.pop(price_field, None)
+                    if price_field in winner:
+                        merged[price_field] = copy.deepcopy(winner[price_field])
         return merged
+    if (isinstance(existing, dict) and isinstance(incoming, dict)
+            and catalog_fact_is_provisional(existing) and incoming.get(CATALOG_FACT_SOURCE_FIELD)
+            and not catalog_fact_is_provisional(incoming)):
+        return copy.deepcopy(incoming)
     source = existing.get("source") if isinstance(existing, dict) else None
     owner = source or CATALOG_DEFAULT_FACT_OWNERS.get(field_path, CATALOG_DEFAULT_FACT_OWNERS[field_path.split(".")[0]])
     writer = upstream
@@ -341,6 +447,28 @@ def merge_curated_sourced_facts(existing, incoming, model_id, field_path="", *, 
     if isinstance(existing, dict) and "value" in existing:
         return {**copy.deepcopy(existing), "value": copy.deepcopy(incoming)}
     return copy.deepcopy(incoming)
+
+
+def _merge_curated_capability_mode_override(existing, incoming, model_id, field_path, upstream):
+    """Replace an entire capability mode fact when its authority changes."""
+    if (field_path != "capabilities" or not isinstance(existing, dict) or not isinstance(incoming, dict)
+            or not existing.get("mode_source") or not incoming.get("mode_source")):
+        return None
+    lower_mode = {"source": existing["mode_source"], CATALOG_FACT_AUTHORITY_FIELD:
+                  existing.get(CATALOG_FACT_AUTHORITY_FIELD)}
+    upper_mode = {"source": incoming["mode_source"], CATALOG_FACT_AUTHORITY_FIELD:
+                  incoming.get(CATALOG_FACT_AUTHORITY_FIELD)}
+    if (_catalog_fact_authority(lower_mode) == _catalog_fact_authority(upper_mode)
+            or not (catalog_fact_is_provisional(lower_mode) or catalog_fact_is_provisional(upper_mode))):
+        return None
+    remainder = merge_curated_sourced_facts(
+        {key: value for key, value in existing.items() if key not in CATALOG_MODE_FACT_FIELDS},
+        {key: value for key, value in incoming.items() if key not in CATALOG_MODE_FACT_FIELDS},
+        model_id, field_path, upstream=upstream)
+    winner = existing if _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(lower_mode)) > (
+        _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(upper_mode))) else incoming
+    return {**remainder, **{key: copy.deepcopy(value) for key, value in winner.items()
+                           if key in CATALOG_MODE_FACT_FIELDS}}
 
 
 def merge_upstream_catalog_updates(models, updates, today, upstream):
@@ -481,10 +609,48 @@ CATALOG_PRICE_RATE_FIELDS = frozenset(
     field.removeprefix("price.") for field, (kind, _presence) in MODEL_CATALOG_COMPLETENESS_CONTRACT.items()
     if field.startswith("price.") and kind == "number")
 CATALOG_OPTIONAL_RATE_CLASSES = tuple(sorted(CATALOG_PRICE_RATE_FIELDS - {"in_", "out"}))
+CATALOG_PROVISIONAL_UNVERIFIED_BATCH_FIELDS = tuple(
+    field for field in CATALOG_OPTIONAL_RATE_CLASSES if field.startswith("batch_"))
+CATALOG_PRICE_FACT_FIELDS = ("price", "price_intervals", "price_error")
+CATALOG_FACT_AUTHORITY_FIELD = "authority"
+CATALOG_MODE_FACT_FIELDS = frozenset(("mode", "mode_source", "mode_verified", CATALOG_FACT_AUTHORITY_FIELD))
+CATALOG_LOCAL_AUTHOR_IDS_KEY = "_local_price_authors"
+PROVISIONAL_CATALOG_SOURCE = "LiteLLM cached snapshot; not vendor-checked"
+PROVISIONAL_CATALOG_AUTHORITY = "provisional"
 
 
-def _catalog_overlay_fact_rejects_incoming(existing, incoming):
+def catalog_fact_is_provisional(fact):
+    """Classify legacy and current cached facts at the single provenance boundary."""
+    if isinstance(fact, dict):
+        source = fact.get(CATALOG_FACT_SOURCE_FIELD) or fact.get("mode_source")
+    else:
+        source = fact
+    return isinstance(source, str) and source.startswith(PROVISIONAL_CATALOG_SOURCE)
+
+
+def _catalog_fact_authority(fact, *, authored=False):
+    if authored or (isinstance(fact, dict) and fact.get(CATALOG_FACT_AUTHORITY_FIELD) == PROVENANCE_AUTHORED):
+        return PROVENANCE_AUTHORED
+    sourced = fact if not isinstance(fact, dict) or fact.get(CATALOG_FACT_SOURCE_FIELD) else None
+    return PROVISIONAL_CATALOG_AUTHORITY if catalog_fact_is_provisional(sourced) else PROVENANCE_SOURCED
+
+
+_CATALOG_AUTHORITY_ORDER = (PROVISIONAL_CATALOG_AUTHORITY, PROVENANCE_SOURCED, PROVENANCE_AUTHORED)
+
+
+def _catalog_record_price_fact(record):
+    if not isinstance(record, dict):
+        return None
+    return (record.get("price") or (record.get(CATALOG_DATED_PRICE_CARDS_FIELD) or [None])[-1]
+            or record.get("price_error"))
+
+
+def _catalog_overlay_fact_rejects_incoming(existing, incoming, *, lower_authored=False, upper_authored=False):
     """Whether a sourced lower fact wins whole over a dictionary overlay fact."""
+    lower_rank = _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(existing, authored=lower_authored))
+    upper_rank = _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(incoming, authored=upper_authored))
+    if lower_rank != upper_rank:
+        return lower_rank > upper_rank
     if existing.get(CATALOG_FACT_SOURCE_FIELD):
         if not incoming.get(CATALOG_FACT_SOURCE_FIELD):
             return True
@@ -499,7 +665,7 @@ def _catalog_overlay_fact_rejects_incoming(existing, incoming):
     return False
 
 
-def _merge_catalog_overlay_fact(existing, incoming):
+def _merge_catalog_overlay_fact(existing, incoming, *, lower_authored=False, upper_authored=False):
     """Keep known facts; sourced facts outrank unsourced or older sourced facts.
 
     Null means unknown. Nested fields retain their lower-layer values when
@@ -508,12 +674,24 @@ def _merge_catalog_overlay_fact(existing, incoming):
     if incoming is None:
         return copy.deepcopy(existing)
     if isinstance(existing, dict) and isinstance(incoming, dict):
-        if _catalog_overlay_fact_rejects_incoming(existing, incoming):
+        if _catalog_overlay_fact_rejects_incoming(
+                existing, incoming, lower_authored=lower_authored, upper_authored=upper_authored):
             return copy.deepcopy(existing)
+        if (existing.get("source") and incoming.get("source")
+                and _catalog_fact_authority(existing, authored=lower_authored)
+                != _catalog_fact_authority(incoming, authored=upper_authored)
+                and (catalog_fact_is_provisional(existing) or catalog_fact_is_provisional(incoming))):
+            return copy.deepcopy(incoming)
         merged = copy.deepcopy(existing)
         for key, value in incoming.items():
+            if key in {"mode", "mode_source", "mode_verified"} and "mode_source" in existing and "mode_source" in incoming:
+                if _catalog_overlay_fact_rejects_incoming(
+                        {"source": existing["mode_source"]}, {"source": incoming["mode_source"]},
+                        lower_authored=lower_authored, upper_authored=upper_authored):
+                    continue
             if key in merged:
-                merged[key] = _merge_catalog_overlay_fact(merged[key], value)
+                merged[key] = _merge_catalog_overlay_fact(
+                    merged[key], value, lower_authored=lower_authored, upper_authored=upper_authored)
             elif value is not None:
                 merged[key] = copy.deepcopy(value)
         return merged
@@ -569,6 +747,11 @@ def _catalog_lower_price_spans(lower_record):
 
 def _layer_catalog_price_card_fields(lower_card, upper_card):
     """Keep upper rates where set; add per-rate origins only when a rate was inherited."""
+    if (_catalog_fact_authority(lower_card) != _catalog_fact_authority(upper_card)
+            and (catalog_fact_is_provisional(lower_card) or catalog_fact_is_provisional(upper_card))):
+        winner = (lower_card if _catalog_overlay_fact_rejects_incoming(lower_card, upper_card)
+                  else upper_card)
+        return copy.deepcopy(winner)
     layered = copy.deepcopy(upper_card)
     provenance = copy.deepcopy(upper_card.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) or {})
     inherited_rate = False
@@ -588,6 +771,29 @@ def _layer_catalog_price_card_fields(lower_card, upper_card):
             key: origin.get(key) for key in CATALOG_FACT_PROVENANCE_FIELDS})
     if inherited_rate and provenance:
         layered[CATALOG_PRICE_FIELD_PROVENANCE_FIELD] = provenance
+    if ((upper_card.get("batch_state") or {}).get("state") in (None, BATCH_STATE_NOT_STATED)
+            and (lower_card.get("batch_state") or {}).get("state") == BATCH_STATE_PUBLISHED
+            and all(layered.get(field) == lower_card.get(field)
+                    for field in CATALOG_BATCH_RATE_FIELDS)):
+        layered["batch_state"] = copy.deepcopy(lower_card.get("batch_state"))
+    if "long_prompt" not in upper_card and isinstance(lower_card.get("long_prompt"), dict):
+        tier = copy.deepcopy(lower_card["long_prompt"])
+        estimated = False
+        for rate_class, shipped_long_rate in tier.get("rates", {}).items():
+            shipped_base = lower_card.get(rate_class)
+            saved_base = layered.get(rate_class)
+            if saved_base is None or shipped_base is None or saved_base == shipped_base:
+                continue
+            if shipped_base:
+                tier["rates"][rate_class] = shipped_long_rate / shipped_base * saved_base
+            else:
+                tier["rates"][rate_class] = saved_base
+            estimated = True
+        if estimated:
+            tier["source"] = ("estimated from shipped long/base rate ratio: "
+                              f"{tier.get('source')}; saved base: {upper_card.get('source')}")
+            tier["verified"] = upper_card.get("verified") or tier.get("verified")
+        layered["long_prompt"] = tier
     return layered
 
 
@@ -644,12 +850,13 @@ def _layer_single_catalog_price_over_dated_cards(lower_record, upper_record):
     return [*earlier, *_layer_dated_catalog_price_cards(lower_record, [upper_card])]
 
 
-def _layer_catalog_overlay_record(lower, record):
+def _layer_catalog_overlay_record(lower, record, *, lower_authored=False, upper_authored=False):
     """One overlay record over the layers below it: facts by field, dated price cards by field and by date.
 
     A list replaces the lower list whole in the fact merge, so the overlay's dated price cards are layered
     over the lower price first; the fact merge then decides, as for any record, what the overlay contributes.
     """
+    raw_record = record
     dated_cards = record.get(CATALOG_DATED_PRICE_CARDS_FIELD) if isinstance(record, dict) else None
     if dated_cards and isinstance(dated_cards, list) and isinstance(lower, dict):
         record = {**record, CATALOG_DATED_PRICE_CARDS_FIELD: _layer_dated_catalog_price_cards(lower, dated_cards)}
@@ -659,16 +866,43 @@ def _layer_catalog_overlay_record(lower, record):
         if layered_cards is not None:
             record = {**record, CATALOG_DATED_PRICE_CARDS_FIELD: layered_cards}
     merged = _merge_catalog_overlay_fact(lower, record)
+    lower_price_fact = _catalog_record_price_fact(lower)
+    upper_price_fact = _catalog_record_price_fact(raw_record)
+    if lower_price_fact and upper_price_fact:
+        lower_rank = _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(
+            lower_price_fact, authored=lower_authored))
+        upper_rank = _CATALOG_AUTHORITY_ORDER.index(_catalog_fact_authority(
+            upper_price_fact, authored=upper_authored))
+        if lower_rank != upper_rank and (catalog_fact_is_provisional(lower_price_fact)
+                                         or catalog_fact_is_provisional(upper_price_fact)):
+            winner = lower if lower_rank > upper_rank else raw_record
+            for field in CATALOG_PRICE_FACT_FIELDS:
+                merged.pop(field, None)
+            for field in CATALOG_PRICE_FACT_FIELDS:
+                if field in winner:
+                    merged[field] = copy.deepcopy(winner[field])
+    if merged.get("retired_alias_of"):
+        merged["price"] = None
+        merged.pop("price_intervals", None)
+        merged.pop("provider_base", None)
+    merged_price = merged.get("price") if isinstance(merged, dict) else None
+    if isinstance(merged_price, dict):
+        for rate_class in merged_price.get(CATALOG_PRICE_NOT_OFFERED_FIELD, ()):
+            merged_price.pop(rate_class, None)
     lower_price = lower.get("price") if isinstance(lower, dict) else None
     upper_price = record.get("price") if isinstance(record, dict) else None
-    if isinstance(lower_price, dict) and isinstance(upper_price, dict):
+    if isinstance(merged_price, dict) and isinstance(lower_price, dict) and isinstance(upper_price, dict):
         merged_price = merged["price"]
-        accepted_upper = ({} if _catalog_overlay_fact_rejects_incoming(lower_price, upper_price)
+        accepted_upper = ({} if _catalog_overlay_fact_rejects_incoming(
+            lower_price, upper_price, lower_authored=lower_authored, upper_authored=upper_authored)
                           else upper_price)
-        provenance = _layer_catalog_price_card_fields(
-            lower_price, accepted_upper).get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD)
+        layered_card = (_layer_catalog_price_card_fields(lower_price, accepted_upper)
+                        if accepted_upper else None)
+        provenance = layered_card.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) if layered_card else None
         if provenance:
             merged_price[CATALOG_PRICE_FIELD_PROVENANCE_FIELD] = provenance
+        if layered_card and "long_prompt" in layered_card:
+            merged_price["long_prompt"] = layered_card["long_prompt"]
     if dated_cards and isinstance(lower, dict) and not lower.get(CATALOG_DATED_PRICE_CARDS_FIELD):
         undated = _legacy_catalog_price_as_open_card(lower)
         if undated is not None and undated[CATALOG_PRICE_CARD_START_FIELD] is None:
@@ -686,9 +920,11 @@ def _merged_records(floor_b, legacy_overlay_b, local_b):
     ≤8 blobs held; the hot accessor path re-parses only on a genuine content change."""
     floor = _parse_models(floor_b)
     merged = copy.deepcopy(floor)
-    for overlay in (_parse_models(legacy_overlay_b), _parse_models(local_b)):
+    local_authors = set(_catalog_document_or_empty(local_b).get(CATALOG_LOCAL_AUTHOR_IDS_KEY, ()))
+    for overlay, is_local in ((_parse_models(legacy_overlay_b), False), (_parse_models(local_b), True)):
         for identifier, record in overlay.items():
-            merged[identifier] = _layer_catalog_overlay_record(merged.get(identifier, {}), record)
+            merged[identifier] = _layer_catalog_overlay_record(
+                merged.get(identifier, {}), record, upper_authored=is_local and identifier in local_authors)
     for identifier, record in merged.items():
         record = dict(record)
         record.pop("successor", None)
@@ -1058,6 +1294,7 @@ def price_for_date_from_record(record, on_date=None):
         for candidate in candidates:
             start = candidate.get("valid_from") or candidate.get("verified")
             if (candidate is matches[0] or not candidate.get("source") or not start or start > target
+                    or _catalog_fact_authority(candidate) != _catalog_fact_authority(selected)
                     or candidate.get(field) is None
                     or any(candidate.get(base) != selected.get(base) for base in ("in_", "out"))):
                 continue
@@ -1077,6 +1314,8 @@ def price_for_date_from_record(record, on_date=None):
         undated = record.get(CATALOG_UNDATED_LOWER_PRICE_FIELD)
         if isinstance(undated, dict):
             selected = _layer_catalog_price_card_fields(undated, selected)
+    for rate_class in selected.get(CATALOG_PRICE_NOT_OFFERED_FIELD, ()):
+        selected.pop(rate_class, None)
     return selected
 
 
@@ -1175,6 +1414,195 @@ def context_window(model_id):
         return int(v) if v else None
     except (TypeError, ValueError):
         return None
+
+
+def prompt_fit_context_window(model_id, provider=None):
+    """Return a prompt-fitting window and its basis, using the smallest relevant chat window when unknown."""
+    known = context_window(model_id)
+    if known is not None:
+        return known, f"catalog context_window for {model_id}"
+    records = all_records()
+    own_provider = provider or (model_record(model_id) or {}).get("provider")
+    scopes = ([(f"{own_provider} chat models", own_provider)] if own_provider else [])
+    scopes.append(("all catalog chat models", None))
+    for scope, selected_provider in scopes:
+        windows = [context_window(identifier) for identifier, record in records.items()
+                   if (record.get("capabilities") or {}).get("mode") == "chat"
+                   and not record.get("retired_alias_of") and not record.get("successor")
+                   and (selected_provider is None or record.get("provider") == selected_provider)]
+        smallest = min((window for window in windows if window is not None), default=None)
+        if smallest is not None:
+            return smallest, (f"estimated context_window from smallest {scope} window; "
+                              "add a sourced context_window fact through model catalog authoring or sync")
+    return None, "no catalog chat context_window available for an estimate"
+
+
+def served_models_without_vendor_check(served):
+    """Group cached served IDs with no vendor-checked record, with chat models first."""
+    records = all_records()
+    result = {}
+    for provider, identifiers in sorted(served.items()):
+        pending = []
+        for identifier in identifiers:
+            record = catalog_record_from_snapshot(identifier, records)
+            if record is None:
+                pending.append((identifier, None))
+                continue
+            price_fact = _catalog_record_price_fact(record)
+            if catalog_fact_is_provisional(price_fact) or catalog_fact_is_provisional(record.get("price_error")):
+                pending.append((identifier, (record.get("capabilities") or {}).get("mode")))
+        if pending:
+            result[provider] = [identifier for identifier, _mode in sorted(
+                pending, key=lambda item: (item[1] != "chat", item[0]))]
+    return result
+
+
+def _refresh_provisional_price_from_table(row, previous, price, source, observed, not_offered, identifier):
+    """Update one cached price, retaining its prior dated rate when the snapshot changes."""
+    if not isinstance(price, dict) or price.get("in_") is None or price.get("out") is None:
+        if not previous:
+            row["price_error"] = f"{source}: token rate missing"
+        return
+    card = {key: value for key, value in price.items()
+            if key not in CATALOG_PROVISIONAL_UNVERIFIED_BATCH_FIELDS}
+    card.update(source=source, verified=observed)
+    card["batch_state"] = {"state": BATCH_STATE_NOT_STATED, "source": source,
+                           "verified": observed}
+    current = price_for_date_from_record(previous) if previous else None
+    price_is_provisional = not previous or (catalog_fact_is_provisional(current)
+                                           or catalog_fact_is_provisional(previous.get("price_error")))
+    if not price_is_provisional or (current and all(
+            current.get(field) == card.get(field) for field in CATALOG_PRICE_RATE_FIELDS)):
+        return
+    if current and observed > (current.get("valid_from") or current.get("verified") or ""):
+        intervals = copy.deepcopy(row.get("price_intervals") or [_legacy_catalog_price_as_open_card(row)])
+        intervals[-1]["valid_until"] = observed
+        intervals.append({**card, "valid_from": observed})
+        row.pop("price", None)
+        row["price_intervals"] = intervals
+    elif row.get("price_intervals"):
+        row["price_intervals"][-1] = {**card, "valid_from": row["price_intervals"][-1]["valid_from"]}
+    else:
+        row["price"] = card
+    row.pop("price_error", None)
+    not_offered[identifier] = set(CATALOG_OPTIONAL_RATE_CLASSES) - set(card)
+
+
+def merge_provisional_served_catalog_records(served, table, local_author_ids):
+    """Refresh cached served facts, retaining dated prices and removing superseded rows."""
+    rates = table.get("models") or {}
+    providers = table.get("providers") or {}
+    contexts = table.get("context") or {}
+    capabilities = table.get("capabilities") or {}
+    observed = str(table.get("_fetched") or "").split("T", 1)[0]
+    if not observed or not table.get("_source") or not isinstance(rates, dict) or not isinstance(providers, dict):
+        raise ValueError("cached LiteLLM table lacks source, date, or model maps")
+    source = f"{PROVISIONAL_CATALOG_SOURCE}: {table['_source']}"
+    changed = []
+    not_offered = {}
+    floor_b, overlay_b, _local_b = _catalog_layered_bytes()
+    vendor_records = _parse_models(floor_b)
+    for vendor_id, vendor_row in _parse_models(overlay_b).items():
+        if not (catalog_fact_is_provisional(vendor_row.get("price"))
+                or catalog_fact_is_provisional(vendor_row.get("price_error"))
+                or any(catalog_fact_is_provisional(card) for card in vendor_row.get("price_intervals", ()))):
+            vendor_records[vendor_id] = _layer_catalog_overlay_record(vendor_records.get(vendor_id, {}), vendor_row)
+
+    def _apply_provisional_served_records(document, snapshot):
+        rows = document.setdefault("models", {})
+        owners = local_author_ids(document)
+        for identifier, row in list(rows.items()):
+            if identifier in owners or not (catalog_fact_is_provisional(row.get("price"))
+                                              or catalog_fact_is_provisional(row.get("price_error"))
+                                              or any(catalog_fact_is_provisional(card)
+                                                     for card in row.get("price_intervals", ()))):
+                continue
+            vendor = catalog_record_from_snapshot(identifier, vendor_records)
+            if vendor and (vendor.get("price") or vendor.get("price_intervals") or vendor.get("price_error")):
+                del rows[identifier]
+                changed.append(identifier)
+        for provider, identifiers in served.items():
+            for identifier in identifiers:
+                if identifier not in rows and catalog_record_from_snapshot(identifier, vendor_records):
+                    continue
+                base_identifier = canonical_priced_variant_id(identifier)
+                if base_identifier != identifier and catalog_record_from_snapshot(base_identifier, snapshot):
+                    continue
+                previous = rows.get(identifier)
+                exact = next((key for key in (identifier, f"{provider}/{identifier}", f"{provider}.{identifier}")
+                              if providers.get(key) == provider), None)
+                if previous and exact is None:
+                    continue
+                price = rates.get(exact)
+                limits = contexts.get(exact) or {}
+                row = copy.deepcopy(previous) if previous else {
+                    "id": identifier, "provider": provider, "metered_id": identifier, "aliases": [], "as_of": observed}
+                before = copy.deepcopy(row)
+                if exact is None and not previous:
+                    row["price_error"] = f"{source}: exact provider-matched model row missing"
+                else:
+                    _refresh_provisional_price_from_table(
+                        row, previous, price, source, observed, not_offered, identifier)
+                for key, field in (("max_input_tokens", "context_window"),
+                                   ("max_output_tokens", "output_ceiling")):
+                    value = limits.get(key)
+                    existing_fact = row.get(field)
+                    if (isinstance(value, int) and value > 0
+                            and (not existing_fact or catalog_fact_is_provisional(existing_fact))
+                            and (existing_fact or {}).get("value") != value):
+                        row[field] = {"value": value, "source": source, "verified": observed}
+                mode = (capabilities.get(exact) or {}).get("mode")
+                existing_mode = row.get("capabilities") or {}
+                if (mode and (not existing_mode.get("mode_source") or catalog_fact_is_provisional(
+                        {"mode_source": existing_mode["mode_source"]})) and existing_mode.get("mode") != mode):
+                    row["capabilities"] = {"mode": mode, "mode_source": source,
+                                           "mode_verified": observed}
+                if row != before or not previous:
+                    row["as_of"] = observed
+                    rows[identifier] = row
+                    changed.append(identifier)
+
+    author_catalog_records(_apply_provisional_served_records, reason=PROVISIONAL_CATALOG_SOURCE,
+                           not_offered_rate_classes=not_offered, skip_unchanged=True)
+    return changed
+
+
+
+
+def configured_intent_context_windows(tiers):
+    """Known context windows among configured model candidates, for a shared minimum fit budget."""
+    models = (model for candidates in tiers.values()
+              for model in ([candidates] if isinstance(candidates, str) else (candidates or [])))
+    return [int(window) for model in models if (window := context_window(model))]
+
+
+def canonical_priced_variant_id(model):
+    """Parse dated and rate-equivalent variant spellings into the priced base ID."""
+    if model is None:
+        raise ValueError("model is None")
+    value = model.strip()
+    if value.startswith("ft:"):
+        base = value.split(":", 2)[1]
+        return "ft:" + canonical_priced_variant_id(base)
+    value = re.sub(r"-\d{4}-\d{2}-\d{2}$|-\d{8}$", "", value)
+    value = re.sub(r"-latest$", "", value)
+    value = re.sub(r"-codex$", "", value)
+    return re.sub(r"-(minimal|low|medium|high|xhigh|max|none)$", "", value)
+
+
+def highest_catalog_output_limit(provider, field):
+    """Return the largest recorded output limit, preferring the provider's records."""
+    resolvers = {"ceiling": published_ceiling, "window": context_window}
+    resolver = resolvers[field]
+    records = all_records()
+    for scope, selected_provider in ((f"{provider}'s catalogue entries", provider),
+                                     ("the whole catalogue", None)):
+        models = (identifier for identifier, record in records.items()
+                  if selected_provider is None or record.get("provider") == selected_provider)
+        highest = max((value for identifier in models if (value := resolver(identifier)) is not None), default=None)
+        if highest is not None:
+            return highest, scope
+    return None
 
 
 def embedding_models(provider=None):
@@ -1367,6 +1795,65 @@ def model_capability(model_id, name):
     return None
 
 
+def anthropic_forced_tool_choice_fact(model_id):
+    """Sourced per-model forced-tool permission, or None when no catalog fact exists."""
+    record = model_record(model_id)
+    if not record or record.get("provider") != "anthropic":
+        return None
+    fact = (record.get("capabilities") or {}).get("forced_tool_choice")
+    return fact.get("value") if isinstance(fact, dict) and isinstance(fact.get("value"), bool) else None
+
+
+# count_tokens measurements on 2026-12-28, with compact schema byte counts
+# 107/211/1700: Opus 5.6 added 81/65/-567 tokens; Opus 5.5 added
+# 82/37/-666; Haiku 4.5 added 34/-14/-735. The measured maximum is
+# 82 above serialized schema bytes. The named allowance includes a 46-token
+# margin and is used as an estimate for providers without their own measurement.
+ANTHROPIC_FORMAT_PROMPT_ALLOWANCE_TOKENS = 128
+
+
+def anthropic_json_format_node_violation(schema, path):
+    """Explain a shape the closed Anthropic grammar cannot represent."""
+    if ((schema.get("type") == "object" or "properties" in schema)
+            and (("additionalProperties" in schema and schema["additionalProperties"] is not False)
+                 or not schema.get("properties"))):
+        return "%s permits dynamic keys" % path
+    ref = schema.get("$ref")
+    if ref is not None and (not isinstance(ref, str) or not ref.startswith("#/")):
+        return "%s uses an external or root reference" % path
+    if any(key in schema for key in ("not", "if", "then", "else", "dependentSchemas", "patternProperties")):
+        return "%s uses a shape combinator the grammar cannot represent" % path
+    return None
+
+
+def anthropic_json_format_violation(schema, path="$"):
+    """Find the first shape requiring prompt output and local validation."""
+    if not isinstance(schema, dict):
+        return None
+    violation = anthropic_json_format_node_violation(schema, path)
+    if violation:
+        return violation
+    for key, child in (schema.get("properties") or {}).items():
+        violation = anthropic_json_format_violation(child, "%s.%s" % (path, key))
+        if violation:
+            return violation
+    if isinstance(schema.get("items"), dict):
+        violation = anthropic_json_format_violation(schema["items"], path + "[]")
+        if violation:
+            return violation
+    for key in ("anyOf", "oneOf", "allOf"):
+        for index, child in enumerate(schema.get(key) or ()):
+            violation = anthropic_json_format_violation(child, "%s.%s[%s]" % (path, key, index))
+            if violation:
+                return violation
+    for key in ("$defs", "definitions"):
+        for child_name, child in (schema.get(key) or {}).items():
+            violation = anthropic_json_format_violation(child, "%s.%s.%s" % (path, key, child_name))
+            if violation:
+                return violation
+    return None
+
+
 def as_price_table():
     """The catalog projected in memory: {provider: {model_id: {in_, out, cached_in, batch_in,
     batch_out, [batch_cached_in], _source}}}. The ONE place that knows how a catalog record becomes a price row —
@@ -1375,11 +1862,20 @@ def as_price_table():
     omitted (an unpriced model is a gap, never a $0 row)."""
     out = {}
     for rid, rec in _load_records().items():
+        if rec.get("retired_alias_of"):
+            continue
         p = price_for_date_from_record(rec) or {}
         if p.get("in_") is None:
             continue
         prov = rec.get("provider") or "?"
-        row = {k: p[k] for k in ("in_", "out", "cached_in", "batch_in", "batch_out", "batch_cached_in") if k in p and p[k] is not None}
+        row = {k: p[k] for k in ("in_", "out", "cached_in", "cache_write", "cache_write_duration",
+                                 "cache_write_1h", "cache_write_12h", "batch_in", "batch_out",
+                                 "batch_cached_in", "batch_cache_write", "batch_cache_write_1h",
+                                 "batch_cache_write_12h", "batch_state", "long_prompt", "not_offered_rate_classes")
+               if k in p and p[k] is not None}
+        implicit_writes = (rec.get("capabilities") or {}).get("implicit_cache_writes")
+        if isinstance(implicit_writes, dict):
+            row["cache_write_behavior"] = "implicit" if implicit_writes["value"] else "explicit"
         src = p.get("source")
         if src:
             row["_source"] = src
@@ -1408,6 +1904,55 @@ def _validate_catalog_price_intervals(record_id, intervals):
     if intervals[-1].get("valid_until") is not None:
         problems.append(f"{record_id}: price_intervals has no open current interval")
     return problems
+
+
+def _validate_catalog_long_prompt_rate(record_id, card):
+    """Reject incomplete or unproven whole-request rate tiers."""
+    if not isinstance(card, dict) or "long_prompt" not in card:
+        return []
+    tier = card["long_prompt"]
+    if not isinstance(tier, dict):
+        return [f"{record_id}: price.long_prompt must be an object"]
+    problems = []
+    threshold = tier.get("threshold_prompt_tokens")
+    if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold <= 0:
+        problems.append(f"{record_id}: price.long_prompt threshold must be positive integer")
+    if tier.get("counts") != "input_and_cache_creation":
+        problems.append(f"{record_id}: price.long_prompt counts must include cached input and cache writes")
+    rates = tier.get("rates")
+    if not isinstance(rates, dict):
+        problems.append(f"{record_id}: price.long_prompt rates must be an object")
+    else:
+        unavailable = tier.get("not_offered_rate_classes", [])
+        if not isinstance(unavailable, list) or any(
+                key not in ("in_", "out", "cached_in", "cache_write", "cache_write_1h",
+                            "cache_write_12h", "batch_in", "batch_out", "batch_cached_in",
+                            "batch_cache_write", "batch_cache_write_1h", "batch_cache_write_12h")
+                for key in unavailable):
+            problems.append(f"{record_id}: price.long_prompt.not_offered_rate_classes is invalid")
+            unavailable = []
+        for key in ("in_", "out", "cached_in", "cache_write", "cache_write_1h", "cache_write_12h", "batch_in", "batch_out",
+                    "batch_cached_in", "batch_cache_write", "batch_cache_write_1h", "batch_cache_write_12h"):
+            if card.get(key) is not None and key not in unavailable and not isinstance(rates.get(key), (int, float)):
+                problems.append(f"{record_id}: price.long_prompt.rates.{key} must be numeric")
+            if key in unavailable and key in rates:
+                problems.append(f"{record_id}: price.long_prompt.rates.{key} conflicts with not offered")
+        for key, rate in rates.items():
+            if not isinstance(rate, (int, float)) or isinstance(rate, bool) or rate < 0:
+                problems.append(f"{record_id}: price.long_prompt.rates.{key} must be a nonnegative number")
+    if not isinstance(tier.get("source"), str) or not tier["source"].strip():
+        problems.append(f"{record_id}: price.long_prompt.source is required")
+    try:
+        datetime.date.fromisoformat(tier["verified"])
+    except (KeyError, TypeError, ValueError):
+        problems.append(f"{record_id}: price.long_prompt.verified must be a date")
+    return problems
+
+
+def _validate_catalog_long_prompt_cards(record_id, record):
+    """Validate optional prompt tiers on a current card and its dated intervals."""
+    cards = [record.get("price"), *(record.get("price_intervals") or [])]
+    return [problem for card in cards for problem in _validate_catalog_long_prompt_rate(record_id, card)]
 
 
 def _validate_catalog_successor(record_id, record, models):
@@ -1447,6 +1992,16 @@ def _validate_catalog_successor(record_id, record, models):
     return problems
 
 
+def _catalog_batch_state_record_problems(record_id, record):
+    """Check every authored priced card for one model."""
+    cards = [record.get("price"), *(record.get("price_intervals") or [])]
+    problems = []
+    for card in cards:
+        if isinstance(card, dict) and card.get("in_") is not None and card.get("out") is not None:
+            problems.extend(catalog_batch_state_problems(record_id, card))
+    return problems
+
+
 def validate_catalog(models=None, allow_legacy_missing_as_of=True):
     """Check the DATA CONTRACT and return a list of human-readable problems ([] = clean). Used by
     tests/test_model_catalog_ssot.py. Verifies: required top fields present; price fields (when a price exists) are
@@ -1480,6 +2035,8 @@ def validate_catalog(models=None, allow_legacy_missing_as_of=True):
                 if parsed_as_of > today:
                     problems.append(f"{rid}: as_of {as_of!r} is in the future")
         p = rec.get("price")
+        problems.extend(_validate_catalog_long_prompt_cards(rid, rec))
+        problems.extend(_catalog_batch_state_record_problems(rid, rec))
         if p is not None:
             for k in ("in_", "out", "cached_in", "batch_in", "batch_out"):
                 v = p.get(k)
@@ -1679,12 +2236,13 @@ def _clear_catalog_generation_caches():
     _merged_vendors.cache_clear()
 
 
-def _prepare_catalog_bundle(document):
+def _prepare_catalog_bundle(document, *, require_batch_basis=True):
     """Generate and verify every byte before publishing a catalog generation."""
     directory = Path(_CATALOG_WORKSPACE.get() or _HERE)
     schema = (directory / _CATALOG_SCHEMA_FILENAME).read_text(encoding=_CATALOG_ENCODING)
     seed = render_catalog_seed(document, schema, provenance_authored=PROVENANCE_AUTHORED,
-                               provenance_sourced=PROVENANCE_SOURCED)
+                               provenance_sourced=PROVENANCE_SOURCED,
+                               require_batch_basis=require_batch_basis)
     connection = sqlite3.connect(_CATALOG_MEMORY_DATABASE)
     try:
         connection.executescript(seed)
@@ -1734,7 +2292,7 @@ def _publish_catalog_bundle(paths, payloads):
 
 
 def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL,
-                           not_offered_rate_classes=None):
+                           not_offered_rate_classes=None, skip_unchanged=False):
     """Atomically author a catalog, regenerating its SQL and SQLite with parity.
 
     ``mutator(document, snapshot)`` runs under the writer lock. ``document`` is
@@ -1765,6 +2323,8 @@ def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL,
         working = copy.deepcopy(document)
         result = mutator(working, snapshot)
         document = working if result is None else result
+        if skip_unchanged and document == catalog_document_from_bytes(original, paths[0]):
+            return str(paths[0])
         declarations = not_offered_rate_classes or {}
         for identifier, record in document.get("models", {}).items():
             previous = records.get(identifier)
@@ -1773,15 +2333,22 @@ def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL,
                 if not isinstance(card, dict) or card in old_cards:
                     continue
                 inherited = (card.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) or {})
+                stripped_batch = False
                 for field in CATALOG_OPTIONAL_RATE_CLASSES:
                     origin = inherited.get(field)
                     if origin and (origin.get("source"), origin.get("verified")) != (card.get("source"), card.get("verified")):
                         card.pop(field, None)
                         inherited.pop(field, None)
+                        stripped_batch |= field in CATALOG_BATCH_RATE_FIELDS
+                if stripped_batch:
+                    card["batch_state"] = {"state": BATCH_STATE_NOT_STATED, "source": card.get("source"),
+                                           "verified": card.get("verified")}
                 if not inherited:
                     card.pop(CATALOG_PRICE_FIELD_PROVENANCE_FIELD, None)
                 prior = price_for_date_from_record(previous, card.get("valid_from") or card.get("verified")) if previous else None
                 if not prior:
+                    continue
+                if catalog_fact_is_provisional(prior) and not catalog_fact_is_provisional(card):
                     continue
                 if all(prior.get(key) == card.get(key) for key in ("in_", "out")):
                     continue
@@ -1791,8 +2358,12 @@ def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL,
                 if missing:
                     raise ValueError(f"changed input/output omits known rate classes: {', '.join(missing)}; "
                                      "supply each rate or declare it not offered")
+            if layer == _CATALOG_LAYER_SEED and record != previous:
+                problems = _catalog_batch_state_record_problems(identifier, record)
+                if problems:
+                    raise ValueError("; ".join(problems))
         try:
-            payloads = _prepare_catalog_bundle(document)
+            payloads = _prepare_catalog_bundle(document, require_batch_basis=layer == _CATALOG_LAYER_SEED)
         except CatalogUnsupportedModelFields as error:
             raise CatalogUnsupportedModelFields(f"{paths[0]}: {error}") from error
         _publish_catalog_bundle(paths, payloads)

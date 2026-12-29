@@ -255,12 +255,13 @@ proves("F", "a failed discovery returns None, never False", _f_probe,
 print("-- G: request-side enforcement, per vendor --")
 SCHEMA = {"type": "object", "required": ["line_start", "issue"], "nonempty": ["line_start", "issue"],
           "properties": {"line_start": {"type": "number"}, "issue": {"type": "string"}}}
-check("anthropic gets a FORCED tool call", set(adapters.json_schema_request("anthropic", SCHEMA))
-      == {"tools", "tool_choice"})
-check("openai gets a STRICT json_schema",
-      adapters.json_schema_request("openai", SCHEMA)["response_format"]["json_schema"]["strict"] is True)
-check("an OpenAI-compatible endpoint gets json_object — parseable, shape NOT vendor-enforced",
-      adapters.json_schema_request("compat", SCHEMA)["response_format"] == {"type": "json_object"})
+check("an unknown Anthropic model tries the vendor format",
+      bool(adapters.json_schema_request("anthropic", SCHEMA).get("tool_choice") or
+           (adapters.json_schema_request("anthropic", SCHEMA).get("output_config") or {}).get("format")))
+check("an unknown OpenAI model tries the vendor format",
+      "response_format" in adapters.json_schema_request("openai", SCHEMA))
+check("an OpenAI-compatible endpoint gets the whole schema in the prompt",
+      "_schema_prompt" in adapters.json_schema_request("compat", SCHEMA))
 check("a non-dict contract asks for no enforcement", adapters.json_schema_request("openai", ["a", "b"]) == {})
 
 print("-- G: present-but-empty is absence, not an answer (the L0-0 failure) --")

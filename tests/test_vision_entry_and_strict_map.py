@@ -13,6 +13,7 @@ SchemaNotStrictExpressible instead of returning the empty object. Offline: no ne
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-vision-entry-and-strict-map-")
+import json
 import os
 import sys
 import tempfile
@@ -24,7 +25,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from _script_checks import record_script_check
 from spendguard import adapters
-from spendguard.adapters import strict_map_violation, json_schema_request, SchemaNotStrictExpressible
+from spendguard.adapters import strict_map_violation, json_schema_request
+from spendguard.store.reference_data import model_catalog
+
+_format_routes = model_catalog.catalog_pricing_metadata("structured_formats")["routes"]
+DOCUMENTED_CHAT_MODEL = next(model for model, facts in _format_routes.items()
+                             if facts.get("chat", {}).get("method") == "chat_json_schema")
 
 fails = []
 
@@ -49,15 +55,12 @@ record_script_check(fails, "a list-of-objects schema is clean (None)", strict_ma
 record_script_check(fails, "additionalProperties:false is NOT a map (clean)", strict_map_violation(CLOSED) is None)
 record_script_check(fails, "a map nested inside an array item is found", strict_map_violation(NESTED_MAP) == "$.results[].tags")
 
-# ── json_schema_request: refuse the map on OpenAI strict; allow it where it does not collapse ──
+# ── json_schema_request: route the map to a whole-schema prompt ──
 print("\n-- json_schema_request (vendor-aware) --")
-raised = None
-try:
-    json_schema_request("openai", MAP)
-except SchemaNotStrictExpressible as e:
-    raised = e
-record_script_check(fails, "openai + map → raises SchemaNotStrictExpressible", raised is not None)
-record_script_check(fails, "...the error names the collapsing path and the fix", raised is not None and raised.path == "$.labels" and "ARRAY" in str(raised))
+map_request = json_schema_request("openai", MAP, model=DOCUMENTED_CHAT_MODEL)
+record_script_check(fails, "openai + map → whole-schema prompt", "_schema_prompt" in map_request)
+record_script_check(fails, "...the prompt carries the dynamic map unchanged",
+                    json.loads(map_request["_schema_prompt"].splitlines()[-1]) == MAP)
 record_script_check(fails, "openai + list schema → no raise (strict-expressible)", isinstance(json_schema_request("openai", LIST), dict))
 # anthropic (forced tool, not strict) and compat (json_object + prompt) do NOT collapse a map → not refused here
 record_script_check(fails, "anthropic + map → NOT refused (tool schema allows maps)", isinstance(json_schema_request("anthropic", MAP), dict))
@@ -92,7 +95,8 @@ record_script_check(fails, "vision returns call's result dict", r.get("text") ==
 # ── the TOTAL-ENUM limit: counted the way the provider counts (every occurrence), refused before any request ──
 print("-- strict enum total --")
 _E = lambda n: {"type": "string", "enum": ["v%d" % j for j in range(n)]}   # noqa: E731
-FOUR_SHARED = {"type": "object", "properties": {"a": _E(256), "b": _E(256), "c": _E(256), "d": _E(256)},
+FOUR_SHARED = {"type": "object", "additionalProperties": False,
+               "properties": {"a": _E(256), "b": _E(256), "c": _E(256), "d": _E(256)},
                "required": ["a", "b", "c", "d"]}                                  # the real consumer case: 4 × 256
 record_script_check(fails, "four fields sharing a 256-value enum count as 1024, not 256 (each occurrence counts — that is what the 400 said)",
    adapters.strict_enum_total(FOUR_SHARED) == 1024)
@@ -100,19 +104,15 @@ NESTED = {"type": "object", "properties": {"results": {"type": "array", "items":
     "k": _E(10), "opt": {"anyOf": [_E(5), {"type": "null"}]}}, "required": ["k", "opt"]}}}, "required": ["results"]}
 record_script_check(fails, "enums nested in items / anyOf are counted", adapters.strict_enum_total(NESTED) == 15)
 record_script_check(fails, "a schema with no enum counts 0", adapters.strict_enum_total(LIST) == 0)
-_raised = None
-try:
-    json_schema_request("openai", FOUR_SHARED)
-except SchemaNotStrictExpressible as e:
-    _raised = str(e)
-record_script_check(fails, "openai + over-limit enum → raises SchemaNotStrictExpressible naming the count and the limit",
-   _raised is not None and "1024" in _raised and str(adapters.OPENAI_STRICT_MAX_ENUM_VALUES) in _raised)
+_over_choice = adapters.schema_request_choice("openai", FOUR_SHARED, model=DOCUMENTED_CHAT_MODEL)
+record_script_check(fails, "openai + over-limit enum → whole-schema prompt naming the count and limit",
+   "_schema_prompt" in _over_choice["fields"] and "1024" in _over_choice["reason"])
 AT_LIMIT = {"type": "object", "properties": {"a": _E(250), "b": _E(250), "c": _E(250), "d": _E(250)},
-            "required": ["a", "b", "c", "d"]}
+            "required": ["a", "b", "c", "d"], "additionalProperties": False}
 record_script_check(fails, "exactly AT the limit is accepted ('at most' is inclusive)",
-   "response_format" in json_schema_request("openai", AT_LIMIT))
+   "response_format" in json_schema_request("openai", AT_LIMIT, model=DOCUMENTED_CHAT_MODEL))
 record_script_check(fails, "the limit is OpenAI's — the anthropic binding of the same schema is not refused",
-   "tools" in json_schema_request("anthropic", FOUR_SHARED))
+   "output_config" in json_schema_request("anthropic", FOUR_SHARED, model="claude-opus-5-6"))
 
 print(("[OK]" if not fails else "[FAIL]") + " vision entry + strict-map guard: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

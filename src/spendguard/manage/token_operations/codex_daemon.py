@@ -403,7 +403,7 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
 
     def run_warm(self, prompt, model=None, thread=None, reasoning=None, sandbox="read-only", cwd=None,
                  timeout=None, recycle_on_timeout=None, admission_deadline=None, admission_callback=None,
-                 task_deadlines=None):
+                 task_deadlines=None, output_schema=None):
         """Run a delegation over a shared app-server and settle all acquired leases.
 
         A caller deadline ends its request. A timed-out turn discards its process
@@ -513,6 +513,8 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
 
                 turn_params = {"threadId": new_thread, "input": [{"type": "text", "text": prompt}],
                                "cwd": task_cwd, "approvalPolicy": approval_policy}
+                if output_schema is not None:
+                    turn_params["outputSchema"] = output_schema
                 turn_params.update(_codex_turn_policy_override(sandbox, policy_receipt))
                 if bare_model:
                     turn_params["model"] = bare_model

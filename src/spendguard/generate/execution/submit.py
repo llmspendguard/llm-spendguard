@@ -23,6 +23,7 @@ import time
 import traceback
 
 from ...pricing import batch_cost, realtime_cost, normalize
+from ... import pricing
 from ... import bulk_resilience, config
 from .execution_accessors import (
     _preflight_capped_body, _preflight_gate_options, _preflight_unknown_model_hint,
@@ -34,6 +35,7 @@ SUBMISSION_AUDIT_SUFFIX = ".gate.json"
 AUDIT_DIR = str(_HOME / SUBMISSION_AUDIT_DIRECTORY)
 CHAT_BATCH_REQUEST_FILENAME = "requests.jsonl"
 CHAT_BATCH_REQUEST_DIRECTORY_PREFIX = "spendguard-batch-req-"
+EMBEDDING_OUTPUT_BASIS = "embeddings(out=0)"
 PREFLIGHT_OUTPUT_TOKEN_CAP = 16
 _owned_chat_batch_directories = {}
 
@@ -135,7 +137,7 @@ def estimate_openai_batch_row(row, fallback_model=None, *, intent=None, declared
         else:
             sizes = [count(item) if isinstance(item, str) else len(item) if isinstance(item, (list, tuple)) else 1 if isinstance(item, int) else 0 for item in items]
         return dict(model=model, in_tok=sum(sizes), out_tok=0, ceiling_out=0,
-                    request_max=max(sizes, default=0), out_basis="embeddings(out=0)", media_units=0)
+                    request_max=max(sizes, default=0), out_basis=EMBEDDING_OUTPUT_BASIS, media_units=0)
     contents = [m.get("content", "") for m in body.get("messages", [])]
     if endpoint == "/v1/responses":
         if body.get("instructions"):
@@ -195,7 +197,8 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
         row = json.loads(line)
         measured = estimate_openai_batch_row(row, model, intent=intent, declared_out=declared, provider=provider)
         row_model = measured["model"]
-        slot = by_model.setdefault(row_model, {"in": 0, "out": 0, "n": 0})
+        slot = by_model.setdefault(row_model, {"in": 0, "out": 0, "n": 0, "embedding": True})
+        slot["embedding"] = slot["embedding"] and measured["out_basis"] == EMBEDDING_OUTPUT_BASIS
         slot["n"] += 1
         slot["in"] += measured["in_tok"]
         slot["out"] += measured["out_tok"]
@@ -206,24 +209,40 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
         out_basis = measured["out_basis"]
     out_tok = out_est
     cost_fn = batch_cost if batch else realtime_cost
-    # Price each model's own tokens at its own rate, then sum.
-    cost = 0.0
+    # A batch-enabled embedding model may have no published batch rate. The
+    # ordinary input rate remains a sourced estimate for a dry run; direct
+    # batch pricing still reports that the batch rate is unknown.
+    model_costs = []
+    price_bases = []
     for mdl, slot in by_model.items():
         m_out = slot["out"]
-        cost += cost_fn(mdl, slot["in"], m_out)
+        if batch:
+            card, basis = pricing.batch_job_price_card(mdl, provider, slot["in"], m_out)
+            model_cost = pricing.price_card_token_cost(card, slot["in"], m_out, 0, True, model=mdl)
+            price_basis = basis or "published rate"
+        else:
+            model_cost = cost_fn(mdl, slot["in"], m_out)
+            price_basis = "published rate"
+        model_row = {"model": normalize(mdl), "requests": slot["n"],
+                     "in_tok": slot["in"], "cost": model_cost}
+        if price_basis != "published rate":
+            model_row["price_basis"] = price_basis
+        model_costs.append(model_row)
+        price_bases.append(price_basis)
+    cost = sum(row["cost"] for row in model_costs)
     models_seen = sorted(by_model)
-    return dict(requests=sum(slot["n"] for slot in by_model.values()),
+    result = dict(requests=sum(slot["n"] for slot in by_model.values()),
                 in_tok=in_tok, out_tok=out_tok, cost=cost, media=media, media_units=img,
                 out_basis=out_basis,
                 token_basis=("char/4 heuristic — install tiktoken for accuracy" if used_heuristic else "tiktoken"),
                 model=(normalize(models_seen[0]) if len(models_seen) == 1 else normalize(model)),
                 # NAME THE MIXTURE. A single `model` field on a multi-model file reads as "this is what you
                 # are buying" and hid the fact that the total spans rates; the per-model split is the receipt.
-                models=[{"model": normalize(k), "requests": v["n"],
-                         "in_tok": v["in"], "cost": cost_fn(k, v["in"],
-                                                            v["out"])}
-                        for k, v in sorted(by_model.items())],
+                models=sorted(model_costs, key=lambda row: row["model"]),
                 mode=("batch" if batch else "realtime"))
+    if any(basis != "published rate" for basis in price_bases):
+        result["price_basis"] = price_bases[0] if len(set(price_bases)) == 1 else price_bases
+    return result
 
 
 def build_chat_batch_jsonl(tasks_path, model, system=None, max_out=None, reasoning="minimal",
@@ -241,10 +260,8 @@ def build_chat_batch_jsonl(tasks_path, model, system=None, max_out=None, reasoni
     STRUCTURED OUTPUT RIDES THE SAME BINDING AS REALTIME. `schema` (a JSON Schema) makes every line carry the vendor's
     strict `response_format` through adapters.json_schema_request — the one function the realtime path also uses —
     so a batch can never be built with a hand-rolled strict adaptation that disagrees with the realtime one. That
-    function REFUSES a schema strict mode cannot serve (a dynamic-key map, or more than the provider's total-enum
-    limit) with a typed SchemaNotStrictExpressible BEFORE anything is written: on a batch there is no per-row heal
-    for a rejected response_format, so an unservable schema fails EVERY line, and a consumer measured exactly that —
-    twelve batches, zero completions — read downstream as empty results rather than as the one refusal it was.
+    function puts an inexpressible schema in the prompt for local validation. A batch therefore avoids sending
+    a response_format the vendor would reject on every row.
 
     A TASK MAY OVERRIDE THE SHARED DEFAULTS. A pool that coalesces several activities into one submission (the
     DataLoader pattern: same model, different prompts) has requests with different system messages and different
@@ -314,10 +331,20 @@ def build_chat_batch_jsonl(tasks_path, model, system=None, max_out=None, reasoni
                     body.pop("reasoning_effort", None)   # endpoint takes no accepted effort → OMIT (model default)
                 else:
                     body["reasoning_effort"] = _eff      # the resolve_effort accepted value (overrides the family guess)
+                from .schema import unserved_endpoint_reason
+                unsupported_endpoint = unserved_endpoint_reason(raw_model)
+                if unsupported_endpoint:
+                    raise ValueError(unsupported_endpoint)
                 if t_schema is not None:
-                    # raises SchemaNotStrictExpressible for a schema strict mode cannot serve — caught by the
-                    # enclosing handler, which unlinks the partial temp: nothing unservable ever reaches an upload
-                    body.update(execution_accessors.resolve_json_schema_request("openai", t_schema, name=t_name))
+                    selection = execution_accessors.resolve_json_schema_request(
+                        "openai", t_schema, name=t_name, model=raw_model, route="batch_chat")
+                    schema_prompt = selection.pop("_schema_prompt", None)
+                    if schema_prompt:
+                        if body["messages"] and body["messages"][0]["role"] == "system":
+                            body["messages"][0]["content"] += "\n\n" + schema_prompt
+                        else:
+                            body["messages"].insert(0, {"role": "system", "content": schema_prompt})
+                    body.update(selection)
                 fout.write(json.dumps({"custom_id": cid, "method": "POST", "url": "/v1/chat/completions",
                                        "body": body}) + "\n")
                 n += 1
@@ -794,7 +821,7 @@ def submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning="mini
 _ANTHROPIC_BATCH_REQUEST_CAP = 100_000
 
 
-def build_message_batch_requests(tasks, model, *, system=None, max_out=None, schema=None, schema_name="result"):
+def build_message_batch_requests(tasks, model, *, system=None, max_out=None, schema=None, schema_name="result", effort=None):
     """Build the INLINE request list for the Anthropic Message Batches API FROM an in-memory task list — the Anthropic
     twin of build_chat_batch_jsonl. Unlike OpenAI (a .jsonl FILE uploaded first), Anthropic takes requests INLINE:
     a list of {custom_id, params}, where params is a full Messages body. Returns (requests, n).
@@ -804,9 +831,9 @@ def build_message_batch_requests(tasks, model, *, system=None, max_out=None, sch
     authority (dialect='anthropic') so a caller can never send a model-wrong param; `custom_id` is preserved VERBATIM
     (the caller's mapping key, returned on each result line); `system` rides the Anthropic TOP-LEVEL `system` param
     (NOT a system-role message — that is the Messages-API shape); structured output rides the SAME
-    adapters.json_schema_request('anthropic', …) forced-tool binding the realtime path uses (refused up front with
-    SchemaNotStrictExpressible if strict mode can't serve it — a batch cannot heal per row, so an unservable schema
-    would fail EVERY request). A task may override system/schema/schema_name; absent keys fall back to the shared
+    json_schema_request('anthropic', …) selection the realtime path uses: a catalog-permitted forced tool,
+    JSON output, or a full-schema prompt with local validation when the grammar cannot preserve the shape.
+    A task may override system/schema/schema_name; absent keys fall back to the shared
     arguments. spendguard OWNS the output budget: max_tokens is adapters.output_budget(model) (the model CEILING — and
     Anthropic REQUIRES max_tokens, so it is always present), the caller's `max_out` is warned+ignored (billed on ACTUAL
     tokens, so the ceiling is free and no reasoning/JSON reply can silently truncate). Refuses a non-Anthropic model
@@ -826,9 +853,11 @@ def build_message_batch_requests(tasks, model, *, system=None, max_out=None, sch
             cid = str(t.get("custom_id", "task-%d" % i))
             content = t.get("content")
             t_system, t_schema, t_name = t.get("system", system), t.get("schema", schema), t.get("schema_name", schema_name)
+            t_effort = t.get("effort", effort)
         else:
             cid, content = "task-%d" % i, t
             t_system, t_schema, t_name = system, schema, schema_name
+            t_effort = effort
         if content is None:
             raise ValueError('each batch task must be a prompt string or a {"custom_id","content"[,…]} object; '
                              'got one with no "content"')
@@ -838,16 +867,21 @@ def build_message_batch_requests(tasks, model, *, system=None, max_out=None, sch
         params = {"model": raw_model, "max_tokens": out_cap, "messages": [{"role": "user", "content": str(content)}]}
         if t_system:
             params["system"] = t_system        # Anthropic: system is a TOP-LEVEL param, not a system-role message
+        if t_effort is not None:
+            params["output_config"] = {"effort": t_effort}
         models.apply_call_params(model, params, dialect="anthropic")
         if t_schema is not None:
-            params.update(execution_accessors.resolve_json_schema_request("anthropic", t_schema, name=t_name))   # forced tool (enforces shape)
+            # The helper calls the same schema builder as realtime and eval;
+            # its prompt fallback is inserted into this row's user message.
+            from .vendor_call import merge_anthropic_batch_schema
+            merge_anthropic_batch_schema(params, t_schema, t_name, raw_model)
         requests.append({"custom_id": cid, "params": params})
     if not requests:
         raise ValueError("no tasks to submit (each task = a prompt string or a {custom_id, content} object)")
     return requests, len(requests)
 
 
-def submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None, expected_out_tokens=None,
+def submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None, expected_out_tokens=None, effort=None,
                          cap_dollars=None, submit=True, request_cap=_ANTHROPIC_BATCH_REQUEST_CAP, intent=None,
                          preflight=True, shard_size=None, force=False):
     """Submit a list of tasks to the Anthropic Message Batches API (~half realtime, 29-day result window) — the
@@ -883,6 +917,7 @@ def submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None
     if shard_size and shard_size > 0 and len(items) > shard_size:   # fan into shards → a LIST of batch ids (not one)
         return _fan_submit_shards(items, shard_size, cap_dollars, lambda shard, cap: submit_message_batch(
             shard, model, system=system, schema=schema, max_out=max_out, expected_out_tokens=expected_out_tokens,
+            effort=effort,
             cap_dollars=cap, submit=submit, request_cap=request_cap, intent=intent, preflight=preflight,
             force=force))
     base = {"batch_id": None, "requests": len(items), "estimate": None, "error": None}
@@ -905,7 +940,8 @@ def submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None
     _call_corpus_accessors.resolve_calls_current().pop("batch_expected_out", None)
     _call_corpus_accessors.resolve_calls_set_context(intent=intent, batch_expected_out=expected_out_tokens, defer_batch_booking=True)
     try:
-        requests, n = build_message_batch_requests(items, model, system=system, max_out=max_out, schema=schema)
+        requests, n = build_message_batch_requests(items, model, system=system, max_out=max_out, schema=schema,
+                                                   effort=effort)
         est = gate.resolve_estimate_message_batch(requests, intent=intent, declared_out=expected_out_tokens)
         out = {**base, "requests": n, "estimate": est}
         global_cap = gate.resolve__cap()                      # the global GATE_CAP — named alongside the caller cap so neither surprises

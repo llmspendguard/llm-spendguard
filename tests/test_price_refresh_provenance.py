@@ -18,7 +18,9 @@ def test_refresh_lookup_provenance_reaches_catalog(tmp_path, monkeypatch):
     import anthropic
 
     model, record = next((model, record) for model, record in model_catalog.all_records().items()
-                         if record.get("price", {}).get("verified"))
+                         if (record.get("price") or {}).get("verified")
+                         and all(record["price"].get(field) is not None
+                                 for field in ("cached_in", "batch_in", "batch_out")))
     price = model_catalog.model_price(model)
     expected = {field: price[field] for field in ("in_", "out", "cached_in", "batch_in", "batch_out")}
     expected.update(source=record["price"]["source"], verified=record["price"]["verified"])
