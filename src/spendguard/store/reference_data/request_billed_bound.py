@@ -20,10 +20,11 @@ _TEXT_REQUEST_FIELDS = frozenset({
     "tools", "tool_choice", "output_config", "parallel_tool_calls", "response_format", "metadata", "user",
     "reasoning_effort", "thinking", "seed", "frequency_penalty", "presence_penalty", "logit_bias",
     "logprobs", "top_logprobs", "n", "store", "service_tier",
-    "prompt_cache_options",
+    "prompt_cache_options", "cache_control",
 })
 _TEXT_BLOCK_TYPES = frozenset({"text", "tool_use", "tool_result"})
 _OUTPUT_CAP_FIELDS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+_CACHE_WRITE_RATE_FIELDS = frozenset(("cache_write", "cache_write_1h", "cache_write_12h"))
 
 
 def _require_boundable_text_content(content):
@@ -50,6 +51,8 @@ def _require_boundable_request_shape(provider, request):
     if request.get("n", 1) != 1:
         raise UnboundedRequestCost("unsupported_content", "multiple completions are not bounded")
     _require_boundable_prompt_cache_options(provider, request.get("prompt_cache_options"))
+    if request.get("cache_control") is not None and provider != "anthropic":
+        raise UnboundedRequestCost("unsupported_content", "top-level cache control is vendor-specific")
     _require_boundable_messages(request)
     _require_boundable_tools(provider, request)
 
@@ -197,13 +200,38 @@ def _request_upper_token_rates(rates, provider, request, input_tokens):
                  else _request_openai_breakpoint_ttl(request, cache_options))
     cache_key = _request_cache_write_key(provider, cache_ttl, cache_options)
     may_write = _request_may_write_cache(rates, cache_ttl, cache_options)
+    write_basis = None
     if may_write and rates.get(cache_key) is None:
-        raise UnboundedRequestCost("unknown_price", "cache write rate for requested lifetime is unknown")
-    write_rate = Fraction(str(rates[cache_key])) if may_write else None
+        write_rate, write_basis = _estimated_vendor_cache_write_rate(provider, cache_key, fresh_rate)
+    else:
+        write_rate = Fraction(str(rates[cache_key])) if may_write else None
     output_rate = Fraction(str(rates["out"]))
     _nonnegative_request_token_rates(fresh_rate, cached_rate, output_rate,
                                      *(() if write_rate is None else (write_rate,)))
-    return max(fresh_rate, cached_rate, *(() if write_rate is None else (write_rate,))), output_rate
+    return max(fresh_rate, cached_rate, *(() if write_rate is None else (write_rate,))), output_rate, write_basis
+
+
+def _estimated_vendor_cache_write_rate(provider, cache_key, fresh_rate):
+    """Use the highest catalogued vendor write rate for this lifetime, else its highest write/input ratio."""
+    from .model_catalog import chat_models
+    lifetime_rates = []
+    ratios = []
+    for vendor, model in chat_models(provider):
+        try:
+            card = pricing.price(model, provider=vendor)
+        except pricing.PriceUnknownError:
+            continue
+        if card.get(cache_key) is not None:
+            lifetime_rates.append(Fraction(str(card[cache_key])))
+        input_rate = card.get("in_")
+        if input_rate:
+            ratios.extend(Fraction(str(value)) / Fraction(str(input_rate))
+                          for key, value in card.items() if key in _CACHE_WRITE_RATE_FIELDS and value is not None)
+    if lifetime_rates:
+        return max(lifetime_rates), f"estimated cache write rate: highest {provider} {cache_key} catalogue rate"
+    if ratios:
+        return fresh_rate * max(ratios), f"estimated cache write rate: highest {provider} write/input catalogue ratio"
+    raise UnboundedRequestCost("unknown_price", f"no {provider} cache write price or ratio is catalogued")
 
 
 def strict_request_billed_bound(model: str, provider: str, request: dict, *, with_basis=False) -> float:
@@ -227,11 +255,12 @@ def strict_request_billed_bound(model: str, provider: str, request: dict, *, wit
         if rates.get("provider") != provider:
             raise UnboundedRequestCost("unknown_price", "model price is not provider-qualified")
         input_tokens = _bounded_structured_format_input(provider, request, input_tokens)
-        input_rate, output_rate = _request_upper_token_rates(rates, provider, request, input_tokens)
+        input_rate, output_rate, write_basis = _request_upper_token_rates(rates, provider, request, input_tokens)
         exact = (Fraction(input_tokens) * input_rate
                  + Fraction(cap) * output_rate) / Fraction(pricing.ONE_MILLION)
         bound = math.nextafter(float(exact), math.inf)
-        return _request_bound_with_optional_basis(bound, rate_basis, with_basis)
+        basis = f"{rate_basis}; {write_basis}" if write_basis else rate_basis
+        return _request_bound_with_optional_basis(bound, basis, with_basis)
     except UnboundedRequestCost:
         raise
     except (KeyError, TypeError, ValueError, OverflowError) as exc:

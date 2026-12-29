@@ -17,10 +17,12 @@ class TransitionObserved(Exception):
     pass
 
 
-def test_strict_schema_consults_metering_decision():
+def test_strict_schema_uses_plan_lane_with_local_check():
     from spendguard.analyze.measurement import guard
     from spendguard import output_contract
-    lane = ("codex", SimpleNamespace())
+    lane = ("codex", SimpleNamespace(TIMEOUT_S=30,
+                                    run_prompt=lambda prompt, **kwargs: {
+                                        "text": "{}", "in_tok": 0, "out_tok": 0}))
     with (patch.object(adapters, "_lane_for", return_value=lane),
           patch.object(adapters, "_lane_too_big", return_value=False),
           patch.object(adapters, "_lane_model_cooling", return_value=False),
@@ -28,12 +30,10 @@ def test_strict_schema_consults_metering_decision():
           patch.object(output_contract, "needs_enforcement", return_value=True),
           patch.object(guard, "record_decision"),
           patch.object(adapters, "_raise_no_metered_fallback_refusal", side_effect=TransitionObserved) as decision):
-        try:
-            adapters._call_once("openai:example", "prompt", max_tokens=1, schema={})
-        except TransitionObserved:
-            assert decision.call_args.args[1] == "strict schema requires metered dispatch"
-        else:
-            raise AssertionError("strict schema bypassed the metering decision")
+        result = adapters._call_once("openai:example", "prompt", max_tokens=1,
+                                     schema={"type": "object"})
+        assert result["executor"] == "codex"
+        decision.assert_not_called()
 
 
 def test_image_skip_consults_metering_decision():
@@ -154,7 +154,7 @@ def test_lane_failure_consults_decision_after_free_hold():
 
 
 if __name__ == "__main__":
-    test_strict_schema_consults_metering_decision()
+    test_strict_schema_uses_plan_lane_with_local_check()
     test_image_skip_consults_metering_decision()
     test_vendor_shed_consults_metering_decision_and_releases()
     test_adapter_shed_consults_decision_and_releases()
@@ -200,4 +200,6 @@ def test_guarded_quota_refusal_preserves_model_for_decision_and_remedy():
 
 
 if __name__ == "__main__":
-    test_guarded_quota_refusal_preserves_model_for_decision_and_remedy()
+    for name, check in sorted(globals().items()):
+        if name.startswith("test_") and callable(check):
+            check()

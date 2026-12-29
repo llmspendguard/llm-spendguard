@@ -76,8 +76,6 @@ with (patch.object(route_economics, "route_report", whole_job_isolation_price_st
                 planned = whole_job.plan_jobs(submitted, {"urgency": urgency})
                 assert list(planned["groups"].values()) == [original]
                 assert all(entry["method"] == "realtime" for entry in planned["plan"])
-                assert "strict-schema→enforce(set): lane/batch ineligible, metered realtime" in \
-                       planned["plan"][0]["why"]
                 result = whole_job.run_jobs(submitted, {"urgency": urgency, "budget_usd": set_cap,
                                                         "quality_bar": True},
                                             checkpoint=os.path.join(tempfile.mkdtemp(), "checkpoint"))

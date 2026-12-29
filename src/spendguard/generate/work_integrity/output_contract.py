@@ -164,9 +164,22 @@ _JSON_TYPES = {"object": dict, "array": (list, tuple), "string": str, "number": 
 # passed the contract and became 1 downstream — a validator that lets the wrong type through is worse than
 # none, because the caller stops checking. JSON Schema treats them as distinct types and so does this.
 _BOOL_EXCLUDED = ("integer", "number")
+_EVALUATED_SCHEMA_KEYS = frozenset((
+    "$schema", "$id", "$ref", "$defs", "definitions", "title", "description", "default", "examples",
+    "readOnly", "writeOnly", "deprecated", "type", "required", "nonempty", "properties",
+    "additionalProperties", "patternProperties", "propertyNames", "items", "prefixItems",
+    "enum", "const", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+    "minLength", "maxLength", "pattern", "minItems", "maxItems", "uniqueItems", "minProperties",
+    "maxProperties", "allOf", "anyOf", "oneOf", "not", "if", "then", "else",
+    "dependentRequired", "dependentSchemas", "contains", "minContains", "maxContains",
+))
 
 
 _EMPTY_VALUES = (0, 0.0, "", [], {}, None, False)
+
+
+class SchemaEvaluationError(ValueError):
+    """The declared schema cannot be evaluated completely by this local checker."""
 
 
 def _is_empty(v):
@@ -184,7 +197,36 @@ def _check_schema(obj, schema, path="$"):
     so a DECLARED constraint (an enum, a range, a forbidden extra key) is never silently passed as 'shape ok'. It is
     also checks oneOf/anyOf/allOf and local references against the original root. Other schema features
     remain outside this local subset. Raises ValueError naming the path that failed."""
+    _assert_schema_evaluable(schema, path, schema)
     return _check_schema_node(obj, schema, path, schema, frozenset())
+
+
+def _assert_schema_evaluable(schema, path, root):
+    """Reject unsupported assertions anywhere, including an unselected combinator branch."""
+    if not isinstance(schema, dict):
+        return
+    unknown = set(schema) - _EVALUATED_SCHEMA_KEYS
+    if unknown:
+        raise SchemaEvaluationError(f"{path}: unevaluated schema keyword(s): {sorted(unknown)}")
+    ref = schema.get("$ref")
+    if ref is not None:
+        if not isinstance(ref, str) or not ref.startswith("#/"):
+            raise SchemaEvaluationError(f"{path}: external or root reference cannot be checked locally")
+        target = root
+        for part in ref[2:].split("/"):
+            key = part.replace("~1", "/").replace("~0", "~")
+            if not isinstance(target, dict) or key not in target:
+                raise SchemaEvaluationError(f"{path}: unresolved reference {ref!r}")
+            target = target[key]
+    for key in ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas"):
+        for name, child in (schema.get(key) or {}).items():
+            _assert_schema_evaluable(child, f"{path}.{key}.{name}", root)
+    for key in ("items", "additionalProperties", "propertyNames", "contains", "not", "if", "then", "else"):
+        if isinstance(schema.get(key), dict):
+            _assert_schema_evaluable(schema[key], f"{path}.{key}", root)
+    for key in ("allOf", "anyOf", "oneOf", "prefixItems"):
+        for index, child in enumerate(schema.get(key) or ()):
+            _assert_schema_evaluable(child, f"{path}.{key}[{index}]", root)
 
 
 def _check_schema_node(obj, schema, path, root, active_refs):
@@ -193,17 +235,20 @@ def _check_schema_node(obj, schema, path, root, active_refs):
         if schema is False:
             raise ValueError(f"{path}: false schema rejects every value")
         return
+    unknown = set(schema) - _EVALUATED_SCHEMA_KEYS
+    if unknown:
+        raise SchemaEvaluationError(f"{path}: unevaluated schema keyword(s): {sorted(unknown)}")
     ref = schema.get("$ref")
     if ref is not None:
         if not isinstance(ref, str) or not ref.startswith("#/"):
-            raise ValueError(f"{path}: external or root reference cannot be checked locally")
+            raise SchemaEvaluationError(f"{path}: external or root reference cannot be checked locally")
         if (ref, id(obj)) in active_refs:
-            raise ValueError(f"{path}: recursive reference cannot be checked locally")
+            raise SchemaEvaluationError(f"{path}: recursive reference cannot be checked locally")
         target = root
         for part in ref[2:].split("/"):
             key = part.replace("~1", "/").replace("~0", "~")
             if not isinstance(target, dict) or key not in target:
-                raise ValueError(f"{path}: unresolved reference {ref!r}")
+                raise SchemaEvaluationError(f"{path}: unresolved reference {ref!r}")
             target = target[key]
         _check_schema_node(obj, target, path, root, active_refs | {(ref, id(obj))})
     for keyword in ("allOf", "anyOf", "oneOf"):
@@ -216,6 +261,8 @@ def _check_schema_node(obj, schema, path, root, active_refs):
         for branch in branches:
             try:
                 _check_schema_node(obj, branch, path, root, active_refs)
+            except SchemaEvaluationError:
+                raise
             except ValueError:
                 continue
             passed += 1
@@ -225,6 +272,26 @@ def _check_schema_node(obj, schema, path, root, active_refs):
             raise ValueError(f"{path}: failed anyOf")
         if keyword == "oneOf" and passed != 1:
             raise ValueError(f"{path}: matched {passed} oneOf branches")
+    if "not" in schema:
+        try:
+            _check_schema_node(obj, schema["not"], path, root, active_refs)
+        except SchemaEvaluationError:
+            raise
+        except ValueError:
+            pass
+        else:
+            raise ValueError(f"{path}: matched forbidden not branch")
+    if "if" in schema:
+        try:
+            _check_schema_node(obj, schema["if"], path, root, active_refs)
+        except SchemaEvaluationError:
+            raise
+        except ValueError:
+            conditional = schema.get("else")
+        else:
+            conditional = schema.get("then")
+        if conditional is not None:
+            _check_schema_node(obj, conditional, path, root, active_refs)
     t = schema.get("type")
     if t:
         # `type` is EITHER a single JSON type name OR a UNION — a LIST of names, the value matching ANY of them
@@ -281,14 +348,47 @@ def _check_schema_node(obj, schema, path, root, active_refs):
             raise ValueError(f"{path}: {len(obj)} items > maxItems {schema['maxItems']}")
         if schema.get("uniqueItems") and len(obj) != len({json.dumps(x, sort_keys=True, default=str) for x in obj}):
             raise ValueError(f"{path}: items are not unique (uniqueItems)")
+        if "contains" in schema:
+            matches = 0
+            for index, item in enumerate(obj):
+                try:
+                    _check_schema_node(item, schema["contains"], f"{path}[{index}]", root, active_refs)
+                except SchemaEvaluationError:
+                    raise
+                except ValueError:
+                    continue
+                matches += 1
+            if matches < schema.get("minContains", 1) or matches > schema.get("maxContains", float("inf")):
+                raise ValueError(f"{path}: contains matched {matches} items")
+        for index, item_schema in enumerate(schema.get("prefixItems") or ()):
+            if index < len(obj):
+                _check_schema_node(obj[index], item_schema, f"{path}[{index}]", root, active_refs)
     if isinstance(obj, dict):                                            # object bounds + additionalProperties
         if "minProperties" in schema and len(obj) < schema["minProperties"]:
             raise ValueError(f"{path}: {len(obj)} properties < minProperties {schema['minProperties']}")
         if "maxProperties" in schema and len(obj) > schema["maxProperties"]:
             raise ValueError(f"{path}: {len(obj)} properties > maxProperties {schema['maxProperties']}")
+        for dependency, names in (schema.get("dependentRequired") or {}).items():
+            if dependency in obj:
+                for name in names:
+                    if name not in obj:
+                        raise ValueError(f"{path}: property {dependency!r} requires {name!r}")
+        for dependency, dependent_schema in (schema.get("dependentSchemas") or {}).items():
+            if dependency in obj:
+                _check_schema_node(obj, dependent_schema, path, root, active_refs)
+        for name in obj:
+            if "propertyNames" in schema:
+                _check_schema_node(name, schema["propertyNames"], f"{path}.{name}", root, active_refs)
+        pattern_properties = schema.get("patternProperties") or {}
+        matched_patterns = set()
+        for pattern, child_schema in pattern_properties.items():
+            for name, value in obj.items():
+                if re.search(pattern, name):
+                    _check_schema_node(value, child_schema, f"{path}.{name}", root, active_refs)
+                    matched_patterns.add(name)
         _ap = schema.get("additionalProperties", True)                   # absent/True = allow; False = forbid; dict = validate each extra
         if _ap is not True:
-            _extra = [k for k in obj if k not in (schema.get("properties") or {})]
+            _extra = [k for k in obj if k not in (schema.get("properties") or {}) and k not in matched_patterns]
             if _ap is False and _extra:
                 raise ValueError(f"{path}: unexpected propert{'y' if len(_extra) == 1 else 'ies'} "
                                  f"{sorted(_extra)} (additionalProperties is false)")
@@ -319,8 +419,10 @@ def _check_schema_node(obj, schema, path, root, active_refs):
     for k, sub in (schema.get("properties") or {}).items():
         if isinstance(obj, dict) and k in obj:
             _check_schema_node(obj[k], sub, f"{path}.{k}", root, active_refs)
-    if schema.get("items") and isinstance(obj, (list, tuple)):
+    if "items" in schema and isinstance(obj, (list, tuple)):
         for i, v in enumerate(obj):
+            if i < len(schema.get("prefixItems") or ()):
+                continue
             _check_schema_node(v, schema["items"], f"{path}[{i}]", root, active_refs)
 
 

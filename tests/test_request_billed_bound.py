@@ -168,6 +168,31 @@ def test_strict_bound_uses_long_prompt_rate_above_limit():
     assert bound.strict_request_billed_bound(model, "anthropic", request) >= expected
 
 
+def test_missing_lifetime_write_rate_uses_marked_vendor_bound():
+    model = "gpt-5.6-sol"
+    rates = bound.pricing.price(model, provider="openai")
+    request = {"model": model, "messages": [{"role": "user", "content": "hello"}],
+               "max_completion_tokens": _TEST_CAP, "prompt_cache_options": {"ttl": "12h"}}
+    partial = {key: value for key, value in rates.items() if key != "cache_write_12h"}
+    with patch.object(bound.pricing, "price_or_estimated_bound", return_value=(partial, "catalogue")):
+        amount, basis = bound.strict_request_billed_bound(model, "openai", request, with_basis=True)
+    size = len(json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode())
+    assert amount >= (size * rates["cache_write"] + _TEST_CAP * rates["out"]) / bound.pricing.ONE_MILLION
+    assert "cache write" in basis and "estimated" in basis
+
+
+def test_top_level_anthropic_cache_control_is_bounded():
+    model = "claude-opus-5-6"
+    rates = bound.pricing.price(model, provider="anthropic")
+    base = {"model": model, "messages": [{"role": "user", "content": "hello"}], "max_tokens": _TEST_CAP}
+    for marker, rate_field in (({"type": "ephemeral"}, "cache_write"),
+                               ({"type": "ephemeral", "ttl": "1h"}, "cache_write_1h")):
+        request = {**base, "cache_control": marker}
+        size = len(json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode())
+        amount = bound.strict_request_billed_bound(model, "anthropic", request)
+        assert amount >= (size * rates[rate_field] + _TEST_CAP * rates["out"]) / bound.pricing.ONE_MILLION
+
+
 if __name__ == "__main__":
     test_bound_refusals_and_complete_content()
     test_structured_output_vendor_prompt_uses_measured_allowance()
@@ -177,4 +202,6 @@ if __name__ == "__main__":
     test_openai_implicit_write_lifetime_and_explicit_no_breakpoint()
     test_claude_cache_markers_select_only_requested_write_rate()
     test_strict_bound_uses_long_prompt_rate_above_limit()
+    test_missing_lifetime_write_rate_uses_marked_vendor_bound()
+    test_top_level_anthropic_cache_control_is_bounded()
     print("PASS strict request billed bound")

@@ -353,8 +353,11 @@ def _error_result(text):
 
 
 
+LANE_SUPPORTS_SCHEMA_OPTION = True
+
+
 def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None,
-               *, agentic=False, cwd=None):
+               *, agentic=False, cwd=None, schema=None):
     """→ {text, in_tok, out_tok, latency, error} from one headless plan-billed Antigravity run. `system` is
     prepended to the prompt (print mode has no separate system slot). `model` IS forwarded to `agy --model` when
     given (an agy id like gemini-3.7-flash-high); an id agy does not serve exits non-zero → API fallback.
@@ -372,6 +375,9 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     if not exe:
         return {"error": "agy (Antigravity CLI) not found"}
     full = (f"{system.strip()}\n\n{prompt}" if system else prompt)
+    if schema is not None:
+        from .schema import plan_cli_prompt_with_schema
+        full = plan_cli_prompt_with_schema(full, schema)
     from ... import config
     env = config.lane_exec_env(exe)   # strip EVERY provider's metered key and expose the CLI's co-located runtime; the
     #                                   gemini lane must never carry ANTHROPIC_API_KEY (Claude tokens) or any other
@@ -391,6 +397,16 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         cmd += ["--mode", ANTIGRAVITY_AGENT_EXECUTION_MODE]
     if model:
         cmd += ["--model", model.split(":", 1)[-1]]   # forward the requested id; a bad one fails → API fallback
+    schema_option_reason = None
+    schema_option_used = False
+    if schema is not None:
+        from .schema import (installed_schema_option_fact, plan_cli_schema_text,
+                             rejected_schema_option_diagnostic, PLAN_JSON_SCHEMA_OPTION)
+        if installed_schema_option_fact(exe, PLAN_JSON_SCHEMA_OPTION):
+            cmd += [PLAN_JSON_SCHEMA_OPTION, plan_cli_schema_text(schema)]
+            schema_option_used = True
+        else:
+            schema_option_reason = "installed Antigravity CLI lacks --json-schema; prompt and local check used"
     t0 = time.monotonic()
     neutral_cwd = None
     try:
@@ -399,6 +415,13 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         try:
             r = antigravity_exec_delegate_process_runner(cmd, admit_spawn=execution_accessors.admit_prepared_provider_call, capture_output=True, timeout=timeout, env=env,
                                cwd=cwd if agentic else neutral_cwd, **prompt_input)
+            from .subscription_cli_results import decode_lane_completed_output
+            r = decode_lane_completed_output(r)
+            if schema_option_used and rejected_schema_option_diagnostic(exe, PLAN_JSON_SCHEMA_OPTION, r):
+                schema_option_reason = "installed Antigravity CLI rejected --json-schema; prompt and local check used"
+                r = antigravity_exec_delegate_process_runner(cmd[:-2], admit_spawn=execution_accessors.admit_prepared_provider_call,
+                                      capture_output=True, timeout=max(0, timeout - (time.monotonic() - t0)),
+                                      env=env, cwd=cwd if agentic else neutral_cwd, **prompt_input)
         except SpendGateRefused:
             raise
         except subprocess.TimeoutExpired as timeout_error:
@@ -419,6 +442,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     decoded = decode_result(completed.stdout)
     result = {**antigravity_completed_response(completed, t0, decode_result, _usage_from_result, _error_result),
               "prompt_messages": messages}
+    if schema_option_reason:
+        result["schema_fallback_reason"] = schema_option_reason
     if not agentic and decoded:
         turns = decoded.get("vendor_turns", decoded.get("num_turns"))
         if isinstance(turns, int) and not isinstance(turns, bool) and turns > 0:

@@ -65,16 +65,18 @@ exercise_json_lane_reask(1, "{}")
 exercise_json_lane_reask(1, "still not JSON")
 exercise_json_lane_reask(0, "{}")
 
-# Strict lane skips produce a per-call decision and preserve the requested vendor.
+# Strict work remains on the selected plan route and is checked locally.
 for vendor, model in (("anthropic", "claude-opus-4-8"), ("openai", "gpt-5.5")):
     decisions = []
-    with patch.object(adapters, "_lane_for", return_value=("unused", SimpleNamespace())), \
+    lane = SimpleNamespace(TIMEOUT_S=300, run_prompt=lambda prompt, **kwargs: {
+        "text": '{"issues": []}', "in_tok": 0, "out_tok": 0})
+    with patch.object(adapters, "_lane_for", return_value=("schema-lane", lane)), \
          patch.object(adapters.config, "api_key", return_value=None), \
          patch.object(guard, "record_decision", side_effect=lambda decisions=decisions, **kw: decisions.append(kw)):
         result = adapters._call_once(f"{vendor}:{model}", "evidence", max_tokens=300,
                                      schema={"type": "object", "required": ["issues"]}, allow_metered_fallback=True)
     assert result["provider"] == vendor
-    assert decisions[0]["why"] == "strict-schema→enforce"
-    assert decisions[0]["chosen_model"] == decisions[0]["requested_model"]
+    assert result["executor"] == "schema-lane"
+    assert not decisions
 
 print("OK: JSON corrective re-ask and strict routing decisions")

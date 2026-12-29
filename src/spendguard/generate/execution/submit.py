@@ -241,10 +241,8 @@ def build_chat_batch_jsonl(tasks_path, model, system=None, max_out=None, reasoni
     STRUCTURED OUTPUT RIDES THE SAME BINDING AS REALTIME. `schema` (a JSON Schema) makes every line carry the vendor's
     strict `response_format` through adapters.json_schema_request — the one function the realtime path also uses —
     so a batch can never be built with a hand-rolled strict adaptation that disagrees with the realtime one. That
-    function REFUSES a schema strict mode cannot serve (a dynamic-key map, or more than the provider's total-enum
-    limit) with a typed SchemaNotStrictExpressible BEFORE anything is written: on a batch there is no per-row heal
-    for a rejected response_format, so an unservable schema fails EVERY line, and a consumer measured exactly that —
-    twelve batches, zero completions — read downstream as empty results rather than as the one refusal it was.
+    function puts an inexpressible schema in the prompt for local validation. A batch therefore avoids sending
+    a response_format the vendor would reject on every row.
 
     A TASK MAY OVERRIDE THE SHARED DEFAULTS. A pool that coalesces several activities into one submission (the
     DataLoader pattern: same model, different prompts) has requests with different system messages and different
@@ -314,10 +312,20 @@ def build_chat_batch_jsonl(tasks_path, model, system=None, max_out=None, reasoni
                     body.pop("reasoning_effort", None)   # endpoint takes no accepted effort → OMIT (model default)
                 else:
                     body["reasoning_effort"] = _eff      # the resolve_effort accepted value (overrides the family guess)
+                from .schema import unserved_endpoint_reason
+                unsupported_endpoint = unserved_endpoint_reason(raw_model)
+                if unsupported_endpoint:
+                    raise ValueError(unsupported_endpoint)
                 if t_schema is not None:
-                    # raises SchemaNotStrictExpressible for a schema strict mode cannot serve — caught by the
-                    # enclosing handler, which unlinks the partial temp: nothing unservable ever reaches an upload
-                    body.update(execution_accessors.resolve_json_schema_request("openai", t_schema, name=t_name))
+                    selection = execution_accessors.resolve_json_schema_request(
+                        "openai", t_schema, name=t_name, model=raw_model, route="batch_chat")
+                    schema_prompt = selection.pop("_schema_prompt", None)
+                    if schema_prompt:
+                        if body["messages"] and body["messages"][0]["role"] == "system":
+                            body["messages"][0]["content"] += "\n\n" + schema_prompt
+                        else:
+                            body["messages"].insert(0, {"role": "system", "content": schema_prompt})
+                    body.update(selection)
                 fout.write(json.dumps({"custom_id": cid, "method": "POST", "url": "/v1/chat/completions",
                                        "body": body}) + "\n")
                 n += 1
