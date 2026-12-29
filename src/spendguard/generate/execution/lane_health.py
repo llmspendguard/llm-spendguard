@@ -281,13 +281,17 @@ def prompt_byte_count(text):
     return len((text or "").encode("utf-8", errors="surrogatepass"))
 
 
+ARGUMENT_SPACE_TOTAL_SOURCE = "the operating system limit for a program's arguments and environment (SC_ARG_MAX)"
+ARGUMENT_SPACE_SINGLE_SOURCE = "the operating system limit for one program argument (MAX_ARG_STRLEN)"
+
+
 def _argument_space_limit(text_bytes, longest_argument_bytes, capacities=None):
     """(limit, source) of the operating system limit these arguments break, or None when they fit."""
     space, single = _argument_space_capacities() if capacities is None else capacities
     if space is not None and text_bytes > space:
-        return space, "the operating system limit for a program's arguments and environment (SC_ARG_MAX)"
+        return space, ARGUMENT_SPACE_TOTAL_SOURCE
     if single is not None and longest_argument_bytes > single:
-        return single, "the operating system limit for one program argument (MAX_ARG_STRLEN)"
+        return single, ARGUMENT_SPACE_SINGLE_SOURCE
     return None
 
 
@@ -446,7 +450,7 @@ def _lane_route_prompt_limits(lane, row, model, program_version, as_argument, sy
         limits.append((measured["prompt_limit_bytes"], "UTF-8 bytes",
                        f"measured {measured.get('prompt_limit_measured_at')} over several messages", False))
     message_limit, message_source = lane_message_limit(lane)
-    argument_total, argument_single = (None, None)
+    argument_total, argument_single = _argument_space_capacities() if as_argument else (None, None)
     if not row.get("several_messages"):
         if message_limit is not None:
             limits.append((message_limit, "UTF-8 bytes", message_source, False))
@@ -455,14 +459,11 @@ def _lane_route_prompt_limits(lane, row, model, program_version, as_argument, sy
             source = program_capacity[1] + ("; pipe carriage beyond this limit is unproved" if not as_argument else "")
             limits.append((program_capacity[0], "UTF-8 bytes", source, False))
         if as_argument:
-            argument_total, argument_single = _argument_space_capacities()
             if argument_total is not None:
-                limits.append((argument_total, "UTF-8 bytes", "operating system argument space", True))
+                limits.append((argument_total, "UTF-8 bytes", ARGUMENT_SPACE_TOTAL_SOURCE, True))
             if argument_single is not None:
                 limits.append((argument_single + system_bytes, "UTF-8 bytes",
-                               "operating system single argument", True))
-    elif as_argument:
-        argument_total, argument_single = _argument_space_capacities()
+                               ARGUMENT_SPACE_SINGLE_SOURCE, True))
     return tuple(limits), message_limit, message_source, argument_total, argument_single
 
 

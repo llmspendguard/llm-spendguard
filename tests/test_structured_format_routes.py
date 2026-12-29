@@ -1,4 +1,8 @@
 """Offline contract checks for exact route format selection and local shape checks."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
+
 import json
 import subprocess
 import types

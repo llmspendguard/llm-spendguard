@@ -20,6 +20,7 @@ KIMI_MEASURED_ARGUMENT_ENVIRONMENT_BYTES = 911_700
 KIMI_MEMORY_PAGE_MARGIN_BYTES = 16_384
 LARGE_ENVIRONMENT_BYTES = 100_000
 TEST_PLAN_ALIAS = "catalog_alias"
+TEST_SINGLE_ARGUMENT_BYTES = 16
 UNVERIFIED_PROGRAM_VERSION = "unverified-program-version"
 UNVERIFIED_MACHINE = "unverified-machine"
 
@@ -55,7 +56,8 @@ def test_kimi_program_ceiling_subtracts_command_environment_and_utf8_bytes():
     assert "scan" in fact["source"] and "alternate" in fact["source"]
     capacities = {}
     for extra in ("", "z" * LARGE_ENVIRONMENT_BYTES):
-        with patch.dict(os.environ, {"CARRIAGE_TEST_FILL": extra}):
+        with patch.object(lane_health, "_argument_space_capacities", return_value=(None, None)), \
+             patch.dict(os.environ, {"CARRIAGE_TEST_FILL": extra}):
             for character in ("a", "é", "€", "😀"):
                 ceiling = lane_health.lane_route_prompt_ceiling(row["lane"], as_argument=True, sample=character)
                 assert ceiling.estimated_characters is not None
@@ -89,8 +91,10 @@ def test_kimi_stack_overflow_is_typed_as_program_prompt_limit():
 
 
 def test_kimi_model_option_uses_same_command_as_execution():
-    plain = lane_health.lane_route_prompt_ceiling("kimi-code", as_argument=True)
-    with patch.object(kimi_exec, "_kimi_model_alias", return_value=TEST_PLAN_ALIAS):
+    with patch.object(lane_health, "_argument_space_capacities", return_value=(None, None)):
+        plain = lane_health.lane_route_prompt_ceiling("kimi-code", as_argument=True)
+    with patch.object(lane_health, "_argument_space_capacities", return_value=(None, None)), patch.object(
+            kimi_exec, "_kimi_model_alias", return_value=TEST_PLAN_ALIAS):
         selected = lane_health.lane_route_prompt_ceiling("kimi-code", as_argument=True)
         assert kimi_exec.kimi_prompt_command("kimi", "prompt", "catalog_model")[-2:] == ["-m", TEST_PLAN_ALIAS]
     extra = sum(len(os.fsencode(part)) + 1
@@ -100,7 +104,8 @@ def test_kimi_model_option_uses_same_command_as_execution():
 
 def test_kimi_allowed_edge_fits_scanned_total_after_page_margin():
     row = lane_registry.lane_spec("kimi-code")
-    with patch.object(lane_health.config, "cli_resolver", return_value=lambda: sys.executable), patch.object(
+    with patch.object(lane_health, "_argument_space_capacities", return_value=(None, None)), patch.object(
+            lane_health.config, "cli_resolver", return_value=lambda: sys.executable), patch.object(
             lane_health._lane_health_accessors, "resolve__lane_for", return_value=(row["lane"], kimi_exec)), patch.object(
             lane_subprocess_env, "refuse_isolated_cli_launch"):
         for character in ("a", "é", "€", "😀"):
@@ -118,14 +123,15 @@ def test_kimi_allowed_edge_fits_scanned_total_after_page_margin():
 
 
 def test_unverified_kimi_version_and_platform_are_marked_estimates():
-    version_ceiling = lane_health.lane_route_prompt_ceiling(
-        "kimi-code", as_argument=True, program_version=UNVERIFIED_PROGRAM_VERSION)
-    assert "estimate for unverified program version" in version_ceiling.source
-    with patch.object(lane_health.platform, "machine", return_value=UNVERIFIED_MACHINE):
-        measured_version = lane_registry.lane_spec("kimi-code")["program_limit"]["version"]
-        platform_ceiling = lane_health.lane_route_prompt_ceiling(
-            "kimi-code", as_argument=True, program_version=measured_version)
-        assert "estimate for unverified program version" in platform_ceiling.source
+    with patch.object(lane_health, "_argument_space_capacities", return_value=(None, None)):
+        version_ceiling = lane_health.lane_route_prompt_ceiling(
+            "kimi-code", as_argument=True, program_version=UNVERIFIED_PROGRAM_VERSION)
+        assert "estimate for unverified program version" in version_ceiling.source
+        with patch.object(lane_health.platform, "machine", return_value=UNVERIFIED_MACHINE):
+            measured_version = lane_registry.lane_spec("kimi-code")["program_limit"]["version"]
+            platform_ceiling = lane_health.lane_route_prompt_ceiling(
+                "kimi-code", as_argument=True, program_version=measured_version)
+            assert "estimate for unverified program version" in platform_ceiling.source
 
 
 def test_kimi_size_answer_names_measured_effective_limit_at_every_edge():
@@ -140,12 +146,31 @@ def test_kimi_size_answer_names_measured_effective_limit_at_every_edge():
             assert answer["limit_bytes"] == ceiling.value
             assert answer["limit_unit"] == "bytes"
             assert answer["reason"] == ceiling.source
-            assert "program argument and environment limit measured" in answer["reason"]
+            assert any(source in answer["reason"] for source in (
+                "program argument and environment limit measured", "SC_ARG_MAX", "MAX_ARG_STRLEN"))
             assert answer["would_travel_as"] == (lane_health.PROMPT_NOT_CARRIED if length > ceiling.value
                                                   else lane_health.PROMPT_AS_ONE_MESSAGE)
 
 
+def test_single_argument_limit_is_reported_and_enforced():
+    row = lane_registry.lane_spec("kimi-code")
+    model = f"{row['provider']}:{provider_base_model(row['provider'])}"
+    with patch.object(lane_health, "_argument_space_capacities",
+                      return_value=(None, TEST_SINGLE_ARGUMENT_BYTES)), patch.object(
+            kimi_exec, "kimi_prompt_travels_as_argument", return_value=True):
+        ceiling = lane_health.lane_route_prompt_ceiling(row["lane"], model=model, sample="a")
+        assert ceiling.value == TEST_SINGLE_ARGUMENT_BYTES
+        for length in (TEST_SINGLE_ARGUMENT_BYTES, TEST_SINGLE_ARGUMENT_BYTES + 1):
+            answer = measure_lane_carried_size(row["lane"], text="a" * length, model=model)
+            assert answer["reason"] == ceiling.source
+            assert "MAX_ARG_STRLEN" in answer["reason"]
+            assert answer["would_travel_as"] == (
+                lane_health.PROMPT_AS_ONE_MESSAGE if length == TEST_SINGLE_ARGUMENT_BYTES
+                else lane_health.PROMPT_NOT_CARRIED)
+
+
 if __name__ == "__main__":
+    test_single_argument_limit_is_reported_and_enforced()
     test_kimi_size_answer_names_measured_effective_limit_at_every_edge()
     test_kimi_allowed_edge_fits_scanned_total_after_page_margin()
     test_paused_plan_uses_route_limit()

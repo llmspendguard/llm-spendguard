@@ -25,6 +25,7 @@ from spendguard.store.call_corpus.content_retention import (
     CONTENT_RETENTION_TABLE,
     read_retained_call_content,
 )
+from spendguard.store.reference_data import model_catalog
 
 SPENDGUARD_SOURCE = pathlib.Path(importlib.util.find_spec('spendguard').origin).resolve()
 COMPRESSION_PATH = SPENDGUARD_SOURCE.parent / 'store' / 'call_corpus' / 'content_compression.py'
@@ -49,7 +50,7 @@ from unittest.mock import patch
 INTENT = 'proof:workload'
 SECOND_INTENT = 'proof:second'
 META_INTENT = 'spendguard:proof'
-OPENAI_MODEL = 'gpt-5-nano'
+OPENAI_MODEL = model_catalog.provider_base('openai')
 ANTHROPIC_MODEL = 'claude-haiku-4-5'
 MAX_CALLS = 6
 SEQUENCE_CALLS = 3
@@ -416,13 +417,21 @@ def proof_child(scenario):
                     price_outcomes.clear()
                     with calls.context(intent=INTENT):
                         if path == 'unknown_realtime':
-                            openai.OpenAI().chat.completions.create(model=model, messages=[{'role': 'user', 'content': PROMPT}], max_completion_tokens=OUTPUT_LIMIT)
+                            value = openai.OpenAI().chat.completions.create(
+                                model=model, messages=[{'role': 'user', 'content': PROMPT}],
+                                max_completion_tokens=OUTPUT_LIMIT)
                         elif path == 'unknown_openai_batch':
                             value = submit.submit_chat_tasks([PROMPT], model, intent=INTENT, avg_out_tokens=EXPECTED_OUTPUT_TOKENS)
                         else:
                             value = submit.submit_message_batch([PROMPT], model, intent=INTENT, expected_out_tokens=EXPECTED_OUTPUT_TOKENS)
-                    refusal_result = value
-                    raise AssertionError('unknown price result')
+                    if path == 'unknown_realtime':
+                        assert value.id == REQUEST_ID, repr(value)
+                    else:
+                        assert value.get('batch_id') == FAKE_BATCH_ID, repr(value)
+                        estimate = value.get('estimate') or {}
+                        assert estimate.get('cost', 0) > 0, repr(value)
+                        assert estimate.get('price_basis'), repr(value)
+                    refusal_result = value if isinstance(value, dict) else None
                 elif path == 'openai_batch_default_caller':
                     value = submit.submit_chat_tasks([PROMPT], OPENAI_MODEL, avg_out_tokens=EXPECTED_OUTPUT_TOKENS, **({} if intent is None else {'intent': intent}))
                     assert value.get('batch_id'), repr(value)
@@ -626,11 +635,10 @@ def proof_case_jobs(group, backend, partition=None):
             for label, intent in (('int', 17), ('list', [17])):
                 cases.append(('X_nonstring_' + path + '_' + label, 'X', len(jobs)))
                 jobs.append({'sequence': [(path, intent)], 'backend': backend, 'recording': False, 'nonstring_intent': True, 'extra_proof': True})
-        estimate, amount = sizing['realtime_sdk']
-        cap = estimate + LARGE_CAP_MULTIPLIER * amount
         for path in ('unknown_realtime', 'unknown_openai_batch', 'unknown_anthropic_batch'):
             cases.append(('X_' + path, 'X', len(jobs)))
-            jobs.append({'sequence': [(path, INTENT)], 'backend': backend, 'recording': False, 'cap': cap, 'cap_source': 'config', 'extra_proof': True})
+            jobs.append({'sequence': [(path, INTENT)], 'backend': backend, 'recording': False,
+                         'extra_proof': True})
     if group == 'CD':
         cases.append(('C_privacy_' + backend, 'C', len(jobs)))
         cap = max(estimate + LARGE_CAP_MULTIPLIER * amount for estimate, amount in sizing.values())
@@ -653,22 +661,20 @@ def proof_check_case(kind, reference, actual):
         raise AssertionError(('product: ' if any(isinstance(item, RuntimeError) and str(item).startswith('product:') for item in (reference, actual)) else 'harness: ') + repr((reference, actual)))
     if kind == 'X':
         outcome, = actual['outcomes']
-        if actual['rows']:
-            raise AssertionError('product: unexpected calls rows ' + repr(actual['rows']))
         if outcome['path'].startswith('unknown_'):
-            chain = outcome['chain']
-            print('UNKNOWN_PRICE_REFUSAL ' + outcome['path'] + ' ' + json.dumps({'chain': chain, 'price_exceptions': outcome['price_outcomes'], 'result': outcome['refusal_result']}), flush=True)
-            if outcome['path'] == 'unknown_realtime':
-                refused = (bool(chain) and chain[0]['type'] == 'SpendGateRefused'
-                           and 'PriceUnknownError' in outcome['price_outcomes'])
-            else:
-                refusal = outcome['refusal_result'] or {}
-                refused = (not refusal.get('batch_id') and bool(refusal.get('error'))
-                           and 'PriceUnknownError' in outcome['price_outcomes'])
-            if not refused or outcome['request_count']:
-                raise AssertionError('product: unknown price outcome ' + repr(outcome))
+            batch = outcome['path'] != 'unknown_realtime'
+            print('UNKNOWN_PRICE_ESTIMATE ' + outcome['path'] + ' ' + json.dumps({
+                'price_exceptions': outcome['price_outcomes'],
+                'result': outcome['refusal_result'], 'rows': actual['rows']}), flush=True)
+            if (outcome['outcome'] != 'admitted' or not outcome['request_count']
+                    or 'PriceUnknownError' not in outcome['price_outcomes']
+                    or bool(actual['rows']) != batch
+                    or any(row[0] != INTENT or not isinstance(row[1], int) or row[1] <= 0
+                           or any(value is not None for value in row[2:]) for row in actual['rows'])):
+                raise AssertionError('product: unknown price estimate outcome ' + repr(outcome))
         elif (outcome['outcome'] != 'admitted' or not outcome['request_count']
-              or not outcome['writer_outcomes'] or any(item != 'returned' for item in outcome['writer_outcomes'])):
+              or not outcome['writer_outcomes'] or any(item != 'returned' for item in outcome['writer_outcomes'])
+              or actual['rows']):
             raise AssertionError('product: non-string intent outcome ' + repr(outcome))
         return
     if kind in ('E', 'G'):

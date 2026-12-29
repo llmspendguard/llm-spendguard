@@ -24,6 +24,7 @@ import hashlib
 import functools
 import json
 import os
+import sys
 import random
 import concurrent.futures as cf
 import contextvars
@@ -873,9 +874,13 @@ def warn_successor_substitution(notice):
         if pair in _warned_successor_pairs:
             return
         _warned_successor_pairs.add(pair)
-    warnings.warn(f"[spendguard] {pair[0]} was replaced by {pair[1]}: {notice['reason']} "
-                  f"({notice['basis']}); price delta per Mtok: {notice['price_delta_per_mtok']}",
-                  UserWarning, stacklevel=2)
+    message = (f"[spendguard] {pair[0]} was replaced by {pair[1]}: {notice['reason']} "
+               f"({notice['basis']}); price delta per Mtok: {notice['price_delta_per_mtok']}")
+    try:
+        warnings.warn(message, UserWarning, stacklevel=2)
+    except UserWarning:
+        # Warning promotion is a caller diagnostic policy, not a transport failure.
+        print(message, file=sys.stderr)
 
 
 def resolve_delegate_model_successor(vendor, model, lane):

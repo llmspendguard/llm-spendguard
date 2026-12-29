@@ -1,4 +1,7 @@
 """The reviewed importer must reject source rates it cannot write."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 
 import sys
 from pathlib import Path

@@ -4,7 +4,9 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-successor-resolution-")
 
 import warnings
+import io
 from unittest.mock import patch
+from contextlib import redirect_stderr
 
 from spendguard import vendor_call
 from spendguard.store.reference_data import reference_data_accessors
@@ -27,6 +29,17 @@ def test_forced_catalog_successor_discloses_rate_and_warns_once():
         vendor_call.warn_successor_substitution(notice)
         vendor_call.warn_successor_substitution(notice)
     assert len(caught) == 1
+
+
+def test_promoted_successor_warning_reaches_caller_without_aborting():
+    notice = {"requested_model": REQUESTED, "model_used": SUCCESSOR,
+              "reason": "retired", "basis": "catalog", "price_delta_per_mtok": None}
+    output = io.StringIO()
+    with patch.object(vendor_call, "_warned_successor_pairs", set()), \
+         warnings.catch_warnings(), redirect_stderr(output):
+        warnings.simplefilter("error", UserWarning)
+        vendor_call.warn_successor_substitution(notice)
+    assert REQUESTED in output.getvalue() and SUCCESSOR in output.getvalue()
 
 
 def test_structured_missing_model_result():
@@ -56,6 +69,7 @@ def test_lane_unserved_fact_is_path_specific():
 
 if __name__ == "__main__":
     test_forced_catalog_successor_discloses_rate_and_warns_once()
+    test_promoted_successor_warning_reaches_caller_without_aborting()
     test_structured_missing_model_result()
     test_retired_successor_overrides_stale_live_listing()
     test_lane_unserved_fact_is_path_specific()

@@ -47,6 +47,12 @@ SELECTION_RECORD_DIRECTORIES = (
     'tests/fixtures/',
 )
 
+# New catalog review artifacts have no path in a merge-base dependency map.
+# Their review contract is checked by this test even when the files are added together.
+SELECTION_DECLARED_PATH_TESTS = {
+    'scripts/catalog/': ('tests/test_catalog_batch_state_contract.py',),
+}
+
 # Every test imports this file, so execution cannot tell which tests use its value.
 SELECTION_VERSION_DECLARATION = 'src/spendguard/platform/_version.py'
 SELECTION_VERSION_SYMBOL = '__version__'
@@ -192,6 +198,11 @@ def choose_test_selection(dependency_map, suite, changed_paths, recorded_commit,
     selected |= tests_reading_siblings_named_elsewhere(dependency_map, evidence_paths)
     unmapped = set()
     for path in set(unobserved) - changed_tests:
+        declared = {test for prefix, tests in SELECTION_DECLARED_PATH_TESTS.items()
+                    if path.startswith(prefix) for test in tests}
+        if declared:
+            selected |= declared
+            continue
         if changed_paths[path] != 'A':
             unmapped.add(path)
         elif not (path.startswith(SELECTION_SOURCE_PREFIX) or path.endswith(SELECTION_SOURCE_SUFFIXES)):

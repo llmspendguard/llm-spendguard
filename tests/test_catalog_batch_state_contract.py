@@ -1,4 +1,7 @@
 """Packaged and locally authored price cards declare one sourced Batch state."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 
 import copy
 import datetime
@@ -8,9 +11,7 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
-
-align_test_startup_home(prefix=__name__)
+from _pytest_fixture_bridge import run_pytest_style
 
 from spendguard.store.configuration import config  # noqa: E402
 from spendguard.store.reference_data import catalog_price_authoring, model_catalog, pricing  # noqa: E402
