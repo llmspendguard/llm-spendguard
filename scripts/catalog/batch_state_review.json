@@ -327,6 +327,11 @@
     "xai": {
       "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
       "multiplier": 0.8
+    },
+    "openai": {
+      "sentence": "50% cost discount compared to synchronous APIs",
+      "multiplier": 0.5,
+      "source": "https://developers.openai.com/api/docs/guides/batch.md"
     }
   },
   "added_discount_fields": {
@@ -373,6 +378,31 @@
     "kimi-k3": [
       "batch_in",
       "batch_out"
+    ],
+    "gpt-5": [
+      "batch_in",
+      "batch_out"
+    ],
+    "gpt-5-mini": [
+      "batch_in",
+      "batch_out"
+    ],
+    "gpt-5-nano": [
+      "batch_in",
+      "batch_out"
+    ],
+    "chat-latest": [
+      "batch_in",
+      "batch_out"
+    ],
+    "text-embedding-3-small": [
+      "batch_in"
+    ],
+    "text-embedding-3-large": [
+      "batch_in"
+    ],
+    "text-embedding-ada-002": [
+      "batch_in"
     ]
   },
   "absent_rate_fields": {
@@ -421,5 +451,14 @@
     "rerank-2.5-lite": [
       "batch_out"
     ]
+  },
+  "supported_model_pages": {
+    "gpt-5": "https://developers.openai.com/api/docs/models/gpt-5",
+    "gpt-5-mini": "https://developers.openai.com/api/docs/models/gpt-5-mini",
+    "gpt-5-nano": "https://developers.openai.com/api/docs/models/gpt-5-nano",
+    "chat-latest": "https://developers.openai.com/api/docs/models/chat-latest",
+    "text-embedding-3-small": "https://developers.openai.com/api/docs/models/text-embedding-3-small",
+    "text-embedding-3-large": "https://developers.openai.com/api/docs/models/text-embedding-3-large",
+    "text-embedding-ada-002": "https://developers.openai.com/api/docs/models/text-embedding-ada-002"
   }
 }

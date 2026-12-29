@@ -433,6 +433,21 @@ class PriceUnknownError(KeyError):
     """No authoritative catalog price or unambiguous breadth price exists."""
 
 
+class PriceRateMissingError(PriceUnknownError):
+    """The model has a card, but the requested rate is not published."""
+
+    def __init__(self, model, rate):
+        self.model, self.rate = model, rate
+        super().__init__(f"price card for {model!r} lacks {rate!r}: missing rate, not missing model")
+
+
+class EstimatedBatchTokenCost(float):
+    """Numeric estimate with an explicit basis when a Batch rate is absent."""
+
+    is_estimate = True
+    rate_basis = "realtime_upper_bound_for_unknown_batch"
+
+
 CATALOG_RATE_INTERVAL_SELECTION_FIELDS = frozenset(("valid_from", "valid_until"))
 
 
@@ -580,25 +595,28 @@ def price_or_estimated_bound(model, provider):
 def estimated_model_token_cost(model, provider, in_tok, out_tok, *, batch=False):
     """Price a proposed call with a known card or conservative catalog rates, retaining its basis."""
     card, basis = price_or_estimated_bound(model, provider)
-    return price_card_token_cost(card, in_tok, out_tok, 0, batch), basis
+    return price_card_token_cost(card, in_tok, out_tok, 0, batch, model=model), basis
 
 
 def _cost(model, in_tok, out_tok, cached_in_tok, batch, provider=None, cache_creation_tok=0):
-    return price_card_token_cost(price(model, provider), in_tok, out_tok, cached_in_tok, batch, cache_creation_tok)
+    return price_card_token_cost(price(model, provider), in_tok, out_tok, cached_in_tok, batch,
+                                 cache_creation_tok, model=model)
 
 
 _GENUINE_PRICING_COST = _cost
 
 
 def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok=0,
-                          cache_creation_1h_tok=0, cache_creation_12h_tok=0):
+                          cache_creation_1h_tok=0, cache_creation_12h_tok=0, model=None):
     """Apply the canonical token cost formula to a resolved price card."""
     p = price_card_rates_for_prompt(p, in_tok, cache_creation_tok + cache_creation_1h_tok +
                                     cache_creation_12h_tok)
+    required_rates = (("batch_in", in_tok), ("batch_out", out_tok)) if batch else (
+        ("in_", in_tok), ("out", out_tok))
+    for field, count in required_rates:
+        if count and p.get(field) is None:
+            raise PriceRateMissingError(model or p.get("model"), field)
     if batch:
-        for field, count in (("batch_in", in_tok), ("batch_out", out_tok)):
-            if count and p.get(field) is None:
-                raise PriceUnknownError(f"{field} is not published for this model")
         pin, pout = p.get("batch_in", 0), p.get("batch_out", 0)
         # THE SECOND COPY OF AN INVENTED RATE, and the more consequential one: this function prices ACTUAL
         # billed usage into the ledger, not a projection. It read `cached_in * 0.5` — the same unsourced
@@ -644,7 +662,8 @@ def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creati
     if write_12h_rate is None:
         write_12h_rate = p.get("cache_write_12h")
     if cache_creation_12h_tok and write_12h_rate is None:
-        raise ValueError("no authoritative 12-hour cache-write rate")
+        raise PriceRateMissingError(model or p.get("model"),
+                                    "batch_cache_write_12h" if batch else "cache_write_12h")
     ccreate_12h_cost = max(0, cache_creation_12h_tok) * (write_12h_rate or 0)
     return (fresh_in * pin + cached_in_tok * pcache + out_tok * pout + ccreate_cost +
             ccreate_1h_cost + ccreate_12h_cost) / ONE_MILLION
@@ -739,7 +758,12 @@ _GENUINE_REALTIME_COST = realtime_cost
 
 def estimate(model: str, n: int, avg_in: int, avg_out: int, batch: bool = True) -> float:
     """Pre-flight cost ($) for `n` requests of `avg_in`/`avg_out` tokens each."""
-    return n * _cost(model, avg_in, avg_out, 0, batch=batch)
+    try:
+        return n * _cost(model, avg_in, avg_out, 0, batch=batch)
+    except PriceRateMissingError:
+        if not batch:
+            raise
+        return EstimatedBatchTokenCost(n * _cost(model, avg_in, avg_out, 0, batch=False))
 
 
 def verify_pricing():

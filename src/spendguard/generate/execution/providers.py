@@ -6,8 +6,8 @@ from spendguard.store.reference_data import reference_data_accessors as _referen
 
 from .execution_accessors import (PROVIDERS, SPENDGUARD_IMPORT_NAME, _GEMINI_REASONING_TIERS,
                                   GEMINI_DEFAULT_REASONING_TIER,
-                                  _split_gemini_reasoning, resolve_unlisted_gemini_tier)
-
+                                  _split_gemini_reasoning, resolve_unlisted_gemini_tier,
+                                  resolve__lane_for)
 
 def llm_capability_import_names() -> frozenset[str]:
     """Top-level imports that mechanically establish an LLM-calling capability."""
@@ -74,36 +74,84 @@ def provider_base_model(provider):
         return None
 
 
-def safe_input_chars(model, intent=None, reply_tokens=8000, prompt_tokens=1500, chars_per_token=3.0,
-                     with_basis=False):
-    """Max INPUT characters that safely FIT the context window (leaving room for the reply + the prompt scaffold) — so
-    a caller that SEGMENTS its own input (e.g. 7thsense's document comprehender) sizes to the REAL, catalog-sourced
-    window instead of a hardcoded guess. When `intent` is given, the MIN context window across the configured candidate
-    models (advisor.tiers) is used, so ANY model best-value might pick still fits. Sourced from
-    model_catalog.context_window (the METERED window); a LANE's smaller practical input capacity is a separate, LEARNED
-    axis (resource_state size_ceiling) with the tier-3 fallback behind it — so this is the upper SAFETY bound, not a
-    lane-usage target. When the requested model lacks a window, the smallest relevant catalog window is used with an
-    explicit basis. chars_per_token is deliberately conservative (3.0; English prose is ~3.6+), so the estimate never
-    overshoots a real window."""
+class SafeInputCharacterBudget(int):
+    """An integer budget that also names the limiting route fact."""
+
+    def __new__(cls, value, limit_source, limit_unit, lane, way=None):
+        budget = super().__new__(cls, value)
+        budget.limit_source, budget.limit_unit, budget.lane, budget.way = limit_source, limit_unit, lane, way
+        return budget
+
+
+def _model_window_character_budget(model, intent, reply_tokens, prompt_tokens, chars_per_token):
     from ... import model_catalog as _mc
-    ctxs = []
+    contexts = []
     try:
         provider = provider_for(model)
     except ValueError:
         provider = None
-    cw, basis = _mc.prompt_fit_context_window(model, provider)
-    if cw:
-        ctxs.append(int(cw))
+    window, basis = _mc.prompt_fit_context_window(model, provider)
+    if window:
+        contexts.append(int(window))
     if intent:
         try:
-            ctxs.extend(_mc.configured_intent_context_windows(config._cfg_get("advisor", "tiers", {}) or {}))
+            contexts.extend(_mc.configured_intent_context_windows(
+                config._cfg_get("advisor", "tiers", {}) or {}))
         except Exception:
             pass
-    if not ctxs:
+    if not contexts:
+        return None, basis
+    usable = max(0, min(contexts) - int(reply_tokens) - int(prompt_tokens))
+    source = f"model context window ({basis})" if basis else "model context window"
+    return (int(usable * float(chars_per_token)), source, "tokens"), basis
+
+
+def _active_route_character_budget(model, route, sample, scaffold_chars):
+    from .lane_health import lane_route_prompt_ceiling
+    try:
+        provider = provider_for(model)
+    except ValueError:
+        return None, None, False
+    selected = resolve__lane_for(provider, executor=route, include_cooling=True)
+    if selected is None:
+        return None, None, False
+    lane_name, lane_module = selected
+    if not lane_module.available():
+        return None, None, False
+    paused = resolve__lane_for(provider, executor=route) is None
+    ceiling = lane_route_prompt_ceiling(lane_name, model=model, sample=sample)
+    if ceiling.estimated_characters is None:
+        return None, ceiling, paused
+    return (max(0, ceiling.estimated_characters - scaffold_chars), ceiling.source, ceiling.unit), ceiling, paused
+
+
+def safe_input_chars(model, intent=None, reply_tokens=8000, prompt_tokens=1500, chars_per_token=3.0,
+                     with_basis=False, sample=None, route=None):
+    """Input characters that fit the model window and installed plan route, reserving reply and scaffold space.
+
+    Paused plans are included because their limits still apply when they resume; disabled or missing plans are
+    excluded. `route` overrides the configured executor. `sample` measures bytes per character for a byte ceiling;
+    without one, English-like one-byte text is assumed. The carriage decision checks the actual prompt exactly.
+    """
+    candidates = []
+    window_candidate, basis = _model_window_character_budget(
+        model, intent, reply_tokens, prompt_tokens, chars_per_token)
+    if window_candidate is not None:
+        candidates.append(window_candidate)
+    scaffold_chars = int(prompt_tokens * float(chars_per_token))
+    route_candidate, ceiling, paused = _active_route_character_budget(model, route, sample, scaffold_chars)
+    if route_candidate is not None:
+        candidates.append(route_candidate)
+    if not candidates:
         return (None, basis) if with_basis else None
-    usable = max(0, min(ctxs) - int(reply_tokens) - int(prompt_tokens))
-    chars = int(usable * float(chars_per_token))
-    return (chars, basis) if with_basis else chars
+    value, source, unit = min(candidates, key=lambda candidate: candidate[0])
+    if basis and "estimated" in basis and window_candidate is not None and source != window_candidate[1]:
+        source = f"{source}; model window {basis}"
+    if paused:
+        source = f"{source}; paused plan included"
+    budget = SafeInputCharacterBudget(value, source, unit, ceiling.lane if ceiling else None,
+                                      ceiling.way if ceiling else None)
+    return (budget, basis) if with_basis else budget
 
 
 def _sdk_client_max_retries(timeout_s):

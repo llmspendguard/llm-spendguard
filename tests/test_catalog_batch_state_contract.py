@@ -101,12 +101,10 @@ def test_printed_cell_wins_over_computed_batch_discount():
               "added_discount_fields": {BATCH_CONTRACT_NEW_MODEL: ["batch_in"]},
               "discounts": {BATCH_CONTRACT_PROVIDER: {"multiplier": BATCH_CONTRACT_DISCOUNT}},
               "printed_only_vendors": [BATCH_CONTRACT_PROVIDER], "absent_rate_fields": {}}
-    try:
-        module.reviewed_batch_rate_bases(card, BATCH_CONTRACT_PROVIDER, BATCH_CONTRACT_NEW_MODEL, review)
-    except ValueError as error:
-        assert "disagrees with printed cell" in str(error), error
-    else:
-        raise AssertionError("importer accepted a computed Batch rate that differs from a printed cell")
+    rates, bases = module.reviewed_batch_rate_bases(card, BATCH_CONTRACT_PROVIDER,
+                                                     BATCH_CONTRACT_NEW_MODEL, review)
+    assert rates["batch_in"] == float(BATCH_CONTRACT_PRINTED_CELL.removeprefix("$"))
+    assert bases["batch_in"] == {"kind": "printed", "cell": BATCH_CONTRACT_PRINTED_CELL}
 
 
 def test_vendor_specific_batch_cells_and_absences():
@@ -119,7 +117,16 @@ def test_vendor_specific_batch_cells_and_absences():
         assert "batch_cached_in" not in records[identifier]["price"], identifier
     for identifier in BATCH_CONTRACT_OPENAI_UNLISTED_MODELS:
         card = records[identifier]["price"]
-        assert "batch_in" not in card and "batch_out" not in card, identifier
+        state = card["batch_state"]
+        assert state["state"] == "published" and state["support_source"].startswith("https://"), identifier
+        assert card["batch_in"] == card["in_"] * BATCH_CONTRACT_DISCOUNT, identifier
+        basis = state["rates"]["batch_in"]
+        assert basis["kind"] == "stated_discount" and basis["base"] == "in_", identifier
+        assert basis["multiplier"] == BATCH_CONTRACT_DISCOUNT, identifier
+        assert basis["sentence"] and basis["source"] == state["source"], identifier
+        assert basis["verified"] == state["verified"], identifier
+        if card["out"] > 0:
+            assert card["batch_out"] == card["out"] * BATCH_CONTRACT_DISCOUNT, identifier
     reranker = records[BATCH_CONTRACT_VOYAGE_RERANK_MODEL]["price"]
     assert reranker["batch_in"] > 0 and "batch_out" not in reranker
     for identifier in BATCH_CONTRACT_KIMI_MODELS:

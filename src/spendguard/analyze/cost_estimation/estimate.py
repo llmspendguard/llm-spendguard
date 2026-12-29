@@ -96,12 +96,12 @@ def project(model, items, prefix, in_per, out_per, pack, mode, assume_cache):
     cost = 0.0
     if full_packs:
         full_input, full_output = prefix + pack * in_per, pack * out_per
-        cost += price_card_token_cost(p, full_input, full_output, 0, mode == "batch")
+        cost += price_card_token_cost(p, full_input, full_output, 0, mode == "batch", model=model)
         cost += (full_packs - 1) * price_card_token_cost(
-            p, full_input, full_output, prefix if cache_applies else 0, mode == "batch")
+            p, full_input, full_output, prefix if cache_applies else 0, mode == "batch", model=model)
     if remainder:
         cost += price_card_token_cost(p, prefix + remainder * in_per, remainder * out_per,
-                                      prefix if cache_applies and full_packs else 0, mode == "batch")
+                                      prefix if cache_applies and full_packs else 0, mode == "batch", model=model)
     total_in = n_req * prefix + item_in
     return dict(n_req=n_req, in_tok=int(total_in), out_tok=int(out_tok), cost=cost,
                 # SAY WHICH RATE PAID FOR THE PREFIX. Without this the caller cannot tell a projection that

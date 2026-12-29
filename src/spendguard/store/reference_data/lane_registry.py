@@ -23,6 +23,8 @@ Each row (a plain dict — pure data, no imports of adapters/lanes so this stays
   message_limit_bytes — UTF-8 bytes of caller text one message of this route carries whole; None = never measured.
                 Setting lane_carrying.message_limit_bytes and a dated measurement both take precedence.
   message_limit_evidence — where that number comes from; '' when there is none.
+  program_limit — documented ceiling in the program's own unit, independent of message bytes and model tokens.
+  argument_acceptance — observed successful argument size; a floor, not an additional ceiling.
   several_messages — whether the executor can carry one prompt as several messages of one conversation.
   login       — the exact activation step init / doctor / lanes print when the lane is not ready (prose).
   relogin_cmd — the ONE copy-pasteable shell command that re-authenticates a lane that was working and logged OUT
@@ -45,6 +47,13 @@ def _home_path(*parts):
 # 2026-12-24 all stop there. It adds 418 bytes of its own around the text, so 191,582 fit; 1,582 of those stay unused
 # because that wrapper holds text whose length varies (local time, model name).
 AGY_MESSAGE_LIMIT_BYTES_DEFAULT = 190_000
+CODEX_TURN_TEXT_CHARACTER_LIMIT = 1_048_576
+CODEX_TURN_TEXT_LIMIT_SOURCE = ("https://github.com/openai/codex/blob/rust-v0.160.1/"
+                                "codex-rs/protocol/src/user_input.rs")
+CODEX_TURN_TEXT_ENFORCEMENT_SOURCE = ("https://github.com/openai/codex/blob/rust-v0.160.1/"
+                                      "codex-rs/app-server/src/request_processors/turn_processor.rs")
+CODEX_EXEC_STDIN_SOURCE = ("https://github.com/openai/codex/blob/rust-v0.160.1/"
+                           "codex-rs/exec/src/lib.rs")
 
 LANES = [
     {"lane": "claude-code", "provider": "anthropic", "exec": "subscription_exec", "kind": "cli",
@@ -52,6 +61,8 @@ LANES = [
      "completion_prompt_argument": True, "agentic_prompt_argument": False,
      "system_argument": True,
      "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
+     "argument_acceptance": {"prompt_bytes": 1_046_000, "version": "2.1.270", "platform": "darwin-arm64",
+                             "measured_at": "2026-12-28", "source": "unsigned-in local CLI probes at seven sizes up to 1,046,000 bytes"},
      "creds": (_home_path(".claude", ".credentials.json"),), "keychain": "Claude Code-credentials", "probe_tier": "haiku",
      "reasoning": {"style": "thinking", "levels": (), "default": None},
      "login": ("run `claude` then `/login`, sign in with your SUBSCRIPTION account — and if it offers to use a "
@@ -62,6 +73,11 @@ LANES = [
      "completion_prompt_argument": False, "agentic_prompt_argument": True,
      "system_argument": False,
      "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
+     "program_limit": {"value": CODEX_TURN_TEXT_CHARACTER_LIMIT, "unit": "characters",
+                       "version": "0.160.1", "source": CODEX_TURN_TEXT_LIMIT_SOURCE,
+                       "enforcement_source": CODEX_TURN_TEXT_ENFORCEMENT_SOURCE,
+                       "stdin_source": CODEX_EXEC_STDIN_SOURCE,
+                       "executable": "codex", "executable_env": "SPENDGUARD_CODEX_BIN"},
      "creds": (_home_path(".codex", "auth.json"),), "keychain": None, "probe_tier": None,
      "reasoning": {"style": "param", "levels": ("none", "low", "medium", "high", "xhigh", "max"), "default": None},
      "login": "run `codex` and sign in with your ChatGPT account (not an API key)",
@@ -99,6 +115,16 @@ LANES = [
      "completion_prompt_argument": "kimi_prompt_travels_as_argument", "agentic_prompt_argument": True,
      "system_argument": False,
      "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
+     "program_limit": {"value": 911_700, "safety_margin_bytes": 16_384,
+                       "safety_margin_reason": "one memory page on the measured machine",
+                       "unit": "argument and environment bytes", "version": "2.0.1",
+                       "platform": "darwin-arm64", "measured_at": "2026-12-28",
+                       "source": "unsigned-in local CLI scan: 93 sizes from 884,100 to 911,700 in 300-byte steps "
+                                 "passed in both a small environment and one 40 KB larger; first crash at 912,000 "
+                                 "in both; sizes above it alternate between passing and crashing through 924,000, "
+                                 "and all tested sizes from 924,000 up crashed",
+                       "executable": "kimi", "executable_env": "SPENDGUARD_KIMI_BIN",
+                       "argument_command_builder": "kimi_prompt_command"},
      "creds": (_home_path(".kimi-code", "credentials"),), "keychain": None, "probe_tier": None,
      "reasoning": {"style": "none", "levels": (), "default": None},
      "login": ("run `kimi` then `/login` and choose Kimi Code OAuth (your subscription) — NOT the Moonshot API "
@@ -109,6 +135,8 @@ LANES = [
      "completion_prompt_argument": True, "agentic_prompt_argument": True,
      "system_argument": False,
      "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
+     "argument_acceptance": {"prompt_bytes": 1_046_000, "version": "1.0.106", "platform": "darwin-arm64",
+                             "measured_at": "2026-12-28", "source": "unsigned-in local CLI probes at seven sizes up to 1,046,000 bytes"},
      "creds": (_home_path(".grok", "models_cache.json"),), "keychain": None, "probe_tier": None,
      "reasoning": {"style": "param", "levels": ("low", "medium", "high", "xhigh"), "default": "low"},
      "login": "run `grok login` and sign in with the SuperGrok subscription account (not an xAI API key)",

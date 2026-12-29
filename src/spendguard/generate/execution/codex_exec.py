@@ -746,6 +746,28 @@ def _codex_structured_error_code(payload):
 LANE_SUPPORTS_SCHEMA_OPTION = True
 
 
+def _codex_program_input_limit(payload):
+    """Parse the app-server's declared character limit from a structured refusal."""
+    for envelope in _codex_provider_error_envelopes(payload):
+        if envelope.get("input_error_code") != "input_too_large":
+            continue
+        maximum = envelope.get("max_chars")
+        actual = envelope.get("actual_chars")
+        if (isinstance(maximum, int) and not isinstance(maximum, bool) and maximum > 0
+                and isinstance(actual, int) and not isinstance(actual, bool)):
+            return maximum, actual
+    return None
+
+
+def _record_codex_program_input_limit(payload):
+    refusal = _codex_program_input_limit(payload)
+    if refusal is None:
+        return None
+    from .lane_health import codex_installed_program_version, record_codex_program_refusal
+    version = codex_installed_program_version()
+    return record_codex_program_refusal(refusal[0], refusal[1], version)
+
+
 def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None,
                sandbox="read-only", cwd=None, recycle_on_timeout=None, delegate_context=False,
                schema=None):
@@ -763,6 +785,11 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         return {"error": f"unsupported codex sandbox {sandbox!r}"}
     if sandbox != "read-only" and cwd is None:
         return {"error": "writable codex execution requires an explicit trusted cwd (target repo path)"}
+    from .lane_health import refuse_uncarriable_lane_prompt
+    refusal = refuse_uncarriable_lane_prompt("codex", prompt, system, model=model,
+                                            as_argument=sandbox != "read-only" and delegate_context)
+    if refusal:
+        return refusal
     neutral_cwd = None
     try:
         if sandbox == "read-only":
@@ -939,11 +966,13 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
                     **({"schema_fallback_reason": schema_option_reason} if schema_option_reason else {})}
         _derr = _r.get("error") or "codex warm admission returned no final message"
         provider_error = _r.get("provider_error")
+        program_refusal = _record_codex_program_input_limit(provider_error)
         structured_status = _codex_structured_http_status(provider_error)
-        return {"error": _derr, "thread": _r.get("thread"), "status_code": structured_status if structured_status is not None
+        return {**(program_refusal or {}), "error": (program_refusal or {}).get("error", _derr),
+                "thread": _r.get("thread"), "status_code": structured_status if structured_status is not None
                 else _codex_error_status(_derr), "error_code": _codex_structured_error_code(provider_error),
                 "provider_error": provider_error, "retry_after_s": _r.get("retry_after_s"), "timed_out": _r.get("timed_out"),
-                "reason": _r.get("reason"), "sandbox": _r.get("sandbox"),
+                "reason": (program_refusal or {}).get("reason", _r.get("reason")), "sandbox": _r.get("sandbox"),
                 "sandbox_policy": _r.get("sandbox_policy")}
     return {"error": "codex broker admission disabled; uncounted cold execution refused"}
 

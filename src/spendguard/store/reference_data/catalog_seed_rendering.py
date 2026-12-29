@@ -56,10 +56,17 @@ def catalog_batch_rate_basis_problems(model_id, card, bases):
                     raise ValueError
                 expected = Decimal(basis["cell"][1:].replace(",", ""))
             else:
-                if (set(basis) != {"kind", "sentence", "multiplier", "base"}
+                required = {"kind", "sentence", "multiplier", "base"}
+                sourced = {"source", "verified"}
+                if (set(basis) not in (required, required | sourced)
                         or not isinstance(basis["sentence"], str) or not basis["sentence"].strip()
                         or basis["base"] != BATCH_BASE_FIELDS[field]):
                     raise ValueError
+                if sourced <= set(basis):
+                    if not isinstance(basis["source"], str) or not basis["source"].startswith("https://"):
+                        raise ValueError
+                    if datetime.date.fromisoformat(basis["verified"]) > datetime.datetime.now(datetime.timezone.utc).date():
+                        raise ValueError
                 multiplier = Decimal(str(basis["multiplier"]))
                 if not 0 < multiplier <= 1:
                     raise ValueError

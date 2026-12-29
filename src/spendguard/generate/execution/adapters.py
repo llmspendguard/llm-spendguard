@@ -2069,6 +2069,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
     from .schema import unserved_endpoint_reason
     _endpoint_unserved = unserved_endpoint_reason(raw)
     if _endpoint_unserved:
+        if no_metered_fallback:
+            _raise_no_metered_fallback_refusal(None, "endpoint unserved", model, False)
         return {"provider": prov, "model": raw, "text": None, "in_tok": 0, "out_tok": 0,
                 "latency": 0.0, "cost": None, "finish_reason": None,
                 "preflight_unmet": True, "error": _endpoint_unserved}
@@ -2387,12 +2389,12 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 raise refusal
             _wait_lane_recovery(delay, deadline)
         _carrying_refusal = refuse_uncarriable_lane_prompt(lane_name, prompt, _lane_sys, model=_lane_model)
-        if _carrying_refusal:                          # refused here, on the named vendor: never moved, nothing started
-            return {**base, **_record_lane_attempt_failure(_carrying_refusal, 0.0, 0, _lane_sys),
-                    "executor": lane_name, "lane_recovery": _recovery.events}
-        s = lane_recovery.retry_free_lane(_call_lane, _recovery, deadline=_lane_deadline,
-                                          retry_rejection=_retry_lane_rejection,
-                                          invoke_rejected_retry=_call_lane, wait_for_retry=_wait_lane_recovery)
+        if _carrying_refusal:
+            s = _record_lane_attempt_failure(_carrying_refusal, 0.0, 0, _lane_sys)
+        else:
+            s = lane_recovery.retry_free_lane(_call_lane, _recovery, deadline=_lane_deadline,
+                                              retry_rejection=_retry_lane_rejection,
+                                              invoke_rejected_retry=_call_lane, wait_for_retry=_wait_lane_recovery)
         from . import vendor_call as _lane_successor_vendor
         if _successor_defer and _lane_successor_vendor.is_model_not_found_result(s):
             _, _available_successor_notice = _lane_successor_vendor.resolve_unserved_model(
@@ -2401,257 +2403,267 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 return {**base, **s, "executor": lane_name, "lane_recovery": _recovery.events}
         if s.get("_admitted_no_retry"):
             return {**base, **s, "executor": lane_name, "lane_recovery": _recovery.events}
-        if s.get("reason") in ("dispatch_saturated", lane_recovery.LANE_RECOVERY_AMBIGUOUS_ADMISSION,
-                               lane_recovery.LANE_PROMPT_OVER_CARRYING_LIMIT):
+        _uncarriable = s.get("reason") == lane_recovery.LANE_PROMPT_OVER_CARRYING_LIMIT
+        if _uncarriable and allow_metered_fallback and not no_metered_fallback:
+            _recovery.confirm_uncarriable_lane_refusal(s)
+            _lane_reason = s["reason"]
+            _ra = None
+            _auth_causes = []
+            _decision_lane_error = s.get("error")
+            _failed_free_lanes = [lane_name]
+            _shed_free_recovery = lambda: None
+        elif s.get("reason") in ("dispatch_saturated", lane_recovery.LANE_RECOVERY_AMBIGUOUS_ADMISSION,
+                                 lane_recovery.LANE_PROMPT_OVER_CARRYING_LIMIT):
             return {**base, **s, "text": None, "error": s.get("error"), "reason": s["reason"],
                     "executor": lane_name, "lane_recovery": _recovery.events}
-        # A "$0 plan reply" is only a real answer if it has CONTENT and — when a shape was requested — SATISFIES it.
-        # WHITESPACE-only counts as empty; a non-empty reply that fails the requested schema is a lane MISS, not a
-        # success. Either way, name it an error so the call FALLS BACK to the metered API instead of handing the
-        # caller a blank/off-shape chunk. (This is the gap behind "the chunks that worked were the ones on the API":
-        # an empty/whitespace/off-shape lane reply was recorded as a $0 success and returned, never failing over.)
-        _txt = (s.get("text") or "").strip()
-        _shape_ok = True
-        if _txt and schema is not None:
-            try:
-                from ... import output_contract
-                _shape_ok = bool(output_contract.check_item(_txt, schema)[0])   # same validator the caller uses
-            except Exception:
-                _shape_ok = True                       # a validator that ITSELF errors is not the lane's fault → keep
-        if not s.get("error") and _txt and _shape_ok:  # SUCCESS: no error, real content, AND (if asked) the shape
-            _lane_note_ok(lane_name, prompt)         # proven-good watermark: this lane answered a prompt this big
-            if lane_name not in _lane_echoed:        # operator-only (opt-in): which $0 plan served — once per lane per run
-                _lane_echoed.add(lane_name)
-                _lane_chatter(f"[spendguard] 🛣  {lane_name} plan is serving {raw} prompts this run ($0 billed, not the metered API)")
-            # RECORD THE APPLIED EFFORT, NOT THE REQUESTED TIER. A lane CLI may map the request to its own scale
-            # (codex 'minimal'→'none'); recording the request would mislabel what RAN and make a lane call look like
-            # it under- or over-reasoned vs its metered twin when it did not. The executor reports the effort it
-            # actually applied (`s['effort']`); fall back to the requested tier only for a lane that reports none.
-            _applied_eff = s.get("effort") if s.get("effort") is not None else reasoning
-            from ... import vendor_call as _vc
+        if not _uncarriable:
+            # A "$0 plan reply" is only a real answer if it has CONTENT and — when a shape was requested — SATISFIES it.
+            # WHITESPACE-only counts as empty; a non-empty reply that fails the requested schema is a lane MISS, not a
+            # success. Either way, name it an error so the call FALLS BACK to the metered API instead of handing the
+            # caller a blank/off-shape chunk. (This is the gap behind "the chunks that worked were the ones on the API":
+            # an empty/whitespace/off-shape lane reply was recorded as a $0 success and returned, never failing over.)
+            _txt = (s.get("text") or "").strip()
+            _shape_ok = True
+            if _txt and schema is not None:
+                try:
+                    from ... import output_contract
+                    _shape_ok = bool(output_contract.check_item(_txt, schema)[0])   # same validator the caller uses
+                except Exception:
+                    _shape_ok = True                       # a validator that ITSELF errors is not the lane's fault → keep
+            if not s.get("error") and _txt and _shape_ok:  # SUCCESS: no error, real content, AND (if asked) the shape
+                _lane_note_ok(lane_name, prompt)         # proven-good watermark: this lane answered a prompt this big
+                if lane_name not in _lane_echoed:        # operator-only (opt-in): which $0 plan served — once per lane per run
+                    _lane_echoed.add(lane_name)
+                    _lane_chatter(f"[spendguard] 🛣  {lane_name} plan is serving {raw} prompts this run ($0 billed, not the metered API)")
+                # RECORD THE APPLIED EFFORT, NOT THE REQUESTED TIER. A lane CLI may map the request to its own scale
+                # (codex 'minimal'→'none'); recording the request would mislabel what RAN and make a lane call look like
+                # it under- or over-reasoned vs its metered twin when it did not. The executor reports the effort it
+                # actually applied (`s['effort']`); fall back to the requested tier only for a lane that reports none.
+                _applied_eff = s.get("effort") if s.get("effort") is not None else reasoning
+                from ... import vendor_call as _vc
+                from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+                _call_corpus_accessors.resolve_calls_record_call(prov, raw, "subscription", 0.0,
+                             in_tok=s.get("in_tok", 0), out_tok=s.get("out_tok"), latency=s.get("latency"),
+                             finish=s.get("finish_reason"),
+                             executor=lane_name, effort=_applied_eff,
+                             outcome=_vc.OK, disposition="served",
+                             disposition_reason="listing_unverified" if _listing_unverified else None,
+                             in_tok_basis=s.get("in_tok_basis"), prompt_consumption=s.get("prompt_consumption"))
+                _recovery.recovery_event("served", executor=lane_name)
+                return {**base, "lane_recovery": _recovery.events, "text": s["text"], "in_tok": s.get("in_tok", 0), "out_tok": s.get("out_tok", 0),
+                        "latency": s.get("latency", 0.0), "cost": 0.0, "executor": lane_name,
+                        "effort": _applied_eff, "finish_reason": s.get("finish_reason"), "error": None,
+                        "output_limit_sent": s.get("output_limit_sent"), "in_tok_basis": s.get("in_tok_basis"), "prompt_consumption": s.get("prompt_consumption"),
+                        "prompt_messages": s.get("prompt_messages", 1),
+                        "vendor_turns": s.get("vendor_turns"),
+                        "listing_unverified": _listing_unverified}
+            # STRUCTURED miss reason — a CODE, not the free-form error string — so a consumer splits shed vs shape vs
+            # empty vs quota without parsing prose (the lane twin of the vision runner's reason codes). The branch below
+            # ALREADY knows the category; this only names it.
+            if not s.get("error"):                         # no error but not a usable answer → say WHY (empty vs off-shape)
+                _lane_reason = "empty" if not _txt else "shape_miss"
+                s = {**s, "error": (f"{lane_name} lane returned no usable text (empty/whitespace)" if not _txt
+                                    else f"{lane_name} lane output did not satisfy the requested shape → API")}
+            elif s.get("shape_miss"):
+                _lane_reason = "shape_miss"
+            else:
+                _lane_reason = lane_recovery.classify_lane_failure(s)
+            _ra = s.get("retry_after_s") if isinstance(s, dict) else None
+            if _ra is None and _lane_reason in {"rate_limited", "transient"}:
+                _ra = lane_recovery.recovery_setting("backoff_s", 1.2)
+            if _ra is not None:
+                # A STRUCTURED quota/exhaustion signal the lane EXECUTOR parsed from its own CLI's envelope (a known
+                # shape it owns — see antigravity_exec._reset_window_s). This is the one failure the API-outcome
+                # doctrine below cannot see: a quota-limited lane's metered API twin answers fine, so the fallback would
+                # otherwise read the miss as a SIZE limit and pin a ceiling. Demote it until its reset window — but
+                # CAPPED (_max_quota_cool_s), because an oscillating quota (agy) must be re-tested, not bypassed for
+                # days. `transient` then tells _learn_from_fallback this was quota, so it learns NO size ceiling.
+                _lane_cool(lane_name, seconds=min(float(_ra), _max_quota_cool_s()), reason="quota")
+            # POSITIVE AUTH CHECK — ask the lane's OWN status command whether it is logged in (a STRUCTURAL loggedIn bool /
+            # exit code, never a parse of error prose). A CONFIRMED logout is upgraded to reason 'auth': it ALWAYS surfaces
+            # + records a persistent alert (even when the metered fallback below SUCCEEDS — a logged-out $0 lane silently
+            # bills the API, the exact gap the user hit), and it fails over like a lane_error even under --refuse-billed (a
+            # DOWN lane is not a task the caller opted out of). A lane with no cheap status command answers None → behavior
+            # unchanged. Skipped for a quota miss (a known transient, not a logout). Cached, $0 for a lane already checked.
+            _auth_causes = []
+            if _lane_reason not in {"rate_limited", "transient"}:
+                _astat = s.get("auth_status") or _authoritative_lane_auth_status(lane_name)
+                if isinstance(_astat, dict):
+                    _auth_causes = list(_astat.get("causes") or [])
+                    if _auth_causes:
+                        _recovery.recovery_event("auth_observation", causes=_auth_causes)
+                if _surface_confirmed_lane_logout(lane_name, _astat):
+                    _lane_reason = "auth"
+                    _recovery.classification = "permanent"
+                    _recovery.recovery_event("classified", classification="permanent", evidence=_astat)
+            if _lane_reason == "deadline_expired":
+                _retain_recovery_error(f"elapsed {s.get('elapsed_s')} s of caller budget {s.get('budget_s')} s")
+            _retain_recovery_error(s.get("error"))
+            if no_metered_fallback and getattr(_sub_guard, "on", False):
+                # EXPLICIT $0-ONLY caller (--refuse-billed): EVERY lane miss stays a free error, including an executor/auth
+                # outage. This is deliberately the rare exception to ensure-success; without this opt-in, the ladder below
+                # exhausts quality-proven free lanes and then uses the metered twin. The structured reason is preserved so
+                # a caller can distinguish task-unsuitable from infrastructure-down without parsing prose.
+                _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
+                                                   intent=intent,
+                                                   attempt_recorded=True, retry_after=_ra,
+                                                   lane_error="; ".join(str(error) for error in _recovery_errors.values()),
+                                                   **({"causes": _auth_causes} if _auth_causes else {}))
+            if _lane_reason == "unknown" and not no_metered_fallback:
+                _surface_lane_down(lane_name, s.get("error"))  # empty); the ladder below reroutes + cools via _learn_from_fallback
+            # LANE FAILED. REACTIVE FAILOVER FIRST: before paying the metered API, exhaust every $0 arm whose measured
+            # bandit quality holds for this intent, best measured headroom first. Each substitute is itself free-only, so a
+            # miss can never silently meter early; only after the quality-equivalent free set is exhausted do we use the
+            # original model's metered twin. Routed through call() so each arm resolves its own budget and lane.
+            # `_no_sub` (caller's no_substitution=True) pins the vendor: the requested model answers or errors, never a
+            # silent swap — for calls where the vendor IS the measurement (a cross-vendor panel / adjudication).
+            _failed_free_lanes = [lane_name]
+
+            _recovery.shed_checked = True
+            _recovery.recovery_event("shed", pinned=bool(_no_sub))
+            def _shed_free_recovery():
+                if _no_sub or getattr(_sub_guard, "on", False):
+                    return None
+                try:
+                    from ... import lane_balance
+                    import spendguard.manage.admission.admission_accessors as _recovery_admission
+                    from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+                    _intent = (_call_corpus_accessors.resolve_calls_current() or {}).get("intent")
+                    _free_subs = lane_balance.quality_equivalent_free_substitutes(
+                        _intent, model, excluded=[lane_name], prompt=prompt, system=system)
+                    _free_subs = [candidate for candidate in _free_subs
+                                  if _recovery_admission.resolve__ready(_LANES.get(provider_for(candidate), (None,))[0])]
+                    if not _free_subs and _intent:
+                        _ready_alt = _recovery_admission.resolve__best_ready_alt_lane(lane_name, prompt=prompt, system=system)
+                        if _ready_alt:
+                            _free_subs = [_ready_alt[1]]
+                except Exception as _quality_error:
+                    import spendguard.manage.admission.admission_accessors as _quality_gate
+                    if _quality_gate.resolve_is_deliberate_stop(_quality_error):
+                        raise
+                    _recovery.recovery_event("bug", decision="shed evidence unavailable", error=str(_quality_error))
+                    raise lane_recovery.LaneRecoveryViolation("cannot establish free substitute availability") from _quality_error
+                for _rsub in _free_subs:
+                    _rsub_lane = _LANES.get(provider_for(_rsub), (None,))[0]
+                    import spendguard.manage.admission.admission_accessors as _recovery_admission
+                    if not _rsub_lane or not _recovery_admission.resolve__ready(_rsub_lane):
+                        continue
+                    if _fallback_release_admission is not None:
+                        _fallback_release_admission.release_primary()
+                    _rwhy = "measured quality holds; $0 lane before metered fallback"
+                    _lane_chatter(f"[spendguard] lane-balance REACTIVE: {lane_name} lane failed → {_rsub} ({_rwhy})")
+                    _sub_guard.on = True
+                    try:
+                        from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+                        with _call_corpus_accessors.resolve_calls_redirect_context(model, "fallback ladder: " + _rwhy, _rsub_lane):
+                            _remaining_timeout = _lane_deadline - time.monotonic()
+                            if _remaining_timeout <= 0:
+                                refusal = _admission_refusal_errors.LaneRetryableRefusal(
+                                    "lane caller deadline exhausted before substitute attempt")
+                                refusal.reason, refusal.lane, refusal.retry_after = "miss:deadline_expired", lane_name, _ra
+                                raise refusal
+                            try:
+                                _rr = call(_rsub, prompt, max_tokens=max_tokens, system=system, reasoning=reasoning,
+                                           schema=schema, timeout_s=_remaining_timeout, no_metered_fallback=True,
+                                           _inherit_root_call=True)
+                            except Exception as _free_refusal:
+                                from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
+                                _shared_lane_quota_cost = _adapter_lane_quota_cost()
+                                if isinstance(_free_refusal, _shared_lane_quota_cost.PlanQuotaRefusal):
+                                    _ready_substitutes = [candidate for candidate in _free_subs
+                                                          if (candidate_lane := _LANES.get(provider_for(candidate), (None,))[0])
+                                                          and _recovery_admission.resolve__ready(candidate_lane)]
+                                    _refusal = _shared_lane_quota_cost.handle_alternative_plan_share(
+                                        error=_free_refusal, lane=_rsub_lane, model=_rsub,
+                                        eligible_lanes=len(_ready_substitutes))
+                                    _retain_recovery_error(_refusal["error"])
+                                    continue
+                                if not isinstance(_free_refusal, MeteredCallRefused):
+                                    raise
+                                for _cause in getattr(_free_refusal, "causes", []):
+                                    if _cause not in _auth_causes:
+                                        _auth_causes.append(_cause)
+                                _rr = {"text": None, "error": getattr(_free_refusal, "lane_error", None) or str(_free_refusal), "cost": None,
+                                       "executor": _rsub_lane}
+                    finally:
+                        _sub_guard.on = False
+                    if not _rr.get("error"):
+                        _recovery.recovery_event("served", executor=_rsub_lane)
+                        _lane_cool(lane_name, reason="failover")   # primary failed → back off; the substitute carried it
+                        return {**_rr, "lane_recovery": _recovery.events, "substituted_from": model, "substitution": _rwhy}
+                    _retain_recovery_error(_rr.get("error"))
+                    if _rsub_lane and _rsub_lane not in _failed_free_lanes:
+                        _failed_free_lanes.append(_rsub_lane)
+                return None
+            _shed_result = _shed_free_recovery()
+            if _shed_result is not None:
+                return _shed_result
+
+            def _poll_free_recovery():
+                _primary_result = _call_lane()
+                if not _primary_result.get("error") and (_primary_result.get("text") or "").strip():
+                    return _primary_result
+                _retain_recovery_error(_primary_result.get("error"))
+                _poll_result = _shed_free_recovery() or _primary_result
+                return _poll_result
+            # Reuse the durable synchronous queue. Re-probe the primary directly so its cooldown cannot
+            # turn a recoverable transport failure into a paid skip. No running invocation is cancelled.
+            from ... import lane_queue
             from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-            _call_corpus_accessors.resolve_calls_record_call(prov, raw, "subscription", 0.0,
-                         in_tok=s.get("in_tok", 0), out_tok=s.get("out_tok"), latency=s.get("latency"),
-                         finish=s.get("finish_reason"),
-                         executor=lane_name, effort=_applied_eff,
-                         outcome=_vc.OK, disposition="served",
-                         disposition_reason="listing_unverified" if _listing_unverified else None,
-                         in_tok_basis=s.get("in_tok_basis"), prompt_consumption=s.get("prompt_consumption"))
-            _recovery.recovery_event("served", executor=lane_name)
-            return {**base, "lane_recovery": _recovery.events, "text": s["text"], "in_tok": s.get("in_tok", 0), "out_tok": s.get("out_tok", 0),
-                    "latency": s.get("latency", 0.0), "cost": 0.0, "executor": lane_name,
-                    "effort": _applied_eff, "finish_reason": s.get("finish_reason"), "error": None,
-                    "output_limit_sent": s.get("output_limit_sent"), "in_tok_basis": s.get("in_tok_basis"), "prompt_consumption": s.get("prompt_consumption"),
-                    "prompt_messages": s.get("prompt_messages", 1),
-                    "vendor_turns": s.get("vendor_turns"),
-                    "listing_unverified": _listing_unverified}
-        # STRUCTURED miss reason — a CODE, not the free-form error string — so a consumer splits shed vs shape vs
-        # empty vs quota without parsing prose (the lane twin of the vision runner's reason codes). The branch below
-        # ALREADY knows the category; this only names it.
-        if not s.get("error"):                         # no error but not a usable answer → say WHY (empty vs off-shape)
-            _lane_reason = "empty" if not _txt else "shape_miss"
-            s = {**s, "error": (f"{lane_name} lane returned no usable text (empty/whitespace)" if not _txt
-                                else f"{lane_name} lane output did not satisfy the requested shape → API")}
-        elif s.get("shape_miss"):
-            _lane_reason = "shape_miss"
-        else:
-            _lane_reason = lane_recovery.classify_lane_failure(s)
-        _ra = s.get("retry_after_s") if isinstance(s, dict) else None
-        if _ra is None and _lane_reason in {"rate_limited", "transient"}:
-            _ra = lane_recovery.recovery_setting("backoff_s", 1.2)
-        if _ra is not None:
-            # A STRUCTURED quota/exhaustion signal the lane EXECUTOR parsed from its own CLI's envelope (a known
-            # shape it owns — see antigravity_exec._reset_window_s). This is the one failure the API-outcome
-            # doctrine below cannot see: a quota-limited lane's metered API twin answers fine, so the fallback would
-            # otherwise read the miss as a SIZE limit and pin a ceiling. Demote it until its reset window — but
-            # CAPPED (_max_quota_cool_s), because an oscillating quota (agy) must be re-tested, not bypassed for
-            # days. `transient` then tells _learn_from_fallback this was quota, so it learns NO size ceiling.
-            _lane_cool(lane_name, seconds=min(float(_ra), _max_quota_cool_s()), reason="quota")
-        # POSITIVE AUTH CHECK — ask the lane's OWN status command whether it is logged in (a STRUCTURAL loggedIn bool /
-        # exit code, never a parse of error prose). A CONFIRMED logout is upgraded to reason 'auth': it ALWAYS surfaces
-        # + records a persistent alert (even when the metered fallback below SUCCEEDS — a logged-out $0 lane silently
-        # bills the API, the exact gap the user hit), and it fails over like a lane_error even under --refuse-billed (a
-        # DOWN lane is not a task the caller opted out of). A lane with no cheap status command answers None → behavior
-        # unchanged. Skipped for a quota miss (a known transient, not a logout). Cached, $0 for a lane already checked.
-        _auth_causes = []
-        if _lane_reason not in {"rate_limited", "transient"}:
-            _astat = s.get("auth_status") or _authoritative_lane_auth_status(lane_name)
-            if isinstance(_astat, dict):
-                _auth_causes = list(_astat.get("causes") or [])
-                if _auth_causes:
-                    _recovery.recovery_event("auth_observation", causes=_auth_causes)
-            if _surface_confirmed_lane_logout(lane_name, _astat):
-                _lane_reason = "auth"
-                _recovery.classification = "permanent"
-                _recovery.recovery_event("classified", classification="permanent", evidence=_astat)
-        if _lane_reason == "deadline_expired":
-            _retain_recovery_error(f"elapsed {s.get('elapsed_s')} s of caller budget {s.get('budget_s')} s")
-        _retain_recovery_error(s.get("error"))
-        if no_metered_fallback and getattr(_sub_guard, "on", False):
-            # EXPLICIT $0-ONLY caller (--refuse-billed): EVERY lane miss stays a free error, including an executor/auth
-            # outage. This is deliberately the rare exception to ensure-success; without this opt-in, the ladder below
-            # exhausts quality-proven free lanes and then uses the metered twin. The structured reason is preserved so
-            # a caller can distinguish task-unsuitable from infrastructure-down without parsing prose.
+            _recovery.recovery_event("queue")
+            _hold_intent = (_call_corpus_accessors.resolve_calls_current() or {}).get("intent") or "lane-recovery"
+            # This is an inline availability hold, not another full lane-work attempt.  Its own configured
+            # deadline keeps the calling path bounded independently of vendor_call.time_budget(), whose lane
+            # floor is intentionally large enough for cold-started subscription work.
+            _hold_deadline_s = lane_recovery.recovery_setting(
+                "queue_deadline_s", lane_recovery.QUEUE_HOLD_DEADLINE_DEFAULT_S)
+            _hold_deadline_s = min(_hold_deadline_s, max(0.0, _lane_deadline - time.monotonic()))
+            _hold_deadline_basis = "lane_recovery.queue_deadline_s"
+            _held = lane_queue.hold_free_recovery(
+                _hold_intent, prompt, _poll_free_recovery,
+                deadline_s=_hold_deadline_s,
+                deadline_at=_lane_deadline,
+                poll_s=lane_recovery.recovery_setting("queue_poll_s", 1.0),
+                wait_for_poll=lambda delay, _end, sleep: _wait_lane_recovery(delay, _lane_deadline, sleep))
+            _held.setdefault("_free_hold", {})["deadline_basis"] = _hold_deadline_basis
+            _hold_outcome = _held.get("_free_hold", {})
+            # Queue proof means that the hold ran to an explicit outcome.  Durable disposition is separate
+            # work-integrity evidence and must not erase a completed queue rung when terminal persistence is
+            # unavailable (nor manufacture queue proof when no hold outcome was returned).
+            _recovery.queue_checked = "deadline_exhausted" in _hold_outcome
+            _recovery.recovery_event("queue_outcome", **_held.get("_free_hold", {}))
+            if (_held.get("status_code") == 400
+                    and _held.get("error_code") in _execution_accessors.UNSERVABLE_MODEL_ERROR_CODES):
+                from ... import lane_servability as _held_lane_servability
+                _held_lane_servability.record_structured_lane_rejection(lane_name, raw, _held)
+            if not _held.get("error") and (_held.get("text") or "").strip():
+                if _held.get("substituted_from"):
+                    return _held
+                # Record locally; never mutate the executor shared by concurrent callers.
+                _lane_note_ok(lane_name, prompt)
+                _recovery.recovery_event("served", executor=lane_name)
+                _call_corpus_accessors.resolve_calls_record_call(prov, raw, "subscription", 0.0,
+                                            in_tok=_held.get("in_tok", 0), out_tok=_held.get("out_tok"),
+                                            executor=lane_name, outcome="ok", disposition="served",
+                                            in_tok_basis=_held.get("in_tok_basis"),
+                                            prompt_consumption=_held.get("prompt_consumption"))
+                return {**base, **_held, "cost": 0.0, "executor": lane_name, "lane_recovery": _recovery.events}
+            _initial_lane_error = s.get("error")
+            _final_lane_error = _held.get("error")
+            _decision_lane_error = _initial_lane_error
+            _retain_recovery_error(_final_lane_error)
+            if len(_recovery_errors) > 1:
+                _final_error_key = (type(_final_lane_error), str(_final_lane_error))
+                _decision_lane_error = "; ".join(
+                    f"{'initial' if index == 0 else 'final poll' if key == _final_error_key else 'poll'}: {error}"
+                    for index, (key, error) in enumerate(_recovery_errors.items())
+                )
             _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
+                                               allow_metered_fallback and not no_metered_fallback,
                                                intent=intent,
                                                attempt_recorded=True, retry_after=_ra,
-                                               lane_error="; ".join(str(error) for error in _recovery_errors.values()),
+                                               lane_error=_decision_lane_error,
                                                **({"causes": _auth_causes} if _auth_causes else {}))
-        if _lane_reason == "unknown" and not no_metered_fallback:
-            _surface_lane_down(lane_name, s.get("error"))  # empty); the ladder below reroutes + cools via _learn_from_fallback
-        # LANE FAILED. REACTIVE FAILOVER FIRST: before paying the metered API, exhaust every $0 arm whose measured
-        # bandit quality holds for this intent, best measured headroom first. Each substitute is itself free-only, so a
-        # miss can never silently meter early; only after the quality-equivalent free set is exhausted do we use the
-        # original model's metered twin. Routed through call() so each arm resolves its own budget and lane.
-        # `_no_sub` (caller's no_substitution=True) pins the vendor: the requested model answers or errors, never a
-        # silent swap — for calls where the vendor IS the measurement (a cross-vendor panel / adjudication).
-        _failed_free_lanes = [lane_name]
-
-        _recovery.shed_checked = True
-        _recovery.recovery_event("shed", pinned=bool(_no_sub))
-        def _shed_free_recovery():
-            if _no_sub or getattr(_sub_guard, "on", False):
-                return None
-            try:
-                from ... import lane_balance
-                import spendguard.manage.admission.admission_accessors as _recovery_admission
-                from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-                _intent = (_call_corpus_accessors.resolve_calls_current() or {}).get("intent")
-                _free_subs = lane_balance.quality_equivalent_free_substitutes(
-                    _intent, model, excluded=[lane_name], prompt=prompt, system=system)
-                _free_subs = [candidate for candidate in _free_subs
-                              if _recovery_admission.resolve__ready(_LANES.get(provider_for(candidate), (None,))[0])]
-                if not _free_subs and _intent:
-                    _ready_alt = _recovery_admission.resolve__best_ready_alt_lane(lane_name, prompt=prompt, system=system)
-                    if _ready_alt:
-                        _free_subs = [_ready_alt[1]]
-            except Exception as _quality_error:
-                import spendguard.manage.admission.admission_accessors as _quality_gate
-                if _quality_gate.resolve_is_deliberate_stop(_quality_error):
-                    raise
-                _recovery.recovery_event("bug", decision="shed evidence unavailable", error=str(_quality_error))
-                raise lane_recovery.LaneRecoveryViolation("cannot establish free substitute availability") from _quality_error
-            for _rsub in _free_subs:
-                _rsub_lane = _LANES.get(provider_for(_rsub), (None,))[0]
-                import spendguard.manage.admission.admission_accessors as _recovery_admission
-                if not _rsub_lane or not _recovery_admission.resolve__ready(_rsub_lane):
-                    continue
-                if _fallback_release_admission is not None:
-                    _fallback_release_admission.release_primary()
-                _rwhy = "measured quality holds; $0 lane before metered fallback"
-                _lane_chatter(f"[spendguard] lane-balance REACTIVE: {lane_name} lane failed → {_rsub} ({_rwhy})")
-                _sub_guard.on = True
-                try:
-                    from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-                    with _call_corpus_accessors.resolve_calls_redirect_context(model, "fallback ladder: " + _rwhy, _rsub_lane):
-                        _remaining_timeout = _lane_deadline - time.monotonic()
-                        if _remaining_timeout <= 0:
-                            refusal = _admission_refusal_errors.LaneRetryableRefusal(
-                                "lane caller deadline exhausted before substitute attempt")
-                            refusal.reason, refusal.lane, refusal.retry_after = "miss:deadline_expired", lane_name, _ra
-                            raise refusal
-                        try:
-                            _rr = call(_rsub, prompt, max_tokens=max_tokens, system=system, reasoning=reasoning,
-                                       schema=schema, timeout_s=_remaining_timeout, no_metered_fallback=True,
-                                       _inherit_root_call=True)
-                        except Exception as _free_refusal:
-                            from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
-                            _shared_lane_quota_cost = _adapter_lane_quota_cost()
-                            if isinstance(_free_refusal, _shared_lane_quota_cost.PlanQuotaRefusal):
-                                _ready_substitutes = [candidate for candidate in _free_subs
-                                                      if (candidate_lane := _LANES.get(provider_for(candidate), (None,))[0])
-                                                      and _recovery_admission.resolve__ready(candidate_lane)]
-                                _refusal = _shared_lane_quota_cost.handle_alternative_plan_share(
-                                    error=_free_refusal, lane=_rsub_lane, model=_rsub,
-                                    eligible_lanes=len(_ready_substitutes))
-                                _retain_recovery_error(_refusal["error"])
-                                continue
-                            if not isinstance(_free_refusal, MeteredCallRefused):
-                                raise
-                            for _cause in getattr(_free_refusal, "causes", []):
-                                if _cause not in _auth_causes:
-                                    _auth_causes.append(_cause)
-                            _rr = {"text": None, "error": getattr(_free_refusal, "lane_error", None) or str(_free_refusal), "cost": None,
-                                   "executor": _rsub_lane}
-                finally:
-                    _sub_guard.on = False
-                if not _rr.get("error"):
-                    _recovery.recovery_event("served", executor=_rsub_lane)
-                    _lane_cool(lane_name, reason="failover")   # primary failed → back off; the substitute carried it
-                    return {**_rr, "lane_recovery": _recovery.events, "substituted_from": model, "substitution": _rwhy}
-                _retain_recovery_error(_rr.get("error"))
-                if _rsub_lane and _rsub_lane not in _failed_free_lanes:
-                    _failed_free_lanes.append(_rsub_lane)
-            return None
-        _shed_result = _shed_free_recovery()
-        if _shed_result is not None:
-            return _shed_result
-
-        def _poll_free_recovery():
-            _primary_result = _call_lane()
-            if not _primary_result.get("error") and (_primary_result.get("text") or "").strip():
-                return _primary_result
-            _retain_recovery_error(_primary_result.get("error"))
-            _poll_result = _shed_free_recovery() or _primary_result
-            return _poll_result
-        # Reuse the durable synchronous queue. Re-probe the primary directly so its cooldown cannot
-        # turn a recoverable transport failure into a paid skip. No running invocation is cancelled.
-        from ... import lane_queue
-        from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-        _recovery.recovery_event("queue")
-        _hold_intent = (_call_corpus_accessors.resolve_calls_current() or {}).get("intent") or "lane-recovery"
-        # This is an inline availability hold, not another full lane-work attempt.  Its own configured
-        # deadline keeps the calling path bounded independently of vendor_call.time_budget(), whose lane
-        # floor is intentionally large enough for cold-started subscription work.
-        _hold_deadline_s = lane_recovery.recovery_setting(
-            "queue_deadline_s", lane_recovery.QUEUE_HOLD_DEADLINE_DEFAULT_S)
-        _hold_deadline_s = min(_hold_deadline_s, max(0.0, _lane_deadline - time.monotonic()))
-        _hold_deadline_basis = "lane_recovery.queue_deadline_s"
-        _held = lane_queue.hold_free_recovery(
-            _hold_intent, prompt, _poll_free_recovery,
-            deadline_s=_hold_deadline_s,
-            deadline_at=_lane_deadline,
-            poll_s=lane_recovery.recovery_setting("queue_poll_s", 1.0),
-            wait_for_poll=lambda delay, _end, sleep: _wait_lane_recovery(delay, _lane_deadline, sleep))
-        _held.setdefault("_free_hold", {})["deadline_basis"] = _hold_deadline_basis
-        _hold_outcome = _held.get("_free_hold", {})
-        # Queue proof means that the hold ran to an explicit outcome.  Durable disposition is separate
-        # work-integrity evidence and must not erase a completed queue rung when terminal persistence is
-        # unavailable (nor manufacture queue proof when no hold outcome was returned).
-        _recovery.queue_checked = "deadline_exhausted" in _hold_outcome
-        _recovery.recovery_event("queue_outcome", **_held.get("_free_hold", {}))
-        if (_held.get("status_code") == 400
-                and _held.get("error_code") in _execution_accessors.UNSERVABLE_MODEL_ERROR_CODES):
-            from ... import lane_servability as _held_lane_servability
-            _held_lane_servability.record_structured_lane_rejection(lane_name, raw, _held)
-        if not _held.get("error") and (_held.get("text") or "").strip():
-            if _held.get("substituted_from"):
-                return _held
-            # Record locally; never mutate the executor shared by concurrent callers.
-            _lane_note_ok(lane_name, prompt)
-            _recovery.recovery_event("served", executor=lane_name)
-            _call_corpus_accessors.resolve_calls_record_call(prov, raw, "subscription", 0.0,
-                                        in_tok=_held.get("in_tok", 0), out_tok=_held.get("out_tok"),
-                                        executor=lane_name, outcome="ok", disposition="served",
-                                        in_tok_basis=_held.get("in_tok_basis"),
-                                        prompt_consumption=_held.get("prompt_consumption"))
-            return {**base, **_held, "cost": 0.0, "executor": lane_name, "lane_recovery": _recovery.events}
-        _initial_lane_error = s.get("error")
-        _final_lane_error = _held.get("error")
-        _decision_lane_error = _initial_lane_error
-        _retain_recovery_error(_final_lane_error)
-        if len(_recovery_errors) > 1:
-            _final_error_key = (type(_final_lane_error), str(_final_lane_error))
-            _decision_lane_error = "; ".join(
-                f"{'initial' if index == 0 else 'final poll' if key == _final_error_key else 'poll'}: {error}"
-                for index, (key, error) in enumerate(_recovery_errors.items())
-            )
-        _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
-                                           allow_metered_fallback and not no_metered_fallback,
-                                           intent=intent,
-                                           attempt_recorded=True, retry_after=_ra,
-                                           lane_error=_decision_lane_error,
-                                           **({"causes": _auth_causes} if _auth_causes else {}))
         # No substitute (or it also failed) → fall back to the API on the SAME prompt (this recurses with the lane
         # disabled, so the existing API path runs once, unchanged) and let its OUTCOME settle whether the lane was
         # unsuitable for this prompt (keep it) or genuinely down (cool it).
@@ -2720,6 +2732,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                             f"{', '.join(_failed_free_lanes)} unavailable")
         print(f"[spendguard] ⚠ {_fallback_notice}", file=sys.stderr)
         out["fallback_notice"] = _fallback_notice
+        if _uncarriable:
+            return out
         _kind = _learn_from_fallback(lane_name, prompt, bool(out.get("error", False)), model=raw,
                                      transient=bool(_ra) or _recovery.classification == "transient")
         # OPERATOR-only (opt-in) commentary on WHY the lane missed + that the API served — off by default so a CONSUMER

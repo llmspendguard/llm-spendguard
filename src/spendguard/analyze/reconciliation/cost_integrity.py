@@ -27,14 +27,15 @@ def _max_token_cost(model, in_tok, out_tok, batch):
     try:
         card = pricing_accessors.priced_model_rates(model)
         tokens = int(in_tok)
-        candidates = [pricing_accessors.priced_card_token_cost(card, tokens, int(out_tok), 0, batch)]
+        candidates = [pricing_accessors.priced_card_token_cost(card, tokens, int(out_tok), 0, batch,
+                                                                model=model)]
         for duration in ("5m", "1h", "12h"):
             kwargs = {"cache_creation_tok" if duration == "5m" else
                       f"cache_creation_{duration}_tok": tokens}
             try:
                 candidates.append(pricing_accessors.priced_card_token_cost(
-                    card, 0, int(out_tok), 0, batch, **kwargs))
-            except ValueError:
+                    card, 0, int(out_tok), 0, batch, model=model, **kwargs))
+            except (ValueError, pricing_accessors.price_unknown_error_type()):
                 continue
     except pricing_accessors.price_unknown_error_type():
         return None
@@ -58,7 +59,7 @@ def _reconstruct_split_token_cost(model, in_tok, out_tok, cache_read_tok, cache_
     if cache_write_tok and rates.get("cache_write") is None and rates.get("provider") != "anthropic":
         raise ValueError(f"No authoritative cache-write rate for {model!r}: {rates!r}")
     cost = pricing_accessors.priced_card_token_cost(
-        rates, in_tok + cache_read_tok, out_tok, cache_read_tok, batch, cache_write_tok)
+        rates, in_tok + cache_read_tok, out_tok, cache_read_tok, batch, cache_write_tok, model=model)
     if not math.isfinite(cost) or cost < 0:
         raise ValueError(f"Invalid priced token cost: {cost!r}")
     return cost

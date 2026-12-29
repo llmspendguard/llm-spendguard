@@ -330,7 +330,7 @@ Each absence below carries the registry's reviewed reason.
 | C302 | Clear the virtual environment version pin. | venv-pin-clear | spendguard.platform.setup:clear_venv_version_pin | capability_venv_pin_clear_platform_setup_clear_venv_version_pin | [spendguard.platform.setup:clear_venv_version_pin](#core-4193b1cf7625fa21000dc1c66708fd197944549d384a4291589ddae38c159bb6) |
 | C303 | Close one named unfinished call with its measured usage or an upper bound (dry run by default). | settle-call | spendguard.store.call_corpus.calls:settle_unfinished_call | capability_settle_call_store_call_corpus_calls_settle_unfinished_call | [spendguard.store.call_corpus.calls:settle_unfinished_call](#core-cd66de4dfc9f9e58de61dc5a05fd5fded8c41f8a82c9b16d06dd0879126da498) |
 | C304 | List calls whose final cost is still unknown, read-only. | unfinished-calls | spendguard.store.call_corpus.calls:list_unfinished_calls | capability_unfinished_calls_store_call_corpus_calls_list_unfinished_calls | [spendguard.store.call_corpus.calls:list_unfinished_calls](#core-d02cda7307374162aa9f8eb16333ad822ae27463dae92a5a8a7e6eb9844924fb) |
-| C305 | Measure how much text one plan route carries whole. | lane-carried-size | spendguard.analyze.measurement.lane_servability:measure_lane_carried_size | capability_lane_carried_size_analyze_measurement_lane_servability_measure_lane_carried_size | [spendguard.analyze.measurement.lane_servability:measure_lane_carried_size](#core-a16c25eec6db7b9a4198df33cc037bf60aa9c14aed8c2935aa4d0108a803efb6) |
+| C305 | Measure synthetic carriage or decide whether an exact prompt fits a plan route. | lane-carried-size | spendguard.analyze.measurement.lane_servability:measure_lane_carried_size | capability_lane_carried_size_analyze_measurement_lane_servability_measure_lane_carried_size | [spendguard.analyze.measurement.lane_servability:measure_lane_carried_size](#core-a16c25eec6db7b9a4198df33cc037bf60aa9c14aed8c2935aa4d0108a803efb6) |
 | C306 | Read recorded product uses, including unfinished uses and compressed segments. | use-log | spendguard.store.configuration.use_log:read_use_log | capability_use_log_store_configuration_use_log_read_use_log | [spendguard.store.configuration.use_log:read_use_log](#core-df6cd3ef5c6ed3e7e1b574d0a6a70e36eafd6c976ed90e407e626e3f990e75a9) |
 
 Counts: ABSENT 114; DELIBERATE 114; PRESENT 804
@@ -2311,17 +2311,19 @@ List calls whose final cost is still unknown, read-only.
 
 Takes no parameters.
 
-### C305: Measure how much text one plan route carries whole.
+### C305: Measure synthetic carriage or decide whether an exact prompt fits a plan route.
 
 Without confirm it returns an estimate only: bytes, estimated input tokens, estimated plan price and the limit in force; nothing is sent. With confirm it sends synthetic text with random codes through the normal call path once, reports which codes came back, and stores the result with its date. A cut prompt sets the route's carrying limit.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | route | str | yes | required | Plan route to measure, as the lane registry names it, for example gemini or zai-coding. |
-| prompt_bytes | int | yes | required | Size of the synthetic prompt in bytes. |
-| planted_codes | int | yes | required | Number of random codes spread evenly through the prompt. More codes locate a cut more closely. |
+| prompt_bytes | int | no | None | Size of the synthetic prompt in bytes. |
+| planted_codes | int | no | None | Number of random codes spread evenly through the prompt. More codes locate a cut more closely. |
 | model | str | no | '' | Model to ask for on that route. Empty uses the model configured for the route. |
 | confirm | bool | no | False | Make the one real call and store the result. Without it only an estimate is returned and nothing is sent. |
+| text | str | no | None | Exact prompt text; returns the production carriage decision without a model call. |
+| text_file | str | no | None | CLI path to UTF-8 prompt text, or '-' for standard input; mutually exclusive with text. |
 
 ### C306: Read recorded product uses, including unfinished uses and compressed segments.
 
@@ -3053,15 +3055,17 @@ Returns: `Any`
 
 Source: `src/spendguard/analyze/measurement/lane_servability.py`
 
-Without confirm it returns an estimate only: bytes, estimated input tokens, estimated plan price and the limit in force; nothing is sent. With confirm it sends synthetic text with random codes through the normal call path once, reports which codes came back, and stores the result with its date. A cut prompt sets the route's carrying limit.
+Exact text or a UTF-8 file returns the production carriage answer and reason without a call. The existing byte-count form estimates a synthetic probe; confirm sends it and stores the measurement.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | route | str | yes | required | Plan route to measure, as the lane registry names it, for example gemini or zai-coding. |
-| prompt_bytes | int | yes | required | Size of the synthetic prompt in bytes. |
-| planted_codes | int | yes | required | Number of random codes spread evenly through the prompt. More codes locate a cut more closely. |
+| prompt_bytes | int | no | None | Size of the synthetic prompt in bytes. |
+| planted_codes | int | no | None | Number of random codes spread evenly through the prompt. More codes locate a cut more closely. |
 | model | str | no | '' | Model to ask for on that route. Empty uses the model configured for the route. |
 | confirm | bool | no | False | Make the one real call and store the result. Without it only an estimate is returned and nothing is sent. |
+| text | str | no | None | Exact prompt text; returns the production carriage decision without a model call. |
+| text_file | str | no | None | CLI path to UTF-8 prompt text, or '-' for standard input; mutually exclusive with text. |
 
 Returns: `dict`
 

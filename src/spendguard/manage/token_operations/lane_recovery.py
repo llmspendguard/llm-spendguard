@@ -121,6 +121,7 @@ class LaneRecoveryProof:
     shed_checked: bool = False
     queue_checked: bool = False
     gate_authorized: bool = False
+    uncarriable_confirmed: bool = False
     events: list = field(default_factory=list)
 
     def recovery_event(self, rung, **facts):
@@ -129,9 +130,24 @@ class LaneRecoveryProof:
         gate.resolve__log(event)
 
     def assert_free_exhausted(self):
+        if self.uncarriable_confirmed:
+            return
         if self.retry_limit < 1 or self.attempts < self.retry_limit or not self.shed_checked or not self.queue_checked:
             self.recovery_event("bug", decision="refused", proof=repr(self))
             raise LaneRecoveryViolation("lane→metered without retry/shed/queue proof: " + repr(self))
+
+    def confirm_uncarriable_lane_refusal(self, result):
+        """An exact route limit makes retry, shedding and queueing incapable of carrying this prompt."""
+        count = result.get("prompt_chars") if result.get("carrying_limit_unit") == "characters" else result.get("prompt_bytes")
+        limit = (result.get("carrying_limit_chars") if result.get("carrying_limit_unit") == "characters"
+                 else result.get("carrying_limit_bytes"))
+        if (result.get("reason") != LANE_PROMPT_OVER_CARRYING_LIMIT or not isinstance(count, int)
+                or not isinstance(limit, int) or limit <= 0 or count <= limit):
+            raise LaneRecoveryViolation("uncarriable proof lacks a declared exceeded limit")
+        self.uncarriable_confirmed = True
+        self.classification = "uncarriable"
+        self.recovery_event("uncarriable", prompt_size=count, carrying_limit=limit,
+                            unit=result.get("carrying_limit_unit"))
 
     def authorize_metered_recovery(self, provider, model, prompt, system, max_tokens):
         self.assert_free_exhausted()

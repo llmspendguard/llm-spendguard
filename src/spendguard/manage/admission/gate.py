@@ -360,10 +360,10 @@ def _estimate_openai_jsonl(data: bytes, intent=None, declared_out=None):
         slot[2] += measured["ceiling_out"]
         slot[3] = max(slot[3], measured["request_max"])
     prices = {m: pricing.price_or_estimated_bound(m, "openai") for m in by_model}
-    cost = sum(pricing.price_card_token_cost(prices[m][0], counts[0], counts[1], 0, True)
+    cost = sum(pricing.price_card_token_cost(prices[m][0], counts[0], counts[1], 0, True, model=m)
                for m, counts in by_model.items())
     # WORST CASE — every request to its SEND ceiling. For the SEPARATE ceiling guard (_worst_case_check), never the estimate.
-    worst_case_cost = sum(pricing.price_card_token_cost(prices[m][0], counts[0], counts[2], 0, True)
+    worst_case_cost = sum(pricing.price_card_token_cost(prices[m][0], counts[0], counts[2], 0, True, model=m)
                           for m, counts in by_model.items())
     for row_model, counts in by_model.items():
         implausible = _warn_implausible(row_model, counts[0], 1, per_item_max=(counts[3] or None)) or implausible
@@ -416,11 +416,11 @@ def _estimate_anthropic_requests(requests, intent=None, declared_out=None):
     # per request × count. This is DISTINCT from the ceiling we SEND: using the ceiling as the estimate over-stated by
     # ~100x and made a $ cap unusable for authorization. out_basis names the basis honestly (no more 'caller-cap' lie).
     prices = {m: pricing.price_or_estimated_bound(m, "anthropic") for m in by_model}
-    cost = sum(pricing.price_card_token_cost(prices[m][0], counts[0], counts[1], 0, True)
+    cost = sum(pricing.price_card_token_cost(prices[m][0], counts[0], counts[1], 0, True, model=m)
                for m, counts in by_model.items())
     # WORST CASE — every request runs to its SEND ceiling. Priced for the SEPARATE ceiling guard (_worst_case_check), a
     # backstop that still catches a genuinely runaway request set; NEVER the authorization estimate.
-    worst_case_cost = sum(pricing.price_card_token_cost(prices[m][0], counts[0], counts[2], 0, True)
+    worst_case_cost = sum(pricing.price_card_token_cost(prices[m][0], counts[0], counts[2], 0, True, model=m)
                           for m, counts in by_model.items())
     for row_model, counts in by_model.items():
         implausible = _warn_implausible(row_model, counts[0], 1, per_item_max=(counts[3] or None)) or implausible

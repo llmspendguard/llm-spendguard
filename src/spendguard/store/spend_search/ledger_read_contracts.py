@@ -244,6 +244,7 @@ class LedgerReadRequest:
     row_cap: int = field(default_factory=_default_ledger_read_row_cap)
     time_budget: float = field(default_factory=_default_ledger_read_time_budget)
     include_unfinished: bool = False
+    index_name: str | None = None
 
 
 @dataclass(frozen=True)

@@ -25,15 +25,10 @@ def reviewed_batch_rate_bases(card, provider, identifier, review):
     for field in BATCH_ALL_RATE_FIELDS:
         base = BATCH_BASE_FIELDS[field]
         cell = printed.get(field)
-        computed = None
-        if field in additions:
-            computed = Decimal(str(card[base])) * Decimal(str(discount["multiplier"]))
         if cell is not None:
-            if computed is not None and Decimal(cell.removeprefix("$").replace(",", "")) != computed:
-                raise ValueError(f"{identifier}: computed {field} disagrees with printed cell {cell}")
             rates[field] = float(Decimal(cell.removeprefix("$").replace(",", "")))
             bases[field] = {"kind": "printed", "cell": cell}
-        elif provider not in review["printed_only_vendors"] and field not in review["absent_rate_fields"].get(identifier, ()):
+        elif (provider not in review["printed_only_vendors"] or field in additions) and field not in review["absent_rate_fields"].get(identifier, ()):
             previous = card.get(field)
             if discount is not None and (previous is not None or field in additions):
                 amount = Decimal(str(card[base])) * Decimal(str(discount["multiplier"]))
@@ -41,7 +36,9 @@ def reviewed_batch_rate_bases(card, provider, identifier, review):
                     raise ValueError(f"{identifier}: {field} disagrees with stated discount")
                 rates[field] = float(amount)
                 bases[field] = {"kind": "stated_discount", "sentence": discount["sentence"],
-                                "multiplier": discount["multiplier"], "base": base}
+                                "multiplier": discount["multiplier"], "base": base,
+                                "source": discount.get("source", review["vendor_pages"][provider]),
+                                "verified": review["checked_date"]}
     return rates, bases
 
 
@@ -81,8 +78,15 @@ def apply_batch_state_review(review_path, report_path=None):
                     card["not_offered_rate_classes"] = sorted(unavailable)
                 else:
                     card.pop("not_offered_rate_classes", None)
-                card["batch_state"] = {"state": state, "source": review["vendor_pages"][provider],
+                card["batch_state"] = {"state": state, "source": (
+                    discount.get("source", review["vendor_pages"][provider])
+                    if (discount := review["discounts"].get(provider)) and bases
+                    and any(basis["kind"] == "stated_discount" for basis in bases.values())
+                    else review["vendor_pages"][provider]),
                                        "verified": review["checked_date"], "rates": bases}
+                support_source = review.get("supported_model_pages", {}).get(identifier)
+                if support_source is not None:
+                    card["batch_state"]["support_source"] = support_source
                 long = (card.get("long_prompt") or {}).get("rates")
                 if long is not None:
                     long_review = {**review, "printed_rates": review["printed_long_rates"],

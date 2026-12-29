@@ -31,11 +31,11 @@ def set_pricing_accessors(batch_cost, realtime_cost, price, price_unknown_error,
 
 
 def priced_card_token_cost(card, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok=0,
-                           cache_creation_1h_tok=0, cache_creation_12h_tok=0):
+                           cache_creation_1h_tok=0, cache_creation_12h_tok=0, model=None):
     if _price_card_token_cost is None:
         raise RuntimeError("import spendguard before calculating token cost")
     return _price_card_token_cost(card, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok,
-                                  cache_creation_1h_tok, cache_creation_12h_tok)
+                                  cache_creation_1h_tok, cache_creation_12h_tok, model=model)
 
 
 def priced_batch_cost(model, in_tok, out_tok=0, cached_in_tok=0, provider=None, cache_creation_tok=0):

@@ -60,13 +60,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -151,19 +155,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -361,19 +371,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -468,19 +484,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -883,19 +905,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -977,19 +1005,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -1051,19 +1085,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -1088,19 +1128,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -1133,19 +1179,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -1207,19 +1259,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -1245,19 +1303,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -1475,19 +1539,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -1636,19 +1706,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -1828,13 +1904,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -1954,11 +2034,22 @@
           "cached_in"
         ],
         "batch_state": {
-          "state": "not_stated",
-          "source": "https://developers.openai.com/api/docs/pricing",
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/guides/batch.md",
           "verified": "2026-12-28",
-          "rates": {}
-        }
+          "rates": {
+            "batch_in": {
+              "kind": "stated_discount",
+              "sentence": "50% cost discount compared to synchronous APIs",
+              "multiplier": 0.5,
+              "base": "in_",
+              "source": "https://developers.openai.com/api/docs/guides/batch.md",
+              "verified": "2026-12-28"
+            }
+          },
+          "support_source": "https://developers.openai.com/api/docs/models/text-embedding-ada-002"
+        },
+        "batch_in": 0.05
       },
       "price_error": null,
       "context_window": {
@@ -2349,19 +2440,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -2692,11 +2789,31 @@
         "source": "https://developers.openai.com/api/docs/pricing",
         "verified": "2026-09-12",
         "batch_state": {
-          "state": "not_stated",
-          "source": "https://developers.openai.com/api/docs/pricing",
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/guides/batch.md",
           "verified": "2026-12-28",
-          "rates": {}
-        }
+          "rates": {
+            "batch_in": {
+              "kind": "stated_discount",
+              "sentence": "50% cost discount compared to synchronous APIs",
+              "multiplier": 0.5,
+              "base": "in_",
+              "source": "https://developers.openai.com/api/docs/guides/batch.md",
+              "verified": "2026-12-28"
+            },
+            "batch_out": {
+              "kind": "stated_discount",
+              "sentence": "50% cost discount compared to synchronous APIs",
+              "multiplier": 0.5,
+              "base": "out",
+              "source": "https://developers.openai.com/api/docs/guides/batch.md",
+              "verified": "2026-12-28"
+            }
+          },
+          "support_source": "https://developers.openai.com/api/docs/models/gpt-5"
+        },
+        "batch_in": 0.625,
+        "batch_out": 5.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -2928,13 +3045,17 @@
               "kind": "stated_discount",
               "sentence": "For all successful requests, the unit price of both input and output tokens is 50% of the real-time inference price of the corresponding model.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "For all successful requests, the unit price of both input and output tokens is 50% of the real-time inference price of the corresponding model.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -3010,13 +3131,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -3066,13 +3191,17 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -3102,13 +3231,17 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -3177,19 +3310,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           },
           "long_rates": {
@@ -3197,19 +3336,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -3541,19 +3686,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -3810,19 +3961,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -4001,19 +4158,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -4078,19 +4241,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -4121,19 +4290,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -4283,13 +4458,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -4379,19 +4558,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -4512,19 +4697,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -4575,19 +4766,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -4618,19 +4815,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -5149,19 +5352,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           },
           "long_rates": {
@@ -5169,19 +5378,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -5499,13 +5714,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -5595,19 +5814,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -5695,13 +5920,17 @@
               "kind": "stated_discount",
               "sentence": "For all successful requests, the unit price of both input and output tokens is 50% of the real-time inference price of the corresponding model.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "For all successful requests, the unit price of both input and output tokens is 50% of the real-time inference price of the corresponding model.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+              "verified": "2026-12-28"
             }
           },
           "long_rates": {
@@ -5709,13 +5938,17 @@
               "kind": "stated_discount",
               "sentence": "For all successful requests, the unit price of both input and output tokens is 50% of the real-time inference price of the corresponding model.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "For all successful requests, the unit price of both input and output tokens is 50% of the real-time inference price of the corresponding model.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -5963,19 +6196,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -6259,19 +6498,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -6324,19 +6569,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -6619,13 +6870,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -6873,19 +7128,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           },
           "long_rates": {
@@ -6893,19 +7154,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -7225,19 +7492,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -7312,13 +7585,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "printed",
@@ -7381,19 +7658,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -7443,19 +7726,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -7481,19 +7770,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -7589,11 +7884,22 @@
         "source": "https://developers.openai.com/api/docs/pricing",
         "verified": "2026-09-12",
         "batch_state": {
-          "state": "not_stated",
-          "source": "https://developers.openai.com/api/docs/pricing",
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/guides/batch.md",
           "verified": "2026-12-28",
-          "rates": {}
-        }
+          "rates": {
+            "batch_in": {
+              "kind": "stated_discount",
+              "sentence": "50% cost discount compared to synchronous APIs",
+              "multiplier": 0.5,
+              "base": "in_",
+              "source": "https://developers.openai.com/api/docs/guides/batch.md",
+              "verified": "2026-12-28"
+            }
+          },
+          "support_source": "https://developers.openai.com/api/docs/models/text-embedding-3-small"
+        },
+        "batch_in": 0.01
       },
       "price_error": null,
       "output_ceiling": {
@@ -7899,13 +8205,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "printed",
@@ -7917,13 +8227,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "printed",
@@ -8039,19 +8353,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -8294,19 +8614,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -8402,19 +8728,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           },
           "long_rates": {
@@ -8422,19 +8754,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -8621,13 +8959,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -8788,19 +9130,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -9075,19 +9423,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -9132,11 +9486,22 @@
         "source": "https://developers.openai.com/api/docs/pricing",
         "verified": "2026-09-12",
         "batch_state": {
-          "state": "not_stated",
-          "source": "https://developers.openai.com/api/docs/pricing",
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/guides/batch.md",
           "verified": "2026-12-28",
-          "rates": {}
-        }
+          "rates": {
+            "batch_in": {
+              "kind": "stated_discount",
+              "sentence": "50% cost discount compared to synchronous APIs",
+              "multiplier": 0.5,
+              "base": "in_",
+              "source": "https://developers.openai.com/api/docs/guides/batch.md",
+              "verified": "2026-12-28"
+            }
+          },
+          "support_source": "https://developers.openai.com/api/docs/models/text-embedding-3-large"
+        },
+        "batch_in": 0.065
       },
       "price_error": null,
       "output_ceiling": {
@@ -9307,19 +9672,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -9632,19 +10003,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -9875,13 +10252,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -9931,13 +10312,17 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -9967,13 +10352,17 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -9999,11 +10388,31 @@
         "source": "https://developers.openai.com/api/docs/pricing",
         "verified": "2026-09-12",
         "batch_state": {
-          "state": "not_stated",
-          "source": "https://developers.openai.com/api/docs/pricing",
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/guides/batch.md",
           "verified": "2026-12-28",
-          "rates": {}
-        }
+          "rates": {
+            "batch_in": {
+              "kind": "stated_discount",
+              "sentence": "50% cost discount compared to synchronous APIs",
+              "multiplier": 0.5,
+              "base": "in_",
+              "source": "https://developers.openai.com/api/docs/guides/batch.md",
+              "verified": "2026-12-28"
+            },
+            "batch_out": {
+              "kind": "stated_discount",
+              "sentence": "50% cost discount compared to synchronous APIs",
+              "multiplier": 0.5,
+              "base": "out",
+              "source": "https://developers.openai.com/api/docs/guides/batch.md",
+              "verified": "2026-12-28"
+            }
+          },
+          "support_source": "https://developers.openai.com/api/docs/models/gpt-5-mini"
+        },
+        "batch_in": 0.125,
+        "batch_out": 1.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -10134,11 +10543,31 @@
           "cache_write_1h"
         ],
         "batch_state": {
-          "state": "not_stated",
-          "source": "https://developers.openai.com/api/docs/pricing",
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/guides/batch.md",
           "verified": "2026-12-28",
-          "rates": {}
-        }
+          "rates": {
+            "batch_in": {
+              "kind": "stated_discount",
+              "sentence": "50% cost discount compared to synchronous APIs",
+              "multiplier": 0.5,
+              "base": "in_",
+              "source": "https://developers.openai.com/api/docs/guides/batch.md",
+              "verified": "2026-12-28"
+            },
+            "batch_out": {
+              "kind": "stated_discount",
+              "sentence": "50% cost discount compared to synchronous APIs",
+              "multiplier": 0.5,
+              "base": "out",
+              "source": "https://developers.openai.com/api/docs/guides/batch.md",
+              "verified": "2026-12-28"
+            }
+          },
+          "support_source": "https://developers.openai.com/api/docs/models/chat-latest"
+        },
+        "batch_in": 2.5,
+        "batch_out": 15.0
       },
       "price_error": null,
       "context_window": {
@@ -10205,19 +10634,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           },
           "long_rates": {
@@ -10225,19 +10660,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -10443,13 +10884,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -10628,19 +11073,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -10786,19 +11237,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -10870,7 +11327,9 @@
               "kind": "stated_discount",
               "sentence": "Our Batch API provides a simple way to process multiple requests efficiently to our current models. It offers a 12-hour completion window and a 33% discount compared to our standard endpoints.",
               "multiplier": 0.67,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.voyageai.com/docs/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -11032,19 +11491,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -11091,19 +11556,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -11129,19 +11600,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -11192,13 +11669,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "printed",
@@ -11210,13 +11691,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "printed",
@@ -11399,11 +11884,31 @@
         "source": "https://developers.openai.com/api/docs/pricing",
         "verified": "2026-09-12",
         "batch_state": {
-          "state": "not_stated",
-          "source": "https://developers.openai.com/api/docs/pricing",
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/guides/batch.md",
           "verified": "2026-12-28",
-          "rates": {}
-        }
+          "rates": {
+            "batch_in": {
+              "kind": "stated_discount",
+              "sentence": "50% cost discount compared to synchronous APIs",
+              "multiplier": 0.5,
+              "base": "in_",
+              "source": "https://developers.openai.com/api/docs/guides/batch.md",
+              "verified": "2026-12-28"
+            },
+            "batch_out": {
+              "kind": "stated_discount",
+              "sentence": "50% cost discount compared to synchronous APIs",
+              "multiplier": 0.5,
+              "base": "out",
+              "source": "https://developers.openai.com/api/docs/guides/batch.md",
+              "verified": "2026-12-28"
+            }
+          },
+          "support_source": "https://developers.openai.com/api/docs/models/gpt-5-nano"
+        },
+        "batch_in": 0.025,
+        "batch_out": 0.2
       },
       "price_error": null,
       "output_ceiling": {
@@ -11884,19 +12389,25 @@
               "kind": "stated_discount",
               "sentence": "Review Kimi BatchJob pricing for input, output, and cache-hit tokens, along with billing notes. Batch API inference costs 60% of the standard model price, making it well suited for large-scale tasks that do not require real-time responses.",
               "multiplier": 0.6,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.kimi.ai/docs/pricing/batch.md",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Review Kimi BatchJob pricing for input, output, and cache-hit tokens, along with billing notes. Batch API inference costs 60% of the standard model price, making it well suited for large-scale tasks that do not require real-time responses.",
               "multiplier": 0.6,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.kimi.ai/docs/pricing/batch.md",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Review Kimi BatchJob pricing for input, output, and cache-hit tokens, along with billing notes. Batch API inference costs 60% of the standard model price, making it well suited for large-scale tasks that do not require real-time responses.",
               "multiplier": 0.6,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.kimi.ai/docs/pricing/batch.md",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -12055,13 +12566,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "printed",
@@ -12512,19 +13027,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           },
           "long_rates": {
@@ -12532,19 +13053,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -12621,13 +13148,17 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -12736,19 +13267,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           },
           "long_rates": {
@@ -12756,19 +13293,25 @@
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "out"
+              "base": "out",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
               "multiplier": 0.8,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://docs.grok.com/developers/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -12857,19 +13400,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -13026,19 +13575,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -13102,19 +13657,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -13438,19 +13999,25 @@
               "kind": "stated_discount",
               "sentence": "Review Kimi BatchJob pricing for input, output, and cache-hit tokens, along with billing notes. Batch API inference costs 60% of the standard model price, making it well suited for large-scale tasks that do not require real-time responses.",
               "multiplier": 0.6,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.kimi.ai/docs/pricing/batch.md",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Review Kimi BatchJob pricing for input, output, and cache-hit tokens, along with billing notes. Batch API inference costs 60% of the standard model price, making it well suited for large-scale tasks that do not require real-time responses.",
               "multiplier": 0.6,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.kimi.ai/docs/pricing/batch.md",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Review Kimi BatchJob pricing for input, output, and cache-hit tokens, along with billing notes. Batch API inference costs 60% of the standard model price, making it well suited for large-scale tasks that do not require real-time responses.",
               "multiplier": 0.6,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.kimi.ai/docs/pricing/batch.md",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -13517,19 +14084,25 @@
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "Batch API (50% cost reduction)",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://aistudio.google.com/docs/pricing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -13571,19 +14144,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -13609,19 +14188,25 @@
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "in_"
+                "base": "in_",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_out": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "out"
+                "base": "out",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               },
               "batch_cached_in": {
                 "kind": "stated_discount",
                 "sentence": "Batch API (50% cost reduction)",
                 "multiplier": 0.5,
-                "base": "cached_in"
+                "base": "cached_in",
+                "source": "https://aistudio.google.com/docs/pricing",
+                "verified": "2026-12-28"
               }
             }
           },
@@ -14024,19 +14609,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           },
           "long_rates": {
@@ -14044,19 +14635,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -14204,19 +14801,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -14271,19 +14874,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -14338,19 +14947,25 @@
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             },
             "batch_cached_in": {
               "kind": "stated_discount",
               "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
               "multiplier": 0.5,
-              "base": "cached_in"
+              "base": "cached_in",
+              "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -14864,7 +15479,9 @@
               "kind": "stated_discount",
               "sentence": "Our Batch API provides a simple way to process multiple requests efficiently to our current models. It offers a 12-hour completion window and a 33% discount compared to our standard endpoints.",
               "multiplier": 0.67,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.voyageai.com/docs/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -14916,7 +15533,9 @@
               "kind": "stated_discount",
               "sentence": "Our Batch API provides a simple way to process multiple requests efficiently to our current models. It offers a 12-hour completion window and a 33% discount compared to our standard endpoints.",
               "multiplier": 0.67,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.voyageai.com/docs/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -14968,7 +15587,9 @@
               "kind": "stated_discount",
               "sentence": "Our Batch API provides a simple way to process multiple requests efficiently to our current models. It offers a 12-hour completion window and a 33% discount compared to our standard endpoints.",
               "multiplier": 0.67,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.voyageai.com/docs/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -15020,7 +15641,9 @@
               "kind": "stated_discount",
               "sentence": "Our Batch API provides a simple way to process multiple requests efficiently to our current models. It offers a 12-hour completion window and a 33% discount compared to our standard endpoints.",
               "multiplier": 0.67,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.voyageai.com/docs/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -15072,7 +15695,9 @@
               "kind": "stated_discount",
               "sentence": "Our Batch API provides a simple way to process multiple requests efficiently to our current models. It offers a 12-hour completion window and a 33% discount compared to our standard endpoints.",
               "multiplier": 0.67,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.voyageai.com/docs/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -15388,7 +16013,9 @@
               "kind": "stated_discount",
               "sentence": "Our Batch API provides a simple way to process multiple requests efficiently to our current models. It offers a 12-hour completion window and a 33% discount compared to our standard endpoints.",
               "multiplier": 0.67,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.voyageai.com/docs/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -15440,7 +16067,9 @@
               "kind": "stated_discount",
               "sentence": "Our Batch API provides a simple way to process multiple requests efficiently to our current models. It offers a 12-hour completion window and a 33% discount compared to our standard endpoints.",
               "multiplier": 0.67,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.voyageai.com/docs/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -15492,7 +16121,9 @@
               "kind": "stated_discount",
               "sentence": "Our Batch API provides a simple way to process multiple requests efficiently to our current models. It offers a 12-hour completion window and a 33% discount compared to our standard endpoints.",
               "multiplier": 0.67,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.voyageai.com/docs/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -15544,7 +16175,9 @@
               "kind": "stated_discount",
               "sentence": "Our Batch API provides a simple way to process multiple requests efficiently to our current models. It offers a 12-hour completion window and a 33% discount compared to our standard endpoints.",
               "multiplier": 0.67,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.voyageai.com/docs/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -16132,7 +16765,9 @@
               "kind": "stated_discount",
               "sentence": "Our Batch API provides a simple way to process multiple requests efficiently to our current models. It offers a 12-hour completion window and a 33% discount compared to our standard endpoints.",
               "multiplier": 0.67,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.voyageai.com/docs/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -16328,7 +16963,9 @@
               "kind": "stated_discount",
               "sentence": "Our Batch API provides a simple way to process multiple requests efficiently to our current models. It offers a 12-hour completion window and a 33% discount compared to our standard endpoints.",
               "multiplier": 0.67,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://docs.voyageai.com/docs/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
@@ -16386,13 +17023,17 @@
               "kind": "stated_discount",
               "sentence": "For all successful requests, the unit price of both input and output tokens is 50% of the real-time inference price of the corresponding model.",
               "multiplier": 0.5,
-              "base": "in_"
+              "base": "in_",
+              "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+              "verified": "2026-12-28"
             },
             "batch_out": {
               "kind": "stated_discount",
               "sentence": "For all successful requests, the unit price of both input and output tokens is 50% of the real-time inference price of the corresponding model.",
               "multiplier": 0.5,
-              "base": "out"
+              "base": "out",
+              "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+              "verified": "2026-12-28"
             }
           }
         },
