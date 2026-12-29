@@ -98,9 +98,9 @@ def _fan(model, reasoning):
 
 # Each model is a DIFFERENT resolution outcome, so the test proves parity of the RESOLVER, not just of one constant:
 #   gpt-5.5   floor='none'    → 'minimal' pin CANNOT be honored → all paths must send 'none' (the $45/$50 incident model)
-#   gpt-5-nano floor='minimal' → 'minimal' pin IS honored        → all paths must send 'minimal'
+#   gpt-5-nano is retired; all paths reach its catalog successor at the successor's effort.
 for model, pin, expect in [("openai:gpt-5.5", "minimal", "none"),
-                           ("openai:gpt-5-nano", "minimal", "minimal"),
+                           ("openai:gpt-5-nano", "minimal", None),
                            ("openai:gpt-5.5", "high", "high")]:
     print(f"-- {model} + reasoning='{pin}' → identical wire effort on plain / governed / fan (expect '{expect}') --")
     e_plain = _plain(model, pin)

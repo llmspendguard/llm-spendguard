@@ -39,13 +39,16 @@ def _call_observation_nano_amounts(cost, input_cost_floor):
     return tuple(None if amount is None else real_usd_to_nano_usd(float(amount))
                  for amount in (cost, input_cost_floor))
 
-def _stamp_call_price_rates(connection, call_id, model, kind, timestamp):
+def _stamp_call_price_rates(connection, call_id, model, kind, timestamp,
+                            input_tokens=None, cache_write_tokens=None):
     """Snapshot the effective token rates on a newly written call; never rewrites historical rows."""
     if not model or kind not in ("realtime", "batch"):
         return
     from ... import pricing
     try:
-        rates = pricing.price(model, as_of=str(timestamp)[:10])
+        card = pricing.price(model, as_of=str(timestamp)[:10])
+        rates = pricing.price_card_rates_for_prompt(
+            card, input_tokens or 0, cache_write_tokens or 0)
     except pricing.PriceUnknownError:
         return
     batch = kind == "batch"
@@ -891,7 +894,8 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
                  effort_sent, effort_applied, effort_basis, effort_reason, reasoning_tokens,
                  in_tok_basis, prompt_consumption))
             _stamp_call_process_provenance(audit_connection, cid)
-            _stamp_call_price_rates(audit_connection, cid, model, kind, ts)
+            _stamp_call_price_rates(audit_connection, cid, model, kind, ts,
+                                    in_tok, cache_write_tok)
             routing_audit.insert_linked_decision(
                 audit_connection,
                 call_id=cid,
@@ -992,7 +996,7 @@ def insert(provider, model, kind, cost, in_tok=0, out_tok=0, ts=None, intent=Non
              (effort or None), proj, call_class, origin_session, *settlement_values[3:],
              *_call_observation_nano_amounts(settlement_values[2], settlement_values[4])))
         _stamp_call_process_provenance(_calls_db(), cid)
-        _stamp_call_price_rates(_calls_db(), cid, model, kind, ts)
+        _stamp_call_price_rates(_calls_db(), cid, model, kind, ts, in_tok)
         _calls_db().commit()
     from spendguard.store.configuration import attach_use_call_id
     attach_use_call_id(cid)
@@ -1066,10 +1070,14 @@ def conservative_call_upper_bound(call) -> dict:
 def _upper_bound_nano(call, card, in_tok, ceiling):
     """Price all of a call's input, never below its recorded floor, and its maximum possible output."""
     from spendguard.store.reference_data import pricing
-    full_input, full_output = (real_usd_to_nano_usd(cost) for cost in (
-        pricing.price_card_token_cost(card, in_tok, 0, call["cache_read_tok"] or 0, False,
-                                      call["cache_write_tok"] or 0),
-        pricing.price_card_token_cost(card, 0, ceiling, 0, False)))
+    full_input_cost = pricing.price_card_token_cost(
+        card, in_tok, 0, call["cache_read_tok"] or 0, False,
+        call["cache_write_tok"] or 0, model=call["model"])
+    full_request_cost = pricing.price_card_token_cost(
+        card, in_tok, ceiling, call["cache_read_tok"] or 0, False,
+        call["cache_write_tok"] or 0, model=call["model"])
+    full_input = real_usd_to_nano_usd(full_input_cost)
+    full_output = real_usd_to_nano_usd(full_request_cost - full_input_cost)
     return max(call["input_cost_floor_nano"] or 0, full_input), full_output
 
 
@@ -1080,17 +1088,17 @@ def _highest_catalog_limits(provider):
     catalogue, so a missing fact can only raise the bound.
     """
     from spendguard.store.reference_data import model_catalog, pricing
-    records = model_catalog.all_records()
     limits = {}
     for scope, own in ((f"{provider}'s catalogue entries", provider), ("the whole catalogue", None)):
         cards = [card for card in pricing.PRICING.values() if own is None or card.get("provider") == own]
-        models = [model for model, record in records.items() if own is None or record.get("provider") == own]
-        for name, values in (("in_", [card.get("in_") for card in cards]), ("out", [card.get("out") for card in cards]),
-                             ("ceiling", map(model_catalog.published_ceiling, models)),
-                             ("window", map(model_catalog.context_window, models))):
+        for name, values in (("in_", [card.get("in_") for card in cards]), ("out", [card.get("out") for card in cards])):
             highest = max((value for value in values if value), default=None)
             if highest is not None:
                 limits.setdefault(name, (highest, scope))
+    for name in ("ceiling", "window"):
+        highest = model_catalog.highest_catalog_output_limit(provider, name)
+        if highest is not None:
+            limits[name] = highest
     return limits
 
 
@@ -1153,7 +1161,8 @@ def _final_settlement_nano(call, upper_bound_usd, usage):
                                  "for this call")
         card = pricing.price(call["model"], call["provider"], as_of=str(call["ts"])[:10])
         final_nano = real_usd_to_nano_usd(pricing.price_card_token_cost(
-            card, usage["in_tok"], usage["out_tok"], usage["cache_read_tok"], False, usage["cache_write_tok"]))
+            card, usage["in_tok"], usage["out_tok"], usage["cache_read_tok"], False, usage["cache_write_tok"],
+            model=call["model"]))
         remedy = "check the usage against the provider's record, including cache reads and writes"
     floor_nano = call["input_cost_floor_nano"]
     if floor_nano is not None and final_nano < floor_nano:

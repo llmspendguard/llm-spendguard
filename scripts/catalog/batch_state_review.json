@@ -1,0 +1,473 @@
+{
+  "reason": "Vendor Batch pricing and availability review",
+  "checked_date": "2026-12-28",
+  "vendor_pages": {
+    "anthropic": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+    "custom": "https://huggingface.co/Qwen",
+    "deepseek": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "gemini": "https://aistudio.google.com/docs/pricing",
+    "moonshot": "https://platform.kimi.ai/docs/pricing/batch.md",
+    "openai": "https://developers.openai.com/api/docs/pricing",
+    "qwen": "https://help.aliyun.com/en/model-studio/batch-inference",
+    "typesafe": "https://docs.typesafe.ai/models",
+    "voyage": "https://docs.voyageai.com/docs/batch-inference",
+    "xai": "https://docs.grok.com/developers/pricing",
+    "zai": "https://docs.z.ai/guides/overview/pricing"
+  },
+  "exhaustive_batch_model_lists": {
+    "voyage": [
+      "voyage-4-large",
+      "voyage-4",
+      "voyage-4-lite",
+      "voyage-3-large",
+      "voyage-3.5",
+      "voyage-3.5-lite",
+      "voyage-context-4",
+      "voyage-context-3",
+      "voyage-code-4",
+      "voyage-code-3",
+      "voyage-code-2",
+      "rerank-2.5",
+      "rerank-2.5-lite"
+    ]
+  },
+  "explicit_not_offered": [],
+  "withdraw_existing_batch": [
+    "glm-4.7",
+    "glm-5.2",
+    "glm-4.7-flashx",
+    "glm-5.3",
+    "glm-5",
+    "glm-4.6",
+    "glm-5.1",
+    "glm-5.3-flashx",
+    "Qwen/Qwen2.5-32B-Instruct-AWQ",
+    "Qwen/Qwen2.5-14B-Instruct-AWQ",
+    "Qwen/Qwen2.5-72B-Instruct-AWQ",
+    "gemini-embedding-2-preview"
+  ],
+  "printed_rates": {
+    "gpt-6.3-astra": {
+      "batch_in": "$4.00",
+      "batch_out": "$20.00",
+      "batch_cached_in": "$0.20",
+      "batch_cache_write": "$5.00",
+      "batch_cache_write_12h": "$10.00"
+    },
+    "gpt-6.2-sol": {
+      "batch_in": "$1.00",
+      "batch_out": "$5.00",
+      "batch_cached_in": "$0.05",
+      "batch_cache_write": "$1.25",
+      "batch_cache_write_12h": "$2.50"
+    },
+    "gpt-6.1-terra": {
+      "batch_in": "$0.50",
+      "batch_out": "$2.50",
+      "batch_cached_in": "$0.025",
+      "batch_cache_write": "$0.625",
+      "batch_cache_write_12h": "$1.25"
+    },
+    "gpt-6-luna": {
+      "batch_in": "$0.05",
+      "batch_out": "$0.25",
+      "batch_cached_in": "$0.005",
+      "batch_cache_write": "$0.0625",
+      "batch_cache_write_12h": "$0.125"
+    },
+    "gpt-6.2-astra": {
+      "batch_in": "$4.00",
+      "batch_out": "$20.00",
+      "batch_cached_in": "$0.20",
+      "batch_cache_write": "$5.00",
+      "batch_cache_write_12h": "$10.00"
+    },
+    "gpt-6-astra": {
+      "batch_in": "$5.00",
+      "batch_out": "$25.00",
+      "batch_cached_in": "$0.50",
+      "batch_cache_write": "$6.25",
+      "batch_cache_write_12h": "$12.50"
+    },
+    "gpt-6.1-sol": {
+      "batch_in": "$1.00",
+      "batch_out": "$5.00",
+      "batch_cached_in": "$0.05",
+      "batch_cache_write": "$1.25",
+      "batch_cache_write_12h": "$2.50"
+    },
+    "gpt-6-sol": {
+      "batch_in": "$1.00",
+      "batch_out": "$5.00",
+      "batch_cached_in": "$0.10",
+      "batch_cache_write": "$1.25",
+      "batch_cache_write_12h": "$2.50"
+    },
+    "gpt-5.6-sol": {
+      "batch_in": "$2.50",
+      "batch_out": "$15.00",
+      "batch_cached_in": "$0.25",
+      "batch_cache_write": "$3.125",
+      "batch_cache_write_12h": "$6.25"
+    },
+    "gpt-5.6-terra": {
+      "batch_in": "$1.00",
+      "batch_out": "$6.00",
+      "batch_cached_in": "$0.10",
+      "batch_cache_write": "$1.25",
+      "batch_cache_write_12h": "$2.50"
+    },
+    "gpt-5.6-luna": {
+      "batch_in": "$0.10",
+      "batch_out": "$0.60",
+      "batch_cached_in": "$0.01",
+      "batch_cache_write": "$0.125",
+      "batch_cache_write_12h": "$0.25"
+    },
+    "gpt-5.5": {
+      "batch_in": "$2.50",
+      "batch_out": "$15.00",
+      "batch_cached_in": "$0.25"
+    },
+    "gpt-5.5-pro": {
+      "batch_in": "$15.00",
+      "batch_out": "$90.00"
+    },
+    "gpt-5.4": {
+      "batch_in": "$1.25",
+      "batch_out": "$7.50",
+      "batch_cached_in": "$0.13"
+    },
+    "gpt-5.4-pro": {
+      "batch_in": "$15.00",
+      "batch_out": "$90.00"
+    },
+    "gpt-5.4-mini": {
+      "batch_in": "$0.375",
+      "batch_out": "$2.25",
+      "batch_cached_in": "$0.0375"
+    },
+    "gpt-5.4-nano": {
+      "batch_in": "$0.10",
+      "batch_out": "$0.625",
+      "batch_cached_in": "$0.01"
+    },
+    "gpt-5.2": {
+      "batch_in": "$0.875",
+      "batch_out": "$7.00",
+      "batch_cached_in": "$0.0875"
+    },
+    "gpt-5.2-pro": {
+      "batch_in": "$10.50",
+      "batch_out": "$84.00"
+    },
+    "gpt-5.1": {
+      "batch_in": "$0.625",
+      "batch_out": "$5.00",
+      "batch_cached_in": "$0.0625"
+    },
+    "gpt-4.1": {
+      "batch_in": "$1.00",
+      "batch_out": "$4.00"
+    },
+    "gpt-4.1-mini": {
+      "batch_in": "$0.20",
+      "batch_out": "$0.80"
+    },
+    "gpt-4o": {
+      "batch_in": "$1.25",
+      "batch_out": "$5.00"
+    },
+    "gpt-4o-mini": {
+      "batch_in": "$0.075",
+      "batch_out": "$0.30"
+    },
+    "gemini-embedding-001": {
+      "batch_in": "$0.075"
+    },
+    "gemini-embedding-2": {
+      "batch_in": "$0.10"
+    },
+    "gemini-2.5-flash-lite": {
+      "batch_cached_in": "$0.01"
+    },
+    "gemini-3.1-pro-preview-customtools": {
+      "batch_cached_in": "$0.20"
+    },
+    "gemini-3.1-pro-preview": {
+      "batch_cached_in": "$0.20"
+    },
+    "gemini-3-flash-preview": {
+      "batch_cached_in": "$0.05"
+    }
+  },
+  "printed_long_rates": {
+    "gpt-6.3-astra": {
+      "batch_in": "$8.00",
+      "batch_out": "$30.00",
+      "batch_cached_in": "$0.40",
+      "batch_cache_write": "$10.00",
+      "batch_cache_write_12h": "$20.00"
+    },
+    "gpt-6.2-sol": {
+      "batch_in": "$2.00",
+      "batch_out": "$7.50",
+      "batch_cached_in": "$0.10",
+      "batch_cache_write": "$2.50",
+      "batch_cache_write_12h": "$5.00"
+    },
+    "gpt-6.1-terra": {
+      "batch_in": "$1.00",
+      "batch_out": "$3.75",
+      "batch_cached_in": "$0.05",
+      "batch_cache_write": "$1.25",
+      "batch_cache_write_12h": "$2.50"
+    },
+    "gpt-6-luna": {
+      "batch_in": "$0.10",
+      "batch_out": "$0.375",
+      "batch_cached_in": "$0.01",
+      "batch_cache_write": "$0.125",
+      "batch_cache_write_12h": "$0.25"
+    },
+    "gpt-6.2-astra": {
+      "batch_in": "$8.00",
+      "batch_out": "$30.00",
+      "batch_cached_in": "$0.40",
+      "batch_cache_write": "$10.00",
+      "batch_cache_write_12h": "$20.00"
+    },
+    "gpt-6-astra": {
+      "batch_in": "$10.00",
+      "batch_out": "$37.50",
+      "batch_cached_in": "$1.00",
+      "batch_cache_write": "$12.50",
+      "batch_cache_write_12h": "$25.00"
+    },
+    "gpt-6.1-sol": {
+      "batch_in": "$2.00",
+      "batch_out": "$7.50",
+      "batch_cached_in": "$0.10",
+      "batch_cache_write": "$2.50",
+      "batch_cache_write_12h": "$5.00"
+    },
+    "gpt-6-sol": {
+      "batch_in": "$2.00",
+      "batch_out": "$7.50",
+      "batch_cached_in": "$0.20",
+      "batch_cache_write": "$2.50",
+      "batch_cache_write_12h": "$5.00"
+    },
+    "gpt-5.6-sol": {
+      "batch_in": "$5.00",
+      "batch_out": "$22.50",
+      "batch_cached_in": "$0.50",
+      "batch_cache_write": "$6.25",
+      "batch_cache_write_12h": "$12.50"
+    },
+    "gpt-5.6-terra": {
+      "batch_in": "$2.00",
+      "batch_out": "$9.00",
+      "batch_cached_in": "$0.20",
+      "batch_cache_write": "$2.50",
+      "batch_cache_write_12h": "$5.00"
+    },
+    "gpt-5.6-luna": {
+      "batch_in": "$0.20",
+      "batch_out": "$0.90",
+      "batch_cached_in": "$0.02",
+      "batch_cache_write": "$0.25",
+      "batch_cache_write_12h": "$0.50"
+    },
+    "gpt-5.5": {
+      "batch_in": "$5.00",
+      "batch_out": "$22.50",
+      "batch_cached_in": "$0.50"
+    },
+    "gpt-5.4": {
+      "batch_in": "$2.50",
+      "batch_out": "$11.25",
+      "batch_cached_in": "$0.25"
+    },
+    "gpt-5.4-pro": {
+      "batch_in": "$30.00",
+      "batch_out": "$135.00"
+    },
+    "gemini-3.1-pro-preview": {
+      "batch_cached_in": "$0.40"
+    },
+    "gemini-3.1-pro-preview-customtools": {
+      "batch_cached_in": "$0.40"
+    }
+  },
+  "printed_only_vendors": [
+    "openai"
+  ],
+  "discounts": {
+    "anthropic": {
+      "sentence": "The Batch API allows asynchronous processing of large volumes of requests with a 50 percent discount on both input and output tokens. Cache multipliers stack with other pricing modifiers, including the Batch API discount and data residency.",
+      "multiplier": 0.5
+    },
+    "gemini": {
+      "sentence": "Batch API (50% cost reduction)",
+      "multiplier": 0.5
+    },
+    "moonshot": {
+      "sentence": "Review Kimi BatchJob pricing for input, output, and cache-hit tokens, along with billing notes. Batch API inference costs 60% of the standard model price, making it well suited for large-scale tasks that do not require real-time responses.",
+      "multiplier": 0.6
+    },
+    "qwen": {
+      "sentence": "For all successful requests, the unit price of both input and output tokens is 50% of the real-time inference price of the corresponding model.",
+      "multiplier": 0.5
+    },
+    "voyage": {
+      "sentence": "Our Batch API provides a simple way to process multiple requests efficiently to our current models. It offers a 12-hour completion window and a 33% discount compared to our standard endpoints.",
+      "multiplier": 0.67
+    },
+    "xai": {
+      "sentence": "The batch discount applies to all token types — input tokens, output tokens, cached tokens, and reasoning tokens. Batch discounts by model: 20% off standard rates.",
+      "multiplier": 0.8
+    },
+    "openai": {
+      "sentence": "50% cost discount compared to synchronous APIs",
+      "multiplier": 0.5,
+      "source": "https://developers.openai.com/api/docs/guides/batch.md"
+    }
+  },
+  "added_discount_fields": {
+    "voyage-4-large": [
+      "batch_in"
+    ],
+    "voyage-4": [
+      "batch_in"
+    ],
+    "voyage-4-lite": [
+      "batch_in"
+    ],
+    "voyage-3-large": [
+      "batch_in"
+    ],
+    "voyage-3.5": [
+      "batch_in"
+    ],
+    "voyage-3.5-lite": [
+      "batch_in"
+    ],
+    "voyage-context-4": [
+      "batch_in"
+    ],
+    "voyage-context-3": [
+      "batch_in"
+    ],
+    "voyage-code-4": [
+      "batch_in"
+    ],
+    "voyage-code-3": [
+      "batch_in"
+    ],
+    "rerank-2.5": [
+      "batch_in"
+    ],
+    "rerank-2.5-lite": [
+      "batch_in"
+    ],
+    "qwen-plus-latest": [
+      "batch_in",
+      "batch_out"
+    ],
+    "kimi-k3": [
+      "batch_in",
+      "batch_out"
+    ],
+    "gpt-5": [
+      "batch_in",
+      "batch_out"
+    ],
+    "gpt-5-mini": [
+      "batch_in",
+      "batch_out"
+    ],
+    "gpt-5-nano": [
+      "batch_in",
+      "batch_out"
+    ],
+    "chat-latest": [
+      "batch_in",
+      "batch_out"
+    ],
+    "text-embedding-3-small": [
+      "batch_in"
+    ],
+    "text-embedding-3-large": [
+      "batch_in"
+    ],
+    "text-embedding-ada-002": [
+      "batch_in"
+    ]
+  },
+  "absent_rate_fields": {
+    "gemini-embedding-001": [
+      "batch_out"
+    ],
+    "gemini-embedding-2": [
+      "batch_out"
+    ],
+    "voyage-4-large": [
+      "batch_out"
+    ],
+    "voyage-4": [
+      "batch_out"
+    ],
+    "voyage-4-lite": [
+      "batch_out"
+    ],
+    "voyage-3-large": [
+      "batch_out"
+    ],
+    "voyage-3.5": [
+      "batch_out"
+    ],
+    "voyage-3.5-lite": [
+      "batch_out"
+    ],
+    "voyage-context-4": [
+      "batch_out"
+    ],
+    "voyage-context-3": [
+      "batch_out"
+    ],
+    "voyage-code-4": [
+      "batch_out"
+    ],
+    "voyage-code-3": [
+      "batch_out"
+    ],
+    "voyage-code-2": [
+      "batch_out"
+    ],
+    "rerank-2.5": [
+      "batch_out"
+    ],
+    "rerank-2.5-lite": [
+      "batch_out"
+    ]
+  },
+  "supported_model_pages": {
+    "gpt-5": "https://developers.openai.com/api/docs/models/gpt-5",
+    "gpt-5-mini": "https://developers.openai.com/api/docs/models/gpt-5-mini",
+    "gpt-5-nano": "https://developers.openai.com/api/docs/models/gpt-5-nano",
+    "chat-latest": "https://developers.openai.com/api/docs/models/chat-latest",
+    "text-embedding-3-small": "https://developers.openai.com/api/docs/models/text-embedding-3-small",
+    "text-embedding-3-large": "https://developers.openai.com/api/docs/models/text-embedding-3-large",
+    "text-embedding-ada-002": "https://developers.openai.com/api/docs/models/text-embedding-ada-002"
+  },
+  "model_page_batch_support": {
+    "gpt-5": "supported",
+    "gpt-5-mini": "supported",
+    "gpt-5-nano": "supported",
+    "chat-latest": "not_offered",
+    "text-embedding-3-small": "supported",
+    "text-embedding-3-large": "supported",
+    "text-embedding-ada-002": "supported"
+  }
+}

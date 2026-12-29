@@ -16,7 +16,8 @@ PIN_MODEL = "fixture-embedding"
 PIN_DATE = "2026-11-14"
 PIN_MEASURED = {"value": 100, "source": "measured: live bisection"}
 PIN_CONTEXT = {"value": 8191, "source": "litellm", "verified": PIN_DATE}
-PIN_PRICE = {"in_": 1.0, "out": 0.0, "source": "authored", "verified": PIN_DATE}
+PIN_PRICE = {"in_": 1.0, "out": 0.0, "source": "authored", "verified": PIN_DATE,
+             "batch_state": {"state": "not_stated", "source": "authored", "verified": PIN_DATE}}
 PIN_DOCUMENT = {"models": {PIN_MODEL: {
     "id": PIN_MODEL, "provider": "fixture", "as_of": PIN_DATE,
     "context_window": PIN_CONTEXT, "price": PIN_PRICE,

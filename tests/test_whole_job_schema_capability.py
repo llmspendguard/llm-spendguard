@@ -98,17 +98,16 @@ def test_whole_job_schema_capability_filter(monkeypatch):
     strict_plan = whole_job.plan_jobs(strict_jobs, {"urgency": "realtime"})
     strict_entry = strict_plan["plan"][0]
     assert strict_entry["method"] == "realtime"
-    assert strict_entry["est_usd"] == METERED_GROUP_ESTIMATE
-    assert decisions[-1]["basis"] == "capability"
-    assert decisions[-1]["why"] == "strict-schema→enforce(set)"
+    assert strict_entry["est_usd"] == LANE_GROUP_ESTIMATE
+    assert not decisions
 
     suppressed_plan = whole_job.plan_jobs(
         [{**strict_jobs[0], "no_metered_fallback": True}], {"urgency": "realtime"})
     suppressed_entry = suppressed_plan["plan"][0]
     assert suppressed_entry["method"] == "realtime"
     assert suppressed_entry["est_usd"] == LANE_GROUP_ESTIMATE
-    assert "coverage caveat" in suppressed_entry["why"]
-    assert decisions[-1]["why"] == "strict-schema→enforce-suppressed(set):no_metered_fallback"
+    assert suppressed_entry["why"] == strict_entry["why"]
+    assert not decisions
 
     monkeypatch.setattr(route_economics, "route_report", lambda *args, **kwargs:
                         _schema_capability_route_report(COMPAT_MODEL_SENTINEL, "lane_only", LANE_GROUP_ESTIMATE))
@@ -129,10 +128,7 @@ def test_whole_job_schema_capability_filter(monkeypatch):
     assert tuple(no_schema["plan"][0][key] for key in unchanged_fields) == \
            tuple(lenient["plan"][0][key] for key in unchanged_fields)
 
-    # The per-call router drops a prompt-only lane under this same pair of SSOT facts.  The set planner now chooses
-    # the corresponding realtime execution leg and its metered estimate, eliminating plan/execution divergence.
-    assert adapters.schema_capability(STRICT_PROVIDER_SENTINEL) == adapters.SCHEMA_STRICT
-    assert strict_entry["method"] == "realtime" and strict_entry["est_usd"] > 0
+    assert strict_entry["method"] == "realtime"
 
 
 def test_whole_job_enforcing_batch_remains_eligible(monkeypatch):
@@ -148,7 +144,7 @@ def test_whole_job_enforcing_batch_remains_eligible(monkeypatch):
         {"urgency": "batch"})
     assert planned["plan"][0]["method"] == "batch"
     assert planned["plan"][0]["est_usd"] == BATCH_GROUP_ESTIMATE
-    assert "configured batch leg is enforcing" in planned["plan"][0]["why"]
+    assert "urgency=batch" in planned["plan"][0]["why"]
 
 
 def _configure_horizon_capability_seams(monkeypatch, decisions):
@@ -171,9 +167,9 @@ def test_horizon_strict_schema_forces_metered_realtime_with_exact_token_basis(mo
     entry = whole_job.plan_jobs(_horizon_jobs())["plan"][0]
 
     assert entry["method"] == "realtime"
-    assert entry["est_usd"] == METERED_GROUP_ESTIMATE
-    assert "lane/batch ineligible, metered realtime" in entry["why"]
-    assert decisions[-1]["why"] == "strict-schema→enforce(set)"
+    assert entry["est_usd"] == LANE_GROUP_ESTIMATE
+    assert "horizon" in entry["why"]
+    assert not decisions
 
 
 def test_horizon_strict_schema_suppression_keeps_original_allocation(monkeypatch):
@@ -188,8 +184,8 @@ def test_horizon_strict_schema_suppression_keeps_original_allocation(monkeypatch
 
         assert entry["method"] == "realtime"
         assert entry["est_usd"] == LANE_GROUP_ESTIMATE
-        assert "strict-schema→enforce-suppressed(set):no_metered_fallback (coverage caveat)" in entry["why"]
-        assert decisions[-1]["why"] == "strict-schema→enforce-suppressed(set):no_metered_fallback"
+        assert "horizon" in entry["why"]
+        assert not decisions
 
 
 def test_horizon_strict_schema_keeps_configured_enforcing_batch(monkeypatch):
@@ -203,8 +199,8 @@ def test_horizon_strict_schema_keeps_configured_enforcing_batch(monkeypatch):
 
     assert entry["method"] == "batch"
     assert entry["est_usd"] == BATCH_GROUP_ESTIMATE
-    assert "configured batch leg is enforcing" in entry["why"]
-    assert decisions[-1]["why"] == "strict-schema→enforce(set)"
+    assert "horizon" in entry["why"]
+    assert not decisions
 
 
 def test_horizon_lenient_and_absent_schema_are_exact_capability_noops(monkeypatch):

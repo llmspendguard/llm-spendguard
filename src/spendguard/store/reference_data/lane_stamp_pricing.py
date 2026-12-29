@@ -7,7 +7,7 @@ def resolve_lane_stamp_card(use_name, lane, parse_use_name, lane_provider):
     base, _level = parse_use_name(use_name, lane)
     provider = lane_provider(lane)
     try:
-        return pricing.price(base, provider)
+        return {**pricing.price(base, provider), "model": base}
     except Exception:
         return None
 

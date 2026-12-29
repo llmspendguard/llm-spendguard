@@ -15,6 +15,7 @@ Offline: the embeddings client is stubbed; embed_batch runs submit=False (no net
 
 from _pytest_fixture_bridge import align_test_startup_home
 
+EMBEDDING_UNSTATED_BATCH_MODEL = "embedding-with-unstated-batch-rate"
 align_test_startup_home(prefix="sg-test-embed-surface-")
 import os
 import sys
@@ -28,6 +29,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from _script_checks import record_script_check
 from spendguard import adapters, submit, gate, model_catalog
+from spendguard import pricing
+from unittest.mock import patch
 # The embeddings surface (embed/embed_batch/embed_compare) + the _oai_compat_client factory it reads moved to
 # generate.execution.embeddings; embed is re-exported on adapters (calls still work), but embed reads embeddings'
 # module globals, so the client/embed STUBS are installed at their new home (embeddings.*), not on adapters.
@@ -124,6 +127,23 @@ record_script_check(fails, "embed_batch on a non-batch provider errors and point
 # ── submit.estimate_submission_jsonl_cost prices an embeddings batch by INPUT tokens, out=0 (not $0) ──
 est = submit.estimate_submission_jsonl_cost(rb["jsonl"], "text-embedding-3-small", batch=True)
 record_script_check(fails, "estimate prices the embeddings batch by input (out_tok=0, cost>0)", est["out_tok"] == 0 and est["cost"] > 0 and est["requests"] == 3)
+record_script_check(fails, "published embedding Batch rate is used",
+   "price_basis" not in est and est["cost"] == pricing.batch_cost(
+       "text-embedding-3-small", est["in_tok"], 0))
+unknown_batch_card = {**pricing.price("text-embedding-3-small"),
+                      "batch_state": {"state": "not_stated"}}
+for field in ("batch_in", "batch_out", "batch_cached_in"):
+    unknown_batch_card.pop(field, None)
+unknown_jsonl = os.path.join(os.path.dirname(rb["jsonl"]), "unknown-batch-rate.jsonl")
+with open(unknown_jsonl, "w") as unknown_file:
+    for line in _lines:
+        row = _json.loads(line)
+        row["body"]["model"] = EMBEDDING_UNSTATED_BATCH_MODEL
+        unknown_file.write(_json.dumps(row) + "\n")
+with patch.object(pricing, "price_or_estimated_bound", return_value=(unknown_batch_card, None)):
+    unstated = submit.estimate_submission_jsonl_cost(unknown_jsonl, EMBEDDING_UNSTATED_BATCH_MODEL, batch=True)
+record_script_check(fails, "unstated embedding Batch price is a marked normal-rate estimate",
+   unstated["cost"] > 0 and "normal rate" in unstated["price_basis"])
 
 # ── Voyage registered (OpenAI-compatible /embeddings) → a voyage-* id routes to the voyage provider ──
 record_script_check(fails, "voyage-3 routes to the voyage provider (registered)", adapters.provider_for("voyage-3") == "voyage")

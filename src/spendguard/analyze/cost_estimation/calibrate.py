@@ -370,7 +370,6 @@ def predict_cost(label, n=1, model=None, transport="batch", est_in_tokens=None, 
     if transport not in ("batch", "realtime"):
         raise ValueError("transport must be 'batch' or 'realtime'")
     p = pricing.price(model)                      # raises for unknown models — never guess a price
-    rate_in, rate_out = (p["batch_in"], p["batch_out"]) if transport == "batch" else (p["in_"], p["out"])
 
     # INPUT per request: caller estimate × learned tokenizer/packing ratio (prior 1.0). If the caller
     # has no estimate, fall back to the cell's own realtime per-call median (batch rows are whole-batch
@@ -416,13 +415,13 @@ def predict_cost(label, n=1, model=None, transport="batch", est_in_tokens=None, 
         _chain_from_obs(_residual_obs(label, model, transport, as_of)), "residual", label, model,
         transport, at=1)
     (r50, r90), _lvl_r, _n_r = _shrink(r_chain, r_prior, r_pl, r_pn)
-    usd50 = n * (in50 * rate_in + out50 * rate_out) / 1e6 * r50
-    usd90 = n * (in90 * rate_in + out90 * rate_out) / 1e6 * r90
+    usd50 = n * pricing.price_card_token_cost(p, in50, out50, 0, transport == "batch", model=model) * r50
+    usd90 = n * pricing.price_card_token_cost(p, in90, out90, 0, transport == "batch", model=model) * r90
 
     # the naive estimate this corrects: cap fully filled, FLAT realtime price, ratio 1.0
     naive = None
     if est_out_max:
-        naive = n * (est_in_tokens * p["in_"] + est_out_max * p["out"]) / 1e6
+        naive = n * pricing.price_card_token_cost(p, est_in_tokens, est_out_max, 0, False, model=model)
     # OUTPUT HAS NO EMPIRICAL BASIS when basis == 'cap': no learned fill AND no out-per-in for this (label, model), so the
     # output side — the DOMINANT cost term — is the caller's raw est_out_max, not a measurement. That is exactly how a quote
     # came in 4.5x low (56 real out-tok/item vs an assumed 10) and was handed to a human as if measured. Surface it LOUDLY
@@ -562,7 +561,7 @@ def backtest(as_json=False, min_cell=MIN_CELL_BACKTEST):
         p = pricing.price(model)
         cell_c, cell_n = [], []
         for _ts, itok, otok, cost, _m in test:
-            naive = (itok * p["in_"] + cap * p["out"]) / 1e6
+            naive = pricing.price_card_token_cost(p, itok, cap, 0, False, model=model)
             try:
                 cal = estimate(label, n=1, model=model, transport=transport,
                                est_in_tokens=itok, est_out_max=cap, as_of=as_of)["p50_usd"]

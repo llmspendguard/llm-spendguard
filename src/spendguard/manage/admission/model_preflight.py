@@ -112,15 +112,16 @@ def _preflight_one(spec, correct, *, exact_offline=False):
     served = route_offline_served_check(prov, metered_id) if exact_offline else _execution_accessors.resolve_served_check(prov, metered_id)
     corrected = _closest_or_halt(prov, metered_id) if (served == "stale" and correct) else None
     check_id = corrected or metered_id
+    price_basis = None
     try:
         if exact_offline:
-            route_offline_price_check(prov, check_id)
-        else:
-            pricing.realtime_cost(check_id, 1000, 100)
+            try:
+                route_offline_price_check(prov, check_id)
+            except pricing.PriceUnknownError:
+                pass
+        _, price_basis = pricing.price_or_estimated_bound(check_id, prov)
         priced = True
-    except (KeyError, ValueError) as exc:                                # the UNPRICED/unknown-model signal, narrowly
-        if exact_offline and not isinstance(exc, pricing.PriceUnknownError):
-            raise
+    except pricing.PriceUnknownError:
         priced = False
     # usable = callable EXACTLY AS WRITTEN: served (or unchecked — a can't-know is not a no) AND priced. A STALE id is
     # NOT usable here even though DISPATCH now auto-resolves it (_execution_accessors.resolve_call → vendor_call.served_substitute picks
@@ -129,6 +130,8 @@ def _preflight_one(spec, correct, *, exact_offline=False):
     # identity-preserving swap for the caller to apply to config; runtime resolution is the safety net, not the plan.
     usable = priced and served in ("served", "unchecked")
     note = route_preflight_note(served, corrected, priced, check_id)
+    if price_basis:
+        note = f"{note}; {price_basis}"
     return {"spec": spec, "provider": prov, "model": model, "metered_id": metered_id, "served": served,
             "corrected": corrected, "priced": priced, "usable": usable, "note": note,
             "successor": retired_successor_disclosure(model, model_record),

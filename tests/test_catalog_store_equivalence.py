@@ -57,12 +57,18 @@ def _baseline_price_table(records):
     omitted_ids = []
     for record_id, record in records.items():
         price = model_catalog.price_for_date_from_record(record) or {}
-        if price.get("in_") is None:
+        if price.get("in_") is None or record.get("retired_alias_of"):
             omitted_ids.append(record_id)
             continue
         row = {key: price[key] for key in (
-            "in_", "out", "cached_in", "batch_in", "batch_out", "batch_cached_in"
+            "in_", "out", "cached_in", "cache_write", "cache_write_duration",
+            "cache_write_1h", "cache_write_12h", "batch_in", "batch_out",
+            "batch_cached_in", "batch_cache_write", "batch_cache_write_1h",
+            "batch_cache_write_12h", "batch_state", "long_prompt", "not_offered_rate_classes",
         ) if key in price and price[key] is not None}
+        implicit_writes = (record.get("capabilities") or {}).get("implicit_cache_writes")
+        if isinstance(implicit_writes, dict):
+            row["cache_write_behavior"] = "implicit" if implicit_writes["value"] else "explicit"
         if price.get("source"):
             row["_source"] = price["source"]
         result.setdefault(record.get("provider") or "?", {})[record.get("metered_id") or record_id] = row

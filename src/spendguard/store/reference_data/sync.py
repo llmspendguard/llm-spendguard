@@ -102,6 +102,7 @@ def _convert(raw):
         lim = {k: int(e[k]) for k in _CONTEXT_FIELDS if isinstance(e.get(k), (int, float))}
         if lim:
             context[name] = lim
+        provs[name] = e.get("litellm_provider")
         ic = e.get("input_cost_per_token")
         if ic is None:
             continue
@@ -127,7 +128,6 @@ def _convert(raw):
             "batch_out": _rate_or(bo, oc * 1e6 * bf),
         }
         models[name] = {k: round(v, 6) for k, v in rate.items()}
-        provs[name] = e.get("litellm_provider", "?")
     if _bad_fields:
         # SURFACED. A rate we could not parse is a model whose unit cost is now MISSING from the table,
         # and a missing rate prices its calls at nothing. Silently dropping them is the leak this whole

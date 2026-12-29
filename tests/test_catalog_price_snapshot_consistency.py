@@ -30,6 +30,9 @@ def test_catalog_price_single_fresh_record_snapshot():
             if expected.get("source") and not expected.get("_source"):
                 expected["_source"] = expected.pop("source")
             expected["provider"] = record["provider"]
+            implicit_writes = (record.get("capabilities") or {}).get("implicit_cache_writes")
+            if isinstance(implicit_writes, dict):
+                expected["cache_write_behavior"] = "implicit" if implicit_writes["value"] else "explicit"
             assert resolved == expected
 
 
@@ -43,6 +46,9 @@ def _assert_pricing_rate_row_excludes_interval_boundaries(record, on_date):
     if expected_rate.get("source") and not expected_rate.get("_source"):
         expected_rate["_source"] = expected_rate.pop("source")
     expected_rate["provider"] = record["provider"]
+    implicit_writes = (record.get("capabilities") or {}).get("implicit_cache_writes")
+    if isinstance(implicit_writes, dict):
+        expected_rate["cache_write_behavior"] = "implicit" if implicit_writes["value"] else "explicit"
     with patch.object(model_catalog, "model_record", return_value=record):
         assert pricing._catalog_price(CATALOG_SNAPSHOT_GUARD_ID, as_of=on_date) == expected_rate
         assert pricing.price(CATALOG_SNAPSHOT_GUARD_ID, as_of=on_date) == expected_rate

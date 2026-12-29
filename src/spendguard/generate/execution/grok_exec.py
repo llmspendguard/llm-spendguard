@@ -247,8 +247,11 @@ def _grok_run_result(completed, full_prompt, started_at, agentic):
     return result if response_text else {"error": result["error"]}
 
 
+LANE_SUPPORTS_SCHEMA_OPTION = True
+
+
 def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None,
-               *, agentic=False, cwd=None):
+               *, agentic=False, cwd=None, schema=None):
     """Run one authenticated headless Grok CLI completion and return the subscription result contract.
 
     ``max_tokens`` is accepted for the shared lane-executor contract, but Grok ``-p`` exposes no output-cap flag.
@@ -266,6 +269,9 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     if not executable:
         return {"error": "grok CLI not found"}
     full_prompt = f"{system.strip()}\n\n{prompt}" if system else prompt
+    if schema is not None:
+        from .schema import plan_cli_prompt_with_schema
+        full_prompt = plan_cli_prompt_with_schema(full_prompt, schema)
     model_alias = _grok_model_alias(model)
     if model and not model_alias:
         return {"error": "requested model is not declared by the Grok CLI cache"}
@@ -276,6 +282,16 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     if model_alias:
         command += ["-m", model_alias]
     command += [GROK_REASONING_FLAG, _grok_effort(reasoning)]   # _grok_effort always yields an effort (low default)
+    schema_option_reason = None
+    schema_option_index = None
+    if schema is not None:
+        from .schema import (installed_schema_option_fact, plan_cli_schema_text,
+                             rejected_schema_option_diagnostic, PLAN_JSON_SCHEMA_OPTION)
+        if installed_schema_option_fact(executable, PLAN_JSON_SCHEMA_OPTION):
+            schema_option_index = len(command)
+            command += [PLAN_JSON_SCHEMA_OPTION, plan_cli_schema_text(schema)]
+        else:
+            schema_option_reason = "installed Grok CLI lacks --json-schema; prompt and local check used"
     from ... import config
     if agentic:
         command += _grok_agentic_arguments()
@@ -296,6 +312,14 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
                 command, admit_spawn=execution_accessors.admit_prepared_provider_call, capture_output=True, timeout=timeout,
                 env=environment, stdin=subprocess.DEVNULL,
                                        cwd=run_directory))
+            if schema_option_index is not None and rejected_schema_option_diagnostic(
+                    executable, PLAN_JSON_SCHEMA_OPTION, completed):
+                schema_option_reason = "installed Grok CLI rejected --json-schema; prompt and local check used"
+                plain_command = command[:schema_option_index] + command[schema_option_index + 2:]
+                completed = decode_lane_completed_output(process_runner(
+                    plain_command, admit_spawn=execution_accessors.admit_prepared_provider_call,
+                    capture_output=True, timeout=max(0, timeout - (time.monotonic() - started_at)),
+                    env=environment, stdin=subprocess.DEVNULL, cwd=run_directory))
         except SpendGateRefused:
             raise
         except subprocess.TimeoutExpired:
@@ -308,6 +332,9 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             return {"error": str(error)}
         if completed.returncode != 0:
             return {"error": completed.stderr or completed.stdout or "grok exited non-zero"}
-        return _grok_run_result(completed, full_prompt, started_at, agentic)
+        result = _grok_run_result(completed, full_prompt, started_at, agentic)
+        if schema_option_reason:
+            result["schema_fallback_reason"] = schema_option_reason
+        return result
     finally:
         _finish_grok_completion(completion_context)

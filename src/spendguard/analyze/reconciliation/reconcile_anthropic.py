@@ -84,15 +84,7 @@ def _price_tokens(model, fresh_in, cread, ccreate, out):
     THE shared per-token math, so _anthropic_batch_reconciliation_cost (per-result) and cost_by_day (per-model re-price) can never diverge on
     how cache tokens are priced — the bug that let cost_by_day silently drop all cache-token spend."""
     try:
-        p = pricing.price(model)
-        # THE THIRD COPY of the same unsourced rate — this one prices real Anthropic batch spend. All read the
-        # published fact from the table: batch cache-read at its own rate, a 5-minute cache WRITE at 1.25x base.
-        bin_, bout = p["batch_in"], p["batch_out"]
-        bcache = p.get("batch_cached_in")
-        if bcache is None:
-            bcache = bin_                # unknown is charged at full batch input — never cheaper than reality
-        ccreate_rate = bin_ * pricing.CACHE_WRITE_5M_MULTIPLIER
-        return (fresh_in * bin_ + cread * bcache + ccreate * ccreate_rate + out * bout) / 1e6
+        return pricing.batch_cost(model, fresh_in + cread, out, cread, cache_creation_tok=ccreate)
     except (KeyError, TypeError, ValueError):
         UNKNOWN_MODELS[model] = UNKNOWN_MODELS.get(model, 0) + 1
         return 0.0

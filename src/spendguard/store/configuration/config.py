@@ -244,6 +244,7 @@ from spendguard.store.configuration.config_accessors import set_config_accessors
 from spendguard.store.configuration.lane_subprocess_env import (
     lane_plan_env as lane_plan_env,
     lane_exec_env as lane_exec_env,
+    lane_exec_env_for_size_check as lane_exec_env_for_size_check,
     refuse_isolated_cli_launch as refuse_isolated_cli_launch,
     IsolatedCliLaunchError as IsolatedCliLaunchError,
     CLI_TEST_OFFLINE_ENVIRONMENT_KEY as CLI_TEST_OFFLINE_ENVIRONMENT_KEY,

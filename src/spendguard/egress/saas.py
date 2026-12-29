@@ -1172,6 +1172,15 @@ def refresh_saas_plan_usage_basis(progress=None):
     return result
 
 
+def sync_provisional_served_catalog_phase(catalog_refresh):
+    """Keep the scheduled catalog result even when its cached provisional merge fails."""
+    try:
+        from ..store.reference_data import catalog_price_authoring as _catalog_price_authoring
+        catalog_refresh["provisional_catalog"] = _catalog_price_authoring.sync_provisional_served_catalog_layer()
+    except Exception as error:
+        catalog_refresh["provisional_catalog"] = {"error": str(error)}
+
+
 def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
     """Push spend roll-up + insights + work-done. With if_due=True (cron/report), no-op unless the interval has
     elapsed. Always safe: not-connected / private / not-due all return a note instead of raising."""
@@ -1200,6 +1209,7 @@ def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
     except Exception as _ce:
         catalog_refresh = {"error": str(_ce)[:120]}       # SURFACED, never silent — a refresh that didn't happen
     #                                                       must be visible in the sync result (see out["catalog"])
+    sync_provisional_served_catalog_phase(catalog_refresh)
     balances_refresh = {}
     try:                                                  # and per-vendor metered balances (self-limits to once per
         from .. import balances as _balances               # balances.refresh_hours) so routing can prefer idle

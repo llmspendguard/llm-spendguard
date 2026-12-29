@@ -26,7 +26,9 @@ from typing import Optional
 
 # Authored multipliers and provenance live with all other price data in the catalog.
 from . import model_catalog as _price_catalog
+from .catalog_seed_rendering import BATCH_ALL_RATE_FIELDS, BATCH_STATE_NOT_OFFERED
 from .pricing_accessors import set_pricing_accessors
+from . import reference_data_accessors as _pricing_reference_accessors
 
 
 def _catalog_home_from_config():
@@ -82,7 +84,7 @@ AMBIGUOUS_BARE = set()
 
 
 def _rate_key(rates):
-    """The billing identity of a rate card. Two entries are the same money iff these four numbers match.
+    """The billing identity of a rate card, including cache and prompt tiers.
 
     Exact comparison of published $/token from a fixed schema — arithmetic, not a judgement about meaning.
     It lives here because BOTH the loader (deciding whether a bare id is ambiguous) and _vendor_qualified
@@ -90,7 +92,14 @@ def _rate_key(rates):
     with two inline tuples. One of them could drift from the other and nothing would notice: the loader
     would collapse a collision the resolver considered ambiguous, and the resolver's guard would never
     fire."""
-    return (rates.get("in_"), rates.get("out"), rates.get("batch_in"), rates.get("batch_out"))
+    tier = rates.get("long_prompt") or {}
+    return (rates.get("in_"), rates.get("out"), rates.get("cached_in"), rates.get("cache_write"),
+        rates.get("cache_write_1h"), rates.get("cache_write_12h"),
+        rates.get("batch_cache_write"), rates.get("batch_cache_write_1h"),
+        rates.get("batch_cache_write_12h"),
+            rates.get("batch_in"), rates.get("batch_out"), rates.get("batch_cached_in"),
+            tier.get("threshold_prompt_tokens"), tier.get("threshold_inclusive"), tier.get("counts"),
+            json.dumps(tier.get("rates"), sort_keys=True))
 
 
 def user_prices_path():
@@ -126,31 +135,20 @@ def _load_pricing_breadth_snapshot():
         return {}
 
 
+_pricing_reference_accessors.set_pricing_breadth_snapshot_resolver(_load_pricing_breadth_snapshot)
+
+
 PRICING_BREADTH_SNAPSHOT = _load_pricing_breadth_snapshot()
 
 
-def _fill_derived_rates(rates, provider, conversion):
-    """Fill cached_in/batch_in/batch_out from in_/out when an authored catalog row omits them (a
-    published rate always wins, so this is a no-op for every row that carries explicit batch rates).
-
-    Batch is a provider-specific fraction of realtime (default 50%; e.g. moonshot 60%), cache-read a
-    fraction of input (10%) — the SAME pricing_conversion SSOT sync.py applies to the breadth layer, so
-    an authored row and a synced row derive identically. Without this an authored row that omits batch
-    (relying on the documented derivation) yields a PRICING entry with no batch_in, and every batch
-    consumer (price()'s batch path, the pricing self-check) raises KeyError on a fresh install."""
+def _fill_derived_rates(rates, conversion):
+    """Fill the legacy cache-read default without inventing Batch prices."""
     in_ = rates.get("in_")
     if in_ is None:
         return rates
-    out = rates.get("out")
-    batch_fraction = conversion["batch_fraction_by_provider"].get(
-        (provider or "").strip().lower(), conversion["batch_fraction_default"]
-    )
-    if rates.get("cached_in") is None:
+    not_offered = rates.get("not_offered_rate_classes") or ()
+    if rates.get("cached_in") is None and "cached_in" not in not_offered:
         rates["cached_in"] = round(in_ * conversion["cache_read_fraction_default"], 6)
-    if rates.get("batch_in") is None:
-        rates["batch_in"] = round(in_ * batch_fraction, 6)
-    if out is not None and rates.get("batch_out") is None:
-        rates["batch_out"] = round(out * batch_fraction, 6)
     return rates
 
 
@@ -165,7 +163,14 @@ def _derive_catalog_pricing_state(snapshot=None):
     for provider, rows in model_catalog.as_price_table().items():
         for model, row in rows.items():
             qualified = f"{provider}/{model}"
-            rates = _fill_derived_rates({**prices.get(qualified, {}), **row, "provider": provider}, provider, conversion)
+            rates = {**prices.get(qualified, {}), **row, "provider": provider}
+            for absent_rate in row.get("not_offered_rate_classes", ()):
+                rates.pop(absent_rate, None)
+            if row.get("batch_state"):
+                for batch_field in BATCH_ALL_RATE_FIELDS:
+                    if batch_field not in row:
+                        rates.pop(batch_field, None)
+            rates = _fill_derived_rates(rates, conversion)
             prices[qualified] = rates
             previous = prices.get(model)
             if previous is not None and providers.get(model) != provider and _rate_key(previous) != _rate_key(rates):
@@ -367,15 +372,18 @@ def providers():
 
 
 def freshness(today=None):
-    """(verified_date, days_old, is_stale) — is the price table older than stale_after_days?"""
+    """Return price age, stale status, and cached served IDs awaiting vendor checks for CLI/API/MCP."""
     import datetime
+    from .catalog import _load_catalog
+    from .model_catalog import served_models_without_vendor_check
     today = today or datetime.date.today()
+    pending = served_models_without_vendor_check((_load_catalog() or {}).get("models") or {})
     try:
         v = datetime.date.fromisoformat(PRICING_VERIFIED)
         days = (today - v).days
-        return PRICING_VERIFIED, days, days > STALE_AFTER_DAYS
+        return PRICING_VERIFIED, days, days > STALE_AFTER_DAYS, pending
     except Exception:
-        return PRICING_VERIFIED, None, False
+        return PRICING_VERIFIED, None, False, pending
 
 
 def normalize(model: str) -> str:
@@ -383,25 +391,7 @@ def normalize(model: str) -> str:
     or -YYYYMMDD Anthropic), a '-latest' alias, and the '-codex' coding variant. Codex variants (gpt-5.5-codex,
     gpt-5-codex) bill at their base GPT's published token rates — OpenAI prices codex at the base model — so this
     is a verified alias, not a guess; an explicit PRICING entry still wins (see price())."""
-    if model is None:
-        raise ValueError("model is None")
-    m = model.strip()
-    if m.startswith("ft:"):
-        # fine-tuned ids are ft:BASE[:org][::job] — the PRICE identity is ft:<canonical BASE>. The org/job
-        # suffix never changes the rate; the ft prefix ALWAYS does (ft inference bills above base, so
-        # resolving to the bare base would systematically under-price — see price()).
-        base = m.split(":", 2)[1]
-        return "ft:" + normalize(base)
-    m = re.sub(r"-\d{4}-\d{2}-\d{2}$|-\d{8}$", "", m)
-    m = re.sub(r"-latest$", "", m)
-    m = re.sub(r"-codex$", "", m)
-    # Reasoning-EFFORT suffix (…-minimal/-low/-medium/-high/-xhigh/-max/-none): effort changes how MANY tokens a
-    # call spends, never the $/token RATE, so it prices at the base model. spendguard appends this suffix itself —
-    # e.g. the Gemini lane's `gemini-3.7-flash-low` bills at `gemini-3.7-flash` rates. An explicit PRICING entry for
-    # the suffixed id still wins (price() consults it before normalize), so a model whose real name ends this way
-    # is unaffected as long as it is priced directly.
-    m = re.sub(r"-(minimal|low|medium|high|xhigh|max|none)$", "", m)
-    return m
+    return _price_catalog.canonical_priced_variant_id(model)
 
 
 def _vendor_qualified(m, provider=None, exact_only=False):
@@ -443,6 +433,21 @@ class PriceUnknownError(KeyError):
     """No authoritative catalog price or unambiguous breadth price exists."""
 
 
+class PriceRateMissingError(PriceUnknownError):
+    """The model has a card, but the requested rate is not published."""
+
+    def __init__(self, model, rate):
+        self.model, self.rate = model, rate
+        super().__init__(f"price card for {model!r} lacks {rate!r}: missing rate, not missing model")
+
+
+class EstimatedBatchTokenCost(float):
+    """Numeric estimate with an explicit basis when a Batch rate is absent."""
+
+    is_estimate = True
+    rate_basis = "realtime_upper_bound_for_unknown_batch"
+
+
 CATALOG_RATE_INTERVAL_SELECTION_FIELDS = frozenset(("valid_from", "valid_until"))
 
 
@@ -458,7 +463,7 @@ def _catalog_price(model: str, as_of=None) -> Optional[dict]:
     ceiling-only entry has no `in_`), so the caller falls through to the breadth/fallback path unchanged."""
     from . import model_catalog
 
-    def _norm_price_row(p, provider):
+    def _norm_price_row(p, record):
         if not p or p.get("in_") is None:          # catalog entry with no usable rate (price_error/ceiling-only)
             return None
         row = {
@@ -467,13 +472,18 @@ def _catalog_price(model: str, as_of=None) -> Optional[dict]:
         }
         if row.get("source") and not row.get("_source"):
             row["_source"] = row.pop("source")      # catalog authors `source`; the pricing layer reads `_source`
-        row["provider"] = provider
+        row["provider"] = record.get("provider")
+        implicit_writes = (record.get("capabilities") or {}).get("implicit_cache_writes")
+        if isinstance(implicit_writes, dict):
+            row["cache_write_behavior"] = "implicit" if implicit_writes["value"] else "explicit"
         return row
 
     candidate = model
     while True:
         record = model_catalog.model_record(candidate) or {}
-        row = _norm_price_row(model_catalog.price_for_date_from_record(record, as_of), record.get("provider"))
+        if record.get("retired_alias_of") and not record.get("price"):
+            record = model_catalog.model_record(record["retired_alias_of"]) or {}
+        row = _norm_price_row(model_catalog.price_for_date_from_record(record, as_of), record)
         if row:
             return row
         base = re.sub(r"-(?:\d{4}-\d{2}-\d{2}|\d{8}|preview|latest|v\d+)$", "", candidate)
@@ -482,13 +492,13 @@ def _catalog_price(model: str, as_of=None) -> Optional[dict]:
         candidate = base
     for rec in model_catalog.all_records().values():
         if model in (rec.get("aliases") or []):
-            row = _norm_price_row(model_catalog.price_for_date_from_record(rec, as_of), rec["provider"])
+            row = _norm_price_row(model_catalog.price_for_date_from_record(rec, as_of), rec)
             if row:
                 return row
     mapped = _semantic_catalog_map(model)
     if mapped:
         record = model_catalog.model_record(mapped) or {}
-        row = _norm_price_row(model_catalog.price_for_date_from_record(record, as_of), record.get("provider"))
+        row = _norm_price_row(model_catalog.price_for_date_from_record(record, as_of), record)
         if row:
             return row
     return None
@@ -523,7 +533,7 @@ def price(model: str, provider: str = None, *, as_of=None) -> dict:
     if as_of is not None:
         raise PriceUnknownError(
             f"No catalog price interval covers {model!r} on {str(as_of)[:10]}; refusing a current-rate fallback")
-    if model in PRICING:                          # an explicit verified entry (codex/dated/o-series) wins
+    if model in PRICING and (provider is None or PRICING[model].get("provider") == provider):
         return PRICING[model]
     # NB: a NAMED provider that doesn't publish the id falls through to the cross-vendor scan below, which resolves an
     # UNAMBIGUOUS single-vendor entry (and RAISES when vendors DISAGREE — the ambiguity guard). This lenient "a pinned
@@ -533,7 +543,7 @@ def price(model: str, provider: str = None, *, as_of=None) -> dict:
     if v:
         return v
     m = normalize(model)
-    if m in PRICING:
+    if m in PRICING and (provider is None or PRICING[m].get("provider") == provider):
         return PRICING[m]
     v = _vendor_qualified(m, provider)            # normalized (dated snapshot stripped) against the same layer
     if v:
@@ -558,17 +568,75 @@ def price(model: str, provider: str = None, *, as_of=None) -> dict:
     )
 
 
+def price_or_estimated_bound(model, provider):
+    """Return a known rate or a conservative provider-scoped rate card with a plain basis."""
+    try:
+        known = price(model, provider=provider)
+        if provider is None or known.get("provider") in (None, provider):
+            return known, None
+    except PriceUnknownError:
+        pass
+    for scope, cards in ((f"{provider} catalog and synced prices",
+                         [card for card in PRICING.values() if card.get("provider") == provider]),
+                         ("all catalog and synced prices", list(PRICING.values()))):
+        candidates = [card for card in cards if card.get("in_") is not None and card.get("out") is not None]
+        if not candidates:
+            continue
+        fields = ("in_", "out", "cached_in", "cache_write", "cache_write_1h", "cache_write_12h")
+        bound = {field: max((card.get(field) or 0 for card in candidates), default=0) for field in fields}
+        bound["batch_in"] = max((card.get("batch_in") or card["in_"] for card in candidates), default=0)
+        bound["batch_out"] = max((card.get("batch_out") or card["out"] for card in candidates), default=0)
+        bound["provider"] = provider
+        return bound, (f"estimated price from highest {scope} per-token rates; "
+                       "add a sourced price fact through model catalog authoring or sync")
+    raise PriceUnknownError(f"no catalog or synced prices available to estimate {model!r}")
+
+
+def batch_job_price_card(model, provider, in_tok, out_tok):
+    """Return an admission estimate when the vendor has not stated a Batch rate."""
+    card, basis = price_or_estimated_bound(model, provider)
+    state = (card.get("batch_state") or {}).get("state")
+    if state == BATCH_STATE_NOT_OFFERED:
+        raise ValueError(f"vendor has no Batch for {model}")
+    missing = [field for field, regular, count in (("batch_in", "in_", in_tok),
+                                                  ("batch_out", "out", out_tok))
+               if count and card.get(field) is None and card.get(regular) is not None]
+    if missing:
+        card = dict(card)
+        for field, regular in (("batch_in", "in_"), ("batch_out", "out")):
+            if field in missing:
+                card[field] = card[regular]
+        basis = (f"{basis}; " if basis else "") + "estimated from normal rate; Batch rate not stated"
+    return card, basis
+
+
+def estimated_model_token_cost(model, provider, in_tok, out_tok, *, batch=False):
+    """Price a proposed call with a known card or conservative catalog rates, retaining its basis."""
+    card, basis = (batch_job_price_card(model, provider, in_tok, out_tok) if batch else
+                   price_or_estimated_bound(model, provider))
+    return price_card_token_cost(card, in_tok, out_tok, 0, batch, model=model), basis
+
+
 def _cost(model, in_tok, out_tok, cached_in_tok, batch, provider=None, cache_creation_tok=0):
-    return price_card_token_cost(price(model, provider), in_tok, out_tok, cached_in_tok, batch, cache_creation_tok)
+    return price_card_token_cost(price(model, provider), in_tok, out_tok, cached_in_tok, batch,
+                                 cache_creation_tok, model=model)
 
 
 _GENUINE_PRICING_COST = _cost
 
 
-def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok=0):
+def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok=0,
+                          cache_creation_1h_tok=0, cache_creation_12h_tok=0, model=None):
     """Apply the canonical token cost formula to a resolved price card."""
+    p = price_card_rates_for_prompt(p, in_tok, cache_creation_tok + cache_creation_1h_tok +
+                                    cache_creation_12h_tok)
+    required_rates = (("batch_in", in_tok), ("batch_out", out_tok)) if batch else (
+        ("in_", in_tok), ("out", out_tok))
+    for field, count in required_rates:
+        if count and p.get(field) is None:
+            raise PriceRateMissingError(model or p.get("model"), field)
     if batch:
-        pin, pout = p["batch_in"], p["batch_out"]
+        pin, pout = p.get("batch_in", 0), p.get("batch_out", 0)
         # THE SECOND COPY OF AN INVENTED RATE, and the more consequential one: this function prices ACTUAL
         # billed usage into the ledger, not a projection. It read `cached_in * 0.5` — the same unsourced
         # stacking assumption that was fixed in estimate.project() while this one was missed, because the
@@ -589,13 +657,53 @@ def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creati
             pcache = pin                 # was `0.0` — a missing cache rate billed cache reads as FREE
     cached_in_tok = min(max(0, cached_in_tok), in_tok)   # cached can't exceed (or precede) the input
     fresh_in = in_tok - cached_in_tok
-    # Cache creation is a separate token class. Use a dated catalog rate where one is published;
-    # otherwise estimate with the usual short-lived cache multiplier, so a call always has an amount.
-    write_rate = p.get("cache_write")
+    # Cache creation is a separate token class. A published batch write rate wins;
+    # otherwise apply the card's batch input ratio to its published regular write rate.
+    # This keeps Anthropic's documented batch discount on cache writes when the
+    # catalogue publishes regular cache writes but no separate batch write column.
+    write_rate = p.get("batch_cache_write") if batch else None
+    if write_rate is None and batch and p.get("cache_write") is not None and p.get("in_"):
+        write_rate = p["cache_write"] * pin / p["in_"]
+    if write_rate is None:
+        write_rate = p.get("cache_write")
     if write_rate is None:
         write_rate = pin * CACHE_WRITE_5M_MULTIPLIER
     ccreate_cost = max(0, cache_creation_tok) * write_rate
-    return (fresh_in * pin + cached_in_tok * pcache + out_tok * pout + ccreate_cost) / 1_000_000
+    write_1h_rate = p.get("batch_cache_write_1h") if batch else None
+    if write_1h_rate is None and batch and p.get("cache_write_1h") is not None and p.get("in_"):
+        write_1h_rate = p["cache_write_1h"] * pin / p["in_"]
+    if write_1h_rate is None:
+        write_1h_rate = p.get("cache_write_1h")
+    if write_1h_rate is None:
+        write_1h_rate = pin * CACHE_WRITE_1H_MULTIPLIER
+    ccreate_1h_cost = max(0, cache_creation_1h_tok) * write_1h_rate
+    write_12h_rate = p.get("batch_cache_write_12h") if batch else None
+    if write_12h_rate is None:
+        write_12h_rate = p.get("cache_write_12h")
+    if cache_creation_12h_tok and write_12h_rate is None:
+        raise PriceRateMissingError(model or p.get("model"),
+                                    "batch_cache_write_12h" if batch else "cache_write_12h")
+    ccreate_12h_cost = max(0, cache_creation_12h_tok) * (write_12h_rate or 0)
+    return (fresh_in * pin + cached_in_tok * pcache + out_tok * pout + ccreate_cost +
+            ccreate_1h_cost + ccreate_12h_cost) / ONE_MILLION
+
+
+def price_card_rates_for_prompt(card, input_tokens, cache_creation_tokens=0):
+    """Select the whole-request rate tier from prompt tokens, including cache reads and writes."""
+    long_prompt = card.get("long_prompt")
+    if not long_prompt:
+        return card
+    if long_prompt.get("counts") != "input_and_cache_creation":
+        raise ValueError("unsupported long-prompt token accounting")
+    threshold = long_prompt["threshold_prompt_tokens"]
+    prompt_tokens = input_tokens + max(0, cache_creation_tokens)
+    if prompt_tokens < threshold or (prompt_tokens == threshold and
+                                    not long_prompt.get("threshold_inclusive", False)):
+        return card
+    selected = {**card, **long_prompt["rates"]}
+    for rate_class in long_prompt.get("not_offered_rate_classes", ()):
+        selected.pop(rate_class, None)
+    return selected
 
 
 # THE ONE IN-PROCESS REGISTRY OF MODELS WE COULD NOT PRICE. reconcile_anthropic kept a private
@@ -669,7 +777,12 @@ _GENUINE_REALTIME_COST = realtime_cost
 
 def estimate(model: str, n: int, avg_in: int, avg_out: int, batch: bool = True) -> float:
     """Pre-flight cost ($) for `n` requests of `avg_in`/`avg_out` tokens each."""
-    return _cost(model, n * avg_in, n * avg_out, 0, batch=batch)
+    try:
+        return n * _cost(model, avg_in, avg_out, 0, batch=batch)
+    except PriceRateMissingError:
+        if not batch:
+            raise
+        return EstimatedBatchTokenCost(n * _cost(model, avg_in, avg_out, 0, batch=False))
 
 
 def verify_pricing():
@@ -686,9 +799,9 @@ def verify_pricing():
 
 # Expose pricing's cost math + cache/unit constants + the unpriced-model error to modules that must not
 # import pricing — breaks the cost_integrity→pricing cycle.
-set_pricing_accessors(batch_cost, realtime_cost, price, CACHE_WRITE_5M_MULTIPLIER,
-                      CACHE_WRITE_1H_MULTIPLIER, ONE_MILLION, PriceUnknownError,
-                      cost_or_unpriced, normalize, PRICING_SOURCE, PRICING_VERIFIED)
+set_pricing_accessors(batch_cost, realtime_cost, price, PriceUnknownError,
+                      cost_or_unpriced, normalize, PRICING_SOURCE, PRICING_VERIFIED,
+                      price_card_token_cost)
 
 
 def main():
@@ -696,7 +809,9 @@ def main():
     print(f"Canonical OpenAI pricing  (source: {PRICING_SOURCE}, verified {PRICING_VERIFIED})")
     print(f"{'model':<24}{'rt_in':>8}{'rt_out':>9}{'batch_in':>10}{'batch_out':>11}")
     for m, p in PRICING.items():
-        print(f"{m:<24}{p['in_']:>8.3f}{p['out']:>9.3f}{p['batch_in']:>10.3f}{p['batch_out']:>11.3f}")
+        batch_input = f"{p['batch_in']:.3f}" if p.get("batch_in") is not None else "—"
+        batch_output = f"{p['batch_out']:.3f}" if p.get("batch_out") is not None else "—"
+        print(f"{m:<24}{p['in_']:>8.3f}{p['out']:>9.3f}{batch_input:>10}{batch_output:>11}")
     print("\nself-check: OK  (gpt-5.5 batch = $2.50 in / $15.00 out per 1M)")
     # worked example so the magnitude is obvious
     # ONE_MILLION is the UNIT these rates are quoted in, not an estimate of a job — this line

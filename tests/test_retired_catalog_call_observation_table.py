@@ -181,7 +181,8 @@ def run_isolated_retired_catalog_case(condition):
     with tempfile.TemporaryDirectory(prefix='spendguard-agent-case-') as home:
         env = dict(os.environ, SPENDGUARD_HOME=home, SPENDGUARD_CALLS='1', GATE_RT_BUDGET=str(CEILING))
         result = subprocess.run([sys.executable, __file__, '--case', json.dumps(condition)],
-                                env=env, capture_output=True, text=True, check=True)
+                                env=env, capture_output=True, text=True, check=False)
+        assert result.returncode == 0, (condition, result.stderr[-1200:])
         return json.loads(result.stdout.splitlines()[-1])
 
 
@@ -266,8 +267,14 @@ def verify_retired_catalog_call_observation_table():
     conditions = set(itertools.product((False, True), ('link', 'identity', 'substitute', 'none', 'identity+substitute', 'link+substitute'), (False, True), (False, True)))
     assert {tuple(cell['condition']) for cell in expected} == conditions
     assert len(expected) == len(conditions)
+    successor_conditions = ((True, 'link+substitute', True, True, 'fixture alias'),
+                            (True, 'link+substitute', False, True, 'fixture alias'),
+                            (True, 'link+substitute', True, True, 'fixture alias', None, True))
     with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
         actual_rows = executor.map(run_isolated_retired_catalog_case, (cell['condition'] for cell in expected))
+        alias_rows = executor.map(run_isolated_retired_catalog_case, (cell['condition'] for cell in aliases))
+        authored_rows = executor.map(run_isolated_authored_spelling_case, (cell['condition'] for cell in authored))
+        successor_rows = executor.map(run_isolated_retired_catalog_case, successor_conditions)
         for cell, actual in zip(expected, actual_rows):
             assert cell['against_contract'] in ('KEEP', 'CHANGE') and cell['reason']
             dispatch = actual['allowed_unpriced'] or actual
@@ -279,9 +286,7 @@ def verify_retired_catalog_call_observation_table():
             else:
                 assert SUBSTITUTE not in dispatch['dispatch'], (cell['condition'], dispatch)
             assert actual == cell['observed'], (cell['condition'], actual, cell['observed'])
-    with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
-        for cell, actual in zip(aliases, executor.map(run_isolated_retired_catalog_case,
-                                                       (cell['condition'] for cell in aliases))):
+        for cell, actual in zip(aliases, alias_rows):
             dispatch = actual['allowed_unpriced'] or actual
             if dispatch['notice_model_used'] is not None:
                 assert dispatch['dispatch'] == [dispatch['notice_model_used']], (cell['condition'], dispatch)
@@ -291,23 +296,18 @@ def verify_retired_catalog_call_observation_table():
                 assert SUBSTITUTE not in dispatch['dispatch'], (cell['condition'], dispatch)
             assert actual == cell['observed'], (cell['condition'], actual, cell['observed'])
 
-    with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
-        for cell, actual in zip(authored, executor.map(run_isolated_authored_spelling_case,
-                                                        (cell['condition'] for cell in authored))):
+        for cell, actual in zip(authored, authored_rows):
             assert actual == cell['observed'], (cell['condition'], actual, cell['observed'])
 
-    # A catalog successor must win over a distinct, served cached substitute.
-    for condition in ((True, 'link+substitute', True, True, 'fixture alias'),
-                      (True, 'link+substitute', False, True, 'fixture alias'),
-                      (True, 'link+substitute', True, True, 'fixture alias', None, True)):
-        actual = run_isolated_retired_catalog_case(condition)
-        dispatched = actual['allowed_unpriced'] or actual
-        if dispatched['dispatch']:
-            assert dispatched['dispatch'] == [TARGET], (condition, dispatched)
-            assert dispatched['notice_model_used'] == TARGET, (condition, dispatched)
-        else:
-            assert actual['result_error'] == 'SpendGateRefused', (condition, actual)
-            assert actual['guard_estimates'] == [[TARGET, None]], (condition, actual)
+        # A catalog successor must win over a distinct, served cached substitute.
+        for condition, actual in zip(successor_conditions, successor_rows):
+            dispatched = actual['allowed_unpriced'] or actual
+            if dispatched['dispatch']:
+                assert dispatched['dispatch'] == [TARGET], (condition, dispatched)
+                assert dispatched['notice_model_used'] == TARGET, (condition, dispatched)
+            else:
+                assert actual['result_error'] == 'SpendGateRefused', (condition, actual)
+                assert actual['guard_estimates'] == [[TARGET, None]], (condition, actual)
 
 
 if __name__ == '__main__':

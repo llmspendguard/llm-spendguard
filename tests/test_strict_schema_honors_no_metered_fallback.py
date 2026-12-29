@@ -37,8 +37,6 @@ CALL_PROMPT = "review this"
 CALL_MAX_TOKENS = 300
 CALL_TIMEOUT_SECONDS = 5
 FAKE_LANE_TIMEOUT_SECONDS = 60
-SUPPRESSED_DECISION_WHY = "strict-schema→enforce-suppressed:no_metered_fallback"
-ENFORCED_DECISION_WHY = "strict-schema→enforce"
 
 
 def exercise_strict_schema_route(model, schema, no_metered_fallback):
@@ -94,20 +92,19 @@ def test_strict_schema_keeps_free_lane_when_metered_fallback_is_forbidden():
         observed["lane_calls"] == 1
         and observed["metered_calls"] == 0
         and result["executor"] == STRICT_VENDOR_LANE
-        and [decision["why"] for decision in observed["decisions"]] == [SUPPRESSED_DECISION_WHY]
+        and not observed["decisions"]
     )
 
 
-def test_strict_schema_uses_metered_path_when_fallback_is_permitted():
-    observed, _result = exercise_strict_schema_route(
+def test_strict_schema_uses_plan_path_when_fallback_is_permitted():
+    observed, result = exercise_strict_schema_route(
         STRICT_VENDOR_MODEL, STRICT_SCHEMA, no_metered_fallback=False
     )
     return (
-        observed["lane_calls"] == 0
-        and observed["metered_calls"] == 1
-        and observed["decisions"][0]["why"] == ENFORCED_DECISION_WHY
-        and observed["decisions"][1]["basis"] == "routing_decision"
-        and STRICT_VENDOR_LANE in observed["decisions"][1]["why"]
+        observed["lane_calls"] == 1
+        and observed["metered_calls"] == 0
+        and result["executor"] == STRICT_VENDOR_LANE
+        and not observed["decisions"]
     )
 
 
@@ -132,8 +129,8 @@ def main():
     checks = (
         ("strict schema + no metered fallback keeps the free lane",
          test_strict_schema_keeps_free_lane_when_metered_fallback_is_forbidden()),
-        ("strict schema + metered fallback permitted takes the metered path",
-         test_strict_schema_uses_metered_path_when_fallback_is_permitted()),
+        ("strict schema + metered fallback permitted keeps the plan path",
+         test_strict_schema_uses_plan_path_when_fallback_is_permitted()),
         ("lenient schemas and compat vendors never reroute",
          test_non_strict_schema_paths_never_reroute()),
     )

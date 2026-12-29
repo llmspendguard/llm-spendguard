@@ -540,13 +540,14 @@ def _served_delegate_model_value(execution, estimate, provider, input_tokens, ou
     note = ""
     if served_model != requested_model:
         note = f"; requested {requested_model}, which the executor did not run"
+    model = served_model or requested_model
     try:
-        value = pricing.realtime_cost(served_model or requested_model, input_tokens, output_tokens, provider=provider)
+        value = pricing.realtime_cost(model, input_tokens, output_tokens, provider=provider)
+        basis = None
     except pricing.PriceUnknownError:
-        if served_model == requested_model:
-            raise
-        value = pricing.realtime_cost(requested_model, input_tokens, output_tokens, provider=provider)
-        note += f"; {served_model} has no known price, valued at the {requested_model} price"
+        value, basis = pricing.estimated_model_token_cost(model, provider, input_tokens, output_tokens)
+    if basis:
+        note += f"; {basis}"
     return served_model or DELEGATE_MODEL_NOT_REPORTED, float(value or 0), note
 
 

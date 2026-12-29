@@ -24,12 +24,11 @@
     {
       "section": "advisor",
       "key": "batch_model",
-      "read_sites": 6,
+      "read_sites": 5,
       "modules": [
         "src/spendguard/manage/routing/lane_balance.py",
         "src/spendguard/manage/routing/route_economics.py",
         "src/spendguard/manage/routing/route_horizon.py",
-        "src/spendguard/manage/routing/whole_job.py",
         "src/spendguard/manage/token_operations/lane_queue.py",
         "src/spendguard/manage/token_operations/queue_planner.py"
       ]

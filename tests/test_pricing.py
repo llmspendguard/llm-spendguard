@@ -38,8 +38,8 @@ check("fable-5-1 cache-read is the 0.025x rate ($0.25), not the 0.1x default ($1
 check("fable-5-1 attributed to anthropic", P.PROVIDERS.get("claude-fable-5-1") == "anthropic")
 
 print("-- cost math --")
-check("realtime 1M in = $5", abs(P.realtime_cost("gpt-5.5", 1_000_000, 0) - 5.0) < 1e-9)
-check("batch 1M in = $2.50 (50% off)", abs(P.batch_cost("gpt-5.5", 1_000_000, 0) - 2.5) < 1e-9)
+check("realtime 1M in uses long-prompt $10", abs(P.realtime_cost("gpt-5.5", 1_000_000, 0) - 10.0) < 1e-9)
+check("batch 1M in uses long-prompt $5", abs(P.batch_cost("gpt-5.5", 1_000_000, 0) - 5.0) < 1e-9)
 check("realtime 1M out = $30", abs(P.realtime_cost("gpt-5.5", 0, 1_000_000) - 30.0) < 1e-9)
 check("estimate = n × per-item", abs(P.estimate("gpt-5.5", 1000, 100, 50, batch=True)
                                      - P.batch_cost("gpt-5.5", 100000, 50000)) < 1e-12)
@@ -97,12 +97,12 @@ print("-- freshness(): days-old + stale flag vs STALE_AFTER_DAYS --")
 _v, _s = P.PRICING_VERIFIED, P.STALE_AFTER_DAYS
 try:
     P.PRICING_VERIFIED, P.STALE_AFTER_DAYS = "2026-01-01", 45
-    _, days, stale = P.freshness(today=datetime.date(2026, 1, 10))
+    _, days, stale, _pending = P.freshness(today=datetime.date(2026, 1, 10))
     check("9 days old → not stale", days == 9 and stale is False)
-    _, days2, stale2 = P.freshness(today=datetime.date(2026, 6, 1))
+    _, days2, stale2, _pending = P.freshness(today=datetime.date(2026, 6, 1))
     check("151 days old → stale", days2 == 151 and stale2 is True)
     P.PRICING_VERIFIED = "not-a-date"
-    _, days3, stale3 = P.freshness(today=datetime.date(2026, 6, 1))
+    _, days3, stale3, _pending = P.freshness(today=datetime.date(2026, 6, 1))
     check("unparseable verified date → (None, False)", days3 is None and stale3 is False)
 finally:
     P.PRICING_VERIFIED, P.STALE_AFTER_DAYS = _v, _s

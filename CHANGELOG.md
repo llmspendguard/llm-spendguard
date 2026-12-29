@@ -2,6 +2,25 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.100] — 2026-12-29
+
+### Added
+- **Current models and prices for every provider.** Each catalog record carries its vendor page and the date it was
+  read, with Batch, cached and long-prompt rates and limits where the vendor states them.
+- **A stated successor for retired models.** A call to a retired model goes to the same vendor's recorded successor, and
+  the caller is told. The notice never stops the call, even when warnings are errors.
+
+### Changed
+- **The request form for a structured reply comes from the catalog.** Claude models that refuse forced tool use get
+  `output_config.format`. A model whose vendor states no format uses the prompt and a local check.
+- **Plan routes check a prompt against their program's own measured limit before the call,** counting the whole command
+  and environment, and on Linux the limit for one argument. Python, the command line and MCP give the same answer.
+- **Call and queue searches read only the rows they return.**
+
+### Fixed
+- **A missing Batch rate no longer ends in `KeyError`.** Asking for the rate raises `PriceRateMissingError`, which names
+  the model and the rate. A job for that model runs on a marked estimate.
+
 ## [0.16.99] — 2026-12-28
 
 0.16.98 was tagged but never published. This release contains everything listed under 0.16.98, and the fix below.

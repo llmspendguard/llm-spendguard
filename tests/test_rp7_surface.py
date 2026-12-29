@@ -1,7 +1,7 @@
 """RP7 surface fixes (warden): sig= keyed per-model, served_by_metered_api, and an un-intented-paid-call signal.
 
 GAP 3 — adapters.call(sig=<intent>) was used RAW as the bulkgate key, pooling the measured p99 across models
-(gpt-5-nano and claude-opus-4-8 shared one output profile). Now the key is bulkgate.sig(model, template_id=sig) —
+(gpt-6-luna and claude-opus-4-8 shared one output profile). Now the key is bulkgate.sig(model, template_id=sig) —
 per-model. GAP 4 — `billed` is cost>0 (true for a costing key-lane too), which is not "served by the metered API";
 `served_by_metered_api` is. GAP 6 — a PAID call with no intent lands in '(none)' silently; now it warns (once per
 site) and, under SPENDGUARD_REQUIRE_INTENT=1, raises on EVERY such call. Offline: adapters internals stubbed.
@@ -38,14 +38,14 @@ bulkgate.maxtokens = lambda s, **k: (_seen_keys.append(s), {})[1]
 adapters._call_once = lambda model, prompt, **kw: {"text": "ok", "cost": 0.0, "in_tok": 1, "out_tok": 1,
                                                    "executor": "api", "provider": model.split(":")[0],
                                                    "model": model.split(":")[1], "finish_reason": "stop"}
-adapters.call("openai:gpt-5-nano", "hello", sig="warden:describe", max_tokens=64)
+adapters.call("openai:gpt-6-luna", "hello", sig="warden:describe", max_tokens=64)
 adapters.call("anthropic:claude-opus-4-8", "hello", sig="warden:describe", max_tokens=64)
 bulkgate.maxtokens = _orig_mt
 adapters._est_call_tokens = _rp7_original_token_estimator
 record_script_check(fails, "sig= keyed per MODEL — same intent on two models → DIFFERENT keys (not pooled)",
    len(_seen_keys) == 2 and _seen_keys[0] != _seen_keys[1])
 record_script_check(fails, "...and the key IS bulkgate.sig(model, template_id=sig) (matches register-side keying)",
-   _seen_keys[0] == bulkgate.sig("openai:gpt-5-nano", template_id="warden:describe"))
+   _seen_keys[0] == bulkgate.sig("openai:gpt-6-luna", template_id="warden:describe"))
 
 # ── GAP 4: served_by_metered_api distinguishes metered-served from merely-billed ──
 def _res(executor, cost):
@@ -54,9 +54,9 @@ def _res(executor, cost):
 
 
 adapters._call_once = _res("api", 0.01)
-record_script_check(fails, "executor='api' → served_by_metered_api True", adapters.call("openai:gpt-5-nano", "p", max_tokens=8)["served_by_metered_api"] is True)
+record_script_check(fails, "executor='api' → served_by_metered_api True", adapters.call("openai:gpt-6-luna", "p", max_tokens=8)["served_by_metered_api"] is True)
 adapters._call_once = _res("api-fallback", 0.01)
-record_script_check(fails, "executor='api-fallback' → True", adapters.call("openai:gpt-5-nano", "p", max_tokens=8)["served_by_metered_api"] is True)
+record_script_check(fails, "executor='api-fallback' → True", adapters.call("openai:gpt-6-luna", "p", max_tokens=8)["served_by_metered_api"] is True)
 adapters._call_once = _res("zai-coding", 0.02)
 record_script_check(fails, "a COSTING lane (executor='zai-coding', cost>0) → served_by_metered_api False (billed≠metered-served)",
    adapters.call("zai:glm-5.3", "p", max_tokens=8)["served_by_metered_api"] is False)
@@ -67,18 +67,18 @@ record_script_check(fails, "a $0 lane → served_by_metered_api False", adapters
 calls.set_context(intent=None)
 with warnings.catch_warnings(record=True) as w:
     warnings.simplefilter("always")
-    calls.record_call("openai", "gpt-5-nano", "realtime", 0.01)               # paid + no intent
+    calls.record_call("openai", "gpt-6-luna", "realtime", 0.01)               # paid + no intent
     record_script_check(fails, "a PAID call with no intent WARNS", any("NO intent" in str(x.message) for x in w))
 
 with warnings.catch_warnings(record=True) as w2:
     warnings.simplefilter("always")
-    calls.record_call("openai", "gpt-5-nano", "realtime", 0.0)                # $0 + no intent → no warn
+    calls.record_call("openai", "gpt-6-luna", "realtime", 0.0)                # $0 + no intent → no warn
     record_script_check(fails, "a $0 call with no intent does NOT warn (only paid calls)", not any("NO intent" in str(x.message) for x in w2))
 
 calls.set_context(intent="warden:describe")
 with warnings.catch_warnings(record=True) as w3:
     warnings.simplefilter("always")
-    calls.record_call("openai", "gpt-5-nano", "realtime", 0.01)               # paid + intent → no warn
+    calls.record_call("openai", "gpt-6-luna", "realtime", 0.01)               # paid + intent → no warn
     record_script_check(fails, "a PAID call WITH an intent does NOT warn", not any("NO intent" in str(x.message) for x in w3))
 
 calls._local.ctx = {}                                                         # set_context(None) is a no-op — hard reset
@@ -86,7 +86,7 @@ os.environ["SPENDGUARD_REQUIRE_INTENT"] = "1"
 raised = 0
 for _ in range(2):                                                            # must raise EVERY time, not just once
     try:
-        calls.record_call("openai", "gpt-5-nano", "realtime", 0.01)
+        calls.record_call("openai", "gpt-6-luna", "realtime", 0.01)
     except ValueError:
         raised += 1
 record_script_check(fails, "SPENDGUARD_REQUIRE_INTENT=1 raises on EVERY un-intented paid call (enforcement never lapses)", raised == 2)
@@ -100,8 +100,8 @@ bulkgate.maxtokens = lambda s, **k: (_seen2.append(s), {})[1]
 adapters._call_once = lambda model, prompt, **kw: {"text": "ok", "cost": 0.0, "in_tok": 1, "out_tok": 1,
                                                    "executor": "api", "provider": model.split(":")[0],
                                                    "model": model.split(":")[1], "finish_reason": "stop"}
-_prebuilt = bulkgate.sig("openai:gpt-5-nano", template_id="warden:describe")   # a real 16-hex sig
-adapters.call("openai:gpt-5-nano", "p", sig=_prebuilt, max_tokens=64)
+_prebuilt = bulkgate.sig("openai:gpt-6-luna", template_id="warden:describe")   # a real 16-hex sig
+adapters.call("openai:gpt-6-luna", "p", sig=_prebuilt, max_tokens=64)
 bulkgate.maxtokens = _orig_mt2
 record_script_check(fails, "a pre-built bulkgate.sig (16-hex) is used AS-IS — not double-keyed (rescues the consumer workaround)",
    _seen2 and _seen2[0] == _prebuilt)
@@ -117,12 +117,12 @@ def _text_res(txt):
 
 adapters._call_once = _text_res('{"x":"hi"}')
 record_script_check(fails, "schema= → result carries `parsed` (the decoded object)",
-   adapters.call("openai:gpt-5-nano", "p", schema=SCH, max_tokens=64).get("parsed") == {"x": "hi"})
+   adapters.call("openai:gpt-6-luna", "p", schema=SCH, max_tokens=64).get("parsed") == {"x": "hi"})
 adapters._call_once = _text_res("not json at all")
 record_script_check(fails, "undecodable text → parsed is None (not silent nothing)",
-   adapters.call("openai:gpt-5-nano", "p", schema=SCH, max_tokens=64).get("parsed") is None)
+   adapters.call("openai:gpt-6-luna", "p", schema=SCH, max_tokens=64).get("parsed") is None)
 adapters._call_once = _text_res("plain")
-record_script_check(fails, "no schema → no `parsed` key (purely additive)", "parsed" not in adapters.call("openai:gpt-5-nano", "p", max_tokens=64))
+record_script_check(fails, "no schema → no `parsed` key (purely additive)", "parsed" not in adapters.call("openai:gpt-6-luna", "p", max_tokens=64))
 
 # ── GAP 1 on the bulk row: the decoded object rides the row so the demux scatters the OBJECT, not a re-parse ──
 from spendguard import lane_catalog, lane_bandit, lane_economics, dispatch as _dispatch
