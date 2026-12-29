@@ -34,8 +34,10 @@ PATH_JSON_OBJECT = "json-object"
 PATH_EMBED = "embed"
 PATH_BATCH = "batch"
 PATH_VISION = "vision"
+PATH_RERANK = "rerank"
+USAGE_BANK_MODE_PATHS = {"embedding": PATH_EMBED, "rerank": PATH_RERANK, "vision": PATH_VISION}
 CALL_IO_BATCH_ID_PREFIX = "batch_"
-USAGE_BANK_PATHS = (PATH_CHAT, PATH_JSON_STRICT, PATH_JSON_OBJECT, PATH_EMBED, PATH_BATCH, PATH_VISION)
+USAGE_BANK_PATHS = (PATH_CHAT, PATH_JSON_STRICT, PATH_JSON_OBJECT, PATH_EMBED, PATH_BATCH, PATH_VISION, PATH_RERANK)
 STATUS_PASS = "PASS"
 STATUS_FAIL = "FAIL"
 STATUS_UNREVIEWED = "UNREVIEWED"
@@ -90,10 +92,8 @@ def _catalog_mode(provider, model):
 
 def _usage_path(provider, model, batch, schema):
     mode = _catalog_mode(provider, model)
-    if mode == "embedding":
-        return PATH_EMBED
-    if mode == "vision":
-        return PATH_VISION
+    if mode in USAGE_BANK_MODE_PATHS:
+        return USAGE_BANK_MODE_PATHS[mode]
     if isinstance(batch, str) and batch.startswith(CALL_IO_BATCH_ID_PREFIX):
         return PATH_BATCH
     if schema:
@@ -146,14 +146,13 @@ def representative_usage_bank_samples(samples):
 
 
 def _cheapest_catalog_model(provider, path):
+    eligible_modes = {"embedding"} if path == PATH_EMBED else {"agent", "chat", "live", "responses", "vision"}
     candidates = []
     for model, record in model_catalog.all_records().items():
         if record.get("provider") != provider:
             continue
         mode = ((record.get("capabilities") or {}).get("mode"))
-        if path == PATH_EMBED and mode != "embedding":
-            continue
-        if path != PATH_EMBED and mode == "embedding":
+        if path == PATH_RERANK or mode not in eligible_modes:
             continue
         try:
             rate = pricing.price(model, provider=provider)
@@ -253,7 +252,7 @@ def execute_usage_bank_metered(samples, estimate, execute=False, budget_usd=None
     estimate_rows = {row["cell"]: row for row in estimate["rows"]}
     actual_spend = 0.0
     results = []
-    unsupported_paths = {PATH_BATCH, PATH_EMBED, PATH_VISION}
+    unsupported_paths = {PATH_BATCH, PATH_EMBED, PATH_VISION, PATH_RERANK}
     for cell, cell_samples in sorted(representatives.items()):
         estimate_row = estimate_rows[cell]
         if cell.path in unsupported_paths or estimate_row["model"] is None:

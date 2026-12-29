@@ -4663,7 +4663,7 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "chat",
         "aliases_exempt_reason": "No distinct alias is documented at https://aistudio.google.com/docs/models/gemini-robotics-er-2-preview.",
         "reasoning_efforts": [
           "minimal",
@@ -4674,7 +4674,9 @@
         "vendor_status": "preview",
         "vendor_status_source": "https://aistudio.google.com/docs/models/gemini-robotics-er-2-preview",
         "vendor_model_source": "https://aistudio.google.com/docs/models/gemini-robotics-er-2-preview",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://aistudio.google.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://aistudio.google.com/docs/pricing",
+        "mode_source": "https://aistudio.google.com/docs/models/gemini-robotics-er-2-preview",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 1,
@@ -8063,12 +8065,14 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "live",
         "aliases_exempt_reason": "No distinct alias is documented at https://aistudio.google.com/docs/models/gemini-robotics-er-2-streaming-preview.",
         "vendor_status": "preview",
         "vendor_status_source": "https://aistudio.google.com/docs/models/gemini-robotics-er-2-streaming-preview",
         "vendor_model_source": "https://aistudio.google.com/docs/models/gemini-robotics-er-2-streaming-preview",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://aistudio.google.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://aistudio.google.com/docs/pricing",
+        "mode_source": "https://aistudio.google.com/docs/models/gemini-robotics-er-2-streaming-preview",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 1,
@@ -15434,10 +15438,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.12,
@@ -15488,10 +15494,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.06,
@@ -15542,10 +15550,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.02,
@@ -15596,10 +15606,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/choose-a-model",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.12,
@@ -15650,10 +15662,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.12,
@@ -15704,10 +15718,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.12,
@@ -15748,10 +15764,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.12,
@@ -15792,10 +15810,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/multimodal-embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.12,
@@ -15836,10 +15856,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/multimodal-embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.12,
@@ -15880,10 +15902,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "rerank",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/reranker",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.05,
@@ -15924,10 +15948,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "rerank",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/reranker",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.02,
@@ -15968,10 +15994,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/choose-a-model",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.18,
@@ -16022,10 +16050,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.18,
@@ -16076,10 +16106,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.18,
@@ -16130,10 +16162,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.02,
@@ -16184,10 +16218,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.12,
@@ -16228,10 +16264,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.12,
@@ -16272,10 +16310,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.12,
@@ -16316,10 +16356,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.1,
@@ -16360,10 +16402,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.1,
@@ -16404,10 +16448,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.1,
@@ -16448,10 +16494,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.1,
@@ -16492,10 +16540,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.1,
@@ -16536,10 +16586,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.1,
@@ -16580,10 +16632,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.06,
@@ -16778,10 +16832,12 @@
       "lane_spellings": {},
       "as_of": "2026-12-28",
       "capabilities": {
-        "mode": "other",
+        "mode": "embedding",
         "aliases_exempt_reason": "No distinct alias is documented at https://docs.voyageai.com/docs/pricing.",
         "vendor_model_source": "https://docs.voyageai.com/docs/pricing",
-        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing"
+        "context_window_exempt_reason": "The vendor model page does not state a numeric input window: https://docs.voyageai.com/docs/pricing",
+        "mode_source": "https://docs.voyageai.com/docs/embeddings",
+        "mode_verified": "2026-12-29"
       },
       "price": {
         "in_": 0.02,

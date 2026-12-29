@@ -34,6 +34,7 @@ render_catalog_seed = _SEED_RENDERER_MODULE.render_catalog_seed
 MODEL_SCALAR_FIELDS = _SEED_RENDERER_MODULE.MODEL_SCALAR_FIELDS
 MODEL_SOURCE_FIELDS = _SEED_RENDERER_MODULE.MODEL_SOURCE_FIELDS
 MODEL_OPTIONAL_SOURCE_FIELDS = _SEED_RENDERER_MODULE.MODEL_OPTIONAL_SOURCE_FIELDS
+CATALOG_MODEL_MODES = _SEED_RENDERER_MODULE.CATALOG_MODEL_MODES
 DEFAULT_CATALOG_SOURCE = REFERENCE_DATA_DIRECTORY / "model_catalog.json"
 DEFAULT_SCHEMA_SOURCE = REFERENCE_DATA_DIRECTORY / "catalog_schema.sql"
 DEFAULT_SEED_OUTPUT = REFERENCE_DATA_DIRECTORY / "catalog_seed.sql"
@@ -55,15 +56,19 @@ def generate_seed(catalog_source, schema_source, seed_output):
 
     Returns the number of emitted model rows (int).
 
-    Raises ValueError on an empty catalog, a changed model-field contract, or a
-    key/id mismatch; AssertionError if the emitted model count diverges from the
-    number of source records; and propagates json.JSONDecodeError and OSError from
+    Raises ValueError on an empty catalog, an unknown model mode, a changed
+    model-field contract, or a key/id mismatch; AssertionError if the emitted
+    model count diverges from the number of source records; and propagates json.JSONDecodeError and OSError from
     reading the sources or writing the output.
     """
     catalog = json.loads(catalog_source.read_text(encoding="utf-8"))
     models = catalog.get("models") or {}
     if not models:
         raise ValueError("catalog source contains no models")
+    for model_id, record in models.items():
+        mode = (record.get("capabilities") or {}).get("mode")
+        if mode not in CATALOG_MODEL_MODES:
+            raise ValueError(f"catalog model {model_id!r}: unknown capability mode {mode!r}")
     seed_text = render_catalog_seed(
         catalog, schema_source.read_text(encoding="utf-8"),
         provenance_authored=PROVENANCE_AUTHORED, provenance_sourced=PROVENANCE_SOURCED,
