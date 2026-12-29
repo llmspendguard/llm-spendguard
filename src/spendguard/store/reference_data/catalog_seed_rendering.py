@@ -5,12 +5,19 @@ and schema values and performs no filesystem or database access.
 """
 import datetime
 import json
+from decimal import Decimal, InvalidOperation
 
 BATCH_STATE_PUBLISHED = "published"
 BATCH_STATE_NOT_OFFERED = "not_offered"
 BATCH_STATE_NOT_STATED = "not_stated"
 BATCH_STATE_OPTIONS = frozenset((BATCH_STATE_PUBLISHED, BATCH_STATE_NOT_OFFERED, BATCH_STATE_NOT_STATED))
 BATCH_RATE_FIELDS = ("batch_in", "batch_out")
+BATCH_OPTIONAL_RATE_FIELDS = ("batch_cached_in", "batch_cache_write", "batch_cache_write_1h",
+                              "batch_cache_write_12h")
+BATCH_ALL_RATE_FIELDS = (*BATCH_RATE_FIELDS, *BATCH_OPTIONAL_RATE_FIELDS)
+BATCH_BASE_FIELDS = {"batch_in": "in_", "batch_out": "out", "batch_cached_in": "cached_in",
+                     "batch_cache_write": "cache_write", "batch_cache_write_1h": "cache_write_1h",
+                     "batch_cache_write_12h": "cache_write_12h"}
 
 MODEL_SCALAR_FIELDS = (
     "id", "provider", "retired_alias_of", "metered_id", "price", "price_error",
@@ -32,8 +39,40 @@ def catalog_unsupported_model_fields(model_id, record, origin):
     return f"{origin}: model {model_id!r}: unsupported model fields: {fields}" if fields else None
 
 
+def catalog_batch_rate_basis_problems(model_id, card, bases):
+    """Check printed cells or stated discounts against every Batch rate in a card."""
+    problems = []
+    present = {field for field in BATCH_ALL_RATE_FIELDS if card.get(field) is not None}
+    if not isinstance(bases, dict) or set(bases) != present:
+        problems.append(f"{model_id}: every stored Batch rate needs exactly one basis")
+        return problems
+    for field, basis in bases.items():
+        if not isinstance(basis, dict) or basis.get("kind") not in ("printed", "stated_discount"):
+            problems.append(f"{model_id}: {field} has invalid Batch basis")
+            continue
+        try:
+            if basis["kind"] == "printed":
+                if set(basis) != {"kind", "cell"} or not basis["cell"].startswith("$"):
+                    raise ValueError
+                expected = Decimal(basis["cell"][1:].replace(",", ""))
+            else:
+                if (set(basis) != {"kind", "sentence", "multiplier", "base"}
+                        or not isinstance(basis["sentence"], str) or not basis["sentence"].strip()
+                        or basis["base"] != BATCH_BASE_FIELDS[field]):
+                    raise ValueError
+                multiplier = Decimal(str(basis["multiplier"]))
+                if not 0 < multiplier <= 1:
+                    raise ValueError
+                expected = Decimal(str(card[basis["base"]])) * multiplier
+            if not expected.is_finite() or expected < 0 or expected != Decimal(str(card[field])):
+                raise ValueError
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            problems.append(f"{model_id}: {field} disagrees with its Batch basis")
+    return problems
+
+
 def catalog_batch_state_problems(model_id, card):
-    """Validate one priced card's sourced Batch state and complete rate pair."""
+    """Validate each stored Batch amount against its recorded vendor basis."""
     state = card.get("batch_state")
     if not isinstance(state, dict) or state.get("state") not in BATCH_STATE_OPTIONS:
         return [f"{model_id}: Batch state must be published, not_offered, or not_stated"]
@@ -47,11 +86,13 @@ def catalog_batch_state_problems(model_id, card):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         problems.append(f"{model_id}: Batch state verified must be a non-future date")
-    present = tuple(card.get(field) is not None for field in BATCH_RATE_FIELDS)
-    if any(present) != all(present):
-        problems.append(f"{model_id}: Batch input and output rates must be supplied together")
-    elif (state["state"] == BATCH_STATE_PUBLISHED) != all(present):
+    present = any(card.get(field) is not None for field in BATCH_ALL_RATE_FIELDS)
+    if (state["state"] == BATCH_STATE_PUBLISHED) != present:
         problems.append(f"{model_id}: Batch state disagrees with published rates")
+    problems.extend(catalog_batch_rate_basis_problems(model_id, card, state.get("rates", {})))
+    long = (card.get("long_prompt") or {}).get("rates")
+    if long is not None:
+        problems.extend(catalog_batch_rate_basis_problems(model_id, long, state.get("long_rates", {})))
     return problems
 
 

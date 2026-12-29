@@ -30,6 +30,7 @@ OMISSION_NOT_OFFERED = "not-offered"
 OMISSION_WORKSPACE_NAME = "workspace"
 OMISSION_BROKEN_MODEL = "rate-omission-unreadable-fixture"
 OMISSION_DECLARED_MODEL = "rate-omission-declared-fixture"
+OMISSION_BATCH_FIELDS = ("batch_in", "batch_out", "batch_cached_in")
 
 
 def _omission_seed_record():
@@ -38,7 +39,9 @@ def _omission_seed_record():
                       **OMISSION_OPTIONAL_RATES, "source": OMISSION_SOURCE,
                       "verified": OMISSION_FIRST_DATE,
                       "batch_state": {"state": "published", "source": OMISSION_SOURCE,
-                                      "verified": OMISSION_FIRST_DATE}}}
+                                      "verified": OMISSION_FIRST_DATE,
+                                      "rates": {field: {"kind": "printed", "cell": f"${OMISSION_OPTIONAL_RATES[field]}"}
+                                                for field in OMISSION_BATCH_FIELDS}}}}
 
 
 def test_same_record_recovers_only_compatible_sourced_rates():
@@ -202,6 +205,7 @@ def test_authored_partial_interval_prices_cache_reads_from_sourced_history():
         for field in OMISSION_OPTIONAL_RATES:
             floor_record["price"].pop(field)
         floor_record["price"]["batch_state"]["state"] = "not_stated"
+        floor_record["price"]["batch_state"]["rates"] = {}
         with patch.object(config, "HOME", home), model_catalog.catalog_authoring_workspace(
                 home / OMISSION_WORKSPACE_NAME, document={"models": {OMISSION_MODEL: floor_record}}):
             def write_partial_interval(document, snapshot):

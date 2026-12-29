@@ -6,7 +6,8 @@ import sys
 
 from . import model_catalog
 from .catalog_seed_rendering import (
-    BATCH_STATE_NOT_STATED, BATCH_STATE_PUBLISHED, catalog_unsupported_model_fields,
+    BATCH_ALL_RATE_FIELDS, BATCH_STATE_NOT_STATED, BATCH_STATE_PUBLISHED,
+    catalog_unsupported_model_fields,
 )
 
 CATALOG_AUTHOR_LOCK_SUFFIX = ".price-author.lock"
@@ -96,12 +97,14 @@ def _build_catalog_authored_price_card(current_price, supplied, rates, source, v
         price.pop(model_catalog.CATALOG_PRICE_NOT_OFFERED_FIELD, None)
     price.update(rates)
     price.update(source=source.strip(), verified=verified)
-    if all(price.get(field) is not None for field in model_catalog.CATALOG_BATCH_RATE_FIELDS):
-        price.setdefault("batch_state", {"state": BATCH_STATE_PUBLISHED,
-                                         "source": source.strip(), "verified": verified})
-    else:
-        price["batch_state"] = {"state": BATCH_STATE_NOT_STATED,
-                                "source": source.strip(), "verified": verified}
+    prior_bases = raw_current.get("batch_state", {}).get("rates", {}) if not changed_base else {}
+    bases = {field: basis for field, basis in prior_bases.items()
+             if price.get(field) == raw_current.get(field) and price.get(field) is not None}
+    batch_fields = {field for field in BATCH_ALL_RATE_FIELDS if price.get(field) is not None}
+    if batch_fields - bases.keys():
+        raise ValueError("new Batch rates require a printed cell or stated discount basis")
+    price["batch_state"] = {"state": BATCH_STATE_PUBLISHED if batch_fields else BATCH_STATE_NOT_STATED,
+                            "source": source.strip(), "verified": verified, "rates": bases}
     price.pop("valid_until", None)
     price["valid_from"] = verified
     return price, raw_current, missing

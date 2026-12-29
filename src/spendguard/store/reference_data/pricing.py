@@ -26,6 +26,7 @@ from typing import Optional
 
 # Authored multipliers and provenance live with all other price data in the catalog.
 from . import model_catalog as _price_catalog
+from .catalog_seed_rendering import BATCH_ALL_RATE_FIELDS
 from .pricing_accessors import set_pricing_accessors
 from . import reference_data_accessors as _pricing_reference_accessors
 
@@ -140,29 +141,14 @@ _pricing_reference_accessors.set_pricing_breadth_snapshot_resolver(_load_pricing
 PRICING_BREADTH_SNAPSHOT = _load_pricing_breadth_snapshot()
 
 
-def _fill_derived_rates(rates, provider, conversion):
-    """Fill cached_in/batch_in/batch_out from in_/out when an authored catalog row omits them (a
-    published rate always wins, so this is a no-op for every row that carries explicit batch rates).
-
-    Batch is a provider-specific fraction of realtime (default 50%; e.g. moonshot 60%), cache-read a
-    fraction of input (10%) — the SAME pricing_conversion SSOT sync.py applies to the breadth layer, so
-    an authored row and a synced row derive identically. Without this an authored row that omits batch
-    (relying on the documented derivation) yields a PRICING entry with no batch_in, and every batch
-    consumer (price()'s batch path, the pricing self-check) raises KeyError on a fresh install."""
+def _fill_derived_rates(rates, conversion):
+    """Fill the legacy cache-read default without inventing Batch prices."""
     in_ = rates.get("in_")
     if in_ is None:
         return rates
     not_offered = rates.get("not_offered_rate_classes") or ()
-    out = rates.get("out")
-    batch_fraction = conversion["batch_fraction_by_provider"].get(
-        (provider or "").strip().lower(), conversion["batch_fraction_default"]
-    )
     if rates.get("cached_in") is None and "cached_in" not in not_offered:
         rates["cached_in"] = round(in_ * conversion["cache_read_fraction_default"], 6)
-    if rates.get("batch_state") is None and rates.get("batch_in") is None and "batch_in" not in not_offered:
-        rates["batch_in"] = round(in_ * batch_fraction, 6)
-    if rates.get("batch_state") is None and out is not None and rates.get("batch_out") is None and "batch_out" not in not_offered:
-        rates["batch_out"] = round(out * batch_fraction, 6)
     return rates
 
 
@@ -181,11 +167,10 @@ def _derive_catalog_pricing_state(snapshot=None):
             for absent_rate in row.get("not_offered_rate_classes", ()):
                 rates.pop(absent_rate, None)
             if row.get("batch_state"):
-                for batch_field in ("batch_in", "batch_out", "batch_cached_in", "batch_cache_write",
-                                    "batch_cache_write_1h", "batch_cache_write_12h"):
+                for batch_field in BATCH_ALL_RATE_FIELDS:
                     if batch_field not in row:
                         rates.pop(batch_field, None)
-            rates = _fill_derived_rates(rates, provider, conversion)
+            rates = _fill_derived_rates(rates, conversion)
             prices[qualified] = rates
             previous = prices.get(model)
             if previous is not None and providers.get(model) != provider and _rate_key(previous) != _rate_key(rates):
@@ -611,7 +596,10 @@ def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creati
     p = price_card_rates_for_prompt(p, in_tok, cache_creation_tok + cache_creation_1h_tok +
                                     cache_creation_12h_tok)
     if batch:
-        pin, pout = p["batch_in"], p["batch_out"]
+        for field, count in (("batch_in", in_tok), ("batch_out", out_tok)):
+            if count and p.get(field) is None:
+                raise PriceUnknownError(f"{field} is not published for this model")
+        pin, pout = p.get("batch_in", 0), p.get("batch_out", 0)
         # THE SECOND COPY OF AN INVENTED RATE, and the more consequential one: this function prices ACTUAL
         # billed usage into the ledger, not a projection. It read `cached_in * 0.5` — the same unsourced
         # stacking assumption that was fixed in estimate.project() while this one was missed, because the

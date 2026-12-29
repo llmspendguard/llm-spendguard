@@ -8,8 +8,41 @@ from pathlib import Path
 
 from spendguard.store.reference_data import model_catalog
 from spendguard.store.reference_data.catalog_seed_rendering import (
-    BATCH_STATE_NOT_OFFERED, BATCH_STATE_NOT_STATED, BATCH_STATE_PUBLISHED,
+    BATCH_ALL_RATE_FIELDS, BATCH_BASE_FIELDS, BATCH_STATE_NOT_OFFERED,
+    BATCH_STATE_NOT_STATED, BATCH_STATE_PUBLISHED,
 )
+
+
+def reviewed_batch_rate_bases(card, provider, identifier, review):
+    """Resolve printed cells first, then only explicitly applicable discounts."""
+    printed = review["printed_rates"].get(identifier, {})
+    additions = set(review["added_discount_fields"].get(identifier, ()))
+    discount = review["discounts"].get(provider)
+    if additions and discount is None:
+        raise ValueError(f"{identifier}: added Batch fields lack a stated discount")
+    rates = {}
+    bases = {}
+    for field in BATCH_ALL_RATE_FIELDS:
+        base = BATCH_BASE_FIELDS[field]
+        cell = printed.get(field)
+        computed = None
+        if field in additions:
+            computed = Decimal(str(card[base])) * Decimal(str(discount["multiplier"]))
+        if cell is not None:
+            if computed is not None and Decimal(cell.removeprefix("$").replace(",", "")) != computed:
+                raise ValueError(f"{identifier}: computed {field} disagrees with printed cell {cell}")
+            rates[field] = float(Decimal(cell.removeprefix("$").replace(",", "")))
+            bases[field] = {"kind": "printed", "cell": cell}
+        elif provider not in review["printed_only_vendors"] and field not in review["absent_rate_fields"].get(identifier, ()):
+            previous = card.get(field)
+            if discount is not None and (previous is not None or field in additions):
+                amount = Decimal(str(card[base])) * Decimal(str(discount["multiplier"]))
+                if previous is not None and field not in additions and Decimal(str(previous)) != amount:
+                    raise ValueError(f"{identifier}: {field} disagrees with stated discount")
+                rates[field] = float(amount)
+                bases[field] = {"kind": "stated_discount", "sentence": discount["sentence"],
+                                "multiplier": discount["multiplier"], "base": base}
+    return rates, bases
 
 
 def apply_batch_state_review(review_path, report_path=None):
@@ -17,70 +50,49 @@ def apply_batch_state_review(review_path, report_path=None):
     records = model_catalog.catalog_seed_document()["models"]
     expected = {identifier for identifier, record in records.items()
                 if (model_catalog.price_for_date_from_record(record) or {}).get("in_") is not None}
-    decisions = {}
-    for identifier in expected:
-        record = records[identifier]
-        card = model_catalog.price_for_date_from_record(record)
-        provider = record["provider"]
-        source = review["vendor_pages"][provider]
-        fact = {"source": source, "verified": review["checked_date"]}
-        published = review["published_rates"].get(identifier)
-        if published is not None:
-            fact["state"] = BATCH_STATE_PUBLISHED
-            if "input_fraction" in published:
-                fact["batch_in"] = float(Decimal(str(card["in_"])) * Decimal(str(published["input_fraction"])))
-                fact["batch_out"] = float(Decimal(str(card["out"])) * Decimal(str(published["input_fraction"])))
-            else:
-                fact.update(published)
-        elif (identifier in review["withdraw_existing_batch"]
-              or identifier in review["explicit_not_offered"]
-              or provider in review["exhaustive_batch_model_lists"]
-              and identifier not in review["exhaustive_batch_model_lists"][provider]):
-            fact["state"] = (BATCH_STATE_NOT_STATED if identifier in review["withdraw_existing_batch"]
-                             else BATCH_STATE_NOT_OFFERED)
-        elif all(card.get(field) is not None for field in model_catalog.CATALOG_BATCH_RATE_FIELDS):
-            fact["state"] = BATCH_STATE_PUBLISHED
-        else:
-            fact["state"] = BATCH_STATE_NOT_STATED
-        decisions[identifier] = fact
-    unknown = (set(review["published_rates"]) | set(review["withdraw_existing_batch"])
-               | set(review["explicit_not_offered"])) - expected
-    if unknown:
-        raise ValueError(f"review names unpriced or unknown models: {sorted(unknown)}")
+    named = (set(review["printed_rates"]) | set(review["added_discount_fields"])
+             | set(review["withdraw_existing_batch"]) | set(review["explicit_not_offered"]))
+    if named - expected:
+        raise ValueError(f"review names unpriced or unknown models: {sorted(named - expected)}")
 
     def apply_review_to_seed(document, snapshot):
-        for identifier, fact in decisions.items():
+        for identifier in expected:
             record = document["models"][identifier]
             provider = record["provider"]
             cards = [record.get("price"), *(record.get("price_intervals") or [])]
             for card in cards:
                 if not isinstance(card, dict) or card.get("in_") is None:
                     continue
-                state = fact["state"]
-                if state == BATCH_STATE_PUBLISHED:
-                    for field in model_catalog.CATALOG_BATCH_RATE_FIELDS:
-                        if field in fact:
-                            card[field] = fact[field]
-                    if any(card.get(field) is None for field in model_catalog.CATALOG_BATCH_RATE_FIELDS):
-                        state = BATCH_STATE_NOT_STATED
-                    if "batch_cached_in" in fact:
-                        card["batch_cached_in"] = fact["batch_cached_in"]
-                    elif (state == BATCH_STATE_PUBLISHED and card.get("cached_in") is not None
-                          and provider in review["batch_cached_fraction_by_vendor"]):
-                        fraction = Decimal(str(review["batch_cached_fraction_by_vendor"][provider]))
-                        card["batch_cached_in"] = float(Decimal(str(card["cached_in"])) * fraction)
-                if state != BATCH_STATE_PUBLISHED:
-                    for field in (*model_catalog.CATALOG_BATCH_RATE_FIELDS, "batch_cached_in",
-                                  "batch_cache_write", "batch_cache_write_1h", "batch_cache_write_12h"):
-                        card.pop(field, None)
+                excluded = (identifier in review["withdraw_existing_batch"]
+                            or identifier in review["explicit_not_offered"]
+                            or provider in review["exhaustive_batch_model_lists"]
+                            and identifier not in review["exhaustive_batch_model_lists"][provider])
+                rates, bases = ({}, {}) if excluded else reviewed_batch_rate_bases(
+                    card, provider, identifier, review)
+                for field in BATCH_ALL_RATE_FIELDS:
+                    card.pop(field, None)
+                card.update(rates)
+                state = (BATCH_STATE_NOT_STATED if identifier in review["withdraw_existing_batch"]
+                         else BATCH_STATE_NOT_OFFERED if excluded else
+                         BATCH_STATE_PUBLISHED if rates else BATCH_STATE_NOT_STATED)
                 unavailable = set(card.get("not_offered_rate_classes") or ())
-                unavailable.difference_update(model_catalog.CATALOG_BATCH_RATE_FIELDS)
+                unavailable.difference_update(BATCH_ALL_RATE_FIELDS)
                 if unavailable:
                     card["not_offered_rate_classes"] = sorted(unavailable)
                 else:
                     card.pop("not_offered_rate_classes", None)
-                card["batch_state"] = {"state": state, "source": fact["source"],
-                                       "verified": fact["verified"]}
+                card["batch_state"] = {"state": state, "source": review["vendor_pages"][provider],
+                                       "verified": review["checked_date"], "rates": bases}
+                long = (card.get("long_prompt") or {}).get("rates")
+                if long is not None:
+                    long_review = {**review, "printed_rates": review["printed_long_rates"],
+                                   "added_discount_fields": {}}
+                    long_rates, long_bases = reviewed_batch_rate_bases(
+                        long, provider, identifier, long_review)
+                    for field in BATCH_ALL_RATE_FIELDS:
+                        long.pop(field, None)
+                    long.update(long_rates)
+                    card["batch_state"]["long_rates"] = long_bases
 
     model_catalog.author_catalog_records(apply_review_to_seed, reason=review["reason"], layer="seed")
     if report_path is not None:
