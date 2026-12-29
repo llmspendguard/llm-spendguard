@@ -51,8 +51,10 @@ def main():
     ck("sorted by input price ascending", ins == sorted(ins), str(ins))
 
     # ── per-provider filtering ──
-    ck("embedding_models('voyage') → voyage only",
-       [p for p, _m in model_catalog.embedding_models("voyage")] == ["voyage"],
+    ck("embedding_models('voyage') → every Voyage embedding",
+       set(model_catalog.embedding_models("voyage"))
+       == {("voyage", m) for m, rec in model_catalog.all_records().items()
+           if rec.get("provider") == "voyage" and rec.get("capabilities", {}).get("mode") == "embedding"},
        str(model_catalog.embedding_models("voyage")))
     ck("embedding_models('nope') → [] (honest absence, no fallback)", model_catalog.embedding_models("nope") == [])
 

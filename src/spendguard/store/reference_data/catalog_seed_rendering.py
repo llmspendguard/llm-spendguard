@@ -18,6 +18,9 @@ BATCH_ALL_RATE_FIELDS = (*BATCH_RATE_FIELDS, *BATCH_OPTIONAL_RATE_FIELDS)
 BATCH_BASE_FIELDS = {"batch_in": "in_", "batch_out": "out", "batch_cached_in": "cached_in",
                      "batch_cache_write": "cache_write", "batch_cache_write_1h": "cache_write_1h",
                      "batch_cache_write_12h": "cache_write_12h"}
+# Shared vocabulary for catalog authoring checks and offline seed generation.
+CATALOG_MODEL_MODES = frozenset(("agent", "audio", "chat", "embedding", "image", "live",
+                                 "moderation", "other", "rerank", "responses", "video", "vision"))
 
 MODEL_SCALAR_FIELDS = (
     "id", "provider", "retired_alias_of", "metered_id", "price", "price_error",

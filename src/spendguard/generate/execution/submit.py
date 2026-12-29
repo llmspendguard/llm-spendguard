@@ -36,6 +36,7 @@ AUDIT_DIR = str(_HOME / SUBMISSION_AUDIT_DIRECTORY)
 CHAT_BATCH_REQUEST_FILENAME = "requests.jsonl"
 CHAT_BATCH_REQUEST_DIRECTORY_PREFIX = "spendguard-batch-req-"
 EMBEDDING_OUTPUT_BASIS = "embeddings(out=0)"
+OPENAI_EMBEDDINGS_BATCH_ENDPOINT = "/v1/embeddings"
 PREFLIGHT_OUTPUT_TOKEN_CAP = 16
 _owned_chat_batch_directories = {}
 
@@ -120,16 +121,15 @@ def estimate_openai_batch_row(row, fallback_model=None, *, intent=None, declared
     endpoint = row.get("url")
     if endpoint is None and "messages" in body:
         endpoint = "/v1/chat/completions"
-    if endpoint not in ("/v1/chat/completions", "/v1/responses", "/v1/embeddings"):
+    if endpoint not in ("/v1/chat/completions", "/v1/responses", OPENAI_EMBEDDINGS_BATCH_ENDPOINT):
         raise UnsupportedBatchEndpoint(f"unsupported batch endpoint: {endpoint!r}")
     record = model_record(model) or {}
     kind = (record.get("capabilities") or {}).get("mode")
-    if kind == "embedding" and endpoint != "/v1/embeddings":
-        raise ValueError(f"embedding model {model!r} cannot use batch endpoint {endpoint!r}")
-    if kind and kind != "embedding" and endpoint == "/v1/embeddings":
-        raise ValueError(f"model {model!r} is not an embedding model")
+    # Rerank has no supported batch endpoint; embedding models require their own endpoint.
+    if kind == "rerank" or (kind and (kind == "embedding") != (endpoint == OPENAI_EMBEDDINGS_BATCH_ENDPOINT)):
+        raise ValueError(f"{kind} model {model!r} cannot use batch endpoint {endpoint!r}")
     count = lambda text: _count_tokens(text, model)  # noqa: E731
-    if endpoint == "/v1/embeddings":
+    if endpoint == OPENAI_EMBEDDINGS_BATCH_ENDPOINT:
         value = body.get("input")
         items = value if isinstance(value, list) else [value]
         if items and all(isinstance(item, int) for item in items):
@@ -416,7 +416,7 @@ def _preflight_first_request(provider, first_request, endpoint, *, deadline_at=N
             client = OpenAI(api_key=_api_key("OPENAI_API_KEY"))
             if deadline_at is not None:
                 client = client.with_options(max_retries=_BATCH_ADMISSION_RETRIES)
-            if endpoint == "/v1/embeddings":
+            if endpoint == OPENAI_EMBEDDINGS_BATCH_ENDPOINT:
                 client.embeddings.create(**body, **_batch_admission_options(deadline_at, "preflight"))             # one input → cheap; exercises model id / auth / dimensions
             else:
                 from spendguard.store.reference_data import models

@@ -49,6 +49,7 @@ from spendguard.analyze.assurance.capability_readiness import (
 
 ACCEPTANCE_ATTESTATION_PREFIX = "spendguard-release-acceptance: "
 ACCEPTANCE_ATTESTED_FIELDS = ("commit", "wheel_content_sha256", "results", "waivers")
+PROMPT_ANSWERING_CATALOG_MODES = frozenset(("agent", "chat", "live", "responses", "vision"))
 WHEEL_PACKAGE_PREFIX = "spendguard/"
 WHEEL_SOURCE_ROOT = "src/"
 WHEEL_IDENTITY_METADATA_FIELDS = ("Name", "Version", "Requires-Python")
@@ -86,8 +87,8 @@ def load_acceptance_promises():
     return promises
 
 
-def embedding_only_providers():
-    """Metered providers whose catalogued models are all embeddings: they have no prompt to answer."""
+def non_prompt_answering_providers():
+    """Metered providers with catalogued kinds that cannot answer a prompt."""
     from spendguard.generate.execution.execution_accessors import PROVIDERS as execution_provider_declarations
     from spendguard.store.reference_data.model_catalog import all_records as catalogued_model_records
     modes = {}
@@ -95,7 +96,9 @@ def embedding_only_providers():
         capabilities = record.get("capabilities")
         mode = capabilities.get("mode") if isinstance(capabilities, dict) else None
         modes.setdefault(record.get("provider"), set()).add(mode)
-    return tuple(sorted(provider for provider in execution_provider_declarations if modes.get(provider) == {"embedding"}))
+    return tuple(sorted((provider, tuple(sorted(modes[provider])))
+                        for provider in execution_provider_declarations
+                        if modes.get(provider) and not modes[provider].intersection(PROMPT_ANSWERING_CATALOG_MODES)))
 
 
 def acceptance_route_names(route_kind):
@@ -107,7 +110,8 @@ def acceptance_route_names(route_kind):
     if route_kind == "agentic_plan_lane":
         return tuple(sorted(lane for lane in all_lanes() if lane_spec(lane).get("agentic")))
     if route_kind == "metered_provider":
-        return tuple(sorted(set(execution_provider_declarations) - set(embedding_only_providers())))
+        return tuple(sorted(set(execution_provider_declarations) -
+                            {provider for provider, _ in non_prompt_answering_providers()}))
     if route_kind in ("metered_api", "host"):
         return ("any",)
     raise ValueError(f"Unknown acceptance route kind: {route_kind}")
@@ -3947,7 +3951,8 @@ def run_release_acceptance(*, commit: str = "HEAD", wheel: str | None = None,
         return {"state": "estimate", "exit_code": 0, "commit": commit, "phase": phase,
                 "pythons": {edge: python["version"] for edge, python in pythons.items()},
                 "estimate": estimate_release_acceptance(rows, promises),
-                "not_applicable": [f"{provider}: embedding models only" for provider in embedding_only_providers()]}
+                "not_applicable": [f"{provider}: {', '.join(modes)} models only"
+                                   for provider, modes in non_prompt_answering_providers()]}
     path, identity = _acceptance_wheel(wheel, commit, phase, root)
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     previous_path = acceptance_record_path(commit, identity["content_sha256"])

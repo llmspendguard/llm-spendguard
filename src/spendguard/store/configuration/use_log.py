@@ -23,6 +23,8 @@ USE_LOG_LOCK_WAIT_SECONDS = 0.5
 USE_LOG_LOCK_RETRY_SECONDS = 0.01
 USE_LOG_DEFAULT_READ_LIMIT = 100
 USE_LOG_TAIL_CHUNK_BYTES = 4096
+# File times can lag the clock: a few milliseconds on Linux, up to two seconds on the coarsest file systems.
+USE_LOG_FILE_TIME_LAG_SECONDS = 2.0
 _USE_CURRENT = contextvars.ContextVar("spendguard_use", default=None)
 _USE_WARNING_LOCK = threading.Lock()
 _USE_WARNED = False
@@ -405,7 +407,7 @@ def read_use_log(*, since: str | None = None, until: str | None = None,
     filters = (since, until, surface, operation, outcome)
     for source in sources:
         try:
-            if since_epoch is not None and source.stat().st_mtime < since_epoch:
+            if since_epoch is not None and source.stat().st_mtime + USE_LOG_FILE_TIME_LAG_SECONDS < since_epoch:
                 continue
             unreadable += _scan_use_log_source(source, starts, retain, filters)
         except (OSError, UnicodeError):
