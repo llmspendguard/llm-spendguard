@@ -7,16 +7,31 @@ _SQL_IDENTIFIER_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _INDEX_NAME_DIGEST_CHARACTERS = 12
 SEARCH_INDEX_INSTALL_SAVEPOINT = "install_search_index"
 CALL_SEARCH_INDEX_DEFINITIONS = (
-    ("idx_calls_ts", "CREATE INDEX IF NOT EXISTS idx_calls_ts ON calls(ts DESC, id ASC)"),
-    ("idx_calls_model_recent", "CREATE INDEX IF NOT EXISTS idx_calls_model_recent ON calls(model, ts DESC, id ASC)"),
-    ("idx_calls_provider_recent", "CREATE INDEX IF NOT EXISTS idx_calls_provider_recent ON calls(provider, ts DESC, id ASC)"),
-    ("idx_calls_intent", "CREATE INDEX IF NOT EXISTS idx_calls_intent ON calls(intent, ts DESC, id ASC)"),
-    ("idx_calls_project_recent", "CREATE INDEX IF NOT EXISTS idx_calls_project_recent ON calls(project, ts DESC, id ASC)"),
+    ("idx_calls_ts", "CREATE INDEX IF NOT EXISTS idx_calls_ts ON calls(ts)"),
+    ("idx_calls_ts_recent", "CREATE INDEX IF NOT EXISTS idx_calls_ts_recent ON calls(ts DESC, id ASC)"),
+    ("idx_calls_model_recent", "CREATE INDEX IF NOT EXISTS idx_calls_model_recent ON calls(model, ts DESC, id ASC) WHERE model IS NOT NULL"),
+    ("idx_calls_provider_recent", "CREATE INDEX IF NOT EXISTS idx_calls_provider_recent ON calls(provider, ts DESC, id ASC) WHERE provider IS NOT NULL"),
+    ("idx_calls_intent", "CREATE INDEX IF NOT EXISTS idx_calls_intent ON calls(intent)"),
+    ("idx_calls_intent_recent", "CREATE INDEX IF NOT EXISTS idx_calls_intent_recent ON calls(intent, ts DESC, id ASC) WHERE intent IS NOT NULL"),
+    ("idx_calls_intent_model_usage", "CREATE INDEX IF NOT EXISTS idx_calls_intent_model_usage ON calls(intent, model) WHERE model IS NOT NULL"),
+    ("idx_calls_project_recent", "CREATE INDEX IF NOT EXISTS idx_calls_project_recent ON calls(project, ts DESC, id ASC) WHERE project IS NOT NULL"),
 )
 
 
 def _normalized_search_index_sql(definition):
     return " ".join(definition.casefold().replace("if not exists ", "").split())
+
+
+def search_index_definitions_installed(connection, definitions):
+    """Check index identity from schema metadata without reading the indexed table."""
+    installed = dict(connection.execute(
+        "SELECT name,sql FROM sqlite_master WHERE type='index'"
+    ).fetchall())
+    return all(
+        name in installed and installed[name] is not None
+        and _normalized_search_index_sql(installed[name]) == _normalized_search_index_sql(definition)
+        for name, definition in definitions
+    )
 
 
 def install_search_index_if_needed(connection, index_name, definition):

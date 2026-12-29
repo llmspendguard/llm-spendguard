@@ -20,7 +20,7 @@ from typing import Optional
 from ... import config
 from ..configuration import new_fork_reset_ledger_state
 from ...schema_indexes import (CALL_SEARCH_INDEX_DEFINITIONS, ensure_ordered_index_coverage,
-                               install_search_index_if_needed)
+                               install_search_index_if_needed, search_index_definitions_installed)
 from ...ledger_schema_migrations import (own_spend_ledger_schema_reads, nano_schema_migration_completed,
                      record_nano_schema_migration_completion, CALL_NANO_SCHEMA_MIGRATION)
 from spendguard.store.money_ledger import (ensure_ledger_utc_ms_column,
@@ -576,7 +576,8 @@ def _initialize_call_observation_nano_schema(c):
     ensure_ordered_index_coverage(c, "calls", ("kind", "ts"))
     ensure_ordered_index_coverage(c, "calls", ("kind", "provider", "model", "intent"))
     ensure_ordered_index_coverage(c, "calls", ("finish", "ts"))
-    if c.execute("SELECT 1 FROM calls LIMIT 1").fetchone() is None:
+    if (not search_index_definitions_installed(c, CALL_SEARCH_INDEX_DEFINITIONS)
+            and c.execute("SELECT 1 FROM calls LIMIT 1").fetchone() is None):
         for search_index_name, search_index_sql in CALL_SEARCH_INDEX_DEFINITIONS:
             install_search_index_if_needed(c, search_index_name, search_index_sql)
     from . import routing_audit

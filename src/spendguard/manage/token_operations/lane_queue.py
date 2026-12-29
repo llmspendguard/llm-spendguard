@@ -49,7 +49,8 @@ import traceback
 import uuid
 
 from ... import config
-from spendguard.store.money_ledger.schema_indexes import install_search_index_if_needed, maintain_call_search_index
+from spendguard.store.money_ledger.schema_indexes import (install_search_index_if_needed,
+    maintain_call_search_index, search_index_definitions_installed)
 
 _MAINTENANCE_STATUS_DEADLINE = contextvars.ContextVar("maintenance_status_deadline", default=None)
 _RECEIPT_QUEUE_READ_STRICT = contextvars.ContextVar("receipt_queue_read_strict", default=False)
@@ -67,16 +68,30 @@ QUEUE_ARCHIVE_INDEX_PREFIX = "queue_archive_index_"
 QUEUE_ARCHIVE_FILENAME = "lane_queue_archive.jsonl"
 QUEUE_LEASE_ORDER_SQL = ("priority DESC, (sla_class='realtime') DESC, "
                          "(deadline_ts IS NULL) ASC, deadline_ts ASC, id ASC")
+QUEUE_BATCH_ORDER_SQL = "priority DESC, id"
+QUEUE_BLOCKED_EXPIRY_INDEX_NAME = "lane_queue_blocked_expiry"
+QUEUE_TERMINAL_RETENTION_INDEX_NAME = "lane_queue_terminal_retention"
+QUEUE_STATUS_SCAN_HINT_SQL = "NOT INDEXED"
+QUEUE_DEADLINE_SEARCH_INDEX_DEFINITION = (
+    "lane_queue_state_deadline", "CREATE INDEX IF NOT EXISTS lane_queue_state_deadline "
+    "ON lane_queue(state, deadline_ts)")
 QUEUE_SEARCH_INDEX_DEFINITIONS = (
-    ("lane_queue_pick", "CREATE INDEX IF NOT EXISTS lane_queue_pick ON lane_queue("
+    ("lane_queue_pick", "CREATE INDEX IF NOT EXISTS lane_queue_pick ON lane_queue(state, priority DESC, id)"),
+    ("lane_queue_pick_sla", "CREATE INDEX IF NOT EXISTS lane_queue_pick_sla ON lane_queue("
      "state, " + QUEUE_LEASE_ORDER_SQL + ")"),
     ("lane_queue_intent_pick", "CREATE INDEX IF NOT EXISTS lane_queue_intent_pick ON lane_queue("
      "state, intent, " + QUEUE_LEASE_ORDER_SQL + ")"),
-    ("lane_queue_state_deadline", "CREATE INDEX IF NOT EXISTS lane_queue_state_deadline "
-     "ON lane_queue(state, deadline_ts)"),
+    QUEUE_DEADLINE_SEARCH_INDEX_DEFINITION,
     ("lane_queue_state_lease_until", "CREATE INDEX IF NOT EXISTS lane_queue_state_lease_until "
      "ON lane_queue(state, lease_until)"),
 )
+
+
+def queue_deadline_expiration_index_hint(connection):
+    """Use the deadline search when complete; a partial installation keeps the old scan."""
+    if search_index_definitions_installed(connection, (QUEUE_DEADLINE_SEARCH_INDEX_DEFINITION,)):
+        return "INDEXED BY " + QUEUE_DEADLINE_SEARCH_INDEX_DEFINITION[0]
+    return "NOT INDEXED"
 
 
 def maintain_queue_search_index(connection):
@@ -242,7 +257,8 @@ def _ensure_queue_schema(c):
     from .lane_queue_collection import ensure_queue_collection_schema
     ensure_queue_collection_schema(c)
     # index the lease hot-path (pick highest-priority oldest pending) so a deep backlog stays cheap to poll.
-    if c.execute("SELECT 1 FROM lane_queue LIMIT 1").fetchone() is None:
+    if (not search_index_definitions_installed(c, QUEUE_SEARCH_INDEX_DEFINITIONS)
+            and c.execute("SELECT 1 FROM lane_queue LIMIT 1").fetchone() is None):
         for search_index_name, search_index_sql in QUEUE_SEARCH_INDEX_DEFINITIONS:
             install_search_index_if_needed(c, search_index_name, search_index_sql)
     # index the PURGE path (terminal rows older than a cutoff). Without this, purge narrowed by state then SCANNED
@@ -420,7 +436,7 @@ def migrate_from_ledger():
             if not lc.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lane_queue'").fetchone():
                 return {"moved": 0, "dropped": False, "note": "ledger has no lane_queue table (already migrated)"}
             src_cols = [r[1] for r in lc.execute("PRAGMA table_info(lane_queue)")]
-            live = lc.execute("SELECT %s FROM lane_queue WHERE state NOT IN ('done','failed')"
+            live = lc.execute("SELECT %s FROM lane_queue WHERE state NOT IN ('done','failed') ORDER BY id"
                               % ",".join(src_cols)).fetchall()
         moved = 0
         if live:
@@ -452,7 +468,7 @@ def migrate_from_ledger():
         def drop_migrated_ledger_queue_table():
             source = current_ledger_writer_connection(ledger)
             source.execute("BEGIN IMMEDIATE")
-            current = source.execute("SELECT %s FROM lane_queue WHERE state NOT IN ('done','failed')"
+            current = source.execute("SELECT %s FROM lane_queue WHERE state NOT IN ('done','failed') ORDER BY id"
                                      % ",".join(src_cols)).fetchall()
             if current != live:
                 raise RuntimeError("queue_migration_source_changed")
@@ -672,8 +688,10 @@ def queue_gate_blocked_summary():
     `reauthorizable` is false for direct-call records: no caller waits for them, so no signature may make them run."""
     with contextlib.closing(_queue_readonly_preview_connection()) as connection:
         rows = connection.execute("SELECT intent,gate_sig,state,COUNT(*),MIN(created_ts), defer_until FROM lane_queue "
+                                  + QUEUE_STATUS_SCAN_HINT_SQL + " "
                                   "WHERE state IN ('pending','leased','gate_blocked') "
-                                  "GROUP BY intent,gate_sig,state,defer_until").fetchall()
+                                  "GROUP BY intent,gate_sig,state,defer_until "
+                                  "ORDER BY intent,gate_sig,state,defer_until").fetchall()
     grouped = {}
     status_by_signature = {}
     bindings = {}
@@ -685,6 +703,7 @@ def queue_gate_blocked_summary():
         entry = grouped.setdefault((intent, reason), {"intent": intent, "count": 0, "oldest_ts": oldest,
                                                       "reason": reason, "reauthorizable": bool(signature)})
         entry["count"] += count
+        entry["reauthorizable"] = entry["reauthorizable"] and bool(signature)
         entry[state] = entry.get(state, 0) + count
         entry["parked_pending"] = entry.get("parked_pending", 0) + (count if state == "pending" and defer_until and defer_until > now else 0)
         if oldest and (not entry["oldest_ts"] or oldest < entry["oldest_ts"]):
@@ -769,7 +788,7 @@ def enqueue_queue_claims(intent, tasks, system=None, reasoning=None, priority=0,
                     if row is None:
                         # Prefer a completed row over in-flight work; both retain their submitter claims.
                         row = cur.execute(
-                            "SELECT id,state,claim_tokens,has_plain_submitter FROM lane_queue WHERE fingerprint=? AND state IN ('pending','leased','admitted','queued_batch','done') AND gate_sig=? "
+                            "SELECT id,state,claim_tokens,has_plain_submitter FROM lane_queue INDEXED BY lane_queue_fingerprint WHERE fingerprint=? AND state IN ('pending','leased','admitted','queued_batch','done') AND gate_sig=? "
                             "ORDER BY (state='done') DESC, id ASC LIMIT 1", (fp, gate_sig)).fetchone()
                     if row is not None:
                         hit, state, stored_claims, has_plain = row
@@ -818,7 +837,7 @@ def dedup_pending_against_done(chunk=5000):
         while True:
             with _queue_op() as c:
                 rows = c.execute("SELECT id, intent, task, system, reasoning FROM lane_queue "
-                                 "WHERE fingerprint IS NULL LIMIT ?", (int(chunk),)).fetchall()
+                                 "WHERE fingerprint IS NULL ORDER BY id LIMIT ?", (int(chunk),)).fetchall()
                 if not rows:
                     break
                 c.executemany("UPDATE lane_queue SET fingerprint=? WHERE id=?",
@@ -833,12 +852,12 @@ def dedup_pending_against_done(chunk=5000):
         with _queue_op() as c:
             cur = c.execute(
                 "UPDATE lane_queue SET "
-                "  result=(SELECT d.result FROM lane_queue d WHERE d.fingerprint=lane_queue.fingerprint "
-                "          AND d.state='done' AND d.result IS NOT NULL AND d.result!='' LIMIT 1), "
+                "  result=(SELECT d.result FROM lane_queue d INDEXED BY lane_queue_fingerprint WHERE d.fingerprint=lane_queue.fingerprint "
+                "          AND d.state='done' AND d.result IS NOT NULL AND d.result!='' ORDER BY d.id LIMIT 1), "
                 "  state='done', lane='content-addressed-dedup', billed=0, lease_until=NULL, defer_until=NULL, "
                 "  terminal_reason='content_addressed_dedup',terminal_ts=?,updated_ts=? "
                 "WHERE state='pending' AND fingerprint IS NOT NULL AND EXISTS ("
-                "  SELECT 1 FROM lane_queue d WHERE d.fingerprint=lane_queue.fingerprint AND d.state='done' "
+                "  SELECT 1 FROM lane_queue d INDEXED BY lane_queue_fingerprint WHERE d.fingerprint=lane_queue.fingerprint AND d.state='done' "
                           "          AND d.result IS NOT NULL AND d.result!='')", (now, now))
             settled = cur.rowcount
             c.commit()
@@ -987,7 +1006,8 @@ def lease(n, worker=None, lease_s=None, row_ids=None):
             try:
                 # A dead synchronous hold may never become a later purchase, even if its
                 # cleanup write failed. Deadline is durable admission evidence.
-                c.execute("UPDATE lane_queue SET state='failed', result=?, result_payload=?, batch_handle=NULL, batch_model=NULL,  result_gap=NULL, result_migrated=1, lease_until=NULL,terminal_reason='deadline_exceeded',terminal_ts=?,updated_ts=? "
+                c.execute("UPDATE lane_queue " + queue_deadline_expiration_index_hint(c)
+                          + " SET state='failed', result=?, result_payload=?, batch_handle=NULL, batch_model=NULL,  result_gap=NULL, result_migrated=1, lease_until=NULL,terminal_reason='deadline_exceeded',terminal_ts=?,updated_ts=? "
                           "WHERE state IN ('leased','pending') AND deadline_ts IS NOT NULL AND deadline_ts<=?",
                           (deadline_audit, deadline_payload, now, now, now))
                 # reclaim expired leases: exhausted → failed, else → pending (retryable). attempts was already
@@ -1341,7 +1361,7 @@ def collect_batched(limit=2000, model=None):
     model = model or config._cfg_get("advisor", "batch_model", None)
     try:
         with _queue_op() as c:
-            rows = c.execute("SELECT id, intent, result, batch_handle, batch_model, result_payload, result_gap FROM lane_queue WHERE state='queued_batch' LIMIT ?",
+            rows = c.execute("SELECT id, intent, result, batch_handle, batch_model, result_payload, result_gap FROM lane_queue WHERE state='queued_batch' ORDER BY " + QUEUE_BATCH_ORDER_SQL + " LIMIT ?",
                              (int(limit),)).fetchall()
     except Exception as _e:
         from ... import provider_tokens as _pt
@@ -1461,7 +1481,7 @@ def batched_rows(batch_id):
     try:
         with _queue_op() as c:
             rows = c.execute("SELECT id, task, system, reasoning, result, batch_handle, result_payload, result_gap FROM lane_queue "
-                             "WHERE state='queued_batch'").fetchall()
+                             "WHERE state='queued_batch' ORDER BY " + QUEUE_BATCH_ORDER_SQL).fetchall()
     except Exception as _e:
         from ... import provider_tokens as _pt
         if _pt._stop_or_locked(_e):
@@ -2242,10 +2262,12 @@ def pending_counts(realtime_only=True):
     try:
         with _queue_op() as c:
             if realtime_only:
-                rows = c.execute("SELECT intent, COUNT(*) FROM lane_queue WHERE state='pending' AND "
+                rows = c.execute("SELECT intent, COUNT(*) FROM lane_queue INDEXED BY "
+                                 + QUEUE_TERMINAL_RETENTION_INDEX_NAME + " WHERE state='pending' AND "
                                  "COALESCE(sla_class,'realtime')!='batch' GROUP BY intent").fetchall()
             else:
-                rows = c.execute("SELECT intent, COUNT(*) FROM lane_queue WHERE state='pending' "
+                rows = c.execute("SELECT intent, COUNT(*) FROM lane_queue INDEXED BY "
+                                 + QUEUE_TERMINAL_RETENTION_INDEX_NAME + " WHERE state='pending' "
                                  "GROUP BY intent").fetchall()
         return {r[0]: int(r[1]) for r in rows if r[0]}
     except Exception as _e:
@@ -2389,7 +2411,7 @@ def _archive_then_delete_queue_pass(where_sql, where_parameters, archive_path, c
             queue_connection.execute("BEGIN IMMEDIATE")
             try:
                 rows = queue_connection.execute(
-                    f"SELECT {','.join(cols)} FROM lane_queue WHERE {where_sql} ORDER BY updated_ts LIMIT ?",
+                    f"SELECT {','.join(cols)} FROM lane_queue WHERE {where_sql} ORDER BY updated_ts,id LIMIT ?",
                     (*where_parameters, chunk)).fetchall()
                 if not rows:
                     queue_connection.execute("COMMIT")
@@ -2421,7 +2443,7 @@ def _expire_blocked_queue_prompts(chunk):
                 "UPDATE lane_queue SET state='prompt_expired',task=NULL,system=NULL,"
                 "terminal_ts=COALESCE(terminal_ts,updated_ts) WHERE id IN "
                 "(SELECT id FROM lane_queue WHERE state='gate_blocked' AND updated_utc_ms<? "
-                "ORDER BY updated_utc_ms LIMIT ?)", (cutoff, chunk))
+                "ORDER BY updated_utc_ms,id LIMIT ?)", (cutoff, chunk))
             count = cursor.rowcount
         expired += count
         if count < chunk:
@@ -2484,7 +2506,7 @@ def _archive_then_retire_stale_queue_pass(where_sql, where_parameters, archive_p
             queue_connection.execute("BEGIN IMMEDIATE")
             try:
                 rows = queue_connection.execute(
-                    f"SELECT {','.join(columns)} FROM lane_queue WHERE {where_sql} ORDER BY updated_ts LIMIT ?",
+                    f"SELECT {','.join(columns)} FROM lane_queue WHERE {where_sql} ORDER BY updated_ts,id LIMIT ?",
                     (*where_parameters, chunk)).fetchall()
                 if not rows:
                     queue_connection.execute("COMMIT")
@@ -2578,16 +2600,18 @@ def queue_management_plan(stale_days=None, retain_days=None):
                 "SELECT state,intent,COUNT(*),MIN(created_ts),MAX(created_ts) FROM lane_queue "
                 "WHERE state='leased' AND lease_until<? GROUP BY state,intent ORDER BY state,intent", (now,)).fetchall()
             stale = queue_connection.execute(
-                "SELECT state,intent,COUNT(*),MIN(created_ts),MAX(created_ts) FROM lane_queue "
+                "SELECT state,intent,COUNT(*),MIN(created_ts),MAX(created_ts) FROM lane_queue INDEXED BY "
+                + QUEUE_BLOCKED_EXPIRY_INDEX_NAME + " "
                 "WHERE state IN ('pending','leased') AND (state='pending' OR lease_until<?) "
                 "AND ((deadline_ts IS NOT NULL AND deadline_ts<?) OR created_ts<?) "
                 "GROUP BY state,intent ORDER BY state,intent", (now, now, stale_cutoff)).fetchall()
             terminal = queue_connection.execute(
-                "SELECT state,intent,COUNT(*),MIN(COALESCE(terminal_ts,created_ts)),MAX(COALESCE(terminal_ts,created_ts)) FROM lane_queue "
+                "SELECT state,intent,COUNT(*),MIN(COALESCE(terminal_ts,created_ts)),MAX(COALESCE(terminal_ts,created_ts)) FROM lane_queue INDEXED BY "
+                + QUEUE_BLOCKED_EXPIRY_INDEX_NAME + " "
                 "WHERE state IN ('done','failed','retired') AND COALESCE(terminal_ts,created_ts)<? GROUP BY state,intent ORDER BY state,intent",
                 (terminal_cutoff,)).fetchall()
             ready = queue_connection.execute(
-                "SELECT COUNT(*) FROM lane_queue WHERE state='pending' "
+                "SELECT COUNT(*) FROM lane_queue INDEXED BY " + QUEUE_TERMINAL_RETENTION_INDEX_NAME + " WHERE state='pending' "
                 "AND (defer_until IS NULL OR defer_until<=?)", (now,)).fetchone()[0]
         grouped = lambda rows: [{"state": row[0], "intent": row[1], "count": row[2],
                                  "oldest_ts": row[3], "newest_ts": row[4]} for row in rows]
