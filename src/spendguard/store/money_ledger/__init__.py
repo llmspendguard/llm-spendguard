@@ -3,6 +3,10 @@ from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
     "drain_spend_deadletter_events": "spendguard.store.money_ledger.ledger_deadletter:drain_spend_deadletter_events",
+    "maintain_spend_deadletter_outcomes": "spendguard.store.money_ledger.ledger_deadletter_outcomes:maintain_spend_deadletter_outcomes",
+    "spend_deadletter_outcome_path": "spendguard.store.money_ledger.ledger_deadletter_outcomes:spend_deadletter_outcome_path",
+    "spend_deadletter_review_health": "spendguard.store.money_ledger.ledger_deadletter_outcomes:spend_deadletter_review_health",
+    "LEDGER_DEADLETTER_OUTCOME_PENDING_SUFFIX": "spendguard.store.money_ledger.ledger_deadletter_outcomes:LEDGER_DEADLETTER_OUTCOME_PENDING_SUFFIX",
     "LLM_USD_COLS": "spendguard.store.money_ledger.ledger:LLM_USD_COLS",
     "maintain_closed_day_rollups": "spendguard.store.money_ledger.ledger:maintain_closed_day_rollups",
     "reporting_rollup_open_day": "spendguard.store.money_ledger.ledger_daily_rollup:reporting_rollup_open_day",

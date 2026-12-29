@@ -14,6 +14,8 @@ BULK_LANE_DEFAULT_TOKENS_PER_SECOND = 20.0
 BULK_LANE_DEADLINE_CEILING_S = 1800.0
 LANE_DEFAULT_TIMEOUT_S = 300       # wait for a direct executor call that states no timeout
 LEDGER_SPACE_INTERVAL_SECONDS_DEFAULT = 24.0 * 60.0 * 60.0
+LEDGER_DEADLETTER_DRAIN_MAX_ROWS = 1024
+LEDGER_DEADLETTER_OUTCOME_MAX_BYTES = 64 * 1024 * 1024
 
 from spendguard.store.configuration.config_store import (  # absolute so runpy.run_path(config.__file__) can re-exec this module
     DEFAULT_SPENDGUARD_HOME as DEFAULT_SPENDGUARD_HOME,

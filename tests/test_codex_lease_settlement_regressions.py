@@ -137,6 +137,26 @@ def test_journal_pending_lease_prevents_reaping(tmp_path, monkeypatch):
     deletion.assert_not_called()
 
 
+def test_unrelated_review_gap_does_not_prevent_terminal_reaping(tmp_path, monkeypatch):
+    prepare_lease_journal_fixture(tmp_path, monkeypatch)
+    job = delegate_jobs.create_delegate_job(kind="agentic", task_fingerprint=tmp_path.name,
+                                             cwd=str(tmp_path), provider="codex", intent="test", dirty_before=set())
+    delegate_jobs.finish_delegate_job(job, state="done", result_payload={"thread": LEASE_TEST_THREAD})
+    from spendguard.store.money_ledger.ledger_writer import append_spend_deadletter_event
+    append_spend_deadletter_event(delegate_jobs.codex_lease_retry_path(),
+                                  {"realtime_log_gap": {"reason": "fixture review"}})
+    settings = {"enabled": True, "success_grace_s": 0, "failure_grace_s": 0,
+                "max_per_pass": 1, "delete_timeout_s": 1, "max_delete_attempts": 1}
+    with patch.object(config, "codex_session_reap_settings", return_value=settings), \
+            patch.object(config, "lane_exec_env", return_value={}), \
+            patch.object(delegate_jobs.subprocess, "run", return_value=SimpleNamespace(returncode=0, stderr="")):
+        report = delegate_jobs.reap_terminal_codex_sessions(
+            now=datetime.datetime.now(datetime.timezone.utc), executable="codex",
+            owner_identity_state=warm_stdio_daemon._warm_owner_identity_state,
+            dead_identity=warm_stdio_daemon.WARM_OWNER_IDENTITY_DEAD)
+    assert report["reaped"] == [job], report
+
+
 def test_journal_replay_does_not_resurrect_reaped_session(tmp_path, monkeypatch):
     prepare_lease_journal_fixture(tmp_path, monkeypatch)
     job = delegate_jobs.create_delegate_job(kind="agentic", task_fingerprint=tmp_path.name,

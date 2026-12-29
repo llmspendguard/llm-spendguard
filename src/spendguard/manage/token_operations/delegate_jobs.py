@@ -1395,11 +1395,28 @@ def apply_codex_session_lease_event(event, *, ensure_schema=True):
         apply_codex_session_lease_in_transaction(connection, event)
 
 
+def pending_codex_lease_intent_for_thread(retry_path, thread_id):
+    """Only a queued intent for this conversation constrains its later intent."""
+    if not retry_path.exists():
+        return False
+    with retry_path.open(encoding="utf-8", errors="surrogateescape") as journal:
+        for line in journal:
+            try:
+                payload = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if isinstance(payload, dict):
+                lease = payload.get("codex_session_lease")
+                if isinstance(lease, dict) and lease.get("thread_id") == thread_id:
+                    return True
+    return False
+
+
 def record_codex_session_lease_intent(event):
     """Apply immediately when ordered; otherwise durably queue behind prior work."""
     path = codex_lease_retry_path()
     with ledger_evidence_persistence_scope(), locked_spend_deadletter_path(path) as retry_path:
-        if not retry_path.exists() or not retry_path.stat().st_size:
+        if not pending_codex_lease_intent_for_thread(retry_path, event["thread_id"]):
             try:
                 apply_codex_session_lease_event(event, ensure_schema=False)
                 return
@@ -1509,7 +1526,7 @@ def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_st
             with ledger_evidence_persistence_scope(), locked_spend_deadletter_path(codex_lease_retry_path()) as journal_path:
                 with _open_delegate_jobs_connection() as connection:
                     connection.execute("BEGIN IMMEDIATE")
-                    if journal_path.exists() and journal_path.stat().st_size:
+                    if pending_codex_lease_intent_for_thread(journal_path, thread_id):
                         report["skipped"].append(job_id)
                         continue
                     if connection.execute("SELECT 1 FROM delegate_codex_session_reap_claims WHERE thread_id=?",

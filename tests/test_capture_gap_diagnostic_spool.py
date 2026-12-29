@@ -15,9 +15,11 @@ def test_capture_gap_diagnostic_spool_fallback_and_containment():
     accessors.resolve_spend_event_retry_paths.return_value = [first, second]
     accessors.resolve_append_admission_deadletter.side_effect = [OSError(), None]
     assert spool_capture_gap_diagnostic(payload, accessors) is second
-    assert accessors.resolve_append_admission_deadletter.call_args_list == [
-        ((first, payload),), ((second, payload),),
-    ]
+    writes = accessors.resolve_append_admission_deadletter.call_args_list
+    assert [call.args[0] for call in writes] == [first, second]
+    assert writes[0].args[1] == writes[1].args[1]
+    assert writes[0].args[1]["capture_gap"] is True
+    assert isinstance(writes[0].args[1]["spooled_at"], float)
 
     accessors.resolve_spend_event_retry_paths.side_effect = OSError()
     assert spool_capture_gap_diagnostic(payload, accessors) is None

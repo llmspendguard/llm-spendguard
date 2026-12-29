@@ -44,8 +44,30 @@ if hasattr(config.os, "register_at_fork"):
     config.os.register_at_fork(after_in_child=_reset_mcp_deadletter_scheduler_in_child)
 
 
+def spend_deadletter_outcome_rotation_is_due(candidates):
+    """Include a pending crash recovery segment even when the queue is empty."""
+    # Queue work and outcome work are independent: a fully drained queue can
+    # leave a large live journal or a closed segment awaiting compression.
+    from spendguard.store.money_ledger import LEDGER_DEADLETTER_OUTCOME_PENDING_SUFFIX, spend_deadletter_outcome_path
+    max_bytes = int(config._cfg_get("ledger", "deadletter_outcome_max_bytes",
+                                    config.LEDGER_DEADLETTER_OUTCOME_MAX_BYTES))
+    return any(
+        (outcome := spend_deadletter_outcome_path(path)).exists() and outcome.stat().st_size >= max_bytes
+        or outcome.with_name(outcome.name + LEDGER_DEADLETTER_OUTCOME_PENDING_SUFFIX).exists()
+        for path in candidates)
+
+
+def nonempty_spend_deadletter_retry_paths(candidates):
+    """Read only queues with replay work for the next background pass."""
+    # A zero-byte queue has no replay work, though its outcome journal may
+    # still require a maintenance pass.
+    return tuple(path for path in candidates if path.exists() and path.stat().st_size)
+
+
 def service_mcp_spend_deadletters():
     """Schedule at most one retry worker; never admit writes on the accept thread."""
+    # This path only observes file sizes and launches the existing worker.
+    # Replay and streamed rotation remain outside a charge's call path.
     global _mcp_next_deadletter_drain_at, _mcp_deadletter_worker
     interval = float(config._cfg_get(MCP_FD_CONFIG_SECTION, "deadletter_drain_interval_s",
                                      MCP_DEADLETTER_DRAIN_DEFAULT_S))
@@ -64,11 +86,13 @@ def service_mcp_spend_deadletters():
             return
         _mcp_next_deadletter_drain_at = now + interval
         from spendguard.manage.admission.admission_accessors import resolve_spend_event_retry_paths as spend_event_retry_paths
-        paths = tuple(path for path in spend_event_retry_paths() if path.exists() and path.stat().st_size)
-        if not paths:
+        candidates = tuple(spend_event_retry_paths())
+        paths = nonempty_spend_deadletter_retry_paths(candidates)
+        outcome_work = spend_deadletter_outcome_rotation_is_due(candidates)
+        if not paths and not outcome_work:
             return
         _mcp_deadletter_worker = threading.Thread(
-            target=_run_mcp_deadletter_drain, args=(paths, deadline),
+            target=_run_mcp_deadletter_drain, args=(paths, deadline, candidates),
             name=MCP_DEADLETTER_WORKER_NAME, daemon=True)
         from spendguard.store.configuration import (
             EXIT_PHASE_LEDGER_WORKERS, register_configured_package_exit_stop,
@@ -95,13 +119,21 @@ def stop_mcp_deadletter_worker(deadline=None):
     join_package_exit_thread(worker, deadline)
 
 
-def _run_mcp_deadletter_drain(paths, deadline):
+def _run_mcp_deadletter_drain(paths, deadline, outcome_paths=None):
     """Bound writer admission; leave durable evidence for the next scheduled retry."""
+    # Draining is step-limited and resumable across worker runs and restarts.
+    # Rotation follows it in the same owner, including when no rows remain.
     from ..ledger_deadletter import drain_spend_deadletter_events
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_request_scope as ledger_request_scope
     try:
-        with ledger_request_scope(deadline_s=deadline):
-            report = drain_spend_deadletter_events(paths)
+        report = {"errors": [], "retained": 0, "committed": 0}
+        if paths:
+            with ledger_request_scope(deadline_s=deadline):
+                report = drain_spend_deadletter_events(paths)
+        from spendguard.store.money_ledger import maintain_spend_deadletter_outcomes
+        max_bytes = int(config._cfg_get("ledger", "deadletter_outcome_max_bytes",
+                                        config.LEDGER_DEADLETTER_OUTCOME_MAX_BYTES))
+        maintain_spend_deadletter_outcomes(paths if outcome_paths is None else outcome_paths, max_bytes)
     except Exception:
         MCP_FD_LOG.exception("MCP spend retry drain failed; scheduled retry will recheck durable evidence")
         return

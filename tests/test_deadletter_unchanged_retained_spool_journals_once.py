@@ -138,8 +138,8 @@ def test_deadletter_append_separates_torn_tail(tmp_path):
 
 def test_deadletter_lease_failure_retains_later_records(tmp_path):
     spool = tmp_path / DEADLETTER_RECOVERED_SPOOL_NAME
-    first = {"codex_session_lease": {"action": "hold"}}
-    second = {"codex_session_lease": {"action": "settle"}}
+    first = {"codex_session_lease": {"action": "hold", "thread_id": "fixture-conversation"}}
+    second = {"codex_session_lease": {"action": "settle", "thread_id": "fixture-conversation"}}
     append_spend_deadletter_event(spool, first)
     append_spend_deadletter_event(spool, second)
     with patch("spendguard.manage.token_operations.apply_codex_session_lease_event",
@@ -147,22 +147,21 @@ def test_deadletter_lease_failure_retains_later_records(tmp_path):
         report = drain_spend_deadletter_events([spool])
     assert report["errors"] and report["committed"] == 0
     apply_lease.assert_called_once_with(first["codex_session_lease"])
-    assert [json.loads(line) for line in spool.read_text().splitlines()] == [first, second]
+    retained = [json.loads(line) for line in spool.read_text().splitlines()]
+    assert retained[0]["codex_session_lease"] == first["codex_session_lease"]
+    assert retained[0]["retry_attempts"] == 1
+    assert retained[1] == second
 
 
-def test_deadletter_unreadable_predecessor_blocks_lease_replay(tmp_path):
+def test_deadletter_unreadable_predecessor_allows_independent_lease_replay(tmp_path):
     spool = tmp_path / DEADLETTER_DAMAGED_SPOOL_NAME
     spool.write_bytes(DEADLETTER_ONCE_PARTIAL)
     lease = {"codex_session_lease": {"action": "hold"}}
     append_spend_deadletter_event(spool, lease)
-    original = spool.read_bytes()
     with patch("spendguard.manage.token_operations.apply_codex_session_lease_event", create=True) as apply_lease:
         report = drain_spend_deadletter_events([spool])
-        apply_lease.assert_not_called()
-        assert report["retained"] == 2
-        assert spool.read_bytes() == original
-        spool.write_text(json.dumps(lease) + "\n")
-        drain_spend_deadletter_events([spool])
+        assert report["retained"] == 1 and report["committed"] == 1
+        assert spool.read_bytes() == DEADLETTER_ONCE_PARTIAL + b"\n"
         apply_lease.assert_called_once_with(lease["codex_session_lease"])
 
 

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from spendguard.platform import iter_jsonl_records
@@ -23,6 +24,7 @@ from .ledger_writer import (serialize_ledger_function, require_ledger_writer_req
 from .ledger_writer import LEDGER_DEADLETTER_LOCK_SUFFIX as LEDGER_DEADLETTER_LOCK_SUFFIX
 
 LEDGER_DEADLETTER_RETRY_LIMIT = 3
+LEDGER_DEADLETTER_UNTOUCHED_REASON = "drain step limit reached"
 
 
 def validate_spooled_billed_violation(violation):
@@ -57,6 +59,24 @@ def lock_durable_promotion_targets(candidates, all_paths, spool_locks, spool_dur
     return targets, unavailable
 
 
+def lease_conversation_from_spend_deadletter_payload(payload):
+    """Only a declared lease intent has a conversation ordering dependency."""
+    # A diagnostic gap or an undecodable line names no conversation. Neither
+    # may create an ordering edge to a later, readable lease or charge.
+    if not isinstance(payload, dict):
+        return None
+    lease = payload.get("codex_session_lease")
+    return lease.get("thread_id") if isinstance(lease, dict) else None
+
+
+def lease_intent_waits_for_earlier_spooled_intent(payload, waiting_conversations):
+    """A lease is ordered only behind an unapplied intent for its own thread."""
+    # Last-intent-wins applies within one thread; different threads and
+    # non-lease money records do not depend on that pending intent.
+    conversation = lease_conversation_from_spend_deadletter_payload(payload)
+    return conversation is not None and conversation in waiting_conversations
+
+
 def stage_and_commit_spend_deadletters(paths, spool_locks):
     """Keep every spool locked until the one authoritative replay commit."""
     from spendguard.manage.admission.admission_accessors import resolve_spend_event_retry_paths as spend_event_retry_paths
@@ -68,6 +88,9 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
     retry_limit = int(config._cfg_get("ledger", "deadletter_retry_limit", LEDGER_DEADLETTER_RETRY_LIMIT))
     if retry_limit <= 0:
         raise ValueError("ledger.deadletter_retry_limit must be positive")
+    max_rows = int(config._cfg_get("ledger", "deadletter_drain_max_rows", config.LEDGER_DEADLETTER_DRAIN_MAX_ROWS))
+    if max_rows <= 0:
+        raise ValueError("ledger.deadletter_drain_max_rows must be positive")
     from spendguard.manage.admission.admission_accessors import resolve_spend_event_retry_spool_durability as spool_durability
     report = {"committed": 0, "retained": 0, "promoted": 0, "errors": [], "retained_reasons": {}}
     staged_spools = []
@@ -92,30 +115,38 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
             retention_reasons = []
             spool_lines = read_spend_deadletter_lines(retry_path)
             rollback_lines = list(spool_lines)
-            unknown_predecessor = False
+            waiting_conversations = set()
+            attempted_rows = 0
+            # An attempted row consumes the per-pass budget. Review-only rows
+            # are retained but cannot starve later replayable money entries.
             for line_number, line in enumerate(spool_lines):
                 payload = None
                 retry_chargeable_failure = False
+                conversation = None
                 try:
                     require_ledger_writer_request_live()
                     payload, retention_reason = decode_spend_deadletter_spool_line(line)
+                    conversation = lease_conversation_from_spend_deadletter_payload(payload)
                     if retention_reason is None:
                         retention_reason = spend_deadletter_retention_reason(payload, retry_limit)
                     if retention_reason:
-                        if isinstance(payload, dict) and "codex_session_lease" in payload:
-                            retained.extend(enumerate(spool_lines[line_number:], start=line_number))
-                            retention_reasons.extend([retention_reason] * (len(spool_lines) - line_number))
-                            break
                         retained.append((line_number, line))
                         retention_reasons.append(retention_reason)
-                        unknown_predecessor = True
+                        if conversation is not None:
+                            waiting_conversations.add(conversation)
                         continue
+                    if lease_intent_waits_for_earlier_spooled_intent(payload, waiting_conversations):
+                        retained.append((line_number, line))
+                        retention_reasons.append("earlier lease intent for same conversation is waiting")
+                        continue
+                    if attempted_rows >= max_rows:
+                        untouched = spool_lines[line_number:]
+                        retained.extend(enumerate(untouched, start=line_number))
+                        retention_reasons.extend([LEDGER_DEADLETTER_UNTOUCHED_REASON] * len(untouched))
+                        break
+                    attempted_rows += 1
                     if "codex_session_lease" in payload:
-                        if unknown_predecessor:
-                            retained.extend(enumerate(spool_lines[line_number:], start=line_number))
-                            retention_reasons.extend(["unreadable preceding journal record"] *
-                                                     (len(spool_lines) - line_number))
-                            break
+                        retry_chargeable_failure = True
                         from spendguard.manage.token_operations import apply_codex_session_lease_event
                         apply_codex_session_lease_event(payload["codex_session_lease"])
                         recovered_events.append(payload)
@@ -156,11 +187,8 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                 except (Exception, config.LedgerConnectionLimitError) as retry_error:
                     report["errors"].append(repr(retry_error))
                     retention_reasons.append(repr(retry_error))
-                    if isinstance(payload, dict) and "codex_session_lease" in payload:
-                        retained.extend(enumerate(spool_lines[line_number:], start=line_number))
-                        retention_reasons.extend([repr(retry_error)] * (len(spool_lines) - line_number - 1))
-                        break
-                    unknown_predecessor = True
+                    if conversation is not None:
+                        waiting_conversations.add(conversation)
                     try:
                         if not retry_chargeable_failure:
                             retained.append((line_number, line))
@@ -217,7 +245,8 @@ def finalize_spend_deadletter_spools(staged_spools, committed, finalization_erro
         if retained:
             journal_changed_spend_deadletter_retention(
                 append_spend_deadletter_event, retry_path, retained,
-                repr(finalization_error) if not committed else "; ".join(retention_reasons))
+                {repr(finalization_error): len(retained)} if not committed else
+                dict(Counter(retention_reasons)))
         report["retained"] += len(retained)
         for reason in retention_reasons:
             report["retained_reasons"][reason] = report["retained_reasons"].get(reason, 0) + 1

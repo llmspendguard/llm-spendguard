@@ -137,6 +137,10 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
            "Positive writer automatic checkpoint page threshold; the default preserves SQLite's existing behavior."),
           ("read_busy_timeout_ms", config.LEDGER_READ_BUSY_TIMEOUT_MS, "int",
            "Positive managed snapshot reader lock wait in milliseconds; genuine read failures remain fail-closed."),
+          ("deadletter_drain_max_rows", config.LEDGER_DEADLETTER_DRAIN_MAX_ROWS, "int",
+           "Positive maximum replay attempts in one background deadletter drain step."),
+          ("deadletter_outcome_max_bytes", config.LEDGER_DEADLETTER_OUTCOME_MAX_BYTES, "int",
+           "Positive outcome journal size at which its background owner rotates a verified compressed segment."),
       )],
     *[dict(section="distribute", key=key, store="config.json:distribute." + key,
            env=None, default=default, kind=kind, secret=False, desc=desc)

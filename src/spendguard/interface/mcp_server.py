@@ -777,10 +777,21 @@ def _cached_health_reconciliation_lines(reasons=None):
     return ledger_health, batch_health
 
 
+def read_spend_deadletter_review_for_health():
+    """Keep the health surface available if a spool cannot be inspected."""
+    from spendguard.manage.admission import resolve_spend_event_retry_paths
+    from spendguard.store.money_ledger import spend_deadletter_review_health
+    try:
+        return spend_deadletter_review_health(resolve_spend_event_retry_paths())
+    except OSError as exc:
+        return {"error": repr(exc)}
+
+
 def _health_operation_until_deadline(args, deadline, progress, reasons=None):
     from .. import reliability
     if reasons is None:
         reasons = reliability.SweepReasonAccumulator()
+    progress["deadletter_review"] = read_spend_deadletter_review_for_health()
     run = args.get("run", HEALTH_DEFAULT_RUN)
     timeout_s = int(args.get("timeout_s") or HEALTH_DEFAULT_TIMEOUT_S)
     # DEGRADE, NEVER CRASH. The reachability surface is the thing you CALL to learn what is healthy, so it must not be
@@ -867,6 +878,7 @@ def _health_operation_until_deadline(args, deadline, progress, reasons=None):
                                                 "reason": str(action.get("reason") or "remediation timed out")})
     reliability.sweep_outcome(res, read_error=health_read_error, write_failed=health_write_error, reasons=reasons)
     return {"warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
+        "deadletter_review": progress.get("deadletter_review"),
         "partial_reason": res.get("partial_reason") or "; ".join(res["outcome_reasons"]) or None,
             "outcome_reasons": res["outcome_reasons"],
             **{key: res[key] for key in ("causes", "outcome", "status", "partial", "exit_code", "label")},
