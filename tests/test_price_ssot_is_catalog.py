@@ -38,7 +38,9 @@ for mid in model_catalog.all_records():
     priced += 1
     try:
         cost = pricing.realtime_cost(mid, 1000, 1000)
-        ck(f"catalog price: {mid}", isinstance(cost, float) and (cost > 0 or model_catalog.billing_exempt(mid) and cost == 0), cost)
+        free_token_card = row["in_"] == 0 and row["out"] == 0 and bool(row.get("source"))
+        ck(f"catalog price: {mid}", isinstance(cost, float) and
+           (cost > 0 or cost == 0 and (model_catalog.billing_exempt(mid) or free_token_card)), cost)
     except Exception as exc:
         ck(f"catalog price: {mid}", False, str(exc))
 ck("catalog contains priced models", priced > 0)

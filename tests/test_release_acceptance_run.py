@@ -158,7 +158,9 @@ def test_runner_measures_the_installed_wheel_and_never_the_source_tree(folder):
     startable = [row for row in answers if priced[row["id"]]["max_metered_usd"] is not None or
                  row["route_kind"] == "plan_lane"]
     assert startable and {row["state"] for row in startable} == {"passed"}, answers
-    assert all("no catalog output ceiling" in row["detail"] for row in answers if row not in startable)
+    assert all(any(reason in row["detail"] for reason in
+                   ("no catalog output ceiling", "no keyed metered target"))
+               for row in answers if row not in startable)
     record = json.loads(Path(report["record"]).read_text())
     assert record["commit"] == release.commit and record["wheels"][0]["sha256"] == hashlib.sha256(release.wheel.read_bytes()).hexdigest()
     assert json.loads(copy.read_text()) == record
@@ -1036,6 +1038,11 @@ def test_metered_acceptance_bounds_actual_prompts_and_prefers_vendor_default(_fo
             if row["route_kind"] == "metered_provider"]
     for row in rows:
         estimate = runner.estimate_acceptance_row(row, promises[row["promise"]])
+        if estimate["model"] is None:
+            assert estimate["max_metered_usd"] is None
+            assert estimate["max_input_tokens"] is None
+            assert "no keyed metered target" in estimate["note"]
+            continue
         model = estimate["model"].split(":", 1)[1]
         def standin_call(_request, prompt):
             return {"text": str(ACCEPTANCE_SUM_FIRST_OPERAND + ACCEPTANCE_SUM_SECOND_OPERAND),
@@ -1081,6 +1088,9 @@ def test_metered_acceptance_reasoning_declaration_covers_recorded_normal_reply(_
         if row["route_kind"] != "metered_provider":
             continue
         estimate = runner.estimate_acceptance_row(row, promises[row["promise"]])
+        if estimate["model"] is None:
+            assert "no keyed metered target" in estimate["note"]
+            continue
         model = estimate["model"].split(":", 1)[1]
         reasoning = (model_catalog.model_record(model) or {}).get("reasoning") or {}
         if reasoning.get("reasons_by_default"):
@@ -1160,7 +1170,7 @@ def test_unbounded_configured_model_uses_same_vendor_for_estimate_send_and_recor
                   if record["provider"] == row["route"] and record.get("price"))
     document["models"][configured] = {**source, "id": configured, "metered_id": configured,
                                        "aliases": [], "default_output_tokens": None,
-                                       "output_ceiling": {"value": None}, "context_window": None,
+                                       "output_ceiling": {"value": None},
                                        "retired_alias_of": None, "provider_base": False}
     cheaper_id, dearer_id = f"priced-{uuid.uuid4().hex}", f"priced-{uuid.uuid4().hex}"
     for identifier, factor in ((cheaper_id, 1 / ACCEPTANCE_PRICE_TEST_SPREAD_FACTOR),
@@ -1179,7 +1189,8 @@ def test_unbounded_configured_model_uses_same_vendor_for_estimate_send_and_recor
                          lambda target, *_a, **_kw: sent.append(target) or {"text": "ok"}):
         estimate = runner.estimate_acceptance_row(row, promise)
         assert estimate["model"] == f"{row['route']}:{configured}"
-        assert "estimated" in estimate["note"] and "sourced catalog fact" in estimate["note"], estimate
+        assert estimate["note"] == "", estimate
+        assert estimate["output_bound_kind"] == "context_window"
         reliability._call_acceptance_route({"route_kind": "metered_provider", "route": row["route"],
                                             "arguments": {"timeout_s": ACCEPTANCE_TIMEOUT_FIXTURE_SECONDS}}, "stand-in prompt")
         assert sent == [estimate["model"]]
@@ -1200,7 +1211,8 @@ def test_unbounded_configured_model_uses_same_vendor_for_estimate_send_and_recor
         with patch.object(model_catalog, "all_records", return_value={configured: document["models"][configured],
                                                                        other_vendor["id"]: other_vendor}):
             gap = runner.estimate_acceptance_row(row, promise)
-        assert gap["max_metered_usd"] is not None and "estimated" in gap["note"]
+        assert gap["max_metered_usd"] is not None and gap["note"] == ""
+        assert gap["output_bound_kind"] == "context_window"
         gap_record = standin_metered_acceptance_results([row], [gap], measured,
                                                         cap=gap["max_metered_usd"])[row["id"]]
         assert gap_record["state"] == "passed" and gap_record["model"] == gap["model"]

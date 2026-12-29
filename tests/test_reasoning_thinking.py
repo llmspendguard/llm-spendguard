@@ -3,8 +3,8 @@
 Anthropic thinking is a token BUDGET (not an effort ordinal) and CONFLICTS with a forced-tool schema. Pins:
   · models.thinking_budget: None for minimal/none/no-fact; a measured `thinking:<ordinal>` fact → its budget;
     trimmed to fit max_tokens (reserve output room); None when it cannot reach the API minimum; `thinking:*` fallback;
-  · anthropic metered: reasoning + a fact + NO schema → a thinking block on the request; reasoning + schema →
-    NO thinking (the conflict) + a one-time notice; a rejection of thinking FAILS OPEN (retry once without it);
+  · anthropic metered: reasoning + a fact + NO schema → a thinking block on the request; a JSON output
+    schema permits thinking, while a forced-tool schema suppresses it; a rejection retries without thinking;
   · zai_exec lane: a fact → a thinking block on the Anthropic-shape body; if the enriched call fails it retries
     ONCE without thinking (no error-prose classification) so the lane never breaks.
 Offline: the SDK + HTTP are stubbed — no network, no spend."""
@@ -82,11 +82,13 @@ adapters._call_once("anthropic:claude-opus-4-8", "solve this", reasoning="high",
 ck("a thinking block was sent, budget from the fact",
    isinstance(_seen["kw"].get("thinking"), dict) and _seen["kw"]["thinking"].get("budget_tokens") == 8000)
 
-print("-- anthropic: reasoning + schema → NO thinking (the forced-tool conflict) --")
+print("-- anthropic: JSON output schema keeps thinking (forced tools still conflict) --")
 _seen["kw"] = None
 adapters._call_once("anthropic:claude-opus-4-8", "solve this", reasoning="high", max_tokens=20000,
                     schema={"type": "object", "properties": {"x": {"type": "string"}}})
-ck("no thinking block when a schema is forced", "thinking" not in (_seen["kw"] or {}))
+ck("JSON output schema retains the measured thinking budget",
+   (_seen["kw"] or {}).get("thinking", {}).get("budget_tokens") == 8000
+   and (_seen["kw"] or {}).get("output_config", {}).get("format", {}).get("type") == "json_schema")
 
 print("-- anthropic: a thinking rejection FAILS OPEN (retry once without it) --")
 _reject_thinking["v"] = True

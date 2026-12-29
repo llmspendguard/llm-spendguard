@@ -1381,6 +1381,12 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             if _big:
                 return i, {**_b, "reason": _big[0], "outcome": _vc.PREFLIGHT_UNMET, "error": _big[1]}
         _prov = _execution_accessors.resolve_provider_for(_vm)
+        _pinned_successor_model, _pinned_successor_notice = resolve_delegate_served_model(
+            _prov, _raw, None)
+        if _pinned_successor_notice:
+            _raw = _pinned_successor_model
+            _vm = f"{_prov}:{_raw}"
+            _b.update({"use_name": _raw, "model": _vm})
         # RE-ADMIT loop: the QUEUE/GOVERNOR absorbs a burst by making excess work WAIT under the dynamic connection window
         # until a slot frees — the whole point of admission. On ANY rate-limit 429/529 the window already backed off in
         # adapters._call_guarded (the single LOSS point; grow-on-ACK lives there too), so this task just RE-ADMITS under the

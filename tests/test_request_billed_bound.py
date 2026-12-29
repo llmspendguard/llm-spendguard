@@ -95,8 +95,8 @@ def test_eval_one_line_bound_stays_near_main():
 def test_catalog_long_context_rate_applies_to_entire_request():
     model = "claude-haiku-5-5"
     rates = bound.pricing.price(model, provider="anthropic")
-    tier = rates["long_context"]
-    threshold = tier["threshold_prompt_tokens"]
+    tier = rates["long_prompt"]["rates"]
+    threshold = rates["long_prompt"]["threshold_prompt_tokens"]
     below = bound.pricing.realtime_cost(model, threshold, 1, provider="anthropic")
     above = bound.pricing.realtime_cost(model, threshold + 1, 1, provider="anthropic")
     assert below == (threshold * rates["in_"] + rates["out"]) / bound.pricing.ONE_MILLION
@@ -161,9 +161,9 @@ def test_strict_bound_uses_long_prompt_rate_above_limit():
     model = "claude-haiku-5-5"
     rates = bound.pricing.price(model, provider="anthropic")
     request = {"model": model, "messages": [{"role": "user",
-               "content": "x" * rates["long_context"]["threshold_prompt_tokens"]}], "max_tokens": _TEST_CAP}
+               "content": "x" * rates["long_prompt"]["threshold_prompt_tokens"]}], "max_tokens": _TEST_CAP}
     size = len(json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode())
-    tier = rates["long_context"]
+    tier = rates["long_prompt"]["rates"]
     expected = (size * tier["in_"] + _TEST_CAP * tier["out"]) / bound.pricing.ONE_MILLION
     assert bound.strict_request_billed_bound(model, "anthropic", request) >= expected
 

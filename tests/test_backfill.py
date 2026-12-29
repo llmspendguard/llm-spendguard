@@ -26,6 +26,7 @@ def check(label, cond):
     ok = bool(cond)
     if not ok:
         failures += 1
+        raise AssertionError(label)
     print(f"  [{'OK' if ok else 'FAIL'}] {label}")
 
 
@@ -33,7 +34,7 @@ print("-- _openai_rows: real row-builder, only the INNER network primitives stub
 import spendguard.reconcile_openai as ro
 ro.load_key = lambda: "sk-test"
 ro.fetch_batches = lambda k: [
-    # completed with usage → a row; cost from pricing (1M batch in = $2.50)
+    # completed with usage → a row; the full request crosses the long-prompt tier
     {"id": "ro-1", "status": "completed", "model": "gpt-5.5-2026-04-23",
      "usage": {"input_tokens": 1_000_000, "output_tokens": 0,
                "input_tokens_details": {"cached_tokens": 0}}, "created_at": 1700000000},
@@ -49,7 +50,7 @@ rows = backfill._openai_rows()
 ids = [r[6] for r in rows]
 check("_openai_rows keeps completed+cancelled-with-usage only", sorted(ids) == ["ro-1", "ro-4"])
 check("_openai_rows normalizes the dated model", rows[0][1] == "gpt-5.5")
-check("_openai_rows prices ro-1 at $2.50 (1M batch in)", abs(rows[0][2] - 2.5) < 1e-9)
+check("_openai_rows prices ro-1 at the long-prompt batch rate", abs(rows[0][2] - 5.0) < 1e-9)
 check("_openai_rows day from created_at (UTC)", rows[0][5] == "2023-11-14")
 
 print("-- _anthropic_rows: real row-builder over a stubbed local cache (no network) --")

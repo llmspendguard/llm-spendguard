@@ -4,34 +4,38 @@
 _batch_cost = None
 _realtime_cost = None
 _price = None
-_cache_write_5m_multiplier = None
-_cache_write_1h_multiplier = None
-_one_million = None
 _price_unknown_error = None
 _cost_or_unpriced = None
 _normalize = None
 _pricing_source = None
 _pricing_verified = None
+_price_card_token_cost = None
 
 
-def set_pricing_accessors(batch_cost, realtime_cost, price, cache_write_5m_multiplier,
-                          cache_write_1h_multiplier, one_million, price_unknown_error,
-                          cost_or_unpriced, normalize, pricing_source, pricing_verified):
+def set_pricing_accessors(batch_cost, realtime_cost, price, price_unknown_error,
+                          cost_or_unpriced, normalize, pricing_source, pricing_verified,
+                          price_card_token_cost):
     """Injected once by pricing at its import with its cost math, constants, and unpriced-model error."""
-    global _batch_cost, _realtime_cost, _price, _cache_write_5m_multiplier
-    global _cache_write_1h_multiplier, _one_million, _price_unknown_error
+    global _batch_cost, _realtime_cost, _price, _price_unknown_error
     global _cost_or_unpriced, _normalize, _pricing_source, _pricing_verified
+    global _price_card_token_cost
     _batch_cost = batch_cost
     _realtime_cost = realtime_cost
     _price = price
-    _cache_write_5m_multiplier = cache_write_5m_multiplier
-    _cache_write_1h_multiplier = cache_write_1h_multiplier
-    _one_million = one_million
     _price_unknown_error = price_unknown_error
     _cost_or_unpriced = cost_or_unpriced
     _normalize = normalize
     _pricing_source = pricing_source
     _pricing_verified = pricing_verified
+    _price_card_token_cost = price_card_token_cost
+
+
+def priced_card_token_cost(card, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok=0,
+                           cache_creation_1h_tok=0, cache_creation_12h_tok=0):
+    if _price_card_token_cost is None:
+        raise RuntimeError("import spendguard before calculating token cost")
+    return _price_card_token_cost(card, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok,
+                                  cache_creation_1h_tok, cache_creation_12h_tok)
 
 
 def priced_batch_cost(model, in_tok, out_tok=0, cached_in_tok=0, provider=None, cache_creation_tok=0):
@@ -50,24 +54,6 @@ def priced_model_rates(model, provider=None, *, as_of=None):
     if _price is None:
         raise RuntimeError("import spendguard before reading a price so pricing can wire its accessors")
     return _price(model, provider, as_of=as_of)
-
-
-def cache_write_5m_multiplier():
-    if _cache_write_5m_multiplier is None:
-        raise RuntimeError("import spendguard before reading the five-minute cache-write multiplier so pricing can wire its accessors")
-    return _cache_write_5m_multiplier
-
-
-def cache_write_1h_multiplier():
-    if _cache_write_1h_multiplier is None:
-        raise RuntimeError("import spendguard before reading the one-hour cache-write multiplier so pricing can wire its accessors")
-    return _cache_write_1h_multiplier
-
-
-def one_million():
-    if _one_million is None:
-        raise RuntimeError("import spendguard before reading the pricing unit so pricing can wire its accessors")
-    return _one_million
 
 
 def price_unknown_error_type():

@@ -24,6 +24,7 @@ from functools import partial
 from _script_checks import record_script_check
 
 DECLARED_PER_REQUEST = 4
+ATTRIBUTION_MODEL = "gpt-6-luna"
 
 class Checks:
     def __init__(self):
@@ -36,7 +37,7 @@ def _write_batch_jsonl(n=2):
     with os.fdopen(fd, "w") as fh:
         for i in range(n):
             fh.write(json.dumps({"custom_id": "t%d" % i, "method": "POST", "url": "/v1/chat/completions",
-                                 "body": {"model": "gpt-5-nano", "messages": [{"role": "user", "content": "hi"}],
+                                 "body": {"model": ATTRIBUTION_MODEL, "messages": [{"role": "user", "content": "hi"}],
                                           "max_tokens": 8}}) + "\n")
     return p
 
@@ -84,7 +85,7 @@ def main():
     prev_openai = sys.modules.get("openai")
     sys.modules["openai"] = _fake_openai_capturing(seen)
     jp = _write_batch_jsonl()
-    pre_est = submit.estimate_submission_jsonl_cost(jp, "gpt-5-nano", avg_out_tokens=DECLARED_PER_REQUEST,
+    pre_est = submit.estimate_submission_jsonl_cost(jp, ATTRIBUTION_MODEL, avg_out_tokens=DECLARED_PER_REQUEST,
                                                    intent="attr-proof-intent")
     real_decide = gate._decide_and_account
     gate_estimates = []
@@ -95,11 +96,11 @@ def main():
 
     gate._decide_and_account = capture_batch_gate_estimate
     try:
-        bid = submit.guarded_submit(jp, "gpt-5-nano", 5.0, submit=True, intent="attr-proof-intent",
+        bid = submit.guarded_submit(jp, ATTRIBUTION_MODEL, 5.0, submit=True, intent="attr-proof-intent",
                                     avg_out_tokens=DECLARED_PER_REQUEST)
         declared_gate_estimate = gate_estimates[-1]
         declared_seen = seen.copy()
-        submit.guarded_submit(jp, "gpt-5-nano", 5.0, submit=True, intent="attr-cold-intent")
+        submit.guarded_submit(jp, ATTRIBUTION_MODEL, 5.0, submit=True, intent="attr-cold-intent")
         cold_gate_estimate = gate_estimates[-1]
         seen = declared_seen
     finally:
@@ -146,7 +147,7 @@ def main():
 
     submit.build_chat_batch_jsonl, submit.guarded_submit = _cap_build, _cap_guard
     try:
-        submit.submit_chat_tasks(["echo"], "gpt-5-nano", submit=True, cap_dollars=1.0, intent="forwarded-intent")
+        submit.submit_chat_tasks(["echo"], ATTRIBUTION_MODEL, submit=True, cap_dollars=1.0, intent="forwarded-intent")
     finally:
         submit.build_chat_batch_jsonl, submit.guarded_submit = real_build, real_guard
     c.ck("context set during BUILD (resolve_effort probes attribute, not '(none)')",

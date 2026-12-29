@@ -134,11 +134,11 @@ def _probe_default(provider):
     for rid, rec in model_catalog.all_records().items():
         if rec.get("provider") != provider:
             continue
+        if rec.get("successor") or rec.get("retired_alias_of"):
+            continue
         caps = rec.get("capabilities")
-        if isinstance(caps, dict) and caps.get("mode") == "embedding":
-            continue          # a CHAT reachability probe needs a CHAT model — an embedding model is priced out=0.0, so it
-            #                   would always win "cheapest output" and then 404 on /chat/completions (voyage is embed-ONLY
-            #                   → this returns None → plan() reports it without a CHAT probe target).
+        if not isinstance(caps, dict) or caps.get("mode") != "chat":
+            continue          # Reachability uses the declared chat class; specialized endpoints are not chat targets.
         out = (rec.get("price") or {}).get("out")
         if out is not None and (best is None or out < best[0]):
             best = (out, rec.get("metered_id") or rid)
@@ -1543,17 +1543,20 @@ def acceptance_model_output_bound(model, provider=None):
 
 def acceptance_metered_model_choice(provider, configured_model):
     """Keep a bounded configured model, else minimize this vendor's combined input/output rate."""
-    from ...store.reference_data.model_catalog import all_records, price_for_date_from_record
+    from ...store.reference_data.model_catalog import all_records, context_window, price_for_date_from_record
 
-    if not configured_model or acceptance_model_output_bound(configured_model, provider)[0] is not None:
+    if not configured_model or (context_window(configured_model) is not None
+                                and acceptance_model_output_bound(configured_model, provider)[0] is not None):
         return configured_model, None
     candidates = []
     for identifier, record in all_records().items():
-        if record.get("provider") != provider or record.get("retired_alias_of"):
+        if record.get("provider") != provider or record.get("retired_alias_of") or record.get("successor"):
             continue
-        if (record.get("capabilities") or {}).get("mode") == "embedding":
+        if (record.get("capabilities") or {}).get("mode") != "chat":
             continue
         model = record.get("metered_id") or identifier
+        if context_window(model) is None:
+            continue
         if acceptance_model_output_bound(model)[0] is None:
             continue
         price = price_for_date_from_record(record) or {}
@@ -1563,7 +1566,7 @@ def acceptance_metered_model_choice(provider, configured_model):
         return configured_model, None
     selected = min(candidates)[3]
     return selected, (f"replaced configured {provider}:{configured_model} with {provider}:{selected}: "
-                      "configured model has no catalog output bound")
+                      "configured model lacks a catalog input window or output bound")
 
 
 def acceptance_metered_target():

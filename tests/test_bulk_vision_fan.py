@@ -21,13 +21,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from _script_checks import record_script_check  # noqa: E402
 
-from spendguard import lane_balance, adapters, dispatch
+from spendguard import lane_balance, adapters, dispatch, model_catalog
 
 fails = []
 
 
 DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAet"   # a tiny, well-under-cap image
 VMODEL = "openai:gpt-5-nano"
+_vision_record = model_catalog.model_record(VMODEL.split(":", 1)[1]) or {}
+VMODEL_DISPATCH = "openai:" + (_vision_record.get("successor") or {}).get("id", VMODEL.split(":", 1)[1])
 SCHEMA = {"type": "object", "required": ["results"],
           "properties": {"results": {"type": "array", "items": {
               "type": "object", "required": ["id", "label"], "properties": {"id": {"type": "string"}, "label": {"type": "string"}}}}}}
@@ -54,7 +56,8 @@ adapters.call = _good_call
 _seen.clear()
 res = lane_balance.bulk_delegate(["a1|a2", "b1|b2|b3"], "vis:label", images_for=lambda t: [DATA_URL],
                                  vision_model=VMODEL, schema=SCHEMA, refuse_billed=True)
-record_script_check(fails, "every task ran on the API vision model (no lane)", len(_seen) == 2 and all(c["model"] == VMODEL for c in _seen))
+record_script_check(fails, "every task ran on the approved API vision model (no lane)",
+                    len(_seen) == 2 and all(c["model"] == VMODEL_DISPATCH for c in _seen))
 record_script_check(fails, "images= was forwarded to the vision call", all(c.get("images") == [DATA_URL] for c in _seen))
 record_script_check(fails, "refuse_billed → no_metered_fallback=True threaded through", all(c.get("no_metered_fallback") is True for c in _seen))
 record_script_check(fails, "results carry executor=api and text", all(r.get("lane") == "api" and r.get("text") for r in res))

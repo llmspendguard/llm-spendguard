@@ -3469,7 +3469,7 @@ def estimate_acceptance_row(row, promise):
         price = realtime_cost(f"{provider}:{model}", tokens_in, tokens_out) if model else None
     except Exception:
         price = None
-    if price is None or price <= 0:
+    if price is None:
         try:
             price = _conservative_acceptance_catalog_value(provider, tokens_in, tokens_out)
         except ValueError as error:
@@ -3515,7 +3515,7 @@ def estimate_acceptance_row(row, promise):
             priced_bounds.append((cost, "estimated price from the highest provider catalog rates; add a sourced price fact"))
     bounds = [cost for cost, _ in priced_bounds]
     rate_basis = next((basis for _, basis in priced_bounds if basis), None)
-    if any(bound is None or bound <= 0 for bound in bounds):
+    if any(bound is None or bound < 0 for bound in bounds):
         return {**estimate, "note": f"{provider}:{model} has no priced catalog bound; metered row cannot start"}
     estimated_bound_note = kind if kind not in ("vendor_default", "published_ceiling", "context_window") else None
     return {**estimate, "max_metered_usd": sum(bounds), "max_input_tokens": max(input_bounds),

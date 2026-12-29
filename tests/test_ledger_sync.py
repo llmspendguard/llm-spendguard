@@ -19,6 +19,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 import json
 from datetime import datetime, timezone
 from spendguard import ledger_sync as LS, budget
+from spendguard.store.reference_data import pricing as _ledger_sync_pricing
 
 # Offline tests must never scan the operator's real conversation archive.
 from spendguard import conv as _offline_conv
@@ -32,6 +33,7 @@ def check(label, cond):
     ok = bool(cond)
     if not ok:
         failures += 1
+        raise AssertionError(label)
     print(f"  [{'OK' if ok else 'FAIL'}] {label}")
 
 
@@ -181,7 +183,8 @@ audit = LS.audit_completeness()
 check("openai total batches = 3", audit["openai"]["total"] == 3)
 check("openai counted = 1", audit["openai"]["counted"] == 1)
 check("openai zero_cost = 1", audit["openai"]["zero_cost"] == 1)
-check("openai counted_usd = 2.5 (1M batch in)", abs(audit["openai"]["counted_usd"] - 2.5) < 1e-9)
+check("openai counted_usd uses the current long-prompt batch rate",
+      abs(audit["openai"]["counted_usd"] - _ledger_sync_pricing.batch_cost("gpt-5.5", 1_000_000, 0)) < 1e-9)
 check("openai unaccounted = [b-unaccounted]", audit["openai"]["unaccounted"] == ["b-unaccounted"])
 check("anthropic batches = 2", audit["anthropic"]["batches"] == 2)
 check("anthropic counted_usd = 3.5", abs(audit["anthropic"]["counted_usd"] - 3.5) < 1e-9)

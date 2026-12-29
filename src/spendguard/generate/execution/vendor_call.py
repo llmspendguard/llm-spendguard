@@ -787,7 +787,12 @@ def known_unserved_reason(vendor, requested, target_lane=None, reasoning=None):
 
     bare = requested.split(":", 1)[-1]
     record = model_record(bare) or {}
-    if record.get("retired_alias_of") or record.get("retired"):
+    import datetime
+    capabilities = record.get("capabilities") or {}
+    if (record.get("retired_alias_of") or record.get("retired") or
+            (capabilities.get("shutdown_date") and
+             capabilities["shutdown_date"] <= datetime.datetime.now(datetime.timezone.utc).date().isoformat()) or
+            capabilities.get("served_successor_id")):
         return "retired"
     if target_lane and bare in (reference_data_accessors.resolve_lane_unserved_ids(target_lane) or ()):
         return "not_served_on_lane"
@@ -976,6 +981,11 @@ def served_substitute(vendor, requested, *, target_lane=None, force=False, reaso
         _models.add_fact(requested, "served_substitute", successor, confidence=0.9,
                          source=f"catalog successor :: {reason}", verified=False)
         return successor, reason
+    if not target_lane and successor:
+        from spendguard.store.reference_data import model_record
+        successor_record = model_record(successor) or {}
+        if successor_record.get("provider") == vendor:
+            return successor, "vendor-named catalog successor; live model listing unavailable"
     if rec is not None and rec[0] and not rejected_reason:
         return rec[0], reason
     if rec is not None and not rec[0] and not target_lane and not force:

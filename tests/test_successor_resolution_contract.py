@@ -37,23 +37,25 @@ def test_structured_missing_model_result():
     assert not vendor_call.is_model_not_found_result({"error": "model_not_found"})
 
 
-def test_no_servable_successor_remains_unresolved():
+def test_retired_successor_overrides_stale_live_listing():
     with patch.object(vendor_call, "served_check", return_value="served"), \
          patch.object(reference_data_accessors, "resolve_live_model_ids", return_value=[REQUESTED]):
         model, notice = vendor_call.resolve_unserved_model(VENDOR, REQUESTED, reason="model_not_found")
-    assert (model, notice) == (REQUESTED, None)
+    assert model == SUCCESSOR
+    assert notice["requested_model"] == REQUESTED
+    assert notice["model_used"] == SUCCESSOR
 
 
 def test_lane_unserved_fact_is_path_specific():
     lane = "codex"
-    with patch.object(reference_data_accessors, "resolve_lane_unserved_ids", return_value=[REQUESTED]), \
+    with patch.object(reference_data_accessors, "resolve_lane_unserved_ids", return_value=[SUCCESSOR]), \
          patch.object(vendor_call, "served_check", return_value="served"):
-        assert vendor_call.known_unserved_reason(VENDOR, REQUESTED, lane) == "not_served_on_lane"
-        assert vendor_call.known_unserved_reason(VENDOR, REQUESTED) is None
+        assert vendor_call.known_unserved_reason(VENDOR, SUCCESSOR, lane) == "not_served_on_lane"
+        assert vendor_call.known_unserved_reason(VENDOR, SUCCESSOR) is None
 
 
 if __name__ == "__main__":
     test_forced_catalog_successor_discloses_rate_and_warns_once()
     test_structured_missing_model_result()
-    test_no_servable_successor_remains_unresolved()
+    test_retired_successor_overrides_stale_live_listing()
     test_lane_unserved_fact_is_path_specific()

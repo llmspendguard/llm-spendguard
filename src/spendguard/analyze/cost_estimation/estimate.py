@@ -25,7 +25,7 @@ from ...capability_cli_parsing import add_registered_cli_argument
 import json, math, argparse
 
 from ... import models
-from ...pricing import price, normalize
+from ...pricing import price, normalize, price_card_token_cost
 
 # minimum cacheable prefix (tokens) — below this, prompt caching silently does nothing — is a MODEL FACT owned by
 # models.py (the family cache rules); read it via models.cache_min rather than keep a second, drift-prone copy here
@@ -79,30 +79,29 @@ def project(model, items, prefix, in_per, out_per, pack, mode, assume_cache):
         # a discount the provider will not give makes the projection too LOW, and this number's whole job is
         # to authorize a run. If the canonical table states a batch cache rate, use it; otherwise assume no
         # cache discount and bill the prefix at the batch input rate — conservative, and invented from nothing.
-        pin, pout = p["batch_in"], p["batch_out"]
-        pcache = p.get("batch_cached_in")
-        cache_basis = ("canonical batch_cached_in" if pcache is not None else
+        cache_basis = ("canonical batch_cached_in" if p.get("batch_cached_in") is not None else
                        "NO batch cache rate in pricing.py for this model — projected at the full batch "
                        "input rate (conservative; the real cost may be lower)")
-        if pcache is None:
-            pcache = pin
     else:
-        pin, pout = p["in_"], p["out"]
-        pcache = p.get("cached_in")
         # UNPRICED IS NOT FREE. This defaulted to 0.0, so a model with no cached_in in the table projected
         # its cached prefix at ZERO — the same rule this codebase states everywhere else, broken here.
-        cache_basis = ("canonical cached_in" if pcache is not None else
+        cache_basis = ("canonical cached_in" if p.get("cached_in") is not None else
                        "NO cached_in rate for this model — projected at the full input rate (conservative)")
-        if pcache is None:
-            pcache = pin
     n_req = math.ceil(items / pack)
     item_in = items * in_per
     out_tok = items * out_per
-    if assume_cache and prefix >= (models.cache_min(normalize(model)) or 1e9) and n_req > 1:
-        prefix_cost = (prefix * pin + (n_req - 1) * prefix * pcache) / 1e6   # 1 full write, rest cache-read
-    else:
-        prefix_cost = n_req * prefix * pin / 1e6
-    cost = item_in * pin / 1e6 + prefix_cost + out_tok * pout / 1e6
+    cache_applies = assume_cache and prefix >= (models.cache_min(normalize(model)) or 1e9) and n_req > 1
+    # Every distinct request shape chooses its own tier; full packs share one price.
+    full_packs, remainder = divmod(items, pack)
+    cost = 0.0
+    if full_packs:
+        full_input, full_output = prefix + pack * in_per, pack * out_per
+        cost += price_card_token_cost(p, full_input, full_output, 0, mode == "batch")
+        cost += (full_packs - 1) * price_card_token_cost(
+            p, full_input, full_output, prefix if cache_applies else 0, mode == "batch")
+    if remainder:
+        cost += price_card_token_cost(p, prefix + remainder * in_per, remainder * out_per,
+                                      prefix if cache_applies and full_packs else 0, mode == "batch")
     total_in = n_req * prefix + item_in
     return dict(n_req=n_req, in_tok=int(total_in), out_tok=int(out_tok), cost=cost,
                 # SAY WHICH RATE PAID FOR THE PREFIX. Without this the caller cannot tell a projection that

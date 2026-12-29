@@ -121,8 +121,11 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.mode_source": ("str", "optional"),
     "capabilities.mode_verified": ("date", "optional"),
     "capabilities.aliases_exempt_reason": ("str", "optional"),
+    "capabilities.batch_api_exempt_reason": ("str", "optional"),
+    "capabilities.context_window_exempt_reason": ("str", "optional"),
     "capabilities.reasoning_exempt_reason": ("str", "optional"),
     "capabilities.reasoning_efforts_absent_reason": ("str", "optional"),
+    "capabilities.reasoning_efforts": ("list", "optional"),
     # A chat model whose provider publishes NO authoritative output-token max declares that here (a non-empty,
     # reviewed reason). The completeness audit then exempts output_ceiling for it (it floors at runtime) instead of
     # fabricating a ceiling value — empty > wrong. Sits beside capabilities.mode, which already gates field
@@ -142,6 +145,24 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.regional_endpoint.source": ("str", "required"),
     "capabilities.released": ("date", "optional"),
     "capabilities.release_source": ("str", "optional"),
+    "capabilities.vendor_status": ("str", "optional"),
+    "capabilities.vendor_model_source": ("str", "optional"),
+    "capabilities.unit_not_stored": ("dict", "optional"),
+    "capabilities.unit_not_stored.rates": ("dict", "required"),
+    "capabilities.unit_not_stored.source": ("str", "required"),
+    "capabilities.unit_not_stored.verified": ("date", "required"),
+    "capabilities.token_rates_not_stored": ("dict", "optional"),
+    "capabilities.token_rates_not_stored.input_per_million_tokens": ("number", "required"),
+    "capabilities.token_rates_not_stored.source": ("str", "required"),
+    "capabilities.token_rates_not_stored.verified": ("date", "required"),
+    "capabilities.time_of_day_rate_not_stored": ("dict", "optional"),
+    "capabilities.time_of_day_rate_not_stored.rates": ("dict", "required"),
+    "capabilities.time_of_day_rate_not_stored.source": ("str", "required"),
+    "capabilities.time_of_day_rate_not_stored.verified": ("date", "required"),
+    "capabilities.vendor_status_source": ("str", "optional"),
+    "capabilities.shutdown_date": ("date", "optional"),
+    "capabilities.vendor_successor_id": ("str", "optional"),
+    "capabilities.served_successor_id": ("str", "optional"),
     "capabilities.response_schema": ("bool", "optional"),
     "capabilities.source": ("str", "optional"),
     "capabilities.tool_choice": ("bool", "optional"),
@@ -163,26 +184,21 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "default_output_tokens.source": ("str", "required"),
     "default_output_tokens.verified": ("date", "required"),
     "price": ("dict", "required"),
+    "price.audio_in": ("number", "optional"),
     "price.batch_cached_in": ("number", "optional"),
+    "price.batch_cache_write": ("number", "optional"),
+    "price.batch_cache_write_1h": ("number", "optional"),
+    "price.batch_cache_write_12h": ("number", "optional"),
     "price.batch_in": ("number", "optional"),
     "price.batch_out": ("number", "optional"),
     "price.cached_in": ("number", "optional"),
     "price.cache_write": ("number", "optional"),
+    "price.cache_write_duration": ("str", "optional"),
     "price.cache_write_1h": ("number", "optional"),
     "price.cache_write_12h": ("number", "optional"),
-    "price.long_context": ("dict", "optional"),
-    "price.long_context.threshold_prompt_tokens": ("positive_int", "required"),
-    "price.long_context.in_": ("number", "required"),
-    "price.long_context.out": ("number", "required"),
-    "price.long_context.cached_in": ("number", "required"),
-    "price.long_context.cache_write": ("number", "required"),
-    "price.long_context.cache_write_1h": ("number", "required"),
-    "price.long_context.batch_in": ("number", "required"),
-    "price.long_context.batch_out": ("number", "required"),
-    "price.long_context.batch_cached_in": ("number", "required"),
-    "price.long_context.source": ("str", "required"),
-    "price.long_context.verified": ("date", "required"),
     "price.in_": ("number", "required"),
+    "price.long_prompt": ("dict", "optional"),
+    "price.not_offered_rate_classes": ("list", "optional"),
     "price.out": ("number", "required"),
     "price.source": ("str", "required"),
     "price.verified": ("date", "required"),
@@ -283,7 +299,8 @@ def latest_gemini_flash_base_id(models):
     """
     version_ids = {}
     for record_id, record in models.items():
-        if record.get("provider") != GEMINI_FLASH_CATALOG_PROVIDER:
+        if (record.get("provider") != GEMINI_FLASH_CATALOG_PROVIDER or
+                (record.get("capabilities") or {}).get("mode", "chat") != "chat"):
             continue
         family_match = GEMINI_FLASH_BASE_SHAPE.fullmatch(record_id)
         if family_match is None:
@@ -807,9 +824,17 @@ def _layer_catalog_overlay_record(lower, record, *, lower_authored=False, upper_
             for field in CATALOG_PRICE_FACT_FIELDS:
                 if field in winner:
                     merged[field] = copy.deepcopy(winner[field])
+    if merged.get("retired_alias_of"):
+        merged["price"] = None
+        merged.pop("price_intervals", None)
+        merged.pop("provider_base", None)
+    merged_price = merged.get("price") if isinstance(merged, dict) else None
+    if isinstance(merged_price, dict):
+        for rate_class in merged_price.get(CATALOG_PRICE_NOT_OFFERED_FIELD, ()):
+            merged_price.pop(rate_class, None)
     lower_price = lower.get("price") if isinstance(lower, dict) else None
     upper_price = record.get("price") if isinstance(record, dict) else None
-    if isinstance(lower_price, dict) and isinstance(upper_price, dict):
+    if isinstance(merged_price, dict) and isinstance(lower_price, dict) and isinstance(upper_price, dict):
         merged_price = merged["price"]
         accepted_upper = ({} if _catalog_overlay_fact_rejects_incoming(
             lower_price, upper_price, lower_authored=lower_authored, upper_authored=upper_authored)
@@ -1230,6 +1255,8 @@ def price_for_date_from_record(record, on_date=None):
         undated = record.get(CATALOG_UNDATED_LOWER_PRICE_FIELD)
         if isinstance(undated, dict):
             selected = _layer_catalog_price_card_fields(undated, selected)
+    for rate_class in selected.get(CATALOG_PRICE_NOT_OFFERED_FIELD, ()):
+        selected.pop(rate_class, None)
     return selected
 
 
@@ -1772,12 +1799,17 @@ def as_price_table():
     omitted (an unpriced model is a gap, never a $0 row)."""
     out = {}
     for rid, rec in _load_records().items():
+        if rec.get("retired_alias_of"):
+            continue
         p = price_for_date_from_record(rec) or {}
         if p.get("in_") is None:
             continue
         prov = rec.get("provider") or "?"
-        row = {k: p[k] for k in ("in_", "out", "cached_in", "cache_write", "cache_write_1h", "cache_write_12h",
-                                 "batch_in", "batch_out", "batch_cached_in", "long_context") if k in p and p[k] is not None}
+        row = {k: p[k] for k in ("in_", "out", "cached_in", "cache_write", "cache_write_duration",
+                                 "cache_write_1h", "cache_write_12h", "batch_in", "batch_out",
+                                 "batch_cached_in", "batch_cache_write", "batch_cache_write_1h",
+                                 "batch_cache_write_12h", "long_prompt", "not_offered_rate_classes")
+               if k in p and p[k] is not None}
         implicit_writes = (rec.get("capabilities") or {}).get("implicit_cache_writes")
         if isinstance(implicit_writes, dict):
             row["cache_write_behavior"] = "implicit" if implicit_writes["value"] else "explicit"
@@ -1809,6 +1841,55 @@ def _validate_catalog_price_intervals(record_id, intervals):
     if intervals[-1].get("valid_until") is not None:
         problems.append(f"{record_id}: price_intervals has no open current interval")
     return problems
+
+
+def _validate_catalog_long_prompt_rate(record_id, card):
+    """Reject incomplete or unproven whole-request rate tiers."""
+    if not isinstance(card, dict) or "long_prompt" not in card:
+        return []
+    tier = card["long_prompt"]
+    if not isinstance(tier, dict):
+        return [f"{record_id}: price.long_prompt must be an object"]
+    problems = []
+    threshold = tier.get("threshold_prompt_tokens")
+    if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold <= 0:
+        problems.append(f"{record_id}: price.long_prompt threshold must be positive integer")
+    if tier.get("counts") != "input_and_cache_creation":
+        problems.append(f"{record_id}: price.long_prompt counts must include cached input and cache writes")
+    rates = tier.get("rates")
+    if not isinstance(rates, dict):
+        problems.append(f"{record_id}: price.long_prompt rates must be an object")
+    else:
+        unavailable = tier.get("not_offered_rate_classes", [])
+        if not isinstance(unavailable, list) or any(
+                key not in ("in_", "out", "cached_in", "cache_write", "cache_write_1h",
+                            "cache_write_12h", "batch_in", "batch_out", "batch_cached_in",
+                            "batch_cache_write", "batch_cache_write_1h", "batch_cache_write_12h")
+                for key in unavailable):
+            problems.append(f"{record_id}: price.long_prompt.not_offered_rate_classes is invalid")
+            unavailable = []
+        for key in ("in_", "out", "cached_in", "cache_write", "cache_write_1h", "cache_write_12h", "batch_in", "batch_out",
+                    "batch_cached_in", "batch_cache_write", "batch_cache_write_1h", "batch_cache_write_12h"):
+            if card.get(key) is not None and key not in unavailable and not isinstance(rates.get(key), (int, float)):
+                problems.append(f"{record_id}: price.long_prompt.rates.{key} must be numeric")
+            if key in unavailable and key in rates:
+                problems.append(f"{record_id}: price.long_prompt.rates.{key} conflicts with not offered")
+        for key, rate in rates.items():
+            if not isinstance(rate, (int, float)) or isinstance(rate, bool) or rate < 0:
+                problems.append(f"{record_id}: price.long_prompt.rates.{key} must be a nonnegative number")
+    if not isinstance(tier.get("source"), str) or not tier["source"].strip():
+        problems.append(f"{record_id}: price.long_prompt.source is required")
+    try:
+        datetime.date.fromisoformat(tier["verified"])
+    except (KeyError, TypeError, ValueError):
+        problems.append(f"{record_id}: price.long_prompt.verified must be a date")
+    return problems
+
+
+def _validate_catalog_long_prompt_cards(record_id, record):
+    """Validate optional prompt tiers on a current card and its dated intervals."""
+    cards = [record.get("price"), *(record.get("price_intervals") or [])]
+    return [problem for card in cards for problem in _validate_catalog_long_prompt_rate(record_id, card)]
 
 
 def _validate_catalog_successor(record_id, record, models):
@@ -1881,6 +1962,7 @@ def validate_catalog(models=None, allow_legacy_missing_as_of=True):
                 if parsed_as_of > today:
                     problems.append(f"{rid}: as_of {as_of!r} is in the future")
         p = rec.get("price")
+        problems.extend(_validate_catalog_long_prompt_cards(rid, rec))
         if p is not None:
             for k in ("in_", "out", "cached_in", "batch_in", "batch_out"):
                 v = p.get(k)

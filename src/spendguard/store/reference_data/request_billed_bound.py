@@ -181,16 +181,6 @@ def _request_may_write_cache(rates, cache_ttl, cache_options):
             or behavior is None and rates.get("cache_write") is not None)
 
 
-def _request_prompt_tier_rates(rates, input_tokens):
-    """Use the future catalogue tier selector when present, then the current tier shape."""
-    prompt_tier = getattr(pricing, "price_card_rates_for_prompt", None)
-    if prompt_tier is not None:
-        return prompt_tier(rates, input_tokens)
-    long_context = rates.get("long_context")
-    return ({**rates, **long_context} if isinstance(long_context, dict)
-            and input_tokens > long_context["threshold_prompt_tokens"] else rates)
-
-
 def _nonnegative_request_token_rates(*rates):
     """Reject malformed catalogue rates before reserving the cost ceiling."""
     if any(rate < 0 for rate in rates):
@@ -199,7 +189,7 @@ def _nonnegative_request_token_rates(*rates):
 
 def _request_upper_token_rates(rates, provider, request, input_tokens):
     """Choose the reachable price tier and input token classes for this request."""
-    rates = _request_prompt_tier_rates(rates, input_tokens)
+    rates = pricing.price_card_rates_for_prompt(rates, input_tokens)
     fresh_rate = Fraction(str(rates["in_"]))
     cached_rate = Fraction(str(rates.get("cached_in") or rates["in_"]))
     cache_options = request.get("prompt_cache_options") or {}
