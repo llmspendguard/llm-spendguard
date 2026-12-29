@@ -39,6 +39,16 @@ from .vendor_call import anthropic_message_reply
 SDK_CONTRACT_UNAVAILABLE_REASON = "provider SDK generation contract unavailable; requested knobs were not sent"
 
 
+def refuse_non_chat_catalog_kind(model):
+    """Reject catalogued embedding and rerank models before chat dispatch."""
+    if model is None:
+        return
+    from spendguard.store.reference_data.model_catalog import model_record as chat_model_record
+    mode = ((chat_model_record(model) or {}).get("capabilities") or {}).get("mode")
+    if mode in {"embedding", "rerank"}:
+        raise ValueError(f"{model!r} is a {mode} model and cannot answer a chat prompt")
+
+
 def generation_support_details(provider, model):
     """The subset of GEN_KNOBS (temperature, top_p, seed) that `provider`/`model`'s METERED API actually honors — the
     SSOT that maps the caller's ONE standardized determinism surface onto each vendor's real capability, so the same
@@ -1002,6 +1012,8 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         # model, so a metered_only=True caller is satisfied by construction — threading the flag would imply a
         # filter that does not exist, and would read as a paid-routing edge it is not.
         model, _model_default_reason = _chat_default_model_resolution()
+
+    refuse_non_chat_catalog_kind(model)
 
     # DETERMINISM KNOBS (temperature/top_p/seed) — resolved from THREE precedence levels so the same capability is
     # usable per-call AND broadly: an explicit per-call arg WINS over a SCOPED default (`with adapters.generation(...)`

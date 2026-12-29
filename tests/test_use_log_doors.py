@@ -462,6 +462,20 @@ def test_registered_use_log_reads_match_on_all_three_surfaces():
     assert response["result"]["structuredContent"]["matched"] >= 1
 
 
+def test_recent_record_is_found_when_the_file_time_lags_behind_it():
+    """A file system may stamp a file slightly earlier than the time inside the record just written to it."""
+    from spendguard.interface import cli
+    from spendguard.store.configuration import read_use_log, use_log_path
+
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        assert cli.main(["--help"]) == 0
+    recorded = read_use_log(surface="cli", operation="--help", limit=1)["records"][0]["time"]
+    recorded_ns = round(datetime.fromisoformat(recorded).timestamp() * 1_000_000_000)
+    for lag_ns in (4_000_000, 1_000_000_000):
+        os.utime(use_log_path(), ns=(recorded_ns - lag_ns, recorded_ns - lag_ns))
+        assert read_use_log(since=recorded, until=recorded, operation="--help")["matched"] >= 1, lag_ns
+
+
 def test_reclaim_protects_live_and_compressed_use_records():
     from spendguard.platform.home_reclaim import RECLAIM_DEFAULT_PROTECTION
     from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal, _assert_reclaim_path_safe
@@ -792,6 +806,7 @@ if __name__ == "__main__":
     test_standin_ledger_calls_link_to_one_use_per_door()
     test_unwritable_home_warns_once_without_changing_exit_code()
     test_registered_use_log_reads_match_on_all_three_surfaces()
+    test_recent_record_is_found_when_the_file_time_lags_behind_it()
     test_reclaim_protects_live_and_compressed_use_records()
     test_cli_use_adds_two_atomic_record_writes()
     test_use_log_import_does_not_load_gate_ledger_or_sdk()

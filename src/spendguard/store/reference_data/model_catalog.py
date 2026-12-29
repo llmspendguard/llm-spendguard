@@ -49,6 +49,7 @@ from .catalog_seed_rendering import (
     BATCH_ALL_RATE_FIELDS as CATALOG_ALL_BATCH_RATE_FIELDS,
     BATCH_RATE_FIELDS as CATALOG_BATCH_RATE_FIELDS,
     BATCH_STATE_NOT_STATED, BATCH_STATE_PUBLISHED,
+    CATALOG_MODEL_MODES,
     catalog_batch_state_problems,
     CatalogUnsupportedModelFields,
     render_catalog_seed,
@@ -2002,6 +2003,13 @@ def _catalog_batch_state_record_problems(record_id, record):
     return problems
 
 
+def _catalog_model_mode_problems(record_id, capabilities):
+    """Name a catalog model whose declared mode is outside the catalog contract."""
+    if isinstance(capabilities, dict) and "mode" in capabilities and capabilities["mode"] not in CATALOG_MODEL_MODES:
+        return [f"{record_id}: unknown capabilities.mode {capabilities['mode']!r}"]
+    return []
+
+
 def validate_catalog(models=None, allow_legacy_missing_as_of=True):
     """Check the DATA CONTRACT and return a list of human-readable problems ([] = clean). Used by
     tests/test_model_catalog_ssot.py. Verifies: required top fields present; price fields (when a price exists) are
@@ -2061,6 +2069,7 @@ def validate_catalog(models=None, allow_legacy_missing_as_of=True):
             problems.append(f"{rid}: reasoning.style {style!r} not in {REASONING_STYLES}")
         _validate_acceptance_reasoning_output_fact(rid, rec.get("reasoning"), problems)
         caps = rec.get("capabilities")
+        problems.extend(_catalog_model_mode_problems(rid, caps))
         if isinstance(caps, dict) and "embed_max_batch" in caps:
             emb = caps["embed_max_batch"]
             emv = emb.get("value") if isinstance(emb, dict) else emb
