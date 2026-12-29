@@ -3,7 +3,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-carriage-character-rate-")
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from contextlib import ExitStack, nullcontext
 import os
 from pathlib import Path
@@ -16,11 +16,28 @@ from spendguard.generate.execution.providers import provider_base_model
 from spendguard.manage.token_operations import resource_state, token_operations_accessors
 from spendguard.manage.token_operations import lane_recovery
 from spendguard.store.reference_data import lane_registry, pricing
+from spendguard.store.reference_data.model_catalog import all_records, context_window
 
 STAND_IN_VERSION_ONE = "0.160.1"
 STAND_IN_VERSION_TWO = "0.160.2"
 STAND_IN_LIMIT_CHARS = 100
 STAND_IN_OVERFLOW_CHARS = STAND_IN_LIMIT_CHARS + 1
+ENGLISH_CHARS_PER_TOKEN = 3.0
+
+
+def test_active_plan_budget_matches_exact_carriage_without_route_override():
+    row = lane_registry.lane_spec("claude-code")
+    model = max((name for name, record in all_records().items()
+                 if record["provider"] == row["provider"]), key=lambda name: context_window(name) or 0)
+    module = Mock()
+    module.available.return_value = True
+    with patch.object(adapters, "_executor", return_value="pool"), patch.object(
+            adapters, "_lane_for", return_value=(row["lane"], module)):
+        budget = resolve_safe_input_chars(model, reply_tokens=0, prompt_tokens=0)
+        assert lane_health.decide_lane_prompt_carriage(
+            row["lane"], "a" * budget, model=model).how != lane_health.PROMPT_NOT_CARRIED
+        assert lane_health.decide_lane_prompt_carriage(
+            row["lane"], "a" * (budget + 1), model=model).how == lane_health.PROMPT_NOT_CARRIED
 
 
 def test_codex_character_boundary_uses_characters_not_utf8_bytes():
@@ -37,28 +54,93 @@ def test_codex_character_boundary_uses_characters_not_utf8_bytes():
         with_system = lane_health.decide_lane_prompt_carriage(
             "codex", letter * (limit - len("system\n\n")), system="system", as_argument=False)
         assert with_system.how == lane_health.PROMPT_AS_ONE_MESSAGE
+        assert with_system.limit_chars == limit
         assert lane_health.decide_lane_prompt_carriage(
             "codex", letter * (limit - len("system\n\n") + 1), system="system",
             as_argument=False).how == lane_health.PROMPT_NOT_CARRIED
+        ceiling = lane_health.lane_route_prompt_ceiling("codex", system="system", sample=letter,
+                                                         as_argument=False)
+        assert ceiling.value == limit - len("system\n\n")
 
 
 def test_codex_size_answer_never_exceeds_program_boundary():
     limit = lane_registry.lane_spec("codex")["program_limit"]["value"]
     provider = lane_registry.lane_spec("codex")["provider"]
     model = f"{provider}:{provider_base_model(provider)}"
-    assert resolve_safe_input_chars(model, reply_tokens=0, prompt_tokens=0) <= limit
+    module = Mock()
+    module.available.return_value = True
+    with patch.object(adapters, "_executor", return_value="pool"), patch.object(
+            adapters, "_lane_for", return_value=("codex", module)):
+        assert resolve_safe_input_chars(model, reply_tokens=0, prompt_tokens=0) == limit
+        scaffold_tokens = int(limit // ENGLISH_CHARS_PER_TOKEN) + 1
+        assert resolve_safe_input_chars(model, reply_tokens=0, prompt_tokens=scaffold_tokens,
+                                        chars_per_token=ENGLISH_CHARS_PER_TOKEN) == 0
 
 
 def test_each_registry_route_size_answer_fits_carriage():
     for row in lane_registry.LANES:
         model = f"{row['provider']}:{provider_base_model(row['provider'])}"
-        budget = resolve_safe_input_chars(model)
-        assert budget is not None, row["lane"]
-        assert budget.limit_source and budget.limit_unit and budget.lane == row["lane"]
-        for letter in ("a", "é"):
-            carriage = lane_health.decide_lane_prompt_carriage(row["lane"], letter * budget,
-                                                               model=model, as_argument=False)
-            assert carriage.how != lane_health.PROMPT_NOT_CARRIED, (row["lane"], carriage)
+        module = Mock()
+        module.available.return_value = True
+        with patch.object(adapters, "_lane_for", return_value=(row["lane"], module)):
+            budget = resolve_safe_input_chars(model, route=row["lane"])
+            assert budget is not None, row["lane"]
+            assert budget.limit_source and budget.limit_unit and budget.lane == row["lane"]
+            for letter in ("a", "é"):
+                sized = resolve_safe_input_chars(model, route=row["lane"], sample=letter)
+                carriage = lane_health.decide_lane_prompt_carriage(row["lane"], letter * sized, model=model)
+                assert carriage.how != lane_health.PROMPT_NOT_CARRIED, (row["lane"], carriage)
+
+
+def test_catalog_models_route_ceiling_and_carriage_agree():
+    records = all_records()
+    for row in lane_registry.LANES:
+        module = Mock()
+        module.available.return_value = True
+        with patch.object(adapters, "_lane_for", side_effect=lambda _provider, executor=None, include_cooling=False,
+                          lane=row["lane"], lane_module=module: (
+                              None if (executor or adapters._executor()) == "api" else (lane, lane_module))):
+            for model, record in records.items():
+                if record["provider"] != row["provider"]:
+                    continue
+                origin_main_size = context_window(model) * 3
+                assert resolve_safe_input_chars(model, reply_tokens=0, prompt_tokens=0, route="api") == origin_main_size
+                with patch.object(adapters, "_executor", return_value="api"):
+                    assert resolve_safe_input_chars(model, reply_tokens=0, prompt_tokens=0) == origin_main_size
+                for letter in ("a", "é", "€", "😀"):
+                    budget = resolve_safe_input_chars(model, reply_tokens=0, prompt_tokens=0,
+                                                      route=row["lane"], sample=letter)
+                    ceiling = lane_health.lane_route_prompt_ceiling(row["lane"], model=model, sample=letter)
+                    expected = min(origin_main_size, ceiling.estimated_characters
+                                   if ceiling.estimated_characters is not None else origin_main_size)
+                    assert budget == expected, (row["lane"], model, letter, budget, expected)
+                    assert lane_health.decide_lane_prompt_carriage(
+                        row["lane"], letter * budget, model=model).how != lane_health.PROMPT_NOT_CARRIED
+                    if budget < origin_main_size:
+                        assert lane_health.decide_lane_prompt_carriage(
+                            row["lane"], letter * origin_main_size, model=model).how == lane_health.PROMPT_NOT_CARRIED
+                        assert lane_health.decide_lane_prompt_carriage(
+                            row["lane"], letter * (budget + 1), model=model).how == lane_health.PROMPT_NOT_CARRIED
+                with patch.object(module, "available", return_value=False):
+                    assert resolve_safe_input_chars(model, reply_tokens=0, prompt_tokens=0,
+                                                    route=row["lane"]) == origin_main_size
+
+
+def test_kimi_pipe_route_has_no_argument_space_ceiling():
+    row = lane_registry.lane_spec("kimi-code")
+    model = f"{row['provider']}:{provider_base_model(row['provider'])}"
+    module = Mock()
+    module.available.return_value = True
+    module.kimi_prompt_travels_as_argument.return_value = False
+    with patch.object(adapters, "_lane_for", return_value=(row["lane"], module)), patch.object(
+            lane_health._lane_health_accessors, "resolve__lane_for", return_value=(row["lane"], module)):
+        window_size = context_window(model) * 3
+        ceiling = lane_health.lane_route_prompt_ceiling(row["lane"], model=model)
+        assert ceiling.argument_total_bytes is None
+        assert ceiling.way == lane_health.PROMPT_AS_ONE_MESSAGE
+        assert resolve_safe_input_chars(model, reply_tokens=0, prompt_tokens=0, route=row["lane"]) == window_size
+        assert lane_health.decide_lane_prompt_carriage(
+            row["lane"], "a" * window_size, model=model).how != lane_health.PROMPT_NOT_CARRIED
 
 
 def test_codex_refusal_is_learned_without_retry_and_expires_on_version_change():
@@ -66,7 +148,7 @@ def test_codex_refusal_is_learned_without_retry_and_expires_on_version_change():
         versions = []
         for version in (STAND_IN_VERSION_ONE, STAND_IN_VERSION_TWO):
             binary = Path(directory, f"codex-{version}")
-            binary.write_text(f"#!{sys.executable}\nprint('codex {version}')\n")
+            binary.write_text(f"#!{getattr(sys, '_base_executable', sys.executable)}\nprint('codex {version}')\n")
             binary.chmod(0o755)
             versions.append(str(binary))
         calls = []
@@ -82,11 +164,12 @@ def test_codex_refusal_is_learned_without_retry_and_expires_on_version_change():
                     codex_exec, "_daemon_enabled", return_value=True), patch.object(
                     token_operations_accessors, "resolve_run_warm", side_effect=refuse), patch.object(
                     lane_health.config, "lane_exec_env", side_effect=lambda *_a: dict(os.environ)):
+                assert lane_health.codex_installed_program_version() == STAND_IN_VERSION_ONE
                 first = codex_exec.run_prompt("a" * STAND_IN_OVERFLOW_CHARS)
                 second = codex_exec.run_prompt("a" * STAND_IN_OVERFLOW_CHARS)
                 assert first["reason"] == lane_recovery.LANE_PROMPT_OVER_CARRYING_LIMIT
                 assert second["reason"] == lane_recovery.LANE_PROMPT_OVER_CARRYING_LIMIT
-                assert len(calls) == 1
+                assert len(calls) == 1, len(calls)
                 assert lane_health.lane_program_limit("codex", STAND_IN_VERSION_ONE)[0] == STAND_IN_LIMIT_CHARS
             with patch.object(lane_health, "_codex_program_path", return_value=versions[1]):
                 assert lane_health.lane_program_limit("codex", STAND_IN_VERSION_TWO)[0] is None
@@ -149,9 +232,12 @@ def test_missing_batch_rate_has_named_error_and_marked_estimate():
 
 
 if __name__ == "__main__":
+    test_active_plan_budget_matches_exact_carriage_without_route_override()
+    test_catalog_models_route_ceiling_and_carriage_agree()
     test_codex_character_boundary_uses_characters_not_utf8_bytes()
     test_codex_size_answer_never_exceeds_program_boundary()
     test_each_registry_route_size_answer_fits_carriage()
+    test_kimi_pipe_route_has_no_argument_space_ceiling()
     test_codex_refusal_is_learned_without_retry_and_expires_on_version_change()
     test_uncarriable_prompt_uses_same_vendor_api_only_when_allowed()
     test_missing_batch_rate_has_named_error_and_marked_estimate()

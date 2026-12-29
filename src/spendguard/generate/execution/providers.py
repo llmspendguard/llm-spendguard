@@ -6,10 +6,8 @@ from spendguard.store.reference_data import reference_data_accessors as _referen
 
 from .execution_accessors import (PROVIDERS, SPENDGUARD_IMPORT_NAME, _GEMINI_REASONING_TIERS,
                                   GEMINI_DEFAULT_REASONING_TIER,
-                                  _split_gemini_reasoning, resolve_unlisted_gemini_tier)
-
-MAX_UTF8_BYTES_PER_CHARACTER = 4
-
+                                  _split_gemini_reasoning, resolve_unlisted_gemini_tier,
+                                  resolve__lane_for)
 
 def llm_capability_import_names() -> frozenset[str]:
     """Top-level imports that mechanically establish an LLM-calling capability."""
@@ -79,72 +77,72 @@ def provider_base_model(provider):
 class SafeInputCharacterBudget(int):
     """An integer budget that also names the limiting route fact."""
 
-    def __new__(cls, value, limit_source, limit_unit, lane):
+    def __new__(cls, value, limit_source, limit_unit, lane, way=None):
         budget = super().__new__(cls, value)
-        budget.limit_source, budget.limit_unit, budget.lane = limit_source, limit_unit, lane
+        budget.limit_source, budget.limit_unit, budget.lane, budget.way = limit_source, limit_unit, lane, way
         return budget
 
 
-def safe_input_chars(model, intent=None, reply_tokens=8000, prompt_tokens=1500, chars_per_token=3.0):
-    """Max INPUT characters that safely FIT every known route limit (leaving room for the reply + scaffold) — so
-    a caller that SEGMENTS its own input (e.g. 7thsense's document comprehender) sizes to the REAL, catalog-sourced
-    window instead of a hardcoded guess. When `intent` is given, the MIN context window across the configured candidate
-    models (advisor.tiers) is used, so ANY model best-value might pick still fits. Sourced from
-    model_catalog.context_window and the plan registry and measurements. Returns None when no bound is known.
-    The integer carries `limit_source`, `limit_unit`, and `lane` for callers that need the basis."""
+def _model_window_character_budget(model, intent, reply_tokens, prompt_tokens, chars_per_token):
     from ... import model_catalog as _mc
-    from .lane_health import (lane_message_limit, lane_program_limit, _argument_space_capacities,
-                              lane_size_reference_rows, lane_size_measurement)
-    ctxs = []
-    cw = _mc.context_window(model)
-    if cw:
-        ctxs.append(int(cw))
+    contexts = []
+    window = _mc.context_window(model)
+    if window:
+        contexts.append(int(window))
     if intent:
         try:
             tiers = config._cfg_get("advisor", "tiers", {}) or {}
-            for _models in tiers.values():
-                for _m in ([_models] if isinstance(_models, str) else (_models or [])):
-                    c = _mc.context_window(_m)
-                    if c:
-                        ctxs.append(int(c))
+            for models in tiers.values():
+                for candidate in ([models] if isinstance(models, str) else (models or [])):
+                    candidate_window = _mc.context_window(candidate)
+                    if candidate_window:
+                        contexts.append(int(candidate_window))
         except Exception:
             pass
-    candidates = []
-    if ctxs:
-        usable = max(0, min(ctxs) - int(reply_tokens) - int(prompt_tokens))
-        candidates.append((int(usable * float(chars_per_token)), "model context window", "tokens"))
+    if not contexts:
+        return None
+    usable = max(0, min(contexts) - int(reply_tokens) - int(prompt_tokens))
+    return int(usable * float(chars_per_token)), "model context window", "tokens"
+
+
+def _active_route_character_budget(model, route, sample, scaffold_chars):
+    from .lane_health import lane_route_prompt_ceiling
     try:
         provider = provider_for(model)
     except ValueError:
-        provider = None
-    lane_name, row = next(((lane, row) for lane, row in lane_size_reference_rows()
-                           if row["provider"] == provider), (None, None))
-    if lane_name:
-        scaffold_chars = int(prompt_tokens * float(chars_per_token))
-        char_limit, char_source = lane_program_limit(lane_name)
-        if char_limit is not None:
-            candidates.append((max(0, char_limit - scaffold_chars), char_source, "characters"))
-        measured = lane_size_measurement(lane_name)
-        if measured.get("prompt_limit_bytes"):
-            candidates.append((max(0, measured["prompt_limit_bytes"] // MAX_UTF8_BYTES_PER_CHARACTER
-                                   - scaffold_chars),
-                               f"measured {measured.get('prompt_limit_measured_at')} over several messages",
-                               "UTF-8 bytes"))
-        byte_limit, byte_source = lane_message_limit(lane_name)
-        if byte_limit is not None and not row.get("several_messages"):
-            candidates.append((max(0, byte_limit // MAX_UTF8_BYTES_PER_CHARACTER - scaffold_chars),
-                               byte_source, "UTF-8 bytes"))
-        if row.get("completion_prompt_argument"):
-            total, single = _argument_space_capacities()
-            for bound, source in ((total, "operating system argument space"),
-                                  (single, "operating system single argument")):
-                if bound is not None:
-                    candidates.append((max(0, bound // MAX_UTF8_BYTES_PER_CHARACTER - scaffold_chars),
-                                       source, "UTF-8 bytes"))
+        return None, None
+    selected = resolve__lane_for(provider, executor=route)
+    if selected is None:
+        return None, None
+    lane_name, lane_module = selected
+    if not lane_module.available():
+        return None, None
+    ceiling = lane_route_prompt_ceiling(lane_name, model=model, sample=sample)
+    if ceiling.estimated_characters is None:
+        return None, ceiling
+    return (max(0, ceiling.estimated_characters - scaffold_chars), ceiling.source, ceiling.unit), ceiling
+
+
+def safe_input_chars(model, intent=None, reply_tokens=8000, prompt_tokens=1500, chars_per_token=3.0,
+                     sample=None, route=None):
+    """Input characters that fit the model window and active route, reserving reply and scaffold space.
+
+    `route` overrides the configured executor. `sample` measures bytes per character for a byte ceiling; without
+    one, English-like one-byte text is assumed. The carriage decision checks the actual prompt exactly.
+    """
+    candidates = []
+    window_candidate = _model_window_character_budget(model, intent, reply_tokens, prompt_tokens, chars_per_token)
+    if window_candidate:
+        candidates.append(window_candidate)
+    scaffold_chars = int(prompt_tokens * float(chars_per_token))
+    route_candidate, ceiling = _active_route_character_budget(model, route, sample, scaffold_chars)
+    if route_candidate is not None:
+        candidates.append(route_candidate)
     if not candidates:
         return None
     value, source, unit = min(candidates, key=lambda candidate: candidate[0])
-    return SafeInputCharacterBudget(value, source, unit, lane_name)
+    return SafeInputCharacterBudget(value, source, unit, ceiling.lane if ceiling else None,
+                                    ceiling.way if ceiling else None)
 
 
 def _sdk_client_max_retries(timeout_s):

@@ -11,6 +11,7 @@ from spendguard.generate.execution import vendor_call  # noqa: E402
 from spendguard.manage.admission import billed_ceiling_scope, sample_judging  # noqa: E402
 from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal  # noqa: E402
 
+# The fit check now includes the judge's system text and schema, so the whole first chunk needs this window.
 LANE_WINDOW = 2000
 MODEL_WINDOW = 100000
 SAMPLE_SIZE = 400

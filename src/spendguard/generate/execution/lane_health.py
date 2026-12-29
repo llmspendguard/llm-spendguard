@@ -224,6 +224,7 @@ def _lane_too_big(lane, prompt):
 
 
 PROMPT_AS_ONE_MESSAGE = "one_message"
+PROMPT_AS_ARGUMENT = "argument"
 PROMPT_AS_MESSAGE_STREAM = "message_stream"
 PROMPT_NOT_CARRIED = "not_carried"
 CARRYING_LIMIT_NOT_MEASURED = "not measured"
@@ -232,6 +233,7 @@ SYSTEM_PROMPT_SEPARATOR_BYTES = len("\n\n")    # what every executor that joins 
 ARGUMENT_POINTER_BYTES = 8                     # the kernel also counts one pointer per argument and variable
 LINUX_ARGUMENT_LIMIT_PAGES = 32                # Linux MAX_ARG_STRLEN, execve(2): no sysconf name reports it
 ARGUMENT_HEADROOM_BYTES_DEFAULT = 16384
+DEFAULT_PROMPT_BYTES_PER_CHARACTER = 1
 _measuring_lane_carriage = contextvars.ContextVar("measuring_lane_carriage", default=False)
 
 
@@ -248,6 +250,22 @@ class LanePromptCarriage:
     limit_unit: str = "bytes"
 
 
+@dataclasses.dataclass(frozen=True)
+class LaneRoutePromptCeiling:
+    """The effective route ceiling and the facts needed for an exact carriage check."""
+    lane: str
+    value: int | None
+    unit: str
+    source: str
+    way: str
+    limits: tuple
+    message_limit_bytes: int | None
+    message_source: str
+    argument_total_bytes: int | None
+    argument_single_bytes: int | None
+    estimated_characters: int | None
+
+
 @contextlib.contextmanager
 def measuring_lane_carriage():
     """Mark a carrying measurement: what earlier calls learned does not refuse it, and a cut reply keeps its text."""
@@ -262,9 +280,9 @@ def prompt_byte_count(text):
     return len((text or "").encode("utf-8", errors="surrogatepass"))
 
 
-def _argument_space_limit(text_bytes, longest_argument_bytes):
+def _argument_space_limit(text_bytes, longest_argument_bytes, capacities=None):
     """(limit, source) of the operating system limit these arguments break, or None when they fit."""
-    space, single = _argument_space_capacities()
+    space, single = _argument_space_capacities() if capacities is None else capacities
     if space is not None and text_bytes > space:
         return space, "the operating system limit for a program's arguments and environment (SC_ARG_MAX)"
     if single is not None and longest_argument_bytes > single:
@@ -388,6 +406,128 @@ def _prompt_travels_as_argument(row, model, agentic):
     return declared
 
 
+def _lane_route_prompt_limits(lane, row, program_version, as_argument, system_bytes):
+    """Collect route facts once; a stream bypasses per-message and argument limits."""
+    limits = []
+    character_limit, character_source = lane_program_limit(lane, program_version)
+    if character_limit is not None:
+        limits.append((character_limit, "characters", character_source, False))
+    measured = resource_state.measured_lane_carriage(lane)
+    if measured.get("prompt_limit_bytes") and not _measuring_lane_carriage.get():
+        limits.append((measured["prompt_limit_bytes"], "UTF-8 bytes",
+                       f"measured {measured.get('prompt_limit_measured_at')} over several messages", False))
+    message_limit, message_source = lane_message_limit(lane)
+    argument_total, argument_single = (None, None)
+    if not row.get("several_messages"):
+        if message_limit is not None:
+            limits.append((message_limit, "UTF-8 bytes", message_source, False))
+        if as_argument:
+            argument_total, argument_single = _argument_space_capacities()
+            if argument_total is not None:
+                limits.append((argument_total, "UTF-8 bytes", "operating system argument space", True))
+            if argument_single is not None:
+                limits.append((argument_single + system_bytes, "UTF-8 bytes",
+                               "operating system single argument", True))
+    elif as_argument:
+        argument_total, argument_single = _argument_space_capacities()
+    return tuple(limits), message_limit, message_source, argument_total, argument_single
+
+
+def _effective_prompt_limit(fact, system_characters, system_bytes):
+    limit, unit, _, _ = fact
+    overhead = system_characters if unit == "characters" else system_bytes
+    return max(0, limit - overhead)
+
+
+def _route_ceiling_system_overhead(row, system):
+    system_text = (system or "") if row.get("system_argument") else (system or "").strip()
+    joined = bool(system_text) and not row.get("system_argument")
+    system_bytes = prompt_byte_count(system_text)
+    return (system_bytes, system_bytes + (SYSTEM_PROMPT_SEPARATOR_BYTES if joined else 0),
+            len(system_text) + (len("\n\n") if joined else 0))
+
+
+def _selected_route_prompt_limit(limits, sample, system_characters, system_bytes):
+    sample_bytes = prompt_byte_count(sample) if sample else 0
+    ratio = (sample_bytes / len(sample)) if sample_bytes else DEFAULT_PROMPT_BYTES_PER_CHARACTER
+    limiting = min(limits, key=lambda fact: _effective_prompt_limit(
+        fact, system_characters, system_bytes) / (ratio if fact[1] != "characters" else 1),
+                   default=None)
+    value = _effective_prompt_limit(limiting, system_characters, system_bytes) if limiting else None
+    estimated = (int(value if limiting[1] == "characters" else value / ratio) if limiting else None)
+    return limiting, value, estimated
+
+
+def lane_route_prompt_ceiling(lane, *, model=None, agentic=False, as_argument=None,
+                              program_version=None, system=None, sample=None):
+    """One route's whole-prompt ceiling: value, unit, source and available sending way.
+
+    A sample sets the bytes-per-character conversion for comparing byte and character facts. The exact decision
+    checks the complete prompt against the original facts, without using this estimated conversion.
+    """
+    from spendguard.store.reference_data import lane_spec
+    row = lane_spec(lane) or {}
+    travels_as_argument = (_prompt_travels_as_argument(row, model, agentic)
+                           if as_argument is None else as_argument)
+    system_bytes, system_overhead_bytes, system_characters = _route_ceiling_system_overhead(row, system)
+    limits, message_limit, message_source, argument_total, argument_single = _lane_route_prompt_limits(
+        lane, row, program_version, travels_as_argument, system_bytes)
+    limiting, value, estimated_characters = _selected_route_prompt_limit(
+        limits, sample, system_characters, system_overhead_bytes)
+    way = (PROMPT_AS_MESSAGE_STREAM if row.get("several_messages") else
+           PROMPT_AS_ARGUMENT if travels_as_argument else PROMPT_AS_ONE_MESSAGE)
+    return LaneRoutePromptCeiling(
+        lane, value, limiting[1] if limiting else "unbounded",
+        limiting[2] if limiting else CARRYING_LIMIT_NOT_MEASURED, way, limits,
+        message_limit, message_source, argument_total, argument_single, estimated_characters)
+
+
+def _broken_route_prompt_limit(ceiling, prompt_chars, prompt_bytes):
+    for limit, unit, source, requires_exact in ceiling.limits:
+        if requires_exact:
+            continue  # argument capacities need the exact per-argument check below
+        actual = prompt_chars if unit == "characters" else prompt_bytes
+        if actual > limit:
+            return limit, unit, source
+    return None
+
+
+def _route_prompt_dimensions(row, prompt, system):
+    prompt_bytes = prompt_byte_count(prompt)
+    system_text = (system or "") if row.get("system_argument") else (system or "").strip()
+    system_bytes = prompt_byte_count(system_text)
+    joined = system_bytes and not row.get("system_argument")
+    total = prompt_bytes + system_bytes + (SYSTEM_PROMPT_SEPARATOR_BYTES if joined else 0)
+    characters = len(prompt or "") + len(system_text) + (len("\n\n") if joined else 0)
+    longest = total if joined or not system_bytes else max(prompt_bytes, system_bytes)
+    return total, characters, longest
+
+
+def _refused_route_carriage(lane, total, characters, broken):
+    limit, unit, source = broken
+    unit = "bytes" if unit == "UTF-8 bytes" else unit
+    return LanePromptCarriage(lane, PROMPT_NOT_CARRIED, total,
+                              limit if unit != "characters" else None, source, characters,
+                              limit if unit == "characters" else None, unit)
+
+
+def _streamed_route_carriage(lane, total, characters, ceiling, argument_broken):
+    message_broken = ceiling.message_limit_bytes is not None and total > ceiling.message_limit_bytes
+    if ceiling.way != PROMPT_AS_MESSAGE_STREAM or not (message_broken or argument_broken):
+        return None
+    limit, source = ((ceiling.message_limit_bytes, ceiling.message_source) if message_broken else argument_broken)
+    return LanePromptCarriage(lane, PROMPT_AS_MESSAGE_STREAM, total, limit, source, characters)
+
+
+def _accepted_route_carriage(lane, total, characters, ceiling):
+    if ceiling.unit == "characters" and ceiling.message_limit_bytes is None:
+        raw_character_limit = next(limit for limit, unit, _, _ in ceiling.limits if unit == "characters")
+        return LanePromptCarriage(lane, PROMPT_AS_ONE_MESSAGE, total, None, ceiling.source,
+                                  characters, raw_character_limit, "characters")
+    return LanePromptCarriage(lane, PROMPT_AS_ONE_MESSAGE, total, ceiling.message_limit_bytes,
+                              ceiling.message_source, characters)
+
+
 def decide_lane_prompt_carriage(lane, prompt, system=None, *, model=None, agentic=False, as_argument=None,
                                 program_version=None):
     """The ONE decision whether, and how, a plan route carries this text whole. It makes no call.
@@ -397,33 +537,20 @@ def decide_lane_prompt_carriage(lane, prompt, system=None, *, model=None, agenti
     """
     from spendguard.store.reference_data import lane_spec
     row = lane_spec(lane) or {}
-    prompt_bytes = prompt_byte_count(prompt)
-    system_bytes = prompt_byte_count(system if row.get("system_argument") else (system or "").strip())
-    joined = system_bytes and not row.get("system_argument")
-    total = prompt_bytes + system_bytes + (SYSTEM_PROMPT_SEPARATOR_BYTES if joined else 0)
-    prompt_chars = len(prompt or "") + len((system or "") if row.get("system_argument") else (system or "").strip())
-    if joined:
-        prompt_chars += len("\n\n")
-    character_limit, character_source = lane_program_limit(lane, program_version)
-    if character_limit is not None and prompt_chars > character_limit:
-        return LanePromptCarriage(lane, PROMPT_NOT_CARRIED, total, None, character_source,
-                                  prompt_chars, character_limit, "characters")
-    measured = resource_state.measured_lane_carriage(lane)
-    if measured.get("prompt_limit_bytes") and total > measured["prompt_limit_bytes"] and not _measuring_lane_carriage.get():
-        return LanePromptCarriage(lane, PROMPT_NOT_CARRIED, total, measured["prompt_limit_bytes"],
-                                  f"measured {measured.get('prompt_limit_measured_at')} over several messages",
-                                  prompt_chars)
-    limit, source = lane_message_limit(lane)
-    broken = (limit, source) if limit is not None and total > limit else None
-    if broken is None and (_prompt_travels_as_argument(row, model, agentic) if as_argument is None else as_argument):
-        broken = _argument_space_limit(total, total if joined or not system_bytes else max(prompt_bytes, system_bytes))
-    if broken is None:
-        if character_limit is not None and limit is None:
-            return LanePromptCarriage(lane, PROMPT_AS_ONE_MESSAGE, total, None, character_source,
-                                      prompt_chars, character_limit, "characters")
-        return LanePromptCarriage(lane, PROMPT_AS_ONE_MESSAGE, total, limit, source, prompt_chars)
-    how = PROMPT_AS_MESSAGE_STREAM if row.get("several_messages") else PROMPT_NOT_CARRIED
-    return LanePromptCarriage(lane, how, total, *broken, prompt_chars)
+    total, prompt_chars, longest = _route_prompt_dimensions(row, prompt, system)
+    ceiling = lane_route_prompt_ceiling(lane, model=model, agentic=agentic, as_argument=as_argument,
+                                        program_version=program_version, system=system, sample=prompt)
+    broken = _broken_route_prompt_limit(ceiling, prompt_chars, total)
+    argument_broken = (ceiling.argument_total_bytes is not None or ceiling.argument_single_bytes is not None) and (
+        _argument_space_limit(total, longest, (ceiling.argument_total_bytes, ceiling.argument_single_bytes)))
+    if broken is None and argument_broken and ceiling.way != PROMPT_AS_MESSAGE_STREAM:
+        broken = argument_broken[0], "bytes", argument_broken[1]
+    if broken:
+        return _refused_route_carriage(lane, total, prompt_chars, broken)
+    streamed = _streamed_route_carriage(lane, total, prompt_chars, ceiling, argument_broken)
+    if streamed:
+        return streamed
+    return _accepted_route_carriage(lane, total, prompt_chars, ceiling)
 
 
 def refuse_uncarriable_lane_prompt(lane, prompt, system=None, *, carriage=None, **route):
