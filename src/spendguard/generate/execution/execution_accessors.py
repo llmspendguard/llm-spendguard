@@ -79,6 +79,7 @@ class ProviderExecutionEvidence(Enum):
 
 
 provider_retry_evidence = contextvars.ContextVar("provider_retry_evidence", default=None)
+provider_attempt_admitted = contextvars.ContextVar("provider_attempt_admitted", default=False)
 
 
 def provider_definitely_not_executed(evidence: BaseException | ProviderExecutionEvidence | None) -> bool:
@@ -108,6 +109,7 @@ def admit_prepared_provider_call(provider_request, *args, **kwargs):
         refusal.reason = "dispatch_saturated"
         raise refusal
     # Crossing this line makes the request's fate unknown even if the SDK raises.
+    provider_attempt_admitted.set(True)
     metered_rate_attempt_context.get()()
     return provider_request(*args, **kwargs)
 

@@ -881,6 +881,30 @@ def _tier_excluded_lane_details(pool, tier):
             "Change advisor.tiers or advisor.lane_models to declare a matching model. ")
 
 
+def _observed_bulk_chunk_capacity(chunk, tasks, arms, dispatch, execution_accessors,
+                                  model_for, vision_model, metered_only, executor, vision_or_pinned):
+    """Use only an observed or operator-set call ceiling when sizing coordinator time."""
+    if not vision_or_pinned:
+        candidates = fan_lane_capacities(arms, dispatch).values()
+    else:
+        candidates = []
+        for index in chunk:
+            try:
+                model = (model_for(tasks[index]) if callable(model_for) else None) or vision_model
+                if not model:
+                    continue
+                provider = execution_accessors.resolve_provider_for(model)
+                lane = execution_accessors.resolve__lane_for(provider) if not metered_only else None
+                if lane and executor != "api":
+                    candidates.append(dispatch._lane_window_current(
+                        f"lane:{lane[0]}", dispatch._configured_lane_capacity(lane[0])))
+                else:
+                    candidates.append(dispatch._learned_conn(provider) or dispatch._vendor_floor(provider))
+            except Exception:
+                candidates.append(None)
+    return min((capacity for capacity in candidates if capacity is not None), default=len(chunk))
+
+
 def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                   deadline_s=BULK_DELEGATE_DEFAULT_DEADLINE_S,
                   checkpoint=None, chunk_size=100, refuse_billed=False, stats=None, force=False, tier=None,
@@ -1760,24 +1784,9 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             # Serial: arms × acquire-and-call; hedged: launch delays + one acquire-and-call.
             _launch_delay_s = max(0.0, _hedge_ms / 1000.0) * (len(arms) - 1) if _hedged_plan else 0
             _plan_deadline_s = _chunk_deadline_s * _attempt_count + _launch_delay_s / BULK_TASK_DEADLINE_PHASE_COUNT
-            if _vision or _pinned:
-                _capacities = []
-                for _index in chunk:
-                    try:
-                        _model = (model_for(tasks[_index]) if callable(model_for) else None) or vision_model
-                        if not _model:
-                            continue
-                        _provider = _execution_accessors.resolve_provider_for(_model)
-                        _lane = _execution_accessors.resolve__lane_for(_provider) if not metered_only else None
-                        if _lane and executor != "api":
-                            _capacities.append(dispatch._configured_lane_capacity(_lane[0]))
-                        else:
-                            _capacities.append(dispatch._learned_conn(_provider) or dispatch._vendor_floor(_provider))
-                    except Exception:
-                        _capacities.append(dispatch.DEFAULT_VENDOR_CONCURRENCY_FLOOR)
-                _capacity = min(_capacities, default=dispatch.DEFAULT_VENDOR_CONCURRENCY_FLOOR)
-            else:
-                _capacity = min(fan_lane_capacities(arms, dispatch).values())
+            _capacity = _observed_bulk_chunk_capacity(
+                chunk, tasks, arms, dispatch, _execution_accessors, model_for, vision_model,
+                metered_only, executor, _vision or _pinned)
             _task_bound_s = _bulk_task_coordinator_bound_s(_plan_deadline_s)
             _admission_bound_s = (_bulk_fan_coordinator_bound_s(_plan_deadline_s, len(chunk), _capacity)
                                   / BULK_COORDINATOR_SCHEDULING_MARGIN)

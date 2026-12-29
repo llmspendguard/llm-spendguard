@@ -1,7 +1,33 @@
 """Fail-closed evidence for the subscription-to-metered transition.
 
 Scheduling, free substitute selection and the spend door remain owned by their existing modules.
-This module only carries per-call evidence and parses mechanical transport envelopes.
+This module carries per-call evidence and parses mechanical transport envelopes.
+
+There are two distinct observations in a provider response. The structured status and
+error code identify why the request was refused; the recorded usage tells whether the
+provider began work. Only a refusal without reported work is safe to resend. The
+provider's prose is retained for display but cannot determine either fact.
+
+The refusal kinds have different recovery paths. A concurrency refusal can teach the
+shared dispatch window about capacity. A rate refusal can request a delay without
+teaching capacity. An overload can delay a call without changing the concurrency
+window. An exhausted allowance parks the lane until its provider-declared reset;
+unknown reset means no repeat submission. A permission refusal is not transient.
+
+The proof counts actual submissions, including refusals. A refusal followed by a
+successful retry is one successful logical call with several tries. A transient call
+gets a larger retry allowance than an ordinary ambiguous failure; both remain inside
+the caller's deadline. The retry delay comes from a structured provider field or
+grows with successive attempts. A reset wait already spent is never added twice.
+
+This distinction matters when the provider rejects quickly: counting each rejection
+as a failed logical call makes the route abandon a working subscription. Resending a
+used-up allowance before its reset repeats an answer that cannot change. Lowering a
+concurrency window for a quota or overload refusal delays unrelated eligible work.
+
+All of these observations are transport facts, not classifications of natural
+language. A connector that loses the provider's code must report an unknown reason
+instead of inferring one from the human-readable error string.
 """
 import spendguard.manage.admission.spend_refusal_error as _admission_refusal_errors
 import os
@@ -23,11 +49,28 @@ LANE_PROMPT_SIZE_REASONS = frozenset({LANE_PROMPT_NOT_CONSUMED_WHOLE, LANE_PROMP
 # five other tokenizers over 389 source and document files gave at least 0.93 of it, and a 250k-word multilingual
 # tokenizer over 44 texts in about 40 languages gave at least 0.77. 0.25 is that largest shortfall (0.23) rounded up.
 PROMPT_CONSUMPTION_TOLERANCE_DEFAULT = 0.25
-LANE_RATE_LIMIT_STATUS = 429
 LANE_PAYLOAD_TOO_LARGE_STATUS = 413
-LANE_TRANSIENT_STATUS_MIN = 500
-LANE_TRANSIENT_STATUS_MAX = 599
 LANE_MODEL_UNSERVED_CODES = frozenset({"model_not_found", "model_not_served"})
+from .dispatch import (LANE_RATE_LIMIT_STATUS, LANE_TRANSIENT_STATUS_MIN,
+                       LANE_TRANSIENT_STATUS_MAX, provider_refusal_kind)
+LANE_RETRY_ATTEMPTS_DEFAULT = 10
+
+
+def _kimi_acp_provider_error(error):
+    """Preserve the declared refusal fields in an ACP JSON-RPC error envelope."""
+    if not isinstance(error, dict):
+        return {"text": None, "error": str(error)}
+    data = error.get("data")
+    details = data if isinstance(data, dict) else {}
+    result = {"text": None, "error": str(error.get("message") or error)}
+    code = details.get("code", error.get("code"))
+    if code is not None:
+        result["error_code"] = code
+    for field_name in ("status_code", "reset_at", "reset_ts", "resets_at", "retry_after_s"):
+        value = details.get(field_name, error.get(field_name))
+        if value is not None:
+            result[field_name] = value
+    return result
 
 
 class LaneRecoveryViolation(_admission_refusal_errors.SpendGateRefused):
@@ -62,7 +105,11 @@ def classify_lane_failure(result):
         return "deadline_expired"
     if result.get("auth_confirmed"):
         return "auth"
-    if str(status) == str(LANE_RATE_LIMIT_STATUS) or result.get("retry_after_s") is not None:
+    if provider_refusal_kind(result) == "allowance":
+        return "allowance_exhausted"
+    if provider_refusal_kind(result) == "not_allowed":
+        return "not_allowed"
+    if provider_refusal_kind(result) in {"load_testable_rate_limit", "too_fast"}:
         return "rate_limited"
     if str(status) == str(LANE_PAYLOAD_TOO_LARGE_STATUS):
         return "payload_too_large"
@@ -82,9 +129,7 @@ def lane_rate_limit_rejection_is_retryable(result):
             or result.get("out_tok") is not None or result.get("partial_body")
             or result.get("text") or result.get("completion_bytes")):
         return False
-    # Z.ai documents 1302 as a rate-limit rejection (docs.z.ai/api-reference/api-code);
-    # all 175 observed 1302s on 2026-12-21 had no usage and returned in 0.24–0.94 s.
-    # The metered adapter already re-admits 429s. Quota impact is undocumented.
+    # A structured rate refusal with no reported work is safe to retry.
     return True
 
 
@@ -168,37 +213,94 @@ class LaneRecoveryProof:
             raise LaneRecoveryViolation("metered recovery lacks gate authorization")
 
 
+def _await_provider_allowance_reset(result, proof, deadline, wait_for_retry):
+    """Wait only for a declared reset that still fits the caller's deadline."""
+    from .dispatch import provider_allowance_reset_at
+    reset_at = provider_allowance_reset_at(result)
+    if reset_at is None:
+        proof.retry_limit = proof.attempts
+        return None
+    delay = max(0.0, reset_at - time.time())
+    if deadline is not None and time.monotonic() + delay >= deadline:
+        proof.retry_limit = proof.attempts
+        return None
+    proof.recovery_event("allowance_reset_wait", backoff_s=delay)
+    if wait_for_retry is None:
+        time.sleep(delay)
+    elif wait_for_retry(delay, deadline) is False:
+        proof.retry_limit = proof.attempts
+        return None
+    return {**result, "retry_after_s": 0.0}
+
+
+def _lane_retry_delay_for_result(result, attempt, waited_for_reset, safe_rejection):
+    """Honor the provider's pace without adding a second pause after a reset wait."""
+    if waited_for_reset:
+        return 0.0
+    if safe_rejection:
+        return result.get("_rate_limit_delay_s", lane_retry_delay(result, attempt))
+    delay = (recovery_setting("backoff_s", 1.2) *
+             recovery_setting("backoff_multiplier", 2.0) ** (attempt - 1))
+    retry_after = result.get("retry_after_s")
+    return max(delay, retry_after) if isinstance(retry_after, (int, float)) else delay
+
+
+def _wait_or_decline_lane_retry(result, delay, deadline, safe_rejection, retry_rejection, wait_for_retry):
+    """Complete a retry wait, or return false when its caller can use a successor."""
+    if (not (safe_rejection and retry_rejection is not None)
+            and deadline is not None and time.monotonic() + delay >= deadline):
+        return False
+    if safe_rejection and retry_rejection is not None:
+        return retry_rejection(result, delay, deadline) is not False
+    if wait_for_retry is None:
+        time.sleep(delay)
+        return True
+    return wait_for_retry(delay, deadline) is not False
+
+
 def retry_free_lane(invoke, proof, deadline=None, retry_rejection=None, invoke_rejected_retry=None,
                     wait_for_retry=None):
-    """Confirm a miss with a bounded configured retry; never kill an invocation in flight."""
-    proof.retry_limit = max(1, recovery_setting("attempts", 2))
+    """Confirm a miss with bounded retries; never kill an invocation in flight.
+
+    A structured transient refusal may use the full transient retry allowance.
+    The ordinary allowance remains configured for ambiguous completed attempts.
+    Every attempt is recorded before a successful response exits the loop.
+    """
+    ordinary_attempts = max(1, recovery_setting("attempts", 2))
+    proof.retry_limit = ordinary_attempts
     result = {}
-    for attempt in range(proof.retry_limit):
+    for attempt in range(max(ordinary_attempts, LANE_RETRY_ATTEMPTS_DEFAULT)):
+        if attempt >= proof.retry_limit:
+            break
         retry_result = None
+        waited_for_reset = False
         if attempt:
-            safe_rejection = lane_rate_limit_rejection_is_retryable(result)
-            delay = (result["_rate_limit_delay_s"] if "_rate_limit_delay_s" in result else lane_retry_delay(result, attempt)) if safe_rejection else (
-                recovery_setting("backoff_s", 1.2) * recovery_setting("backoff_multiplier", 2.0) ** (attempt - 1))
-            retry_after = result.get("retry_after_s")
-            if not safe_rejection and isinstance(retry_after, (int, float)):
-                delay = max(delay, retry_after)
-            if safe_rejection and retry_rejection is not None:
-                proof.recovery_event("retry", backoff_s=delay)
-                retry_rejection(result, delay, deadline)
-                retry_result = result
-            else:
-                if deadline is not None and time.monotonic() + delay >= deadline:
-                    proof.retry_limit = proof.attempts
+            if provider_refusal_kind(result) == "allowance":
+                reset_result = _await_provider_allowance_reset(result, proof, deadline, wait_for_retry)
+                if reset_result is None:
                     break
-                proof.recovery_event("retry", backoff_s=delay)
-                if wait_for_retry is None:
-                    time.sleep(delay)
-                else:
-                    wait_for_retry(delay, deadline)
+                result = reset_result
+                waited_for_reset = True
+            safe_rejection = lane_rate_limit_rejection_is_retryable(result)
+            delay = _lane_retry_delay_for_result(result, attempt, waited_for_reset, safe_rejection)
+            wait_started = time.monotonic()
+            if not _wait_or_decline_lane_retry(result, delay, deadline, safe_rejection,
+                                               retry_rejection, wait_for_retry):
+                proof.retry_limit = proof.attempts
+                break
+            proof.recovery_event("retry", backoff_s=delay)
+            if safe_rejection and retry_rejection is not None:
+                proof.recovery_event("rate_limit_wait", reason=classify_lane_failure(result),
+                                     requested_s=delay, waited_s=time.monotonic() - wait_started,
+                                     admission="suspended_then_reacquired")
+                retry_result = result
         result = invoke_rejected_retry(retry_result) if retry_result is not None and invoke_rejected_retry else invoke()
         proof.attempts += 1
         proof.classification = lane_failure_shape(result)
+        if proof.classification == "transient":
+            proof.retry_limit = max(ordinary_attempts, LANE_RETRY_ATTEMPTS_DEFAULT)
         proof.recovery_event("classified", classification=proof.classification, attempt=proof.attempts)
+        result["tries"] = proof.attempts
         if (proof.classification == "ok" or result.get("_admitted_no_retry")
                 or result.get("reason") in ("dispatch_saturated", LANE_RECOVERY_AMBIGUOUS_ADMISSION,
                                             LANE_PROMPT_OVER_CARRYING_LIMIT)):

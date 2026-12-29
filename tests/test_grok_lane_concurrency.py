@@ -1,4 +1,4 @@
-"""Offline proof that Grok admission and warm leader sockets share one bounded capacity."""
+"""Offline proof that a warm helper pool does not cap admitted calls."""
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -40,6 +40,7 @@ print("-- bounded leader sockets are distinct, waiting, and warm-reused --")
 entered_sockets = []
 entered_lock = threading.Lock()
 capacity_reached = threading.Event()
+extra_call_entered = threading.Event()
 release_calls = threading.Event()
 
 
@@ -49,6 +50,8 @@ def blocking_process_runner(command, **_kwargs):
         entered_sockets.append(command[socket_flag_index + 1])
         if len(entered_sockets) == TEST_POOL_CAPACITY:
             capacity_reached.set()
+        if len(entered_sockets) == TEST_CALL_COUNT_PAST_CAPACITY:
+            extra_call_entered.set()
     if not release_calls.wait(scaled_test_hang_guard_seconds()):
         raise TimeoutError("test release signal did not arrive")
     return successful_grok_process()
@@ -65,15 +68,16 @@ try:
             futures = [executor.submit(grok_exec.run_prompt, f"prompt-{index}")
                        for index in range(TEST_CALL_COUNT_PAST_CAPACITY)]
             reached = capacity_reached.wait(scaled_test_hang_guard_seconds())
+            extra_reached = extra_call_entered.wait(scaled_test_hang_guard_seconds())
             with entered_lock:
                 initial_count = len(entered_sockets)
                 initial_distinct_count = len(set(entered_sockets))
             release_calls.set()
             results = [future.result() for future in futures]
-    check("pool reaches its configured capacity", reached and initial_count == TEST_POOL_CAPACITY)
-    check("concurrent calls receive distinct leader sockets", initial_distinct_count == TEST_POOL_CAPACITY)
-    check("call past capacity waits until a socket is released", len(entered_sockets) == TEST_CALL_COUNT_PAST_CAPACITY)
-    check("released socket identity is reused instead of replaced", len(set(entered_sockets)) == TEST_POOL_CAPACITY)
+    check("calls pass the warm helper count", reached and extra_reached and
+          initial_count == TEST_CALL_COUNT_PAST_CAPACITY)
+    check("concurrent calls receive distinct leader sockets", initial_distinct_count == TEST_CALL_COUNT_PAST_CAPACITY)
+    check("call past warm capacity starts another helper", len(entered_sockets) == TEST_CALL_COUNT_PAST_CAPACITY)
     check("all mocked calls complete successfully", all(result["error"] is None for result in results))
 finally:
     leader_pool.reap()
@@ -115,19 +119,17 @@ finally:
     leader_pool.reap()
 
 
-print("-- governor and executor consume one floored config value --")
+print("-- explicit call cap and warm helper size are independent --")
 original_configured_capacity = os.environ.get(config.GROK_LANE_CONCURRENCY_ENV)
 try:
-    os.environ[config.GROK_LANE_CONCURRENCY_ENV] = str(config.GROK_LANE_CONCURRENCY_FLOOR - 1)
-    check("configured capacity cannot undercut the measured floor",
-          config.grok_lane_concurrency() == config.GROK_LANE_CONCURRENCY_FLOOR
-          and dispatch.effective_grok_concurrency() == config.GROK_LANE_CONCURRENCY_FLOOR)
-    configured_above_floor = config.GROK_LANE_CONCURRENCY_FLOOR + 1
-    os.environ[config.GROK_LANE_CONCURRENCY_ENV] = str(configured_above_floor)
-    leader_pool = grok_exec._GrokLeaderSocketPool(config.grok_lane_concurrency())
+    os.environ[config.GROK_LANE_CONCURRENCY_ENV] = str(TEST_POOL_CAPACITY)
+    check("the person's call cap is applied exactly",
+          config.grok_lane_concurrency() == TEST_POOL_CAPACITY
+          and dispatch.effective_grok_concurrency() == TEST_POOL_CAPACITY)
+    leader_pool = grok_exec._GrokLeaderSocketPool(config.grok_warm_leader_pool_size())
     try:
-        check("pool capacity equals governor capacity from the same override",
-              leader_pool.capacity == dispatch.effective_grok_concurrency() == configured_above_floor)
+        check("warm helpers are sized separately",
+              leader_pool.capacity == config.grok_warm_leader_pool_size())
         check("socket paths are isolated beneath the pool's process-temp directory",
               all(pathlib.Path(socket_path).parent == leader_pool._directory for socket_path in leader_pool._socket_paths))
     finally:

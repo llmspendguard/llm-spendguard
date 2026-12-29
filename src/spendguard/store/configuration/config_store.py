@@ -91,7 +91,7 @@ CODEX_POOL_RESOURCE_EXHAUSTION_RESTART_THRESHOLD_DEFAULT = 3
 CODEX_POOL_OWNER_MARKER_FILENAME = ".spendguard-owner.json"
 CODEX_POOL_HOME_STALE_AGE_DEFAULT_S = 3600.0
 CODEX_POOL_TRUE_VALUES = frozenset(("1", "true", "yes", "on"))
-GROK_LANE_CONCURRENCY_FLOOR = 10
+GROK_WARM_LEADER_POOL_SIZE_DEFAULT = 10
 GROK_LANE_CONCURRENCY_ENV = "SPENDGUARD_DISPATCH_LANE_CONCURRENCY_GROK"
 EXPLICIT_TRUE_VALUES = (True, "true", "1", 1)
 WORKSPACE_ROOTS_DEFAULT = ()
@@ -523,12 +523,16 @@ def codex_daemon_pool_settings():
 
 
 def grok_lane_concurrency():
-    """Resolve the shared Grok governor and warm-leader capacity, enforcing its measured floor."""
-    configured = int(os.getenv(
-        GROK_LANE_CONCURRENCY_ENV,
-        _cfg_get("dispatch", "lane_concurrency_grok", GROK_LANE_CONCURRENCY_FLOOR),
-    ))
-    return max(GROK_LANE_CONCURRENCY_FLOOR, configured)
+    """Return only the person's explicit Grok call cap, if one exists."""
+    configured = os.getenv(GROK_LANE_CONCURRENCY_ENV,
+                           _cfg_get("dispatch", "lane_concurrency_grok", None))
+    return max(1, int(configured)) if configured is not None else None
+
+
+def grok_warm_leader_pool_size():
+    """Size reusable helpers independently of the number of calls admitted."""
+    return max(1, int(_cfg_get("advisor", "grok_warm_leader_pool_size",
+                                GROK_WARM_LEADER_POOL_SIZE_DEFAULT)))
 
 
 def codex_daemon_admission_settings():

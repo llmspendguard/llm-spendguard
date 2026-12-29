@@ -1,4 +1,4 @@
-"""Offline checks for the configured Codex pool's binding capacity limit."""
+"""Offline checks that warm helper sizing does not cap plan calls."""
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -16,8 +16,8 @@ from spendguard.store.configuration import config_store
 
 POOL_LIMIT_CASES = (
     (2, 11, 12, "advisor.codex_daemon_pool_size", 2),
-    (11, 3, 12, "dispatch.global_concurrency", 3),
-    (11, 12, 4, "dispatch.lane_concurrency_codex", 4),
+    (11, 3, 12, "advisor.codex_daemon_pool_size", 11),
+    (11, 12, 4, "advisor.codex_daemon_pool_size", 11),
 )
 
 
@@ -47,8 +47,8 @@ class CodexPoolLimitReasonGuard(unittest.TestCase):
                     patch.object(broker._stopping, "wait", return_value=True), redirect_stderr(output):
                 self.assertTrue(broker.broker_owner_serve_forever())
             self.assertEqual(output.getvalue().strip(),
-                             f"[spendguard] codex pool configured {size}, effective {expected}: "
-                             f"limited by {reason}={expected}")
+                             f"[spendguard] codex warm helpers configured {size}, effective {expected}: "
+                             f"from {reason}={expected}")
 
     def test_pool_owner_serves_when_capacity_logging_fails(self):
         pool = codex_daemon._CodexDaemonPool(SimpleNamespace)
@@ -66,7 +66,7 @@ class CodexPoolLimitReasonGuard(unittest.TestCase):
         settings = {"advisor": {"codex_daemon_pool_size": size}, "dispatch": {"lane_concurrency": lane_cap}}
         with patch.dict(os.environ, {}, clear=True), patch.object(config_store, "_cfg", return_value=settings):
             self.assertEqual(dispatch.codex_concurrency_with_reason(),
-                             (lane_cap, "dispatch.lane_concurrency", lane_cap))
+                             (size, "advisor.codex_daemon_pool_size", size))
 
 class CodexPoolSizingChangeGuard(unittest.TestCase):
     def test_changed_limits_report_restart(self):
@@ -76,7 +76,11 @@ class CodexPoolSizingChangeGuard(unittest.TestCase):
             pool = codex_daemon._CodexDaemonPool(SimpleNamespace)
             settings["dispatch"]["global_concurrency"] = 5
             status = pool.pool_lifecycle_status()
-            self.assertEqual(status["started_sizing"]["effective_size"], 6)
+            self.assertEqual(status["started_sizing"]["effective_size"], 8)
+            self.assertEqual(status["current_sizing"]["effective_size"], 8)
+            self.assertFalse(status["restart_required"])
+            settings["advisor"]["codex_daemon_pool_size"] = 5
+            status = pool.pool_lifecycle_status()
             self.assertEqual(status["current_sizing"]["effective_size"], 5)
             self.assertTrue(status["restart_required"])
             self.assertIn("restart", status["restart_notice"].lower())
@@ -87,16 +91,14 @@ class CodexPoolSizingChangeGuard(unittest.TestCase):
         with patch.dict(os.environ, {"SPENDGUARD_DISPATCH_LANE_CONCURRENCY_CODEX": "2"}, clear=True), \
                 patch.object(config_store, "_cfg", return_value=settings):
             _, reason, _ = dispatch.codex_concurrency_with_reason()
-            self.assertIn("dispatch.global_concurrency", reason)
-            self.assertIn("SPENDGUARD_DISPATCH_LANE_CONCURRENCY_CODEX", reason)
+            self.assertEqual(reason, "advisor.codex_daemon_pool_size")
 
     def test_all_tied_limits_are_named(self):
         settings = {"advisor": {"codex_daemon_pool_size": 8}, "dispatch": {
             "global_concurrency": 2, "lane_concurrency_codex": 2}}
         with patch.dict(os.environ, {}, clear=True), patch.object(config_store, "_cfg", return_value=settings):
             _, reason, _ = dispatch.codex_concurrency_with_reason()
-            self.assertIn("dispatch.global_concurrency", reason)
-            self.assertIn("dispatch.lane_concurrency_codex", reason)
+            self.assertEqual(reason, "advisor.codex_daemon_pool_size")
 
     def test_environment_source_is_named_when_alone_binding(self):
         settings = {"advisor": {"codex_daemon_pool_size": 8}, "dispatch": {
@@ -104,7 +106,7 @@ class CodexPoolSizingChangeGuard(unittest.TestCase):
         with patch.dict(os.environ, {"SPENDGUARD_DISPATCH_LANE_CONCURRENCY_CODEX": "2"}, clear=True), \
                 patch.object(config_store, "_cfg", return_value=settings):
             _, reason, _ = dispatch.codex_concurrency_with_reason()
-            self.assertEqual(reason, "SPENDGUARD_DISPATCH_LANE_CONCURRENCY_CODEX")
+            self.assertEqual(reason, "advisor.codex_daemon_pool_size")
 
     def test_repeated_owner_start_logs_each_time(self):
         settings = {"advisor": {"codex_daemon_pool_size": 2}, "dispatch": {

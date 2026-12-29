@@ -179,8 +179,10 @@ def _run_cold_codex_with_reaper(cmd, timeout, env, cwd):
         stderr_target = evidence_streams.enter_context(paths["stderr"].open("ab")) if paths else subprocess.PIPE
         spawn_started = time.monotonic()
         from ...manage.token_operations.process_group_reaper import spawn_recorded_lane_process
+        # A cold Codex run may launch a tree of tools and tests, so measure it with agent jobs.
         child = evidence_streams.enter_context(spawn_recorded_lane_process(
-            cmd, lane=os.path.basename(cmd[0]), workdir=cwd, stdout=stdout_target, stderr=stderr_target, text=True,
+            cmd, lane=os.path.basename(cmd[0]), kind="agent", workdir=cwd,
+            stdout=stdout_target, stderr=stderr_target, text=True,
             admit_spawn=_execution_accessors.admit_prepared_provider_call,
             env=child_environment, stdin=subprocess.DEVNULL, cwd=cwd, start_new_session=True))
         spawn_ms = (time.monotonic() - spawn_started) * 1000

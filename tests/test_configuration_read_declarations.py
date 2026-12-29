@@ -166,7 +166,7 @@ def configuration_debt_growth(recorded, current):
 
 
 def verify_configuration_declared_defaults():
-    """Check the literal probe fallback and the Codex inherited fallback."""
+    """Check the literal probe fallback and absence of preset call ceilings."""
     defaults = {(entry["section"], entry["key"]): entry["default"] for entry in SETTINGS}
     probe_path = CONFIG_READ_SOURCE_ROOT / "platform" / "lanes.py"
     probe_tree = ast.parse(probe_path.read_text())
@@ -178,19 +178,11 @@ def verify_configuration_declared_defaults():
     assert len(probe_reads) == 1
     assert defaults[("reliability", "lane_timeouts_s")] == ast.literal_eval(probe_reads[0].args[2])
     assert defaults[("dispatch", "lane_concurrency_codex")] is None
-    inherited = defaults[("dispatch", "lane_concurrency")]
-    observed = {}
-
-    def capture_codex_read_default(key, default, **kwargs):
-        observed[key] = default
-        if key == "lane_concurrency_codex":
-            return default, False
-        return inherited if key == "lane_concurrency" else default
-
-    with patch.object(dispatch, "_limit", side_effect=capture_codex_read_default):
-        dispatch.codex_concurrency_with_reason(pool_size=dispatch.DEFAULT_GLOBAL_CONCURRENCY)
-    assert observed["lane_concurrency"] == dispatch.DEFAULT_LANE_CONCURRENCY
-    assert observed["lane_concurrency_codex"] == inherited
+    assert defaults[("dispatch", "lane_concurrency")] is None
+    assert defaults[("dispatch", "vendor_concurrency")] is None
+    assert defaults[("dispatch", "global_concurrency")] is None
+    with patch.object(dispatch, "_limit", return_value=None):
+        assert dispatch._configured_lane_capacity("standin") is None
 
 
 def verify_configuration_read_ratchet():

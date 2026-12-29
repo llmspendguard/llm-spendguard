@@ -631,6 +631,9 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
     dict(section="advisor", key="codex_daemon_pool_size", store="config.json:advisor.codex_daemon_pool_size",
          env="SPENDGUARD_CODEX_DAEMON_POOL_SIZE", default=CODEX_POOL_SIZE_DEFAULT, kind="int", secret=False,
          desc="Always-warm exclusive Codex workers behind the single host broker; one restores single-child capacity."),
+    dict(section="advisor", key="grok_warm_leader_pool_size", store="config.json:advisor.grok_warm_leader_pool_size",
+         env=None, default=config.GROK_WARM_LEADER_POOL_SIZE_DEFAULT, kind="int", secret=False,
+         desc="Number of reusable warm helpers; additional calls may start another helper."),
     dict(section="advisor", key="codex_workspace_write_network_access",
          store="config.json:advisor.codex_workspace_write_network_access",
          env=config.CODEX_WORKSPACE_WRITE_NETWORK_ACCESS_ENV,
@@ -851,63 +854,38 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
          desc="Maximum UTF-8 bytes of a lane error kept inline in a refusal decision; larger errors retain a verified "
               "compressed full copy referenced by the decision."),
     dict(section="dispatch", key="lane_concurrency", store="config.json:dispatch.lane_concurrency",
-         env="SPENDGUARD_DISPATCH_LANE_CONCURRENCY", default=3, kind="int", secret=False,
-         desc="Max concurrent calls sharing ONE subscription lane (all anthropic vendors on claude-code, all "
-              "openai on codex, all zai on the GLM plan). A lane is a heavy subprocess (CLI cold-start + context "
-              "injection); a small pool beats a swarm and avoids the plan's own concurrency throttle. The dispatch "
-              "governor (dispatch.py) queues overflow instead of firing it; a 4-vendor panel touches no limit."),
+         env="SPENDGUARD_DISPATCH_LANE_CONCURRENCY", default=None, kind="int|null", secret=False,
+         desc="Optional concurrency ceiling set by the user for subscription lanes. Unset means that admission "
+              "uses only current refusal evidence and measured machine memory."),
     dict(section="dispatch", key="lane_admission_poll_ms", store="config.json:dispatch.lane_admission_poll_ms",
          env="SPENDGUARD_DISPATCH_LANE_ADMISSION_POLL_MS", default=100, kind="int", secret=False,
          desc="Milliseconds between cross-process slot and in-process lane window admission checks; bounded by the remaining deadline."),
+    dict(section="dispatch", key="shared_probe_max_wait_s", store="config.json:dispatch.shared_probe_max_wait_s",
+         env=None, default=60, kind="int", secret=False,
+         desc="Maximum seconds between upward retries after a learned plan concurrency refusal."),
+    dict(section="dispatch", key="memory_max_delay_s", store="config.json:dispatch.memory_max_delay_s",
+         env=None, default=30, kind="int", secret=False,
+         desc="Maximum seconds a plan program start waits for measured machine memory; a shorter caller deadline reduces the wait."),
     dict(section="delegate", key="agentic_timeout_s", store="config.json:delegate.agentic_timeout_s",
          env=None, default=1800, kind="float", secret=False,
          desc="Default deadline in seconds for agentic delegation when the caller does not provide one."),
-    dict(section="dispatch", key="lane_aimd_decrease_percent", store="config.json:dispatch.lane_aimd_decrease_percent",
-         env="SPENDGUARD_DISPATCH_LANE_AIMD_DECREASE_PERCENT", default=50, kind="int", secret=False,
-         desc="Percentage of the shared lane concurrency window retained after a provider rate-limit rejection."),
-    dict(section="dispatch", key="lane_aimd_grow_step", store="config.json:dispatch.lane_aimd_grow_step",
-         env="SPENDGUARD_DISPATCH_LANE_AIMD_GROW_STEP", default=1, kind="int", secret=False,
-         desc="Slots added to the shared lane concurrency window after a successful call."),
-    dict(section="dispatch", key="lane_aimd_decrease_debounce_ms", store="config.json:dispatch.lane_aimd_decrease_debounce_ms",
-         env="SPENDGUARD_DISPATCH_LANE_AIMD_DECREASE_DEBOUNCE_MS", default=50, kind="int", secret=False,
-         desc="Minimum milliseconds between shared lane window decreases."),
-    dict(section="dispatch", key="lane_aimd_grow_debounce_ms", store="config.json:dispatch.lane_aimd_grow_debounce_ms",
-         env="SPENDGUARD_DISPATCH_LANE_AIMD_GROW_DEBOUNCE_MS", default=200, kind="int", secret=False,
-         desc="Minimum milliseconds between shared lane window increases."),
-    dict(section="dispatch", key="lane_aimd_lock_timeout_ms", store="config.json:dispatch.lane_aimd_lock_timeout_ms",
-         env="SPENDGUARD_DISPATCH_LANE_AIMD_LOCK_TIMEOUT_MS", default=5000, kind="int", secret=False,
-         desc="Maximum milliseconds to wait for the shared lane window admission lock during an update."),
     dict(section="dispatch", key="lane_concurrency_grok", store="config.json:dispatch.lane_concurrency_grok",
-         env=config.GROK_LANE_CONCURRENCY_ENV, default=config.GROK_LANE_CONCURRENCY_FLOOR,
-         kind="int", secret=False,
-         desc="Shared Grok admission and warm-leader pool capacity. Values below the measured concurrency floor "
-              "are raised to that floor so admission never throttles the executor pool."),
+         env=config.GROK_LANE_CONCURRENCY_ENV, default=None,
+         kind="int|null", secret=False,
+         desc="Optional user-set Grok call ceiling; warm leader pool size is independent."),
     dict(section="dispatch", key="lane_concurrency_codex", store="config.json:dispatch.lane_concurrency_codex",
          env="SPENDGUARD_DISPATCH_LANE_CONCURRENCY_CODEX", default=None, kind="int|null", secret=False,
          desc="Codex lane concurrency ceiling; unset falls back to dispatch.lane_concurrency."),
     dict(section="dispatch", key="vendor_concurrency", store="config.json:dispatch.vendor_concurrency",
-         env="SPENDGUARD_DISPATCH_VENDOR_CONCURRENCY", default=32, kind="int", secret=False,
-         desc="CEILING on concurrent metered calls to ONE vendor — the upper bound an adaptive (AIMD) connection window "
-              "grows toward. Concurrency is DISCOVERED per vendor: it starts at vendor_concurrency_floor, additively "
-              "climbs toward this ceiling on clean success ('push until 429'), and backs off on a 429/529 — so a tolerant "
-              "provider runs many in parallel while a touchy one self-throttles, with no single hardcoded cap. Enforced "
-              "BOTH in-process AND ACROSS processes (flock slot-files). PER-VENDOR override: dispatch.vendor_concurrency_"
-              "<vendor> (e.g. vendor_concurrency_openai=48 to let OpenAI go higher, or =1 to hard-cap a vendor at one). "
-              "Per-vendor RPM pacing is separate and OFF by default (env SPENDGUARD_DISPATCH_RPM_<VENDOR>). "
-              "SPENDGUARD_DISPATCH_XP_OFF=1 drops cross-process."),
+         env="SPENDGUARD_DISPATCH_VENDOR_CONCURRENCY", default=None, kind="int|null", secret=False,
+         desc="Optional user-set concurrency ceiling for metered vendors. Unset uses observed refusal evidence."),
     dict(section="dispatch", key="vendor_concurrency_floor", store="config.json:dispatch.vendor_concurrency_floor",
-         env="SPENDGUARD_DISPATCH_VENDOR_CONCURRENCY_FLOOR", default=8, kind="int", secret=False,
-         desc="COLD-START concurrent metered calls to one vendor, before the adaptive window has learned anything — the "
-              "AIMD window grows INTO each vendor's real limit from here rather than cold-starting a whole wave at the "
-              "ceiling (which would 429-storm). Clamped to never exceed the vendor's ceiling, so an explicit low "
-              "vendor_concurrency_<vendor> wins. PER-VENDOR override: dispatch.vendor_concurrency_floor_<vendor>."),
+         env="SPENDGUARD_DISPATCH_VENDOR_CONCURRENCY_FLOOR", default=None, kind="int|null", secret=False,
+         desc="Legacy setting retained for configuration reads; it does not cap calls."),
     dict(section="dispatch", key="global_concurrency", store="config.json:dispatch.global_concurrency",
-         env="SPENDGUARD_DISPATCH_GLOBAL_CONCURRENCY", default=128, kind="int", secret=False,
-         desc="Machine-wide ceiling on in-flight LLM calls across ALL vendors/lanes — the last backstop against a "
-              "runaway fan-out, set high enough that a multi-vendor fan is bounded by the per-vendor AIMD caps rather "
-              "than head-of-lined behind one busy vendor at this global slot. SPENDGUARD_DISPATCH_OFF=1 disables the "
-              "governor entirely (every acquire a no-op). Lane concurrency is also co-governed ACROSS processes via "
-              "flock slot-files; SPENDGUARD_DISPATCH_XP_OFF=1 disables just that cross-process layer."),
+         env="SPENDGUARD_DISPATCH_GLOBAL_CONCURRENCY", default=None, kind="int|null", secret=False,
+         desc="Optional user-set machine-wide ceiling; the automatic backstop uses measured free memory and "
+              "measured child process memory."),
     dict(section="dispatch", key="lane_hedge_ms", store="config.json:dispatch.lane_hedge_ms",
          env="SPENDGUARD_DISPATCH_LANE_HEDGE_MS", default=0, kind="int", secret=False,
          desc="TAIL-HEDGING window in ms; 0 = OFF (the shipped default — hedging spends an extra $0 plan call, so it "

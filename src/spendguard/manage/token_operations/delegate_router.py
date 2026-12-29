@@ -713,7 +713,7 @@ def _launch_detached_delegate_worker(job_id, worker_args, worker_kwargs):
                 from .process_group_reaper import spawn_recorded_lane_process
                 worker = spawn_recorded_lane_process(
                     [sys.executable, "-m", DELEGATE_WORKER_MODULE, os.fspath(request_path)],
-                    lane=DELEGATE_WORKER_MODULE, owning_journal=owning_journal,
+                    lane=DELEGATE_WORKER_MODULE, kind="agent", owning_journal=owning_journal,
                     env=environment, stdin=subprocess.DEVNULL, stdout=diagnostics,
                     stderr=diagnostics, start_new_session=True, close_fds=True, pass_fds=(handoff_fd,))
             execution_journal.adopt_durable_execution_owner(execution_id, pid=worker.pid)

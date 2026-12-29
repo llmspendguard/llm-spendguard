@@ -29,7 +29,7 @@ print("-- (1) admission_state is the ONE source; MCP + CLI render the same keys 
 st = dispatch.admission_state()
 ck("assembler has all admission sections", set(st) == {"admission", "manage_all", "governor", "learned_limits", "queue",
                                                    "deadline_cancels", "unhonored_efforts", "runaways",
-                                                   "intent_cap_refusals", "ungated_fans"})
+                                                   "intent_cap_refusals", "ungated_fans", "concurrency_evidence"})
 ck("queue depth includes PARKED (Step-4 backpressure is visible)", "parked" in (st.get("queue") or {}))
 
 tool = mcp_server._TOOLS["spendguard_dispatch_state"][2]({})

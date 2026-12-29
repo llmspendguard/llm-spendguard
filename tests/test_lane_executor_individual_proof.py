@@ -29,7 +29,7 @@ def test_individual_executor_failure_record():
         headers = {'Retry-After':'9'} if case == 'rate_after' else {}
         error = urllib.error.HTTPError(None, status, 'failed', headers, io.BytesIO(payload.encode()))
         with patch.object(zai_exec, '_key', return_value=os.urandom(16).hex()), patch.object(
-                zai_exec, '_ZAI_MAX_429_RETRIES', 0), patch.object(
+                zai_exec, '_ZAI_MAX_REFUSAL_RETRIES', 0), patch.object(
                 execution_accessors, 'admit_prepared_provider_call', side_effect=error):
             return zai_exec.run_prompt(prompt, max_tokens=16)
     observed = observe_lane_failure_cell(refuse_billed=True, executor_result=run_case,

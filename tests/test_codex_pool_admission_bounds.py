@@ -437,7 +437,7 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
             pipe.close()
             os.close(read_fd)
 
-    def test_pool_unavailable_recovery_refuses_within_admission_deadline(self):
+    def test_warm_recovery_does_not_hold_an_overflow_call(self):
         recovery_started = threading.Event()
         allow_recovery = threading.Event()
         recovered = threading.Event()
@@ -462,19 +462,11 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
             started = time.monotonic()
             result = pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_BROKER_DEADLINE_S,
                                    recycle_on_timeout=False)
-            self.assertEqual(result.get("reason"), "codex_pool_unavailable")
+            self.assertEqual(result, ADMISSION_TEST_REPLY)
             self.assertLess(time.monotonic() - started, ADMISSION_TEST_BROKER_DEADLINE_S)
-            worker.run_warm.assert_called_once()
+            self.assertEqual(worker.run_warm.call_count, 2)
             allow_recovery.set()
             self.assertTrue(recovered.wait(ADMISSION_TEST_WAIT_S))
-            self.assertEqual(pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_WAIT_S,
-                                           recycle_on_timeout=False), ADMISSION_TEST_REPLY)
-            pool._slots.acquire(ADMISSION_TEST_WAIT_S)
-            try:
-                with self.assertRaises(DispatchTimeout):
-                    pool._slots.acquire(ADMISSION_TEST_READ_S)
-            finally:
-                pool._slots.release()
         finally:
             pool.shutdown()
             for recovery in tuple(pool._pool_recoveries):

@@ -2252,16 +2252,16 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             from spendguard.store.call_corpus import call_corpus_accessors as _failure_corpus
             from ... import lane_recovery as _failure_recovery
             result = {**result, "elapsed_s": elapsed, "budget_s": _lane_timeout}
-            if str(result.get("status_code")) == "429":
+            if _failure_recovery.provider_refusal_kind(result) in {"load_testable_rate_limit", "too_fast", "overloaded"}:
                 from ... import dispatch as _lane_dispatch
                 _rate_attempts += 1
                 _key = f"lane:{lane_name}"
-                _lane_dispatch.shrink_connection_window(_key)
-                _ceiling = _lane_dispatch._lane_window_ceiling(_key)
-                _window = _lane_dispatch._lane_window_current(_key, _ceiling)
-                _delay = _failure_recovery.lane_retry_delay(result, _rate_attempts, _ceiling / _window)
-                _lane_cool(lane_name, seconds=min(_delay, _max_quota_cool_s()), reason="quota")
+                _lane_dispatch.shrink_connection_window(_key, result)
+                _delay = _failure_recovery.lane_retry_delay(result, _rate_attempts)
                 result = {**result, "_rate_limit_delay_s": _delay, "_lane_window_recorded": True}
+            if _failure_recovery.provider_refusal_kind(result) == "allowance":
+                from spendguard.manage.token_operations import dispatch as _lane_dispatch
+                _lane_dispatch.hold_plan_until_reset(lane_name, result)
             if _failure_recovery.classify_lane_failure(result) == "unknown":
                 auth_status = _authoritative_lane_auth_status(lane_name)
                 if isinstance(auth_status, dict):
@@ -2295,6 +2295,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     refusal.reason, refusal.lane, refusal.retry_after = "miss:deadline_expired", lane_name, 0.0
                     raise refusal
                 with _lane_attempt_inflight(lane_name) as _inflight_count:
+                    _attempt_admitted = False
                     try:
                         _corrected_sys = _lane_sys
                         if _json_reasks_used:
@@ -2311,6 +2312,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         _retry_token = _retry_accessors.provider_retry_evidence.set(
                             _retry_accessors.ProviderExecutionEvidence.RATE_LIMIT_REJECTED
                             if lane_recovery.lane_rate_limit_rejection_is_retryable(_rejected_attempt or {}) else None)
+                        _admitted_token = _retry_accessors.provider_attempt_admitted.set(False)
                         _attempt_retry_after = (_rejected_attempt or {}).get("retry_after_s")
                         _rejected_attempt = None
                         try:
@@ -2326,6 +2328,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                                    timeout=_remaining_attempt,
                                                    reasoning=reasoning, max_tokens=max_tokens, **_managed_retry)
                         finally:
+                            _attempt_admitted = _retry_accessors.provider_attempt_admitted.get()
+                            _retry_accessors.provider_attempt_admitted.reset(_admitted_token)
                             _retry_accessors.provider_retry_evidence.reset(_retry_token)
                         #                                                                        so the escalation ladder can RAISE its cap
                     except Exception as _le:                   # a lane MUST return an {error} dict, never raise — but a lane
@@ -2348,7 +2352,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         _s = {**_s, "error": "lane output did not satisfy requested shape", "shape_miss": True}
                 _work_evidence = (any(_s.get(key) is not None for key in ("usage", "in_tok", "out_tok"))
                                   or _s.get("partial_body") or _s.get("completion_bytes") or _s.get("text"))
-                if ((_adapter_provider_already_admitted() or
+                if ((_adapter_provider_already_admitted() or _attempt_admitted or
                      (str(_s.get("status_code")) == "429" and _work_evidence))
                         and not lane_recovery.lane_rate_limit_rejection_is_retryable(_s)
                         and (_s.get("error") or not (_s.get("text") or "").strip())):
@@ -2382,16 +2386,17 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     "lane rate-limit retry requires admission and time within the caller deadline")
                 refusal.reason, refusal.lane, refusal.retry_after = "miss:rate_limited", lane_name, delay
                 raise refusal
-            if deadline is not None and time.monotonic() + delay >= deadline:
-                refuse()
+            if deadline is not None and time.monotonic() + delay > deadline:
+                return False
             if not _lane_dispatch.holding():
                 sleep(delay)
-                return
+                return True
             suspended = _lane_dispatch.suspend_current_admission()
             sleep(delay)
             remaining = deadline - time.monotonic() if deadline is not None else None
             if not _lane_dispatch.reacquire_suspended_admission(suspended, remaining):
                 refuse()
+            return True
         def _retry_lane_rejection(result, delay, deadline):
             from ... import dispatch as _lane_dispatch
             if not _lane_dispatch.holding():
@@ -2399,15 +2404,32 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     "lane rate-limit retry requires dispatch admission")
                 refusal.reason, refusal.lane, refusal.retry_after = "miss:rate_limited", lane_name, delay
                 raise refusal
-            _wait_lane_recovery(delay, deadline)
+            return _wait_lane_recovery(delay, deadline)
         _carrying_refusal = refuse_uncarriable_lane_prompt(lane_name, prompt, _lane_sys, model=_lane_model)
-        if _carrying_refusal:
+        from . import vendor_call as _lane_successor_vendor
+        _queue_budget_s = lane_recovery.recovery_setting(
+            "queue_deadline_s", lane_recovery.QUEUE_HOLD_DEADLINE_DEFAULT_S)
+        _paid_permitted = allow_metered_fallback and not no_metered_fallback
+        _metered_budget_s = 0.0
+        if _paid_permitted and timeout_s is None:
+            _metered_budget_s, _metered_basis = _lane_successor_vendor.time_budget(
+                prov, raw, sig=_lane_successor_vendor.class_sig(raw, intent),
+                default_s=_lane_successor_vendor.DEADLINE_FLOOR_S,
+                in_chars=len(prompt or "") + len(system or ""), include_lane_floor=False)
+            if (_metered_budget_s >= _lane_timeout
+                    and _metered_basis in ("caller", "reasoning-floor")):
+                # This route's configured maximum consumes the whole call deadline; the
+                # remaining caller deadline itself must bound any eventual paid attempt.
+                _metered_budget_s = 0.0
+        # The caller's explicit timeout bounds the paid call directly. A queue row has its own
+        # storage deadline, so its optional polling interval is not reserved from retry time.
+        _retry_deadline = _lane_deadline - _metered_budget_s
+        if _carrying_refusal:                          # refused here: nothing started, only permitted routes follow
             s = _record_lane_attempt_failure(_carrying_refusal, 0.0, 0, _lane_sys)
         else:
-            s = lane_recovery.retry_free_lane(_call_lane, _recovery, deadline=_lane_deadline,
+            s = lane_recovery.retry_free_lane(_call_lane, _recovery, deadline=_retry_deadline,
                                               retry_rejection=_retry_lane_rejection,
                                               invoke_rejected_retry=_call_lane, wait_for_retry=_wait_lane_recovery)
-        from . import vendor_call as _lane_successor_vendor
         if _successor_defer and _lane_successor_vendor.is_model_not_found_result(s):
             _, _available_successor_notice = _lane_successor_vendor.resolve_unserved_model(
                 prov, raw, reason="model_not_found", target_lane=lane_name)
@@ -2627,9 +2649,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # This is an inline availability hold, not another full lane-work attempt.  Its own configured
             # deadline keeps the calling path bounded independently of vendor_call.time_budget(), whose lane
             # floor is intentionally large enough for cold-started subscription work.
-            _hold_deadline_s = lane_recovery.recovery_setting(
-                "queue_deadline_s", lane_recovery.QUEUE_HOLD_DEADLINE_DEFAULT_S)
-            _hold_deadline_s = min(_hold_deadline_s, max(0.0, _lane_deadline - time.monotonic()))
+            _hold_deadline_s = min(_queue_budget_s, max(0.0, _lane_deadline - time.monotonic()
+                                                         - _metered_budget_s))
             _hold_deadline_basis = "lane_recovery.queue_deadline_s"
             _held = lane_queue.hold_free_recovery(
                 _hold_intent, prompt, _poll_free_recovery,
@@ -2671,7 +2692,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     for index, (key, error) in enumerate(_recovery_errors.items())
                 )
             _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
-                                               allow_metered_fallback and not no_metered_fallback,
+                                               _paid_permitted and 0 < _lane_deadline - time.monotonic()
+                                               and _lane_deadline - time.monotonic() >= _metered_budget_s,
                                                intent=intent,
                                                attempt_recorded=True, retry_after=_ra,
                                                lane_error=_decision_lane_error,
@@ -3898,9 +3920,11 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
         _window_key = (f"lane:{_executor}" if _executor in (entry[0] for entry in _LANES.values())
                        else _win_vendor)
         if r.get("error") and r.get("error_type") != "CutOffReply":
-            if _window_key and not r.get("_lane_window_recorded") and r.get("status_code") in (429, 529):
-                from ... import dispatch as _dsp       # this vendor's dynamic connection window (universal — NOT subtyped);
-                _dsp.shrink_connection_window(_window_key)   # the single window-LOSS point (its own handler propagates a stop)
+            if _window_key and not r.get("_lane_window_recorded"):
+                from spendguard.manage.token_operations import lane_recovery as _window_recovery
+                if _window_recovery.provider_refusal_kind(r) == "load_testable_rate_limit":
+                    from spendguard.manage.token_operations import dispatch as _dsp
+                    _dsp.shrink_connection_window(_window_key, r)
             return {**r, "truncated": None}                   # an errored call was not truncated, it failed
         # A limit that was never sent cannot have cut the reply. Most plan routes have no output limit and only estimate
         # the reply size, so a plan route's reply is compared with the limit that route says it sent, or with none.

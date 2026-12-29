@@ -23,7 +23,7 @@ def test_lane_admission_uses_configured_poll_interval():
         pass
 
     def observe_poll(seconds):
-        assert seconds == POLL_TEST_MS / dispatch.LANE_AIMD_MILLISECONDS_PER_SECOND
+        assert seconds == POLL_TEST_MS / dispatch.DISPATCH_MILLISECONDS_PER_SECOND
         raise PollObserved
 
     with patch.dict(os.environ, {"SPENDGUARD_DISPATCH_LANE_ADMISSION_POLL_MS": str(POLL_TEST_MS)}):
@@ -44,7 +44,7 @@ def test_lane_admission_uses_configured_poll_interval():
         condition = threading.Condition()
         governor._lane_admissions[KEY] = [condition, 1, 0]
         try:
-            with patch.object(dispatch, "_lane_window_current", return_value=1), \
+            with patch.object(dispatch, "_configured_lane_capacity", return_value=1), \
                     patch.object(condition, "wait", side_effect=observe_poll):
                 governor._lane_transition_admit(KEY, "interactive", POLL_TEST_DEADLINE_S)
         except PollObserved:
@@ -53,14 +53,12 @@ def test_lane_admission_uses_configured_poll_interval():
             raise AssertionError("in-process admission did not poll")
 
 
-def test_lane_shared_window_shrink_grow_and_admission():
+def test_user_lane_ceiling_admits_without_inventing_evidence():
     os.environ["SPENDGUARD_DISPATCH_LANE_CONCURRENCY"] = str(CEILING)
-    os.environ["SPENDGUARD_DISPATCH_LANE_AIMD_GROW_DEBOUNCE_MS"] = "0"
     dispatch.reset_connection_window(KEY)
     dispatch.shrink_connection_window(KEY)
-    reader = dispatch._LearnedLimits()
-    assert reader.for_vendor(KEY)["conn"] < CEILING
-    cap = reader.for_vendor(KEY)["conn"]
+    assert dispatch.concurrency_evidence_for(KEY)["source"] == "set by you"
+    cap = CEILING
     held = [dispatch._acquire_xp(KEY, CEILING, 1) for _ in range(cap)]
     try:
         try:
@@ -73,9 +71,8 @@ def test_lane_shared_window_shrink_grow_and_admission():
         for slot in held:
             slot.release()
     for _ in range(CEILING):
-        dispatch._GROW_AT.clear()
         dispatch.grow_connection_window(KEY)
-    assert dispatch._LearnedLimits().for_vendor(KEY)["conn"] == CEILING
+    assert dispatch.concurrency_evidence_for(KEY)["source"] == "set by you"
 
 
 def test_reduced_ceiling_counts_previously_allocated_slots():
@@ -95,10 +92,10 @@ def test_reduced_ceiling_counts_previously_allocated_slots():
             slot.release()
 
 
-def test_lane_growth_coordination_failure_preserves_success():
+def test_legacy_growth_hook_does_not_claim_coordination_slot():
     with patch.object(dispatch, "_acquire_xp", side_effect=dispatch.DispatchTimeout("busy")) as acquire:
         dispatch.grow_connection_window(KEY)
-    acquire.assert_called_once()
+    acquire.assert_not_called()
 
 
 def test_lane_reset_retains_held_slot_scan_extent():
@@ -123,7 +120,7 @@ def test_reset_preserves_live_metered_connection():
     governor = dispatch.Governor()
     vendor = RESET_VENDOR
     key = "vendor:" + vendor
-    with patch.object(dispatch, "_GOV", governor), patch.object(dispatch, "_learned_conn", return_value=1):
+    with patch.object(dispatch, "_GOV", governor), patch.object(dispatch, "_lane_window_current", return_value=1):
         governor._conn_admit(key, vendor, 1)
         try:
             dispatch.reset_connection_window(vendor)
@@ -190,13 +187,12 @@ def test_lane_reconfiguration_counts_holders_across_bucket_generations():
             governor.release(LANE, LANE)
 
 
-def test_local_lane_admission_honors_learned_window():
+def test_local_lane_admission_honors_persons_limit_without_shared_gate():
     for cross_process_disabled, fcntl in ((True, dispatch._fcntl), (False, None)):
         governor = dispatch.Governor()
         with patch.dict(os.environ, {"SPENDGUARD_DISPATCH_XP_OFF": str(int(cross_process_disabled))}), \
                 patch.object(dispatch, "_fcntl", fcntl), \
-                patch.object(dispatch, "_configured_lane_capacity", return_value=CEILING), \
-                patch.object(dispatch, "_lane_window_current", return_value=1):
+                patch.object(dispatch, "_configured_lane_capacity", return_value=1):
             governor.acquire(LANE, LANE, 1, explicit_lane=LANE)
             try:
                 try:
@@ -205,7 +201,7 @@ def test_local_lane_admission_honors_learned_window():
                     pass
                 else:
                     governor.release(LANE, LANE)
-                    raise AssertionError("local admission exceeded the learned lane window")
+                    raise AssertionError("local admission exceeded the person-set lane limit")
             finally:
                 governor.release(LANE, LANE)
 
@@ -231,8 +227,7 @@ def test_waiting_lane_uses_current_rate_configuration():
 
 
 def test_cross_process_claim_refreshes_changed_ceiling():
-    with patch.object(dispatch, "_lane_window_ceiling", return_value=1), \
-            patch.object(dispatch, "_lane_window_current", side_effect=lambda key, ceiling: ceiling):
+    with patch.object(dispatch, "_lane_window_current", return_value=1):
         first = dispatch._acquire_xp(KEY, CEILING, 1, adaptive=True)
         try:
             try:
@@ -310,7 +305,7 @@ def test_suspended_lane_reacquires_original_admission():
 
 if __name__ == "__main__":
     test_lane_admission_uses_configured_poll_interval()
-    test_local_lane_admission_honors_learned_window()
+    test_local_lane_admission_honors_persons_limit_without_shared_gate()
     test_cross_process_claim_refreshes_changed_ceiling()
     test_rate_waiter_observes_disabled_pacing()
     test_waiting_lane_uses_current_rate_configuration()
@@ -319,9 +314,9 @@ if __name__ == "__main__":
     test_lane_release_survives_ceiling_change()
     test_suspended_lane_releases_slot_and_failed_reacquire_pairs_release()
     test_suspended_lane_reacquires_original_admission()
-    test_lane_shared_window_shrink_grow_and_admission()
+    test_user_lane_ceiling_admits_without_inventing_evidence()
     test_reduced_ceiling_counts_previously_allocated_slots()
-    test_lane_growth_coordination_failure_preserves_success()
+    test_legacy_growth_hook_does_not_claim_coordination_slot()
     test_lane_reset_retains_held_slot_scan_extent()
     test_reset_preserves_live_metered_connection()
     test_explicit_lane_admission_shares_window_without_routing()

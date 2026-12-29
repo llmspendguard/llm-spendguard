@@ -205,9 +205,7 @@ def test_substitute_timeout_accounts_for_rate_limit_retry():
     assert observed[0][1] == pytest.approx(budget - observed[0][0])
 
 
-def test_queue_poll_rejection_does_not_authorize_later_server_failure():
-    from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
-
+def test_rejection_retries_do_not_authorize_later_server_failure():
     calls, retry_waits, poll_waits, admissions = [], [], [], []
     held = [True]
     class QueueRow(int):
@@ -256,13 +254,14 @@ def test_queue_poll_rejection_does_not_authorize_later_server_failure():
               patch.object(lane_queue, "hold_free_recovery", side_effect=hold_with_recorded_poll_wait),
               patch.object(adapters, "time", adapter_clock_with_recorded_retry_wait(
                   lambda _delay: retry_waits.append(held[0])))):
-            with pytest.raises(MeteredCallRefused):
-                adapters._call_once("zai:glm-5.2", "fixture", max_tokens=300, timeout_s=30)
+            result = adapters._call_once("zai:glm-5.2", "fixture", max_tokens=300, timeout_s=30)
     finally:
         execution_accessors.bulk_fan_admission_context.reset(fan)
+    assert result["reason"] == "provider_failed_after_admission" and result["status_code"] == 500
     assert calls == [1, 2, 3, 4]
-    assert len(admissions) == 2
-    assert retry_waits and poll_waits and not any(retry_waits + poll_waits)
+    assert len(admissions) == 1
+    assert retry_waits and not any(retry_waits)
+    assert not poll_waits
 
 
 def test_direct_zai_retries_only_after_releasing_and_reacquiring():
@@ -323,7 +322,7 @@ if __name__ == "__main__":
     test_admitted_partial_429_never_retries()
     test_rejection_without_dispatch_admission_refuses_retry()
     test_substitute_timeout_accounts_for_rate_limit_retry()
-    test_queue_poll_rejection_does_not_authorize_later_server_failure()
+    test_rejection_retries_do_not_authorize_later_server_failure()
     test_direct_zai_retries_only_after_releasing_and_reacquiring()
     test_direct_zai_partial_429_does_not_retry_thinking_request()
     print("PASS")

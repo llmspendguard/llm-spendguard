@@ -1,9 +1,8 @@
-"""Guard — zai_exec retries HTTP 429 with backoff (the plan's dynamic burst/concurrency cap) before giving up.
+"""Guard — a structured transient refusal is retried on its original executor.
 
-The z.ai Max coding plan caps concurrency dynamically (measured ~12, 429 beyond). A burst 429 is transient, so a
-hard miss that spills every over-cap call to the metered API is wrong. Pins:
+A burst refusal can be transient. Pins:
   · a 429 → 429 → ok sequence SUCCEEDS (retried), not a hard error;
-  · 429 forever → error only after _ZAI_MAX_429_RETRIES+1 attempts (bounded, never infinite);
+· 429 forever → error only after _ZAI_MAX_REFUSAL_RETRIES+1 attempts (bounded, never infinite);
   · a NON-429 error (500) fails FAST — no rate-limit retry (only 429 is treated as transient);
   · 429 is read from the STRUCTURED HTTPError.code, not error prose.
 Offline: urllib is stubbed — no network, no spend; backoff sleeps are zeroed so it runs instantly."""
@@ -62,13 +61,15 @@ zai_exec._open_zai_url = uf
 r = zai_exec.run_prompt("hi", model="glm-5.3")
 ck("succeeded after transient 429s", r.get("text") == "ok" and r.get("error") is None)
 ck("took exactly 3 attempts (2 retries then success)", calls["n"] == 3)
+ck("returned success records all attempts", r.get("tries") == calls["n"])
 
-print("-- 429 forever: bounded — errors only after _ZAI_MAX_429_RETRIES+1 attempts, never infinite --")
+print("-- 429 forever: bounded — errors only after _ZAI_MAX_REFUSAL_RETRIES+1 attempts, never infinite --")
 uf2, calls2 = _urlopen_seq(["429"])
 zai_exec._open_zai_url = uf2
 r2 = zai_exec.run_prompt("hi", model="glm-5.3")
 ck("gives up with an error", bool(r2.get("error")) and r2.get("text") is None)
-ck("bounded at MAX_429_RETRIES+1 attempts", calls2["n"] == zai_exec._ZAI_MAX_429_RETRIES + 1)
+ck("bounded at MAX_REFUSAL_RETRIES+1 attempts", calls2["n"] == zai_exec._ZAI_MAX_REFUSAL_RETRIES + 1)
+ck("terminal refusal records all attempts", r2.get("tries") == calls2["n"])
 
 print("-- non-429 (500) fails FAST: only 429 is treated as transient --")
 uf3, calls3 = _urlopen_seq(["500"])

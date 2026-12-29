@@ -31,13 +31,13 @@ from .subscription_cli_results import processed_input_tokens, vendor_input_token
 
 from ...store.configuration.config import lane_default_timeout_s
 
-# 429 BACKOFF (the z.ai plan's concurrency is DYNAMIC + burst-sensitive — measured Max ~12 concurrent, 429 beyond).
+# 429 BACKOFF (the plan's concurrency can change with vendor load).
 # A burst 429 is transient: retry the SAME request with exponential backoff + jitter and it clears, instead of a
 # hard lane miss spilling every over-cap call to the metered API. Operational tunables (like the timeouts), named
 # here — never a magic literal at the call site.
 ZAI_SUPPORTS_ADAPTER_MANAGED_RETRY = True
 ZAI_DURABLE_RESPONSE_CHUNK_DEFAULT_BYTES = 65536
-_ZAI_MAX_429_RETRIES = 3
+_ZAI_MAX_REFUSAL_RETRIES = 9
 _ZAI_BACKOFF_BASE_S = 0.6
 _ZAI_BACKOFF_JITTER_S = 0.4
 
@@ -318,6 +318,7 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
                 raise                                     # a deliberate stop (refusal/deadline) must PROPAGATE, not be masked
             mt = _FALLBACK_MAX_TOKENS
     body = {"model": mdl, "max_tokens": mt, "messages": [{"role": "user", "content": prompt}]}
+    attempts_sent = [0]
     if system:
         body["system"] = system
     from ... import config, models as _mdl
@@ -382,6 +383,7 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
             except (ValueError, UnicodeError) as invalid_response:
                 invalid_response.completion_bytes = zai_raw_response
                 raise
+        attempts_sent[0] += 1
         return _bounded_zai_http_attempt(send_zai_http_attempt, deadline)
 
     def _post_ratelimited(b):
@@ -389,7 +391,7 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
         the SAME request so an over-cap burst clears instead of spilling to the metered API. 429 is read from the
         STRUCTURED HTTPError.code (a status field), NEVER from error prose. Any non-429 error propagates at once
         for the caller's fail-safe (thinking-strip) to handle."""
-        for attempt in range((0 if adapter_managed_retry else _ZAI_MAX_429_RETRIES) + 1):
+        for attempt in range((0 if adapter_managed_retry else _ZAI_MAX_REFUSAL_RETRIES) + 1):
             try:
                 retry_token = (execution_accessors.provider_retry_evidence.set(
                     execution_accessors.ProviderExecutionEvidence.RATE_LIMIT_REJECTED) if attempt else None)
@@ -406,15 +408,20 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
                     if not hasattr(incomplete, "completion_bytes"):
                         incomplete.completion_bytes = incomplete.partial
                     raise
-                if he.code == 429 and not adapter_managed_retry and attempt < _ZAI_MAX_429_RETRIES:
+                if he.code == 429 and not adapter_managed_retry and attempt < _ZAI_MAX_REFUSAL_RETRIES:
                     failure = _errdict(he)
+                    refusal_kind = dispatch.shrink_connection_window("lane:zai-coding", failure)
+                    # The terminal recorder sees this same exception; keep its capacity evidence single-counted.
+                    he.spendguard_window_recorded = True
+                    if refusal_kind == "allowance":
+                        raise
+                    if refusal_kind not in {"load_testable_rate_limit", "too_fast", "overloaded"}:
+                        raise
                     if not dispatch.lane_rate_limit_rejection_is_retryable(failure):
                         raise
-                    _record_direct_zai_failure(failure)
+                    _record_direct_zai_failure(failure, record_window=False, logical_failure=False)
                     lane_key = "lane:zai-coding"
-                    ceiling = dispatch.lane_window_ceiling(lane_key)
-                    window = dispatch.lane_window_current(lane_key, ceiling)
-                    delay = dispatch.lane_retry_delay(failure, attempt + 1, ceiling / window)
+                    delay = dispatch.lane_retry_delay(failure, attempt + 1)
                     if delay >= deadline - time.monotonic():
                         refusal = LaneRetryableRefusal("zai retry exceeds caller deadline")
                         refusal.reason, refusal.lane, refusal.retry_after = "miss:rate_limited", "zai-coding", delay
@@ -441,7 +448,8 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
         except Exception:
             pass
         result = {"error": (f"{type(exc).__name__}: {str(exc)}" + (f" — {detail}" if detail else "")),
-                  "latency": time.monotonic() - t0, "timed_out": isinstance(exc, TimeoutError)}
+                  "latency": time.monotonic() - t0, "timed_out": isinstance(exc, TimeoutError),
+                  "tries": attempts_sent[0]}
         if getattr(exc, "completion_bytes", None):
             result["completion_bytes"] = exc.completion_bytes
         if isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError):
@@ -458,6 +466,11 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
                 error_envelope = envelope.get("error")
                 if isinstance(error_envelope, dict) and error_envelope.get("code") is not None:
                     result["error_code"] = str(error_envelope["code"])
+                for reset_field in ("reset_at", "reset_ts", "resets_at", "next_flush_time"):
+                    if reset_field in envelope:
+                        result[reset_field] = envelope[reset_field]
+                    elif isinstance(error_envelope, dict) and reset_field in error_envelope:
+                        result[reset_field] = error_envelope[reset_field]
                 if "usage" in envelope:
                     result["usage"] = envelope["usage"]
                 if any(envelope.get(key) for key in ("content", "choices", "delta", "completion", "text")):
@@ -477,12 +490,14 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
                         pass
         return result
 
-    def _record_direct_zai_failure(result):
+    def _record_direct_zai_failure(result, *, record_window=True, logical_failure=True):
         from spendguard.manage.token_operations import classify_lane_failure
         from spendguard.store.call_corpus import resolve_calls_record_call
 
-        if result.get("status_code") == 429:
-            dispatch.shrink_connection_window("lane:zai-coding")
+        # Keep each physical refusal as evidence even if the logical call later succeeds.
+        # Only the terminal outcome is a failed logical call.
+        if record_window:
+            dispatch.shrink_connection_window("lane:zai-coding", result)
         elapsed = time.monotonic() - t0
         result = {**result, "elapsed_s": elapsed, "budget_s": timeout}
         evidence = {"result": result, "elapsed_s": elapsed, "budget_s": timeout,
@@ -490,9 +505,11 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
         try:
             resolve_calls_record_call(
                 "zai", mdl, "subscription", 0.0, latency=elapsed, executor="zai-coding",
-                outcome="lane_failure", disposition="failed",
+                outcome="lane_failure" if logical_failure else "refused",
+                disposition="failed" if logical_failure else None,
                 disposition_reason=classify_lane_failure(result),
-            http_status=result.get("status_code"), retry_after=result.get("retry_after_s"),
+                attempts=result.get("tries"), http_status=result.get("status_code"),
+                retry_after=result.get("retry_after_s"),
                 provider_error=json.dumps(evidence, ensure_ascii=True, default=str))
         except Exception as error:
             raise execution_journal.DurableExecutionPersistenceError(
@@ -515,7 +532,7 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
         if (adapter_managed_retry or "thinking" not in body or isinstance(e, TimeoutError)
                 or work_returned or isinstance(e, urllib.error.HTTPError) and e.code == 429):
             if not adapter_managed_retry:
-                _record_direct_zai_failure(result)
+                _record_direct_zai_failure(result, record_window=not getattr(e, "spendguard_window_recorded", False))
             return result
         _record_direct_zai_failure(result)
         try:
@@ -536,4 +553,4 @@ def _run_admitted_zai_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S,
             "out_tok": int(observed_output_tokens) if observed_output_tokens is not None else None,
             "in_tok_basis": vendor_input_token_basis(observed_input_tokens),
             "finish_reason": d.get("stop_reason"), "output_limit_sent": body["max_tokens"],
-            "latency": time.monotonic() - t0, "error": None}
+            "latency": time.monotonic() - t0, "error": None, "tries": attempts_sent[0]}

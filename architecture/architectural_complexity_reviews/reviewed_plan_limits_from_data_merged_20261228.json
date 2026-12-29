@@ -1,0 +1,26 @@
+{
+  "justification": "Plan limits learned from vendor refusals meet the prompt-size check of the current-models change in the same call function; behaviour verified first, the split of this function follows separately.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/generate/execution/adapters.py": {
+      "old": {
+        "max_cc": 322,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 330,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_recovery.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 35.08123493720811
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 34.47772244301769
+      }
+    }
+  }
+}

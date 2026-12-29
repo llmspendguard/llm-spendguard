@@ -82,7 +82,7 @@ def test_lane_retry_preserves_unstructured_retry_after_delay():
     with (patch.object(lane_recovery, "recovery_setting", side_effect=lambda key, default: 0 if key == "backoff_s" else default),
           patch.object(proof, "recovery_event")):
         lane_recovery.retry_free_lane(lambda: result, proof, wait_for_retry=lambda seconds, deadline: waits.append(seconds))
-    assert waits == [delay]
+    assert waits == [delay] * (lane_recovery.LANE_RETRY_ATTEMPTS_DEFAULT - 1)
 
 
 def test_lane_attempt_concurrency_tracks_overlapping_attempts():
@@ -112,7 +112,7 @@ def test_zai_adapter_managed_attempt_returns_first_http_failure():
     assert "whole evidence" in result["error"]
 
 
-def test_zai_direct_retry_records_failure_before_next_attempt():
+def test_zai_direct_retry_records_refusal_before_next_attempt():
     import io
     import json
     import urllib.error
@@ -123,7 +123,7 @@ def test_zai_direct_retry_records_failure_before_next_attempt():
 
     evidence = "direct-zai-retry-whole-evidence-" * 30
     request = LedgerSQLReadRequest("SELECT provider_error FROM calls WHERE executor=? AND outcome=?",
-                                   ("zai-coding", "lane_failure"))
+                                   ("zai-coding", "refused"))
 
     class SuccessResponse:
         def __enter__(self):
@@ -140,7 +140,8 @@ def test_zai_direct_retry_records_failure_before_next_attempt():
             send.count += 1
             body = json.dumps({"error": {"code": 1302, "message": evidence}}).encode()
             raise urllib.error.HTTPError("fixture", 429, "limited", {}, io.BytesIO(body))
-        assert any(evidence in str(row.values[0]) for row in read_ledger_sql(request))
+        rows = read_ledger_sql(request)
+        assert any(evidence in str(row.values[0]) for row in rows), (len(evidence), [(len(str(row.values[0])), str(row.values[0]).find(evidence)) for row in rows])
         return SuccessResponse()
 
     send.count = 0
@@ -148,7 +149,7 @@ def test_zai_direct_retry_records_failure_before_next_attempt():
           patch.object(zai_exec, "time", private_module_time(zai_exec, sleep=Mock())),
           patch.object(execution_accessors, "admit_prepared_provider_call", side_effect=send)):
         result = zai_exec.run_prompt("fixture", model="fixture", max_tokens=1)
-    assert result["text"] == "ok"
+    assert result.get("text") == "ok", result
 
 
 def test_codex_broker_auth_retry_records_failure_before_next_worker():
@@ -339,7 +340,7 @@ if __name__ == "__main__":
     test_lane_retry_preserves_unstructured_retry_after_delay()
     test_lane_attempt_concurrency_tracks_overlapping_attempts()
     test_zai_adapter_managed_attempt_returns_first_http_failure()
-    test_zai_direct_retry_records_failure_before_next_attempt()
+    test_zai_direct_retry_records_refusal_before_next_attempt()
     test_codex_broker_auth_retry_records_failure_before_next_worker()
     test_codex_reader_preserves_partial_output_and_pipe_error()
     test_zai_direct_retry_respects_caller_deadline()

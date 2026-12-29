@@ -97,6 +97,34 @@ def test_lane_spawn_boundaries_record_and_export_provenance():
     assert "record_owned_lane_group(" in shared and "LANE_OWNER_MARKER_ENV" in shared
 
 
+def test_lane_owner_is_recorded_before_memory_watcher_starts():
+    from types import SimpleNamespace
+    from spendguard.manage.token_operations import dispatch
+    from spendguard.manage.token_operations import process_group_reaper
+
+    events = []
+    guard = SimpleNamespace(reserve_machine_memory=lambda *_, **__: True,
+                            free_machine_memory=lambda: events.append("free"),
+                            take_machine_memory_reservation=lambda child: None,
+                            track_machine_memory_watcher=lambda watcher: None)
+
+    class StandinWatcher:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            events.append("watcher")
+
+    child = SimpleNamespace(pid=TEST_ROOT)
+    with patch.object(dispatch, "machine_guard_for_lane_program", return_value=guard), \
+            patch.object(process_group_reaper.subprocess, "Popen", return_value=child), \
+            patch.object(process_group_reaper.threading, "Thread", StandinWatcher), \
+            patch.object(process_group_reaper, "record_owned_lane_group",
+                         side_effect=lambda *args, **kwargs: events.append("owner")):
+        assert process_group_reaper.spawn_recorded_lane_process([sys.executable], lane="standin") is child
+    assert events == ["owner", "watcher"]
+
+
 def test_lane_unreadable_environment_is_named_unknown():
     from types import SimpleNamespace
     rows = {TEST_ROOT: {"ppid": TEST_INIT, "sid": TEST_ROOT, "pgid": TEST_ROOT}}
@@ -152,6 +180,7 @@ if __name__ == "__main__":
     test_lane_unreadable_environment_is_named_unknown()
     test_terminal_archives_are_not_opened_for_lane_ownership()
     test_lane_spawn_boundaries_record_and_export_provenance()
+    test_lane_owner_is_recorded_before_memory_watcher_starts()
     test_unattributed_inventory_is_counted()
     test_lane_marker_from_dead_owner_identifies_leak()
     test_lane_runner_sets_owner_marker()

@@ -117,27 +117,11 @@ ck("4b. a SUCCESS header teaches anthropic a tpm too (paced BEFORE the first 429
    (dispatch.learned_limits(VENDOR) or {}).get("tpm") == 2000000,
    extra="anthropic branch must call _learn_success_limits (today only the openai branch does)")
 
-# ── GUARD 5: AIMD (TCP) — multiplicative-decrease on 429, additive-increase on success ───────────────────────
+# ── GUARD 5: a generic rate refusal does not claim a concurrency limit ──────────────────────────────────────
 _reset_governor()
-dispatch._LEARNED.learn(VENDOR, conn=8, source="seed")
-_b = (dispatch.learned_limits(VENDOR) or {}).get("conn") or 8
-try:
-    dispatch.shrink_connection_window(VENDOR)
-except Exception:
-    pass
-_a = (dispatch.learned_limits(VENDOR) or {}).get("conn")
-ck("5a. AIMD multiplicative-DECREASE: a 429 lowers the concurrency cap", _a is not None and _a < _b,
-   extra="conn %s→%s" % (_b, _a))
-_grow = getattr(dispatch, "grow_connection_window", None)
-_c0 = (dispatch.learned_limits(VENDOR) or {}).get("conn") or 1
-if _grow:
-    try:
-        for _ in range(50):
-            _grow(VENDOR)
-    except Exception:
-        pass
-ck("5b. AIMD additive-INCREASE: sustained success grows the cap back (bounded)",
-   ((dispatch.learned_limits(VENDOR) or {}).get("conn") or _c0) >= _c0)
+dispatch.shrink_connection_window(VENDOR, {"status_code": 429})
+ck("5. a generic 429 leaves concurrency unbounded",
+   dispatch.concurrency_evidence_for("vendor:" + VENDOR)["limit"] is None)
 
 # ── GUARD 6: metered_only NEVER sheds to a $0 lane under throttle (billing pin holds) ────────────────────────
 _reset_governor()

@@ -15,6 +15,12 @@ from _distribution_runtime_dependency_fixture import (
     DISTRIBUTION_PIN_NEW_VERSION, DISTRIBUTION_PIN_OLD_VERSION, distribution_fleet_real_venv_case,
 )
 
+DISTRIBUTION_FRAMEWORK_EXCLUSION_PROOF_NAMES = {
+    'test', 'tests', 'idlelib', 'tkinter', 'turtledemo',
+    'doc', 'docs', 'man', '.idea', '.vscode',
+}
+DISTRIBUTION_FRAMEWORK_RETAINED_PROOF_FILE = 'os.py'
+
 
 def test_distribution_unproved_alias_holds_shared_target():
     result, rows, pythons, versions, before, after, calls = distribution_fleet_real_venv_case(
@@ -46,8 +52,27 @@ def test_distribution_alias_installs_shared_target_once():
 
 
 def test_distribution_shared_framework_target_proof():
-    result, rows, pythons, versions, before, after = distribution_fleet_real_venv_case(
-        [{0, 1}, {0}], shared_framework_site=True)
+    original_copytree = dependency_fixture.shutil.copytree
+    framework_copies = []
+
+    def observe_framework_copy(source, destination, *arguments, **options):
+        if not arguments:
+            framework_copies.append((Path(source), options.get('ignore')))
+        return original_copytree(source, destination, *arguments, **options)
+
+    with patch.object(dependency_fixture.shutil, 'copytree', side_effect=observe_framework_copy):
+        result, rows, pythons, versions, before, after = distribution_fleet_real_venv_case(
+            [{0, 1}, {0}], shared_framework_site=True)
+    assert len(framework_copies) == len(pythons)
+    assert framework_copies[0][0] == Path(dependency_fixture.sys.base_prefix)
+    assert framework_copies[1][0] == Path(pythons[0]).parent.parent
+    for _, ignore in framework_copies:
+        assert ignore is not None
+        assert DISTRIBUTION_FRAMEWORK_EXCLUSION_PROOF_NAMES <= ignore(
+            dependency_fixture.sys.base_prefix,
+            DISTRIBUTION_FRAMEWORK_EXCLUSION_PROOF_NAMES | {DISTRIBUTION_FRAMEWORK_RETAINED_PROOF_FILE})
+        assert DISTRIBUTION_FRAMEWORK_RETAINED_PROOF_FILE not in ignore(
+            dependency_fixture.sys.base_prefix, {DISTRIBUTION_FRAMEWORK_RETAINED_PROOF_FILE})
     assert result['exit_code'] != 0 and not result['preflight']['passed'], result
     assert {failure['surface'] for failure in result['preflight']['failures']} == set(pythons)
     assert versions == [DISTRIBUTION_PIN_OLD_VERSION, DISTRIBUTION_PIN_OLD_VERSION]

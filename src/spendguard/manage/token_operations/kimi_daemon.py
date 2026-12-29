@@ -35,6 +35,9 @@ _STOP_OK = ("end_turn", "max_tokens", "max_turn_requests")
 _STOP_HARD = ("refusal", "cancelled")
 
 
+from .lane_recovery import _kimi_acp_provider_error
+
+
 class _KimiAcpDaemon(_WarmStdioJsonRpcDaemon):
     """One warm `kimi acp` ACP server + a concurrent client over it. Transport/lifecycle is inherited; this subclass
     owns the ACP handshake, the session/new → session/prompt flow, and the session/update demux by `sessionId`."""
@@ -186,7 +189,7 @@ class _KimiAcpDaemon(_WarmStdioJsonRpcDaemon):
                         self.shutdown()
                     return {"text": None, "error": f"kimi warm session/new timeout ({eff_timeout:.0f}s)"}
                 if new_msg.get("error"):
-                    return {"text": None, "error": str(new_msg["error"])}
+                    return _kimi_acp_provider_error(new_msg["error"])
                 session_id = ((new_msg.get("result") or {}).get("sessionId"))
                 if not session_id:
                     return {"text": None, "error": "kimi acp session/new returned no sessionId"}
@@ -227,7 +230,7 @@ class _KimiAcpDaemon(_WarmStdioJsonRpcDaemon):
                                          "call to the metered API (the server stays up for the others)" % eff_timeout)
                     return {"text": None, "error": f"kimi warm call timeout ({eff_timeout:.0f}s)"}
                 if prompt_msg.get("error"):
-                    return {"text": None, "error": str(prompt_msg["error"])}
+                    return _kimi_acp_provider_error(prompt_msg["error"])
                 stop = ((prompt_msg.get("result") or {}).get("stopReason"))
                 if stop in _STOP_HARD:                     # a user-visible refusal/cancel — HARD, non-retryable
                     return {"text": None, "error": f"kimi acp stopReason {stop}", "tool_error": True}

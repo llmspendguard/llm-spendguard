@@ -158,7 +158,8 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                               prior_announcement=False, invalid_recovery=False, avoid_lane=False,
                               proactive_substitute=False, lane_cooling=False,
                               queue_deadline="default", caller_timeout=None, retry_backoff="default", raised_error=None,
-                              executor_result=None, changing_errors=None, auth_causes_by_lane=None, include_call_records=False):
+                              executor_result=None, changing_errors=None, auth_causes_by_lane=None, include_call_records=False,
+                              include_metered_dispatch_count=False):
     """Drive a single call and record transport, policy, scheduling and persistence effects."""
     from lane_failure_queue_fixture import observe_failure_queue
     from lane_failure_history_fixture import install_lane_failure_history
@@ -416,7 +417,6 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             (dispatch_control, "_LEARNED", SimpleNamespace(
                 for_vendor=lambda vendor: learned_limits.get(vendor, {}), learn=fixture_learned_limit,
                 _path=dispatch_control._LearnedLimits()._path)),
-            (dispatch_control, "_GROW_AT", {}), (dispatch_control, "_RATCHET_AT", {}),
             (dispatch_control._GOV, "_conn_wake", lambda vendor: None),
             (adapters, "_generation_config_defaults",
              lambda: {"temperature": LANE_GRID_TEMPERATURE} if generation_knobs else {}),
@@ -475,6 +475,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
     rows.extend("calls" for row in history.calls)
     return {**({"causes": getattr(caught, "causes", []) if caught else []}
                if auth_causes_by_lane is not None else {}),
+            **({"metered_dispatch_count": len(metered)} if include_metered_dispatch_count else {}),
             **({"call_records": history.calls} if include_call_records else {}),
             **({"caller_fix": getattr(caught, "fix", None) if caught else None} if include_call_records else {}),
             "type": type(caught).__name__ if caught else type(result).__name__,

@@ -55,7 +55,7 @@ ck("every arm cooling → arms[start] (unchanged round-robin fallback)",
 
 print("-- dispatch.lane_free: a pure read — an idle lane reports its full cap --")
 _free_codex = dispatch.lane_free("codex")
-ck("an idle lane's free == its configured cap (nonzero)", _free_codex >= 8)
+ck("an idle lane without a learned limit remains selectable", _free_codex > 0)
 ck("an unknown lane still returns a positive cap (never negative/zero)", dispatch.lane_free("no-such-lane-xyz") >= 1)
 
 print(f"\n{'[FAIL]' if _fails else 'OK'} test_least_loaded_dispatch: {len(_fails)} failure(s)")
