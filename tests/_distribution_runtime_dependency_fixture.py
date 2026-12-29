@@ -29,6 +29,12 @@ DISTRIBUTION_PROOF_STATE_DIRECTORY_PREFIX = 'state-'
 DISTRIBUTION_PROOF_PYTHON_PATH = Path('bin') / 'python'
 DISTRIBUTION_PROOF_PACKAGE_GLOB = 'lib/python*/site-packages/spendguard/__init__.py'
 DISTRIBUTION_PROOF_BUILD_REQUIREMENT = 'setuptools>=64'
+DISTRIBUTION_FLEET_CONSUMER_DIRECTORY_PREFIX = 'consumer-'
+DISTRIBUTION_FRAMEWORK_UNUSED_SUBTREE_NAMES = (
+    'test', 'tests', 'idlelib', 'tkinter', 'turtledemo',
+    'doc', 'docs', 'man', '.idea', '.vscode',
+)
+DISTRIBUTION_FRAMEWORK_COPY_IGNORE = shutil.ignore_patterns(*DISTRIBUTION_FRAMEWORK_UNUSED_SUBTREE_NAMES)
 
 
 def distribution_pin_project(path, name, version, package, dependency=None):
@@ -72,9 +78,9 @@ def distribution_proof_copy_interpreter(consumer, environment, old, dependency_p
         template = root / f'{DISTRIBUTION_PROOF_STATE_DIRECTORY_PREFIX}{len(DISTRIBUTION_PROOF_TEMPLATE_STATES)}'
         shutil.copytree(base, template, symlinks=True)
         projects = ([old] if include_old else []) + [dependency_projects[index] for index in key[1]]
-        for project in projects:
+        if projects:
             apply_fixture_command(template / DISTRIBUTION_PROOF_PYTHON_PATH, '-m', 'pip', 'install', '--no-index', '--no-deps',
-                                  '--no-build-isolation', project, env=environment)
+                                  '--no-build-isolation', *projects, env=environment)
         DISTRIBUTION_PROOF_TEMPLATE_STATES[key] = template
     shutil.copytree(DISTRIBUTION_PROOF_TEMPLATE_STATES[key], consumer, symlinks=True)
 
@@ -111,6 +117,35 @@ def distribution_fleet_copy_release_wheel(python, environment, release, wheelhou
 def write_distribution_fixture_wheel_provenance(wheel, sha):
     provenance = {"sha": sha, "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest()}
     wheel.with_name(wheel.name + distribution.DISTRIBUTION_WHEEL_PROVENANCE_SUFFIX).write_text(json.dumps(provenance))
+
+
+def distribution_fleet_copy_framework_consumers(root, available_by_runtime, old, dependency_projects,
+                                                build_wheels, environment):
+    common = (set.intersection(*(set(available) for available in available_by_runtime))
+              if available_by_runtime else set())
+    consumers = []
+    for index, _ in enumerate(available_by_runtime):
+        consumer = root / f'{DISTRIBUTION_FLEET_CONSUMER_DIRECTORY_PREFIX}{index}'
+        source = consumers[0][0] if consumers else sys.base_prefix
+        shutil.copytree(source, consumer, symlinks=True, ignore=DISTRIBUTION_FRAMEWORK_COPY_IGNORE)
+        python = consumer / DISTRIBUTION_PROOF_PYTHON_PATH.parent / Path(sys._base_executable).name
+        require_fixture_site_inside_copy(python, consumer, environment)
+        if not consumers:
+            apply_fixture_command(python, '-m', 'pip', 'install', '--break-system-packages', '--no-index',
+                                  '--find-links', build_wheels, DISTRIBUTION_PROOF_BUILD_REQUIREMENT, env=environment)
+            common_projects = [old] + [dependency_projects[index] for index in sorted(common)]
+            apply_fixture_command(python, '-m', 'pip', 'install', '--break-system-packages', '--no-index',
+                                  '--no-deps', '--no-build-isolation', *common_projects, env=environment)
+        consumers.append((consumer, python))
+    for (_, python), available in zip(consumers, available_by_runtime):
+        extra_projects = [dependency_projects[index] for index in sorted(set(available) - common)]
+        if extra_projects:
+            apply_fixture_command(python, '-m', 'pip', 'install', '--break-system-packages', '--no-index',
+                                  '--no-deps', '--no-build-isolation', *extra_projects, env=environment)
+        stdlib = apply_fixture_command(python, '-c', 'import sysconfig; print(sysconfig.get_path("stdlib"))',
+                                       env=environment).stdout.strip()
+        (Path(stdlib) / distribution.distribution_user_site.EXTERNALLY_MANAGED_MARKER).write_text('')
+    return consumers
 
 
 def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_site=False, shared_venv_site=False,
@@ -150,30 +185,21 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
         wheelhouse = root / 'wheels'
         wheelhouse.mkdir()
         build_wheels = Path(offline_python_build.__file__).with_name(offline_python_build.PYTHON_BUILD_WHEELHOUSE_DIRECTORY)
-        consumers = []
-        for index, available in enumerate(available_by_runtime):
-            consumer = (release if shared_venv_site else root) / f'consumer-{index}'
-            if shared_framework_site:
-                shutil.copytree(sys.base_prefix, consumer, symlinks=True)
-                python = consumer / 'bin' / Path(sys._base_executable).name
-                require_fixture_site_inside_copy(python, consumer, environment)
-                apply_fixture_command(python, '-m', 'pip', 'install', '--break-system-packages', '--no-index',
-                                      '--find-links', build_wheels, 'setuptools>=64', env=environment)
-                for project in [old] + [dependency_projects[i] for i in available]:
-                    apply_fixture_command(python, '-m', 'pip', 'install', '--break-system-packages', '--no-index',
-                                          '--no-deps', '--no-build-isolation', project, env=environment)
-            else:
+        if shared_framework_site:
+            consumers = distribution_fleet_copy_framework_consumers(
+                root, available_by_runtime, old, dependency_projects, build_wheels, environment)
+        else:
+            consumers = []
+            for index, available in enumerate(available_by_runtime):
+                consumer = ((release if shared_venv_site else root)
+                            / f'{DISTRIBUTION_FLEET_CONSUMER_DIRECTORY_PREFIX}{index}')
                 distribution_proof_copy_interpreter(consumer, environment, old, dependency_projects, available,
                                                      include_old=not shared_venv_site)
                 python = consumer / 'bin' / 'python'
-            if shared_venv_site and index != DISTRIBUTION_SHARED_VENV_REPLACED_SITE_INDEX:
-                apply_fixture_command(python, '-m', 'pip', 'install', '--no-index', '--no-deps',
-                                      '--no-build-isolation', '-e', release, env=environment)
-            if shared_framework_site:
-                stdlib = apply_fixture_command(python, '-c', 'import sysconfig; print(sysconfig.get_path("stdlib"))',
-                                               env=environment).stdout.strip()
-                (Path(stdlib) / distribution.distribution_user_site.EXTERNALLY_MANAGED_MARKER).write_text('')
-            consumers.append((consumer, python))
+                if shared_venv_site and index != DISTRIBUTION_SHARED_VENV_REPLACED_SITE_INDEX:
+                    apply_fixture_command(python, '-m', 'pip', 'install', '--no-index', '--no-deps',
+                                          '--no-build-isolation', '-e', release, env=environment)
+                consumers.append((consumer, python))
         if alias_venv:
             consumer, python = consumers[0]
             alias = next(path for path in (consumer / 'bin').glob('python*')
