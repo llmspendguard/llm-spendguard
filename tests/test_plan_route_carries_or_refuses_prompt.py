@@ -567,21 +567,24 @@ class PlanRouteCarriesOrRefuses(unittest.TestCase):
                     self.assertFalse(rpc["result"]["isError"], rpc)
                     mcp_answer = rpc["result"]["structuredContent"]
                     for answer in (cli_answer, standard_input_answer, mcp_answer):
-                        self.assertEqual((answer["would_travel_as"], answer["reason"], answer["prompt_bytes"]),
-                                         (expected.how, expected.limit_source, expected.prompt_bytes))
+                        self.assertEqual((answer["would_travel_as"], answer["reason"], answer["prompt_bytes"],
+                                          answer["limit_bytes"], answer["limit_unit"]),
+                                         (expected.how, expected.limit_source, expected.prompt_bytes,
+                                          expected.limit_bytes, expected.limit_unit))
 
-    # (g): nobody measured it
-    def test_route_that_was_never_measured_says_so(self):
+    # (g): no direct message measurement; the route may still have a program limit
+    def test_unmeasured_message_limit_retains_known_route_limit(self):
         unmeasured = [row["lane"] for row in lane_registry.LANES if row["message_limit_bytes"] is None]
         self.assertGreater(len(unmeasured), 0)
         for lane in unmeasured:
             with self.subTest(lane=lane):
                 self.assertEqual(lane_health.lane_message_limit(lane), (None, "not measured"))
                 decision = lane_health.decide_lane_prompt_carriage(lane, "word")
-                program_limit = lane_registry.lane_spec(lane).get("program_limit") or {}
-                expected_source = (program_limit.get("source") if program_limit.get("unit") == "characters"
-                                   else "not measured")
-                self.assertEqual(decision.limit_source, expected_source)
+                ceiling = lane_health.lane_route_prompt_ceiling(lane, sample="word")
+                self.assertEqual(decision.limit_source, ceiling.source)
+                if ceiling.value is not None and ceiling.unit != "characters":
+                    self.assertEqual(decision.limit_bytes, ceiling.value)
+                    self.assertEqual(decision.limit_unit, "bytes")
                 report = self.measure(lane, 20_000, 4, model=LANE_MODELS[lane])
                 self.assertEqual((report["message_limit_bytes"], report["message_limit_source"],
                                   report["last_measurement"]), (None, "not measured", "not measured"))

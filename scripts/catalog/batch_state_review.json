@@ -460,5 +460,14 @@
     "text-embedding-3-small": "https://developers.openai.com/api/docs/models/text-embedding-3-small",
     "text-embedding-3-large": "https://developers.openai.com/api/docs/models/text-embedding-3-large",
     "text-embedding-ada-002": "https://developers.openai.com/api/docs/models/text-embedding-ada-002"
+  },
+  "model_page_batch_support": {
+    "gpt-5": "supported",
+    "gpt-5-mini": "supported",
+    "gpt-5-nano": "supported",
+    "chat-latest": "not_offered",
+    "text-embedding-3-small": "supported",
+    "text-embedding-3-large": "supported",
+    "text-embedding-ada-002": "supported"
   }
 }

@@ -359,7 +359,8 @@ def _estimate_openai_jsonl(data: bytes, intent=None, declared_out=None):
         slot[1] += measured["out_tok"]
         slot[2] += measured["ceiling_out"]
         slot[3] = max(slot[3], measured["request_max"])
-    prices = {m: pricing.price_or_estimated_bound(m, "openai") for m in by_model}
+    prices = {m: pricing.batch_job_price_card(m, "openai", counts[0], counts[2])
+              for m, counts in by_model.items()}
     cost = sum(pricing.price_card_token_cost(prices[m][0], counts[0], counts[1], 0, True, model=m)
                for m, counts in by_model.items())
     # WORST CASE — every request to its SEND ceiling. For the SEPARATE ceiling guard (_worst_case_check), never the estimate.

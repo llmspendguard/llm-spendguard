@@ -201,8 +201,16 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "price.batch_state": ("dict", "optional"),
     "price.batch_state.state": ("str", "required"),
     "price.batch_state.source": ("str", "required"),
+    "price.batch_state.support_source": ("str", "optional"),
     "price.batch_state.verified": ("date", "required"),
     "price.batch_state.rates": ("dict", "optional"),
+    **{f"price.batch_state.{group}.{field}": ("dict", "optional")
+       for group in ("rates", "long_rates") for field in CATALOG_ALL_BATCH_RATE_FIELDS},
+    **{f"price.batch_state.{group}.{field}.{part}": (kind, "optional")
+       for group in ("rates", "long_rates") for field in CATALOG_ALL_BATCH_RATE_FIELDS
+       for part, kind in (("kind", "str"), ("cell", "str"), ("sentence", "str"),
+                          ("multiplier", "number"), ("base", "str"), ("source", "str"),
+                          ("verified", "date"))},
     "price.batch_state.long_rates": ("dict", "optional"),
     "price.cached_in": ("number", "optional"),
     "price.cache_write": ("number", "optional"),

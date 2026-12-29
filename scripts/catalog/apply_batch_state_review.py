@@ -12,11 +12,17 @@ from spendguard.store.reference_data.catalog_seed_rendering import (
     BATCH_STATE_NOT_STATED, BATCH_STATE_PUBLISHED,
 )
 
+MODEL_PAGE_BATCH_SUPPORTED = "supported"
+
 
 def reviewed_batch_rate_bases(card, provider, identifier, review):
     """Resolve printed cells first, then only explicitly applicable discounts."""
     printed = review["printed_rates"].get(identifier, {})
     additions = set(review["added_discount_fields"].get(identifier, ()))
+    if identifier in review.get("supported_model_pages", {}):
+        support = review.get("model_page_batch_support", {}).get(identifier)
+        if support != MODEL_PAGE_BATCH_SUPPORTED:
+            return {}, {}
     discount = review["discounts"].get(provider)
     if additions and discount is None:
         raise ValueError(f"{identifier}: added Batch fields lack a stated discount")
@@ -60,7 +66,9 @@ def apply_batch_state_review(review_path, report_path=None):
             for card in cards:
                 if not isinstance(card, dict) or card.get("in_") is None:
                     continue
-                excluded = (identifier in review["withdraw_existing_batch"]
+                page_support = review.get("model_page_batch_support", {}).get(identifier)
+                excluded = (page_support == BATCH_STATE_NOT_OFFERED
+                            or identifier in review["withdraw_existing_batch"]
                             or identifier in review["explicit_not_offered"]
                             or provider in review["exhaustive_batch_model_lists"]
                             and identifier not in review["exhaustive_batch_model_lists"][provider])
@@ -70,6 +78,7 @@ def apply_batch_state_review(review_path, report_path=None):
                     card.pop(field, None)
                 card.update(rates)
                 state = (BATCH_STATE_NOT_STATED if identifier in review["withdraw_existing_batch"]
+                         or identifier in review.get("supported_model_pages", {}) and page_support is None
                          else BATCH_STATE_NOT_OFFERED if excluded else
                          BATCH_STATE_PUBLISHED if rates else BATCH_STATE_NOT_STATED)
                 unavailable = set(card.get("not_offered_rate_classes") or ())
@@ -87,6 +96,7 @@ def apply_batch_state_review(review_path, report_path=None):
                 support_source = review.get("supported_model_pages", {}).get(identifier)
                 if support_source is not None:
                     card["batch_state"]["support_source"] = support_source
+                    card["batch_state"]["source"] = support_source
                 long = (card.get("long_prompt") or {}).get("rates")
                 if long is not None:
                     long_review = {**review, "printed_rates": review["printed_long_rates"],

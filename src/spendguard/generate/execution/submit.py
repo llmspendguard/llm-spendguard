@@ -22,7 +22,8 @@ import math
 import time
 import traceback
 
-from ...pricing import PriceUnknownError, batch_cost, realtime_cost, normalize
+from ...pricing import batch_cost, realtime_cost, normalize
+from ... import pricing
 from ... import bulk_resilience, config
 from .execution_accessors import (
     _preflight_capped_body, _preflight_gate_options, _preflight_unknown_model_hint,
@@ -215,14 +216,13 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
     price_bases = []
     for mdl, slot in by_model.items():
         m_out = slot["out"]
-        try:
+        if batch:
+            card, basis = pricing.batch_job_price_card(mdl, provider, slot["in"], m_out)
+            model_cost = pricing.price_card_token_cost(card, slot["in"], m_out, 0, True, model=mdl)
+            price_basis = basis or "published rate"
+        else:
             model_cost = cost_fn(mdl, slot["in"], m_out)
             price_basis = "published rate"
-        except PriceUnknownError:
-            if not batch or m_out or not slot["embedding"]:
-                raise
-            model_cost = realtime_cost(mdl, slot["in"], m_out)
-            price_basis = "estimated from published realtime embedding input rate; batch rate not stated"
         model_row = {"model": normalize(mdl), "requests": slot["n"],
                      "in_tok": slot["in"], "cost": model_cost}
         if price_basis != "published rate":

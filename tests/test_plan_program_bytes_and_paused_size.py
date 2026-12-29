@@ -14,6 +14,7 @@ from spendguard.generate.execution.providers import provider_base_model
 from spendguard.manage.token_operations import LANE_PROMPT_OVER_CARRYING_LIMIT
 from spendguard.store.reference_data import lane_registry
 from spendguard.store.configuration import lane_subprocess_env
+from spendguard.analyze.measurement.lane_servability import measure_lane_carried_size
 
 KIMI_MEASURED_ARGUMENT_ENVIRONMENT_BYTES = 911_700
 KIMI_MEMORY_PAGE_MARGIN_BYTES = 16_384
@@ -124,10 +125,28 @@ def test_unverified_kimi_version_and_platform_are_marked_estimates():
         measured_version = lane_registry.lane_spec("kimi-code")["program_limit"]["version"]
         platform_ceiling = lane_health.lane_route_prompt_ceiling(
             "kimi-code", as_argument=True, program_version=measured_version)
-    assert "estimate for unverified program version" in platform_ceiling.source
+        assert "estimate for unverified program version" in platform_ceiling.source
+
+
+def test_kimi_size_answer_names_measured_effective_limit_at_every_edge():
+    row = lane_registry.lane_spec("kimi-code")
+    model = f"{row['provider']}:{provider_base_model(row['provider'])}"
+    with patch.object(lane_health.config, "cli_resolver", return_value=lambda: sys.executable), patch.object(
+            lane_health._lane_health_accessors, "resolve__lane_for", return_value=(row["lane"], kimi_exec)), patch.object(
+            kimi_exec, "kimi_prompt_travels_as_argument", return_value=True):
+        ceiling = lane_health.lane_route_prompt_ceiling(row["lane"], model=model, sample="a")
+        for length in (ceiling.value - 1, ceiling.value, ceiling.value + 1):
+            answer = measure_lane_carried_size(row["lane"], text="a" * length, model=model)
+            assert answer["limit_bytes"] == ceiling.value
+            assert answer["limit_unit"] == "bytes"
+            assert answer["reason"] == ceiling.source
+            assert "program argument and environment limit measured" in answer["reason"]
+            assert answer["would_travel_as"] == (lane_health.PROMPT_NOT_CARRIED if length > ceiling.value
+                                                  else lane_health.PROMPT_AS_ONE_MESSAGE)
 
 
 if __name__ == "__main__":
+    test_kimi_size_answer_names_measured_effective_limit_at_every_edge()
     test_kimi_allowed_edge_fits_scanned_total_after_page_margin()
     test_paused_plan_uses_route_limit()
     test_kimi_program_ceiling_subtracts_command_environment_and_utf8_bytes()

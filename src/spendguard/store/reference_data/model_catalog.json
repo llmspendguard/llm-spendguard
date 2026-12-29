@@ -2035,7 +2035,7 @@
         ],
         "batch_state": {
           "state": "published",
-          "source": "https://developers.openai.com/api/docs/guides/batch.md",
+          "source": "https://developers.openai.com/api/docs/models/text-embedding-ada-002",
           "verified": "2026-12-28",
           "rates": {
             "batch_in": {
@@ -2790,7 +2790,7 @@
         "verified": "2026-09-12",
         "batch_state": {
           "state": "published",
-          "source": "https://developers.openai.com/api/docs/guides/batch.md",
+          "source": "https://developers.openai.com/api/docs/models/gpt-5",
           "verified": "2026-12-28",
           "rates": {
             "batch_in": {
@@ -7885,7 +7885,7 @@
         "verified": "2026-09-12",
         "batch_state": {
           "state": "published",
-          "source": "https://developers.openai.com/api/docs/guides/batch.md",
+          "source": "https://developers.openai.com/api/docs/models/text-embedding-3-small",
           "verified": "2026-12-28",
           "rates": {
             "batch_in": {
@@ -9487,7 +9487,7 @@
         "verified": "2026-09-12",
         "batch_state": {
           "state": "published",
-          "source": "https://developers.openai.com/api/docs/guides/batch.md",
+          "source": "https://developers.openai.com/api/docs/models/text-embedding-3-large",
           "verified": "2026-12-28",
           "rates": {
             "batch_in": {
@@ -10389,7 +10389,7 @@
         "verified": "2026-09-12",
         "batch_state": {
           "state": "published",
-          "source": "https://developers.openai.com/api/docs/guides/batch.md",
+          "source": "https://developers.openai.com/api/docs/models/gpt-5-mini",
           "verified": "2026-12-28",
           "rates": {
             "batch_in": {
@@ -10543,31 +10543,12 @@
           "cache_write_1h"
         ],
         "batch_state": {
-          "state": "published",
-          "source": "https://developers.openai.com/api/docs/guides/batch.md",
+          "state": "not_offered",
+          "source": "https://developers.openai.com/api/docs/models/chat-latest",
           "verified": "2026-12-28",
-          "rates": {
-            "batch_in": {
-              "kind": "stated_discount",
-              "sentence": "50% cost discount compared to synchronous APIs",
-              "multiplier": 0.5,
-              "base": "in_",
-              "source": "https://developers.openai.com/api/docs/guides/batch.md",
-              "verified": "2026-12-28"
-            },
-            "batch_out": {
-              "kind": "stated_discount",
-              "sentence": "50% cost discount compared to synchronous APIs",
-              "multiplier": 0.5,
-              "base": "out",
-              "source": "https://developers.openai.com/api/docs/guides/batch.md",
-              "verified": "2026-12-28"
-            }
-          },
+          "rates": {},
           "support_source": "https://developers.openai.com/api/docs/models/chat-latest"
-        },
-        "batch_in": 2.5,
-        "batch_out": 15.0
+        }
       },
       "price_error": null,
       "context_window": {
@@ -11885,7 +11866,7 @@
         "verified": "2026-09-12",
         "batch_state": {
           "state": "published",
-          "source": "https://developers.openai.com/api/docs/guides/batch.md",
+          "source": "https://developers.openai.com/api/docs/models/gpt-5-nano",
           "verified": "2026-12-28",
           "rates": {
             "batch_in": {

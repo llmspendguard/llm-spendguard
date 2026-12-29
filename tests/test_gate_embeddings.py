@@ -2,8 +2,8 @@
   • realtime `client.embeddings.create` is INTERCEPTED (estimated, budget-accounted, recorded) —
     it used to be invisible: not patched, not in the corpus, not provider-reconcilable without an
     admin key;
-  • batch JSONL bodies that carry `input` (embeddings / Responses-style) refuse an
-    estimate when the vendor has not published a Batch price for the model.
+  • batch JSONL bodies that carry `input` (embeddings / Responses-style) use
+    a marked normal-rate estimate when the Batch price is unstated.
 Offline (stubbed SDK method, dead-proxy env), zero spend. Prices come from the REAL pricing table."""
 
 from _pytest_fixture_bridge import align_test_startup_home
@@ -12,6 +12,7 @@ align_test_startup_home(prefix="sg-test-gate-embeddings-")
 from _script_checks import require_script_core_sdk_packages
 
 TEST_GATE_EMBEDDINGS_CORE_SDK_PACKAGES = ('openai',)
+EMBEDDING_UNSTATED_BATCH_MODEL = "embedding-with-unstated-batch-rate"
 require_script_core_sdk_packages(TEST_GATE_EMBEDDINGS_CORE_SDK_PACKAGES)
 
 import os
@@ -101,12 +102,34 @@ lines = [
     json.dumps({"url": "/v1/embeddings", "custom_id": "b", "body": {"model": EMB, "input": ["beta " * 100, "gamma " * 100]}}),
     json.dumps({"url": "/v1/embeddings", "custom_id": "c", "body": {"model": EMB, "input": [[1] * 500]}}),
 ]
-try:
-    spend_gate._estimate_openai_jsonl("\n".join(lines).encode())
-except pricing.PriceUnknownError as error:
-    ck("unpublished embedding Batch price refuses the estimate", "batch_in" in str(error))
-else:
-    ck("unpublished embedding Batch price refuses the estimate", False)
+published = spend_gate._estimate_openai_jsonl("\n".join(lines).encode())
+ck("published embedding Batch rate is used", published["cost"] > 0 and not published["price_basis"])
+unknown_batch_card = {**P, "batch_state": {"state": "not_stated"}}
+for field in ("batch_in", "batch_out", "batch_cached_in"):
+    unknown_batch_card.pop(field, None)
+unknown_lines = [json.dumps({**json.loads(line), "body": {**json.loads(line)["body"],
+                                                  "model": EMBEDDING_UNSTATED_BATCH_MODEL}}) for line in lines]
+with patch.object(pricing, "price_or_estimated_bound", return_value=(unknown_batch_card, None)):
+    unstated = spend_gate._estimate_openai_jsonl("\n".join(unknown_lines).encode())
+ck("unstated embedding Batch rate admits a marked normal-rate estimate",
+   unstated["cost"] > 0 and "normal rate" in unstated["price_basis"][EMBEDDING_UNSTATED_BATCH_MODEL])
+with patch.object(pricing, "price", return_value=unknown_batch_card):
+    try:
+        pricing.batch_cost(EMBEDDING_UNSTATED_BATCH_MODEL, 1, 0)
+    except pricing.PriceRateMissingError:
+        missing_direct_rate = True
+    else:
+        missing_direct_rate = False
+ck("direct Batch price question still reports the missing rate", missing_direct_rate)
+with patch.object(pricing, "price_or_estimated_bound", return_value=(
+        {**unknown_batch_card, "batch_state": {"state": "not_offered"}}, None)):
+    try:
+        spend_gate._estimate_openai_jsonl("\n".join(unknown_lines).encode())
+    except ValueError as error:
+        not_offered_message = str(error)
+    else:
+        not_offered_message = ""
+ck("vendor Batch absence is stated plainly", "vendor has no Batch" in not_offered_message)
 chat_line = json.dumps({"url": "/v1/chat/completions", "body": {"model": "gpt-5.5", "messages": [{"role": "user", "content": "hi there"}],
                                  "max_tokens": 50}})
 est2 = spend_gate._estimate_openai_jsonl(chat_line.encode())

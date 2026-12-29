@@ -26,7 +26,7 @@ from typing import Optional
 
 # Authored multipliers and provenance live with all other price data in the catalog.
 from . import model_catalog as _price_catalog
-from .catalog_seed_rendering import BATCH_ALL_RATE_FIELDS
+from .catalog_seed_rendering import BATCH_ALL_RATE_FIELDS, BATCH_STATE_NOT_OFFERED
 from .pricing_accessors import set_pricing_accessors
 from . import reference_data_accessors as _pricing_reference_accessors
 
@@ -592,9 +592,28 @@ def price_or_estimated_bound(model, provider):
     raise PriceUnknownError(f"no catalog or synced prices available to estimate {model!r}")
 
 
+def batch_job_price_card(model, provider, in_tok, out_tok):
+    """Return an admission estimate when the vendor has not stated a Batch rate."""
+    card, basis = price_or_estimated_bound(model, provider)
+    state = (card.get("batch_state") or {}).get("state")
+    if state == BATCH_STATE_NOT_OFFERED:
+        raise ValueError(f"vendor has no Batch for {model}")
+    missing = [field for field, regular, count in (("batch_in", "in_", in_tok),
+                                                  ("batch_out", "out", out_tok))
+               if count and card.get(field) is None and card.get(regular) is not None]
+    if missing:
+        card = dict(card)
+        for field, regular in (("batch_in", "in_"), ("batch_out", "out")):
+            if field in missing:
+                card[field] = card[regular]
+        basis = (f"{basis}; " if basis else "") + "estimated from normal rate; Batch rate not stated"
+    return card, basis
+
+
 def estimated_model_token_cost(model, provider, in_tok, out_tok, *, batch=False):
     """Price a proposed call with a known card or conservative catalog rates, retaining its basis."""
-    card, basis = price_or_estimated_bound(model, provider)
+    card, basis = (batch_job_price_card(model, provider, in_tok, out_tok) if batch else
+                   price_or_estimated_bound(model, provider))
     return price_card_token_cost(card, in_tok, out_tok, 0, batch, model=model), basis
 
 

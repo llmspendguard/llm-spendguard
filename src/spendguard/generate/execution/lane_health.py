@@ -553,12 +553,12 @@ def _streamed_route_carriage(lane, total, characters, ceiling, argument_broken):
 
 
 def _accepted_route_carriage(lane, total, characters, ceiling):
-    if ceiling.unit == "characters" and ceiling.message_limit_bytes is None:
-        raw_character_limit = next(limit for limit, unit, _, _ in ceiling.limits if unit == "characters")
-        return LanePromptCarriage(lane, PROMPT_AS_ONE_MESSAGE, total, None, ceiling.source,
-                                  characters, raw_character_limit, "characters")
-    return LanePromptCarriage(lane, PROMPT_AS_ONE_MESSAGE, total, ceiling.message_limit_bytes,
-                              ceiling.message_source, characters)
+    unit = "bytes" if ceiling.unit == "UTF-8 bytes" else ceiling.unit
+    raw_character_limit = (next(limit for limit, measure, _, _ in ceiling.limits
+                                if measure == "characters") if unit == "characters" else None)
+    return LanePromptCarriage(lane, PROMPT_AS_ONE_MESSAGE, total,
+                              ceiling.value if unit != "characters" else None,
+                              ceiling.source, characters, raw_character_limit, unit)
 
 
 def decide_lane_prompt_carriage(lane, prompt, system=None, *, model=None, agentic=False, as_argument=None,

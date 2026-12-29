@@ -152,9 +152,13 @@ def inspect_catalog_audit_cells(records, contract):
 class ModelCatalogCompletenessProof(unittest.TestCase):
     def test_batch_basis_is_declared_with_its_provenance(self):
         contract = model_catalog.MODEL_CATALOG_COMPLETENESS_CONTRACT
-        for part in ("state", "source", "verified", "rates", "long_rates"):
+        for part in ("state", "source", "verified", "support_source", "rates", "long_rates"):
             with self.subTest(part=part):
                 self.assertIn(f"price.batch_state.{part}", contract)
+        for rate_group in ("rates", "long_rates"):
+            for rate_field in model_catalog.CATALOG_ALL_BATCH_RATE_FIELDS:
+                with self.subTest(group=rate_group, field=rate_field):
+                    self.assertIn(f"price.batch_state.{rate_group}.{rate_field}.verified", contract)
 
     def test_openai_sol_short_context_published_rates(self):
         _, authored, runtime = read_catalog_audit_inputs()

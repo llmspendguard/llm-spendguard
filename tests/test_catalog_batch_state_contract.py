@@ -3,6 +3,7 @@
 import copy
 import datetime
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 from unittest.mock import patch
@@ -40,7 +41,7 @@ BATCH_CONTRACT_DISCOUNT = 0.5
 BATCH_CONTRACT_UNDISCOUNTED_RATE = 0.25
 BATCH_CONTRACT_OPENAI_PRINTED_MODEL = "gpt-5.4"
 BATCH_CONTRACT_OPENAI_DASH_MODELS = ("gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini")
-BATCH_CONTRACT_OPENAI_UNLISTED_MODELS = ("gpt-5", "gpt-5-mini", "gpt-5-nano", "chat-latest",
+BATCH_CONTRACT_OPENAI_UNLISTED_MODELS = ("gpt-5", "gpt-5-mini", "gpt-5-nano",
                                          "text-embedding-3-small", "text-embedding-3-large", "text-embedding-ada-002")
 BATCH_CONTRACT_VOYAGE_RERANK_MODEL = "rerank-2.5"
 BATCH_CONTRACT_KIMI_MODELS = ("kimi-k3", "kimi-k3.1-pro")
@@ -123,15 +124,58 @@ def test_vendor_specific_batch_cells_and_absences():
         basis = state["rates"]["batch_in"]
         assert basis["kind"] == "stated_discount" and basis["base"] == "in_", identifier
         assert basis["multiplier"] == BATCH_CONTRACT_DISCOUNT, identifier
-        assert basis["sentence"] and basis["source"] == state["source"], identifier
+        assert basis["sentence"] and basis["source"].startswith("https://"), identifier
         assert basis["verified"] == state["verified"], identifier
         if card["out"] > 0:
             assert card["batch_out"] == card["out"] * BATCH_CONTRACT_DISCOUNT, identifier
+    unsupported = records["chat-latest"]["price"]
+    assert unsupported["batch_state"]["state"] == "not_offered"
+    assert unsupported["batch_state"]["source"] == unsupported["batch_state"]["support_source"]
+    assert not unsupported["batch_state"]["rates"]
+    assert all(field not in unsupported for field in BATCH_CONTRACT_ALL_RATE_FIELDS)
     reranker = records[BATCH_CONTRACT_VOYAGE_RERANK_MODEL]["price"]
     assert reranker["batch_in"] > 0 and "batch_out" not in reranker
     for identifier in BATCH_CONTRACT_KIMI_MODELS:
         basis = records[identifier]["price"]["batch_state"]["rates"]["batch_cached_in"]
         assert basis["kind"] == "stated_discount" and basis["base"] == "cached_in", identifier
+
+
+def test_review_requires_model_page_support_for_discount():
+    script = Path(__file__).resolve().parents[1] / "scripts/catalog/apply_batch_state_review.py"
+    spec = importlib.util.spec_from_file_location("batch_review_support_under_test", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    review = {"reason": "reviewed model Batch support", "printed_rates": {}, "printed_long_rates": {},
+              "added_discount_fields": {BATCH_CONTRACT_NEW_MODEL: ["batch_in"]},
+              "discounts": {BATCH_CONTRACT_PROVIDER: {"multiplier": BATCH_CONTRACT_DISCOUNT,
+                                                     "sentence": "Batch discount"}},
+              "printed_only_vendors": [], "absent_rate_fields": {},
+              "withdraw_existing_batch": [], "explicit_not_offered": [],
+              "exhaustive_batch_model_lists": {},
+              "supported_model_pages": {BATCH_CONTRACT_NEW_MODEL: BATCH_CONTRACT_SOURCE},
+              "checked_date": BATCH_CONTRACT_DATE,
+              "vendor_pages": {BATCH_CONTRACT_PROVIDER: BATCH_CONTRACT_SOURCE}}
+    card = {"in_": BATCH_CONTRACT_INPUT_RATE, "out": BATCH_CONTRACT_OUTPUT_RATE,
+            "source": BATCH_CONTRACT_SOURCE, "verified": BATCH_CONTRACT_DATE}
+    for support, expected in (("supported", "published"), ("not_offered", "not_offered"),
+                              (None, "not_stated")):
+        review["model_page_batch_support"] = ({BATCH_CONTRACT_NEW_MODEL: support} if support else {})
+        rates, bases = module.reviewed_batch_rate_bases(card, BATCH_CONTRACT_PROVIDER,
+                                                         BATCH_CONTRACT_NEW_MODEL, review)
+        assert bool(rates) is (support == "supported") and bool(bases) is (support == "supported")
+        document = {"models": {BATCH_CONTRACT_NEW_MODEL: {
+            "id": BATCH_CONTRACT_NEW_MODEL, "provider": BATCH_CONTRACT_PROVIDER,
+            "price": copy.deepcopy(card)}}}
+        with tempfile.TemporaryDirectory(prefix=BATCH_CONTRACT_TEMP_PREFIX) as temporary:
+            review_path = Path(temporary) / "review.json"
+            review_path.write_text(json.dumps(review), encoding="utf-8")
+            with patch.object(module.model_catalog, "catalog_seed_document", return_value=document), \
+                    patch.object(module.model_catalog, "author_catalog_records",
+                                 side_effect=lambda apply, document=document, **_: apply(document, {})):
+                module.apply_batch_state_review(review_path)
+        actual = document["models"][BATCH_CONTRACT_NEW_MODEL]["price"]
+        assert actual["batch_state"]["state"] == expected, (support, actual)
+        assert bool(actual["batch_state"]["rates"]) is (support == "supported")
 
 
 def test_local_base_only_card_retains_packaged_batch_rates():

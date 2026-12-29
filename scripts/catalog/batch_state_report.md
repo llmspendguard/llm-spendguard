@@ -5,7 +5,7 @@
 | custom | `Qwen/Qwen2.5-14B-Instruct-AWQ` | not_stated | [2026-12-28](https://huggingface.co/Qwen) |
 | custom | `Qwen/Qwen2.5-32B-Instruct-AWQ` | not_stated | [2026-12-28](https://huggingface.co/Qwen) |
 | custom | `Qwen/Qwen2.5-72B-Instruct-AWQ` | not_stated | [2026-12-28](https://huggingface.co/Qwen) |
-| openai | `chat-latest` | published | [2026-12-28](https://developers.openai.com/api/docs/guides/batch.md) |
+| openai | `chat-latest` | not_offered | [2026-12-28](https://developers.openai.com/api/docs/models/chat-latest) |
 | anthropic | `claude-fable-5` | published | [2026-12-28](https://platform.claude.com/docs/en/build-with-claude/batch-processing) |
 | anthropic | `claude-fable-5-1` | published | [2026-12-28](https://platform.claude.com/docs/en/build-with-claude/batch-processing) |
 | anthropic | `claude-fable-5-2` | published | [2026-12-28](https://platform.claude.com/docs/en/build-with-claude/batch-processing) |
@@ -110,9 +110,9 @@
 | openai | `gpt-4.1-mini` | published | [2026-12-28](https://developers.openai.com/api/docs/pricing) |
 | openai | `gpt-4o` | published | [2026-12-28](https://developers.openai.com/api/docs/pricing) |
 | openai | `gpt-4o-mini` | published | [2026-12-28](https://developers.openai.com/api/docs/pricing) |
-| openai | `gpt-5` | published | [2026-12-28](https://developers.openai.com/api/docs/guides/batch.md) |
-| openai | `gpt-5-mini` | published | [2026-12-28](https://developers.openai.com/api/docs/guides/batch.md) |
-| openai | `gpt-5-nano` | published | [2026-12-28](https://developers.openai.com/api/docs/guides/batch.md) |
+| openai | `gpt-5` | published | [2026-12-28](https://developers.openai.com/api/docs/models/gpt-5) |
+| openai | `gpt-5-mini` | published | [2026-12-28](https://developers.openai.com/api/docs/models/gpt-5-mini) |
+| openai | `gpt-5-nano` | published | [2026-12-28](https://developers.openai.com/api/docs/models/gpt-5-nano) |
 | openai | `gpt-5-search-api` | not_stated | [2026-12-28](https://developers.openai.com/api/docs/pricing) |
 | openai | `gpt-5.1` | published | [2026-12-28](https://developers.openai.com/api/docs/pricing) |
 | openai | `gpt-5.2` | published | [2026-12-28](https://developers.openai.com/api/docs/pricing) |
@@ -175,9 +175,9 @@
 | voyage | `rerank-3` | not_offered | [2026-12-28](https://docs.voyageai.com/docs/batch-inference) |
 | voyage | `rerank-3-lite` | not_offered | [2026-12-28](https://docs.voyageai.com/docs/batch-inference) |
 | voyage | `rerank-lite-1` | not_offered | [2026-12-28](https://docs.voyageai.com/docs/batch-inference) |
-| openai | `text-embedding-3-large` | published | [2026-12-28](https://developers.openai.com/api/docs/guides/batch.md) |
-| openai | `text-embedding-3-small` | published | [2026-12-28](https://developers.openai.com/api/docs/guides/batch.md) |
-| openai | `text-embedding-ada-002` | published | [2026-12-28](https://developers.openai.com/api/docs/guides/batch.md) |
+| openai | `text-embedding-3-large` | published | [2026-12-28](https://developers.openai.com/api/docs/models/text-embedding-3-large) |
+| openai | `text-embedding-3-small` | published | [2026-12-28](https://developers.openai.com/api/docs/models/text-embedding-3-small) |
+| openai | `text-embedding-ada-002` | published | [2026-12-28](https://developers.openai.com/api/docs/models/text-embedding-ada-002) |
 | voyage | `voyage-01` | not_offered | [2026-12-28](https://docs.voyageai.com/docs/batch-inference) |
 | voyage | `voyage-02` | not_offered | [2026-12-28](https://docs.voyageai.com/docs/batch-inference) |
 | voyage | `voyage-2` | not_offered | [2026-12-28](https://docs.voyageai.com/docs/batch-inference) |
