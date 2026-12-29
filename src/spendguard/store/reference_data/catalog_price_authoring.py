@@ -5,7 +5,9 @@ import math
 import sys
 
 from . import model_catalog
-from .catalog_seed_rendering import catalog_unsupported_model_fields
+from .catalog_seed_rendering import (
+    BATCH_STATE_NOT_STATED, BATCH_STATE_PUBLISHED, catalog_unsupported_model_fields,
+)
 
 CATALOG_AUTHOR_LOCK_SUFFIX = ".price-author.lock"
 CATALOG_AUTHOR_BACKUP_SUFFIX = "~"
@@ -70,7 +72,7 @@ def _build_catalog_authored_price_card(current_price, supplied, rates, source, v
     changed_base = bool(current_price and any(
         current_price.get(key) != rates.get(key) for key in ("in_", "out")))
     missing = [key for key in model_catalog.CATALOG_OPTIONAL_RATE_CLASSES
-               if current_price and current_price.get(key) is not None and supplied[key] is None]
+               if current_price and current_price.get(key) is not None and supplied.get(key) is None]
     if changed_base and missing:
         guidance = ", ".join(f"{key}: --{key.replace('_', '-')} RATE or not-offered"
                              for key in missing)
@@ -94,6 +96,12 @@ def _build_catalog_authored_price_card(current_price, supplied, rates, source, v
         price.pop(model_catalog.CATALOG_PRICE_NOT_OFFERED_FIELD, None)
     price.update(rates)
     price.update(source=source.strip(), verified=verified)
+    if all(price.get(field) is not None for field in model_catalog.CATALOG_BATCH_RATE_FIELDS):
+        price.setdefault("batch_state", {"state": BATCH_STATE_PUBLISHED,
+                                         "source": source.strip(), "verified": verified})
+    else:
+        price["batch_state"] = {"state": BATCH_STATE_NOT_STATED,
+                                "source": source.strip(), "verified": verified}
     price.pop("valid_until", None)
     price["valid_from"] = verified
     return price, raw_current, missing
@@ -161,7 +169,9 @@ Corrupt/missing catalogs and failed snapshots fail closed.
         local_authors = _catalog_local_author_ids(document)
         document[CATALOG_LOCAL_AUTHOR_IDS_KEY] = sorted(local_authors | {canonical})
         authored_price_result.update({**price, "_source": price["source"], "_verified": verified,
-                                      "provider": record["provider"], "_kept_rate_classes": missing})
+                                      "provider": record["provider"], "_kept_rate_classes": missing,
+                                      "batch_notice": ("Batch rate not stated in the supplied price source"
+                                                       if price["batch_state"]["state"] == BATCH_STATE_NOT_STATED else None)})
 
     destination = model_catalog.author_catalog_records(
         _apply_verified_catalog_price, reason=source.strip(),

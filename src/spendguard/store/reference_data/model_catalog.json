@@ -56,7 +56,12 @@
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -129,7 +134,12 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 3.75,
-        "cache_write_1h": 6.0
+        "cache_write_1h": 6.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -243,13 +253,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -314,7 +327,12 @@
         "batch_out": 20,
         "batch_cached_in": 0.1,
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-        "verified": "2026-12-28"
+        "verified": "2026-12-28",
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -396,7 +414,12 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 6.25,
-        "cache_write_1h": 10.0
+        "cache_write_1h": 10.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -477,7 +500,12 @@
         "cache_write": 2.5,
         "batch_in": 1.0,
         "batch_cached_in": 0.1,
-        "in_": 2.0
+        "in_": 2.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -694,12 +722,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -736,7 +767,12 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 3.75,
-        "cache_write_1h": 6.0
+        "cache_write_1h": 6.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -805,7 +841,12 @@
         "batch_out": 1.875,
         "batch_cached_in": 0.0375,
         "source": "https://aistudio.google.com/docs/pricing",
-        "verified": "2026-12-27"
+        "verified": "2026-12-27",
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -854,7 +895,12 @@
           "source": "https://aistudio.google.com/docs/pricing",
           "verified": "2026-12-27",
           "valid_from": "2026-09-12",
-          "valid_until": "2027-01-01"
+          "valid_until": "2027-01-01",
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         },
         {
           "in_": 1.5,
@@ -866,7 +912,12 @@
           "source": "https://aistudio.google.com/docs/pricing",
           "verified": "2026-12-27",
           "valid_from": "2027-01-01",
-          "valid_until": null
+          "valid_until": null,
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         }
       ]
     },
@@ -886,7 +937,12 @@
         "batch_out": 7.5,
         "batch_cached_in": 0.075,
         "source": "https://aistudio.google.com/docs/pricing",
-        "verified": "2026-12-27"
+        "verified": "2026-12-27",
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "capabilities": {
@@ -917,7 +973,12 @@
           "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
           "verified": "2026-12-11",
           "valid_from": "2026-12-11",
-          "valid_until": "2026-12-27"
+          "valid_until": "2026-12-27",
+          "batch_state": {
+            "state": "not_stated",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         },
         {
           "in_": 3.0,
@@ -929,7 +990,12 @@
           "source": "https://aistudio.google.com/docs/pricing",
           "verified": "2026-12-27",
           "valid_from": "2026-12-27",
-          "valid_until": "2027-01-12"
+          "valid_until": "2027-01-12",
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         },
         {
           "in_": 3.0,
@@ -942,7 +1008,12 @@
           "source": "https://aistudio.google.com/docs/pricing",
           "verified": "2026-12-27",
           "valid_from": "2027-01-12",
-          "valid_until": null
+          "valid_until": null,
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         }
       ]
     },
@@ -1052,13 +1123,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -1084,11 +1158,14 @@
       "price": {
         "in_": 0.6,
         "cached_in": 0.11,
-        "batch_in": 0.6,
         "out": 2.2,
-        "batch_out": 2.2,
         "source": "https://docs.z.ai/guides/overview/pricing — fetched 2026-10-14; z.ai publishes no batch discount, so batch=standard",
-        "verified": "2026-10-14"
+        "verified": "2026-10-14",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -1146,7 +1223,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -1185,9 +1267,14 @@
         "verified": "2026-11-14",
         "out": 0,
         "not_offered_rate_classes": [
-          "batch_out",
           "cached_in"
-        ]
+        ],
+        "batch_out": 0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -1272,7 +1359,12 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 6.25,
-        "cache_write_1h": 10.0
+        "cache_write_1h": 10.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -1370,7 +1462,13 @@
         "batch_in": 0.075,
         "batch_out": 0.3,
         "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.0375
       },
       "price_error": null,
       "output_ceiling": {
@@ -1423,7 +1521,12 @@
         "batch_in": 0.25,
         "batch_out": 1.5,
         "source": "https://ai.google.dev/gemini-api/docs/pricing#gemini-3-flash-preview",
-        "verified": "2026-10-16"
+        "verified": "2026-10-16",
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -1488,12 +1591,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -1536,13 +1642,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_in": 0.1,
+        "batch_out": 0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -1600,12 +1711,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -1655,13 +1769,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -1723,12 +1840,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -1776,13 +1896,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -1873,11 +1996,14 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write_12h"
         ],
-        "cache_write_1h": 0.6
+        "cache_write_1h": 0.6,
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://platform.kimi.ai/docs/pricing/chat",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -1927,7 +2053,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -2010,7 +2141,12 @@
         "batch_out": 0.625,
         "source": "https://developers.openai.com/api/docs/pricing.md",
         "verified": "2026-12-28",
-        "batch_cached_in": 0.01
+        "batch_cached_in": 0.01,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -2146,7 +2282,12 @@
           "audio_in",
           "batch_cache_write_1h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -2185,7 +2326,13 @@
         "batch_in": 0.625,
         "batch_out": 5.0,
         "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.0625
       },
       "price_error": null,
       "output_ceiling": {
@@ -2322,7 +2469,12 @@
         ],
         "cache_write_12h": 5.0,
         "batch_cache_write": 1.25,
-        "batch_cache_write_12h": 2.5
+        "batch_cache_write_12h": 2.5,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -2361,7 +2513,12 @@
         "batch_in": 0.8,
         "batch_out": 3.2,
         "source": "https://www.alibabacloud.com/help/en/model-studio/qwen-max",
-        "verified": "2026-12-28"
+        "verified": "2026-12-28",
+        "batch_state": {
+          "state": "published",
+          "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -2428,7 +2585,12 @@
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -2469,7 +2631,12 @@
             "cached_in"
           ],
           "valid_from": "2026-12-28",
-          "valid_until": "2027-01-01"
+          "valid_until": "2027-01-01",
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         },
         {
           "in_": 1,
@@ -2490,7 +2657,12 @@
             "cached_in"
           ],
           "valid_from": "2027-01-01",
-          "valid_until": null
+          "valid_until": null,
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         }
       ]
     },
@@ -2550,7 +2722,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.grok.com/developers/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -2679,7 +2856,12 @@
         "cache_write": 2.5,
         "batch_in": 1.0,
         "batch_cached_in": 0.05,
-        "in_": 2.0
+        "in_": 2.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "capabilities": {
         "mode": "chat",
@@ -2820,7 +3002,12 @@
         "verified": "2026-12-28",
         "batch_cached_in": 0.1,
         "cache_write": 2.5,
-        "cache_write_1h": 4.0
+        "cache_write_1h": 4.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -2889,12 +3076,17 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_out": 0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -2946,13 +3138,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -2978,7 +3173,12 @@
         "in_": 0.042,
         "out": 0.0,
         "source": "https://docs.typesafe.ai/models - fetched 2026-11-10; api.typesafe.ai/v1/systemone endpoint: input $42/Btok = $0.042/1M, output free ($0). NOT jevtypesafeai.com/api/v1/decide prepaid-pack pricing ($0.25-0.42/M), which is a different product surface and does not apply to api.typesafe.ai.",
-        "verified": "2026-11-10"
+        "verified": "2026-11-10",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.typesafe.ai/models",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "as_of": "2026-11-14",
@@ -3058,7 +3258,12 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
         "verified": "2026-12-28",
         "cache_write": 1.25,
-        "cache_write_1h": 2
+        "cache_write_1h": 2,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -3141,12 +3346,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -3226,7 +3434,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -3281,7 +3494,12 @@
             "cache_write_1h"
           ],
           "valid_from": "2026-12-28",
-          "valid_until": "2027-01-01"
+          "valid_until": "2027-01-01",
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         },
         {
           "in_": 1.5,
@@ -3302,7 +3520,12 @@
             "cache_write_1h"
           ],
           "valid_from": "2027-01-01",
-          "valid_until": null
+          "valid_until": null,
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         }
       ]
     },
@@ -3333,12 +3556,17 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_out": 0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -3370,10 +3598,13 @@
         "in_": 0.2,
         "out": 0.2,
         "cached_in": 0.02,
-        "batch_in": 0.1,
-        "batch_out": 0.1,
         "source": "AMORTIZED GPU rental, not a vendor rate: vast.ai RTX4090 inst 45955561 @ $0.436/hr / ~600 tok/s (32B-AWQ) = ~$0.20/1M; this IS the rental spread over tokens, not additional to it",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://huggingface.co/Qwen",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -3432,7 +3663,12 @@
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -3513,7 +3749,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -3624,7 +3865,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -3665,7 +3911,12 @@
             "cache_write_1h"
           ],
           "valid_from": "2026-12-28",
-          "valid_until": "2027-01-01"
+          "valid_until": "2027-01-01",
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         },
         {
           "in_": 2,
@@ -3686,7 +3937,12 @@
             "cache_write_1h"
           ],
           "valid_from": "2027-01-01",
-          "valid_until": null
+          "valid_until": null,
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         }
       ]
     },
@@ -3711,7 +3967,12 @@
         "source": "https://platform.kimi.ai/docs/pricing/chat",
         "verified": "2026-12-28",
         "out": 8.0,
-        "cached_in": 0.38
+        "cached_in": 0.38,
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://platform.kimi.ai/docs/pricing/chat",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -3743,10 +4004,13 @@
         "in_": 1.4,
         "out": 4.4,
         "cached_in": 0.26,
-        "batch_in": 0.7,
-        "batch_out": 2.2,
         "source": "https://docs.z.ai/guides/overview/pricing",
-        "verified": "2026-12-28"
+        "verified": "2026-12-28",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -3819,12 +4083,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -3881,7 +4148,13 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.25
       },
       "price_error": null,
       "context_window": {
@@ -3987,12 +4260,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -4043,13 +4319,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -4105,13 +4384,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -4170,6 +4452,11 @@
           "source": "https://docs.grok.com/developers/models/grok-4.6.md",
           "verified": "2026-12-28",
           "threshold_inclusive": true
+        },
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.grok.com/developers/pricing",
+          "verified": "2026-12-28"
         }
       },
       "price_error": null,
@@ -4214,10 +4501,13 @@
         "in_": 0.07,
         "out": 0.4,
         "cached_in": 0.01,
-        "batch_in": 0.07,
-        "batch_out": 0.4,
         "source": "https://docs.z.ai/guides/overview/pricing (fetched 2026-08-04): in $0.07/1M, cached-in $0.01/1M, out $0.40/1M. No published batch discount → batch = standard.",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -4262,10 +4552,13 @@
         "in_": 0.08,
         "out": 0.08,
         "cached_in": 0.008,
-        "batch_in": 0.04,
-        "batch_out": 0.04,
         "source": "AMORTIZED GPU rental: vast.ai RTX4090 inst 45955561 @ $0.436/hr / ~1500 tok/s (14B-AWQ) ≈ $0.08/1M; rental spread over tokens, not additional",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://huggingface.co/Qwen",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -4341,7 +4634,12 @@
         "source": "https://platform.kimi.ai/docs/pricing/chat",
         "verified": "2026-12-28",
         "out": 4.0,
-        "cached_in": 0.19
+        "cached_in": 0.19,
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://platform.kimi.ai/docs/pricing/chat",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -4403,13 +4701,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -4464,7 +4765,12 @@
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -4542,7 +4848,12 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 6.25,
-        "cache_write_1h": 10.0
+        "cache_write_1h": 10.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -4616,6 +4927,11 @@
           },
           "source": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
           "verified": "2026-12-28"
+        },
+        "batch_state": {
+          "state": "published",
+          "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+          "verified": "2026-12-28"
         }
       },
       "price_error": null,
@@ -4687,7 +5003,12 @@
         "cache_write": 6.25,
         "batch_in": 2.5,
         "batch_cached_in": 0.25,
-        "in_": 5
+        "in_": 5,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": "none",
@@ -4806,7 +5127,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -4861,13 +5187,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -4954,13 +5283,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -4991,7 +5323,13 @@
         "batch_in": 0.2,
         "batch_out": 0.8,
         "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.05
       },
       "price_error": null,
       "output_ceiling": {
@@ -5065,7 +5403,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -5105,7 +5448,12 @@
         "batch_out": 10,
         "batch_cached_in": 0.1,
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-        "verified": "2026-12-28"
+        "verified": "2026-12-28",
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -5266,7 +5614,12 @@
         "source": "https://docs.z.ai/guides/overview/pricing",
         "verified": "2026-12-28",
         "cached_in": 0.03,
-        "out": 0.5
+        "out": 0.5,
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       }
     },
     "gemini-3.8-live-extended-thinking": {
@@ -5312,13 +5665,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -5372,7 +5728,12 @@
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -5510,7 +5871,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -5595,7 +5961,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.grok.com/developers/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -5647,13 +6018,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -5733,10 +6107,13 @@
         "in_": 1.4,
         "out": 4.4,
         "cached_in": 0.26,
-        "batch_in": 0.7,
-        "batch_out": 2.2,
         "source": "https://docs.z.ai/guides/overview/pricing",
-        "verified": "2026-12-28"
+        "verified": "2026-12-28",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -5792,12 +6169,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -5898,7 +6278,12 @@
         "batch_out": 5.0,
         "batch_cached_in": 0.05,
         "cache_write": 2.5,
-        "cache_write_1h": 4.0
+        "cache_write_1h": 4.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "capabilities": {
         "mode": "chat",
@@ -5963,7 +6348,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -6009,7 +6399,12 @@
         "batch_out": 3.75,
         "batch_cached_in": 0.0375,
         "source": "https://aistudio.google.com/docs/pricing",
-        "verified": "2026-12-27"
+        "verified": "2026-12-27",
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -6046,7 +6441,12 @@
           "source": "https://aistudio.google.com/docs/pricing",
           "verified": "2026-12-27",
           "valid_from": "2026-12-27",
-          "valid_until": "2027-01-12"
+          "valid_until": "2027-01-12",
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         },
         {
           "in_": 1.5,
@@ -6059,7 +6459,12 @@
           "source": "https://aistudio.google.com/docs/pricing",
           "verified": "2026-12-27",
           "valid_from": "2027-01-12",
-          "valid_until": null
+          "valid_until": null,
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         }
       ]
     },
@@ -6149,7 +6554,13 @@
         "batch_in": 0.01,
         "batch_out": 0.0,
         "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -6218,7 +6629,12 @@
         "cache_write": 2.5,
         "batch_in": 1.0,
         "batch_cached_in": 0.05,
-        "in_": 2.0
+        "in_": 2.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -6282,13 +6698,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -6321,15 +6740,18 @@
             "batch_cache_write_12h",
             "batch_cache_write_1h",
             "batch_cached_in",
-            "batch_in",
-            "batch_out",
             "cache_write",
             "cache_write_12h",
             "cache_write_1h",
             "cached_in"
           ],
           "valid_from": "2026-12-28",
-          "valid_until": "2027-01-01"
+          "valid_until": "2027-01-01",
+          "batch_state": {
+            "state": "not_stated",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         },
         {
           "in_": 2,
@@ -6342,15 +6764,18 @@
             "batch_cache_write_12h",
             "batch_cache_write_1h",
             "batch_cached_in",
-            "batch_in",
-            "batch_out",
             "cache_write",
             "cache_write_12h",
             "cache_write_1h",
             "cached_in"
           ],
           "valid_from": "2027-01-01",
-          "valid_until": null
+          "valid_until": null,
+          "batch_state": {
+            "state": "not_stated",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         }
       ]
     },
@@ -6402,7 +6827,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -6449,13 +6879,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -6501,7 +6934,12 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 18.75,
-        "cache_write_1h": 30.0
+        "cache_write_1h": 30.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -6567,13 +7005,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -6688,7 +7129,12 @@
         "source": "https://platform.kimi.ai/docs/pricing/chat",
         "verified": "2026-12-28",
         "out": 4.0,
-        "cached_in": 0.16
+        "cached_in": 0.16,
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://platform.kimi.ai/docs/pricing/chat",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -6725,7 +7171,12 @@
         "batch_out": 10.0,
         "batch_cached_in": 0.1,
         "cache_write": 5.0,
-        "cache_write_1h": 8.0
+        "cache_write_1h": 8.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "capabilities": {
         "mode": "chat",
@@ -6811,7 +7262,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.grok.com/developers/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -6864,13 +7320,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -6907,7 +7366,12 @@
         "out": 1.1,
         "source": "https://docs.z.ai/guides/overview/pricing — Input $0.20 / Output $1.10 / Cached $0.03 per 1M. z.ai publishes no batch tier (batch_in/out remain absent). Verified 2026-11-19.",
         "verified": "2026-11-19",
-        "cached_in": 0.03
+        "cached_in": 0.03,
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": "not on z.ai current pricing page (legacy/superseded by glm-4.6+); no authoritative current rate — add when sourced",
       "output_ceiling": {
@@ -6982,7 +7446,12 @@
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -7047,13 +7516,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -7131,7 +7603,12 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 12.5,
-        "cache_write_1h": 20.0
+        "cache_write_1h": 20.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -7213,12 +7690,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -7293,7 +7773,12 @@
           "source": "https://developers.openai.com/api/docs/pricing.md",
           "verified": "2026-12-28"
         },
-        "batch_cached_in": 0.13
+        "batch_cached_in": 0.125,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -7362,7 +7847,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -7401,7 +7891,13 @@
         "batch_in": 0.065,
         "batch_out": 0.0,
         "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.0
       },
       "price_error": null,
       "output_ceiling": {
@@ -7513,11 +8009,14 @@
       "price": {
         "in_": 1.0,
         "cached_in": 0.2,
-        "batch_in": 1.0,
         "out": 3.2,
-        "batch_out": 3.2,
         "source": "https://docs.z.ai/guides/overview/pricing — fetched 2026-10-14; z.ai publishes no batch discount, so batch=standard",
-        "verified": "2026-10-14"
+        "verified": "2026-10-14",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -7561,7 +8060,12 @@
         "batch_out": 1.875,
         "source": "https://aistudio.google.com/docs/pricing",
         "verified": "2026-12-28",
-        "batch_cached_in": 0.0375
+        "batch_cached_in": 0.0375,
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -7644,10 +8148,13 @@
         "in_": 0.7,
         "out": 0.7,
         "cached_in": 0.07,
-        "batch_in": 0.35,
-        "batch_out": 0.35,
         "source": "AMORTIZED: vast H100 inst 47900312 @ $2.003/hr / ~800 tok/s (72B-AWQ) ≈ $0.70/1M; rental spread over tokens",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://huggingface.co/Qwen",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -7732,7 +8239,12 @@
           "audio_in",
           "batch_cache_write_1h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -7809,7 +8321,12 @@
         "batch_out": 5,
         "batch_cached_in": 0.05,
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-        "verified": "2026-12-28"
+        "verified": "2026-12-28",
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -7902,7 +8419,12 @@
         "cache_write": 12.5,
         "batch_in": 5.0,
         "batch_cached_in": 0.5,
-        "in_": 10.0
+        "in_": 10.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -7981,7 +8503,12 @@
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -8022,7 +8549,12 @@
             "cached_in"
           ],
           "valid_from": "2026-12-28",
-          "valid_until": "2027-01-01"
+          "valid_until": "2027-01-01",
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         },
         {
           "in_": 1,
@@ -8043,7 +8575,12 @@
             "cached_in"
           ],
           "valid_from": "2027-01-01",
-          "valid_until": null
+          "valid_until": null,
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         }
       ]
     },
@@ -8064,7 +8601,13 @@
         "batch_in": 0.125,
         "batch_out": 1.0,
         "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.0125
       },
       "price_error": null,
       "output_ceiling": {
@@ -8139,12 +8682,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -8194,12 +8740,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_in": 5,
+        "batch_out": 30,
+        "batch_cached_in": 0.5,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -8259,6 +8811,11 @@
           "source": "https://docs.grok.com/developers/models/grok-4.5.md",
           "verified": "2026-12-28",
           "threshold_inclusive": true
+        },
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.grok.com/developers/pricing",
+          "verified": "2026-12-28"
         }
       },
       "price_error": null,
@@ -8383,7 +8940,13 @@
         "batch_in": 1.25,
         "batch_out": 5.0,
         "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.625
       },
       "price_error": null,
       "output_ceiling": {
@@ -8436,7 +8999,12 @@
         "batch_in": 1.0,
         "batch_out": 6.0,
         "source": "https://pricepertoken.com/pricing-page/model/google-gemini-3.1-pro-preview (VentureBeat/apidog corroborate $2/$12 ≤200K)",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -8482,7 +9050,12 @@
         "out": 2.2,
         "source": "https://docs.z.ai/guides/overview/pricing — Input $0.60 / Output $2.20 / Cached $0.11 per 1M. z.ai publishes no batch tier (batch_in/out remain absent). Verified 2026-11-19.",
         "verified": "2026-11-19",
-        "cached_in": 0.11
+        "cached_in": 0.11,
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": "not on z.ai current pricing page (legacy/superseded by glm-4.6+); no authoritative current rate — add when sourced",
       "output_ceiling": {
@@ -8527,7 +9100,12 @@
         "batch_out": 2.25,
         "source": "https://developers.openai.com/api/docs/pricing.md",
         "verified": "2026-12-28",
-        "batch_cached_in": 0.0375
+        "batch_cached_in": 0.0375,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -8578,7 +9156,12 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 3.75,
-        "cache_write_1h": 6.0
+        "cache_write_1h": 6.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -8659,7 +9242,12 @@
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -8700,7 +9288,12 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 6.25,
-        "cache_write_1h": 10.0
+        "cache_write_1h": 10.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -8756,7 +9349,14 @@
         "in_": 0.06,
         "source": "https://docs.voyageai.com/docs/pricing",
         "verified": "2026-12-28",
-        "out": 0
+        "out": 0,
+        "batch_in": 0.0402,
+        "batch_out": 0.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -8820,7 +9420,12 @@
           "source": "https://developers.openai.com/api/docs/pricing.md",
           "verified": "2026-12-28"
         },
-        "batch_cached_in": 0.25
+        "batch_cached_in": 0.25,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -8874,7 +9479,12 @@
         "batch_out": 3.75,
         "batch_cached_in": 0.0375,
         "source": "https://aistudio.google.com/docs/pricing",
-        "verified": "2026-12-27"
+        "verified": "2026-12-27",
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -8908,7 +9518,12 @@
           "source": "https://aistudio.google.com/docs/pricing",
           "verified": "2026-12-27",
           "valid_from": "2026-12-27",
-          "valid_until": "2027-01-12"
+          "valid_until": "2027-01-12",
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         },
         {
           "in_": 1.5,
@@ -8921,7 +9536,12 @@
           "source": "https://aistudio.google.com/docs/pricing",
           "verified": "2026-12-27",
           "valid_from": "2027-01-12",
-          "valid_until": null
+          "valid_until": null,
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         }
       ],
       "output_ceiling": {
@@ -8957,6 +9577,11 @@
             "batch_out": 9,
             "batch_cached_in": 0.4
           },
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_state": {
+          "state": "published",
           "source": "https://aistudio.google.com/docs/pricing",
           "verified": "2026-12-28"
         }
@@ -9028,7 +9653,12 @@
         "cache_write": 0.25,
         "batch_in": 0.1,
         "batch_cached_in": 0.01,
-        "in_": 0.2
+        "in_": 0.2,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": "none",
@@ -9083,7 +9713,13 @@
         "batch_in": 0.025,
         "batch_out": 0.2,
         "source": "https://developers.openai.com/api/docs/pricing",
-        "verified": "2026-09-12"
+        "verified": "2026-09-12",
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.0025
       },
       "price_error": null,
       "output_ceiling": {
@@ -9140,7 +9776,12 @@
         "in_": 0.042,
         "out": 0.0,
         "source": "https://docs.typesafe.ai/models - fetched 2026-11-10; api.typesafe.ai/v1/systemone endpoint: input $42/Btok = $0.042/1M, output free ($0). NOT jevtypesafeai.com/api/v1/decide prepaid-pack pricing ($0.25-0.42/M), which is a different product surface and does not apply to api.typesafe.ai.",
-        "verified": "2026-11-10"
+        "verified": "2026-11-10",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.typesafe.ai/models",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "as_of": "2026-11-14",
@@ -9209,11 +9850,14 @@
       "price": {
         "in_": 0.6,
         "cached_in": 0.11,
-        "batch_in": 0.6,
         "out": 2.2,
-        "batch_out": 2.2,
         "source": "https://docs.z.ai/guides/overview/pricing — fetched 2026-10-14; z.ai publishes no batch discount, so batch=standard",
-        "verified": "2026-10-14"
+        "verified": "2026-10-14",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -9273,12 +9917,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -9317,12 +9964,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://api-docs.deepseek.com/quick_start/pricing/",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -9407,12 +10057,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -9489,11 +10142,14 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write_12h"
         ],
-        "cache_write_1h": 8.0
+        "cache_write_1h": 8.0,
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://platform.kimi.ai/docs/pricing/chat",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -9549,7 +10205,13 @@
           "batch_cached_in",
           "cache_write_12h"
         ],
-        "cache_write_1h": 4.0
+        "cache_write_1h": 4.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.kimi.ai/docs/pricing/chat",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.12
       },
       "price_error": null,
       "context_window": {
@@ -9630,6 +10292,11 @@
             "batch_in",
             "batch_out"
           ]
+        },
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
         }
       },
       "price_error": null,
@@ -9679,7 +10346,12 @@
         "batch_in": 0.25,
         "batch_out": 1.5,
         "batch_cached_in": 0.05,
-        "audio_in": 1
+        "audio_in": 1,
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "capabilities": {
@@ -9755,7 +10427,12 @@
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -9855,7 +10532,12 @@
         "cache_write": 0.125,
         "batch_in": 0.05,
         "batch_cached_in": 0.005,
-        "in_": 0.1
+        "in_": 0.1,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -9947,12 +10629,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://api-docs.deepseek.com/quick_start/pricing/",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "capabilities": {
@@ -10046,7 +10731,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.grok.com/developers/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -10113,7 +10803,12 @@
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -10210,6 +10905,11 @@
           "source": "https://docs.grok.com/developers/models/grok-4.7.md",
           "verified": "2026-12-28",
           "threshold_inclusive": true
+        },
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.grok.com/developers/pricing",
+          "verified": "2026-12-28"
         }
       },
       "price_error": null,
@@ -10286,7 +10986,12 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 6.25,
-        "cache_write_1h": 10.0
+        "cache_write_1h": 10.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -10345,11 +11050,14 @@
       "price": {
         "in_": 1.4,
         "cached_in": 0.26,
-        "batch_in": 1.4,
         "out": 4.4,
-        "batch_out": 4.4,
         "source": "https://docs.z.ai/guides/overview/pricing — fetched 2026-10-14; z.ai publishes no batch discount, so batch=standard",
-        "verified": "2026-10-14"
+        "verified": "2026-10-14",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "output_ceiling": {
@@ -10426,7 +11134,12 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 18.75,
-        "cache_write_1h": 30.0
+        "cache_write_1h": 30.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -10477,7 +11190,12 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
         "verified": "2026-12-28",
         "cache_write": 12.5,
-        "cache_write_1h": 20.0
+        "cache_write_1h": 20.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        }
       },
       "reasoning": {
         "floor": null,
@@ -10592,12 +11310,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -10651,7 +11372,12 @@
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -10699,13 +11425,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -10766,12 +11495,18 @@
         "in_": 3.0,
         "out": 15.0,
         "cached_in": 0.3,
-        "batch_in": 3.0,
-        "batch_out": 15.0,
+        "batch_in": 1.8,
+        "batch_out": 9,
         "source": "https://platform.kimi.ai/docs/pricing/chat",
         "verified": "2026-12-28",
         "cache_write": 3.0,
-        "cache_write_1h": 6.0
+        "cache_write_1h": 6.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.kimi.ai/docs/pricing/chat",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.18
       },
       "price_error": null,
       "context_window": {
@@ -10825,7 +11560,12 @@
         "batch_out": 10.0,
         "batch_cached_in": 0.1,
         "source": "https://aistudio.google.com/docs/pricing",
-        "verified": "2026-12-27"
+        "verified": "2026-12-27",
+        "batch_state": {
+          "state": "published",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "capabilities": {
@@ -10854,7 +11594,12 @@
           "source": "https://aistudio.google.com/docs/pricing",
           "verified": "2026-12-27",
           "valid_from": "2026-12-27",
-          "valid_until": "2027-01-12"
+          "valid_until": "2027-01-12",
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         },
         {
           "in_": 4.0,
@@ -10867,7 +11612,12 @@
           "source": "https://aistudio.google.com/docs/pricing",
           "verified": "2026-12-27",
           "valid_from": "2027-01-12",
-          "valid_until": null
+          "valid_until": null,
+          "batch_state": {
+            "state": "published",
+            "source": "https://aistudio.google.com/docs/pricing",
+            "verified": "2026-12-28"
+          }
         }
       ]
     },
@@ -10905,13 +11655,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -10968,13 +11721,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://aistudio.google.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -11000,7 +11756,12 @@
         "in_": 0.042,
         "out": 0.0,
         "source": "https://docs.typesafe.ai/models",
-        "verified": "2026-12-16"
+        "verified": "2026-12-16",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.typesafe.ai/models",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "as_of": "2026-12-16",
@@ -11065,7 +11826,12 @@
           "source": "https://docs.typesafe.ai/models",
           "verified": "2026-12-16",
           "valid_from": "2026-12-16",
-          "valid_until": "2027-01-01"
+          "valid_until": "2027-01-01",
+          "batch_state": {
+            "state": "not_stated",
+            "source": "https://docs.typesafe.ai/models",
+            "verified": "2026-12-28"
+          }
         },
         {
           "in_": 0.042,
@@ -11073,7 +11839,12 @@
           "source": "https://docs.typesafe.ai/models",
           "verified": "2026-12-16",
           "valid_from": "2027-01-01",
-          "valid_until": null
+          "valid_until": null,
+          "batch_state": {
+            "state": "not_stated",
+            "source": "https://docs.typesafe.ai/models",
+            "verified": "2026-12-28"
+          }
         }
       ]
     },
@@ -11135,7 +11906,12 @@
           "cache_write_1h"
         ],
         "batch_cache_write": 5.0,
-        "batch_cache_write_12h": 10.0
+        "batch_cache_write_12h": 10.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://developers.openai.com/api/docs/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "context_window": {
@@ -11190,6 +11966,11 @@
             "batch_cached_in": 0.025
           },
           "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
           "verified": "2026-12-28"
         }
       },
@@ -11265,10 +12046,13 @@
         "in_": 0.37,
         "out": 1.25,
         "cached_in": 0.075,
-        "batch_in": 0.37,
-        "batch_out": 1.25,
         "source": "https://docs.z.ai/guides/overview/pricing (fetched 2026-10-12): in $0.37/1M, cached-in $0.075/1M, out $1.25/1M. No published batch discount -> batch = standard.",
-        "verified": "2026-10-12"
+        "verified": "2026-10-12",
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "output_ceiling": {
         "value": 131072,
@@ -11325,7 +12109,13 @@
           "batch_cache_write_1h",
           "batch_cached_in",
           "cache_write_12h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.1
       },
       "price_error": null,
       "reasoning": {
@@ -11370,7 +12160,13 @@
           "batch_cache_write_1h",
           "batch_cached_in",
           "cache_write_12h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.125
       },
       "price_error": null,
       "reasoning": {
@@ -11415,7 +12211,13 @@
           "batch_cache_write_1h",
           "batch_cached_in",
           "cache_write_12h"
-        ]
+        ],
+        "batch_state": {
+          "state": "published",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+          "verified": "2026-12-28"
+        },
+        "batch_cached_in": 0.5
       },
       "price_error": null,
       "reasoning": {
@@ -11456,12 +12258,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -11502,12 +12307,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -11547,13 +12355,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -11594,12 +12405,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -11640,12 +12454,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -11686,12 +12503,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -11731,13 +12551,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -11778,12 +12601,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -11824,12 +12650,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -11870,12 +12699,15 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -11913,13 +12745,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_in": 0.0804,
+        "batch_out": 0.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -11957,13 +12794,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_in": 0.0402,
+        "batch_out": 0.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12001,13 +12843,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_in": 0.0134,
+        "batch_out": 0.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12045,13 +12892,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_in": 0.0804,
+        "batch_out": 0.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12089,13 +12941,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_in": 0.0804,
+        "batch_out": 0.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12133,13 +12990,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12177,13 +13037,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12221,13 +13084,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12265,13 +13131,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12309,13 +13178,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12353,13 +13225,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12397,13 +13272,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_in": 0.1206,
+        "batch_out": 0.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12441,13 +13321,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_in": 0.1206,
+        "batch_out": 0.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12485,13 +13370,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_in": 0.1206,
+        "batch_out": 0.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12529,13 +13419,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_in": 0.0134,
+        "batch_out": 0.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12573,13 +13468,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12617,13 +13515,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12661,13 +13562,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12705,13 +13609,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12749,13 +13656,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12793,13 +13703,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12837,13 +13750,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12881,13 +13797,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12925,13 +13844,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -12969,13 +13891,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -13013,13 +13938,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -13061,13 +13989,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -13109,13 +14040,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_in": 0.0335,
+        "batch_out": 0.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -13157,13 +14093,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -13201,13 +14140,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -13249,13 +14191,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_offered",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -13297,13 +14242,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_in": 0.0134,
+        "batch_out": 0.0,
+        "batch_state": {
+          "state": "published",
+          "source": "https://docs.voyageai.com/docs/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -13347,13 +14297,18 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_in": 0.2,
+        "batch_out": 0.6,
+        "batch_state": {
+          "state": "published",
+          "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -13393,13 +14348,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -13439,13 +14397,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -13485,13 +14446,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {
@@ -13531,13 +14495,16 @@
           "batch_cache_write_12h",
           "batch_cache_write_1h",
           "batch_cached_in",
-          "batch_in",
-          "batch_out",
           "cache_write",
           "cache_write_12h",
           "cache_write_1h",
           "cached_in"
-        ]
+        ],
+        "batch_state": {
+          "state": "not_stated",
+          "source": "https://help.aliyun.com/en/model-studio/batch-inference",
+          "verified": "2026-12-28"
+        }
       },
       "price_error": null,
       "reasoning": {

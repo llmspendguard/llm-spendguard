@@ -36,7 +36,9 @@ def _omission_seed_record():
     return {"id": OMISSION_MODEL, "provider": OMISSION_PROVIDER, "aliases": [],
             "price": {"in_": OMISSION_INPUT_RATE, "out": OMISSION_OUTPUT_RATE,
                       **OMISSION_OPTIONAL_RATES, "source": OMISSION_SOURCE,
-                      "verified": OMISSION_FIRST_DATE}}
+                      "verified": OMISSION_FIRST_DATE,
+                      "batch_state": {"state": "published", "source": OMISSION_SOURCE,
+                                      "verified": OMISSION_FIRST_DATE}}}
 
 
 def test_same_record_recovers_only_compatible_sourced_rates():
@@ -124,7 +126,10 @@ def test_authoring_gateway_rejects_incomplete_changed_card_and_strips_derived_fi
                 record["price_intervals"] = [{"in_": OMISSION_INPUT_RATE, "out": OMISSION_OUTPUT_RATE,
                                                "source": OMISSION_REVISED_SOURCE,
                                                "verified": OMISSION_SECOND_DATE,
-                                               "valid_from": OMISSION_SECOND_DATE}]
+                                               "valid_from": OMISSION_SECOND_DATE,
+                                               "batch_state": {"state": "not_stated",
+                                                               "source": OMISSION_REVISED_SOURCE,
+                                                               "verified": OMISSION_SECOND_DATE}}]
                 card = model_catalog.price_for_date_from_record(record, OMISSION_SECOND_DATE)
                 document["models"][OMISSION_MODEL] = {**record, "price_intervals": [card]}
 
@@ -196,13 +201,17 @@ def test_authored_partial_interval_prices_cache_reads_from_sourced_history():
         floor_record = _omission_seed_record()
         for field in OMISSION_OPTIONAL_RATES:
             floor_record["price"].pop(field)
+        floor_record["price"]["batch_state"]["state"] = "not_stated"
         with patch.object(config, "HOME", home), model_catalog.catalog_authoring_workspace(
                 home / OMISSION_WORKSPACE_NAME, document={"models": {OMISSION_MODEL: floor_record}}):
             def write_partial_interval(document, snapshot):
                 record = _omission_seed_record()
                 record["price_intervals"] = [{"in_": OMISSION_INPUT_RATE, "out": OMISSION_OUTPUT_RATE,
                                               "source": OMISSION_REVISED_SOURCE,
-                                              "verified": OMISSION_SECOND_DATE, "valid_from": OMISSION_SECOND_DATE}]
+                                              "verified": OMISSION_SECOND_DATE, "valid_from": OMISSION_SECOND_DATE,
+                                              "batch_state": {"state": "not_stated",
+                                                              "source": OMISSION_REVISED_SOURCE,
+                                                              "verified": OMISSION_SECOND_DATE}}]
                 document["models"][OMISSION_MODEL] = record
 
             model_catalog.author_catalog_records(write_partial_interval, reason=OMISSION_REVISED_SOURCE)
@@ -241,7 +250,9 @@ def test_catalog_sync_preserves_authored_recovered_rate_record():
     initial["valid_until"] = OMISSION_SECOND_DATE
     later = {"in_": OMISSION_INPUT_RATE, "out": OMISSION_OUTPUT_RATE,
              "source": OMISSION_REVISED_SOURCE, "verified": OMISSION_SECOND_DATE,
-             "valid_from": OMISSION_SECOND_DATE}
+             "valid_from": OMISSION_SECOND_DATE,
+             "batch_state": {"state": "not_stated", "source": OMISSION_REVISED_SOURCE,
+                             "verified": OMISSION_SECOND_DATE}}
     floor_record["price_intervals"] = [initial, later]
     floor_record["reasoning"] = {"floor": None, "reasoning_floor": None,
                                  "effort_ok": False, "reasons_by_default": False,

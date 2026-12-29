@@ -66,7 +66,10 @@ LAYERING_LOCAL_SINGLE_ENTRY_VERIFIED = _layering_day(1)
 
 
 def _layering_catalogue_card(rates, fields=LAYERING_RATE_FIELDS, **dates):
-    return {**{field: rates[field] for field in fields}, "source": LAYERING_CATALOGUE_SOURCE, **dates}
+    state = "published" if {BATCH_INPUT_RATE, BATCH_OUTPUT_RATE} <= set(fields) else "not_stated"
+    return {**{field: rates[field] for field in fields}, "source": LAYERING_CATALOGUE_SOURCE,
+            "batch_state": {"state": state, "source": LAYERING_CATALOGUE_SOURCE,
+                            "verified": dates.get("verified", LAYERING_CATALOGUE_RATES_VERIFIED)}, **dates}
 
 
 def _layering_catalogue(shape, fields=LAYERING_RATE_FIELDS):
@@ -202,7 +205,14 @@ def _layering_local_entry(shape, omitted_field, omitted_value):
     card = {field: rate for field, rate in LAYERING_LOCAL_RATES.items() if field != omitted_field}
     if omitted_value is not LAYERING_ABSENT:
         card[omitted_field] = omitted_value
+    if omitted_field in (BATCH_INPUT_RATE, BATCH_OUTPUT_RATE):
+        card.pop(BATCH_INPUT_RATE, None)
+        card.pop(BATCH_OUTPUT_RATE, None)
     card["source"] = LAYERING_LOCAL_SOURCE
+    card["batch_state"] = {"state": ("not_stated" if omitted_field in (BATCH_INPUT_RATE, BATCH_OUTPUT_RATE)
+                                       else "published"), "source": LAYERING_LOCAL_SOURCE,
+                           "verified": (LAYERING_LOCAL_SINGLE_ENTRY_VERIFIED if shape == LAYERING_SINGLE_PRICE
+                                        else LAYERING_LOCAL_DATED_ENTRY_START)}
     if shape == LAYERING_SINGLE_PRICE:
         return {LAYERING_SINGLE_PRICE: {**card, "verified": LAYERING_LOCAL_SINGLE_ENTRY_VERIFIED}}
     return {LAYERING_DATED_CARDS: [{**card, "verified": LAYERING_LOCAL_DATED_ENTRY_START,
@@ -225,7 +235,11 @@ def _layering_check_every_unset_field(local_shape):
             for omitted_field in LAYERING_RATE_FIELDS:
                 for label, omitted_value in (("absent", LAYERING_ABSENT), ("null", None)):
                     _layering_store_local_record(_layering_local_entry(local_shape, omitted_field, omitted_value))
-                    expected = {**LAYERING_LOCAL_RATES, omitted_field: LAYERING_CATALOGUE_RATES[omitted_field]}
+                    omitted_fields = ((BATCH_INPUT_RATE, BATCH_OUTPUT_RATE)
+                                      if omitted_field in (BATCH_INPUT_RATE, BATCH_OUTPUT_RATE)
+                                      else (omitted_field,))
+                    expected = {**LAYERING_LOCAL_RATES,
+                                **{field: LAYERING_CATALOGUE_RATES[field] for field in omitted_fields}}
                     used = _layering_rates_used()
                     kept = isinstance(used, dict) and used[omitted_field] == expected[omitted_field]
                     if not kept or used != expected:
@@ -236,8 +250,9 @@ def _layering_check_every_unset_field(local_shape):
                     # A dated local card that begins before the catalogue's current card takes each day's value.
                     earlier_rates = (LAYERING_CATALOGUE_EARLIER_RATES if catalogue_shape == LAYERING_DATED_CARDS
                                      else LAYERING_CATALOGUE_RATES)
-                    expected_earlier = {**LAYERING_LOCAL_RATES, omitted_field: (
-                        None if catalogue_shape == LAYERING_UNDATED_SINGLE_PRICE else earlier_rates[omitted_field])}
+                    expected_earlier = {**LAYERING_LOCAL_RATES,
+                                        **{field: (None if catalogue_shape == LAYERING_UNDATED_SINGLE_PRICE
+                                                   else earlier_rates[field]) for field in omitted_fields}}
                     if catalogue_shape == LAYERING_UNDATED_SINGLE_PRICE and omitted_field == INPUT_RATE:
                         expected_earlier = pricing.PriceUnknownError.__name__
                     used_earlier = _layering_rates_used(LAYERING_BEFORE_CATALOGUE_RATES_DAY)
@@ -344,7 +359,9 @@ def test_synced_dated_overlay_inherits_catalogue_rate_with_catalogue_provenance(
 
 def test_dated_local_card_without_one_catalogue_card_to_take_from_stays_as_written():
     local_card = {INPUT_RATE: LAYERING_LOCAL_RATES[INPUT_RATE], OUTPUT_RATE: LAYERING_LOCAL_RATES[OUTPUT_RATE],
-                  "source": LAYERING_LOCAL_SOURCE, "verified": LAYERING_LOCAL_DATED_ENTRY_START}
+                  "source": LAYERING_LOCAL_SOURCE, "verified": LAYERING_LOCAL_DATED_ENTRY_START,
+                  "batch_state": {"state": "not_stated", "source": LAYERING_LOCAL_SOURCE,
+                                  "verified": LAYERING_LOCAL_DATED_ENTRY_START}}
     # Two catalogue cards in force on the same days: neither is taken, and reading the catalogue does not fail.
     overlapping = [_layering_catalogue_card(rates, verified=start, valid_from=start)
                    for rates, start in ((LAYERING_CATALOGUE_EARLIER_RATES, LAYERING_CATALOGUE_FIRST_VERIFIED),

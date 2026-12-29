@@ -64,7 +64,7 @@ def _baseline_price_table(records):
             "in_", "out", "cached_in", "cache_write", "cache_write_duration",
             "cache_write_1h", "cache_write_12h", "batch_in", "batch_out",
             "batch_cached_in", "batch_cache_write", "batch_cache_write_1h",
-            "batch_cache_write_12h", "long_prompt", "not_offered_rate_classes",
+            "batch_cache_write_12h", "batch_state", "long_prompt", "not_offered_rate_classes",
         ) if key in price and price[key] is not None}
         implicit_writes = (record.get("capabilities") or {}).get("implicit_cache_writes")
         if isinstance(implicit_writes, dict):

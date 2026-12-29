@@ -3,7 +3,14 @@
 The gateway and the offline generator share this renderer. It accepts document
 and schema values and performs no filesystem or database access.
 """
+import datetime
 import json
+
+BATCH_STATE_PUBLISHED = "published"
+BATCH_STATE_NOT_OFFERED = "not_offered"
+BATCH_STATE_NOT_STATED = "not_stated"
+BATCH_STATE_OPTIONS = frozenset((BATCH_STATE_PUBLISHED, BATCH_STATE_NOT_OFFERED, BATCH_STATE_NOT_STATED))
+BATCH_RATE_FIELDS = ("batch_in", "batch_out")
 
 MODEL_SCALAR_FIELDS = (
     "id", "provider", "retired_alias_of", "metered_id", "price", "price_error",
@@ -23,6 +30,38 @@ def catalog_unsupported_model_fields(model_id, record, origin):
     """Identify unsupported fields without dropping authored data."""
     fields = sorted(set(record) - MODEL_SOURCE_FIELDS - MODEL_OPTIONAL_SOURCE_FIELDS)
     return f"{origin}: model {model_id!r}: unsupported model fields: {fields}" if fields else None
+
+
+def catalog_batch_state_problems(model_id, card):
+    """Validate one priced card's sourced Batch state and complete rate pair."""
+    state = card.get("batch_state")
+    if not isinstance(state, dict) or state.get("state") not in BATCH_STATE_OPTIONS:
+        return [f"{model_id}: Batch state must be published, not_offered, or not_stated"]
+    problems = []
+    source = state.get("source")
+    if not isinstance(source, str) or not source.strip():
+        problems.append(f"{model_id}: Batch state source is required")
+    try:
+        checked = datetime.date.fromisoformat(state["verified"])
+        if checked > datetime.datetime.now(datetime.timezone.utc).date():
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        problems.append(f"{model_id}: Batch state verified must be a non-future date")
+    present = tuple(card.get(field) is not None for field in BATCH_RATE_FIELDS)
+    if any(present) != all(present):
+        problems.append(f"{model_id}: Batch input and output rates must be supplied together")
+    elif (state["state"] == BATCH_STATE_PUBLISHED) != all(present):
+        problems.append(f"{model_id}: Batch state disagrees with published rates")
+    return problems
+
+
+def catalog_seed_batch_state_problems(model_id, record):
+    """Check every authored priced card before rendering the seed."""
+    problems = []
+    for card in [record.get("price"), *(record.get("price_intervals") or [])]:
+        if isinstance(card, dict) and card.get("in_") is not None and card.get("out") is not None:
+            problems.extend(catalog_batch_state_problems(model_id, card))
+    return problems
 
 
 def _catalog_seed_sql_literal(value):
@@ -55,6 +94,9 @@ def render_catalog_seed(document, schema_text, *, provenance_authored, provenanc
             raise CatalogUnsupportedModelFields(problem)
         if record.get("id") != model_id:
             raise ValueError(f"catalog key/id mismatch: {model_id!r} != {record.get('id')!r}")
+        problems = catalog_seed_batch_state_problems(model_id, record)
+        if problems:
+            raise ValueError("; ".join(problems))
         statements.append(_catalog_seed_insert_statement(
             "models", (*scalar_fields, "present_fields", "provenance"),
             tuple(record.get(field) for field in scalar_fields)

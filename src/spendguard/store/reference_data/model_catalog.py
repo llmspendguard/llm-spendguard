@@ -45,7 +45,13 @@ import tempfile
 from spendguard.store.configuration import sync_published_directory as _catalog_sync_directory
 
 from .catalog_provenance import PROVENANCE_AUTHORED, PROVENANCE_SOURCED
-from .catalog_seed_rendering import CatalogUnsupportedModelFields, render_catalog_seed
+from .catalog_seed_rendering import (
+    BATCH_RATE_FIELDS as CATALOG_BATCH_RATE_FIELDS,
+    BATCH_STATE_NOT_STATED, BATCH_STATE_PUBLISHED,
+    catalog_batch_state_problems,
+    CatalogUnsupportedModelFields,
+    render_catalog_seed,
+)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _CATALOG_JSON_FILENAME = "model_catalog.json"
@@ -191,6 +197,10 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "price.batch_cache_write_12h": ("number", "optional"),
     "price.batch_in": ("number", "optional"),
     "price.batch_out": ("number", "optional"),
+    "price.batch_state": ("dict", "optional"),
+    "price.batch_state.state": ("str", "required"),
+    "price.batch_state.source": ("str", "required"),
+    "price.batch_state.verified": ("date", "required"),
     "price.cached_in": ("number", "optional"),
     "price.cache_write": ("number", "optional"),
     "price.cache_write_duration": ("str", "optional"),
@@ -577,6 +587,8 @@ CATALOG_PRICE_RATE_FIELDS = frozenset(
     field.removeprefix("price.") for field, (kind, _presence) in MODEL_CATALOG_COMPLETENESS_CONTRACT.items()
     if field.startswith("price.") and kind == "number")
 CATALOG_OPTIONAL_RATE_CLASSES = tuple(sorted(CATALOG_PRICE_RATE_FIELDS - {"in_", "out"}))
+CATALOG_PROVISIONAL_UNVERIFIED_BATCH_FIELDS = tuple(
+    field for field in CATALOG_OPTIONAL_RATE_CLASSES if field.startswith("batch_"))
 CATALOG_PRICE_FACT_FIELDS = ("price", "price_intervals", "price_error")
 CATALOG_FACT_AUTHORITY_FIELD = "authority"
 CATALOG_MODE_FACT_FIELDS = frozenset(("mode", "mode_source", "mode_verified", CATALOG_FACT_AUTHORITY_FIELD))
@@ -737,6 +749,11 @@ def _layer_catalog_price_card_fields(lower_card, upper_card):
             key: origin.get(key) for key in CATALOG_FACT_PROVENANCE_FIELDS})
     if inherited_rate and provenance:
         layered[CATALOG_PRICE_FIELD_PROVENANCE_FIELD] = provenance
+    if ((upper_card.get("batch_state") or {}).get("state") in (None, BATCH_STATE_NOT_STATED)
+            and (lower_card.get("batch_state") or {}).get("state") == BATCH_STATE_PUBLISHED
+            and all(layered.get(field) == lower_card.get(field)
+                    for field in CATALOG_BATCH_RATE_FIELDS)):
+        layered["batch_state"] = copy.deepcopy(lower_card.get("batch_state"))
     return layered
 
 
@@ -1404,7 +1421,11 @@ def _refresh_provisional_price_from_table(row, previous, price, source, observed
         if not previous:
             row["price_error"] = f"{source}: token rate missing"
         return
-    card = {**price, "source": source, "verified": observed}
+    card = {key: value for key, value in price.items()
+            if key not in CATALOG_PROVISIONAL_UNVERIFIED_BATCH_FIELDS}
+    card.update(source=source, verified=observed)
+    card["batch_state"] = {"state": BATCH_STATE_NOT_STATED, "source": source,
+                           "verified": observed}
     current = price_for_date_from_record(previous) if previous else None
     price_is_provisional = not previous or (catalog_fact_is_provisional(current)
                                            or catalog_fact_is_provisional(previous.get("price_error")))
@@ -1808,7 +1829,7 @@ def as_price_table():
         row = {k: p[k] for k in ("in_", "out", "cached_in", "cache_write", "cache_write_duration",
                                  "cache_write_1h", "cache_write_12h", "batch_in", "batch_out",
                                  "batch_cached_in", "batch_cache_write", "batch_cache_write_1h",
-                                 "batch_cache_write_12h", "long_prompt", "not_offered_rate_classes")
+                                 "batch_cache_write_12h", "batch_state", "long_prompt", "not_offered_rate_classes")
                if k in p and p[k] is not None}
         implicit_writes = (rec.get("capabilities") or {}).get("implicit_cache_writes")
         if isinstance(implicit_writes, dict):
@@ -1929,6 +1950,16 @@ def _validate_catalog_successor(record_id, record, models):
     return problems
 
 
+def _catalog_batch_state_record_problems(record_id, record):
+    """Check every authored priced card for one model."""
+    cards = [record.get("price"), *(record.get("price_intervals") or [])]
+    problems = []
+    for card in cards:
+        if isinstance(card, dict) and card.get("in_") is not None and card.get("out") is not None:
+            problems.extend(catalog_batch_state_problems(record_id, card))
+    return problems
+
+
 def validate_catalog(models=None, allow_legacy_missing_as_of=True):
     """Check the DATA CONTRACT and return a list of human-readable problems ([] = clean). Used by
     tests/test_model_catalog_ssot.py. Verifies: required top fields present; price fields (when a price exists) are
@@ -1963,6 +1994,7 @@ def validate_catalog(models=None, allow_legacy_missing_as_of=True):
                     problems.append(f"{rid}: as_of {as_of!r} is in the future")
         p = rec.get("price")
         problems.extend(_validate_catalog_long_prompt_cards(rid, rec))
+        problems.extend(_catalog_batch_state_record_problems(rid, rec))
         if p is not None:
             for k in ("in_", "out", "cached_in", "batch_in", "batch_out"):
                 v = p.get(k)
@@ -2258,11 +2290,16 @@ def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL,
                 if not isinstance(card, dict) or card in old_cards:
                     continue
                 inherited = (card.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) or {})
+                stripped_batch = False
                 for field in CATALOG_OPTIONAL_RATE_CLASSES:
                     origin = inherited.get(field)
                     if origin and (origin.get("source"), origin.get("verified")) != (card.get("source"), card.get("verified")):
                         card.pop(field, None)
                         inherited.pop(field, None)
+                        stripped_batch |= field in CATALOG_BATCH_RATE_FIELDS
+                if stripped_batch:
+                    card["batch_state"] = {"state": BATCH_STATE_NOT_STATED, "source": card.get("source"),
+                                           "verified": card.get("verified")}
                 if not inherited:
                     card.pop(CATALOG_PRICE_FIELD_PROVENANCE_FIELD, None)
                 prior = price_for_date_from_record(previous, card.get("valid_from") or card.get("verified")) if previous else None
@@ -2278,6 +2315,10 @@ def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL,
                 if missing:
                     raise ValueError(f"changed input/output omits known rate classes: {', '.join(missing)}; "
                                      "supply each rate or declare it not offered")
+            if record != previous:
+                problems = _catalog_batch_state_record_problems(identifier, record)
+                if problems:
+                    raise ValueError("; ".join(problems))
         try:
             payloads = _prepare_catalog_bundle(document)
         except CatalogUnsupportedModelFields as error:

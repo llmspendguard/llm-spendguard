@@ -1,0 +1,58 @@
+{
+  "reason": "Vendor Batch pricing and availability review",
+  "checked_date": "2026-12-28",
+  "vendor_pages": {
+    "anthropic": "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+    "custom": "https://huggingface.co/Qwen",
+    "deepseek": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "gemini": "https://aistudio.google.com/docs/pricing",
+    "moonshot": "https://platform.kimi.ai/docs/pricing/chat",
+    "openai": "https://developers.openai.com/api/docs/pricing",
+    "qwen": "https://help.aliyun.com/en/model-studio/batch-inference",
+    "typesafe": "https://docs.typesafe.ai/models",
+    "voyage": "https://docs.voyageai.com/docs/batch-inference",
+    "xai": "https://docs.grok.com/developers/pricing",
+    "zai": "https://docs.z.ai/guides/overview/pricing"
+  },
+  "exhaustive_batch_model_lists": {
+    "voyage": [
+      "voyage-4-large", "voyage-4", "voyage-4-lite", "voyage-3-large",
+      "voyage-3.5", "voyage-3.5-lite", "voyage-context-4", "voyage-context-3",
+      "voyage-code-4", "voyage-code-3", "voyage-code-2", "rerank-2.5",
+      "rerank-2.5-lite"
+    ]
+  },
+  "explicit_not_offered": [],
+  "batch_cached_fraction_by_vendor": {
+    "anthropic": 0.5,
+    "openai": 0.5,
+    "moonshot": 0.6
+  },
+  "withdraw_existing_batch": [
+    "glm-4.7", "glm-5.2", "glm-4.7-flashx", "glm-5.3", "glm-5",
+    "glm-4.6", "glm-5.1", "glm-5.3-flashx",
+    "Qwen/Qwen2.5-32B-Instruct-AWQ", "Qwen/Qwen2.5-14B-Instruct-AWQ",
+    "Qwen/Qwen2.5-72B-Instruct-AWQ"
+  ],
+  "published_rates": {
+    "gemini-embedding-001": {"batch_in": 0.075, "batch_out": 0},
+    "gemini-embedding-2": {"batch_in": 0.1, "batch_out": 0},
+    "gemini-embedding-2-preview": {"batch_in": 0.1, "batch_out": 0},
+    "text-embedding-ada-002": {"batch_in": 0.1, "batch_out": 0},
+    "chat-latest": {"batch_in": 5, "batch_out": 30, "batch_cached_in": 0.5},
+    "qwen-plus-latest": {"batch_in": 0.2, "batch_out": 0.6},
+    "kimi-k3": {"batch_in": 1.8, "batch_out": 9},
+    "voyage-4-large": {"input_fraction": 0.67},
+    "voyage-4": {"input_fraction": 0.67},
+    "voyage-4-lite": {"input_fraction": 0.67},
+    "voyage-3-large": {"input_fraction": 0.67},
+    "voyage-3.5": {"input_fraction": 0.67},
+    "voyage-3.5-lite": {"input_fraction": 0.67},
+    "voyage-context-4": {"input_fraction": 0.67},
+    "voyage-context-3": {"input_fraction": 0.67},
+    "voyage-code-4": {"input_fraction": 0.67},
+    "voyage-code-3": {"input_fraction": 0.67},
+    "rerank-2.5": {"input_fraction": 0.67},
+    "rerank-2.5-lite": {"input_fraction": 0.67}
+  }
+}

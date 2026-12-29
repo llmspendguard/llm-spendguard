@@ -84,12 +84,17 @@ def test_daily_cached_merge_preserves_authorship_and_unknown_facts():
                                              "max_output_tokens": FIXTURE_OUTPUT},
                          FIXTURE_MISSING_RATE_ID: {"max_input_tokens": FIXTURE_WINDOW}},
              "capabilities": {identifier: {"mode": "chat"} for identifier in ids if identifier != FIXTURE_ABSENT_TABLE_ID}}
+    table["models"][FIXTURE_SERVED_ID]["batch_in"] = FIXTURE_RATE_INPUT
+    table["models"][FIXTURE_SERVED_ID]["batch_out"] = FIXTURE_RATE_OUTPUT
     _write_served_and_table(ids, table)
     result = _run_daily_catalog_phase()
     assert result["added"] == 4, result
     record = model_catalog.model_record(FIXTURE_SERVED_ID)
     assert record["price"]["in_"] == FIXTURE_RATE_INPUT
     assert record["price"]["verified"] == today and "not vendor-checked" in record["price"]["source"]
+    assert record["price"]["batch_state"] == {"state": "not_stated", "source": record["price"]["source"],
+                                              "verified": today}
+    assert "batch_in" not in record["price"] and "batch_out" not in record["price"]
     assert record["context_window"]["value"] == FIXTURE_WINDOW
     assert record["output_ceiling"]["value"] == FIXTURE_OUTPUT
     assert pricing.price(FIXTURE_SERVED_ID, provider=FIXTURE_PROVIDER)["out"] == FIXTURE_RATE_OUTPUT
@@ -129,7 +134,8 @@ def test_provisional_refresh_retains_history_and_noop_file():
     current = today.isoformat()
     served = [FIXTURE_REFRESH_ID]
     _write_served_and_table(served, _fixture_table(FIXTURE_REFRESH_ID, FIXTURE_OLD_RATE, yesterday))
-    assert _run_daily_catalog_phase()["added"] == 1
+    initial = _run_daily_catalog_phase()
+    assert initial.get("added") == 1, initial
     path = Path(model_catalog.catalog_authoring_path())
     _write_served_and_table(served, _fixture_table(FIXTURE_REFRESH_ID, FIXTURE_NEW_RATE, current))
     assert _run_daily_catalog_phase()["added"] == 1
@@ -157,14 +163,18 @@ def test_vendor_facts_beat_provisional_and_authored_override():
     provisional = {"id": FIXTURE_RANK_ID, "provider": FIXTURE_PROVIDER,
                    "price": {"in_": FIXTURE_OLD_RATE, "out": FIXTURE_OLD_RATE,
                              "cached_in": FIXTURE_OLD_RATE, "source": FIXTURE_PROVISIONAL_SOURCE,
-                             "verified": day},
+                             "verified": day,
+                             "batch_state": {"state": "not_stated", "source": FIXTURE_PROVISIONAL_SOURCE,
+                                             "verified": day}},
                    "context_window": {"value": FIXTURE_WINDOW, "source": FIXTURE_PROVISIONAL_SOURCE},
                    "output_ceiling": {"value": FIXTURE_OUTPUT, "source": FIXTURE_PROVISIONAL_SOURCE},
                    "capabilities": {"mode": "chat", "mode_source": FIXTURE_PROVISIONAL_SOURCE},
                    "price_error": f"{FIXTURE_PROVISIONAL_SOURCE}: old gap"}
     vendor = {"id": FIXTURE_RANK_ID, "provider": FIXTURE_PROVIDER,
               "price": {"in_": FIXTURE_VENDOR_RATE, "out": FIXTURE_VENDOR_RATE,
-                        "source": FIXTURE_SOURCE, "verified": day},
+                        "source": FIXTURE_SOURCE, "verified": day,
+                        "batch_state": {"state": "not_stated", "source": FIXTURE_SOURCE,
+                                        "verified": day}},
               "context_window": {"value": FIXTURE_WINDOW + 1, "source": FIXTURE_SOURCE},
               "output_ceiling": {"value": FIXTURE_OUTPUT + 1, "source": FIXTURE_SOURCE},
               "capabilities": {"mode": "completion", "mode_source": FIXTURE_SOURCE},
@@ -187,7 +197,9 @@ def test_vendor_facts_beat_provisional_and_authored_override():
         def write_override(document, _snapshot):
             authored = dict(provisional)
             authored["price"] = {"in_": FIXTURE_OVERRIDE_RATE, "out": FIXTURE_OVERRIDE_RATE,
-                                 "source": "person authored", "verified": day}
+                                 "source": "person authored", "verified": day,
+                                 "batch_state": {"state": "not_stated", "source": FIXTURE_SOURCE,
+                                                 "verified": day}}
             authored["context_window"] = {"value": FIXTURE_WINDOW + 2,
                                           "source": "person authored", "authority": "authored"}
             authored["output_ceiling"] = {"value": FIXTURE_OUTPUT + 2,
@@ -213,14 +225,18 @@ def test_curated_vendor_replaces_provisional_facts_in_local_layer():
     provisional = {"id": FIXTURE_CURATED_ID, "provider": FIXTURE_PROVIDER,
                    "price": {"in_": FIXTURE_OLD_RATE, "out": FIXTURE_OLD_RATE,
                              "cached_in": FIXTURE_OLD_RATE, "source": FIXTURE_PROVISIONAL_SOURCE,
-                             "verified": day},
+                             "verified": day,
+                             "batch_state": {"state": "not_stated", "source": FIXTURE_PROVISIONAL_SOURCE,
+                                             "verified": day}},
                    "context_window": {"value": FIXTURE_WINDOW, "source": FIXTURE_PROVISIONAL_SOURCE},
                    "output_ceiling": {"value": FIXTURE_OUTPUT, "source": FIXTURE_PROVISIONAL_SOURCE},
                    "capabilities": {"mode": "chat", "mode_source": FIXTURE_PROVISIONAL_SOURCE},
                    "price_error": f"{FIXTURE_PROVISIONAL_SOURCE}: old gap"}
     vendor = {"id": FIXTURE_CURATED_ID, "provider": FIXTURE_PROVIDER,
               "price": {"in_": FIXTURE_VENDOR_RATE, "out": FIXTURE_VENDOR_RATE,
-                        "source": FIXTURE_SOURCE, "verified": day},
+                        "source": FIXTURE_SOURCE, "verified": day,
+                        "batch_state": {"state": "not_stated", "source": FIXTURE_SOURCE,
+                                        "verified": day}},
               "context_window": {"value": FIXTURE_WINDOW + 1, "source": FIXTURE_SOURCE},
               "output_ceiling": {"value": FIXTURE_OUTPUT + 1, "source": FIXTURE_SOURCE},
               "capabilities": {"mode": "completion", "mode_source": FIXTURE_SOURCE}}

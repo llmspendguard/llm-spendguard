@@ -159,9 +159,9 @@ def _fill_derived_rates(rates, provider, conversion):
     )
     if rates.get("cached_in") is None and "cached_in" not in not_offered:
         rates["cached_in"] = round(in_ * conversion["cache_read_fraction_default"], 6)
-    if rates.get("batch_in") is None and "batch_in" not in not_offered:
+    if rates.get("batch_state") is None and rates.get("batch_in") is None and "batch_in" not in not_offered:
         rates["batch_in"] = round(in_ * batch_fraction, 6)
-    if out is not None and rates.get("batch_out") is None and "batch_out" not in not_offered:
+    if rates.get("batch_state") is None and out is not None and rates.get("batch_out") is None and "batch_out" not in not_offered:
         rates["batch_out"] = round(out * batch_fraction, 6)
     return rates
 
@@ -180,6 +180,11 @@ def _derive_catalog_pricing_state(snapshot=None):
             rates = {**prices.get(qualified, {}), **row, "provider": provider}
             for absent_rate in row.get("not_offered_rate_classes", ()):
                 rates.pop(absent_rate, None)
+            if row.get("batch_state"):
+                for batch_field in ("batch_in", "batch_out", "batch_cached_in", "batch_cache_write",
+                                    "batch_cache_write_1h", "batch_cache_write_12h"):
+                    if batch_field not in row:
+                        rates.pop(batch_field, None)
             rates = _fill_derived_rates(rates, provider, conversion)
             prices[qualified] = rates
             previous = prices.get(model)
