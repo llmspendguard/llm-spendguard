@@ -5,6 +5,69 @@ import re
 
 _SQL_IDENTIFIER_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _INDEX_NAME_DIGEST_CHARACTERS = 12
+SEARCH_INDEX_INSTALL_SAVEPOINT = "install_search_index"
+CALL_SEARCH_INDEX_DEFINITIONS = (
+    ("idx_calls_ts", "CREATE INDEX IF NOT EXISTS idx_calls_ts ON calls(ts)"),
+    ("idx_calls_ts_recent", "CREATE INDEX IF NOT EXISTS idx_calls_ts_recent ON calls(ts DESC, id ASC)"),
+    ("idx_calls_model_recent", "CREATE INDEX IF NOT EXISTS idx_calls_model_recent ON calls(model, ts DESC, id ASC) WHERE model IS NOT NULL"),
+    ("idx_calls_provider_recent", "CREATE INDEX IF NOT EXISTS idx_calls_provider_recent ON calls(provider, ts DESC, id ASC) WHERE provider IS NOT NULL"),
+    ("idx_calls_intent", "CREATE INDEX IF NOT EXISTS idx_calls_intent ON calls(intent)"),
+    ("idx_calls_intent_recent", "CREATE INDEX IF NOT EXISTS idx_calls_intent_recent ON calls(intent, ts DESC, id ASC) WHERE intent IS NOT NULL"),
+    ("idx_calls_intent_model_usage", "CREATE INDEX IF NOT EXISTS idx_calls_intent_model_usage ON calls(intent, model) WHERE model IS NOT NULL"),
+    ("idx_calls_project_recent", "CREATE INDEX IF NOT EXISTS idx_calls_project_recent ON calls(project, ts DESC, id ASC) WHERE project IS NOT NULL"),
+)
+
+
+def _normalized_search_index_sql(definition):
+    return " ".join(definition.casefold().replace("if not exists ", "").split())
+
+
+def search_index_definitions_installed(connection, definitions):
+    """Check index identity from schema metadata without reading the indexed table."""
+    installed = dict(connection.execute(
+        "SELECT name,sql FROM sqlite_master WHERE type='index'"
+    ).fetchall())
+    return all(
+        name in installed and installed[name] is not None
+        and _normalized_search_index_sql(installed[name]) == _normalized_search_index_sql(definition)
+        for name, definition in definitions
+    )
+
+
+def install_search_index_if_needed(connection, index_name, definition):
+    """Install one exact index definition; preserve the old one if build fails.
+
+    Populated tables call this only from the serialized background owner. The
+    established name makes an older install's CREATE IF NOT EXISTS harmless.
+    """
+    existing = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (index_name,)).fetchone()
+    if existing is not None and _normalized_search_index_sql(existing[0]) == _normalized_search_index_sql(definition):
+        return False
+    connection.execute(f"SAVEPOINT {SEARCH_INDEX_INSTALL_SAVEPOINT}")
+    try:
+        if existing is not None:
+            connection.execute(f"DROP INDEX {_quoted_schema_identifier(index_name)}")
+        connection.execute(definition)
+        connection.execute(f"RELEASE SAVEPOINT {SEARCH_INDEX_INSTALL_SAVEPOINT}")
+    except Exception:
+        # SQLite can automatically roll back an interrupted CREATE INDEX,
+        # including its savepoint. An explicit failure still needs rollback.
+        if connection.in_transaction:
+            connection.execute(f"ROLLBACK TO SAVEPOINT {SEARCH_INDEX_INSTALL_SAVEPOINT}")
+            connection.execute(f"RELEASE SAVEPOINT {SEARCH_INDEX_INSTALL_SAVEPOINT}")
+        raise
+    return True
+
+
+def maintain_call_search_index(connection):
+    """Build at most one missing call-read index per background maintenance tick."""
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='calls'").fetchone() is None:
+        return {"status": "complete", "built": None}
+    for name, definition in CALL_SEARCH_INDEX_DEFINITIONS:
+        if install_search_index_if_needed(connection, name, definition):
+            return {"status": "progress", "built": name}
+    return {"status": "complete", "built": None}
 
 
 def _quoted_schema_identifier(identifier):

@@ -72,7 +72,8 @@ def assess_lane_queue_maintenance_readiness(*, context, database_path=None, reta
         page_count = int(connection.execute("PRAGMA page_count").fetchone()[0])
         freelist_count = int(connection.execute("PRAGMA freelist_count").fetchone()[0])
         old_terminal_count = int(connection.execute(
-            "SELECT COUNT(*) FROM lane_queue WHERE state IN ('done','failed','retired') "
+            "SELECT COUNT(*) FROM lane_queue " + lane_queue.QUEUE_STATUS_SCAN_HINT_SQL
+            + " WHERE state IN ('done','failed','retired') "
             "AND COALESCE(terminal_ts,created_ts)<?", (cutoff,)).fetchone()[0])
     file_size = queue_path.stat().st_size
     freelist_ratio = (freelist_count / page_count) if page_count else 0.0

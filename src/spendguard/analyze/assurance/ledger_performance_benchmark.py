@@ -65,7 +65,7 @@ def derive_retrospective_ledger_load_profile(connection, fallback_volume):
         required = {"ts", "provider", "model", "intent", "in_tok", "out_tok", "latency"}
         if required.issubset(call_columns):
             calls = connection.execute(
-                "SELECT ts,provider,model,intent,in_tok,out_tok,latency FROM calls ORDER BY ts"
+                "SELECT ts,provider,model,intent,in_tok,out_tok,latency FROM calls ORDER BY ts,id"
             ).fetchall()
     combined = [tuple(row[:6]) for row in events] + [tuple(row[:6]) for row in calls]
     if not combined:

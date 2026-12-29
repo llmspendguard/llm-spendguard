@@ -287,8 +287,35 @@ def inspect_additional_ledger_time_sites(trees, paths):
                 name = owner.targets[0].id
             else:
                 continue
+            assembled_updates = []
+            assembled_fragments = set()
+            for query in ast.walk(owner):
+                if (not isinstance(query, ast.Call) or not isinstance(query.func, ast.Attribute)
+                        or query.func.attr != "execute" or not query.args
+                        or not isinstance(query.args[0], ast.BinOp)):
+                    continue
+                fragments = sorted((part for part in ast.walk(query.args[0])
+                                    if isinstance(part, ast.Constant) and isinstance(part.value, str)),
+                                   key=lambda part: (part.lineno, part.col_offset))
+                statement = "".join(part.value for part in fragments)
+                if statement.lstrip().upper().startswith("UPDATE ") and " SET " in statement.upper():
+                    assembled_updates.append(statement)
+                    assembled_fragments.update(id(part) for part in fragments)
+            for statement in assembled_updates:
+                sql = statement.upper()
+                outer_where = next((where.start() for where in re.finditer(r"\bWHERE\b", sql)
+                                    if sql[:where.start()].count("(") == sql[:where.start()].count(")")), len(sql))
+                for match in ADDITIONAL_TIME_PATTERN.finditer(statement):
+                    if match.start() < outer_where:
+                        continue
+                    column = (match.group("column") or match.group("coalesce") or match.group("reversed")).replace(" ", "")
+                    if column.lower().startswith("ts,"):
+                        column = "ts"
+                    comparisons[name, column] += 1
             for node in ast.walk(owner):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    if id(node) in assembled_fragments:
+                        continue
                     for match in ADDITIONAL_TIME_PATTERN.finditer(node.value):
                         # SET assignments are writes, not time predicates.
                         sql = node.value.upper()
