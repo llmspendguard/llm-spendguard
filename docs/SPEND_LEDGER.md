@@ -142,6 +142,14 @@ so it is no longer migration-/planned-only (the attribution engine, Step 3, cont
 
 **Indexes:** `org, day, conv_id, source, batch_id, dedup_key, reconciled, model_kind`.
 
+The `calls` table has `idx_calls_ts` on `(ts DESC, id ASC)` and matching
+`idx_calls_model_recent`, `idx_calls_provider_recent`, `idx_calls_intent`, and
+`idx_calls_project_recent` indexes on `(filter_column, ts DESC, id ASC)`. The
+`lane_queue` table has `lane_queue_pick` and `lane_queue_intent_pick` for
+lease order, plus `lane_queue_state_deadline` and
+`lane_queue_state_lease_until` for expiration searches. Populated ledgers
+receive these indexes one at a time from background maintenance.
+
 ---
 
 ## 1b. Table relationships — denormalized record + link-ids

@@ -12,6 +12,7 @@ align_test_startup_home(prefix="sg-test-work-integrity-axis4-")
 import ast
 import collections
 import pathlib
+import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WORK_EDGES = {"submit_chat_tasks", "submit_message_batch", "submit_offload", "collect_chat_tasks",
@@ -92,9 +93,12 @@ def inventory_work_ownership_edges(sources):
             if work_edge in WORK_EDGES:
                 found[(str(path), name, callee)] += 1
             if callee.split(".")[-1] in ("execute", "executemany", "executescript") and node.args:
-                sql = " ".join(n.value for n in ast.walk(node.args[0])
-                               if isinstance(n, ast.Constant) and isinstance(n.value, str))
-                if any(table in sql for table in ("UPDATE lane_queue SET", "UPDATE batch_jobs SET")):
+                fragments = sorted((n for n in ast.walk(node.args[0])
+                                    if isinstance(n, ast.Constant) and isinstance(n.value, str)),
+                                   key=lambda part: (part.lineno, part.col_offset))
+                sql = " ".join(part.value for part in fragments)
+                if any(re.search(r"UPDATE\s+" + table + r"(?:\s+(?:INDEXED BY\s+\w+|NOT INDEXED))?\s+SET\b", sql)
+                       for table in ("lane_queue", "batch_jobs")):
                     if "state" in sql or "status" in sql:
                         writes[(str(path), name)] += 1
     return found, writes, insufficient

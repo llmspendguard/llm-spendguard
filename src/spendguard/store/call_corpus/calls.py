@@ -19,7 +19,8 @@ from typing import Optional
 
 from ... import config
 from ..configuration import new_fork_reset_ledger_state
-from ...schema_indexes import ensure_ordered_index_coverage
+from ...schema_indexes import (CALL_SEARCH_INDEX_DEFINITIONS, ensure_ordered_index_coverage,
+                               install_search_index_if_needed, search_index_definitions_installed)
 from ...ledger_schema_migrations import (own_spend_ledger_schema_reads, nano_schema_migration_completed,
                      record_nano_schema_migration_completion, CALL_NANO_SCHEMA_MIGRATION)
 from spendguard.store.money_ledger import (ensure_ledger_utc_ms_column,
@@ -32,7 +33,6 @@ CALL_UPPER_BOUND_NANO_COLUMN = _call_corpus_accessors.CALL_UPPER_BOUND_NANO_COLU
 SETTLE_CALL_AUDIT_PASS = "settle_call"
 UNFINISHED_CALL_LIST_COLUMNS = ("id", "ts", "provider", "model", "kind", "intent", "project", "in_tok", "out_tok",
                                 "request_max_tokens", "input_cost_floor", "estimated_usd", "estimate_source")
-
 def _call_observation_nano_amounts(cost, input_cost_floor):
     # Mirrors are derived: public writers have fixed signatures rejecting nano
     # keyword arguments; callers supply only the preserved REAL amounts.
@@ -478,8 +478,8 @@ def _initialize_call_observation_nano_schema(c):
         requested_model TEXT, served_model TEXT, resolved_lane TEXT, redirect_reason TEXT,
         cache_read_tok INTEGER, cache_write_tok INTEGER)""")
     c.execute("CREATE INDEX IF NOT EXISTS idx_calls_chain ON calls(chain)")
-    c.execute("CREATE INDEX IF NOT EXISTS idx_calls_intent ON calls(intent)")
-    c.execute("CREATE INDEX IF NOT EXISTS idx_calls_ts ON calls(ts)")  # as_of/since range reads (calibrate, advise)
+    # Populated ledgers get the ordered read indexes from the background owner.
+    # Creating them here would hold the SQLite writer lock on a host call path.
     ensure_ledger_utc_ms_column(c, "calls", "ts", LEDGER_TIMESTAMP_UTC_MS_COLUMN, CALLS_TIMESTAMP_UTC_MS_INDEX)
     # Migrate older dbs: add every column the schema gained after they were created. Column names are
     # fixed literals from this tuple (never caller input) — SQLite cannot parameterize a DDL identifier,
@@ -576,6 +576,10 @@ def _initialize_call_observation_nano_schema(c):
     ensure_ordered_index_coverage(c, "calls", ("kind", "ts"))
     ensure_ordered_index_coverage(c, "calls", ("kind", "provider", "model", "intent"))
     ensure_ordered_index_coverage(c, "calls", ("finish", "ts"))
+    if (not search_index_definitions_installed(c, CALL_SEARCH_INDEX_DEFINITIONS)
+            and c.execute("SELECT 1 FROM calls LIMIT 1").fetchone() is None):
+        for search_index_name, search_index_sql in CALL_SEARCH_INDEX_DEFINITIONS:
+            install_search_index_if_needed(c, search_index_name, search_index_sql)
     from . import routing_audit
     routing_audit.ensure_decisions_call_fk_schema(c, commit=False)
     # Default-on complete content retention shares this connection so large governed fans do not
