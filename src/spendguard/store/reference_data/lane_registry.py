@@ -62,7 +62,7 @@ LANES = [
      "system_argument": True,
      "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
      "argument_acceptance": {"prompt_bytes": 1_046_000, "version": "2.1.270", "platform": "darwin-arm64",
-                             "measured_at": "2026-12-28", "source": "unsigned-in local CLI argument probe"},
+                             "measured_at": "2026-12-28", "source": "unsigned-in local CLI probes at seven sizes up to 1,046,000 bytes"},
      "creds": (_home_path(".claude", ".credentials.json"),), "keychain": "Claude Code-credentials", "probe_tier": "haiku",
      "reasoning": {"style": "thinking", "levels": (), "default": None},
      "login": ("run `claude` then `/login`, sign in with your SUBSCRIPTION account — and if it offers to use a "
@@ -115,9 +115,14 @@ LANES = [
      "completion_prompt_argument": "kimi_prompt_travels_as_argument", "agentic_prompt_argument": True,
      "system_argument": False,
      "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
-     "program_limit": {"value": 919_847, "unit": "argument and environment bytes", "version": "2.0.1",
+     "program_limit": {"value": 911_700, "safety_margin_bytes": 16_384,
+                       "safety_margin_reason": "one memory page on the measured machine",
+                       "unit": "argument and environment bytes", "version": "2.0.1",
                        "platform": "darwin-arm64", "measured_at": "2026-12-28",
-                       "source": "unsigned-in local CLI bisection across one- to four-byte UTF-8 text",
+                       "source": "unsigned-in local CLI scan: 93 sizes from 884,100 to 911,700 in 300-byte steps "
+                                 "passed in both a small environment and one 40 KB larger; first crash at 912,000 "
+                                 "in both; sizes above it alternate between passing and crashing through 924,000, "
+                                 "and all tested sizes from 924,000 up crashed",
                        "executable": "kimi", "executable_env": "SPENDGUARD_KIMI_BIN",
                        "argument_command_builder": "kimi_prompt_command"},
      "creds": (_home_path(".kimi-code", "credentials"),), "keychain": None, "probe_tier": None,
@@ -131,7 +136,7 @@ LANES = [
      "system_argument": False,
      "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
      "argument_acceptance": {"prompt_bytes": 1_046_000, "version": "1.0.106", "platform": "darwin-arm64",
-                             "measured_at": "2026-12-28", "source": "unsigned-in local CLI argument probe"},
+                             "measured_at": "2026-12-28", "source": "unsigned-in local CLI probes at seven sizes up to 1,046,000 bytes"},
      "creds": (_home_path(".grok", "models_cache.json"),), "keychain": None, "probe_tier": None,
      "reasoning": {"style": "param", "levels": ("low", "medium", "high", "xhigh"), "default": "low"},
      "login": "run `grok login` and sign in with the SuperGrok subscription account (not an xAI API key)",

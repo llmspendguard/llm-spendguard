@@ -421,20 +421,18 @@ def _program_argument_environment_capacity(row, model, program_version):
     command = builder(command_path, "", model)
     if not isinstance(command, (tuple, list)):
         return None
-    environment = config.lane_plan_env()
-    if executable:
-        directory = os.path.dirname(os.path.abspath(executable))
-        environment["PATH"] = directory + (os.pathsep + environment["PATH"] if environment.get("PATH") else "")
-    argument_bytes = sum(len(os.fsencode(arg)) + 1 + ARGUMENT_POINTER_BYTES for arg in command)
-    environment_bytes = sum(len(os.fsencode(key)) + len(os.fsencode(value)) + 2 + ARGUMENT_POINTER_BYTES
+    environment = config.lane_exec_env_for_size_check(executable)
+    argument_bytes = sum(len(os.fsencode(arg)) + 1 for arg in command)
+    environment_bytes = sum(len(os.fsencode(key)) + len(os.fsencode(value)) + 2
                             for key, value in environment.items())
     measured_platform = f"{sys.platform}-{platform.machine()}"
     verified = (program_version == reference["version"] and measured_platform == reference["platform"]
                 and executable is not None)
-    source = f"program argument and environment limit measured {reference['measured_at']} ({reference['source']})"
+    source = f"program argument and environment limit measured {reference['measured_at']} ({reference['source']}); " \
+             f"{reference['safety_margin_bytes']} bytes reserved ({reference['safety_margin_reason']})"
     if not verified:
         source += "; estimate for unverified program version, platform, or executable"
-    return max(0, reference["value"] - argument_bytes - environment_bytes), source
+    return max(0, reference["value"] - reference["safety_margin_bytes"] - argument_bytes - environment_bytes), source
 
 
 def _lane_route_prompt_limits(lane, row, model, program_version, as_argument, system_bytes):

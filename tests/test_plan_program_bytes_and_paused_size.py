@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-plan-program-paused-")
 
 import os
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -12,8 +13,10 @@ from spendguard.generate.execution import kimi_exec
 from spendguard.generate.execution.providers import provider_base_model
 from spendguard.manage.token_operations import LANE_PROMPT_OVER_CARRYING_LIMIT
 from spendguard.store.reference_data import lane_registry
+from spendguard.store.configuration import lane_subprocess_env
 
-KIMI_MEASURED_ARGUMENT_ENVIRONMENT_BYTES = 919_847
+KIMI_MEASURED_ARGUMENT_ENVIRONMENT_BYTES = 911_700
+KIMI_MEMORY_PAGE_MARGIN_BYTES = 16_384
 LARGE_ENVIRONMENT_BYTES = 100_000
 TEST_PLAN_ALIAS = "catalog_alias"
 UNVERIFIED_PROGRAM_VERSION = "unverified-program-version"
@@ -45,7 +48,10 @@ def test_kimi_program_ceiling_subtracts_command_environment_and_utf8_bytes():
     row = lane_registry.lane_spec("kimi-code")
     fact = row["program_limit"]
     assert fact["value"] == KIMI_MEASURED_ARGUMENT_ENVIRONMENT_BYTES
+    assert fact["safety_margin_bytes"] == KIMI_MEMORY_PAGE_MARGIN_BYTES
+    assert fact["safety_margin_reason"] == "one memory page on the measured machine"
     assert fact["unit"] == "argument and environment bytes"
+    assert "scan" in fact["source"] and "alternate" in fact["source"]
     capacities = {}
     for extra in ("", "z" * LARGE_ENVIRONMENT_BYTES):
         with patch.dict(os.environ, {"CARRIAGE_TEST_FILL": extra}):
@@ -62,6 +68,11 @@ def test_kimi_program_ceiling_subtracts_command_environment_and_utf8_bytes():
                 assert "program" in outside.limit_source
     for character in ("a", "é", "€", "😀"):
         assert capacities[(0, character)] - capacities[(LARGE_ENVIRONMENT_BYTES, character)] == LARGE_ENVIRONMENT_BYTES
+
+
+def test_other_cli_argument_acceptance_sources_name_the_sample_count():
+    for lane in ("claude-code", "grok"):
+        assert "seven sizes up to 1,046,000 bytes" in lane_registry.lane_spec(lane)["argument_acceptance"]["source"]
 
 
 def test_kimi_stack_overflow_is_typed_as_program_prompt_limit():
@@ -81,9 +92,28 @@ def test_kimi_model_option_uses_same_command_as_execution():
     with patch.object(kimi_exec, "_kimi_model_alias", return_value=TEST_PLAN_ALIAS):
         selected = lane_health.lane_route_prompt_ceiling("kimi-code", as_argument=True)
         assert kimi_exec.kimi_prompt_command("kimi", "prompt", "catalog_model")[-2:] == ["-m", TEST_PLAN_ALIAS]
-    extra = sum(len(os.fsencode(part)) + 1 + lane_health.ARGUMENT_POINTER_BYTES
+    extra = sum(len(os.fsencode(part)) + 1
                 for part in ("-m", TEST_PLAN_ALIAS))
     assert plain.value - selected.value == extra
+
+
+def test_kimi_allowed_edge_fits_scanned_total_after_page_margin():
+    row = lane_registry.lane_spec("kimi-code")
+    with patch.object(lane_health.config, "cli_resolver", return_value=lambda: sys.executable), patch.object(
+            lane_health._lane_health_accessors, "resolve__lane_for", return_value=(row["lane"], kimi_exec)), patch.object(
+            lane_subprocess_env, "refuse_isolated_cli_launch"):
+        for character in ("a", "é", "€", "😀"):
+            ceiling = lane_health.lane_route_prompt_ceiling(row["lane"], as_argument=True, sample=character)
+            prompt = character * ceiling.estimated_characters
+            assert lane_health.decide_lane_prompt_carriage(
+                row["lane"], prompt, as_argument=True).how != lane_health.PROMPT_NOT_CARRIED
+            command = kimi_exec.kimi_prompt_command(sys.executable, prompt, None)
+            environment = lane_health.config.lane_exec_env(sys.executable)
+            total = (sum(len(os.fsencode(part)) + 1 for part in command)
+                     + sum(len(os.fsencode(key)) + len(os.fsencode(value)) + 2
+                           for key, value in environment.items()))
+            assert total <= KIMI_MEASURED_ARGUMENT_ENVIRONMENT_BYTES - KIMI_MEMORY_PAGE_MARGIN_BYTES, (
+                character, total)
 
 
 def test_unverified_kimi_version_and_platform_are_marked_estimates():
@@ -98,8 +128,10 @@ def test_unverified_kimi_version_and_platform_are_marked_estimates():
 
 
 if __name__ == "__main__":
+    test_kimi_allowed_edge_fits_scanned_total_after_page_margin()
     test_paused_plan_uses_route_limit()
     test_kimi_program_ceiling_subtracts_command_environment_and_utf8_bytes()
+    test_other_cli_argument_acceptance_sources_name_the_sample_count()
     test_kimi_stack_overflow_is_typed_as_program_prompt_limit()
     test_kimi_model_option_uses_same_command_as_execution()
     test_unverified_kimi_version_and_platform_are_marked_estimates()
