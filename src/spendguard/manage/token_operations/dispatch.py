@@ -77,7 +77,7 @@ def provider_refusal_kind(result):
 
 def codex_pool_sizing_snapshot(pool_size=None, *, strict=False):
     """Resolve warm helper capacity independently of call admission."""
-    from ... import config
+    from spendguard.store.configuration import config
     pool_source = "advisor.codex_daemon_pool_size"
     if pool_size is None:
         pool_size = config.codex_daemon_pool_settings()["size"]
@@ -111,7 +111,7 @@ def effective_codex_concurrency(pool_size=None, *, strict=False):
 
 def effective_grok_concurrency(*, strict=False):
     """Compatibility accessor for the user-set Grok call limit, if any."""
-    from ... import config
+    from spendguard.store.configuration import config
     try:
         return config.grok_lane_concurrency()
     except Exception:
@@ -500,7 +500,7 @@ def record_shared_concurrency_outcome(key, refused=False):
     A slot carries its observed running count and window generation. Updating the durable map is atomic across
     programs. A refusal from an older generation cannot lower the newer window again.
     """
-    from ... import config
+    from spendguard.store.configuration import config
     key = key if key.startswith(("lane:", "vendor:")) else "vendor:" + key
     slot = _active_shared_window_slot(key)
     if slot is None or slot.running_at_admission is None:
@@ -543,7 +543,7 @@ def record_shared_concurrency_outcome(key, refused=False):
 
 def hold_plan_until_reset(lane, refusal):
     """Share a provider-declared allowance reset across programs on the same plan."""
-    from ... import config
+    from spendguard.store.configuration import config
     reset_at = provider_allowance_reset_at(refusal)
     if reset_at is None or reset_at <= time.time():
         return False
@@ -905,7 +905,7 @@ def _claim_observed_shared_slot(key, limit, directory, remaining_s):
                     _fcntl.flock(fd, _fcntl.LOCK_UN)
                     os.close(fd)
         if cap is not None and occupied >= cap and (limit is None or occupied < limit):
-            from ... import config
+            from spendguard.store.configuration import config
             stamped = [False]
 
             def claim_one_shared_probe(data):

@@ -141,7 +141,8 @@ def derive_lane_failure_product_defaults():
     from spendguard.analyze.treasury import lane_quota_cost
 
     defaults = {}
-    for owner in (adapters._call_once, lane_recovery.retry_free_lane):
+    for owner in (adapters._call_once, lane_recovery.retry_free_lane,
+                  lane_recovery.lane_retry_delay, lane_recovery._lane_retry_delay_for_result):
         tree = ast.parse(textwrap.dedent(inspect.getsource(owner)))
         for node in ast.walk(tree):
             if (isinstance(node, ast.Call)

@@ -2203,7 +2203,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 _delay = _failure_recovery.lane_retry_delay(result, _rate_attempts)
                 result = {**result, "_rate_limit_delay_s": _delay, "_lane_window_recorded": True}
             if _failure_recovery.provider_refusal_kind(result) == "allowance":
-                from ... import dispatch as _lane_dispatch
+                from spendguard.manage.token_operations import dispatch as _lane_dispatch
                 _lane_dispatch.hold_plan_until_reset(lane_name, result)
             if _failure_recovery.classify_lane_failure(result) == "unknown":
                 auth_status = _authoritative_lane_auth_status(lane_name)
@@ -3757,9 +3757,9 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
                        else _win_vendor)
         if r.get("error"):
             if _window_key and not r.get("_lane_window_recorded"):
-                from ... import lane_recovery as _window_recovery
+                from spendguard.manage.token_operations import lane_recovery as _window_recovery
                 if _window_recovery.provider_refusal_kind(r) == "load_testable_rate_limit":
-                    from ... import dispatch as _dsp
+                    from spendguard.manage.token_operations import dispatch as _dsp
                     _dsp.shrink_connection_window(_window_key, r)
             return {**r, "truncated": None}                   # an errored call was not truncated, it failed
         # A limit that was never sent cannot have cut the reply. Most plan routes have no output limit and only estimate

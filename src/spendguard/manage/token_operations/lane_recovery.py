@@ -255,7 +255,11 @@ def retry_free_lane(invoke, proof, deadline=None, retry_rejection=None, invoke_r
             delay = _lane_retry_delay_for_result(result, attempt, waited_for_reset, safe_rejection)
             if safe_rejection and retry_rejection is not None:
                 proof.recovery_event("retry", backoff_s=delay)
+                wait_started = time.monotonic()
                 retry_rejection(result, delay, deadline)
+                proof.recovery_event("rate_limit_wait", reason=classify_lane_failure(result),
+                                     requested_s=delay, waited_s=time.monotonic() - wait_started,
+                                     admission="suspended_then_reacquired")
                 retry_result = result
             else:
                 if deadline is not None and time.monotonic() + delay >= deadline:

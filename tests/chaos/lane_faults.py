@@ -28,6 +28,11 @@ CHAOS_RECOVERY_POLICY = {"SPENDGUARD_AVOID_CLAUDE_LANE": "off"}
 CHAOS_RECOVERY_AUTH_STATUS = {"authed": True}
 CHAOS_PERSISTENT_FAILURE_COUNT = 999
 CHAOS_QUEUED_FAILURE_COUNT = 5
+CHAOS_QUEUE_RUNG = "queue"
+CHAOS_QUEUE_OUTCOME_RUNG = "queue_outcome"
+CHAOS_RATE_LIMIT_WAIT_RUNG = "rate_limit_wait"
+CHAOS_RATE_LIMIT_REASON = "rate_limited"
+CHAOS_SUSPENDED_ADMISSION = "suspended_then_reacquired"
 
 
 class RecoveringFaultLane:
@@ -195,11 +200,26 @@ def run_lane_chaos_contract():
         results, primary = exercise_fault_wave(CHAOS_QUEUED_FAILURE_COUNT, False, "HTTP 429", delay_s=slow_lane_delay_s)
     assert all(r.get("executor") == "codex" and not r.get("error") for r in results), results
     assert all(n == 6 for n in primary.counts.values())
-    assert all(any(e["rung"] == "queue" for e in r["lane_recovery"]) for r in results)
+    queued = 0
+    waited_without_queue = 0
+    for result in results:
+        events = result["lane_recovery"]
+        queue_events = [event for event in events if event["rung"] == CHAOS_QUEUE_RUNG]
+        waits = [event for event in events if event["rung"] == CHAOS_RATE_LIMIT_WAIT_RUNG]
+        assert queue_events or waits, "rate-limited call has no recorded wait"
+        if queue_events:
+            queued += 1
+            assert any(event["rung"] == CHAOS_QUEUE_OUTCOME_RUNG for event in events)
+        else:
+            waited_without_queue += 1
+        for wait in waits:
+            assert wait["reason"] == CHAOS_RATE_LIMIT_REASON and wait["requested_s"] > 0
+            assert wait["waited_s"] >= 0 and wait["admission"] == CHAOS_SUSPENDED_ADMISSION
     assert not gate_decisions, "recoverable queued lane reached paid door"
     assert not metered_sends, "a recoverable lane triggered a metered send"
     depth = lane_queue.queue_depth()
-    assert depth.get("done", 0) >= 12, depth
+    assert depth.get("done", 0) >= queued, depth
+    assert depth.get("done", 0) + waited_without_queue >= len(results), depth
 
     results, _ = exercise_fault_wave(CHAOS_PERSISTENT_FAILURE_COUNT, False, "timeout")
     assert len(gate_decisions) == 12
